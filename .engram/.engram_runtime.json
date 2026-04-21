@@ -1,0 +1,52 @@
+{
+  "runtime": "typescript",
+  "version": "0.4.24",
+  "node": "/usr/bin/node",
+  "script": "/home/antoinefa/.npm-global/lib/node_modules/engram/dist/skill-runtime.js",
+  "module": "/home/antoinefa/.npm-global/lib/node_modules/engram/dist/index.js",
+  "cli": "/home/antoinefa/.npm-global/lib/node_modules/engram/dist/cli.js",
+  "paths": {
+    "root": "/home/antoinefa/src/entropic",
+    "stateDir": "/home/antoinefa/src/entropic/.engram",
+    "graph": "/home/antoinefa/src/entropic/.engram/graph.json",
+    "report": "/home/antoinefa/src/entropic/.engram/GRAPH_REPORT.md",
+    "html": "/home/antoinefa/src/entropic/.engram/graph.html",
+    "manifest": "/home/antoinefa/src/entropic/.engram/manifest.json",
+    "cost": "/home/antoinefa/src/entropic/.engram/cost.json",
+    "cacheDir": "/home/antoinefa/src/entropic/.engram/cache",
+    "transcriptsDir": "/home/antoinefa/src/entropic/.engram/transcripts",
+    "downloadsDir": "/home/antoinefa/src/entropic/.engram/transcripts/downloads",
+    "convertedDir": "/home/antoinefa/src/entropic/.engram/converted",
+    "memoryDir": "/home/antoinefa/src/entropic/.engram/memory",
+    "wikiDir": "/home/antoinefa/src/entropic/.engram/wiki",
+    "needsUpdate": "/home/antoinefa/src/entropic/.engram/needs_update",
+    "scratch": {
+      "detect": "/home/antoinefa/src/entropic/.engram/.engram_detect.json",
+      "detectSemantic": "/home/antoinefa/src/entropic/.engram/.engram_detect_semantic.json",
+      "ast": "/home/antoinefa/src/entropic/.engram/.engram_ast.json",
+      "cached": "/home/antoinefa/src/entropic/.engram/.engram_cached.json",
+      "uncached": "/home/antoinefa/src/entropic/.engram/.engram_uncached.txt",
+      "semanticNew": "/home/antoinefa/src/entropic/.engram/.engram_semantic_new.json",
+      "semantic": "/home/antoinefa/src/entropic/.engram/.engram_semantic.json",
+      "extract": "/home/antoinefa/src/entropic/.engram/.engram_extract.json",
+      "analysis": "/home/antoinefa/src/entropic/.engram/.engram_analysis.json",
+      "labels": "/home/antoinefa/src/entropic/.engram/.engram_labels.json",
+      "transcripts": "/home/antoinefa/src/entropic/.engram/.engram_transcripts.json",
+      "pdfOcr": "/home/antoinefa/src/entropic/.engram/.engram_pdf_ocr.json",
+      "incremental": "/home/antoinefa/src/entropic/.engram/.engram_incremental.json",
+      "incrementalSemantic": "/home/antoinefa/src/entropic/.engram/.engram_incremental_semantic.json",
+      "oldGraph": "/home/antoinefa/src/entropic/.engram/.engram_old.json",
+      "runtime": "/home/antoinefa/src/entropic/.engram/.engram_runtime.json",
+      "node": "/home/antoinefa/src/entropic/.engram/.engram_node",
+      "runtimeScript": "/home/antoinefa/src/entropic/.engram/.engram_runtime_script"
+    },
+    "legacyRootScratch": {
+      "detect": "/home/antoinefa/src/entropic/.engram_detect.json",
+      "extract": "/home/antoinefa/src/entropic/.engram_extract.json",
+      "analysis": "/home/antoinefa/src/entropic/.engram_analysis.json",
+      "labels": "/home/antoinefa/src/entropic/.engram_labels.json",
+      "incremental": "/home/antoinefa/src/entropic/.engram_incremental.json",
+      "oldGraph": "/home/antoinefa/src/entropic/.engram_old.json"
+    }
+  }
+}
