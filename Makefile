@@ -1104,9 +1104,9 @@ test-publishable-manifests: ## Run publishable manifest guard fixture tests in D
 check-eradicated-packages: ## Fail if cli, build-cli or focus return as sentropic workspace packages (owned by h2a)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) node scripts/ci/eradicated-packages.mjs
 
-# BR10-EX1 (BRSJ-EX1): zero-Python guard across tracked + untracked files and executable manifests.
+# BR10-EX1 (BRSJ-EX1): zero-Python guard checking Python files (names) across tracked + untracked files.
 .PHONY: check-no-python
-check-no-python: ## Fail on Python files or Python invocations outside scripts/no-python-allowlist.json (SJ-0s)
+check-no-python: ## Fail on Python files (names) outside scripts/no-python-allowlist.json (SJ-0s)
 	@set -eu; inv="$$(mktemp -d)"; trap 'rm -rf "$$inv"' EXIT; \
 	git ls-files --cached -z > "$$inv/tracked.z"; \
 	git ls-files --others --exclude-standard -z > "$$inv/untracked.z"; \
