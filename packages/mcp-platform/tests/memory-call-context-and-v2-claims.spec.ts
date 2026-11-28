@@ -7,8 +7,10 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { expect, it, vi } from 'vitest';
+import { MEMORY_TOOLS, MemoryTrustedContextError, projectMemoryContext, validateMemoryProjection } from '../src/memory/index.js';
 import { registerMcpWireTools, type McpWireRunner } from '../src/transport/bridge.js';
 import { compileMcpToolSchemas } from '../src/transport/tool-schemas.js';
+import { hostContext } from './memory/host-fixture.js';
 
 const tools: Tool[] = [{
   name: 'probe',
@@ -93,4 +95,109 @@ it("BridgeKernel forwards params._meta['sentropic.h2a.mandate'] on stdio and HTT
   expect.soft(httpBoth).toHaveProperty(['headers', 'x-probe-trace'], 'transport-test');
   expect.soft(httpHeaderOnly).toHaveProperty(['headers', headerName.toLowerCase()], loneHeader);
   expect.soft(httpHeaderOnly).not.toHaveProperty('meta');
+});
+
+const mandateClaim = 'h2a_context_mandate';
+const mandate = {
+  mandateId: 'mandate-1', instance: 'agent-1', role: 'AGENTS' as const, scope: 'scope-1',
+  rights: ['memory:context:assemble'], envelopeDigest: `sha256:${'b'.repeat(64)}` as const,
+  signatures: [{ by: 'issuer-1', alg: 'ed25519', value: 'fixture-signature' }],
+};
+
+function v2Host(claims: string[], bound?: typeof mandate, verified?: typeof mandate) {
+  const ctx = hostContext();
+  const memory = ctx.memory!;
+  const principalClaims = { ...ctx.principal.claims, group: 'team-1', unbound: 'principal only' };
+  return {
+    ...ctx, memoryWireProfileId: 'sentropic.engram.memory-wire/v2' as const,
+    principal: { ...ctx.principal, claims: {
+      ...principalClaims, ...(claims.includes(mandateClaim) ? { [mandateClaim]: true } : {}),
+    } },
+    ...(verified === undefined ? {} : { h2aMandate: verified }),
+    memory: { ...memory, binding: { ...memory.binding, claims, ...(bound === undefined ? {} : { h2a_mandate: bound }) } },
+  };
+}
+
+it('the v2 projection carries the verified claims and the optional h2a_mandate', () => {
+  const ordinary = ['tid', 'group', 'sub'];
+  const withoutMandate = projectMemoryContext(v2Host(ordinary), 'purpose-1');
+  expect(withoutMandate.verified_claims).toHaveProperty('claims', ordinary);
+  expect(withoutMandate).not.toHaveProperty('h2a_mandate');
+
+  const claimed = [...ordinary, mandateClaim];
+  const bound = structuredClone(mandate);
+  const verified = structuredClone(mandate);
+  const ctx = v2Host(claimed, bound, verified);
+  const projection = projectMemoryContext(ctx, 'purpose-1');
+  const expected = {
+    ...withoutMandate, verified_claims: { ...withoutMandate.verified_claims, claims: [...claimed] },
+    h2a_mandate: mandate,
+  };
+  expect(projection).toStrictEqual(expected);
+  claimed.push('added-later');
+  bound.rights.length = 0;
+  verified.signatures[0].by = 'changed-later';
+  expect(projection).toStrictEqual(expected);
+
+  const withClaim = [...ordinary, mandateClaim];
+  const wrongRight = { ...mandate, rights: ['memory:read'] };
+  const extraKey = { ...mandate, unverified: true };
+  const principalOnly = v2Host(ordinary);
+  Object.assign(principalOnly.principal.claims, { [mandateClaim]: true });
+  const missingPrincipalClaim = v2Host(withClaim, mandate, mandate);
+  Reflect.deleteProperty(missingPrincipalClaim.principal.claims, mandateClaim);
+  for (const invalid of [
+    v2Host(withClaim), v2Host(ordinary, mandate, mandate),
+    v2Host(withClaim, mandate), v2Host(withClaim, undefined, mandate),
+    v2Host(withClaim, mandate, { ...mandate, mandateId: 'different' }),
+    v2Host(withClaim, wrongRight, wrongRight), v2Host(withClaim, extraKey, extraKey),
+    principalOnly, missingPrincipalClaim,
+  ]) {
+    expect(() => projectMemoryContext(invalid, 'purpose-1')).toThrow(MemoryTrustedContextError);
+  }
+});
+
+it('the requiredClaims of the six tools are unchanged, no tool requires h2a_context_mandate, and the v1 projection is unchanged key for key', () => {
+  const names = ['engram_memory_search', 'engram_memory_get', 'engram_memory_capture',
+    'engram_memory_request_admission', 'engram_memory_withdraw', 'engram_memory_forget'];
+  expect(MEMORY_TOOLS.map(tool => [tool.name, tool.requiredClaims])).toStrictEqual(
+    names.map(name => [name, ['sub', 'tid']]),
+  );
+  const ctx = hostContext();
+  const digest = `sha256:${'a'.repeat(64)}` as const;
+  const delegation = {
+    delegator_principal_id: 'delegator-1', delegate_principal_id: 'user-1', delegation_receipt_digest: digest,
+    verified_by_host_resolver: true, expires_at: '2026-10-18T00:01:00.000Z',
+  };
+  Object.assign(ctx.principal.claims, { group: 'team-1' });
+  ctx.memory!.binding = { ...ctx.memory!.binding, claims: ['sub', 'tid', 'group'], delegation,
+    neutral_context_ref: 'auth-1', idempotency_key: 'idempotency-key-1', elicitation_ref: 'elicitation-1' };
+  const authorization = { credential: 'credential-1', context_ref: 'auth-1' };
+  const expected = {
+    agent_id: 'agent-1', purpose_ref: 'purpose-1', delegation,
+    trusted_context: {
+      principal_namespace: 'sentropic.principal', principal_id: 'user-1', tenant_id: 'tenant-1',
+      store_id: 'store-1', connector_id: 'engram-memory', scope_ref: 'scope-1', mcp_client_id: 'client-1',
+      session_id: 'session-1', correlation_id: 'corr-1', now_utc: '2026-10-18T00:00:00.000Z',
+      deadline_ms: 30000, authorization_context: authorization, policy_epoch: '2',
+    },
+    neutral_authorization: authorization, neutral_scope_ref: 'scope-1',
+    neutral_principal: { principal_namespace: 'sentropic.principal', principal_id: 'user-1', tenant_id: 'tenant-1' },
+    verified_claims: { issuer: 'https://sent-tech.ca', sub: 'user-1', tid: 'tenant-1',
+      claims_provenance_receipt: digest, tenant_membership_receipt: digest },
+    lifecycle_binding: { deadline_at: '2026-10-18T00:00:30.000Z', cancellation_ref: 'cancel-1' },
+    channel_binding: 'in_process_verified', transport_scopes: ['mcp:tools:invoke'],
+    session_attachment: { mcp_client_id: 'client-1', logical_session_ref: 'session-1',
+      transport_attachment_ref: 'attachment-1', connection_proof_digest: digest },
+    routing_provenance: { publisher_id: 'sentropic.engram.memory', provider_id: 'sentropic.engram.memory',
+      connector_id: 'engram-memory', connector_instance_ref: 'ci-1', selected_source_id: 'mcp:engram-memory',
+      active_generation: '1', policy_epoch: '2' },
+    envelope_bindings: { idempotency_key: 'idempotency-key-1', elicitation_ref: 'elicitation-1',
+      audit_id: 'audit-host-1', correlation_ref: 'corr-1' },
+  };
+  for (const host of [ctx, { ...ctx, memoryWireProfileId: 'sentropic.engram.memory-wire/v1' as const }]) {
+    const projection = projectMemoryContext(host, 'purpose-1');
+    expect(projection).toStrictEqual(expected);
+    expect(validateMemoryProjection(projection)).toEqual([]);
+  }
 });
