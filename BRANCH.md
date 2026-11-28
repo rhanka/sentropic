@@ -64,10 +64,10 @@ Move the `@sentropic/engram` pin and peer range in `@sentropic/cluster-mesh` and
   - [x] Verify branch (`harness check branch`: `PASS C1`) and live disk space (`54G` >= `20 GiB` class C floor).
   - [x] Re-confirm all plan line anchors on `origin/main` (`catalog.ts:18`, `Makefile:1296,1332`, `packages/cluster-mesh/package.json:3,269,294`, `package.json:39`, `ci.yml:3603,3821`, `cold-workspace.sh:132`, `publishable-ci-wiring.test.mjs:458`, `intent-carriage.spec.ts:13`, `mcp-memory.spec.ts:46-49,67,98-112`).
   - [x] Declare `BR10-EX3` (`BRS1-EX1`) in `BRANCH.md`.
-- [ ] **Lot 1 — RED / GUARD tests first**
-  - [ ] Update `packages/cluster-mesh/tests/mcp-memory.spec.ts` (partial-provider fixture `0.28.0`, incompatible fixtures `0.21.3`/`0.22.0`/`0.27.9`/`0.29.0`, range assertion `>=0.28.0 <0.29.0`).
-  - [ ] Update `scripts/ci/publishable-ci-wiring.test.mjs` (`CLUSTER_MESH_PEERS` `@sentropic/engram@0.28.0`).
-  - [ ] Confirm RED failures on `mcp-memory.spec.ts` and `publishable-ci-wiring.test.mjs`, and commit tests before pin changes.
+- [x] **Lot 1 — RED / GUARD tests first**
+  - [x] Update `packages/cluster-mesh/tests/mcp-memory.spec.ts` (partial-provider fixture `0.28.0`, incompatible fixtures `0.21.3`/`0.22.0`/`0.27.9`/`0.29.0`, range assertion `>=0.28.0 <0.29.0`).
+  - [x] Update `scripts/ci/publishable-ci-wiring.test.mjs` (`CLUSTER_MESH_PEERS` `@sentropic/engram@0.28.0`).
+  - [x] Confirm RED failures on `mcp-memory.spec.ts` and `publishable-ci-wiring.test.mjs`, and commit tests before pin changes.
 - [ ] **Lot 2 — Engram 0.28.0 pin and range (`PIN-E0`)**
   - [ ] Update `packages/cluster-mesh/src/modules/catalog.ts:18` (`ENGRAM_MEMORY_RANGE = '>=0.28.0 <0.29.0'`).
   - [ ] Update `packages/cluster-mesh/package.json` (`peerDependencies["@sentropic/engram"] = ">=0.28.0 <0.29.0"`, bump `"version"` from `0.27.1` to `0.27.2`).
