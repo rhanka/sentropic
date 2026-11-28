@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 // Zero-Python repository guard (SJ-0s). Checks tracked and non-ignored untracked
-// Python files (names) against scripts/no-python-allowlist.json.
+// Python files (names) only (*.py, *.pyw, *.pyi, *.pyx, pyproject.toml,
+// requirements*.txt) against scripts/no-python-allowlist.json.
+//
+// KNOWN FAIL-OPEN LIMITS (no executable-context scan; see follow-up row SJ-0s-2):
+// - Does not scan shebangs, package.json scripts, shell bodies, Makefile/*.mk
+//   recipes, workflow run:/uses: (incl. setup-python), Dockerfile FROM/pip,
+//   compose/k8s images, JS/TS spawns, symlink targets, or container images.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -40,21 +46,25 @@ function readInventoryFile(filePath) {
 }
 
 function listFiles() {
+  let tracked;
+  let untracked;
   if (process.env.NO_PYTHON_TRACKED_FILE) {
-    const tracked = readInventoryFile(process.env.NO_PYTHON_TRACKED_FILE);
-    const untracked = process.env.NO_PYTHON_UNTRACKED_FILE ? readInventoryFile(process.env.NO_PYTHON_UNTRACKED_FILE) : [];
-    return { tracked, untracked };
+    tracked = readInventoryFile(process.env.NO_PYTHON_TRACKED_FILE);
+    untracked = process.env.NO_PYTHON_UNTRACKED_FILE ? readInventoryFile(process.env.NO_PYTHON_UNTRACKED_FILE) : [];
+  } else {
+    const runGit = (...opts) => spawnSync('git', ['-C', ROOT, 'ls-files', ...opts, '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const t = runGit('--cached');
+    const u = runGit('--others', '--exclude-standard');
+    if (t.status !== 0 || u.status !== 0) {
+      throw new Error('cannot prove zero-python: git ls-files failed and NO_PYTHON_TRACKED_FILE is unset');
+    }
+    tracked = [...new Set(t.stdout.split('\0').filter(Boolean))];
+    untracked = [...new Set(u.stdout.split('\0').filter(Boolean))];
   }
-  const runGit = (...opts) => spawnSync('git', ['-C', ROOT, 'ls-files', ...opts, '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  const t = runGit('--cached');
-  const u = runGit('--others', '--exclude-standard');
-  if (t.status !== 0 || u.status !== 0) {
-    throw new Error('cannot prove zero-python: git ls-files failed and NO_PYTHON_TRACKED_FILE is unset');
+  if (tracked.length === 0 || !tracked.includes('scripts/check-no-python.mjs')) {
+    throw new Error('cannot prove zero-python: tracked inventory is empty or missing scripts/check-no-python.mjs');
   }
-  return {
-    tracked: [...new Set(t.stdout.split('\0').filter(Boolean))],
-    untracked: [...new Set(u.stdout.split('\0').filter(Boolean))],
-  };
+  return { tracked, untracked };
 }
 
 function main() {
