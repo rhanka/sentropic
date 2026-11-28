@@ -17,7 +17,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import { encodeToolResult, validateMcpWireResult } from './result-codec.js';
-import { registerBridgeKernel, safeMcpProtocolError } from './bridge-kernel.js';
+import { registerBridgeKernel, safeMcpProtocolError, type BridgeCallContext } from './bridge-kernel.js';
 import { assertMcpJson, freezeMcpJson } from './tool-json.js';
 import type { CompiledMcpToolSchemas, McpToolDiagnostic, McpToolValidationLimits } from './tool-schemas.js';
 import { validateBoundedValue, type JSONValue } from '../registry-parameters.js';
@@ -29,7 +29,7 @@ export type McpWireFailure =
   | { readonly kind: 'invalid-arguments'; readonly diagnostics: readonly McpToolDiagnostic[] }
   | { readonly kind: 'internal' };
 export interface McpWireRunner {
-  run(name: string, args: Record<string, unknown>, extra: Readonly<{ signal: AbortSignal }>): Promise<CallToolResult>;
+  run(name: string, args: Record<string, unknown>, callContext: BridgeCallContext): Promise<CallToolResult>;
 }
 export interface McpWireBridgeOptions {
   readonly schemas: CompiledMcpToolSchemas;
@@ -62,13 +62,13 @@ export function registerMcpWireTools(
   };
   registerBridgeKernel(server, {
     tools: descriptors,
-    async call(name, args, signal) {
+    async call(name, args, callContext) {
       try {
         const checked = options.schemas.validate(name, args);
         if (!checked.valid) return failure(name, { kind: 'invalid-arguments', diagnostics: checked.diagnostics });
-        signal.throwIfAborted();
-        const result = await runner.run(name, checked.data, Object.freeze({ signal }));
-        signal.throwIfAborted();
+        callContext.signal.throwIfAborted();
+        const result = await runner.run(name, checked.data, callContext);
+        callContext.signal.throwIfAborted();
         return validateMcpWireResult(result, limits);
       } catch (error) {
         if (error instanceof McpError) throw safeMcpProtocolError(error);
@@ -224,7 +224,7 @@ export function registerBridgeTools(
       );
     }
     try {
-      // The shared kernel exposes cancellation only; identity remains host-owned.
+      // The host supplies application identity out of band.
       return encodeToolResult(await runner.run(tool.name, args, identity));
     } catch (error) {
       return encodeToolResult(
