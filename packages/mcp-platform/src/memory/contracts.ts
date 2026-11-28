@@ -23,6 +23,10 @@ import type { CandidatePayloadV2, EvidenceBundleV1, LifecycleEventAnchorV1 } fro
 
 /** Memory wire profile identifier (M2/M7). */
 export const MEMORY_WIRE_PROFILE_ID = 'sentropic.engram.memory-wire/v1';
+/** Selected by the host for the v2 memory projection. */
+export const MEMORY_WIRE_PROFILE_ID_V2 = 'sentropic.engram.memory-wire/v2';
+export const H2A_CONTEXT_MANDATE_CLAIM = 'h2a_context_mandate';
+export const H2A_MANDATE_ROLES = ['PRINCIPAL', 'EXECUTIF', 'CONDUCTOR', 'AGENTS', 'CONTROL', 'MANDATAIRE'] as const;
 /** Memory tool-schema profile identifier (M2/M7). */
 export const MEMORY_TOOLS_PROFILE_ID = 'sentropic.engram.memory-tools/2020-12-v1';
 /** Memory mutation digest profile identifier (M5). */
