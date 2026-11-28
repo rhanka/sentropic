@@ -1,5 +1,8 @@
-import { isValidCursor, isValidDigest, isValidIdempotencyKey, isValidInstant, isValidOpaqueRef, utf8ByteLength } from './contracts.js';
-import type { DelegationBindingV1, MemoryInvocationBindingV1 } from './frozen-context.js';
+import type { StpConnectorContext } from '../runtime.js';
+import { H2A_CONTEXT_MANDATE_CLAIM, H2A_MANDATE_ROLES, isValidCursor, isValidDigest, isValidIdempotencyKey,
+  isValidInstant, isValidOpaqueRef, utf8ByteLength } from './contracts.js';
+import type { DelegationBindingV1, MemoryInvocationBindingV1, VerifiedH2AMandateV1 } from './frozen-context.js';
+import { canonicalMemoryJson } from './canonical-json.js';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -22,10 +25,55 @@ const KEYS = [...REF_FIELDS, 'claims', 'claims_provenance_receipt', 'tenant_memb
   'connector_id', 'selected_source_id', 'active_generation', 'policy_epoch', 'deadline_at', 'issued_at',
   'channel_binding', 'transport_scopes', 'idempotency_key', 'elicitation_ref', 'delegation',
   'neutral_credential', 'neutral_context_ref'];
+const V2_KEYS = [...KEYS, 'h2a_mandate'];
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function validSignatureRecord(value: unknown): boolean {
+  return closed(value, ['by', 'alg', 'value']) && nonEmptyString(value.by) &&
+    value.alg === 'ed25519' && nonEmptyString(value.value);
+}
+
+function validMandate(mandate: VerifiedH2AMandateV1, binding: MemoryInvocationBindingV1, now: string): boolean {
+  return closed(mandate, ['mandateId', 'instance', 'role', 'scope', 'rights', 'expiresAt', 'envelopeDigest', 'signatures']) &&
+    nonEmptyString(mandate.mandateId) && (mandate.instance === binding.agent_id || mandate.instance === binding.connector_instance_ref) &&
+    H2A_MANDATE_ROLES.some(role => role === mandate.role) && mandate.scope === binding.scope_ref && isValidDigest(mandate.envelopeDigest) &&
+    Array.isArray(mandate.rights) && Array.from(mandate.rights).every(nonEmptyString) && mandate.rights.includes('memory:context:assemble') &&
+    (mandate.expiresAt === undefined || (typeof mandate.expiresAt === 'string' && Date.parse(mandate.expiresAt) > Date.parse(now))) &&
+    Array.isArray(mandate.signatures) && mandate.signatures.length > 0 && Array.from(mandate.signatures).every(validSignatureRecord);
+}
+
+function copyMandate(m: VerifiedH2AMandateV1): VerifiedH2AMandateV1 {
+  return {
+    mandateId: m.mandateId, instance: m.instance, role: m.role, scope: m.scope, rights: [...m.rights],
+    ...(m.expiresAt === undefined ? {} : { expiresAt: m.expiresAt }), envelopeDigest: m.envelopeDigest,
+    signatures: Array.from(m.signatures, ({ by, alg, value }) => ({ by, alg, value })),
+  };
+}
+
+/** The resolver and its binding must attest to the same claim and mandate. */
+export function projectVerifiedMandate(
+  ctx: StpConnectorContext, binding: MemoryInvocationBindingV1, now: string,
+): VerifiedH2AMandateV1 | undefined {
+  const bound = binding.h2a_mandate;
+  const host = ctx.h2aMandate;
+  const claimed = Object.hasOwn(ctx.principal.claims, H2A_CONTEXT_MANDATE_CLAIM);
+  if (claimed !== binding.claims.includes(H2A_CONTEXT_MANDATE_CLAIM) || (host === undefined) !== (bound === undefined)) {
+    throw new Error('host mandate claim or binding mismatch');
+  }
+  if (bound === undefined || host === undefined) return undefined;
+  const mandate = copyMandate(bound);
+  if (!validMandate(host, binding, now) || canonicalMemoryJson(copyMandate(host)) !== canonicalMemoryJson(mandate)) {
+    throw new Error('host mandate differs from the verified binding');
+  }
+  return mandate;
+}
 
 /** Validate the closed A03 record against independently supplied current host state. */
-export function validateBinding(value: unknown, generation: string, epoch: string, now: string): string[] {
-  if (!closed(value, KEYS)) return ['binding: expected closed host record'];
+export function validateBinding(value: unknown, generation: string, epoch: string, now: string, v2 = false): string[] {
+  if (!closed(value, v2 ? V2_KEYS : KEYS)) return ['binding: expected closed host record'];
   const b = value as unknown as MemoryInvocationBindingV1;
   const failures: string[] = [];
   for (const key of REF_FIELDS) if (!isValidOpaqueRef(b[key])) failures.push(`binding.${key}: invalid reference`);
@@ -33,7 +81,9 @@ export function validateBinding(value: unknown, generation: string, epoch: strin
     if (!isValidDigest(b[key])) failures.push(`binding.${key}: invalid receipt`);
   }
   if (!Array.isArray(b.claims) || !b.claims.includes('sub') || !b.claims.includes('tid') ||
-      !b.claims.every(isValidOpaqueRef) || new Set(b.claims).size !== b.claims.length) failures.push('binding.claims: verified sub/tid required');
+      !Array.from(b.claims).every(isValidOpaqueRef) || new Set(b.claims).size !== b.claims.length) failures.push('binding.claims: verified sub/tid required');
+  if (v2 && Array.isArray(b.claims) && (b.claims.includes(H2A_CONTEXT_MANDATE_CLAIM) !== (b.h2a_mandate !== undefined) ||
+      (b.h2a_mandate !== undefined && !validMandate(b.h2a_mandate, b, now)))) failures.push('binding.h2a_mandate: invalid claim or mandate');
   if (b.tenant_resolution_source !== 'authoritative_membership' || b.tenant_id !== b.tid) failures.push('binding.tenant: authoritative membership required');
   if (b.workspace_id !== undefined && !isValidOpaqueRef(b.workspace_id)) failures.push('binding.workspace_id: invalid');
   if (b.publisher_id !== 'sentropic.engram.memory' || b.provider_id !== 'sentropic.engram.memory' ||
