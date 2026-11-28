@@ -62,7 +62,7 @@ Add the `make check-no-python` zero-Python repository guard checking Python file
   - [x] Lot gate: `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh`.
 - [ ] **Lot 1b — r2 remediation (cut back to path-name guard)**
   - [x] Update `scripts/check-no-python.test.mjs`: remove executable-context tests, add upper-case path test (Minor 5), empty/missing-self tracked inventory tests (Minor 6), and `ci.yml` wiring test; verify RED on Minor 6.
-  - [ ] Cut `scripts/check-no-python.mjs` back to Python files (names) guard, document known fail-open limits in header, and fail closed when tracked inventory is empty or lacks `scripts/check-no-python.mjs` (<= 150 nonblank non-comment lines total); verify GREEN.
+  - [x] Cut `scripts/check-no-python.mjs` back to Python files (names) guard, document known fail-open limits in header, and fail closed when tracked inventory is empty or lacks `scripts/check-no-python.mjs` (<= 150 nonblank non-comment lines total); verify GREEN.
   - [ ] Relabel `Makefile` help text/comment and `.github/workflows/ci.yml` step name to « Python files (names) » only.
   - [ ] Run diff-based scope check (`make scope-check SCOPE_BASE=origin/main ENV=test-memory-mcp`) and lot gate (`make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh`).
 - [ ] **Lot 2 — Final validation**
