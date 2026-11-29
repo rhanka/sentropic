@@ -36,13 +36,19 @@ function validSignatureRecord(value: unknown): boolean {
     value.alg === 'ed25519' && nonEmptyString(value.value);
 }
 
-function validMandate(mandate: VerifiedH2AMandateV1, binding: MemoryInvocationBindingV1, now: string): boolean {
+function validMandateBase(mandate: VerifiedH2AMandateV1, binding: MemoryInvocationBindingV1, now: string): boolean {
   return closed(mandate, ['mandateId', 'instance', 'role', 'scope', 'rights', 'expiresAt', 'envelopeDigest', 'signatures']) &&
     nonEmptyString(mandate.mandateId) && (mandate.instance === binding.agent_id || mandate.instance === binding.connector_instance_ref) &&
     H2A_MANDATE_ROLES.some(role => role === mandate.role) && mandate.scope === binding.scope_ref && isValidDigest(mandate.envelopeDigest) &&
-    Array.isArray(mandate.rights) && Array.from(mandate.rights).every(nonEmptyString) && mandate.rights.includes('memory:context:assemble') &&
+    Array.isArray(mandate.rights) && mandate.rights.length > 0 && Array.from(mandate.rights).every(nonEmptyString) &&
     (mandate.expiresAt === undefined || (typeof mandate.expiresAt === 'string' && Date.parse(mandate.expiresAt) > Date.parse(now))) &&
     Array.isArray(mandate.signatures) && mandate.signatures.length > 0 && Array.from(mandate.signatures).every(validSignatureRecord);
+}
+
+function validMandateForClaim(
+  mandate: VerifiedH2AMandateV1, binding: MemoryInvocationBindingV1, now: string, hasContextClaim: boolean,
+): boolean {
+  return validMandateBase(mandate, binding, now) && mandate.rights.includes('memory:context:assemble') === hasContextClaim;
 }
 
 function copyMandate(m: VerifiedH2AMandateV1): VerifiedH2AMandateV1 {
@@ -53,19 +59,22 @@ function copyMandate(m: VerifiedH2AMandateV1): VerifiedH2AMandateV1 {
   };
 }
 
-/** The resolver and its binding must attest to the same claim and mandate. */
+/** Only a verified context-assembly mandate is included in the projection. */
 export function projectVerifiedMandate(
   ctx: StpConnectorContext, binding: MemoryInvocationBindingV1, now: string,
 ): VerifiedH2AMandateV1 | undefined {
   const bound = binding.h2a_mandate;
   const host = ctx.h2aMandate;
   const claimed = Object.hasOwn(ctx.principal.claims, H2A_CONTEXT_MANDATE_CLAIM);
-  if (claimed !== binding.claims.includes(H2A_CONTEXT_MANDATE_CLAIM) || (host === undefined) !== (bound === undefined)) {
+  if (claimed !== binding.claims.includes(H2A_CONTEXT_MANDATE_CLAIM) || claimed !== (bound !== undefined)) {
     throw new Error('host mandate claim or binding mismatch');
   }
-  if (bound === undefined || host === undefined) return undefined;
+  if (host !== undefined && !validMandateForClaim(host, binding, now, claimed)) {
+    throw new Error('invalid host mandate for its context claim');
+  }
+  if (bound === undefined) return undefined;
   const mandate = copyMandate(bound);
-  if (!validMandate(host, binding, now) || canonicalMemoryJson(copyMandate(host)) !== canonicalMemoryJson(mandate)) {
+  if (host === undefined || canonicalMemoryJson(copyMandate(host)) !== canonicalMemoryJson(mandate)) {
     throw new Error('host mandate differs from the verified binding');
   }
   return mandate;
@@ -83,7 +92,7 @@ export function validateBinding(value: unknown, generation: string, epoch: strin
   if (!Array.isArray(b.claims) || !b.claims.includes('sub') || !b.claims.includes('tid') ||
       !Array.from(b.claims).every(isValidOpaqueRef) || new Set(b.claims).size !== b.claims.length) failures.push('binding.claims: verified sub/tid required');
   if (v2 && Array.isArray(b.claims) && (b.claims.includes(H2A_CONTEXT_MANDATE_CLAIM) !== (b.h2a_mandate !== undefined) ||
-      (b.h2a_mandate !== undefined && !validMandate(b.h2a_mandate, b, now)))) failures.push('binding.h2a_mandate: invalid claim or mandate');
+      (b.h2a_mandate !== undefined && !validMandateForClaim(b.h2a_mandate, b, now, true)))) failures.push('binding.h2a_mandate: invalid claim or mandate');
   if (b.tenant_resolution_source !== 'authoritative_membership' || b.tenant_id !== b.tid) failures.push('binding.tenant: authoritative membership required');
   if (b.workspace_id !== undefined && !isValidOpaqueRef(b.workspace_id)) failures.push('binding.workspace_id: invalid');
   if (b.publisher_id !== 'sentropic.engram.memory' || b.provider_id !== 'sentropic.engram.memory' ||

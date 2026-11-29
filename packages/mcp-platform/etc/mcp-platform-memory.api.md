@@ -479,6 +479,8 @@ export interface MemoryInvocationBindingV1 {
     readonly delegation?: DelegationBindingV1;
     // (undocumented)
     readonly elicitation_ref?: OpaqueRef;
+    // Warning: (ae-forgotten-export) The symbol "VerifiedH2AMandateV1" needs to be exported by the entry point index.d.ts
+    readonly h2a_mandate?: VerifiedH2AMandateV1;
     // (undocumented)
     readonly idempotency_key?: string;
     // (undocumented)
@@ -795,10 +797,10 @@ export function verifyMemoryConfirmationContinuationV1(continuation: unknown, ex
 
 // Warnings were encountered during analysis:
 //
-// dist/memory/contracts.d.ts:111:5 - (ae-forgotten-export) The symbol "CandidatePayloadV2" needs to be exported by the entry point index.d.ts
-// dist/memory/contracts.d.ts:112:5 - (ae-forgotten-export) The symbol "EvidenceBundleV1" needs to be exported by the entry point index.d.ts
-// dist/memory/contracts.d.ts:123:5 - (ae-forgotten-export) The symbol "LifecycleEventAnchorV1" needs to be exported by the entry point index.d.ts
-// dist/memory/frozen-context.d.ts:114:9 - (ae-forgotten-export) The symbol "Cursor" needs to be exported by the entry point index.d.ts
+// dist/memory/contracts.d.ts:115:5 - (ae-forgotten-export) The symbol "CandidatePayloadV2" needs to be exported by the entry point index.d.ts
+// dist/memory/contracts.d.ts:116:5 - (ae-forgotten-export) The symbol "EvidenceBundleV1" needs to be exported by the entry point index.d.ts
+// dist/memory/contracts.d.ts:127:5 - (ae-forgotten-export) The symbol "LifecycleEventAnchorV1" needs to be exported by the entry point index.d.ts
+// dist/memory/frozen-context.d.ts:139:9 - (ae-forgotten-export) The symbol "Cursor" needs to be exported by the entry point index.d.ts
 // dist/runtime.d.ts:166:9 - (ae-forgotten-export) The symbol "AuthFreshnessPolicy" needs to be exported by the entry point index.d.ts
 // dist/runtime.d.ts:193:5 - (ae-forgotten-export) The symbol "AppMcpProviderManifest" needs to be exported by the entry point index.d.ts
 // dist/runtime.d.ts:194:5 - (ae-forgotten-export) The symbol "ConnectorTenantResolutionInput" needs to be exported by the entry point index.d.ts
