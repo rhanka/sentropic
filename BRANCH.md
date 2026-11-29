@@ -30,7 +30,8 @@
 
 ## Feedback Loop
 
-- [x] The conductor approved `"private": false` and a broker patch bump from `0.1.0` to `0.1.1` for S6A:745. The existing platform range `^0.4.2` admits `0.4.3` as required by SJ:668 t5.
+- [x] Apply the conductor's fallback for S6A:745 and retain `"private": true`. A changed public broker enters the blocking manifest check and lacks the required `pack-mcp-broker` target. [Pack inventory](scripts/ci/publishable-manifests.mjs#L37) · [Blocking check](scripts/ci/publishable-manifests.mjs#L812)
+- [x] Conductor decision (29/11): no broker version bump. The broker stays private and the row changes no source file (GUARD row per plan/10 Row 16), so the bump rule does not apply; row 17b qualifies the broker archive (PD-26). The platform range `^0.4.2` admits `0.4.3` (SJ:668 t5).
 - [x] No scope exception requested.
 
 ## AI Flaky tests
@@ -51,8 +52,8 @@
   - [x] Trace the row 15b host profile through the platform projector, broker selection and provider invocation against S6A:745 and SJ:668 t5.
 - [ ] **Lot 1 — Guard the broker and prepare its manifest**
   - [x] Write the named GUARD and its mandate-dropping dispatch mutation in `packages/mcp-broker/tests/memory-v2-projection.spec.ts`.
-  - [ ] Record the parent result and the assertion caught by the mutation before applying the package change.
-  - [ ] Integrate the approved broker manifest and refresh the root lockfile.
+  - [x] Parent result at d8c637f29b: GUARD 2/2 passed (make test-mcp-broker SCOPE=tests/memory-v2-projection.spec.ts ENV=test-mcp-broker). Mutation (claims check disabled in compiled-dispatch.ts:192): GUARD failed, 1 failed / 1 passed, exit 2; file restored.
+  - [x] No package or lockfile change (GUARD row).
 - [ ] **Lot 2 — Run the row 16 gate**
   - [ ] `make scope-check ENV=test-mcp-broker`
   - [ ] `make test-mcp-broker SCOPE="tests/memory-v2-projection.spec.ts" ENV=test-mcp-broker`
