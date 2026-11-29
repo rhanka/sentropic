@@ -120,7 +120,7 @@ describe('memory-session-binding-v2', () => {
     }
 
     const src = new URL('../src/', import.meta.url);
-    for (const file of readdirSync(src, { recursive: true }).filter(file => file.endsWith('.ts'))) {
+    for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.ts'))) {
       const code = readFileSync(new URL(file, src), 'utf8');
       expect(code, file).not.toMatch(/(?:sentropic\.h2a\.|x-sentropic-h2a-)(?:mandate|session|launch)\b/i);
       const imports = ts.preProcessFile(code, true, true).importedFiles.map(ref => ref.fileName);

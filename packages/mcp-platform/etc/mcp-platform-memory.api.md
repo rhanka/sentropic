@@ -263,7 +263,13 @@ export const MEMORY_TOOLS: readonly CapabilityTool[];
 export const MEMORY_TOOLS_PROFILE_ID = "sentropic.engram.memory-tools/2020-12-v1";
 
 // @public
+export const MEMORY_TOOLS_PROFILE_ID_V2 = "sentropic.engram.memory-tools/2020-12-v2";
+
+// @public
 export const MEMORY_WIRE_PROFILE_ID = "sentropic.engram.memory-wire/v1";
+
+// @public
+export const MEMORY_WIRE_PROFILE_ID_V2 = "sentropic.engram.memory-wire/v2";
 
 // @public (undocumented)
 export interface MemoryConfirmationAssuranceV1 {
@@ -512,6 +518,8 @@ export interface MemoryInvocationBindingV1 {
     // (undocumented)
     readonly selected_source_id: 'mcp:engram-memory';
     // (undocumented)
+    readonly session_binding?: SessionContextBindingV1;
+    // (undocumented)
     readonly store_id: OpaqueRef;
     // (undocumented)
     readonly sub: OpaqueRef;
@@ -645,8 +653,15 @@ export const MUTATING_MEMORY_TOOL_NAMES: readonly ["engram_memory_capture", "eng
 // @public (undocumented)
 export type MutatingMemoryToolName = (typeof MUTATING_MEMORY_TOOL_NAMES)[number];
 
+// Warning: (ae-forgotten-export) The symbol "MemoryContextProjectionV2" needs to be exported by the entry point index.d.ts
+//
 // @public
-export function projectMemoryContext(ctx: StpConnectorContext, purposeRef: string): MemoryContextProjectionV1;
+export function projectMemoryContext(ctx: StpConnectorContext & {
+    readonly memoryWireProfileId: typeof MEMORY_WIRE_PROFILE_ID_V2;
+}, purposeRef: string): MemoryContextProjectionV2;
+
+// @public (undocumented)
+export function projectMemoryContext(ctx: StpConnectorContext, purposeRef: string): MemoryContextProjectionV1 | MemoryContextProjectionV2;
 
 // @public (undocumented)
 export type PublicMemoryErrorCode = 'INVALID_SCHEMA' | 'INVALID_DIGEST' | 'UNAUTHORIZED' | 'AUTHORIZATION_EXPIRED' | 'AUTHORIZATION_REVOKED' | 'NOT_FOUND' | 'DIGEST_CONFLICT' | 'ILLEGAL_TRANSITION' | 'ALREADY_TERMINAL' | 'POLICY_UNAVAILABLE' | 'POLICY_STALE' | 'STALE_PAGE' | 'RANKING_UNAVAILABLE' | 'PROJECTION_STALE' | 'PROJECTION_OVERSIZED' | 'REGISTRY_VERSION_UNAVAILABLE' | 'CAPABILITY_UNAVAILABLE' | 'STORE_UNAVAILABLE' | 'FENCE_LOST' | 'CURSOR_GAP' | 'JOURNAL_CORRUPT' | 'BLOB_MISSING' | 'BACKUP_INVALID' | 'RESTORE_REFUSED' | 'MIGRATION_LEDGER_INVALID' | 'DEADLINE_EXCEEDED' | 'CANCELLED' | 'RESULT_TOO_LARGE' | 'RATE_LIMITED' | 'MUTATION_OUTCOME_UNKNOWN' | 'gate_failed';
@@ -664,6 +679,30 @@ export type SameKeyOutcome = {
 } | {
     decision: 'DIGEST_CONFLICT';
 };
+
+// @public
+export interface SessionContextBindingV1 {
+    // (undocumented)
+    readonly content_policy_digest?: Digest;
+    // (undocumented)
+    readonly derived_worktree_id: string;
+    // (undocumented)
+    readonly mandate_digest?: Digest;
+    // (undocumented)
+    readonly reader_content_authorized: boolean;
+    // (undocumented)
+    readonly reader_is_local: boolean;
+    // (undocumented)
+    readonly reader_model_ref?: string;
+    // (undocumented)
+    readonly role_ref?: string;
+    // (undocumented)
+    readonly session_pseudo_id: string;
+    // (undocumented)
+    readonly tenant_id: string;
+    // (undocumented)
+    readonly workspace_id: string;
+}
 
 // @public (undocumented)
 export function sha256HexBytes(bytes: Uint8Array): string;
@@ -781,7 +820,7 @@ export function utf8ByteLength(value: string): number;
 export function validateEffectiveInput(input: unknown): string[];
 
 // @public
-export function validateMemoryProjection(projection: MemoryContextProjectionV1): string[];
+export function validateMemoryProjection(projection: MemoryContextProjectionV1 | MemoryContextProjectionV2): string[];
 
 // @public
 export function validateMutationPreimage(preimage: unknown): string[];
@@ -797,10 +836,10 @@ export function verifyMemoryConfirmationContinuationV1(continuation: unknown, ex
 
 // Warnings were encountered during analysis:
 //
-// dist/memory/contracts.d.ts:115:5 - (ae-forgotten-export) The symbol "CandidatePayloadV2" needs to be exported by the entry point index.d.ts
-// dist/memory/contracts.d.ts:116:5 - (ae-forgotten-export) The symbol "EvidenceBundleV1" needs to be exported by the entry point index.d.ts
-// dist/memory/contracts.d.ts:127:5 - (ae-forgotten-export) The symbol "LifecycleEventAnchorV1" needs to be exported by the entry point index.d.ts
-// dist/memory/frozen-context.d.ts:139:9 - (ae-forgotten-export) The symbol "Cursor" needs to be exported by the entry point index.d.ts
+// dist/memory/contracts.d.ts:117:5 - (ae-forgotten-export) The symbol "CandidatePayloadV2" needs to be exported by the entry point index.d.ts
+// dist/memory/contracts.d.ts:118:5 - (ae-forgotten-export) The symbol "EvidenceBundleV1" needs to be exported by the entry point index.d.ts
+// dist/memory/contracts.d.ts:129:5 - (ae-forgotten-export) The symbol "LifecycleEventAnchorV1" needs to be exported by the entry point index.d.ts
+// dist/memory/frozen-context.d.ts:153:9 - (ae-forgotten-export) The symbol "Cursor" needs to be exported by the entry point index.d.ts
 // dist/runtime.d.ts:166:9 - (ae-forgotten-export) The symbol "AuthFreshnessPolicy" needs to be exported by the entry point index.d.ts
 // dist/runtime.d.ts:193:5 - (ae-forgotten-export) The symbol "AppMcpProviderManifest" needs to be exported by the entry point index.d.ts
 // dist/runtime.d.ts:194:5 - (ae-forgotten-export) The symbol "ConnectorTenantResolutionInput" needs to be exported by the entry point index.d.ts
