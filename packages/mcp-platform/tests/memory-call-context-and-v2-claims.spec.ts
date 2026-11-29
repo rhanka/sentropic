@@ -87,6 +87,7 @@ it("BridgeKernel forwards params._meta['sentropic.h2a.mandate'] on stdio and HTT
   expect.soft(stdio).not.toHaveProperty('headers');
   expect.soft(httpMetaOnly).toHaveProperty('meta', httpMeta);
   expect.soft(httpMetaOnly).not.toHaveProperty(['headers', headerName.toLowerCase()]);
+  expect.soft(Object.keys(httpBoth)).toEqual(['signal']);
   expect.soft(httpBoth).toHaveProperty('meta', httpMeta);
   expect.soft(httpBoth).toHaveProperty(['headers', headerName.toLowerCase()], pairedHeader);
   expect.soft(httpBoth).toHaveProperty(['headers', 'x-probe-trace'], 'transport-test');
