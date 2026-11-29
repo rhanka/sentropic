@@ -895,6 +895,29 @@ test('consumer contracts: API runtime changes select the complete integration se
   assert.equal(result.ok, true, result.problems.join('; '));
 });
 
+test('consumer contracts: mcp-broker changes verify against memory-l5-qualification in real ci.yml', () => {
+  const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
+  const workflowText = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  const filters = YAML.parse(jobs.changes.steps.find(step => step.id === 'filter').with.filters);
+  assert.ok(filters.memory_l5.includes('packages/mcp-broker/**'),
+    'memory_l5 filter must select packages/mcp-broker/**');
+  const l5Gate = jobs['memory-l5-qualification'].steps.map(step => step.run ?? '').join('\n');
+  assert.match(l5Gate, /\bmake memory-l5-gate\b/);
+  assert.match(makefile, /^memory-l5-gate:[\s\S]*?\btypecheck-mcp-broker\b[\s\S]*?\bmemory-l5-test\b/m);
+  assert.match(makefile, /^memory-l5-test:[\s\S]*?\btest-mcp-broker\b/m);
+  const result = verifyDispatch({ kind: 'root-lock-toolchain', slugs: ['mcp-broker'], boundaries,
+    workflow: ci, workflowText,
+    changes: { global: 'false', api: 'true', ui: 'true', memory_l5: 'true' },
+    event: 'pull_request', ref: 'refs/pull/1089/merge' });
+  assert.equal(result.ok, true, result.problems.join('; '));
+  const missing = verifyDispatch({ kind: 'root-lock-toolchain', slugs: ['mcp-broker'], boundaries,
+    workflow: ci, workflowText,
+    changes: { global: 'false', api: 'true', ui: 'true', memory_l5: 'false' },
+    event: 'pull_request', ref: 'refs/pull/1089/merge' });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.problems.some(problem => problem.includes('memory-l5-qualification') && problem.includes('not selected')));
+});
+
 test('consumer contracts: documentation-only PR agrees with real workflow dispatch', () => {
   const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
   const workflowText = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');

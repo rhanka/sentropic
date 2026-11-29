@@ -55,7 +55,8 @@ test('should load 44 inventoried components with owning validations', () => {
   assert.deepEqual([...kinds].sort(), ['app', 'library']);
   const missing = boundaries.components.filter((row) => row.validation === null).map((row) => row.slug);
   assert.ok(missing.includes('ubo-contracts'), 'ubo-contracts must stay listed as missing');
-  assert.ok(missing.includes('mcp-broker'), 'mcp-broker must stay listed as missing');
+  assert.ok(!missing.includes('mcp-broker'), 'mcp-broker must carry its owning validation');
+  assert.equal(boundaries.components.find((row) => row.slug === 'mcp-broker')?.validation, 'memory-l5-qualification');
   assert.ok(missing.length >= 10, `expected the unvalidated tail, got ${missing.length}`);
 });
 
@@ -148,6 +149,8 @@ test('should reject an unknown change kind and missing boundaries', () => {
 test('should fail closed when a boundary package lacks a contract test', () => {
   const verdict = selectConsumers({ kind: 'additive', slugs: ['mcp-broker'], boundaries });
   assert.equal(verdict.selection, 'full', 'a package without a contract cannot take the fast path');
+  assert.ok(jobs(verdict).includes('memory-l5-qualification'),
+    'full selection must retain mcp-broker owning validation');
 });
 
 test('should prove dispatch on a synthetic workflow when every required consumer is selected', () => {
@@ -216,17 +219,24 @@ test('should fail tuple proof only for selections that omit consumer work', () =
 test('should fail closed when an affected package owns no validation or contract', () => {
   const workflow = { jobs: {
     changes: {},
-    'ci-gate': { needs: ['validate-comments'] },
+    'ci-gate': { needs: ['validate-comments', 'memory-l5-qualification'] },
     'validate-comments': { if: "needs.changes.outputs.comments == 'true'" },
+    'memory-l5-qualification': { if: "needs.changes.outputs.memory_l5 == 'true'" },
   } };
-  const verdict = verifyDispatch({ kind: 'breaking', slugs: ['mcp-broker'], boundaries,
-    workflow, workflowText: '', changes: { mcp_broker: 'true' } });
+  const verdict = verifyDispatch({ kind: 'breaking', slugs: ['mcp-connector-slack'], boundaries,
+    workflow, workflowText: '', changes: { mcp_connector_slack: 'true' } });
   assert.equal(verdict.ok, false);
-  assert.ok(verdict.problems.some((row) => row.includes('no owning validation for mcp-broker')));
-  const covered = verifyDispatch({ kind: 'breaking', slugs: ['comments'], boundaries,
-    workflow, workflowText: '', changes: { comments: 'true' } });
-  assert.ok(!covered.problems.some((row) => row.includes('no owning validation')),
-    JSON.stringify(covered.problems));
+  assert.ok(verdict.problems.some((row) => row.includes('no owning validation for mcp-connector-slack')));
+  for (const [slug, changes] of [['comments', { comments: 'true' }], ['mcp-broker', { memory_l5: 'true' }]]) {
+    const covered = verifyDispatch({ kind: 'breaking', slugs: [slug], boundaries,
+      workflow, workflowText: '', changes });
+    assert.ok(!covered.problems.some((row) => row.includes('no owning validation')),
+      `${slug}: ${JSON.stringify(covered.problems)}`);
+  }
+  const unselected = verifyDispatch({ kind: 'breaking', slugs: ['mcp-broker'], boundaries,
+    workflow, workflowText: '', changes: { memory_l5: 'false' } });
+  assert.equal(unselected.ok, false);
+  assert.ok(unselected.problems.some((row) => row.includes('memory-l5-qualification') && row.includes('not selected')));
 });
 
 test('should carry the workflow-visible lane on every boundary contract', () => {
@@ -280,9 +290,11 @@ test('should reject omission claims outside tuple-gated boundaries and missing w
   assert.ok(missing.problems.some((row) => row.includes('workflow is missing')));
 });
 
-test('should keep owning validations for chat-core, the gateway host, and ubo-contracts', () => {
+test('should keep owning validations for chat-core, the gateway host, mcp-broker, and ubo-contracts', () => {
   assert.equal(boundaries.owningValidations['chat-core'].make, 'test-pkg-chat-core');
   assert.equal(boundaries.owningValidations['llm-gateway-host'].make, 'test-llm-gateway-process');
+  assert.equal(boundaries.owningValidations['mcp-broker'].make, 'test-mcp-broker');
+  assert.equal(boundaries.owningValidations['mcp-broker'].job, 'memory-l5-qualification');
   assert.equal(boundaries.owningValidations['ubo-contracts'].test,
     'api/tests/object-registry/object-type-registry.test.ts');
   for (const file of ['api/tests/object-registry/object-type-registry.test.ts']) {
