@@ -11,7 +11,7 @@ export function projectVerifiedMemoryContext(ctx: StpConnectorContext, purposeRe
   const v2 = profile === MEMORY_WIRE_PROFILE_ID_V2;
   if (profile !== undefined && profile !== MEMORY_WIRE_PROFILE_ID && !v2) throw new Error('unknown memory wire profile');
   const b = host.binding;
-  const failures = validateBinding(b, host.expectedActiveGeneration, host.expectedPolicyEpoch, host.now, v2);
+  const { failures, sessionBinding } = validateBinding(b, host.expectedActiveGeneration, host.expectedPolicyEpoch, host.now, v2);
   if (failures.length) throw new Error(failures.join('; '));
   if (b.sub !== ctx.principal.sub || b.sub !== ctx.principal.claims.sub || b.tid !== ctx.principal.claims.tid ||
       b.tenant_id !== ctx.tenantRef || b.tenant_id !== ctx.principal.tenantRef ||
@@ -42,6 +42,7 @@ export function projectVerifiedMemoryContext(ctx: StpConnectorContext, purposeRe
   return {
     ...projection,
     verified_claims: { ...projection.verified_claims, claims: [...b.claims] },
+    ...(sessionBinding === undefined ? {} : { session_binding: sessionBinding }),
     ...(mandate === undefined ? {} : { h2a_mandate: mandate }),
   } satisfies MemoryContextProjectionV2;
 }

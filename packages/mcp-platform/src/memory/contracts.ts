@@ -29,6 +29,8 @@ export const H2A_CONTEXT_MANDATE_CLAIM = 'h2a_context_mandate';
 export const H2A_MANDATE_ROLES = ['PRINCIPAL', 'EXECUTIF', 'CONDUCTOR', 'AGENTS', 'CONTROL', 'MANDATAIRE'] as const;
 /** Memory tool-schema profile identifier (M2/M7). */
 export const MEMORY_TOOLS_PROFILE_ID = 'sentropic.engram.memory-tools/2020-12-v1';
+/** Tool-schema profile paired with the v2 wire profile. */
+export const MEMORY_TOOLS_PROFILE_ID_V2 = 'sentropic.engram.memory-tools/2020-12-v2';
 /** Memory mutation digest profile identifier (M5). */
 export const MEMORY_MUTATION_DIGEST_PROFILE_ID = 'sentropic.engram.memory-mutation/v1';
 /** Provider identifier for the Engram memory provider. */

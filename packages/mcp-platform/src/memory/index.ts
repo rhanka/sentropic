@@ -10,11 +10,13 @@
 
 export type { AppConnectorProviderAdapter, StpConnectorContext } from '../runtime.js';
 export type { ConfirmationContinuationDecisionV1, ExpectedConfirmationContinuationBindingV1, MemoryLogicalSessionReattachmentProofV1 } from './frozen-confirmation.js';
-export type { ChannelBindingKindV1, DelegationBindingV1, TrustedInvocationContextV1 } from './frozen-context.js';
+export type { ChannelBindingKindV1, DelegationBindingV1, SessionContextBindingV1, TrustedInvocationContextV1 } from './frozen-context.js';
 
 export {
   MEMORY_WIRE_PROFILE_ID,
+  MEMORY_WIRE_PROFILE_ID_V2,
   MEMORY_TOOLS_PROFILE_ID,
+  MEMORY_TOOLS_PROFILE_ID_V2,
   MEMORY_MUTATION_DIGEST_PROFILE_ID,
   MEMORY_PROVIDER_ID,
   MEMORY_CONNECTOR_ID,

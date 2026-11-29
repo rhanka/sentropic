@@ -1,7 +1,7 @@
 import type { StpConnectorContext } from '../runtime.js';
 import { H2A_CONTEXT_MANDATE_CLAIM, H2A_MANDATE_ROLES, isValidCursor, isValidDigest, isValidIdempotencyKey,
   isValidInstant, isValidOpaqueRef, utf8ByteLength } from './contracts.js';
-import type { DelegationBindingV1, MemoryInvocationBindingV1, VerifiedH2AMandateV1 } from './frozen-context.js';
+import type { DelegationBindingV1, MemoryInvocationBindingV1, SessionContextBindingV1, VerifiedH2AMandateV1 } from './frozen-context.js';
 import { canonicalMemoryJson } from './canonical-json.js';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -25,7 +25,27 @@ const KEYS = [...REF_FIELDS, 'claims', 'claims_provenance_receipt', 'tenant_memb
   'connector_id', 'selected_source_id', 'active_generation', 'policy_epoch', 'deadline_at', 'issued_at',
   'channel_binding', 'transport_scopes', 'idempotency_key', 'elicitation_ref', 'delegation',
   'neutral_credential', 'neutral_context_ref'];
-const V2_KEYS = [...KEYS, 'h2a_mandate'];
+const V2_KEYS = [...KEYS, 'h2a_mandate', 'session_binding'];
+const SESSION_REFS = ['tenant_id', 'workspace_id', 'derived_worktree_id', 'session_pseudo_id'] as const;
+const OPTIONAL_SESSION_REFS = ['role_ref', 'reader_model_ref'] as const;
+const SESSION_DIGESTS = ['mandate_digest', 'content_policy_digest'] as const;
+const READER_FLAGS = ['reader_is_local', 'reader_content_authorized'] as const;
+const SESSION_KEYS = [...SESSION_REFS, ...OPTIONAL_SESSION_REFS, ...SESSION_DIGESTS, ...READER_FLAGS];
+
+function validatedSessionBinding(binding: MemoryInvocationBindingV1): SessionContextBindingV1 | undefined {
+  const value = binding.session_binding;
+  if (!closed(value, SESSION_KEYS)) return undefined;
+  const fields = Object.values(Object.getOwnPropertyDescriptors(value));
+  if (!fields.every(field => field.enumerable && Object.hasOwn(field, 'value'))) return undefined;
+  const session = { ...value };
+  if (session.tenant_id !== binding.tenant_id ||
+      (binding.workspace_id !== undefined && session.workspace_id !== binding.workspace_id)) return undefined;
+  if (!SESSION_REFS.every(key => Object.hasOwn(session, key) && isValidOpaqueRef(session[key])) ||
+      !READER_FLAGS.every(key => Object.hasOwn(session, key) && typeof session[key] === 'boolean') ||
+      !OPTIONAL_SESSION_REFS.every(key => !Object.hasOwn(session, key) || isValidOpaqueRef(session[key])) ||
+      !SESSION_DIGESTS.every(key => !Object.hasOwn(session, key) || isValidDigest(session[key]))) return undefined;
+  return session;
+}
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
@@ -81,10 +101,16 @@ export function projectVerifiedMandate(
 }
 
 /** Validate the closed A03 record against independently supplied current host state. */
-export function validateBinding(value: unknown, generation: string, epoch: string, now: string, v2 = false): string[] {
-  if (!closed(value, v2 ? V2_KEYS : KEYS)) return ['binding: expected closed host record'];
+export function validateBinding(value: unknown, generation: string, epoch: string, now: string, v2 = false):
+    { failures: string[]; sessionBinding?: SessionContextBindingV1 } {
+  if (!closed(value, v2 ? V2_KEYS : KEYS)) return { failures: ['binding: expected closed host record'] };
   const b = value as unknown as MemoryInvocationBindingV1;
   const failures: string[] = [];
+  let sessionBinding: SessionContextBindingV1 | undefined;
+  if (Object.hasOwn(b, 'session_binding')) {
+    sessionBinding = validatedSessionBinding(b);
+    if (sessionBinding === undefined) failures.push('binding.session_binding: invalid session binding');
+  }
   for (const key of REF_FIELDS) if (!isValidOpaqueRef(b[key])) failures.push(`binding.${key}: invalid reference`);
   for (const key of ['claims_provenance_receipt', 'tenant_membership_receipt', 'connection_proof_digest'] as const) {
     if (!isValidDigest(b[key])) failures.push(`binding.${key}: invalid receipt`);
@@ -112,5 +138,5 @@ export function validateBinding(value: unknown, generation: string, epoch: strin
       Date.parse(now) >= Date.parse(b.deadline_at) || Date.parse(b.deadline_at) - Date.parse(b.issued_at) > 30000) failures.push('binding.lifecycle: invalid interval');
   if (b.delegation !== undefined && (!validDelegation(b.delegation, now) || b.delegation.delegate_principal_id !== b.principal_id)) failures.push('binding.delegation: invalid');
   if (b.audit_id === 'audit_mcp_l0_default') failures.push('binding.audit_id: synthetic');
-  return failures;
+  return { failures, sessionBinding };
 }
