@@ -124,6 +124,13 @@ it('the v2 projection carries the verified claims and the optional h2a_mandate',
   expect(withoutMandate.verified_claims).toHaveProperty('claims', ordinary);
   expect(withoutMandate).not.toHaveProperty('h2a_mandate');
 
+  const captureMandate = { ...mandate, rights: ['memory:capture'] };
+  const captureHost = v2Host(ordinary, undefined, structuredClone(captureMandate));
+  const captureProjection = projectMemoryContext(captureHost, 'purpose-1');
+  expect(captureProjection.verified_claims).toHaveProperty('claims', ordinary);
+  expect(captureProjection).not.toHaveProperty('h2a_mandate');
+  expect(captureHost.h2aMandate).toStrictEqual(captureMandate);
+
   const claimed = [...ordinary, mandateClaim];
   const bound = structuredClone(mandate);
   const verified = structuredClone(mandate);
@@ -142,6 +149,8 @@ it('the v2 projection carries the verified claims and the optional h2a_mandate',
   const withClaim = [...ordinary, mandateClaim];
   const wrongRight = { ...mandate, rights: ['memory:read'] };
   const extraKey = { ...mandate, unverified: true };
+  const expired = { ...mandate, expiresAt: ctx.memory.now };
+  const wrongAlgorithm = { ...mandate, signatures: [{ ...mandate.signatures[0], alg: 'rsa' }] };
   const principalOnly = v2Host(ordinary);
   Object.assign(principalOnly.principal.claims, { [mandateClaim]: true });
   const missingPrincipalClaim = v2Host(withClaim, mandate, mandate);
@@ -151,7 +160,11 @@ it('the v2 projection carries the verified claims and the optional h2a_mandate',
     v2Host(withClaim, mandate), v2Host(withClaim, undefined, mandate),
     v2Host(withClaim, mandate, { ...mandate, mandateId: 'different' }),
     v2Host(withClaim, wrongRight, wrongRight), v2Host(withClaim, extraKey, extraKey),
-    principalOnly, missingPrincipalClaim,
+    principalOnly, missingPrincipalClaim, v2Host(ordinary, undefined, mandate),
+    { ...v2Host(ordinary), memoryWireProfileId: 'sentropic.engram.memory-wire/v0' as never },
+    v2Host(withClaim, expired, expired), v2Host(withClaim, wrongAlgorithm, wrongAlgorithm),
+    v2Host(ordinary, undefined, { ...captureMandate, signatures: [] }),
+    v2Host(ordinary, undefined, { ...captureMandate, rights: [] }),
   ]) {
     expect(() => projectMemoryContext(invalid, 'purpose-1')).toThrow(MemoryTrustedContextError);
   }
