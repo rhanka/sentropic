@@ -1,22 +1,28 @@
-# 6A-S0a-B — v2 projection through the broker
+# SJ-7a — The binding in the v2 projection
 
 ## Objective
 
-- [ ] Verify that the provider receives the complete v2 memory projection and that the compiled memory tool requires exactly the `sub` and `tid` claims.
+- [ ] Carry a closed, optional `SessionContextBindingV1` from the verified host binding into the v2 memory projection. Expose the binding type and both v2 profile identifiers through `@sentropic/mcp-platform/memory`.
 
 ## Scope / Guardrails
 
-- [x] Build row 16 in `tmp/sj-row16` on `feat/sj-row16-broker-v2`, stacked on row 15b at `d8c637f29b`.
-- [x] Limit this component to six allowed paths and 150 lines of non-test code. Use the plan's `V-S` and `V-S-P1` verification sets.
-- [ ] Confirm the four planned changes against the parent after integration of `BRANCH.md`, `packages/mcp-broker/tests/memory-v2-projection.spec.ts`, `packages/mcp-broker/package.json` and `package-lock.json`.
+- [x] Build in `tmp/sj-row17` on `feat/sj-row17-session-binding`, stacked on rows 15, 15b and 16. The row 16 parent is `0454a648f59086518ab49e57b655c20f76df6f0b`.
+- [x] Follow plan/10 row 17 and SJ §12 block C. Limit the component to the 12 allowed paths below and at most 150 lines of non-test code. Use verification sets `V-S` and `V-S-P1`.
+- [ ] Confirm 10 expected changed paths against the parent after integration. They are the six source files, frozen inventory, memory API report, test and branch file listed below.
 
 ## Branch Scope Boundaries (MANDATORY)
 
 - [x] **Allowed Paths (implementation scope)**
-  - [x] `packages/mcp-broker/src/memory/compiled-dispatch.ts`
-  - [x] `packages/mcp-broker/src/memory/context-projection.ts`
-  - [x] `packages/mcp-broker/package.json`
-  - [x] `packages/mcp-broker/tests/memory-v2-projection.spec.ts`
+  - [x] `packages/mcp-platform/src/memory/contracts.ts`
+  - [x] `packages/mcp-platform/src/memory/frozen-context.ts`
+  - [x] `packages/mcp-platform/src/memory/context-projection.ts`
+  - [x] `packages/mcp-platform/src/memory/context-validation.ts`
+  - [x] `packages/mcp-platform/src/memory/invocation-context.ts`
+  - [x] `packages/mcp-platform/src/memory/index.ts`
+  - [x] `tools/memory-mcp-l5/exports-v1.json`
+  - [x] `packages/mcp-platform/etc/mcp-platform-memory.api.md`
+  - [x] `packages/mcp-platform/tests/memory-session-binding-v2.spec.ts`
+  - [x] `packages/mcp-platform/package.json`
   - [x] `package-lock.json`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**
@@ -30,33 +36,35 @@
 
 ## Feedback Loop
 
-- [x] Apply the conductor's fallback for S6A:745 and retain `"private": true`. A changed public broker enters the blocking manifest check and lacks the required `pack-mcp-broker` target. [Pack inventory](scripts/ci/publishable-manifests.mjs#L37) · [Blocking check](scripts/ci/publishable-manifests.mjs#L812)
-- [x] Conductor decision (29/11): no broker version bump. The broker stays private and the row changes no source file (GUARD row per plan/10 Row 16), so the bump rule does not apply; row 17b qualifies the broker archive (PD-26). The platform range `^0.4.2` admits `0.4.3` (SJ:668 t5).
-- [x] No scope exception requested.
+- [x] Row 15 already bumped the platform from `0.4.2` to `0.4.3`. The CI job `enforce-package-bump` compares the PR head version with its merge base. This single unpublished stack meets the rule with the row 15 bump.
+- [ ] If regeneration produces persistent root API report drift, split the report/export companion as required by plan/10 row 17 before acceptance.
 
 ## AI Flaky tests
 
-- [x] Use the deterministic host fixture, compiled dispatch and an in-process provider spy.
+- [x] Use the deterministic host fixture, linked in-memory SDK transports and local package manifests.
 
 ## Orchestration Mode (AI-selected)
 
-- [x] **Mono-branch** for row 16. The conductor runs the gates, commits the tests first and integrates the separately reviewed component in the single P1 stack PR under PD-26.
+- [x] One reviewed component in the P1 stack. The conductor executes RED on the row 16 parent before applying the replacement files, runs GREEN, and records the results and commits.
 
 ## UAT Management (in orchestration context)
 
-- [ ] Qualify both archives on the row 17b head with the final platform dependency and committed lock in the P1 gate.
+- [ ] Refresh the cluster-mesh packaging fixture on the final platform bytes in row 17a.
+- [ ] Under PD-26, row 17b integrates the component scopes, re-pins and qualifies both archives on the final stack head before the single P1 PR merges.
 
 ## Plan / Todo (lot-based)
 
-- [x] **Lot 0 — Confirm the receiving base**
-  - [x] Trace the row 15b host profile through the platform projector, broker selection and provider invocation against S6A:745 and SJ:668 t5.
-- [ ] **Lot 1 — Guard the broker and prepare its manifest**
-  - [x] Write the named GUARD and its mandate-dropping dispatch mutation in `packages/mcp-broker/tests/memory-v2-projection.spec.ts`.
-  - [x] Parent result at d8c637f29b: GUARD 2/2 passed (make test-mcp-broker SCOPE=tests/memory-v2-projection.spec.ts ENV=test-mcp-broker). Mutation (claims check disabled in compiled-dispatch.ts:192): GUARD failed, 1 failed / 1 passed, exit 2; file restored.
-  - [x] No package or lockfile change (GUARD row).
-- [ ] **Lot 2 — Run the row 16 gate**
-  - [ ] `make scope-check ENV=test-mcp-broker`
-  - [ ] `make test-mcp-broker SCOPE="tests/memory-v2-projection.spec.ts" ENV=test-mcp-broker`
-  - [ ] `make typecheck-mcp-broker ENV=test-mcp-broker`
-  - [ ] `make memory-l5-lint ENV=test-mcp-broker`
-  - [ ] `make check-no-python ENV=test-mcp-broker`
+- [x] **Lot 0 — Define the receiving contract**
+  - [x] Record the parent and scope. Write the five named cases from plan/10 row 17 in `packages/mcp-platform/tests/memory-session-binding-v2.spec.ts`.
+- [ ] **Lot 1 — Verify RED and implement the contract**
+  - [ ] Capture the parent result for all five cases. The new binding and v2 exports are the expected failures.
+  - [ ] Integrate the v2-only session field, validate its closed shape, and qualify the named exports against the inventory and generated report.
+- [ ] **Lot 2 — Run the row 17 gate**
+  - [ ] `make scope-check ENV=test-mcp-platform`
+  - [ ] `make api-extract-mcp-platform API_EXTRACT_LOCAL=1 ENV=test-mcp-platform`
+  - [ ] `make test-mcp-platform SCOPE="tests/memory-session-binding-v2.spec.ts" ENV=test-mcp-platform`
+  - [ ] `make typecheck ENV=test-typecheck`
+  - [ ] `make api-extract-mcp-platform ENV=test-mcp-platform`
+  - [ ] `make memory-l5-lint ENV=test-mcp-platform`
+  - [ ] `make pack-mcp-platform ENV=test-mcp-platform`
+  - [ ] `make check-no-python ENV=test-mcp-platform`
