@@ -24,7 +24,7 @@
     { "slug": "llm-mesh", "kind": "library", "validation": "validate-llm-mesh" },
     { "slug": "local-scheduler", "kind": "library", "validation": "validate-local-scheduler" },
     { "slug": "mcp-auth", "kind": "library", "validation": "validate-mcp-auth" },
-    { "slug": "mcp-broker", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
+    { "slug": "mcp-broker", "kind": "library", "validation": "memory-l5-qualification", "note": "private P1 broker; memory-l5-qualification runs typecheck-mcp-broker, build-mcp-broker, memory-l5-lint, and test-mcp-broker SCOPE=tests" },
     { "slug": "mcp-connector-airtable", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-connector-dropbox", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-connector-gmail", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
@@ -81,6 +81,7 @@
   "owningValidations": {
     "chat-core": { "make": "test-pkg-chat-core", "job": "validate-chat-core", "note": "runtime unit tests retained in the validate step" },
     "llm-gateway-host": { "make": "test-llm-gateway-process", "job": "validate-llm-gateway", "note": "wired by BR-83 into validate-llm-gateway; previously only gateway-check ran" },
+    "mcp-broker": { "make": "test-mcp-broker", "job": "memory-l5-qualification", "note": "private P1 broker; memory-l5-gate executes typecheck-mcp-broker, build-mcp-broker, memory-l5-lint, and test-mcp-broker SCOPE=tests" },
     "ubo-contracts": { "test": "api/tests/object-registry/object-type-registry.test.ts", "job": "test-api-unit-integration", "note": "delegated package test script is not passing evidence" }
   },
   "sharedAssets": [
