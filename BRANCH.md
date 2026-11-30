@@ -62,7 +62,7 @@ Expose owner/node pane read routes for empty-owner discovery, validated node tre
   - [x] GREEN: node-provider/tree services, tree route
   - [x] Lot gate: make test-api-unit SCOPE=tests/unit/pane-tree.test.ts ENV=test-chatui-pane-api
 - [ ] **Lot 8 — Decisions/Tracking read by exact attribution**
-  - [ ] RED: api/tests/unit/pane-activity.test.ts
+  - [x] RED: api/tests/unit/pane-activity.test.ts
   - [ ] GREEN: activity/track-provider services, activity route
   - [ ] Lot gate: make test-api-unit SCOPE=tests/unit/pane-activity.test.ts ENV=test-chatui-pane-api
 - [ ] **Merge prep — delete BRANCH.md, push, open PR**
