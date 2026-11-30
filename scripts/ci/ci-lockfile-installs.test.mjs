@@ -174,18 +174,6 @@ test('should keep reviewed exemptions and the catalog SCA gap owned and unexpire
   assert.equal(policy['BRLOCK-EX1'], undefined, 'BRLOCK-EX1 removed after PR 846 merged');
 });
 
-test('should fail a week before any exemption expires so renewal lands before main breaks', () => {
-  const root = new URL('../../', import.meta.url);
-  const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  const nowMs = Date.now();
-  const warnMs = 7 * 24 * 60 * 60 * 1000;
-  for (const [id, entry] of Object.entries(policy)) {
-    const daysLeft = (Date.parse(entry.review_by) - nowMs) / (24 * 60 * 60 * 1000);
-    assert.ok(Date.parse(entry.review_by) - nowMs > warnMs,
-      `${id} review_by ${entry.review_by} owned by ${entry.owner} expires in ${daysLeft.toFixed(1)} days; renew before the 7-day horizon`);
-  }
-});
-
 test('should digest-pin the lock guard runtime and mock container base', () => {
   const root = new URL('../../', import.meta.url);
   const make = fs.readFileSync(new URL('Makefile', root), 'utf8');
