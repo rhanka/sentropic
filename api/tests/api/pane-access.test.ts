@@ -276,10 +276,9 @@ describe('pane tenant authorization binding', () => {
   const tenantPorts = {
     isApprovedMember: async (_userId: string, tenantId: string) => tenantId === 't-ok' || tenantId === 't-noworkspace' || tenantId === 't-off',
     findTenant: async (tenantId: string) => tenantId === 't-off' ? { status: 'suspended' } : tenantId === 't-unknown' ? null : { status: 'active' },
-    listUserWorkspaceTenants: async (_userId: string) => ['t-ok', 't-off'],
   };
 
-  it('binds tenant access to approved membership, active status and workspace membership', async () => {
+  it('binds tenant access to approved membership and active status only', async () => {
     const product = await import('../../src/services/pane/product') as unknown as {
       isTenantBindingAuthorized: (userId: string, tenantId: string, ports: unknown) => Promise<boolean>;
     };
@@ -288,7 +287,7 @@ describe('pane tenant authorization binding', () => {
     expect(await product.isTenantBindingAuthorized('u1', 't-pending', tenantPorts)).toBe(false);
     expect(await product.isTenantBindingAuthorized('u1', 't-off', tenantPorts)).toBe(false);
     expect(await product.isTenantBindingAuthorized('u1', 't-unknown', tenantPorts)).toBe(false);
-    expect(await product.isTenantBindingAuthorized('u1', 't-noworkspace', tenantPorts)).toBe(false);
+    expect(await product.isTenantBindingAuthorized('u1', 't-noworkspace', tenantPorts)).toBe(true);
   });
 
   it('authorizes tenants without requiring a workspace membership', async () => {
