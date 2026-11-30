@@ -55,10 +55,10 @@ Accept only non-systematic provider/network nondeterminism as `flaky accepted`. 
   - [x] RED: `packages/chat-ui/tests/pane-r4.test.ts` fails on missing `src/pane/types.ts`
   - [x] Add `spec/fixtures/chat-pane/r4.json`, `packages/chat-ui/src/pane/types.ts`
   - [x] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
-- [ ] **Lot 2 — Scope/tab/fold state independent of session and placement**
-  - [ ] RED: `packages/chat-ui/tests/pane-state.test.ts` fails on missing `src/pane/state.ts`
-  - [ ] Add `packages/chat-ui/src/pane/state.ts`
-  - [ ] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
+- [x] **Lot 2 — Scope/tab/fold state independent of session and placement** (88 lines, gate green 544 tests)
+  - [x] RED: `packages/chat-ui/tests/pane-state.test.ts` fails on missing `src/pane/state.ts`
+  - [x] Add `packages/chat-ui/src/pane/state.ts`
+  - [x] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
 - [ ] **Lot 3 — Stale reads and answer receipts**
   - [ ] RED: `packages/chat-ui/tests/pane-requests.test.ts` fails on missing `src/pane/requests.ts`
   - [ ] Add `packages/chat-ui/src/pane/requests.ts`, extend `src/pane/state.ts`
