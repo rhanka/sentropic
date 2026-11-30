@@ -21,14 +21,56 @@ const stubAuthenticate: MiddlewareHandler = async (context, next) => {
 
 const refusingAuthenticate: MiddlewareHandler = async (context) => context.json({ error: 'Authentication required' }, 401);
 
-const stubNode: PaneNodeRecord = {
+const ULID_A = '01J0000000000000000000001';
+const ULID_B = '01J0000000000000000000002';
+
+const fullPortfolioA = {
+  schemaVersion: 1,
+  id: ULID_A,
+  name: 'Transverse',
+  title: 'Transverse',
+  owner: { iss: 'sentropic', sub: 'owner-sub-1' },
+  nodeId: 'node-1',
+  revision: 'rev-1',
+  members: [{ tenantId: 'tenant-allowed', workspaceId: 'ws-a', home: true, status: 'active' }],
+  managers: [],
+  open: true,
+  permanent: false,
+  order: 0,
+};
+
+const fullPortfolioB = {
+  schemaVersion: 1,
+  id: ULID_B,
+  name: 'Second',
+  title: 'Second',
+  owner: { iss: 'sentropic', sub: 'owner-sub-1' },
+  nodeId: 'node-1',
+  revision: 'rev-1',
+  members: [{ tenantId: 'tenant-allowed', workspaceId: 'ws-b', home: true, status: 'active' }],
+  managers: [],
+  open: true,
+  permanent: false,
+  order: 1,
+};
+
+const stubNode = {
   nodeId: 'node-1',
   tenantId: 'tenant-allowed',
   revision: 'rev-1',
-  portfolios: [{ id: '01J0000000000000000000001', title: 'Transverse', open: true }],
-};
+  portfolios: [fullPortfolioA],
+} as unknown as PaneNodeRecord;
 
-const buildApp = (bindings: PaneNodeBinding[], nodes: PaneNodeRecord[], allowedTenants: string[]) => {
+const stubNodeTwoPortfolios = {
+  nodeId: 'node-1',
+  tenantId: 'tenant-allowed',
+  revision: 'rev-1',
+  portfolios: [fullPortfolioA, fullPortfolioB],
+} as unknown as PaneNodeRecord;
+
+const allowAllTreePorts = { roles: { declaredConductor: () => null, registryRole: () => null }, revokedRefs: new Set<string>(), isMemberAuthorized: async () => true };
+
+const buildApp = (bindings: PaneNodeBinding[], nodes: PaneNodeRecord[], allowedTenants: string[], treePorts = allowAllTreePorts) => {
   const module = createPaneNamespaceModule({
     authenticate: stubAuthenticate,
     deps: {
@@ -36,6 +78,7 @@ const buildApp = (bindings: PaneNodeBinding[], nodes: PaneNodeRecord[], allowedT
       readNode: async (_owner, nodeId) => nodes.find((node) => node.nodeId === nodeId) ?? null,
       isTenantAuthorized: async (_owner, tenantId) => allowedTenants.includes(tenantId),
     },
+    treePorts,
   });
   const app = new Hono();
   app.route('/', module.createRouter());
@@ -85,7 +128,90 @@ describe('pane node access', () => {
     const response = await app.request('/nodes/node-1?workspace_id=forged-workspace');
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      node: { nodeId: 'node-1', visibilityRevision: 'rev-1', portfolios: stubNode.portfolios },
+      node: { nodeId: 'node-1', visibilityRevision: 'rev-1', portfolios: [{ id: ULID_A, title: 'Transverse', open: true }] },
     });
+  });
+
+  it('projects node headers without the unfiltered member and manager slices', async () => {
+    const app = buildApp([{ nodeId: 'node-1', tenantId: 'tenant-allowed' }], [stubNodeTwoPortfolios], ['tenant-allowed']);
+    const response = await app.request('/nodes/node-1');
+    expect(response.status).toBe(200);
+    const body = await response.json() as { node: { portfolios: unknown[] } };
+    expect(body.node.portfolios).toEqual([
+      { id: ULID_A, title: 'Transverse', open: true },
+      { id: ULID_B, title: 'Second', open: true },
+    ]);
+    expect(JSON.stringify(body)).not.toContain('members');
+    expect(JSON.stringify(body)).not.toContain('managers');
+  });
+
+  it('filters node headers and tree branches by authorized workspace membership', async () => {
+    const denied: typeof allowAllTreePorts = {
+      ...allowAllTreePorts,
+      isMemberAuthorized: async (_tenantId, workspaceId) => workspaceId === 'ws-a',
+    };
+    const app = buildApp([{ nodeId: 'node-1', tenantId: 'tenant-allowed' }], [stubNodeTwoPortfolios], ['tenant-allowed'], denied);
+    const header = await app.request('/nodes/node-1');
+    expect(header.status).toBe(200);
+    expect((await header.json() as { node: { portfolios: Array<{ id: string }> } }).node.portfolios.map((item) => item.id)).toEqual([ULID_A]);
+    const branch = await app.request(`/nodes/node-1/tree?scope=portfolio/${ULID_A}`);
+    expect(branch.status).toBe(200);
+    const forbidden = await app.request(`/nodes/node-1/tree?scope=portfolio/${ULID_B}`);
+    expect(forbidden.status).toBe(404);
+  });
+});
+
+describe('pane unbound source', () => {
+  it('refuses discovery and node reads explicitly while the product source is unbound', async () => {
+    const module = createPaneNamespaceModule({ authenticate: stubAuthenticate });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const discovery = await app.request('/nodes');
+    expect(discovery.status).toBe(503);
+    expect(await discovery.json()).toEqual({ error: 'pane_source_unavailable' });
+    const node = await app.request('/nodes/node-1');
+    expect(node.status).toBe(503);
+  });
+});
+
+describe('pane tenant authorization binding', () => {
+  const tenantPorts = {
+    isApprovedMember: async (_userId: string, tenantId: string) => tenantId === 't-ok' || tenantId === 't-noworkspace' || tenantId === 't-off',
+    findTenant: async (tenantId: string) => tenantId === 't-off' ? { status: 'suspended' } : tenantId === 't-unknown' ? null : { status: 'active' },
+    listUserWorkspaceTenants: async (_userId: string) => ['t-ok', 't-off'],
+  };
+
+  it('binds tenant access to approved membership, active status and workspace membership', async () => {
+    const product = await import('../../src/services/pane/product') as unknown as {
+      isTenantBindingAuthorized: (userId: string, tenantId: string, ports: unknown) => Promise<boolean>;
+    };
+    expect(typeof product.isTenantBindingAuthorized).toBe('function');
+    expect(await product.isTenantBindingAuthorized('u1', 't-ok', tenantPorts)).toBe(true);
+    expect(await product.isTenantBindingAuthorized('u1', 't-pending', tenantPorts)).toBe(false);
+    expect(await product.isTenantBindingAuthorized('u1', 't-off', tenantPorts)).toBe(false);
+    expect(await product.isTenantBindingAuthorized('u1', 't-unknown', tenantPorts)).toBe(false);
+    expect(await product.isTenantBindingAuthorized('u1', 't-noworkspace', tenantPorts)).toBe(false);
+  });
+
+  it('binds member access to tenant approval, workspace binding and the hidden-workspace rule', async () => {
+    const routes = await import('../../src/routes/pane') as unknown as {
+      isMemberBindingAuthorized: (userId: string, tenantId: string, workspaceId: string, ports: unknown) => Promise<boolean>;
+    };
+    expect(typeof routes.isMemberBindingAuthorized).toBe('function');
+    const memberPorts = {
+      isApprovedMember: async (_userId: string, tenantId: string) => tenantId !== 't-pending',
+      findTenant: async (tenantId: string) => tenantId === 't-off' ? { status: 'suspended' } : { status: 'active' },
+      findWorkspace: async (workspaceId: string) => workspaceId === 'ws-elsewhere' ? { tenantId: 't-other' } : workspaceId === 'ws-missing' ? null : { tenantId: 't-ok' },
+      getRole: async (_userId: string, workspaceId: string) => workspaceId === 'ws-norole' ? null : workspaceId === 'ws-hidden' ? 'editor' : workspaceId === 'ws-hidden-admin' ? 'admin' : 'editor',
+      isHidden: async (workspaceId: string) => workspaceId === 'ws-hidden' || workspaceId === 'ws-hidden-admin',
+    };
+    expect(await routes.isMemberBindingAuthorized('u1', 't-ok', 'ws-a', memberPorts)).toBe(true);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-pending', 'ws-a', memberPorts)).toBe(false);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-off', 'ws-a', memberPorts)).toBe(false);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-ok', 'ws-elsewhere', memberPorts)).toBe(false);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-ok', 'ws-missing', memberPorts)).toBe(false);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-ok', 'ws-norole', memberPorts)).toBe(false);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-ok', 'ws-hidden', memberPorts)).toBe(false);
+    expect(await routes.isMemberBindingAuthorized('u1', 't-ok', 'ws-hidden-admin', memberPorts)).toBe(true);
   });
 });
