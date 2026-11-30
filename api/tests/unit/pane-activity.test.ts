@@ -9,12 +9,12 @@ import type { AuthUser } from '../../src/middleware/auth';
 const decisionSource = {
   listDecisions: async (input: { tenantId: string; workspaceId: string }) => {
     if (input.workspaceId === 'ws-other') {
-      return [{ authority: 'track', ref: 'd-shared', title: 'Shared', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null }];
+      return [{ authority: 'track', ref: 'd-shared', title: 'Shared', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null }];
     }
     return [
-      { authority: 'track', ref: 'd1', title: 'Valider', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', revision: 'r3', impact: 'blocking' as const, options: ['Yes', 'No'], portfolioId: null },
-      { authority: 'track', ref: 'd-shared', title: 'Shared', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null },
-      { authority: 'track', ref: 'd-hom', title: 'Other', tenantId: 't2', workspaceId: 'ws-x', agentRef: 'conductor-1', revision: 'r1', impact: 'awaited' as const, options: ['Yes'], portfolioId: null },
+      { authority: 'track', ref: 'd1', title: 'Valider', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: null, revision: 'r3', impact: 'blocking' as const, options: ['Yes', 'No'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null },
+      { authority: 'track', ref: 'd-shared', title: 'Shared', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null },
+      { authority: 'track', ref: 'd-hom', title: 'Other', tenantId: 't2', workspaceId: 'ws-x', agentRef: 'conductor-1', assignmentRef: null, revision: 'r1', impact: 'awaited' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null },
     ];
   },
 };
@@ -173,12 +173,12 @@ describe('pane activity scope authorization and coverage', () => {
   it('tenant-checks portfolio-level rows and refuses null-workspace rows without a grant', async () => {
     const source = {
       listDecisions: async () => [
-        { authority: 'track', ref: 'd-foreign', title: 'Foreign', tenantId: 't-evil', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
-        { authority: 'track', ref: 'd-local', title: 'Local', tenantId: 't1', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
+        { authority: 'track', ref: 'd-foreign', title: 'Foreign', tenantId: 't-evil', workspaceId: null, agentRef: null, assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1', answerForm: 'choice' as const, dossierLink: null },
+        { authority: 'track', ref: 'd-local', title: 'Local', tenantId: 't1', workspaceId: null, agentRef: null, assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1', answerForm: 'choice' as const, dossierLink: null },
       ],
       listPortfolioDecisions: async () => [
-        { authority: 'track', ref: 'd-foreign', title: 'Foreign', tenantId: 't-evil', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
-        { authority: 'track', ref: 'd-local', title: 'Local', tenantId: 't1', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
+        { authority: 'track', ref: 'd-foreign', title: 'Foreign', tenantId: 't-evil', workspaceId: null, agentRef: null, assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1', answerForm: 'choice' as const, dossierLink: null },
+        { authority: 'track', ref: 'd-local', title: 'Local', tenantId: 't1', workspaceId: null, agentRef: null, assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1', answerForm: 'choice' as const, dossierLink: null },
       ],
     };
     const portfolio = await readActivity({
@@ -239,7 +239,7 @@ describe('pane activity scope authorization and coverage', () => {
     const source = {
       listDecisions: async () => [],
       listPortfolioDecisions: async (input: { portfolioId: string }) => input.portfolioId === 'p1' ? [
-        { authority: 'track', ref: 'd-portfolio', title: 'Portfolio', tenantId: 't1', workspaceId: null, agentRef: null, revision: 'r1', impact: 'awaited' as const, options: ['Yes'], portfolioId: 'p1' },
+        { authority: 'track', ref: 'd-portfolio', title: 'Portfolio', tenantId: 't1', workspaceId: null, agentRef: null, assignmentRef: null, revision: 'r1', impact: 'awaited' as const, options: ['Yes'], portfolioId: 'p1', answerForm: 'none' as const, dossierLink: 'dossier:track/d-portfolio' },
       ] : [],
     };
     const result = await readActivity({
