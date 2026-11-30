@@ -40,9 +40,9 @@ Build the chat-ui pane state model: frozen r4 identity/scope fixture, scope/tab/
 - **Fixes — PR #1096 REQUEST CHANGES (Wonder review)**
 - [ ] **Fix 1** — chat-ui minor bump under BRPANE-EX1
 - [x] **Fix 2** — workspace/portfolio matching through the shared attribution set (`also`); graphlm tests both tabs; also-only portfolio
-- [ ] **Fix 3** — conflicted answers retryable (conflict -> refresh -> resubmit -> committed)
+- [x] **Fix 3** — conflicted answers retryable (conflict -> refresh -> resubmit -> committed)
+- [x] **Fix 6** — unmatched receipts change no focus; revision folds principal/node/visibility; receipt-after-reselection test
 - [ ] **Fix 5** — branch-collapse focus restore keeps focus on the branch itself
-- [ ] **Fix 6** — unmatched receipts change no focus; revision folds principal/node/visibility; receipt-after-reselection test
 - [ ] **Fix 7** — remove the root branch file in the final merge-prep commit (no merge in this task)
 
 ## AI Flaky tests
