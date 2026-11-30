@@ -6,13 +6,15 @@
 // tool/consumer catalog renewal execute through it. It refuses CI, requires
 // explicit --write-locks, and always passes --no-audit --no-fund; lock flows
 // additionally enforce --package-lock-only --ignore-scripts. The textual
-// guard (ci-lockfile-installs.mjs) exempts exactly this file.
+// guard (ci-lockfile-installs.mjs) confines every reference to this module,
+// update-tool-locks.mjs and --snapshot-toolchain to those exact entrypoints.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { TOOLCHAIN_SNAPSHOT_FILES, parseToolchainSpecs, toolchainPackageJson } from '../../tools/memory-mcp-l5/build-inputs.mjs';
 
 function requireAuthoring({ env = process.env, writeLocks = process.argv.includes('--write-locks') } = {}) {
@@ -42,10 +44,13 @@ export function lockPackage(
   return run(args);
 }
 
-// Install a named dependency into a dev container (preserves install-ui/api behavior:
-// a real install, so lifecycle scripts of the new dependency still run).
+// Install a named dependency into a workspace member (preserves install-ui/api
+// behavior: a real install, so lifecycle scripts of the new dependency still run).
+// The install resolves against the workspace root (--prefix <root> --workspace
+// <member>) so hoisting, root overrides and the root lockfile apply; member-dir
+// prefixes are never used, keeping node_modules off the bind-mounted host tree.
 export function addDependency(
-  { prefix, saveDev = false, specs = [] } = {},
+  { prefix, workspace, saveDev = false, specs = [] } = {},
   { run = defaultRun, env = process.env, writeLocks = process.argv.includes('--write-locks') } = {},
 ) {
   requireAuthoring({ env, writeLocks });
@@ -56,25 +61,76 @@ export function addDependency(
       throw new Error(`addDependency refuses spec: ${spec}`);
     }
   }
-  const args = ['install', '--prefix', prefix, ...specs];
+  const args = ['install', '--prefix', prefix];
+  if (workspace) args.push('--workspace', workspace);
+  args.push(...specs);
   if (saveDev) args.push('--save-dev');
   args.push('--no-audit', '--no-fund');
   return run(args);
 }
 
-function argValue(argv, flag) {
-  const i = argv.indexOf(flag);
-  if (i < 0 || i + 1 >= argv.length) throw new Error(`lock-authoring: missing value for ${flag}`);
-  return argv[i + 1];
+const AUTHORING_COMMANDS = ['lock', 'add', 'snapshot-toolchain', 'renew-catalog'];
+const VALUE_FLAGS = new Set(['--prefix', '--workspace', '--root']);
+
+// Strict CLI parsing: option scanning stops at `--`, flag-like option values are
+// rejected, and unknown flags fail closed.
+export function parseAuthoringArgv(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--') break;
+    if (VALUE_FLAGS.has(argv[i])) {
+      const value = argv[i + 1];
+      if (value === undefined || value === '--' || value.startsWith('-')) {
+        throw new Error(`lock-authoring: missing value for ${argv[i]}`);
+      }
+    }
+  }
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    options: {
+      'write-locks': { type: 'boolean', default: false },
+      prefix: { type: 'string' },
+      workspace: { type: 'string' },
+      root: { type: 'string' },
+      'save-dev': { type: 'boolean', default: false },
+      'no-workspaces': { type: 'boolean', default: false },
+      'workspaces-root': { type: 'boolean', default: false },
+      'legacy-peer-deps': { type: 'boolean', default: false },
+      shallow: { type: 'boolean', default: false },
+    },
+    strict: true,
+    allowPositionals: true,
+  });
+  for (const key of ['prefix', 'workspace', 'root']) {
+    if (typeof values[key] === 'string' && values[key].startsWith('-')) {
+      throw new Error(`lock-authoring: missing value for --${key}`);
+    }
+  }
+  const [command, ...specs] = positionals;
+  if (!AUTHORING_COMMANDS.includes(command)) {
+    throw new Error(`lock-authoring: unknown command ${command ?? '(none)'} (expected lock|add|snapshot-toolchain|renew-catalog)`);
+  }
+  return {
+    command,
+    writeLocks: values['write-locks'] === true,
+    prefix: values.prefix,
+    workspace: values.workspace,
+    root: values.root,
+    saveDev: values['save-dev'] === true,
+    noWorkspaces: values['no-workspaces'] === true,
+    workspacesRoot: values['workspaces-root'] === true,
+    legacyPeerDeps: values['legacy-peer-deps'] === true,
+    shallow: values.shallow === true,
+    specs,
+  };
 }
 
 // Regenerate the committed L5 toolchain snapshot (moved from pack.mjs
 // refreshToolchainSnapshot; adds --ignore-scripts like every lock flow).
 export function snapshotToolchain(
   rootDir,
-  { run = defaultRun, env = process.env } = {},
+  { run = defaultRun, env = process.env, writeLocks = process.argv.includes('--write-locks') } = {},
 ) {
-  if (env.CI) throw new Error('Lock authoring is forbidden in CI');
+  requireAuthoring({ env, writeLocks });
   const makefileText = readFileSync(resolve(rootDir, 'Makefile'), 'utf8');
   const pkgDoc = toolchainPackageJson(parseToolchainSpecs(makefileText));
   const tmp = mkdtempSync(join(tmpdir(), 'toolchain-snap-'));
@@ -101,7 +157,7 @@ export function snapshotToolchain(
       writeFileSync(join(tmp, 'package-lock.json'), readFileSync(lockPath));
     }
     rmSync(join(tmp, 'node_modules'), { recursive: true, force: true });
-    run(['ci', '--prefix', tmp, '--no-audit', '--no-fund'],
+    run(['ci', '--prefix', tmp, '--ignore-scripts', '--no-audit', '--no-fund'],
       { stdio: 'inherit', env: { ...env, npm_config_cache: '/tmp/npm-cache' } });
     for (const bin of ['tsc', 'api-extractor']) {
       if (!existsSync(join(tmp, 'node_modules', '.bin', bin))) {
@@ -125,12 +181,12 @@ export function snapshotToolchain(
 
 // Renew every tool/consumer catalog profile (moved from update-tool-locks.mjs).
 export function renewCatalogs(
-  { run = defaultRun, env = process.env, writeLocks = process.argv.includes('--write-locks') } = {},
+  { run = defaultRun, env = process.env, writeLocks = process.argv.includes('--write-locks'), catalogDir = dirname(fileURLToPath(import.meta.url)) } = {},
 ) {
   requireAuthoring({ env, writeLocks });
   for (const catalogName of ['tool-locks.json', 'consumer-locks.json']) {
-    const catalogUrl = new URL(`./${catalogName}`, import.meta.url);
-    const catalog = JSON.parse(readFileSync(catalogUrl));
+    const catalogPath = join(catalogDir, catalogName);
+    const catalog = JSON.parse(readFileSync(catalogPath));
     for (const [key, profile] of Object.entries(catalog)) {
       const prefix = mkdtempSync(join(tmpdir(), 'ci-lock-update-'));
       try {
@@ -145,37 +201,32 @@ export function renewCatalogs(
       }
     }
     const text = '{\n' + Object.entries(catalog).map(([key, value]) => `  ${JSON.stringify(key)}:${JSON.stringify(value)}`).join(',\n') + '\n}\n';
-    writeFileSync(catalogUrl, text);
+    writeFileSync(catalogPath, text);
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const argv = process.argv.slice(2);
-  const writeLocks = argv.includes('--write-locks');
-  const [command, ...rest] = argv.filter((a) => a !== '--write-locks');
-  if (command === 'lock') {
+  const parsed = parseAuthoringArgv(process.argv.slice(2));
+  if (parsed.command === 'lock') {
     lockPackage(
       {
-        prefix: rest.includes('--prefix') ? argValue(rest, '--prefix') : undefined,
-        noWorkspaces: rest.includes('--no-workspaces'),
-        workspacesRoot: rest.includes('--workspaces-root'),
-        legacyPeerDeps: rest.includes('--legacy-peer-deps'),
-        shallow: rest.includes('--shallow'),
+        prefix: parsed.prefix,
+        noWorkspaces: parsed.noWorkspaces,
+        workspacesRoot: parsed.workspacesRoot,
+        legacyPeerDeps: parsed.legacyPeerDeps,
+        shallow: parsed.shallow,
       },
-      { writeLocks },
+      { writeLocks: parsed.writeLocks },
     );
-  } else if (command === 'add') {
-    const saveDev = rest.includes('--save-dev');
-    const positionals = rest.filter((a) => a !== '--save-dev' && a !== '--prefix');
-    const prefix = rest.includes('--prefix') ? argValue(rest, '--prefix') : undefined;
-    const specs = positionals.includes('--') ? positionals.slice(positionals.indexOf('--') + 1) : positionals;
-    addDependency({ prefix, saveDev, specs }, { writeLocks });
-  } else if (command === 'snapshot-toolchain') {
-    if (!writeLocks) throw new Error('Lock authoring requires explicit --write-locks outside CI');
-    snapshotToolchain(rest.includes('--root') ? argValue(rest, '--root') : process.cwd());
-  } else if (command === 'renew-catalog') {
-    renewCatalogs({ writeLocks });
-  } else {
-    throw new Error(`lock-authoring: unknown command ${command ?? '(none)'} (expected lock|add|snapshot-toolchain|renew-catalog)`);
+  } else if (parsed.command === 'add') {
+    addDependency(
+      { prefix: parsed.prefix, workspace: parsed.workspace, saveDev: parsed.saveDev, specs: parsed.specs },
+      { writeLocks: parsed.writeLocks },
+    );
+  } else if (parsed.command === 'snapshot-toolchain') {
+    if (!parsed.writeLocks) throw new Error('Lock authoring requires explicit --write-locks outside CI');
+    snapshotToolchain(parsed.root ?? process.cwd(), { writeLocks: parsed.writeLocks });
+  } else if (parsed.command === 'renew-catalog') {
+    renewCatalogs({ writeLocks: parsed.writeLocks });
   }
 }
