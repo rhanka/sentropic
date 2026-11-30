@@ -294,7 +294,7 @@ test('should parse the authoring CLI without leaking flag values into specs', as
   const lockParsed = parseAuthoringArgv(['--write-locks', 'lock', '--prefix', '/workspace', '--workspaces-root']);
   assert.equal(lockParsed.command, 'lock');
   assert.equal(lockParsed.workspacesRoot, true);
-  const snapshotParsed = parseAuthoringArgv(['--snapshot-toolchain', '--write-locks', '--root', '/workspace']);
+  const snapshotParsed = parseAuthoringArgv(['--write-locks', 'snapshot-toolchain', '--root', '/workspace']);
   assert.equal(snapshotParsed.command, 'snapshot-toolchain');
   assert.equal(snapshotParsed.root, '/workspace');
   assert.equal(parseAuthoringArgv(['--write-locks', 'renew-catalog']).command, 'renew-catalog');
