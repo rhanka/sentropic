@@ -51,10 +51,10 @@ Accept only non-systematic provider/network nondeterminism as `flaky accepted`. 
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/chatui-pane-state` on branch `feat/chatui-pane-state`
   - [x] Confirm scope and guardrails
-- [ ] **Lot 1 — Frozen r4 identity/scope vector**
-  - [ ] RED: `packages/chat-ui/tests/pane-r4.test.ts` fails on missing `src/pane/types.ts`
-  - [ ] Add `spec/fixtures/chat-pane/r4.json`, `packages/chat-ui/src/pane/types.ts`
-  - [ ] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
+- [x] **Lot 1 — Frozen r4 identity/scope vector** (145 lines, gate green 539 tests)
+  - [x] RED: `packages/chat-ui/tests/pane-r4.test.ts` fails on missing `src/pane/types.ts`
+  - [x] Add `spec/fixtures/chat-pane/r4.json`, `packages/chat-ui/src/pane/types.ts`
+  - [x] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
 - [ ] **Lot 2 — Scope/tab/fold state independent of session and placement**
   - [ ] RED: `packages/chat-ui/tests/pane-state.test.ts` fails on missing `src/pane/state.ts`
   - [ ] Add `packages/chat-ui/src/pane/state.ts`
