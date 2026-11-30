@@ -48,6 +48,13 @@ export interface QuarantineEntry {
   readonly reason: string;
 }
 
+export interface RawNodeRecord {
+  readonly nodeId: string;
+  readonly tenantId: string;
+  readonly revision: string;
+  readonly portfolios: readonly RawPortfolio[];
+}
+
 export interface DecodedNode {
   readonly headers: Array<{ readonly id: string; readonly title: string; readonly open: boolean }>;
   readonly portfolios: DecodedPortfolio[];
@@ -66,7 +73,7 @@ const resolveRoleLabel = (manager: RawManager, roles: PaneRoleDirectory): string
 };
 
 export const decodeNodeRecord = (
-  record: { readonly portfolios: readonly RawPortfolio[] },
+  record: RawNodeRecord,
   ports: { readonly roles: PaneRoleDirectory; readonly revokedRefs: ReadonlySet<string> },
 ): DecodedNode => {
   const quarantined: QuarantineEntry[] = [];

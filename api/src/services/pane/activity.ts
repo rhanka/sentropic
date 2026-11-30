@@ -30,7 +30,7 @@ export type ActivityRow =
     readonly state: string;
     readonly tenantId: string;
     readonly workspaceId: string;
-    readonly agentRefs: readonly string[];
+    readonly actorRefs: readonly string[];
   };
 
 export type ActivityCoverage = 'complete' | 'partial' | 'unavailable';
@@ -44,13 +44,13 @@ export interface ActivityResult {
 interface AttributedRow {
   readonly tenantId: string;
   readonly workspaceId: string | null;
-  readonly agentRefs: readonly string[];
+  readonly actorRefs: readonly string[];
   readonly portfolioId: string | null;
 }
 
 const attribute = (row: ActivityRow): AttributedRow => row.kind === 'decision'
-  ? { tenantId: row.tenantId, workspaceId: row.workspaceId, agentRefs: row.agentRef ? [row.agentRef] : [], portfolioId: row.portfolioId }
-  : { tenantId: row.tenantId, workspaceId: row.workspaceId, agentRefs: row.agentRefs, portfolioId: null };
+  ? { tenantId: row.tenantId, workspaceId: row.workspaceId, actorRefs: row.agentRef ? [row.agentRef] : [], portfolioId: row.portfolioId }
+  : { tenantId: row.tenantId, workspaceId: row.workspaceId, actorRefs: row.actorRefs, portfolioId: null };
 
 const matchesScope = (
   row: AttributedRow,
@@ -63,7 +63,7 @@ const matchesScope = (
       item.tenantId === row.tenantId && item.workspaceId === row.workspaceId);
   }
   if (!row.workspaceId || row.tenantId !== scope.tenantId || row.workspaceId !== scope.workspaceId) return false;
-  return scope.kind === 'workspace' || row.agentRefs.includes(scope.agentRef);
+  return scope.kind === 'workspace' || row.actorRefs.includes(scope.agentRef);
 };
 
 const decodeCursor = (cursor: string | null | undefined): number => {

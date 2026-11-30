@@ -1,4 +1,3 @@
-import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { Hono, type MiddlewareHandler } from 'hono';
 
 import { requirePanePrincipal } from '../middleware/auth';
@@ -53,9 +52,15 @@ export interface CreatePaneNamespaceModuleOptions {
   readonly activityPorts?: PaneActivityPorts;
 }
 
+export interface PaneNamespaceModule {
+  readonly namespace: '/pane';
+  readonly enabled: boolean;
+  createRouter(): Hono;
+}
+
 export const createPaneNamespaceModule = (
   options: CreatePaneNamespaceModuleOptions = {},
-): ClusterMeshHonoNamespaceModule => ({
+): PaneNamespaceModule => ({
   namespace: '/pane',
   enabled: options.enabled ?? true,
   createRouter() {
