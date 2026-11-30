@@ -17,6 +17,7 @@ export interface RawManager {
   readonly assignmentRef: string;
   readonly targetWorkspaceId: string | null;
   readonly pinned: boolean;
+  readonly restoreTarget?: { readonly workspaceId: string; readonly scopeRef: string };
 }
 
 /**
@@ -36,6 +37,7 @@ export interface RawPortfolio {
   readonly open: boolean;
   readonly permanent: boolean;
   readonly order: number;
+  readonly supervisorAssignmentRef?: string;
 }
 
 export interface PaneRoleDirectory {
@@ -95,6 +97,34 @@ const resolveRoleLabel = (manager: RawManager, roles: PaneRoleDirectory): string
 const isRef = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && /^\S+$/.test(value);
 
+const isRestoreTarget = (value: unknown): value is NonNullable<RawManager['restoreTarget']> => {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return isRef(record['workspaceId']) && isRef(record['scopeRef']);
+};
+
+const isMemberRecord = (value: unknown): value is RawMember => {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return isRef(record['tenantId']) && isRef(record['workspaceId'])
+    && typeof record['home'] === 'boolean'
+    && (record['status'] === 'active' || record['status'] === 'inactive');
+};
+
+const isManagerRecord = (value: unknown): value is RawManager => {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  if (!isRef(record['tenantId']) || !isRef(record['agentRef'])
+    || !isRef(record['roleRef']) || !isRef(record['assignmentRef'])) return false;
+  const target = record['targetWorkspaceId'];
+  if (target !== null && !isRef(target)) return false;
+  if (typeof record['pinned'] !== 'boolean') return false;
+  // A pinned manager restores a placement: its restore target is required.
+  // An unpinned manager carries no restore target.
+  if (record['pinned'] === true) return isRestoreTarget(record['restoreTarget']);
+  return record['restoreTarget'] === undefined;
+};
+
 /** The pinned record shape. Anything else is quarantined, never trusted. */
 const isPinnedPortfolio = (value: unknown): value is RawPortfolio => {
   if (typeof value !== 'object' || value === null) return false;
@@ -106,16 +136,33 @@ const isPinnedPortfolio = (value: unknown): value is RawPortfolio => {
   if (typeof record['revision'] !== 'string' || record['revision'].length === 0) return false;
   const owner = record['owner'] as Record<string, unknown> | null;
   if (typeof owner !== 'object' || owner === null || !isRef(owner['iss']) || !isRef(owner['sub'])) return false;
-  if (!Array.isArray(record['members']) || !Array.isArray(record['managers'])) return false;
+  if (!Array.isArray(record['members']) || !record['members'].every(isMemberRecord)) return false;
+  if (!Array.isArray(record['managers']) || !record['managers'].every(isManagerRecord)) return false;
   if (typeof record['open'] !== 'boolean' || typeof record['permanent'] !== 'boolean') return false;
   if (typeof record['order'] !== 'number' || !Number.isInteger(record['order']) || record['order'] < 0) return false;
-  if (record['permanent'] === true && record['open'] !== true) return false;
+  if (record['permanent'] === true) {
+    // A permanent portfolio stays open, names its supervisor assignment, and
+    // designates one pinned restore manager on a null placement target.
+    if (record['open'] !== true || !isRef(record['supervisorAssignmentRef'])) return false;
+    const managers = record['managers'] as readonly unknown[];
+    if (!managers.some((manager) =>
+      isManagerRecord(manager) && manager.pinned === true && manager.targetWorkspaceId === null)) return false;
+  }
   return true;
 };
+
+/** Records partition by `(owner.iss, owner.sub, nodeId)`: a source mixing in
+ * another owner's portfolio, or a portfolio filed under another node, is
+ * quarantined instead of surfacing wherever a member workspace overlaps. */
+export interface PaneExpectedBinding {
+  readonly owner: RawOwner;
+  readonly nodeId: string;
+}
 
 export const decodeNodeRecord = (
   record: RawNodeRecord,
   ports: { readonly roles: PaneRoleDirectory; readonly revokedRefs: ReadonlySet<string> | null },
+  expected: PaneExpectedBinding,
 ): DecodedNode => {
   const quarantined: QuarantineEntry[] = [];
   const seenIds = new Set<string>();
@@ -136,6 +183,14 @@ export const decodeNodeRecord = (
           ? 'invalid-id'
           : 'invalid-record',
       });
+      return;
+    }
+    if (entry.owner.iss !== expected.owner.iss || entry.owner.sub !== expected.owner.sub) {
+      quarantined.push({ index, reason: 'owner-mismatch' });
+      return;
+    }
+    if (entry.nodeId !== expected.nodeId) {
+      quarantined.push({ index, reason: 'node-mismatch' });
       return;
     }
     if (seenIds.has(entry.id)) {

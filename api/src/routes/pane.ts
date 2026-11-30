@@ -155,10 +155,11 @@ export const createPaneNamespaceModule = (
       );
       if (!node) return context.json({ error: 'pane_node_not_found' }, 404);
       const ports = options.treePorts ?? defaultTreePorts(owner.sub);
-      const decoded = decodeNodeRecord(node as unknown as RawNodeRecord, {
-        roles: ports.roles,
-        revokedRefs: ports.revokedRefs,
-      });
+      const decoded = decodeNodeRecord(
+        node as unknown as RawNodeRecord,
+        { roles: ports.roles, revokedRefs: ports.revokedRefs },
+        { owner, nodeId: context.req.param('nodeId') },
+      );
       // Headers are a purpose-built display projection: only the ordered
       // authorized headers cross the authority boundary, never the full
       // member and manager slices.
@@ -178,10 +179,11 @@ export const createPaneNamespaceModule = (
         (tenantId) => deps.isTenantAuthorized(owner, tenantId),
       );
       if (!node) return context.json({ error: 'pane_node_not_found' }, 404);
-      const decoded = decodeNodeRecord(node as unknown as RawNodeRecord, {
-        roles: ports.roles,
-        revokedRefs: ports.revokedRefs,
-      });
+      const decoded = decodeNodeRecord(
+        node as unknown as RawNodeRecord,
+        { roles: ports.roles, revokedRefs: ports.revokedRefs },
+        { owner, nodeId: context.req.param('nodeId') },
+      );
       const scopeParam = context.req.query('scope');
       const portfolioId = context.req.query('portfolioId');
       const scope = parseScopeParam(scopeParam ?? (portfolioId ? `portfolio/${portfolioId}` : null));
@@ -231,10 +233,11 @@ export const createPaneNamespaceModule = (
       if (tab !== 'decisions' && tab !== 'tracking') return context.json({ error: 'pane_invalid_tab' }, 400);
       const scope = parseScopeParam(context.req.query('scope'));
       if (!scope) return context.json({ error: 'pane_invalid_scope' }, 400);
-      const decoded = decodeNodeRecord(node as unknown as RawNodeRecord, {
-        roles: ports.roles,
-        revokedRefs: ports.revokedRefs,
-      });
+      const decoded = decodeNodeRecord(
+        node as unknown as RawNodeRecord,
+        { roles: ports.roles, revokedRefs: ports.revokedRefs },
+        { owner, nodeId: context.req.param('nodeId') },
+      );
       // Scopes resolve against the validated node record: workspace and agent
       // scopes must name a member workspace of the node, portfolio scopes a
       // portfolio of the node. Anything else is an opaque 404.
