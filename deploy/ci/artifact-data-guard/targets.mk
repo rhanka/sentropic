@@ -8,5 +8,5 @@ test-artifact-data-guard: ## Fail any change that deletes artifact tables, the a
 	done; \
 	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e GUARD_YAML_PACKAGE=/tmp/guard-tools/package.json \
 		-v "$(CURDIR):/workspace:ro" -v "$$rendered:/rendered:ro" -w /workspace \
-		$(LLM_MESH_NODE_IMAGE)@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 \
+		$(ARTIFACT_DATA_GUARD_NODE_IMAGE) \
 		sh -ec 'node scripts/ci/locked-tools.mjs --prefix /tmp/guard-tools --ignore-scripts --no-audit --no-fund yaml@2.8.1 >/dev/null; node --test deploy/ci/artifact-data-guard/guard.test.mjs; node deploy/ci/artifact-data-guard/guard.mjs /workspace /rendered'

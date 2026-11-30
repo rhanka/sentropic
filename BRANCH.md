@@ -50,12 +50,12 @@
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Verify worktree tmp/ci-exc-node-tag-step1 on branch fix/ci-exc-node-tag-step1 from origin/main.
   - [x] Confirm the 4 concatenation sites and the L5 fingerprint boundary (P1 targets only; new vars avoid the LLM_MESH_NODE_IMAGE substring).
-- [ ] **Lot 1 — RED: no-concatenation regression test**
-  - [ ] Add `should not concatenate digests onto the shared node tag` to scripts/ci/ci-lockfile-installs.test.mjs.
-  - [ ] Lot gate: new test fails (4 concatenations), existing tests stay green via make test-ci-lockfile-installs ENV=test-ci-exc-owner.
-- [ ] **Lot 2 — GREEN: dedicated pinned variables**
-  - [ ] Define IDP_SYNC_NODE_IMAGE, ARTIFACT_CONTENT_NODE_IMAGE, ARTIFACT_DATA_GUARD_NODE_IMAGE and substitute the 4 sites.
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green; L5 fingerprint evidence unchanged.
+- [x] **Lot 1 — RED: no-concatenation regression test**
+  - [x] Add `should not concatenate digests onto the shared node tag` to scripts/ci/ci-lockfile-installs.test.mjs.
+  - [x] Lot gate: new test fails (4 concatenations), existing tests stay green via make test-ci-lockfile-installs ENV=test-ci-exc-owner.
+- [x] **Lot 2 — GREEN: dedicated pinned variables**
+  - [x] Define IDP_SYNC_NODE_IMAGE, ARTIFACT_CONTENT_NODE_IMAGE, ARTIFACT_DATA_GUARD_NODE_IMAGE and substitute the 4 sites.
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green; memory-l5-tooling 104/104 (lock-fingerprint 38 included).
 - [ ] **Lot N — Final validation**
   - [ ] Run make test-ci-lockfile-installs ENV=test-ci-exc-owner.
   - [ ] Run L5 fingerprint evidence (lock-fingerprint unit plus precandidate where available).
