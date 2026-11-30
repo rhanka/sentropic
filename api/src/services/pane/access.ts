@@ -22,9 +22,17 @@ export interface PaneNodeRecord extends PaneNodeBinding {
 }
 
 export interface PaneNodeSource {
+  /**
+   * False while the product source is unbound. Readers refuse explicitly
+   * (pane_source_unavailable) instead of serving an empty-looking result.
+   * Undefined means bound, so injected test doubles keep working unchanged.
+   */
+  readonly bound?: boolean;
   listNodes(owner: PaneOwner): Promise<readonly PaneNodeBinding[]>;
   readNode(owner: PaneOwner, nodeId: string): Promise<PaneNodeRecord | null>;
 }
+
+export const isPaneSourceBound = (source: PaneNodeSource): boolean => source.bound !== false;
 
 export const resolvePaneOwner = (user: AuthUser): PaneOwner => ({ iss: 'sentropic', sub: user.userId });
 
