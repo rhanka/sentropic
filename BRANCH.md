@@ -78,14 +78,14 @@
   - [x] Add scripts/ci/update-tool-locks.test.mjs covering --profile selection (exact, substring, unknown fails, empty selects all).
   - [x] Wire the file into make test-ci-lockfile-installs.
   - [x] Lot gate: new tests fail (no selection API), existing tests stay green.
-- [ ] **Lot 4 — GREEN: --profile refresh plus semver bumps**
-  - [ ] Implement --profile filtering in scripts/ci/update-tool-locks.mjs plus LOCK_PROFILES forwarding in .security/ci-lockfile-installs.mk.
-  - [ ] Bump npm, hono, vitest, coverage-v8, sdk, vite-7 manifests plus key renames; sync every call-site spec.
-  - [ ] Targeted refresh of the 31 affected profiles via make lock-ci-tools LOCK_PROFILES.
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green; gate shows 0 CRITICAL.
-- [ ] **Lot 5 — Register non-CRITICAL residuals**
-  - [ ] Record remaining HIGH rows under component ci-catalog in .security/vulnerability-register.yaml (owner, justification, review_due 2026-12-14T00:00:00Z).
-  - [ ] Lot gate: make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-exc-owner green.
+- [x] **Lot 4 — GREEN: --profile refresh plus semver bumps**
+  - [x] Implement --profile filtering in scripts/ci/update-tool-locks.mjs plus LOCK_PROFILES forwarding in .security/ci-lockfile-installs.mk.
+  - [x] Bump npm, hono, vitest, coverage-v8, sdk, vite-7 manifests plus key renames; sync every call-site spec.
+  - [x] Targeted refresh of the 31 affected profiles via make lock-ci-tools LOCK_PROFILES (comments/harness keys merged, 66 tool profiles).
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green; full gate shows 10 HIGH, 0 CRITICAL.
+- [x] **Lot 5 — Register non-CRITICAL residuals**
+  - [x] Record remaining HIGH rows under component ci-catalog in .security/vulnerability-register.yaml (owner, justification, review_due 2026-12-14T00:00:00Z).
+  - [x] Lot gate: make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-exc-owner green.
 - [ ] **Lot 6 — Delete the exception**
   - [ ] Remove catalog-sca from .security/ci-lockfile-policy.json; update .security/ci-lockfile-installs.md and scripts/ci/ci-lockfile-installs.test.mjs (assert absence).
   - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
