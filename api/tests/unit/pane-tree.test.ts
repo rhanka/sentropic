@@ -73,13 +73,13 @@ describe('pane node portfolios and roster', () => {
       isMemberAuthorized: async () => true,
       pageSize: 1,
     });
-    expect(page.entries.map((entry) => entry.agentRef)).toEqual(['conductor-1']);
-    expect(page.entries[0]?.roleLabel).toBe('conductor');
+    expect(page.entries.map((entry) => entry.agentRef)).toEqual(['builder-1']);
+    expect(page.entries[0]?.roleLabel).toBe('builder');
     const rest = await buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
       isMemberAuthorized: async () => true, pageSize: 10, cursor: page.nextCursor,
     });
-    expect(rest.entries.map((entry) => entry.agentRef)).toEqual(['builder-1', 'helper-1']);
-    expect(rest.entries.map((entry) => entry.roleLabel)).toEqual(['builder', 'agent']);
+    expect(rest.entries.map((entry) => entry.agentRef)).toEqual(['conductor-1', 'helper-1']);
+    expect(rest.entries.map((entry) => entry.roleLabel)).toEqual(['conductor', 'agent']);
     expect(rest.nextCursor).toBeNull();
   });
 
