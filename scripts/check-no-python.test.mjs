@@ -269,3 +269,48 @@ test('t3b: heredocs, # backslash, case arms, find/eval/install, and Makefile/*.m
   });
   try { assert.equal(runGuard(okTree).status, 0, `${runGuard(okTree).stdout}\n${runGuard(okTree).stderr}`); } finally { okTree.cleanup(); }
 });
+
+test('t3c: Dockerfiles, workflows, and YAML manifests detect Python calls/images and avoid false positives', () => {
+  const wf = (s) => `jobs:\n  j:\n    steps:\n${s}\n`;
+  const cases = [
+    [{ Dockerfile: 'FROM node:24\nFROM --platform=linux/amd64 python:3 AS py\n' }, 'Dockerfile:2'],
+    [{ Dockerfile: 'FROM ghcr.io/org/python:3.12-slim\n' }, 'Dockerfile:1'],
+    [{ Dockerfile: 'FROM registry.local:5000/library/python@sha256:abc\n' }, 'Dockerfile:1'],
+    [{ Dockerfile: 'ARG BASE=python:3.12\nFROM $BASE\n' }, 'Dockerfile:2'],
+    [{ Dockerfile: 'ARG TAG=python3.12\nFROM ghcr.io/astral-sh/uv:${TAG}\n' }, 'Dockerfile:2'],
+    [{ Dockerfile: 'FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim\n' }, 'Dockerfile:1'],
+    [{ Dockerfile: 'FROM continuumio/miniconda3\n' }, 'Dockerfile:1'],
+    [{ 'api/Dockerfile.dev': 'FROM node:24\nRUN python3 -m pip install x\n' }, 'api/Dockerfile.dev:2'],
+    [{ Dockerfile: 'FROM node:24\nRUN apt-get install -y python3-pip\n' }, 'Dockerfile:2'],
+    [{ Dockerfile: 'FROM node:24\nRUN <<EOF\npython3 -c "print(1)"\nEOF\n' }, 'Dockerfile:3'],
+    [{ Dockerfile: 'FROM node:24\nCMD ["python3", "app.py"]\n' }, 'Dockerfile:2'],
+    [{ Dockerfile: 'FROM node:24\nENTRYPOINT ["/usr/bin/env", "python3", "app.py"]\n' }, 'Dockerfile:2'],
+    [{ Dockerfile: 'FROM node:24\nCMD ["timeout", "30", "python3", "app.py"]\n' }, 'Dockerfile:2'],
+    [{ '.github/workflows/t.yml': wf('      - run: pip install foo') }, '.github/workflows/t.yml:4'],
+    [{ '.github/workflows/t.yml': wf('      - run: |\n          echo hi\n          python3 script.py') }, '.github/workflows/t.yml:6'],
+    [{ '.github/workflows/t.yml': wf('      - run: |\n          echo "step #1" && python3 exploit.py') }, '.github/workflows/t.yml:5'],
+    [{ '.github/workflows/t.yml': wf("      - run: 'echo'; python3 'x.py'") }, '.github/workflows/t.yml:4'],
+    [{ '.github/workflows/t.yml': wf('      - run: >-\n          docker run --rm\n          python:3.12-slim echo ok') }, '.github/workflows/t.yml:5'],
+    [{ '.github/workflows/t.yml': wf('      - run: >-\n          sh\n          -c "python3 x.py"') }, '.github/workflows/t.yml:5'],
+    [{ '.github/workflows/t.yml': wf('      - run: echo ok &&\n          python3 script.py') }, '.github/workflows/t.yml:4'],
+    [{ '.github/workflows/t.yml': wf("      - run: |\n          bash <<'EOF'\n          python3 x.py\n          EOF") }, '.github/workflows/t.yml:6'],
+    [{ '.github/workflows/t.yml': wf('      - uses: actions/setup-python@v5') }, '.github/workflows/t.yml:4'],
+    [{ '.github/workflows/t.yml': wf('      - shell: python\n        run: print(1)') }, '.github/workflows/t.yml:4'],
+    [{ '.github/workflows/t.yml': wf('      - run: |\n          docker run --rm \\\n            python:3.12-slim echo ok') }, '.github/workflows/t.yml:5'],
+    [{ '.github/workflows/t.yml': 'jobs:\n  j:\n    container:\n      image: python:3.12-slim\n' }, '.github/workflows/t.yml:4'],
+    [{ '.github/workflows/t.yml': wf('      - command:\n          - python3\n          - app.py') }, '.github/workflows/t.yml:5'],
+    [{ 'docker-compose.yml': 'services:\n  app:\n    image: python:3\n' }, 'docker-compose.yml:3'],
+    [{ 'docker-compose.yml': 'services:\n  app:\n    image:\n      python:3.12\n' }, 'docker-compose.yml:4'],
+    [{ 'docker-compose.yml': 'services:\n  app:\n    image: node:24\n    command: python3 app.py\n' }, 'docker-compose.yml:4'],
+    [{ 'deploy/k8s/job.yaml': 'command:\n  - env\n  - python3\n' }, 'deploy/k8s/job.yaml:2'],
+    [{ 'deploy/k8s/job.yaml': 'command: [python3, app.py]\n' }, 'deploy/k8s/job.yaml:1'],
+    [{ 'deploy/k8s/job.yaml': 'args: ["-ec", "python3 app.py"]\n' }, 'deploy/k8s/job.yaml:1'],
+  ];
+  for (const [files, needle] of cases) assertFailsAt(files, needle);
+  const okTree = makeTempTree({
+    Dockerfile: 'FROM node:24-alpine\n# harmless \\\nCOPY <<EOF /app/n.txt\nRUN python3 x.py\nEOF\nRUN node app.mjs\n',
+    '.github/workflows/ok.yml': wf("      - run: |\n          cat <<'EOF'\n          python3 is banned\n          EOF\n          echo ok"),
+    'deploy/k8s/ok.yaml': 'command: [node, dist/index.js]\nargs: ["--log", "error"]\n',
+  });
+  try { const ok = runGuard(okTree); assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`); } finally { okTree.cleanup(); }
+});
