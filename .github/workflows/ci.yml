@@ -422,6 +422,9 @@ jobs:
               - 'scripts/test-api-image-canonical.sh'
               - 'scripts/test-artifact-content-image.sh'
               - 'scripts/test-pgbackup-restore-isolation.sh'
+              - 'scripts/check-no-python.mjs'
+              - 'scripts/check-no-python.test.mjs'
+              - 'scripts/no-python-allowlist.json'
               - '.github/workflows/ci.yml'
               - '.github/workflows/no-coauthor-trailer.yml'
               - 'e2e/**'
@@ -916,8 +919,8 @@ jobs:
           path: tmp/ci-package-candidates
       - name: Check eradicated packages (CLI and focus are owned by h2a)
         run: make check-eradicated-packages ENV=test-ci-manifests
-      # BR10-EX1 (BRSJ-EX1): zero-Python guard checking Python files (names) on every change, no path filter.
-      - name: Check no Python files (names) exist in the repository
+      # BR10-EX1 (BRSJ-EX1, extended by SJ-0s-2): zero-Python guard checking Python file names and invocations on every change, no path filter.
+      - name: Check no Python files or invocations exist in the repository
         run: make check-no-python ENV=test-ci-manifests
       - name: Reject unlocked CI install paths
         run: make test-ci-lockfile-installs ENV=test-ci-manifests
