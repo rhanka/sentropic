@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import { env } from './config/env';
-import { isForbiddenMutatingOrigin, isOriginAllowed, parseAllowedOrigins } from './utils/cors';
+import { isOriginAllowed, parseAllowedOrigins } from './utils/cors';
 import { applyAuthRateLimiters } from './middleware/auth-rate-limiters';
 import { logger } from './logger';
 import { createRemoteEvidenceRouter } from './routes/auth/remote-evidence';
@@ -410,16 +410,6 @@ app.use('*', async (c, next) => {
       );
     }
   }
-});
-
-// Server-side Origin guard (defense-in-depth behind CORS): a same-site but
-// cross-origin subdomain would still EXECUTE a credentialed mutating request
-// even when CORS withholds the response, so reject it here with 403.
-app.use('*', async (c, next) => {
-  if (isForbiddenMutatingOrigin(c.req.method, c.req.header('Origin'), allowedOrigins)) {
-    return c.json({ error: 'origin_forbidden' }, 403);
-  }
-  await next();
 });
 
 // Custom CORS middleware (strict mode with credentials)

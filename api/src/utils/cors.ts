@@ -40,23 +40,9 @@ export function parseAllowedOrigins(originsString: string): string[] {
   return originsString.split(',').map(o => o.trim()).filter(o => o.length > 0);
 }
 
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-
-/**
- * Defense-in-depth behind CORS: a same-site (but cross-origin) subdomain can
- * still EXECUTE a credentialed mutating request even when CORS withholds the
- * response (SameSite=Lax cookies are sent same-site). Reject mutating
- * http(s) requests whose Origin is present but not allowlisted. Requests
- * without an Origin header (server-to-server, curl) and non-http(s) origins
- * (extension schemes, which authenticate with bearer tokens) pass through.
- */
-export function isForbiddenMutatingOrigin(
-  method: string,
-  origin: string | null | undefined,
-  allowedOrigins: string[],
-): boolean {
-  if (!MUTATING_METHODS.has(method.toUpperCase())) return false;
-  if (!origin) return false;
-  if (!origin.startsWith('http://') && !origin.startsWith('https://')) return false;
-  return !isOriginAllowed(origin, allowedOrigins);
-}
+/* NOTE (30/11 follow-up): a global server-side Origin guard was prototyped here
+ * and reverted in this PR: it broke legitimate contracted flows (GitHub-App
+ * public-mount enroll POSTs with a synthetic test origin, the revocation
+ * route's own 403+no-store origin contract, and the IdP screen-smoke
+ * same-origin POSTs). A guard needs per-route allowlisting design — see the
+ * PR report follow-ups. Exact-origin CORS enforcement above is the fix. */

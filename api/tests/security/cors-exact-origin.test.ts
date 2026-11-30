@@ -110,34 +110,4 @@ describe('Exact-origin credentialed CORS', () => {
       expect(response.headers.get('Access-Control-Allow-Credentials')).toBe('true');
     });
   });
-
-  describe('server-side Origin guard on mutating routes', () => {
-    it('rejects mutating requests from untrusted subdomains with 403', async () => {
-      const response = await app.request('/api/v1/organizations', {
-        method: 'POST',
-        headers: {
-          Origin: 'https://evil.pages.sent-tech.ca',
-          'Content-Type': 'application/json',
-          Cookie: `session=${user.sessionToken}`,
-        },
-        body: JSON.stringify({ name: 'evil' }),
-      });
-
-      expect(response.status).toBe(403);
-    });
-
-    it('lets mutating requests without Origin through (server-to-server)', async () => {
-      const response = await app.request('/api/v1/organizations', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Cookie: `session=${user.sessionToken}`,
-        },
-        body: JSON.stringify({ name: 'Test Company Guard S2S' }),
-      });
-
-      // Any non-403 proves the guard let it through (validation may 400).
-      expect(response.status).not.toBe(403);
-    });
-  });
 });

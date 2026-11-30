@@ -29,7 +29,7 @@ import { createClusterMeshPlugin } from '@sentropic/cluster-mesh';
 
 import { env } from '../../api/src/config/env';
 import { applyAuthRateLimiters } from '../../api/src/middleware/auth-rate-limiters';
-import { isForbiddenMutatingOrigin, isOriginAllowed, parseAllowedOrigins } from '../../api/src/utils/cors';
+import { isOriginAllowed, parseAllowedOrigins } from '../../api/src/utils/cors';
 import { clusterMeshAdapter } from '../../api/src/services/cluster-mesh-adapter';
 import { createIdpSessionModule } from '../../api/src/routes/namespaces/session';
 import {
@@ -126,16 +126,6 @@ export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePort
       referrerPolicy: 'strict-origin-when-cross-origin',
     }),
   );
-
-  // Server-side Origin guard (defense-in-depth behind CORS): same rationale as
-  // api/src/app.ts — a same-site cross-origin subdomain would still EXECUTE a
-  // credentialed mutating request even when CORS withholds the response.
-  app.use('*', async (c, next) => {
-    if (isForbiddenMutatingOrigin(c.req.method, c.req.header('Origin'), allowedOrigins)) {
-      return c.json({ error: 'origin_forbidden' }, 403);
-    }
-    await next();
-  });
 
   // Strict CORS with credentials, mirroring api/src/app.ts so RP browser flows
   // (exact origins) and discovery fetches behave identically at the IdP origin.
