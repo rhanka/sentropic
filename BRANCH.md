@@ -46,17 +46,17 @@
   - [x] Verify worktree tmp/ci-exc-locks on branch fix/ci-exc-remove-locks at origin/main.
   - [x] Reproduce RED: new test fails while the three exceptions exist.
   - [x] Confirm scope and guardrails.
-- [ ] **Lot 1 — Guarded command core**
-  - [ ] Add scripts/ci/lock-authoring.mjs (lock/add CLI, refuses CI, requires --write-locks).
-  - [ ] Lot gate: new unit tests for the command pass.
-- [ ] **Lot 2 — Unify authoring paths**
-  - [ ] Move L5 snapshot flow and catalog renewal into the guarded command; thin update-tool-locks.mjs wrapper; pack.mjs delegates.
-  - [ ] Route the 9 Makefile targets through the guarded command (BRCIL-EX1).
-  - [ ] Lot gate: guard keeps flagging raw authoring outside the command.
-- [ ] **Lot 3 — Delete the three exceptions**
-  - [ ] Single exemption for lock-authoring.mjs in ci-lockfile-installs.mjs; delete maintenanceTargets and snapshot skips.
-  - [ ] Delete maintenance-targets, l5-snapshot, lock-authoring from policy, doc and test ID list.
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green (except renew-owned expiry dates until rebase).
+- [x] **Lot 1 — Guarded command core**
+  - [x] Add scripts/ci/lock-authoring.mjs (lock/add CLI, refuses CI, requires --write-locks).
+  - [x] Lot gate: new unit tests for the command pass.
+- [x] **Lot 2 — Unify authoring paths**
+  - [x] Move L5 snapshot flow and catalog renewal into the guarded command; thin update-tool-locks.mjs wrapper; pack.mjs delegates.
+  - [x] Route the 9 Makefile targets through the guarded command (BRCIL-EX1).
+  - [x] Lot gate: guard keeps flagging raw authoring outside the command.
+- [x] **Lot 3 — Delete the three exceptions**
+  - [x] Single exemption for lock-authoring.mjs in ci-lockfile-installs.mjs; delete maintenanceTargets and snapshot skips.
+  - [x] Delete maintenance-targets, l5-snapshot, lock-authoring from policy, doc and test ID list.
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green (except renew-owned expiry dates until rebase).
 - [ ] **Lot N — Final validation**
   - [ ] Rebase on origin/main once fix/ci-exceptions-renew merges; resolve only this lane's entries.
   - [ ] Push and open ONE PR titled fix(ci): remove locks lockfile-policy exception; do not merge.
