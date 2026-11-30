@@ -61,7 +61,7 @@ Extend `scripts/check-no-python.mjs` in four stacked SJ lots (`14b-1`..`14b-4`, 
   - [x] Implement `.yml`/`.yaml` scanner (workflows + compose/k8s); run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
 - [ ] **Lot 14b-4 (`SJ-0s-2d`) — package.json scripts & symlinks (<= 150 non-test lines)**
-  - [ ] RED: add `t3d` tests for `package.json` `scripts` (after `"name": "build"`) and symlinks; run `make check-no-python ENV=test-cluster-mesh` (RED).
+  - [x] RED: add `t3d` tests for `package.json` `scripts` (after `"name": "build"`) and symlinks; run `make check-no-python ENV=test-cluster-mesh` (RED).
   - [ ] Implement `package.json` `scripts` and symlink target/name checks; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
 - [ ] **Lot N — Final validation**
