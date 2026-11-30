@@ -491,6 +491,30 @@ test('should restrict locked-consumer to bound candidate and probe calls', async
   assert.deepEqual(checkConsumerBoundary(null, [['probe.mjs', js(`'plain@1.0.0'`)]]).length, 1);
 });
 
+test('should see every live JS call shape and quoted markers', async () => {
+  const { checkConsumerBoundary } = await import('./install-bindings.mjs');
+  const seen = (source) => checkConsumerBoundary(null, [['probe.mjs', source]]);
+  // Finding 2: the five live JS shapes, each carrying a plain-version probe,
+  // must be seen (exactly one boundary error) instead of passing silently.
+  assert.equal(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0'], { cwd: consumer });`).length, 1, 'execFileSync plus options');
+  assert.equal(seen(`spawnSync(process.execPath, ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0'], { cwd: consumer });`).length, 1, 'spawnSync plus options');
+  assert.equal(seen(`run('node', ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0']);`).length, 1, 'run node array');
+  assert.equal(seen(`for (const [command, args] of [[process.execPath, ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0']]]) {}`).length, 1, 'data tuple dispatch');
+  assert.equal(seen(`run(process.execPath, [join(sourceRoot, 'scripts/ci/locked-consumer.mjs'), 'plain@1.0.0'], dir);`).length, 1, 'join path plus dir');
+  // The same five shapes with genuine probe markers stay allowed.
+  assert.deepEqual(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '/pack/a.tgz'], { cwd: consumer });`), []);
+  assert.deepEqual(seen(`spawnSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '--strict-peer-deps', 'plain@1.0.0'], { cwd: consumer });`), []);
+  assert.deepEqual(seen(`run('node', ['scripts/ci/locked-consumer.mjs', '/input/a.tgz']);`), []);
+  assert.deepEqual(seen(`for (const [command, args] of [[process.execPath, ['scripts/ci/locked-consumer.mjs', '--strict-peer-deps']]]) {}`), []);
+  assert.deepEqual(seen(`run(process.execPath, [join(sourceRoot, 'scripts/ci/locked-consumer.mjs'), tarball], dir);`), []);
+  // Finding 3: quoted JS markers count as token boundaries; bare words in
+  // paths or package names do not count as dynamic admissions.
+  assert.deepEqual(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '-g', 'plain@1.0.0']);`), [], 'quoted -g');
+  assert.deepEqual(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '--save-dev', 'plain@1.0.0']);`), [], 'quoted --save-dev');
+  assert.equal(seen(`node scripts/ci/locked-consumer.mjs --prefix /tmp/candidate-x plain@1.0.0`).length, 1, 'candidate-word path');
+  assert.equal(seen(`node scripts/ci/locked-consumer.mjs --no-save --no-audit plain@1.0.0`).length, 1, '--no-save stays rejected');
+});
+
 test('should install the candidate-free llm0192 consumer from its committed lock', () => {
   const root = new URL('../../', import.meta.url);
   const mk = fs.readFileSync(new URL('packages/cluster-mesh/tests/packaging/llm0192.mk', root), 'utf8');
