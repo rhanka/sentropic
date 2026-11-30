@@ -34,8 +34,8 @@ const stubAuthenticate: MiddlewareHandler = async (context, next) => {
 
 const refusingAuthenticate: MiddlewareHandler = async (context) => context.json({ error: 'Authentication required' }, 401);
 
-const ULID_A = '01J0000000000000000000001';
-const ULID_B = '01J0000000000000000000002';
+const ULID_A = '01J00000000000000000000001';
+const ULID_B = '01J00000000000000000000002';
 
 const fullPortfolioA = {
   schemaVersion: 1,
