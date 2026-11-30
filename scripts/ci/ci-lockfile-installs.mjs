@@ -3,28 +3,59 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const maintenanceTargets = new Set(['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev',
-  'lock-api', 'lock-root', 'lock-e2e', 'lock-idp-web', 'chat-migration-lockfiles']);
+const AUTHORING_REF_MARKERS = ['lock-authoring.mjs', 'update-tool-locks.mjs', '--snapshot-toolchain'];
+const AUTHORING_MAKE_TARGETS = new Set(['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev',
+  'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'memory-l5-toolchain-snapshot']);
+
+function authorizedMakeLines(source) {
+  const allowed = new Set();
+  const lines = source.split('\n');
+  let current = null;
+  lines.forEach((line, index) => {
+    if (line.startsWith('\t')) {
+      if (current !== null && AUTHORING_MAKE_TARGETS.has(current)) allowed.add(index);
+      return;
+    }
+    const header = /^([A-Za-z0-9_][A-Za-z0-9_.+~%-]*)\s*::?(\s|;|$)/.exec(line);
+    if (header && !line.includes('=')) current = header[1];
+    else current = null;
+  });
+  return allowed;
+}
+
+function authoringRefAllowed(file, line, makeAllowed, index) {
+  if (!AUTHORING_REF_MARKERS.some((marker) => line.includes(marker))) return true;
+  if (file === 'Makefile') return makeAllowed.has(index);
+  if (file === '.security/ci-lockfile-installs.mk') {
+    return line.includes('update-tool-locks.mjs') && !line.includes('lock-authoring.mjs') && !line.includes('--snapshot-toolchain');
+  }
+  if (file === 'scripts/ci/update-tool-locks.mjs') {
+    return line.includes('lock-authoring.mjs') && !line.includes('update-tool-locks.mjs') && !line.includes('--snapshot-toolchain');
+  }
+  if (file === 'tools/memory-mcp-l5/pack.mjs') return !line.includes('update-tool-locks.mjs');
+  return false;
+}
+
 export function violations(file, source) {
+  // Single dedicated authoring boundary (replaces the maintenance-targets,
+  // l5-snapshot and lock-authoring exemptions): that module refuses CI,
+  // requires --write-locks and enforces --package-lock-only/--ignore-scripts.
+  // scripts/ci/lock-authoring.mjs is the only implementation; every other
+  // reference must sit in an exact maintenance entrypoint (Makefile
+  // maintenance targets, the lock-ci-tools target, the tool-lock wrapper, or
+  // the L5 snapshot refresh in pack.mjs).
+  if (file === 'scripts/ci/lock-authoring.mjs') return [];
   source = source.replace(/\\\r?\n/g, ' ');
   const lines = source.split('\n');
-  const snapshotStart = lines.findIndex(s => s.startsWith('function refreshToolchainSnapshot'));
-  const snapshotEnd = lines.findIndex(s => s.startsWith('function main'));
-  let target = '';
   const problems = [];
+  const makeAllowed = file === 'Makefile' ? authorizedMakeLines(source) : new Set();
   lines.forEach((line, i) => {
-    if (file === 'Makefile') {
-      const match = /^([\w-]+):/.exec(line);
-      if (match) target = match[1];
-    }
     if (/^\s*(#|\/\/|\*)/.test(line)) return;
     if (/^\s*(?:it|test)\(['"]/.test(line) || /problems\.push\(`npm install failed/.test(line)) return;
-    if (file === 'Makefile' && maintenanceTargets.has(target)) return;
-    if (file.startsWith('.github/workflows/') && /\bmake\b[^\n]*\b(?:install-(?:ui|api)(?:-dev)?|lock-(?:api|root|e2e|idp-web|ci-tools)|memory-l5-toolchain-snapshot)\b/.test(line)) {
+    if (!authoringRefAllowed(file, line, makeAllowed, i)) problems.push(`${file}:${i + 1}: guarded lock authoring is restricted to maintenance entrypoints`);
+    if (file.startsWith('.github/workflows/') && /\bmake\b[^\n]*\b(?:install-(?:ui|api)(?:-dev)?|lock-(?:api|root|e2e|idp-web|ci-tools)|memory-l5-toolchain-snapshot|chat-migration-lockfiles)\b/.test(line)) {
       problems.push(`${file}:${i + 1}: dependency lock authoring is forbidden in CI`);
     }
-    // This explicit authoring mode writes a new snapshot; CI uses the checked-in snapshot.
-    if (file === 'tools/memory-mcp-l5/pack.mjs' && i >= snapshotStart && i < snapshotEnd) return;
     const span = lines.slice(i, i + 8).join('\n');
     const verb = '(?:install|i|add|exec|x)';
     const call = new RegExp(`['"]npm['"]\\s*,\\s*\\[\\s*(?:(?:['"]--[^'"]+['"]|['"]-[^-'"][^'"]*['"])\\s*,\\s*(?:['"][^'"]+['"]\\s*,\\s*)?)*['"]${verb}['"]`).exec(span);
