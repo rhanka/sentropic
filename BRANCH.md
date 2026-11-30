@@ -57,7 +57,11 @@
   - [x] Single exemption for lock-authoring.mjs in ci-lockfile-installs.mjs; delete maintenanceTargets and snapshot skips.
   - [x] Delete maintenance-targets, l5-snapshot, lock-authoring from policy, doc and test ID list.
   - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green (except renew-owned expiry dates until rebase).
+- [x] **Lot 4 — Carbon review rework (Findings 1–7)**
+  - [x] Rebase on origin/main (PR #1094 merged); keep only the three entries' removal.
+  - [x] RED: failing tests for caller boundaries, CI guards, workspace adds, CLI parsing, snapshot/catalog guards.
+  - [ ] Fix Findings 1–5 exactly as written; fix non-blocking items.
+  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green; SCOPE_BASE=origin/main make scope-check passes C2.
 - [ ] **Lot N — Final validation**
-  - [ ] Rebase on origin/main once fix/ci-exceptions-renew merges; resolve only this lane's entries.
-  - [ ] Push and open ONE PR titled fix(ci): remove locks lockfile-policy exception; do not merge.
+  - [ ] Push and update PR #1095; do not merge.
   - [ ] Report in .tmp/rv/ci-exc-locks.md and write .done file.
