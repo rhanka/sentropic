@@ -56,6 +56,28 @@ describe('pane requests — stale reads and answer receipts', () => {
     expect(stray.book.settled).toEqual([]);
     expect(stray.notice).toBe('No pending answer');
   });
+  it('retries a conflicted answer with a fresh operation and revision', () => {
+    const submitted = submitAnswer(phone(), createAnswerBook(), 'dA', 'rev-7', 'op-1');
+    const conflicted = applyReceipt(submitted.state, submitted.book, { decisionRef: 'dA', opId: 'op-1', outcome: 'conflict' }, ['dA', 'dB']);
+    const retry = submitAnswer(conflicted.state, conflicted.book, 'dA', 'rev-8', 'op-2');
+    expect(retry.duplicate).toBe(false);
+    expect(retry.book.pending['dA'].opId).toBe('op-2');
+    expect(retry.book.pending['dA'].expectedRevision).toBe('rev-8');
+    expect(retry.state.answerDrafts).toEqual({ dA: 'choice-a', dB: 'choice-b' });
+    const done = applyReceipt(retry.state, retry.book, { decisionRef: 'dA', opId: 'op-2', outcome: 'committed' }, ['dA', 'dB']);
+    expect(done.book.settled).toEqual(['dA']);
+    expect(done.state.answerDrafts).toEqual({ dB: 'choice-b' });
+    expect(done.notice).toBe('Answer recorded');
+    expect(done.focusKey).toBe('dB');
+  });
+  it('leaves focus untouched on unmatched receipts after reselection', () => {
+    const s = { ...phone(), focusedKey: 'dB' as string | null };
+    const stray = applyReceipt(s, createAnswerBook(), { decisionRef: 'dA', opId: 'op-stale', outcome: 'committed' }, ['dA']);
+    expect(stray.book.settled).toEqual([]);
+    expect(stray.notice).toBe('No pending answer');
+    expect(stray.focusKey).toBe('dB');
+    expect(stray.state.scope).toEqual(SCOPE);
+  });
   it('keys answer drafts by decision, separate from the conversation draft', () => {
     const s = setAnswerDraft(phone(), 'dC', 'choice-c');
     expect(s.answerDrafts['dC']).toBe('choice-c');
