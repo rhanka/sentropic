@@ -85,5 +85,5 @@ Move the `@sentropic/engram` pin and peer range in `@sentropic/cluster-mesh` and
   - [x] Rewrite stack-head `BRANCH.md` as the 15-path union of Rows 18b and 18b-2 (each lot's parent and file count in `## Scope / Guardrails`).
   - [x] Restore the `BR10-EX3` (`BRS1-EX1`) rationale, impact, and rollback in `## Feedback Loop`.
   - [x] Aggregate `make scope-check SCOPE_BASE=origin/main ENV=test-cluster-mesh` returns `PASS C2` (plus direct `harness check scope` over the 11 aggregate files: `PASS C2`) and Row 18b-2 gate: `test-lazy-package` (17 files / 149 tests pass), `test-ci-lockfile-installs` 10/11 (sole failure is the pre-existing `BRLOCK-EX1` review expiry, byte-identical on `origin/main`, fixed by open PR `#1094`).
-  - [ ] Push, sync PR `#1093` body from `BRANCH.md`, keep `BRANCH.md` until CI is green (known block: `BRLOCK-EX1` expiry, fixed by open PR `#1094` — rebase once merged, do not fix here).
+  - [x] Push (`1e3a86fc61`), sync PR `#1093` body from `BRANCH.md` (exact text via REST; `gh pr edit` hard-fails on the Projects-classic sunset warning), keep `BRANCH.md` until CI is green (known block: `BRLOCK-EX1` expiry, fixed by open PR `#1094` — rebase once merged, do not fix here).
   - [ ] Once PR `#1094` merges and the rebased CI run is fully green: commit deletion of `BRANCH.md`, push, no merge.
