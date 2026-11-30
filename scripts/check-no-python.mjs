@@ -365,6 +365,62 @@ function scanDockerfile(lines, push) {
     if (op === 'RUN') for (const hd of extractHeredocs(body)) { hd.bodyStart = ln + 1; heredocs.push(hd); }
   }
 }
+function scanYaml(rel, lines, push) {
+  const isWf = rel.startsWith('.github/workflows/');
+  const evalScalar = (k, v) => (k === 'image' ? isPythonImage(v) : k === 'uses' ? /python/i.test(v.split('@')[0]) : k === 'args' ? segmentInvokesPython(v) : scanShellSnippet(v));
+  const scanBlock = (blk, baseLn, folded) => {
+    const ind = Math.min(...blk.filter((b) => b.trim()).map((b) => b.search(/\S/))), ded = blk.map((b) => (Number.isFinite(ind) ? b.slice(ind) : b));
+    if (!folded) return scanShellLines(ded, baseLn, push);
+    for (let idx = 0, cur = '', start = baseLn; idx <= ded.length; idx++) {
+      const t = ded[idx]?.trim() ?? '';
+      if (!t) { if (cur && scanShellSnippet(cur)) push(start, cur); cur = ''; } else { if (!cur) start = baseLn + idx; cur += (cur ? ' ' : '') + t; }
+    }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], m = !/^\s*#/.test(line) && line.match(/^(\s*(?:-\s+)?)(image|run|shell|uses|command|args|script|entrypoint)\s*:(.*)$/);
+    if (!m) continue;
+    const key = m[2], keyCol = line.indexOf(`${key}:`), inline = m[3].trim(), keyLn = i + 1;
+    if (!isWf && !['image', 'command', 'entrypoint', 'args'].includes(key)) continue;
+    const block = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const bl = lines[j]; if (!bl.trim()) { block.push(bl); continue; }
+      const ind = bl.search(/\S/);
+      if (ind < keyCol || (ind === keyCol && (!bl.trimStart().startsWith('-') || (inline !== '' && !inline.startsWith('#'))))) break;
+      block.push(bl);
+    }
+    while (block.length && !block.at(-1).trim()) block.pop();
+    if (/^[|>][-+]?\d*\s*(#.*)?$/.test(inline)) { scanBlock(block, keyLn + 1, inline.startsWith('>')); i += block.length; continue; }
+    const cleanBlk = block.filter((b) => b.trim() && !/^\s*#/.test(b)).map((b) => stripYamlComment(b).trim()).join(' ');
+    if (inline === '' || inline.startsWith('#')) {
+      const fi = block.findIndex((b) => b.trim() && !/^\s*#/.test(b));
+      if (fi < 0) continue;
+      const ft = block[fi].trimStart(), items = [];
+      if (ft.startsWith('-')) {
+        for (let k = fi; k < block.length; k++) {
+          const im = /^\s*-\s*(.*)$/.exec(block[k]); if (!im) continue;
+          const rest = im[1].trim();
+          if (/^[|>][-+]?\d*\s*(#.*)?$/.test(rest)) {
+            const bi = block[k].search(/\S/), sub = [];
+            while (k + 1 < block.length && (!block[k + 1].trim() || block[k + 1].search(/\S/) > bi)) sub.push(block[++k]);
+            scanBlock(sub, keyLn + 2 + k - sub.length, rest.startsWith('>'));
+          } else items.push(unquoteYaml(rest));
+        }
+        if (['command', 'entrypoint', 'args'].includes(key) ? scanExecArray(items, key === 'args') : items.some(scanShellSnippet)) push(keyLn + 1 + fi, items.join(' '));
+      } else if (ft.startsWith('[')) { if (scanExecJson(cleanBlk, key === 'args')) push(keyLn + 1 + fi, cleanBlk); }
+      else if (evalScalar(key, unquoteYaml(cleanBlk))) push(keyLn + 1 + fi, block[fi]);
+      i += block.length; continue;
+    }
+    const first = stripYamlComment(inline);
+    if (first.startsWith('[')) {
+      const flow = first.endsWith(']') ? first : `${first} ${cleanBlk}`;
+      if (scanExecJson(flow, key === 'args')) push(keyLn, line);
+      if (!first.endsWith(']')) i += block.length;
+    } else {
+      if (evalScalar(key, unquoteYaml(`${inline} ${cleanBlk}`.trim()))) push(keyLn, line);
+      i += block.length;
+    }
+  }
+}
 export function scanFileInvocations(rel, content) {
   const hits = [], push = (line, text) => hits.push({ file: rel, line, text: text.trim().slice(0, 220) });
   const lines = content.split('\n'), first = lines[0] ?? '';
@@ -389,6 +445,7 @@ export function scanFileInvocations(rel, content) {
     return hits;
   }
   if (/(?:^|\/)(?:dockerfile(?:\.[^/]+)?|[^/]+\.dockerfile)$/i.test(rel)) { scanDockerfile(lines, push); return hits; }
+  if (/\.(?:yml|yaml)$/i.test(rel)) { scanYaml(rel, lines, push); return hits; }
   return hits;
 }
 
