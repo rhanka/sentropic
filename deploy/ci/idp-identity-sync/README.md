@@ -164,9 +164,13 @@ Only `ALLOWED_CLIENTS` may change. An absent requested source aborts with
 deletion allowlist in this version, so `clients_removed` is always zero.
 
 [host-map.csv](../../k8s/overlays/preprod/idp-identity-sync/host-map.csv) is the sole
-rewrite policy for this pass: `immo.sent-tech.ca`, `sentropic.sent-tech.ca` and
-`auth.sent-tech.ca` map to their `preprod.` hosts. The existing ingress/config
-overlays already declare the sentropic/auth pairs; bundle tests verify agreement.
+rewrite policy for this pass: `immo.sent-tech.ca`, `sentropic.sent-tech.ca`,
+`auth.sent-tech.ca` and `pages.sent-tech.ca` map to their `preprod.` hosts. The
+existing ingress/config overlays already declare the sentropic/auth pairs; bundle
+tests verify agreement for every mapped host the prod ingress declares. Immo and
+Pages live in separate tenants/repositories, so the sentropic overlays declare no
+ingress for them; their pairs are owner-declared and skipped by the
+ingress-agreement check.
 Exact HTTPS authorities in redirects and resource indicators are rewritten;
 ports, paths and queries survive. External callbacks (including
 `https://claude.ai/api/mcp/auth_callback`) remain byte-identical. Already mapped
@@ -209,7 +213,10 @@ to the real authorize handler and proves 302 to preprod login, missing-client
 local tests and PR CI never run the real sync.
 The immo host pair is owner-declared in the build brief; immo lives in a separate
 tenant/repository. Its DNS, ingress and configured MCP audience require validation
-by that tenant during the owner-gated CD acceptance.
+by that tenant during the owner-gated CD acceptance. The `pages` pair follows the
+same rule (owner decision 30/11, Pages v0, hosted by stp-apps): its DNS, ingress
+and configured callback require validation by that tenant during the owner-gated
+CD acceptance.
 
 ## Workload exchange-policy convergence (2-IdP)
 
