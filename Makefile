@@ -323,16 +323,16 @@ commit: ## Create a git commit (MSG="type: message")
 # -----------------------------------------------------------------------------
 
 install-ui:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec ui npm install ${NPM_LIB}
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec ui node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace/ui -- ${NPM_LIB}
 
 install-ui-dev:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec ui npm install ${NPM_LIB} --save-dev
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec ui node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --save-dev --prefix /workspace/ui -- ${NPM_LIB}
 
 install-api:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec api npm install ${NPM_LIB}
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec api node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace/api -- ${NPM_LIB}
 
 install-api-dev:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec api npm install ${NPM_LIB} --save-dev
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec api node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --save-dev --prefix /workspace/api -- ${NPM_LIB}
 
 .PHONY: build
 build: build-ui build-api ## Build UI and API artifacts
@@ -504,7 +504,7 @@ lock-api: ## Update API package-lock.json using Node container (sync deps)
 		-v "$$(pwd):/workspace" \
 		-w /workspace/api \
 		node:24-alpine \
-		sh -lc "npm install --package-lock-only --workspaces=false --ignore-scripts --no-audit --no-fund"
+		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/api --no-workspaces"
 
 # BRPA-EX1 (fix/proxy-addr-cve): one-off proxy-addr 2.0.7 -> 2.0.8 lock bump
 # without the compose stack. lock-api needs a running api service, but the api
@@ -625,7 +625,7 @@ lock-root: ## Update root package-lock.json using Node container (workspace root
 		-v "$$(pwd):/workspace" \
 		-w /workspace \
 		node:24-alpine \
-		sh -lc "npm install --workspaces --include-workspace-root --ignore-scripts --no-audit --no-fund"
+		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace --workspaces-root"
 
 .PHONY: lock-e2e
 lock-e2e: ## Update e2e package-lock.json using Node container (no compose service)
@@ -635,7 +635,7 @@ lock-e2e: ## Update e2e package-lock.json using Node container (no compose servi
 		-v "$$(pwd):/workspace" \
 		-w /workspace/e2e \
 		node:24-slim \
-		sh -lc "npm install --legacy-peer-deps --package-lock-only --ignore-scripts --no-audit --no-fund"
+		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/e2e --legacy-peer-deps"
 
 .PHONY: save-ui
 save-ui: ## Save UI Docker image as tar artifact
@@ -1796,7 +1796,7 @@ qualify-chat-pair:
 
 .PHONY: chat-migration-lockfiles
 chat-migration-lockfiles:
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; npm install --package-lock-only --ignore-scripts --audit=false --fund=false; cd ui; npm install --package-lock-only --ignore-scripts --audit=false --fund=false --workspaces=false'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/ui --no-workspaces'
 
 .PHONY: typecheck-chat-ui
 typecheck-chat-ui: ## Run @sentropic/chat-ui type checks
@@ -3509,7 +3509,7 @@ lock-idp-web: ## Update apps/auth-idp/web package-lock.json using a Node contain
 		-v "$$(pwd):/workspace" \
 		-w /workspace/apps/auth-idp/web \
 		node:24-alpine \
-		sh -lc "npm install --package-lock-only --ignore-scripts --no-audit --no-fund"
+		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/apps/auth-idp/web"
 
 .PHONY: install-idp-web
 install-idp-web: ## Install the IdP screens front deps into the mounted workspace
