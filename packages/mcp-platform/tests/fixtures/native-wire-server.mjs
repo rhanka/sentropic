@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
@@ -20,8 +21,14 @@ export function register(server, formatFailure = () => ({
   content: [{ type: 'text', text: 'Safe failure' }], isError: true,
 })) {
   registerMcpWireTools(server, tools, {
-    async run(_name, args, extra) {
-      if (Object.keys(extra).join() !== 'signal') throw new Error('Unsafe SDK extra');
+    async run(_name, args, callContext) {
+      assert.deepEqual(Object.keys(callContext), ['signal']);
+      for (const key of Object.getOwnPropertyNames(callContext)) {
+        assert.ok(['signal', 'meta', 'headers'].includes(key), `Unexpected call context property ${key}`);
+      }
+      for (const key of ['sendRequest', 'authInfo', 'sessionId', 'requestInfo']) {
+        assert.ok(!(key in callContext), `SDK member ${key} reached the native runner`);
+      }
       if (args.mode === 'protocol') throw new McpError(-32602, 'SECRET_SENTINEL', { secret: 'SECRET_SENTINEL' });
       if (args.mode === 'custom-code') throw new McpError(-32099, 'SECRET_SENTINEL');
       if (args.mode === 'ordinary') throw new Error('SECRET_SENTINEL');
