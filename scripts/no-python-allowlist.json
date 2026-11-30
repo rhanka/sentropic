@@ -1,4 +1,5 @@
 {
-  "_comment": "Exact repo-relative data file paths exempted from the SJ-0s no-Python guard. Empty on origin/main (0 *.py, pyproject.toml, or requirements*.txt files).",
-  "allowedPaths": []
+  "_comment": "Exact repo-relative exemptions for the SJ-0s / SJ-0s-2 no-Python guard (path names and exact invocation lines). Both lists are empty on main.",
+  "allowedPaths": [],
+  "allowedInvocations": []
 }
