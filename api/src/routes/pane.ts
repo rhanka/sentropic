@@ -209,13 +209,15 @@ export const createPaneNamespaceModule = (
         scopeKey,
         revision: node.revision,
       });
+      // Quarantine entries stay behind the authority boundary: the route
+      // serves visible headers and roster entries only, never per-portfolio
+      // diagnostics for portfolios the caller cannot see.
       return context.json({
         nodeId: node.nodeId,
         visibilityRevision: node.revision,
         headers: projectHeaders(visible),
         scope,
         branch,
-        quarantined: decoded.quarantined,
       });
     });
 
@@ -271,6 +273,8 @@ export const createPaneNamespaceModule = (
         authorizedScopes,
         pageSize: ports.pageSize,
         cursor: context.req.query('cursor'),
+        scopeKey: context.req.query('scope'),
+        revision: node.revision,
       });
       return context.json({
         nodeId: node.nodeId,
