@@ -131,3 +131,19 @@ grep -Fxq 'clients_removed|0' /tmp/sql.log
 unchanged
 assert_sql "SELECT test_assert(NOT EXISTS (SELECT FROM oauth_clients WHERE client_id = 'new-confidential'), 'confidential skip never creates a passwordless client')"
 echo 'PASS: client configuration and unselected whole-row tampering roll back; final client rerun is 0/0'
+
+stage=client-pages-convergence
+sql -d app -c "INSERT INTO oauth_clients (id, client_id, name, redirect_uris, allowed_scopes, token_endpoint_auth_method, require_pkce, resource_indicators, tenant_id, require_tenant, owner_user_id, created_at, updated_at) VALUES ('prod-pages', 'pages', 'Pages', ARRAY['https://pages.sent-tech.ca/auth/oauth/callback'], ARRAY['openid','profile','email'], 'none', true, ARRAY['https://pages.sent-tech.ca/mcp'], NULL, false, 'prod-user-8', '2026-01-01', '2026-10-01')"
+refresh_relay
+WRAPPER_CLIENTS=pages wrapper
+grep -Fq '"clients_upserted":1' /dev/termination-log
+unchanged
+SQL_CLIENTS=pages sync -v dry_run=0
+assert_sql "SELECT test_assert((SELECT client_secret_hash IS NULL AND token_endpoint_auth_method = 'none' AND require_pkce AND redirect_uris = ARRAY['https://preprod.pages.sent-tech.ca/auth/oauth/callback']::text[] AND resource_indicators = ARRAY['https://preprod.pages.sent-tech.ca/mcp']::text[] AND tenant_id = 'sentropic' AND require_tenant = false AND owner_user_id = 'prod-user-8' FROM oauth_clients WHERE client_id = 'pages'), 'pages public PKCE converges with preprod host rewrite')"
+assert_sql 'UPDATE test_before SET state = test_state(), dv5 = test_dv5()'
+sql -d app -c "DELETE FROM oauth_clients WHERE client_id = 'pages'"
+sql -d preprod -c "DELETE FROM oauth_clients WHERE client_id = 'pages'"
+refresh_relay
+assert_sql 'UPDATE test_before SET state = test_state(), dv5 = test_dv5()'
+unchanged
+echo 'PASS: pages public PKCE client converges with preprod host rewrite'
