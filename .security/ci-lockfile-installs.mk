@@ -1,7 +1,7 @@
 .PHONY: test-ci-lockfile-installs
 CI_LOCKFILE_NODE_IMAGE := node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
 test-ci-lockfile-installs: test-ci-lockfile-context ## Refuse unlocked CI dependency resolution and verify frozen consumers
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(CI_LOCKFILE_NODE_IMAGE) node --test scripts/ci/ci-lockfile-installs.test.mjs
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(CI_LOCKFILE_NODE_IMAGE) node --test scripts/ci/ci-lockfile-installs.test.mjs scripts/ci/update-tool-locks.test.mjs
 
 .PHONY: test-ci-lockfile-context
 test-ci-lockfile-context: ## Prove the API lock installer inputs survive Docker context filtering
