@@ -6,8 +6,7 @@ export const createUnboundPaneSource = (): PaneNodeSource => ({
   readNode: async () => null,
 });
 
-export interface ProductPaneDeps {
-  readonly source: PaneNodeSource;
+export interface ProductPaneDeps extends PaneNodeSource {
   readonly isTenantAuthorized: (owner: PaneOwner, tenantId: string) => Promise<boolean>;
 }
 
@@ -15,7 +14,8 @@ export const createProductPaneDeps = (
   userId: string,
   source: PaneNodeSource = createUnboundPaneSource(),
 ): ProductPaneDeps => ({
-  source,
+  listNodes: (owner) => source.listNodes(owner),
+  readNode: (owner, nodeId) => source.readNode(owner, nodeId),
   isTenantAuthorized: async (_owner, tenantId) => {
     const memberships = await listCmWorkspaceMembershipsForUser(userId);
     for (const membership of memberships) {

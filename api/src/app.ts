@@ -26,6 +26,7 @@ import { productAuthPlugin } from './routes/namespaces/auth';
 import { GW_PATHS, productGwModule } from './routes/namespaces/gw';
 import { productChatModule } from './routes/namespaces/chat';
 import { productTrackModule, TRACK_READ_PATHS } from './routes/namespaces/track';
+import { PANE_READ_PATHS, productPaneModule } from './routes/pane';
 import { MEMORY_PATHS, productMemoryModule } from './routes/namespaces/memory';
 import {
   LLM_MESH_ADMIN_PATHS,
@@ -152,6 +153,12 @@ export const PREFIX_MOUNTED_NAMESPACE_REGISTRY = [
     module: productMemoryModule,
     mount: '/memory',
     authPaths: MEMORY_PATHS,
+  },
+  {
+    namespace: '/pane',
+    module: productPaneModule,
+    mount: '/pane',
+    authPaths: PANE_READ_PATHS,
   },
 ] as const satisfies readonly PrefixMountedNamespaceRegistration[];
 

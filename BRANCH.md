@@ -53,10 +53,10 @@ Expose owner/node pane read routes for empty-owner discovery, validated node tre
 
 ## Plan / Todo (lot-based)
 
-- [ ] **Lot 6 — Empty-owner/node read and tenant refusal**
+- [x] **Lot 6 — Empty-owner/node read and tenant refusal**
   - [x] RED: api/tests/api/pane-access.test.ts
-  - [ ] GREEN: pane route, access/product services, pane auth, app mount
-  - [ ] Lot gate: make test-api-endpoints SCOPE=tests/api/pane-access.test.ts ENV=test-chatui-pane-api
+  - [x] GREEN: pane route, access/product services, pane auth, app mount
+  - [x] Lot gate: make test-api-endpoints SCOPE=tests/api/pane-access.test.ts ENV=test-chatui-pane-api
 - [ ] **Lot 7 — Node portfolios validation and paginated roster**
   - [ ] RED: api/tests/unit/pane-tree.test.ts
   - [ ] GREEN: node-provider/tree services, tree route
