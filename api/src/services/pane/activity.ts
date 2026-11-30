@@ -122,7 +122,7 @@ export const readActivity = async (input: {
     const source = input.decisions;
     const scope = input.scope;
     const listPortfolio = scope.kind === 'portfolio' ? source.listPortfolioDecisions : undefined;
-    if (listPortfolio) {
+    if (listPortfolio && scope.kind === 'portfolio') {
       const tenants = [...new Set(queryWorkspaces.map((item) => item.tenantId))].sort();
       for (const tenantId of tenants) {
         slices.push(async () => (await listPortfolio({ tenantId, portfolioId: scope.portfolioId }))
