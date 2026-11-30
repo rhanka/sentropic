@@ -62,7 +62,7 @@
   - [x] Rebase on origin/main (PR #1094 merged); keep only the three entries' removal.
   - [x] RED: failing tests for caller boundaries, CI guards, workspace adds, CLI parsing, snapshot/catalog guards.
   - [x] Fix Findings 1–5 exactly as written; fix non-blocking items.
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green; SCOPE_BASE=origin/main make scope-check passes C2.
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green; SCOPE_BASE=origin/main make scope-check passes C2.
 - [ ] **Lot N — Final validation**
   - [ ] Push and update PR #1095; do not merge.
   - [ ] Report in .tmp/rv/ci-exc-locks.md and write .done file.
