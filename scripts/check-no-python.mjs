@@ -204,6 +204,68 @@ export function scanShellSnippet(text) {
   }
   return hit || splitShellSegments(flat).some((s) => segmentInvokesPython(s));
 }
+function extractHeredocs(text) {
+  const out = [];
+  let i = 0, sq = false, dq = false, segStart = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (sq) { if (c === "'") sq = false; i++; continue; }
+    if (dq) { if (c === '\\') { i += 2; continue; } if (c === '"') dq = false; i++; continue; }
+    if (c === "'") { sq = true; i++; continue; } else if (c === '"') { dq = true; i++; continue; }
+    if (c === '#' && (i === 0 || /[\s;|&(){}!;\n]/.test(text[i - 1]))) break;
+    if (';|&\n()'.includes(c)) { segStart = i + 1; i++; continue; }
+    if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+      const m = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))/.exec(text.slice(i));
+      if (m) {
+        const after = text.slice(i + m[0].length).split(/[;|&()\n]/, 1)[0];
+        const exec = segmentInvokesPython(`${text.slice(segStart, i)} ${after}`, true);
+        out.push({ delim: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === '-', quoted: m[2] !== undefined || m[3] !== undefined, exec, body: [], bodyStart: 0 });
+        i += m[0].length; continue;
+      }
+    }
+    i++;
+  }
+  return out;
+}
+function scanSubstitutions(lines, startLine, push) {
+  const body = lines.join('\n');
+  for (let i = 0; i < body.length;) {
+    const c = body[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === '$' && body[i + 1] === '(') {
+      const [sub, end] = readBalanced(body, i, '$(', ')');
+      if (scanShellSnippet(sub)) { const off = body.slice(0, i).split('\n').length - 1; push(startLine + off, lines[off] ?? sub); }
+      i = end; continue;
+    }
+    if (c === '`') {
+      const e = body.indexOf('`', i + 1), sub = body.slice(i + 1, e < 0 ? body.length : e);
+      if (scanShellSnippet(sub)) { const off = body.slice(0, i).split('\n').length - 1; push(startLine + off, lines[off] ?? sub); }
+      i = e < 0 ? body.length : e + 1; continue;
+    }
+    i++;
+  }
+}
+function scanShellLines(rawLines, startLine, push) {
+  const heredocs = []; let buf = '', bufStart = 0;
+  const flushHd = (hd) => { if (hd.exec) scanShellLines(hd.body, hd.bodyStart, push); else if (!hd.quoted) scanSubstitutions(hd.body, hd.bodyStart, push); };
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const l = rawLines[idx], ln = startLine + idx;
+    if (heredocs.length > 0) {
+      const hd = heredocs[0];
+      if ((hd.stripTabs ? l.replace(/^\t+/, '') : l) === hd.delim) { heredocs.shift(); flushHd(hd); continue; }
+      if (hd.body.length === 0) hd.bodyStart = ln;
+      hd.body.push(l); continue;
+    }
+    if (buf === '' && /^\s*(#|$)/.test(l)) continue;
+    if (buf === '') bufStart = ln;
+    if (/\\$/.test(l) && !/\\\\$/.test(l)) { buf += `${l.slice(0, -1)} `; continue; }
+    const text = buf + l; buf = '';
+    if (scanShellSnippet(text)) push(bufStart, text);
+    for (const hd of extractHeredocs(text)) { hd.bodyStart = ln + 1; heredocs.push(hd); }
+  }
+  if (buf !== '' && scanShellSnippet(buf)) push(bufStart, buf);
+  while (heredocs.length > 0) flushHd(heredocs.shift());
+}
 function joinContinuations(lines) {
   const out = []; let buf = '', start = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -224,10 +286,7 @@ export function scanFileInvocations(rel, content) {
     if (scanShellSnippet(sb)) push(1, first);
     shellShebang = SHELL_RE.test(cmdBase(splitWords(sb)[0] ?? '')) || /\b(?:ba|da|k|z|a)?sh\b/.test(sb);
   }
-  if (/\.(?:sh|bash|zsh|ksh)$/i.test(rel) || shellShebang) {
-    lines.forEach((l, idx) => { if (!/^\s*(#|$)/.test(l) && scanShellSnippet(l)) push(idx + 1, l); });
-    return hits;
-  }
+  if (/\.(?:sh|bash|zsh|ksh)$/i.test(rel) || shellShebang) { scanShellLines(lines, 1, push); return hits; }
   if (rel === 'Makefile' || rel.endsWith('.mk')) {
     for (const { text, line } of joinContinuations(lines)) {
       if (/^\s*#/.test(text)) continue;
