@@ -323,16 +323,20 @@ commit: ## Create a git commit (MSG="type: message")
 # -----------------------------------------------------------------------------
 
 install-ui:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec ui node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace/ui -- ${NPM_LIB}
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec -e CI ui node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace --workspace ui -- ${NPM_LIB}
 
 install-ui-dev:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec ui node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --save-dev --prefix /workspace/ui -- ${NPM_LIB}
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec -e CI ui node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --save-dev --prefix /workspace --workspace ui -- ${NPM_LIB}
 
 install-api:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec api node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace/api -- ${NPM_LIB}
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec -e CI api node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace --workspace api -- ${NPM_LIB}
 
 install-api-dev:
-	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec api node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --save-dev --prefix /workspace/api -- ${NPM_LIB}
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml exec -e CI api node /workspace/scripts/ci/lock-authoring.mjs --write-locks add --save-dev --prefix /workspace --workspace api -- ${NPM_LIB}
 
 .PHONY: build
 build: build-ui build-api ## Build UI and API artifacts
@@ -497,10 +501,11 @@ audit-fix-%:
 
 .PHONY: lock-api
 lock-api: ## Update API package-lock.json using Node container (sync deps)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
 	@echo "🔒 Updating API package-lock.json..."
 	docker run --rm \
 		-u "$$(id -u):$$(id -g)" \
-		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/api \
 		node:24-alpine \
@@ -618,10 +623,11 @@ lock-markdown-it-direct: ## Bump markdown-it 14.3.0/14.1.1 -> 14.3.2 in root + u
 
 .PHONY: lock-root
 lock-root: ## Update root package-lock.json using Node container (workspace root)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
 	@echo "🔒 Updating root package-lock.json..."
 	docker run --rm \
 		-u "$$(id -u):$$(id -g)" \
-		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace \
 		node:24-alpine \
@@ -629,9 +635,11 @@ lock-root: ## Update root package-lock.json using Node container (workspace root
 
 .PHONY: lock-e2e
 lock-e2e: ## Update e2e package-lock.json using Node container (no compose service)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
 	@echo "🔒 Updating e2e package-lock.json..."
 	docker run --rm \
 		-u "$$(id -u):$$(id -g)" \
+		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/e2e \
 		node:24-slim \
@@ -1796,7 +1804,8 @@ qualify-chat-pair:
 
 .PHONY: chat-migration-lockfiles
 chat-migration-lockfiles:
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/ui --no-workspaces'
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/ui --no-workspaces'
 
 .PHONY: typecheck-chat-ui
 typecheck-chat-ui: ## Run @sentropic/chat-ui type checks
@@ -3502,10 +3511,11 @@ typecheck-idp: ## Typecheck the standalone IdP composition (apps/auth-idp)
 # present in the mounted workspace at install time.
 .PHONY: lock-idp-web
 lock-idp-web: ## Update apps/auth-idp/web package-lock.json using a Node container
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
 	@echo "🔒 Updating apps/auth-idp/web package-lock.json..."
 	docker run --rm \
 		-u "$$(id -u):$$(id -g)" \
-		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/apps/auth-idp/web \
 		node:24-alpine \
@@ -5105,7 +5115,8 @@ memory-l5-packed: memory-l5-runtime ## L5 installed-consumer packed SDK suite, S
 .PHONY: memory-l5-toolchain-snapshot
 memory-l5-toolchain-snapshot: memory-l5-runtime ## Regenerate the P1 union toolchain snapshot from the pinned specs (explicit; review the diff)
 	@test -n "$(ENV)" || { echo "ERROR: memory-l5-toolchain-snapshot requires ENV=<env> last" >&2; exit 1; }
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(MEMORY_L5_NODE_IMAGE) node tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --root /workspace
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(MEMORY_L5_NODE_IMAGE) node tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --write-locks --root /workspace
 
 .PHONY: memory-l5-pack
 memory-l5-pack: memory-l5-runtime build-mcp-platform build-mcp-broker api-extract-mcp-platform ## L5 packer: writes then validates ARTIFACT_MANIFEST from exact built contracts (L5-EX1)
