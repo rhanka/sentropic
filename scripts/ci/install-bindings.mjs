@@ -77,7 +77,7 @@ export function checkBindings(root, tools, consumers) {
 // forward dynamic probe args ($tgz, $@, tarball/candidate/archive identifiers).
 // Manifest-bound or fully dynamic harnesses that cannot carry static markers
 // are enumerated explicitly; every other plain-version call must migrate.
-const CONSUMER_PROBE_ARGS = /\.tgz|file:|(?:^|\s)-g(?:\s|$)|--strict-peer-deps|(?:^|\s)--save(?:-dev|-exact)?(?:\s|$)|--package-lock-only|\$\$?tgz|\$\$?@|tarball|candidate|archive/;
+const CONSUMER_PROBE_ARGS = /\.tgz(?![\w-])|file:|(?:^|[\s'",\[])-g(?:$|[\s'",\]])|--strict-peer-deps|(?:^|[\s'",\[])--save(?:-dev|-exact)?(?=$|[\s'",\]])|--package-lock-only|\$\$?(?:tgz|tarball|candidate|archive)\b|\$[@*]|(?:^|[\s,\[('"])(?:tgz|tarball|candidate|archive)(?=$|[\s,\])'"])/;
 const CONSUMER_PROBE_FILES = new Set([
   'scripts/ci/qualify-published-install.mjs',
   'packages/cluster-mesh/tests/packaging/prepare.sh',
@@ -86,7 +86,14 @@ const CONSUMER_PROBE_FILES = new Set([
 ]);
 
 const consumerCallPattern = /\bnode\s+["']?[^"'\s]*locked-consumer\.mjs["']?\s+([^;\n>&|]*)/g;
-const consumerArrayPattern = /(?:execFileSync|execFile|spawnSync|spawn|run)\(\s*process\.execPath\s*,\s*\[\s*(?:['"][^'"\n]*|join\([^)]*['"])locked-consumer\.mjs['"]?\)?\s*,([\s\S]*?)\]\)/g;
+// JS invocation with an optional trailing options object or cwd/dir argument:
+// execFileSync|execFile|spawnSync|spawn|run(process.execPath|'node', [<path>, <args...>][, <options|dir>]?).
+// <path> is a quoted literal or a join()/fileURLToPath() expression naming
+// locked-consumer.mjs. The args capture is bounded to one nesting level.
+const consumerJsCallPattern = /(?:execFileSync|execFile|spawnSync|spawn|run)\(\s*(?:process\.execPath|['"]node['"])\s*,\s*\[\s*(?:['"][^'"\n]*locked-consumer\.mjs['"]|(?:join|fileURLToPath)\([^()\n]*locked-consumer\.mjs[^()\n]*\))\s*,((?:[^\[\]]|\[(?:[^\[\]])*\])*?)\](?:\s*,\s*(?:\{[\s\S]*?\}|[^,()\n]+))?\s*\)/g;
+// Data-tuple dispatch: [process.execPath|'node', [<path>, <args...>]] entries
+// destructured into spawnSync(command, args) by the caller.
+const consumerTuplePattern = /\[\s*(?:process\.execPath|['"]node['"])\s*,\s*\[\s*(?:['"][^'"\n]*locked-consumer\.mjs['"]|(?:join|fileURLToPath)\([^()\n]*locked-consumer\.mjs[^()\n]*\))\s*,((?:[^\[\]]|\[(?:[^\[\]])*\])*?)\]\s*\]/g;
 
 export function checkConsumerBoundary(root, entries) {
   const errors = [];
@@ -97,7 +104,10 @@ export function checkConsumerBoundary(root, entries) {
     for (const match of scrubbed.matchAll(consumerCallPattern)) {
       if (!CONSUMER_PROBE_ARGS.test(match[1])) errors.push(`${file}: locked-consumer call without a bound candidate or probe marker`);
     }
-    for (const match of scrubbed.matchAll(consumerArrayPattern)) {
+    for (const match of scrubbed.matchAll(consumerJsCallPattern)) {
+      if (!CONSUMER_PROBE_ARGS.test(match[1])) errors.push(`${file}: locked-consumer call without a bound candidate or probe marker`);
+    }
+    for (const match of scrubbed.matchAll(consumerTuplePattern)) {
       if (!CONSUMER_PROBE_ARGS.test(match[1])) errors.push(`${file}: locked-consumer call without a bound candidate or probe marker`);
     }
   }
