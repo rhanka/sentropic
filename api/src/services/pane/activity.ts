@@ -146,6 +146,11 @@ export const readActivity = async (input: {
   } else {
     return { coverage: 'unavailable', rows: [], nextCursor: null };
   }
+  // A valid scope with zero authorized workspaces (an empty portfolio)
+  // reads no slice: that vacuous success is complete with zero rows.
+  // Unauthorized non-empty scopes never reach this call: the route refuses
+  // them opaquely before querying.
+  if (slices.length === 0) return { coverage: 'complete', rows: [], nextCursor: null };
   const seen = new Set<string>();
   const rows: ActivityRow[] = [];
   let partial = false;
