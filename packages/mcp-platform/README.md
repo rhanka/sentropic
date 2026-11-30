@@ -233,9 +233,18 @@ separate bounded profile.
 `registerMcpWireTools` from `/transport/bridge` explicitly accepts SDK Tool
 descriptors and a native CallToolResult runner. It replaces public SDK list/call
 handlers, retaining every descriptor field and content byte. The runner receives
-validated cloned arguments and cancellation only; trusted execution authority is
-the host's responsibility. `formatFailure` must return a valid error result;
-invalid/throwing formatters produce a constant safe failure.
+validated cloned arguments and a frozen call context. As of 0.4.3, it exposes
+the original cancellation `signal` and, when present, the full
+`request.params._meta` as `meta` and the transport's raw header record as
+`headers`. HTTP headers include any credentials sent in `authorization` or
+`cookie`. The bridge forwards both carriers unverified. The host must verify
+any claims it uses to authorize execution.
+
+Read `callContext.meta` and `callContext.headers` directly. These optional own
+properties are non-enumerable. Only `signal` appears in `Object.keys(callContext)`,
+so spreading the context or calling `JSON.stringify` on it omits both carriers.
+`formatFailure` must return a valid error result. If the formatter throws or
+returns an invalid result, the bridge returns a constant safe failure.
 
 `validateMcpWireResult` from `/transport/result-codec` checks SDK shape and finite
 JSON budgets, then returns the original value. Native results never use the

@@ -4,10 +4,17 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
+/** Per-request transport inputs. The host verifies any claims in the carriers. */
+export interface BridgeCallContext {
+  readonly signal: AbortSignal;
+  readonly meta?: Record<string, unknown>;
+  readonly headers?: unknown;
+}
+
 export interface BridgeKernel {
   readonly tools: readonly Tool[];
   unknownTool?(name: string): McpError;
-  call(name: string, args: unknown, signal: AbortSignal): Promise<CallToolResult>;
+  call(name: string, args: unknown, callContext: BridgeCallContext): Promise<CallToolResult>;
 }
 
 const publicMessages = new Map([
@@ -31,6 +38,14 @@ export function registerBridgeKernel(server: Server, kernel: BridgeKernel): void
     if (!names.has(request.params.name)) {
       throw kernel.unknownTool?.(request.params.name) ?? safeMcpProtocolError(new McpError(-32601, ''));
     }
-    return kernel.call(request.params.name, request.params.arguments ?? {}, extra.signal);
+    const callContext: BridgeCallContext = { signal: extra.signal };
+    // Runners read carriers by name. Spreading or serializing the context still exposes only the signal.
+    if (request.params._meta !== undefined) {
+      Object.defineProperty(callContext, 'meta', { value: request.params._meta });
+    }
+    if (extra.requestInfo?.headers !== undefined) {
+      Object.defineProperty(callContext, 'headers', { value: extra.requestInfo.headers });
+    }
+    return kernel.call(request.params.name, request.params.arguments ?? {}, Object.freeze(callContext));
   });
 }

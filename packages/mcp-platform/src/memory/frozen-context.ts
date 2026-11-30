@@ -1,9 +1,32 @@
+import type { H2A_MANDATE_ROLES, MEMORY_WIRE_PROFILE_ID, MEMORY_WIRE_PROFILE_ID_V2 } from './contracts.js';
+
 /** Co-frozen A03 declarations from Engram 60a8bfa8 policy.ts. */
 type OpaqueRef = string;
 type Digest = `sha256:${string}`;
 type Instant = string;
 type Cursor = string;
 type AuthorizationContextV1 = { credential: string; context_ref?: OpaqueRef };
+
+/** Host-verified mandate envelope at the S6A memory boundary. */
+export interface VerifiedH2AMandateV1 {
+  readonly mandateId: string;
+  readonly instance: OpaqueRef;
+  readonly role: (typeof H2A_MANDATE_ROLES)[number];
+  readonly scope: OpaqueRef;
+  readonly rights: readonly string[];
+  readonly expiresAt?: Instant;
+  readonly envelopeDigest: Digest;
+  readonly signatures: readonly { readonly by: string; readonly alg: string; readonly value: string }[];
+}
+
+declare module '../runtime.js' {
+  interface StpConnectorContext {
+    /** The host's negotiated wire profile. Omission selects the frozen A03 projection. */
+    readonly memoryWireProfileId?: typeof MEMORY_WIRE_PROFILE_ID | typeof MEMORY_WIRE_PROFILE_ID_V2;
+    readonly h2aMandate?: VerifiedH2AMandateV1;
+  }
+}
+
 export type ChannelBindingKindV1 = 'in_process_verified' | 'stdio_host_managed_verified' |
   'http_mcp_auth_dpop_verified' | 'http_mcp_auth_bearer_verified';
 export interface DelegationBindingV1 {
@@ -32,11 +55,27 @@ export interface TrustedInvocationContextV1 {
   readonly authorization_issued_at?: Instant;
   readonly authorization_expires_at?: Instant;
 }
+/** Caller and reader facts verified by the host for one invocation. */
+export interface SessionContextBindingV1 {
+  readonly tenant_id: string;
+  readonly workspace_id: string;
+  readonly derived_worktree_id: string;
+  readonly session_pseudo_id: string;
+  readonly role_ref?: string;
+  readonly mandate_digest?: Digest;
+  readonly reader_model_ref?: string;
+  readonly reader_is_local: boolean;
+  readonly reader_content_authorized: boolean;
+  readonly content_policy_digest?: Digest;
+}
 export interface MemoryInvocationBindingV1 {
   readonly issuer: OpaqueRef;
   readonly sub: OpaqueRef;
   readonly tid: OpaqueRef;
   readonly claims: readonly string[];
+  /** Present in a v2 binding when its verified claims include h2a_context_mandate. */
+  readonly h2a_mandate?: VerifiedH2AMandateV1;
+  readonly session_binding?: SessionContextBindingV1;
   readonly claims_provenance_receipt: Digest;
   readonly principal_namespace: OpaqueRef;
   readonly principal_id: OpaqueRef;
@@ -102,4 +141,10 @@ export interface MemoryContextProjectionV1 {
     readonly idempotency_key?: string; readonly elicitation_ref?: OpaqueRef;
     readonly audit_id: OpaqueRef; readonly correlation_ref: OpaqueRef;
   };
+}
+
+export interface MemoryContextProjectionV2 extends MemoryContextProjectionV1 {
+  readonly verified_claims: MemoryContextProjectionV1['verified_claims'] & { readonly claims: readonly string[] };
+  readonly h2a_mandate?: VerifiedH2AMandateV1;
+  readonly session_binding?: SessionContextBindingV1;
 }
