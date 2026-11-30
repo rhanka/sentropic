@@ -68,12 +68,12 @@ Fix PR #1100 after REQUEST CHANGES from Muse Wonder R2: keep empty portfolios vi
   - [x] RED: owner/node mismatch quarantine, member/manager interiors, restoreTarget, permanent supervisor ref
   - [x] GREEN: node-provider.ts binding plus validation, pane.ts call sites
   - [ ] Gate: make test-api-unit SCOPE=tests/unit/pane-tree.test.ts ENV=test-chatui-pane-api
-- [ ] **R2F5 — Assignment scopes match unattributed rows (minor 5)**
+- [x] **R2F5 — Assignment scopes match unattributed rows (minor 5)**
   - [x] RED: assigned scope excludes rows without assignmentRef
-  - [ ] GREEN: activity.ts matchesScope equality
+  - [x] GREEN: activity.ts matchesScope equality
   - [ ] Gate: make test-api-unit SCOPE=tests/unit/pane-activity.test.ts ENV=test-chatui-pane-api
-- [ ] **R2F6 — Activity cursors unbound, quarantine unfiltered (minor 6)**
+- [x] **R2F6 — Activity cursors unbound, quarantine unfiltered (minor 6)**
   - [x] RED: foreign cursor restarts at zero, hidden quarantine absent from tree body
-  - [ ] GREEN: activity.ts bound cursor, pane.ts drop quarantine field
+  - [x] GREEN: activity.ts bound cursor, pane.ts drop quarantine field
   - [ ] Gate: make test-api-unit SCOPE=tests/unit/pane-activity.test.ts ENV=test-chatui-pane-api
 - [ ] **Merge prep — delete BRANCH.md, push, CI green, update PR body**

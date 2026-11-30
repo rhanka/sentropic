@@ -80,14 +80,30 @@ const matchesScope = (
   if (!row.workspaceId || row.tenantId !== scope.tenantId || row.workspaceId !== scope.workspaceId) return false;
   if (scope.kind === 'workspace') return true;
   if (!row.actorRefs.includes(scope.agentRef)) return false;
-  if (scope.assignmentRef && row.assignmentRef) return scope.assignmentRef === row.assignmentRef;
+  // An assignment-qualified scope selects one binding: rows without that
+  // exact ref never match, even when the actor overlaps.
+  if (scope.assignmentRef) return scope.assignmentRef === row.assignmentRef;
   return true;
 };
 
-const decodeCursor = (cursor: string | null | undefined): number => {
+const encodeActivityCursor = (offset: number, scopeKey: string, revision: string, tab: ActivityTab): string =>
+  Buffer.from(JSON.stringify({ o: offset, scope: scopeKey, rev: revision, tab }), 'utf8').toString('base64url');
+
+const decodeActivityCursor = (
+  cursor: string | null | undefined,
+  scopeKey: string | null | undefined,
+  revision: string | null | undefined,
+  tab: ActivityTab,
+): number => {
   if (!cursor) return 0;
   try {
-    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { o?: unknown };
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { o?: unknown; scope?: unknown; rev?: unknown; tab?: unknown };
+    // Cursors bind the scope, visibility revision and tab that produced them.
+    // A cursor minted for another scope, tab, revision, or the legacy
+    // scope-free shape restarts at zero instead of skipping entries.
+    if (scopeKey != null && revision != null) {
+      if (parsed.scope !== scopeKey || parsed.rev !== revision || parsed.tab !== tab) return 0;
+    }
     return typeof parsed.o === 'number' && parsed.o >= 0 ? Math.floor(parsed.o) : 0;
   } catch {
     return 0;
@@ -110,6 +126,8 @@ export const readActivity = async (input: {
   readonly authorizedScopes: readonly { tenantId: string; workspaceId: string }[];
   readonly pageSize?: number;
   readonly cursor?: string | null;
+  readonly scopeKey?: string | null;
+  readonly revision?: string | null;
 }): Promise<ActivityResult> => {
   const pageSize = input.pageSize ?? 50;
   const permitted = new Set(input.authorizedScopes.map((item) => `${item.tenantId}\n${item.workspaceId}`));
@@ -181,7 +199,7 @@ export const readActivity = async (input: {
     }
   }
   const ordered = [...rows].sort((a, b) => (a.authority < b.authority ? -1 : a.authority > b.authority ? 1 : (a.ref < b.ref ? -1 : 1)));
-  const offset = decodeCursor(input.cursor);
+  const offset = decodeActivityCursor(input.cursor, input.scopeKey, input.revision, input.tab);
   const page = ordered.slice(offset, offset + pageSize);
   // A failed authorized slice marks the view partial even when no rows
   // survive; a clean read with no rows is complete, and with no successful
@@ -191,7 +209,7 @@ export const readActivity = async (input: {
     coverage,
     rows: page,
     nextCursor: offset + pageSize < ordered.length
-      ? Buffer.from(JSON.stringify({ o: offset + pageSize }), 'utf8').toString('base64url')
+      ? encodeActivityCursor(offset + pageSize, input.scopeKey ?? '', input.revision ?? '', input.tab)
       : null,
   };
 };
