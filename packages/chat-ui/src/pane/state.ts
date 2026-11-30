@@ -1,8 +1,8 @@
 import type { ActiveTab, PaneScope } from './types.js';
 export type PanePlacement = 'drawer' | 'rail';
-export type PaneControllerState = { scope: PaneScope | null; activeTab: ActiveTab; expanded: string[]; filter: string; drawerOpen: boolean; placement: PanePlacement; conversationId: string | null; focusedKey: string | null; focusReturnKey: string | null };
+export type PaneControllerState = { scope: PaneScope | null; activeTab: ActiveTab; expanded: string[]; filter: string; drawerOpen: boolean; placement: PanePlacement; conversationId: string | null; focusedKey: string | null; focusReturnKey: string | null; answerDrafts: Record<string, string>; conversationDraft: string };
 export function createPaneState(init?: Partial<PaneControllerState>): PaneControllerState {
-  return { scope: null, activeTab: 'decisions', expanded: [], filter: '', drawerOpen: false, placement: 'drawer', conversationId: null, focusedKey: null, focusReturnKey: null, ...init };
+  return { scope: null, activeTab: 'decisions', expanded: [], filter: '', drawerOpen: false, placement: 'drawer', conversationId: null, focusedKey: null, focusReturnKey: null, answerDrafts: {}, conversationDraft: '', ...init };
 }
 export function selectScope(state: PaneControllerState, scope: PaneScope): PaneControllerState {
   return { ...state, scope };
