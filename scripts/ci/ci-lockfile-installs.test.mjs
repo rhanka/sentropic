@@ -208,3 +208,38 @@ test('should bind every scanned installer call to a committed profile or consume
     assert.ok(errors.some(s => s.includes('semver@999.0.1')));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('should author all locks through the single guarded command without policy exceptions', async () => {
+  const root = new URL('../../', import.meta.url);
+  const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
+  for (const id of ['maintenance-targets', 'l5-snapshot', 'lock-authoring']) {
+    assert.equal(policy[id], undefined, `${id} removed: authoring moved behind the guarded command`);
+  }
+  const guard = fs.readFileSync(new URL('./ci-lockfile-installs.mjs', import.meta.url), 'utf8');
+  assert.ok(!guard.includes('maintenanceTargets'), 'no Makefile maintenance-target skip remains');
+  assert.ok(!guard.includes('snapshotStart'), 'no L5 snapshot line-range skip remains');
+  assert.ok(guard.includes('scripts/ci/lock-authoring.mjs'), 'single guarded authoring boundary is exempted');
+  for (const [file, source] of [
+    ['Makefile', 'lock-root:\n\tnpm install --package-lock-only'],
+    ['Makefile', 'install-ui:\n\tnpm install ${NPM_LIB}'],
+    ['tools/memory-mcp-l5/pack.mjs', "execFileSync('npm', ['install', '--prefix', tmp]);"],
+  ]) assert.equal(violations(file, source).length, 1, `${file} raw authoring stays forbidden`);
+});
+
+test('should refuse CI and require explicit --write-locks in the guarded authoring command', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const calls = [];
+  const run = (args) => { calls.push(args); return { status: 0 }; };
+  assert.throws(() => authoring.lockPackage({ prefix: '/tmp/p' }, { run, env: { CI: 'true' } }), /forbidden in CI/);
+  assert.throws(() => authoring.lockPackage({ prefix: '/tmp/p' }, { run, env: {}, writeLocks: false }), /--write-locks/);
+  calls.length = 0;
+  authoring.lockPackage({ prefix: '/tmp/p' }, { run, env: {}, writeLocks: true });
+  assert.deepEqual(calls[0].slice(0, 3), ['install', '--prefix', '/tmp/p']);
+  assert.ok(calls[0].includes('--package-lock-only'), 'lock is package-lock-only');
+  assert.ok(calls[0].includes('--ignore-scripts'), 'lock ignores scripts');
+  assert.throws(() => authoring.addDependency({ prefix: '/tmp/p', specs: [] }, { run, env: {}, writeLocks: true }), /spec/);
+  calls.length = 0;
+  authoring.addDependency({ prefix: '/tmp/p', specs: ['left-pad@1.3.0'] }, { run, env: {}, writeLocks: true });
+  assert.ok(calls[0].includes('left-pad@1.3.0'));
+  assert.ok(!calls[0].includes('--package-lock-only'), 'dependency install writes node_modules too');
+});
