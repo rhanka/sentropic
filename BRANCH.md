@@ -52,10 +52,10 @@
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Verify worktree tmp/ci-exc-archives-boundary on branch fix/ci-exc-archives-boundary from origin/main.
   - [x] Enumerate every locked-consumer.mjs call site; only llm0192.mk:6 is a candidate-free plain-version call.
-- [ ] **Lot 1 — RED: consumer boundary classification tests**
-  - [ ] Export checkConsumerBoundary from scripts/ci/install-bindings.mjs (candidate/probe markers plus enumerated probe harnesses).
-  - [ ] Add unit tests plus the live-tree assertion and the llm0192 npm-ci regression test to scripts/ci/ci-lockfile-installs.test.mjs.
-  - [ ] Lot gate: new tests fail (llm0192.mk violates the boundary), existing tests stay green via make test-ci-lockfile-installs ENV=test-ci-exc-owner.
+- [x] **Lot 1 — RED: consumer boundary classification tests**
+  - [x] Export checkConsumerBoundary from scripts/ci/install-bindings.mjs (candidate/probe markers plus enumerated probe harnesses).
+  - [x] Add unit tests plus the live-tree assertion and the llm0192 npm-ci regression test to scripts/ci/ci-lockfile-installs.test.mjs.
+  - [x] Lot gate: new tests fail (llm0192.mk violates the boundary; probe sweep flags exactly llm0192.mk), existing tests stay green via make test-ci-lockfile-installs ENV=test-ci-exc-owner.
 - [ ] **Lot 2 — GREEN: migrate llm0192.mk to npm ci**
   - [ ] Materialize the @sentropic/llm-mesh@0.19.2 manifest plus lock from scripts/ci/consumer-locks.json and run npm ci in qualify-llm0192.
   - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
