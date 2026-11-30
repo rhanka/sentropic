@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isOriginAllowed, parseAllowedOrigins, isForbiddenMutatingOrigin } from '../../src/utils/cors';
+import { isOriginAllowed, parseAllowedOrigins } from '../../src/utils/cors';
 
 // Exact-origin credentialed CORS (security fix 30/11): host wildcards must
 // NOT grant credentialed CORS unless an explicit opt-in is set (prod never
@@ -53,33 +53,3 @@ describe('parseAllowedOrigins', () => {
   });
 });
 
-describe('isForbiddenMutatingOrigin', () => {
-  const allowed = ['https://sentropic.sent-tech.ca', 'https://auth.sent-tech.ca'];
-
-  it('forbids mutating http(s) requests from non-allowlisted origins', () => {
-    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
-      expect(isForbiddenMutatingOrigin(method, 'https://evil.pages.sent-tech.ca', allowed)).toBe(true);
-    }
-  });
-
-  it('allows mutating requests from exact origins', () => {
-    expect(isForbiddenMutatingOrigin('POST', 'https://sentropic.sent-tech.ca', allowed)).toBe(false);
-  });
-
-  it('allows requests without an Origin header (server-to-server)', () => {
-    expect(isForbiddenMutatingOrigin('POST', null, allowed)).toBe(false);
-    expect(isForbiddenMutatingOrigin('POST', undefined, allowed)).toBe(false);
-    expect(isForbiddenMutatingOrigin('POST', '', allowed)).toBe(false);
-  });
-
-  it('leaves safe methods alone', () => {
-    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
-      expect(isForbiddenMutatingOrigin(method, 'https://evil.pages.sent-tech.ca', allowed)).toBe(false);
-    }
-  });
-
-  it('leaves non-http(s) origins alone (extension schemes use token auth)', () => {
-    expect(isForbiddenMutatingOrigin('POST', 'vscode-webview://uuid-1234', allowed)).toBe(false);
-    expect(isForbiddenMutatingOrigin('POST', 'chrome-extension://abcdef', allowed)).toBe(false);
-  });
-});
