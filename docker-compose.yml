@@ -31,7 +31,7 @@ services:
       - MISTRAL_API_KEY=${MISTRAL_API_KEY}
       - COHERE_API_KEY=${COHERE_API_KEY}
       - TAVILY_API_KEY=${TAVILY_API_KEY}
-      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:${UI_PORT:-5173},http://127.0.0.1:${UI_PORT:-5173},http://ui:5173,https://*.sent-tech.ca,chrome-extension://*,vscode-webview://*}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:${UI_PORT:-5173},http://127.0.0.1:${UI_PORT:-5173},http://ui:5173,https://sentropic.sent-tech.ca,https://auth.sent-tech.ca,https://design-system.sent-tech.ca}
       - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@example.com}
       - DISABLE_RATE_LIMIT=${DISABLE_RATE_LIMIT}
       - DISABLE_AUTH=${DISABLE_AUTH:-0}

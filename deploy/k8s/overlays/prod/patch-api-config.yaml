@@ -12,3 +12,7 @@ metadata:
 data:
   OAUTH_SERVICE_ISSUER_URL: "https://auth.sent-tech.ca"
   OAUTH_SERVICE_RESOURCE_URI: "https://sentropic.sent-tech.ca"
+  # Browser origins allowed to call the API with credentials: EXACT origins
+  # only, no host wildcard (security fix 30/11). The prod api previously relied
+  # on the image default, which carried https://*.sent-tech.ca.
+  CORS_ALLOWED_ORIGINS: "https://sentropic.sent-tech.ca,https://auth.sent-tech.ca,https://design-system.sent-tech.ca"
