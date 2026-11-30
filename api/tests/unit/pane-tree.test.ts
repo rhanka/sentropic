@@ -17,10 +17,26 @@ const record: PaneNodeRecord = {
   portfolios: [],
 };
 
+const nodeOwner = { iss: 'sentropic', sub: 'u1' };
+
+const pinnedPortfolio = (overrides: Record<string, unknown> = {}) => ({
+  schemaVersion: 1,
+  name: 'First',
+  owner: nodeOwner,
+  nodeId: 'node-1',
+  revision: 'rev-7',
+  members: [],
+  managers: [],
+  open: true,
+  permanent: false,
+  order: 0,
+  ...overrides,
+});
+
 const rawPortfolios = [
-  { id: ULID_B, title: 'Second', order: 2, open: true, permanent: false, members: [], managers: [] },
-  { id: ULID_A, title: 'First', order: 1, open: true, permanent: false, members: [], managers: [] },
-  { id: 'not-a-ulid', title: 'Broken', order: 0, open: true, permanent: false, members: [], managers: [] },
+  pinnedPortfolio({ id: ULID_B, name: 'Second', order: 2 }),
+  pinnedPortfolio({ id: ULID_A, order: 1 }),
+  pinnedPortfolio({ id: 'not-a-ulid', name: 'Broken' }),
 ];
 
 const roles = {
@@ -38,8 +54,8 @@ describe('pane node portfolios and roster', () => {
   it('rejects orphan and revoked bindings and paginates the authorized roster', async () => {
     const decoded = decodeNodeRecord({
       ...record,
-      portfolios: [{
-        id: ULID_A, title: 'First', order: 0, open: true, permanent: false,
+      portfolios: [pinnedPortfolio({
+        id: ULID_A,
         members: [
           { tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' as const },
           { tenantId: 't1', workspaceId: 'ws-orphan', home: false, status: 'active' as const },
@@ -51,7 +67,7 @@ describe('pane node portfolios and roster', () => {
           { tenantId: 't1', agentRef: 'gone-1', roleRef: 'r3', assignmentRef: 'a3', targetWorkspaceId: 'ws-home', pinned: false },
           { tenantId: 't1', agentRef: 'lost-1', roleRef: 'r5', assignmentRef: 'a5', targetWorkspaceId: 'ws-orphan', pinned: false },
         ],
-      }],
+      })],
     }, { roles, revokedRefs: new Set(['a3']) });
     const page = await buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
       isMemberAuthorized: async () => true,
