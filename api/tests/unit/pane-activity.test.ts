@@ -97,7 +97,7 @@ describe('pane decisions and tracking', () => {
         readNode: async () => ({
           nodeId: 'node-1', tenantId: 't1', revision: 'rev-1',
           portfolios: [{
-            schemaVersion: 1, id: '01J0000000000000000000001', name: 'First',
+            schemaVersion: 1, id: '01J00000000000000000000001', name: 'First',
             title: 'First', owner: { iss: 'sentropic', sub: 'u1' }, nodeId: 'node-1', revision: 'rev-1',
             members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
             managers: [], open: true, permanent: false, order: 0,
@@ -131,7 +131,7 @@ describe('pane decisions and tracking', () => {
         readNode: async () => ({
           nodeId: 'node-1', tenantId: 't1', revision: 'rev-1',
           portfolios: [{
-            schemaVersion: 1, id: '01J0000000000000000000001', name: 'First',
+            schemaVersion: 1, id: '01J00000000000000000000001', name: 'First',
             title: 'First', owner: { iss: 'sentropic', sub: 'u1' }, nodeId: 'node-1', revision: 'rev-1',
             members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
             managers: [], open: true, permanent: false, order: 0,

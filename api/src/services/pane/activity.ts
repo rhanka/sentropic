@@ -126,12 +126,12 @@ export const readActivity = async (input: {
       const tenants = [...new Set(queryWorkspaces.map((item) => item.tenantId))].sort();
       for (const tenantId of tenants) {
         slices.push(async () => (await listPortfolio({ tenantId, portfolioId: scope.portfolioId }))
-          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) }));
+          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) })));
       }
     } else {
       for (const workspace of queryWorkspaces) {
         slices.push(async () => (await source.listDecisions(workspace))
-          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) }));
+          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) })));
       }
     }
   } else if (input.tab === 'tracking' && isPaneTrackSourceBound(input.track)) {

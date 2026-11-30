@@ -25,7 +25,7 @@ const pinnedPortfolio = (overrides: Record<string, unknown> = {}) => ({
   owner: nodeOwner,
   nodeId: 'node-1',
   revision: 'rev-7',
-  members: [],
+  members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
   managers: [],
   open: true,
   permanent: false,
@@ -34,7 +34,10 @@ const pinnedPortfolio = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const rawPortfolios = [
-  pinnedPortfolio({ id: ULID_B, name: 'Second', order: 2 }),
+  pinnedPortfolio({
+    id: ULID_B, name: 'Second', order: 2,
+    members: [{ tenantId: 't1', workspaceId: 'ws-second', home: true, status: 'active' as const }],
+  }),
   pinnedPortfolio({ id: ULID_A, order: 1 }),
   pinnedPortfolio({ id: 'not-a-ulid', name: 'Broken' }),
 ];
@@ -316,7 +319,12 @@ describe('pane tree branch contract', () => {
 
   it('authorizes null-target placement managers against member workspaces', async () => {
     const denied = await serveBranch(`?scope=portfolio/${ULID_A}`, async () => false);
-    expect((await denied.json() as { branch: { entries: unknown[] } }).branch.entries).toEqual([]);
+    expect(denied.status).toBe(404);
+    const decoded = decodeNodeRecord(branchRecord, { roles, revokedRefs: new Set() });
+    const dropped = await buildBranchPage(decoded, { kind: 'portfolio', portfolioId: ULID_A }, {
+      isMemberAuthorized: async () => false,
+    });
+    expect(dropped.entries).toEqual([]);
     const allowed = await serveBranch(`?scope=portfolio/${ULID_A}`, async (_tenantId, workspaceId) => workspaceId === 'ws-home');
     const allowedBody = await allowed.json() as { branch: { entries: Array<{ agentRef: string }> } };
     expect(allowedBody.branch.entries.map((entry) => entry.agentRef)).toEqual(['builder-1', 'conductor-1', 'helper-1', 'placement-1']);

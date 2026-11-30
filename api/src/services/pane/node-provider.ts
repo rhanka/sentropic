@@ -100,7 +100,8 @@ const isPinnedPortfolio = (value: unknown): value is RawPortfolio => {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Record<string, unknown>;
   if (record['schemaVersion'] !== 1) return false;
-  if (typeof record['id'] !== 'string' || typeof record['name'] !== 'string' || record['name'].length === 0) return false;
+  if (typeof record['id'] !== 'string' || !ULID_PATTERN.test(record['id'])) return false;
+  if (typeof record['name'] !== 'string' || record['name'].length === 0) return false;
   if (typeof record['nodeId'] !== 'string' || record['nodeId'].length === 0) return false;
   if (typeof record['revision'] !== 'string' || record['revision'].length === 0) return false;
   const owner = record['owner'] as Record<string, unknown> | null;

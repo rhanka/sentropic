@@ -53,28 +53,28 @@ Fix PR #1100 after REQUEST CHANGES from Muse Wonder Full: bind tenant authorizat
 
 ## Plan / Todo (lot-based)
 
-- [ ] **F1 — Tenant authorization binding (blocking 1)**
+- [x] **F1 — Tenant authorization binding (blocking 1)**
   - [ ] RED: tenant binding (approved membership + active tenant + workspace membership), member binding (tenantId, workspaceId + hidden rule)
   - [ ] GREEN: product.ts, pane.ts default ports
   - [ ] Gate: make test-api-endpoints SCOPE=tests/api/pane-access.test.ts ENV=test-chatui-pane-api
-- [ ] **F2 — Header slice filtering (blocking 2)**
+- [x] **F2 — Header slice filtering (blocking 2)**
   - [ ] RED: projection (no members/managers keys), per-portfolio authorization on both read routes
   - [ ] GREEN: pane.ts header + tree routes
-- [ ] **F3/F4 — Activity scope and coverage (blocking 3-4)**
+- [x] **F3/F4 — Activity scope and coverage (blocking 3-4)**
   - [ ] RED: authorized-only slices, portfolio tenant check, null-workspace refusal, empty-partial, portfolio-only rows
   - [ ] GREEN: activity.ts, pane.ts activity route
-- [ ] **F5 — Portfolio contract validation (major 5)**
+- [x] **F5 — Portfolio contract validation (major 5)**
   - [ ] RED: pinned record fields, schemaVersion gate, cross-record rules, roleRef, legacy prefix
   - [ ] GREEN: node-provider.ts
-- [ ] **F6 — Unbound unavailable + fail-closed revocation (major 6)**
+- [x] **F6 — Unbound unavailable + fail-closed revocation (major 6)**
   - [ ] RED: unbound discovery/node reads refuse explicitly, unknown revocation drops managers
   - [ ] GREEN: product.ts, pane.ts, node-provider.ts
-- [ ] **F8 — Tree branch contract (major 8)**
+- [x] **F8 — Tree branch contract (major 8)**
   - [ ] RED: bound cursor, stable sort, pinned roster, null-target auth, scope errors, portfolioId alias
   - [ ] GREEN: tree.ts, pane.ts tree route
-- [ ] **F9 — Decision row shape (medium 9)**
+- [x] **F9 — Decision row shape (medium 9)**
   - [ ] RED: answer form, dossier link, assignment/delegation ref, agent scope segment
   - [ ] GREEN: activity.ts, tree.ts scope parser
-- [ ] **F10 — Test coverage (medium 10)**
+- [x] **F10 — Test coverage (medium 10)**
   - [ ] GREEN (additive): principal middleware, roster denial, tracking items, missing journal, product-path mount
 - [ ] **Merge prep — delete BRANCH.md, push, CI green, update PR body**
