@@ -36,6 +36,7 @@ const refusingAuthenticate: MiddlewareHandler = async (context) => context.json(
 
 const ULID_A = '01J00000000000000000000001';
 const ULID_B = '01J00000000000000000000002';
+const ULID_EMPTY = '01J00000000000000000000003';
 
 const fullPortfolioA = {
   schemaVersion: 1,
@@ -79,6 +80,28 @@ const stubNodeTwoPortfolios = {
   tenantId: 'tenant-allowed',
   revision: 'rev-1',
   portfolios: [fullPortfolioA, fullPortfolioB],
+} as unknown as PaneNodeRecord;
+
+const fullPortfolioEmpty = {
+  schemaVersion: 1,
+  id: ULID_EMPTY,
+  name: 'Empty',
+  title: 'Empty',
+  owner: { iss: 'sentropic', sub: 'owner-sub-1' },
+  nodeId: 'node-1',
+  revision: 'rev-1',
+  members: [],
+  managers: [],
+  open: true,
+  permanent: false,
+  order: 2,
+};
+
+const stubNodeWithEmpty = {
+  nodeId: 'node-1',
+  tenantId: 'tenant-allowed',
+  revision: 'rev-1',
+  portfolios: [fullPortfolioA, fullPortfolioEmpty],
 } as unknown as PaneNodeRecord;
 
 const allowAllTreePorts = { roles: { declaredConductor: () => null, registryRole: () => null }, revokedRefs: new Set<string>(), isMemberAuthorized: async () => true };
@@ -172,6 +195,42 @@ describe('pane node access', () => {
     const forbidden = await app.request(`/nodes/node-1/tree?scope=portfolio/${ULID_B}`);
     expect(forbidden.status).toBe(404);
   });
+
+  it('keeps zero-member portfolios in the header slice', async () => {
+    const app = buildApp([{ nodeId: 'node-1', tenantId: 'tenant-allowed' }], [stubNodeWithEmpty], ['tenant-allowed']);
+    const response = await app.request('/nodes/node-1');
+    expect(response.status).toBe(200);
+    const body = await response.json() as { node: { portfolios: Array<{ id: string; title: string; open: boolean }> } };
+    expect(body.node.portfolios.map((item) => item.id)).toEqual([ULID_A, ULID_EMPTY]);
+  });
+
+  it('serves an empty branch for a zero-member portfolio scope', async () => {
+    const app = buildApp([{ nodeId: 'node-1', tenantId: 'tenant-allowed' }], [stubNodeWithEmpty], ['tenant-allowed']);
+    const response = await app.request(`/nodes/node-1/tree?scope=portfolio/${ULID_EMPTY}`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { branch: { entries: unknown[] } };
+    expect(body.branch.entries).toEqual([]);
+  });
+
+  it('serves activity for a zero-member portfolio scope instead of refusing it', async () => {
+    const module = createPaneNamespaceModule({
+      authenticate: stubAuthenticate,
+      deps: {
+        listNodes: async () => [],
+        readNode: async () => stubNodeWithEmpty,
+        isTenantAuthorized: async () => true,
+      },
+      treePorts: allowAllTreePorts,
+      activityPorts: { decisions: { listDecisions: async () => [] }, track: null },
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await app.request(`/nodes/node-1/activity?scope=portfolio/${ULID_EMPTY}&tab=decisions`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { coverage: string; rows: unknown[] };
+    expect(body.coverage).toBe('complete');
+    expect(body.rows).toEqual([]);
+  });
 });
 
 describe('pane session principal', () => {
@@ -230,6 +289,18 @@ describe('pane tenant authorization binding', () => {
     expect(await product.isTenantBindingAuthorized('u1', 't-off', tenantPorts)).toBe(false);
     expect(await product.isTenantBindingAuthorized('u1', 't-unknown', tenantPorts)).toBe(false);
     expect(await product.isTenantBindingAuthorized('u1', 't-noworkspace', tenantPorts)).toBe(false);
+  });
+
+  it('authorizes tenants without requiring a workspace membership', async () => {
+    const product = await import('../../src/services/pane/product') as unknown as {
+      isTenantBindingAuthorized: (userId: string, tenantId: string, ports: unknown) => Promise<boolean>;
+    };
+    const ports = {
+      isApprovedMember: async (_userId: string, tenantId: string) => tenantId === 't-ok',
+      findTenant: async (tenantId: string) => tenantId === 't-ok' ? { status: 'active' } : null,
+      listUserWorkspaceTenants: async (_userId: string) => [] as string[],
+    };
+    expect(await product.isTenantBindingAuthorized('u1', 't-ok', ports)).toBe(true);
   });
 
   it('binds member access to tenant approval, workspace binding and the hidden-workspace rule', async () => {

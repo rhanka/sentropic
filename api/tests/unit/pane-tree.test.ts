@@ -9,6 +9,7 @@ import type { AuthUser } from '../../src/middleware/auth';
 
 const ULID_A = '01J00000000000000000000001';
 const ULID_B = '01J00000000000000000000002';
+const ULID_C = '01J00000000000000000000004';
 
 const record: PaneNodeRecord = {
   nodeId: 'node-1',
@@ -238,6 +239,46 @@ describe('pane portfolio contract validation', () => {
     expect(decoded.quarantined).toContainEqual({ index: 0, reason: 'duplicate-member' });
   });
 
+  it('quarantines portfolios bound to another owner or node', () => {
+    const expected = { owner, nodeId: 'node-1' } as unknown as Parameters<typeof decodeNodeRecord>[2];
+    const foreignOwner = decodeNodeRecord(
+      { ...record, portfolios: [{ ...contractPortfolio(), owner: { iss: 'sentropic', sub: 'intruder' } }] } as unknown as Parameters<typeof decodeNodeRecord>[0],
+      { roles, revokedRefs: new Set() },
+      expected,
+    );
+    expect(foreignOwner.portfolios).toEqual([]);
+    expect(foreignOwner.quarantined.map((entry) => entry.reason)).toContain('owner-mismatch');
+    const foreignNode = decodeNodeRecord(
+      { ...record, portfolios: [{ ...contractPortfolio(), nodeId: 'node-other' }] } as unknown as Parameters<typeof decodeNodeRecord>[0],
+      { roles, revokedRefs: new Set() },
+      expected,
+    );
+    expect(foreignNode.portfolios).toEqual([]);
+    expect(foreignNode.quarantined.map((entry) => entry.reason)).toContain('node-mismatch');
+  });
+
+  it('quarantines portfolios with malformed member or manager interiors', () => {
+    const badMember = decode([
+      { ...contractPortfolio(), id: ULID_B, members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true }] },
+    ]);
+    expect(badMember.portfolios.map((item) => item.id)).not.toContain(ULID_B);
+    expect(badMember.quarantined.map((entry) => entry.reason)).toContain('invalid-record');
+    const pinnedNoTarget = decode([
+      contractPortfolio({
+        id: ULID_C,
+        managers: [{ tenantId: 't1', agentRef: 'a1', roleRef: 'r1', assignmentRef: 'a9', targetWorkspaceId: 'ws-home', pinned: true }],
+      }),
+    ]);
+    expect(pinnedNoTarget.portfolios.map((item) => item.id)).not.toContain(ULID_C);
+    expect(pinnedNoTarget.quarantined.map((entry) => entry.reason)).toContain('invalid-record');
+  });
+
+  it('requires the permanent supervisor assignment and a pinned restore manager', () => {
+    const bare = decode([contractPortfolio({ permanent: true })]);
+    expect(bare.portfolios).toEqual([]);
+    expect(bare.quarantined.map((entry) => entry.reason)).toContain('invalid-record');
+  });
+
   it('resolves roleRef labels and strips the legacy display prefix', () => {
     const labeled = { ...roles, roleLabel: (ref: string) => ref === 'r-custom' ? 'custom-role' : null };
     const decoded = decodeNodeRecord(
@@ -315,6 +356,48 @@ describe('pane tree branch contract', () => {
     const tampered = await serveBranch(`?scope=portfolio/${ULID_A}&cursor=${Buffer.from(JSON.stringify({ o: 99 }), 'utf8').toString('base64url')}`);
     const tamperedBody = await tampered.json() as { branch: { entries: unknown[] } };
     expect(tamperedBody.branch.entries).not.toEqual([]);
+  });
+
+  it('omits quarantine metadata from the tree response', async () => {
+    const hiddenRecord = {
+      nodeId: 'node-1', tenantId: 't1', revision: 'rev-7',
+      portfolios: [
+        {
+          schemaVersion: 1, id: ULID_A, name: 'First', owner, nodeId: 'node-1', revision: 'rev-7',
+          members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
+          managers: [], open: true, permanent: false, order: 0,
+        },
+        {
+          schemaVersion: 1, id: ULID_B, name: 'Second', owner, nodeId: 'node-1', revision: 'rev-7',
+          members: [
+            { tenantId: 't1', workspaceId: 'ws-hidden', home: true, status: 'active' },
+            { tenantId: 't1', workspaceId: 'ws-hidden', home: false, status: 'active' },
+          ],
+          managers: [], open: true, permanent: false, order: 1,
+        },
+      ],
+    } as unknown as PaneNodeRecord;
+    const module = createPaneNamespaceModule({
+      authenticate: async (context, next) => {
+        context.set('user', { userId: 'u1', sessionId: 's1', role: 'editor', workspaceId: '' } as AuthUser);
+        await next();
+      },
+      deps: {
+        listNodes: async () => [],
+        readNode: async () => hiddenRecord,
+        isTenantAuthorized: async () => true,
+      },
+      treePorts: {
+        roles, revokedRefs: new Set(),
+        isMemberAuthorized: async (_tenantId, workspaceId) => workspaceId === 'ws-home',
+      },
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await app.request(`/nodes/node-1/tree?scope=portfolio/${ULID_A}`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as Record<string, unknown>;
+    expect(body).not.toHaveProperty('quarantined');
   });
 
   it('authorizes null-target placement managers against member workspaces', async () => {

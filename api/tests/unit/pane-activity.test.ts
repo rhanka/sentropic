@@ -235,6 +235,52 @@ describe('pane activity scope authorization and coverage', () => {
     expect(unassigned.rows.map((row) => row.ref).sort()).toEqual(['d-a1', 'd-a2']);
   });
 
+  it('reads portfolio-level and workspace rows together in a portfolio scope', async () => {
+    const mixed = {
+      listDecisions: async () => [
+        { authority: 'track', ref: 'd-ws', title: 'Workspace', tenantId: 't1', workspaceId: 'ws-home', agentRef: null, assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null },
+      ],
+      listPortfolioDecisions: async (input: { portfolioId: string }) => input.portfolioId === 'p1' ? [
+        { authority: 'track', ref: 'd-pf', title: 'Portfolio', tenantId: 't1', workspaceId: null, agentRef: null, assignmentRef: null, revision: 'r1', impact: 'awaited' as const, options: ['Yes'], portfolioId: 'p1', answerForm: 'none' as const, dossierLink: null },
+      ] : [],
+    };
+    const result = await readActivity({
+      scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'decisions',
+      decisions: mixed, track: null, authorizedScopes: scopes,
+    });
+    expect(result.coverage).toBe('complete');
+    expect(result.rows.map((row) => row.ref).sort()).toEqual(['d-pf', 'd-ws']);
+  });
+
+  it('excludes unattributed rows from assignment-qualified agent scopes', async () => {
+    const source = {
+      listDecisions: async () => [
+        { authority: 'track', ref: 'd-a1', title: 'Assigned', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: 'a1', revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null },
+        { authority: 'track', ref: 'd-plain', title: 'Plain', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: null },
+      ],
+    };
+    const result = await readActivity({
+      scope: { kind: 'agent', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: 'a1' },
+      scopeWorkspaces: scopes, tab: 'decisions', decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(result.rows.map((row) => row.ref)).toEqual(['d-a1']);
+  });
+
+  it('restarts activity paging at zero for foreign or legacy cursors', async () => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+    const foreign = encode({ o: 1, scope: 'portfolio/other', rev: 'rev-1', tab: 'decisions' });
+    const legacy = encode({ o: 1 });
+    for (const cursor of [foreign, legacy]) {
+      const args = {
+        scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'decisions',
+        decisions: decisionSource, track: null, authorizedScopes: scopes, pageSize: 10,
+        cursor, scopeKey: 'portfolio/p1', revision: 'rev-1',
+      } as unknown as Parameters<typeof readActivity>[0];
+      const result = await readActivity(args);
+      expect(result.rows.map((row) => row.ref).sort()).toEqual(['d-shared', 'd1']);
+    }
+  });
+
   it('fetches portfolio-level rows with no workspace through the portfolio query', async () => {
     const source = {
       listDecisions: async () => [],
