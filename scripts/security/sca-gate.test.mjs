@@ -174,3 +174,23 @@ test('should block a seeded vulnerable catalog profile', async () => {
     assert.equal(found[0].version, '4.13.0');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('should audit catalog profiles with the exact policy scanner', async () => {
+  const gate = await import('./sca-gate.mjs');
+  assert.equal(typeof gate.auditCatalogDir, 'function', 'auditCatalogDir API exists');
+  assert.equal(typeof gate.catalogAdvisoryInput, 'function', 'catalogAdvisoryInput API exists');
+  const calls = [];
+  const stub = (cmd, args, opts) => {
+    calls.push([cmd, args, opts.cwd]);
+    return { status: 0, stdout: JSON.stringify({ vulnerabilities: {} }), stderr: '' };
+  };
+  const out = gate.auditCatalogDir('/tmp/catalog-fixture', { spawnFn: stub });
+  assert.deepEqual(out, { dir: '/tmp/catalog-fixture', json: { vulnerabilities: {} } });
+  assert.deepEqual(calls, [['npm', ['audit', '--package-lock-only', '--audit-level=high', '--json'], '/tmp/catalog-fixture']]);
+  const failing = gate.auditCatalogDir('/tmp/catalog-fixture', { spawnFn: () => ({ status: 1, stdout: 'nope', stderr: 'boom' }) });
+  assert.match(failing.error, /produced no JSON/);
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const input = gate.catalogAdvisoryInput(gate.catalogProfiles(root));
+  assert.ok(Object.keys(input.pkgJson.dependencies).length > 0, 'catalog direct critical deps pooled');
+  assert.ok(Object.keys(input.lock.packages).length > 0, 'catalog locked versions pooled');
+});
