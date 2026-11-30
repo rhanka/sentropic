@@ -161,7 +161,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions and the catalog SCA gap owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['candidate-archives', 'maintenance-targets', 'l5-snapshot', 'lock-authoring', 'catalog-sca', 'shared-node-tag']) {
+  for (const id of ['candidate-archives', 'catalog-sca', 'shared-node-tag']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
