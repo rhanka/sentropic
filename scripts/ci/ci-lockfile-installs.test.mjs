@@ -161,7 +161,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['candidate-archives', 'shared-node-tag']) {
+  for (const id of ['shared-node-tag']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -173,6 +173,14 @@ test('should keep reviewed exemptions owned and unexpired', () => {
   // BRLOCK-EX1 was removed after PR 846 merged; it must stay absent from the policy.
   assert.equal(policy['catalog-sca'], undefined, 'catalog-sca removed under owner option A');
   assert.equal(policy['BRLOCK-EX1'], undefined, 'BRLOCK-EX1 removed after PR 846 merged');
+  // candidate-archives was reclassified as a permanent structural boundary under
+  // owner option C; it must stay absent from the policy.
+  assert.equal(policy['candidate-archives'], undefined, 'candidate-archives reclassified as a permanent boundary');
+  // maintenance-targets, l5-snapshot and lock-authoring were removed once all
+  // authoring moved behind the single guarded command; they must stay absent.
+  for (const id of ['maintenance-targets', 'l5-snapshot', 'lock-authoring']) {
+    assert.equal(policy[id], undefined, `${id} removed: authoring moved behind the guarded command`);
+  }
 });
 
 test('should digest-pin the lock guard runtime and mock container base', () => {
