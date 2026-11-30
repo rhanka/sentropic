@@ -23,18 +23,19 @@
   - `.security/ci-lockfile-installs.md`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `Makefile` (only via BR1095-EX1 below)
   - `api/drizzle/*.sql` (max 1 file)
   - `.github/workflows/**`
 - **Exception process**:
-  - `BRCIL-EX1`: `Makefile` maintenance recipes (install-ui/install-ui-dev/install-api/install-api-dev, lock-api/lock-root/lock-e2e/lock-idp-web, chat-migration-lockfiles) call the new guarded command instead of raw `npm install`. No target renamed, no image changed, no workflow touched. Rollback: revert the recipe lines to raw `npm install`.
+  - `BR1095-EX1`: `Makefile` maintenance recipes (install-ui/install-ui-dev/install-api/install-api-dev, lock-api/lock-root/lock-e2e/lock-idp-web, chat-migration-lockfiles, memory-l5-toolchain-snapshot) call the guarded command `scripts/ci/lock-authoring.mjs` (or `pack.mjs --snapshot-toolchain --write-locks`) instead of raw `npm install`. Rationale: route every authoring flow through one command that refuses CI, requires --write-locks and enforces lock-only/script-safe flags so the three policy exemptions can be deleted. Impact: no target renamed, no image changed, no workflow touched. Rollback: revert the recipe lines to raw `npm install`.
 
 ## Feedback Loop
 - [x] Owner decision 30/11 received: renew dates in parallel PR, remove each exception ASAP (this lane owns the three authoring exceptions).
+- [x] BR1095-EX1 mirrored (Makefile): maintenance recipes route through lock-authoring.mjs; rationale: single guarded command (refuses CI, requires --write-locks, enforces lock-only/script-safe flags); impact: no target renamed, no image changed, no workflow touched; rollback: revert recipe lines to raw npm install.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
@@ -60,7 +61,7 @@
 - [x] **Lot 4 — Carbon review rework (Findings 1–7)**
   - [x] Rebase on origin/main (PR #1094 merged); keep only the three entries' removal.
   - [x] RED: failing tests for caller boundaries, CI guards, workspace adds, CLI parsing, snapshot/catalog guards.
-  - [ ] Fix Findings 1–5 exactly as written; fix non-blocking items.
+  - [x] Fix Findings 1–5 exactly as written; fix non-blocking items.
   - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-locks green; SCOPE_BASE=origin/main make scope-check passes C2.
 - [ ] **Lot N — Final validation**
   - [ ] Push and update PR #1095; do not merge.
