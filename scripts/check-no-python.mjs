@@ -100,7 +100,7 @@ function readBalanced(text, start, openCh, closeCh) {
   return [text.slice(start + (openCh === '$(' ? 2 : 1), Math.max(i - 1, start + 1)), i];
 }
 const splitWords = (seg) => seg.match(/(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\])+/g) || [];
-function segmentInvokesPython(seg) {
+function segmentInvokesPython(seg, wantShell = false) {
   let words = splitWords(seg), i = 0;
   if (words[0] === 'for') return false;
   while (i < words.length) {
@@ -108,17 +108,28 @@ function segmentInvokesPython(seg) {
     if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/i.test(raw) || SHELL_KW.has(u)) continue;
     if (REDIR_START_RE.test(u)) { if (REDIR_OP_RE.test(u) && i < words.length) i++; continue; }
     const low = cmdBase(raw).toLowerCase();
-    if (isPythonCommandWord(raw)) return true;
+    if (wantShell && SHELL_RE.test(low)) return true;
+    if (!wantShell && isPythonCommandWord(raw)) return true;
+    if (!wantShell && words[i] && INSTALL_PAIR.has(`${low}:${stripQuotes(words[i]).toLowerCase()}`)) {
+      return words.slice(i + 1).some((w) => !w.startsWith('-') && (isPythonCommandWord(w) || PY_PKG_RE.test(cmdBase(w))));
+    }
+    if (!wantShell && low === 'find') {
+      const idx = words.findIndex((w, k) => k >= i && /^-exec(dir)?$/.test(stripQuotes(w)));
+      if (idx >= 0) { i = idx + 1; continue; }
+      return false;
+    }
     if (low === 'docker' && (words[i] === 'run' || words[i] === 'exec')) {
       const sub = words[i++];
       while (i < words.length && stripQuotes(words[i]).startsWith('-')) {
         const f = stripQuotes(words[i++]); if (f === '--') break;
+        if (!wantShell && f.startsWith('--entrypoint=') && isPythonCommandWord(f.slice(13))) return true;
+        if (!wantShell && f === '--entrypoint' && words[i] && isPythonCommandWord(words[i])) return true;
         if (DOCKER_VAL_FLAGS.has(f) && i < words.length) i++;
       }
-      if (i < words.length && sub === 'run' && isPythonImage(words[i])) return true;
+      if (!wantShell && i < words.length && sub === 'run' && isPythonImage(words[i])) return true;
       i++; continue;
     }
-    if (SHELL_RE.test(low)) {
+    if (!wantShell && SHELL_RE.test(low)) {
       let hasC = false;
       while (i < words.length && /^[+-]./.test(stripQuotes(words[i]))) {
         const opt = stripQuotes(words[i++]), fl = /^[+-]([a-zA-Z]+)$/.exec(opt)?.[1] ?? '';
@@ -127,6 +138,10 @@ function segmentInvokesPython(seg) {
         if (/[oO]$/.test(fl) || /^--(?:rcfile|init-file)$/.test(opt)) i++;
       }
       return hasC && words[i] ? scanShellSnippet(stripQuotes(words[i])) : false;
+    }
+    if (!wantShell && low === 'eval') {
+      if (stripQuotes(words[i] ?? '') === '--') i++;
+      return i < words.length ? scanShellSnippet(words.slice(i).map(stripQuotes).join(' ')) : false;
     }
     const vFlags = WRAPPERS.get(low);
     if (!vFlags) return false;
@@ -137,26 +152,68 @@ function segmentInvokesPython(seg) {
       if (sp) { const a = (sp[2] ?? (sp[1] || undefined)) ?? (words[i] ? stripQuotes(words[i++]) : undefined); if (a) { words = [...splitWords(a), ...words.slice(i)]; i = 0; } continue; }
       if (vFlags.has(opt) && i < words.length) i++;
     }
+    if (low === 'timeout' && words[i] && /^[\d.]+(ns|us|µs|ms|s|m|h|d)?$/.test(stripQuotes(words[i]))) i++;
+    if (!wantShell && low === 'concurrently') return words.slice(i).some((w) => scanShellSnippet(stripQuotes(w)));
   }
   return false;
 }
+function splitShellSegments(flat) {
+  const segs = [], caseStack = [];
+  let cur = '', sq = false, dq = false;
+  const flush = (sep) => {
+    const top = caseStack.at(-1), w = splitWords(cur);
+    if (top?.inPat) {
+      if (sep === ')') top.inPat = false;
+      else if (w[0] === 'esac') caseStack.pop();
+    } else if (w[0] === 'esac' && top) caseStack.pop();
+    else {
+      if (w[0] === 'case' && w.at(-1) !== 'esac') { const hasIn = w.includes('in'); caseStack.push({ inPat: hasIn && sep !== ')', waitIn: !hasIn }); }
+      else if (top?.waitIn && w[0] === 'in') { top.waitIn = false; top.inPat = sep !== ')'; }
+      else if (cur.trim()) segs.push(cur);
+      if ((sep === ';;' || sep === ';&' || sep === ';;&') && caseStack.length) caseStack.at(-1).inPat = true;
+    }
+    cur = '';
+  };
+  for (let k = 0; k < flat.length; k++) {
+    const c = flat[k];
+    if (sq) { cur += c; if (c === "'") sq = false; continue; }
+    if (dq) { cur += c; if (c === '\\' && k + 1 < flat.length) cur += flat[++k]; else if (c === '"') dq = false; continue; }
+    if (c === "'") { sq = true; cur += c; } else if (c === '"') { dq = true; cur += c; }
+    else if (c === '\\' && k + 1 < flat.length) cur += c + flat[++k];
+    else if (c === ';' && flat[k + 1] === ';') { const s = flat[k + 2] === '&' ? ';;&' : ';;'; flush(s); k += s.length - 1; }
+    else if (c === ';' && flat[k + 1] === '&') { flush(';&'); k++; }
+    else if ((c === '&' && flat[k + 1] === '&') || (c === '|' && flat[k + 1] === '|')) { flush(c + c); k++; }
+    else if (';|&\n()'.includes(c)) flush(c);
+    else cur += c;
+  }
+  flush('');
+  return segs;
+}
 export function scanShellSnippet(text) {
-  const segs = []; let hit = false, cur = '', i = 0, sq = false, dq = false;
+  let hit = false, flat = '', i = 0, sq = false, dq = false;
   while (i < text.length) {
     const c = text[i];
-    if (sq) { cur += c; if (c === "'") sq = false; i++; continue; }
-    if (dq && c === '\\' && i + 1 < text.length) { cur += c + text[i + 1]; i += 2; continue; }
-    if (c === '$' && text[i + 1] === '(') { const [sub, end] = readBalanced(text, i, '$(', ')'); if (scanShellSnippet(sub)) hit = true; cur += ' '; i = end; continue; }
-    if (c === '`') { const e = text.indexOf('`', i + 1); if (scanShellSnippet(text.slice(i + 1, e < 0 ? text.length : e))) hit = true; cur += ' '; i = e < 0 ? text.length : e + 1; continue; }
-    if (c === '"') { dq = !dq; cur += c; i++; continue; }
-    if (!dq && c === "'") { sq = true; cur += c; i++; continue; }
-    if (!dq && c === '\\' && i + 1 < text.length) { cur += c + text[i + 1]; i += 2; continue; }
+    if (sq) { flat += c; if (c === "'") sq = false; i++; continue; }
+    if (dq && c === '\\' && i + 1 < text.length) { flat += c + text[i + 1]; i += 2; continue; }
+    if (c === '$' && text[i + 1] === '(') { const [sub, end] = readBalanced(text, i, '$(', ')'); if (scanShellSnippet(sub)) hit = true; flat += ' '; i = end; continue; }
+    if (c === '`') { const e = text.indexOf('`', i + 1); if (scanShellSnippet(text.slice(i + 1, e < 0 ? text.length : e))) hit = true; flat += ' '; i = e < 0 ? text.length : e + 1; continue; }
+    if (c === '"') { dq = !dq; flat += c; i++; continue; }
+    if (!dq && c === "'") { sq = true; flat += c; i++; continue; }
     if (!dq && c === '#' && (i === 0 || /[\s;|&(){}!;\n]/.test(text[i - 1]))) { while (i < text.length && text[i] !== '\n') i++; continue; }
-    if (!dq && ((c === '&' && text[i + 1] === '&') || (c === '|' && text[i + 1] === '|'))) { segs.push(cur); cur = ''; i += 2; continue; }
-    if (!dq && ';|&\n()'.includes(c)) { segs.push(cur); cur = ''; i++; continue; }
-    cur += c; i++;
+    flat += c; i++;
   }
-  return hit || [...segs, cur].some(segmentInvokesPython);
+  return hit || splitShellSegments(flat).some((s) => segmentInvokesPython(s));
+}
+function joinContinuations(lines) {
+  const out = []; let buf = '', start = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (buf === '') start = i + 1;
+    const l = lines[i];
+    if (/\\$/.test(l) && !/\\\\$/.test(l)) buf += `${l.slice(0, -1)} `;
+    else { out.push({ text: buf + l, line: start }); buf = ''; }
+  }
+  if (buf !== '') out.push({ text: buf, line: start });
+  return out;
 }
 export function scanFileInvocations(rel, content) {
   const hits = [], push = (line, text) => hits.push({ file: rel, line, text: text.trim().slice(0, 220) });
@@ -169,6 +226,20 @@ export function scanFileInvocations(rel, content) {
   }
   if (/\.(?:sh|bash|zsh|ksh)$/i.test(rel) || shellShebang) {
     lines.forEach((l, idx) => { if (!/^\s*(#|$)/.test(l) && scanShellSnippet(l)) push(idx + 1, l); });
+    return hits;
+  }
+  if (rel === 'Makefile' || rel.endsWith('.mk')) {
+    for (const { text, line } of joinContinuations(lines)) {
+      if (/^\s*#/.test(text)) continue;
+      let hit = (/^\t/.test(text) && scanShellSnippet(text.replace(/^\t[@+-]*/, '')))
+        || (/^[^:=\t]+:[^=]*;/.test(text) && scanShellSnippet(text.slice(text.indexOf(';') + 1)));
+      if (!hit) for (const m of text.matchAll(/\$[({]shell\s/g)) {
+        const [sub] = readBalanced(text, m.index + 1, m[0][1], m[0][1] === '(' ? ')' : '}');
+        if (scanShellSnippet(sub.slice(5))) hit = true;
+      }
+      if (hit) push(line, text);
+    }
+    return hits;
   }
   return hits;
 }
