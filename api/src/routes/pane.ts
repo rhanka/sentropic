@@ -165,29 +165,46 @@ export const createPaneNamespaceModule = (
     router.get('/nodes/:nodeId/tree', async (context) => {
       const owner = resolvePaneOwner(context.get('user'));
       const deps = options.deps ?? createProductPaneDeps(owner.sub);
+      if (!isPaneSourceBound(deps)) return context.json({ error: 'pane_source_unavailable' }, 503);
       const ports = options.treePorts ?? defaultTreePorts(owner.sub);
       const node = await authorizeNodeRecord(
         await deps.readNode(owner, context.req.param('nodeId')),
         (tenantId) => deps.isTenantAuthorized(owner, tenantId),
       );
       if (!node) return context.json({ error: 'pane_node_not_found' }, 404);
-      // The node source serves full portfolio records; the lot-6 header type is only its projection.
       const decoded = decodeNodeRecord(node as unknown as RawNodeRecord, {
         roles: ports.roles,
         revokedRefs: ports.revokedRefs,
       });
-      const scope = parseScopeParam(context.req.query('scope'));
-      const branch = scope
-        ? await buildBranchPage(decoded, scope, {
-          isMemberAuthorized: ports.isMemberAuthorized,
-          pageSize: ports.pageSize,
-          cursor: context.req.query('cursor'),
-        })
-        : { entries: [], nextCursor: null };
+      const scopeParam = context.req.query('scope');
+      const portfolioId = context.req.query('portfolioId');
+      const scope = parseScopeParam(scopeParam ?? (portfolioId ? `portfolio/${portfolioId}` : null));
+      if (!scope) return context.json({ error: 'pane_invalid_scope' }, 400);
+      const scopeKey = scopeParam ?? (portfolioId ? `portfolio/${portfolioId}` : '');
+      if (scope.kind === 'portfolio') {
+        const portfolio = decoded.portfolios.find((item) => item.id === scope.portfolioId);
+        if (!portfolio) return context.json({ error: 'pane_scope_not_found' }, 404);
+        const visible = await filterVisiblePortfolios([portfolio], ports.isMemberAuthorized);
+        if (visible.length === 0) return context.json({ error: 'pane_scope_not_found' }, 404);
+      } else {
+        const filed = decoded.portfolios.some((item) => item.members.some((member) =>
+          member.tenantId === scope.tenantId && member.workspaceId === scope.workspaceId));
+        if (!filed || !(await ports.isMemberAuthorized(scope.tenantId, scope.workspaceId))) {
+          return context.json({ error: 'pane_scope_not_found' }, 404);
+        }
+      }
+      const visible = await filterVisiblePortfolios(decoded.portfolios, ports.isMemberAuthorized);
+      const branch = await buildBranchPage(decoded, scope, {
+        isMemberAuthorized: ports.isMemberAuthorized,
+        pageSize: ports.pageSize,
+        cursor: context.req.query('cursor'),
+        scopeKey,
+        revision: node.revision,
+      });
       return context.json({
         nodeId: node.nodeId,
         visibilityRevision: node.revision,
-        headers: decoded.headers,
+        headers: projectHeaders(visible),
         scope,
         branch,
         quarantined: decoded.quarantined,
