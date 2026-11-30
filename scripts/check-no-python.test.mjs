@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -9,21 +9,26 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const GUARD_PATH = join(REPO_ROOT, 'scripts', 'check-no-python.mjs');
 
-function makeTempTree(trackedFiles, { untrackedFiles = {}, allowlist = [], rawAllowlist, trackedInventory } = {}) {
+function makeTempTree(trackedFiles, { untrackedFiles = {}, symlinks = {}, allowlist = [], allowedInvocations = [], rawAllowlist, trackedInventory } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'check-no-python-'));
   const invDir = mkdtempSync(join(tmpdir(), 'check-no-python-inv-'));
   mkdirSync(join(dir, 'scripts'), { recursive: true });
   copyFileSync(GUARD_PATH, join(dir, 'scripts', 'check-no-python.mjs'));
   writeFileSync(
     join(dir, 'scripts', 'no-python-allowlist.json'),
-    rawAllowlist ?? JSON.stringify({ allowedPaths: allowlist }),
+    rawAllowlist ?? JSON.stringify({ allowedPaths: allowlist, allowedInvocations }),
   );
   for (const [rel, content] of [...Object.entries(trackedFiles), ...Object.entries(untrackedFiles)]) {
     const full = join(dir, rel);
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content);
   }
-  const trackedList = trackedInventory ?? ['scripts/check-no-python.mjs', 'scripts/no-python-allowlist.json', ...Object.keys(trackedFiles)];
+  for (const [rel, target] of Object.entries(symlinks)) {
+    const full = join(dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    symlinkSync(target, full);
+  }
+  const trackedList = trackedInventory ?? ['scripts/check-no-python.mjs', 'scripts/no-python-allowlist.json', ...Object.keys(trackedFiles), ...Object.keys(symlinks)];
   const trackedFile = join(invDir, 'tracked.z');
   const untrackedFile = join(invDir, 'untracked.z');
   writeFileSync(trackedFile, trackedList.length ? `${trackedList.join('\0')}\0` : '');
@@ -156,4 +161,81 @@ test('t2: ci.yml runs check-no-python in validate-publishable-manifests', () => 
   const ci = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const job = ci.slice(ci.indexOf('\n  validate-publishable-manifests:\n'), ci.indexOf('\n  build-e2e:\n'));
   assert.match(job, /run: make check-no-python ENV=test-ci-manifests\n/);
+});
+
+function assertFailsAt(files, needle, opts = {}) {
+  const tree = makeTempTree(files, opts);
+  try {
+    const result = runGuard(tree);
+    assert.equal(result.status, 1, `expected failure for ${needle}, got:\n${result.stdout}\n${result.stderr}`);
+    assert.ok(`${result.stdout}\n${result.stderr}`.includes(needle), `expected output to include ${needle}, got:\n${result.stdout}\n${result.stderr}`);
+  } finally {
+    tree.cleanup();
+  }
+}
+
+test('t3a: shell scripts, shebangs, wrappers, and redirects invoking Python fail with path:line', () => {
+  const sh = (body) => `#!/usr/bin/env bash\n${body}\n`;
+  const cases = [
+    [{ 'tools/run.sh': sh('python3 x.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('cross-env A=1 Python3 x.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('sudo -u root PY.EXE -m pip') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('sh -ec "pip3 install x"') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('docker run --rm node:24 python3 a.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('docker run --rm python:3.12-slim echo ok') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('docker run --rm ghcr.io/astral-sh/uv:0.5 echo ok') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('out=$(pip install x)') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('uv run script.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('uvx ruff check') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('poetry run app') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('pipx run black') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('pypy3 app.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('py -3 app.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('</dev/null python3 x.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('> /tmp/out python3 x.py') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('sudo 2> /dev/null python3 x.py') }, 'tools/run.sh:2'],
+    [{ 'bin/cli': '#!/usr/bin/env -S "python3 -u"\nprint(1)\n' }, 'bin/cli:1'],
+    [{ 'bin/cli': '#!/usr/bin/python\nprint(1)\n' }, 'bin/cli:1'],
+  ];
+  for (const [files, needle] of cases) assertFailsAt(files, needle);
+  assertFailsAt({}, 'tmp/bad.sh:2', { untrackedFiles: { 'tmp/bad.sh': '#!/bin/sh\npip install x\n' } });
+});
+
+test('t3a: negative checks, py-substrings, and bounded allowedInvocations', () => {
+  const cleanTree = makeTempTree({
+    'docs/notes.md': '# Guide\nUse python3 -m venv or pip install.\n',
+    'tools/check.sh': [
+      '#!/usr/bin/env bash',
+      '# python3 in comment',
+      'echo "python3"',
+      'if command -v python3 >/dev/null 2>&1; then exit 1; fi',
+      'for b in python python3 pip; do command -v "$b"; done',
+      'rg -i "(python|pip)" report.txt',
+      'sql -c "CREATE TABLE t (uv text)"',
+      'cp a.py.bak b.txt',
+      'docker run --rm happy-service:1.0 copy',
+      'apt-get install -y libuv1-dev copy',
+      '',
+    ].join('\n'),
+    'tools/excused.sh': '#!/bin/sh\npython3 ok.py\n',
+  }, { allowedInvocations: [{ file: 'tools/excused.sh', text: 'python3 ok.py' }] });
+  try {
+    const ok = runGuard(cleanTree);
+    assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
+  } finally { cleanTree.cleanup(); }
+  assertFailsAt({ 'tools/run.sh': '#!/bin/sh\npython3 x.py\n' }, 'tools/run.sh:2', { allowlist: ['tools/run.sh'] });
+  assertFailsAt({ 'tools/clean.sh': '#!/bin/sh\necho ok\n' }, 'stale', { allowedInvocations: [{ file: 'tools/clean.sh', text: 'python3 m.py' }] });
+  assertFailsAt(
+    { 'tools/dup.sh': '#!/bin/sh\npython3 ok.py\npython3 ok.py\n' },
+    'tools/dup.sh:3',
+    { allowedInvocations: [{ file: 'tools/dup.sh', text: 'python3 ok.py' }] },
+  );
+  const dupOk = makeTempTree(
+    { 'tools/dup.sh': '#!/bin/sh\npython3 ok.py\npython3 ok.py\n' },
+    { allowedInvocations: [{ file: 'tools/dup.sh', text: 'python3 ok.py', count: 2 }] },
+  );
+  try { assert.equal(runGuard(dupOk).status, 0); } finally { dupOk.cleanup(); }
+  assertFailsAt({ 'src/clean.ts': 'export const x = 1;\n' }, 'invalid', {
+    rawAllowlist: '{"allowedPaths":[],"allowedInvocations":[{"file":"a.sh","text":"python3 x","count":0}]}',
+  });
 });
