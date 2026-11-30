@@ -9,7 +9,7 @@
     "@sentropic/llm-gateway": "__LLM_GATEWAY__",
     "@sentropic/llm-mesh": "__LLM_MESH__",
     "@sentropic/mcp-auth": "0.2.1",
-    "hono": "4.10.7",
+    "hono": "4.13.17",
     "jose": "5.10.0"
   }
 }
