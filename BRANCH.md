@@ -34,6 +34,7 @@
 ## Feedback Loop
 - [x] Owner decision 30/11 received: renew catalog-sca to 2026-12-14 in the parallel PR, remove each exception in parallel as soon as possible.
 - [x] Parallel PR fix/ci-exceptions-renew renews review_by dates and removes BRLOCK-EX1; rebase on origin/main once merged and resolve only the catalog-sca entry.
+- [ ] Removal blocked: full gate finds 33 unregistered HIGH/CRITICAL catalog findings needing Security-owner triage (see .tmp/rv/ci-exc-catalog-sca.md); no push and no removal PR until triage lands.
 
 ## AI Flaky tests
 - No AI flaky tests in scope (CI-only change, no AI specs).
@@ -51,19 +52,19 @@
   - [x] Verify worktree tmp/ci-exc-catalog-sca on branch fix/ci-exc-remove-catalog-sca.
   - [x] Read policy, sca-gate.mjs, catalogs, register, and renewal branch state.
   - [x] Confirm scope and guardrails (no Makefile or workflow change needed).
-- [ ] **Lot 1 — RED: failing catalog coverage tests**
-  - [ ] Add catalog enumeration and seeded vulnerable fixture tests to scripts/security/sca-gate.test.mjs.
-  - [ ] Lot gate: new tests fail (catalog API absent), existing tests stay green via make test-security-sca-gate-unit ENV=test-ci-exc-catalog-sca.
-- [ ] **Lot 2 — GREEN: catalog audit in the gate**
-  - [ ] Implement catalogProfiles, materializeCatalogProfile, auditCatalogDir, catalogAuditFindings, merged advisory input in scripts/security/sca-gate.mjs.
-  - [ ] Wire catalog audit into main with per-profile findings under component ci-catalog.
-  - [ ] Lot gate: make test-security-sca-gate-unit ENV=test-ci-exc-catalog-sca green.
-- [ ] **Lot 3 — GREEN: findings and exception removal**
-  - [ ] Run the full gate, triage HIGH/CRITICAL across all catalog profiles.
-  - [ ] Remediate flagged profiles or record findings in .security/vulnerability-register.yaml.
-  - [ ] Delete catalog-sca from .security/ci-lockfile-policy.json, update .security/ci-lockfile-installs.md and scripts/ci/ci-lockfile-installs.test.mjs.
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-catalog-sca green after rebase on renewed policy.
-- [ ] **Lot N — Final validation**
+- [x] **Lot 1 — RED: failing catalog coverage tests**
+  - [x] Add catalog enumeration and seeded vulnerable fixture tests to scripts/security/sca-gate.test.mjs.
+  - [x] Lot gate: new tests fail (catalog API absent), existing tests stay green via make test-security-sca-gate-unit ENV=test-ci-exc-catalog-sca.
+- [x] **Lot 2 — GREEN: catalog audit in the gate**
+  - [x] Implement catalogProfiles, materializeCatalogProfile, auditCatalogDir, catalogAuditFindings, catalogAdvisoryInput in scripts/security/sca-gate.mjs.
+  - [x] Wire catalog audit into main with per-profile findings under component ci-catalog.
+  - [x] Lot gate: make test-security-sca-gate-unit ENV=test-ci-exc-catalog-sca green (17/17).
+- [x] **Lot 3 — Findings triage (STOP: owner decision required)**
+  - [x] Run the full gate: 10 lockfiles + 76 catalog profiles audited, 33 unregistered HIGH/CRITICAL catalog findings, 0 errors, runtime lockfiles clean.
+  - [ ] Remediate flagged profiles or record findings in .security/vulnerability-register.yaml (blocked: needs Security-owner disposition of 33 findings, including 2 critical).
+  - [ ] Delete catalog-sca from .security/ci-lockfile-policy.json, update .security/ci-lockfile-installs.md and scripts/ci/ci-lockfile-installs.test.mjs (blocked: deleting now turns security-sca-gate red).
+  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-catalog-sca green after rebase on renewed policy (currently 10/11, only the renew-owned expiry test fails).
+- [ ] **Lot N — Final validation (deferred until triage lands)**
   - [ ] Run make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-exc-catalog-sca.
   - [ ] Run make scope-check ENV=test-ci-exc-catalog-sca.
   - [ ] Push and open ONE PR titled fix(ci): remove catalog-sca lockfile-policy exception; do not merge.
