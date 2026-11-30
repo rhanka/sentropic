@@ -67,6 +67,26 @@ describe('pane node portfolios and roster', () => {
     expect(rest.nextCursor).toBeNull();
   });
 
+  it('drops managers while revocation evidence is unknown', () => {
+    const decoded = decodeNodeRecord(
+      {
+        ...record,
+        portfolios: [{
+          schemaVersion: 1, id: ULID_A, name: 'First', title: 'First',
+          owner: { iss: 'sentropic', sub: 'u1' }, nodeId: 'node-1', revision: 'rev-7',
+          members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
+          managers: [{
+            tenantId: 't1', agentRef: 'conductor-1', roleRef: 'r1', assignmentRef: 'a1',
+            targetWorkspaceId: 'ws-home', pinned: false,
+          }],
+          open: true, permanent: false, order: 0,
+        }],
+      } as unknown as Parameters<typeof decodeNodeRecord>[0],
+      { roles, revokedRefs: null as unknown as ReadonlySet<string> },
+    );
+    expect(decoded.portfolios[0]?.managers).toEqual([]);
+  });
+
   it('serves the validated tree branch over HTTP', async () => {
     const module = createPaneNamespaceModule({
       authenticate: async (context, next) => {
@@ -87,5 +107,176 @@ describe('pane node portfolios and roster', () => {
     const body = await response.json() as { headers: unknown[]; branch: { entries: unknown[] } };
     expect(body.headers).toHaveLength(2);
     expect(body.branch.entries).toEqual([]);
+  });
+});
+
+describe('pane portfolio contract validation', () => {
+  const owner = { iss: 'sentropic', sub: 'u1' };
+  const contractPortfolio = (overrides: Record<string, unknown> = {}) => ({
+    schemaVersion: 1, id: ULID_A, name: 'First', owner, nodeId: 'node-1', revision: 'rev-7',
+    members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
+    managers: [], open: true, permanent: false, order: 0, ...overrides,
+  });
+  const decode = (portfolios: unknown[]) => decodeNodeRecord(
+    { ...record, portfolios } as unknown as Parameters<typeof decodeNodeRecord>[0],
+    { roles, revokedRefs: new Set() },
+  );
+
+  it('requires the pinned record fields and quarantines incomplete entries', () => {
+    const decoded = decode([
+      contractPortfolio(),
+      { ...contractPortfolio(), id: ULID_B, name: undefined },
+      { ...contractPortfolio(), id: '01J0000000000000000000003' },
+    ]);
+    expect(decoded.portfolios.map((item) => item.id)).toEqual([ULID_A]);
+    expect(decoded.quarantined.map((entry) => entry.reason)).toContain('invalid-record');
+  });
+
+  it('handles future schema versions opaquely while keeping trusted siblings', () => {
+    const decoded = decode([
+      contractPortfolio(),
+      { ...contractPortfolio(), id: ULID_B, schemaVersion: 2 },
+    ]);
+    expect(decoded.portfolios.map((item) => item.id)).toEqual([ULID_A]);
+    expect(decoded.quarantined).toContainEqual({ index: 1, reason: 'unsupported-schema' });
+  });
+
+  it('keeps exactly one home per filed workspace and recognizes at most one permanent', () => {
+    const decoded = decode([
+      contractPortfolio({ permanent: true, order: 0 }),
+      contractPortfolio({ id: ULID_B, permanent: true, order: 1 }),
+    ]);
+    expect(decoded.portfolios.map((item) => item.permanent)).toEqual([true, false]);
+    expect(decoded.quarantined.map((entry) => entry.reason)).toContain('duplicate-permanent');
+    const homed = decode([
+      contractPortfolio(),
+      contractPortfolio({ id: ULID_B, order: 1 }),
+    ]);
+    const secondHome = homed.portfolios.find((item) => item.id === ULID_B)?.members[0];
+    expect(secondHome).toMatchObject({ workspaceId: 'ws-home', home: false });
+    expect(homed.quarantined.map((entry) => entry.reason)).toContain('duplicate-home');
+  });
+
+  it('enforces unique placement pairs, status consistency and quarantined-home isolation', () => {
+    const manager = { tenantId: 't1', agentRef: 'conductor-1', roleRef: 'r1', assignmentRef: 'a1', targetWorkspaceId: 'ws-home', pinned: false };
+    const pairs = decode([contractPortfolio({ managers: [manager, { ...manager, agentRef: 'other-1' }] })]);
+    expect(pairs.portfolios[0]?.managers.map((item) => item.agentRef)).toEqual(['conductor-1']);
+    expect(pairs.quarantined.map((entry) => entry.reason)).toContain('duplicate-placement');
+    const conflict = decode([
+      contractPortfolio(),
+      contractPortfolio({
+        id: ULID_B, order: 1,
+        members: [{ tenantId: 't1', workspaceId: 'ws-home', home: false, status: 'inactive' }],
+      }),
+    ]);
+    expect(conflict.portfolios.find((item) => item.id === ULID_B)?.members).toEqual([]);
+    expect(conflict.quarantined.map((entry) => entry.reason)).toContain('status-conflict');
+    const isolated = decode([
+      { ...contractPortfolio(), id: 'not-a-ulid' },
+      contractPortfolio({
+        id: ULID_B, order: 1,
+        members: [{ tenantId: 't1', workspaceId: 'ws-home', home: false, status: 'active' }],
+      }),
+    ]);
+    expect(isolated.portfolios.find((item) => item.id === ULID_B)?.members).toEqual([]);
+  });
+
+  it('quarantines duplicate members instead of dropping them silently', () => {
+    const decoded = decode([contractPortfolio({
+      members: [
+        { tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' },
+        { tenantId: 't1', workspaceId: 'ws-home', home: false, status: 'active' },
+      ],
+    })]);
+    expect(decoded.portfolios[0]?.members).toHaveLength(1);
+    expect(decoded.quarantined).toContainEqual({ index: 0, reason: 'duplicate-member' });
+  });
+
+  it('resolves roleRef labels and strips the legacy display prefix', () => {
+    const labeled = { ...roles, roleLabel: (ref: string) => ref === 'r-custom' ? 'custom-role' : null };
+    const decoded = decodeNodeRecord(
+      {
+        ...record,
+        portfolios: [contractPortfolio({
+          name: 'P1 · Transverse',
+          managers: [{ tenantId: 't1', agentRef: 'custom-1', roleRef: 'r-custom', assignmentRef: 'a9', targetWorkspaceId: 'ws-home', pinned: false }],
+        })],
+      } as unknown as Parameters<typeof decodeNodeRecord>[0],
+      { roles: labeled, revokedRefs: new Set() },
+    );
+    expect(decoded.portfolios[0]?.managers[0]?.roleLabel).toBe('custom-role');
+    expect(decoded.portfolios[0]?.title).toBe('Transverse');
+    expect(decoded.headers[0]).toMatchObject({ id: ULID_A, title: 'Transverse' });
+  });
+});
+
+describe('pane tree branch contract', () => {
+  const owner = { iss: 'sentropic', sub: 'u1' };
+  const branchRecord = {
+    nodeId: 'node-1', tenantId: 't1', revision: 'rev-7',
+    portfolios: [{
+      schemaVersion: 1, id: ULID_A, name: 'First', owner, nodeId: 'node-1', revision: 'rev-7',
+      members: [
+        { tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' },
+        { tenantId: 't1', workspaceId: 'ws-audit', home: false, status: 'active' },
+      ],
+      managers: [
+        { tenantId: 't1', agentRef: 'helper-1', roleRef: 'r4', assignmentRef: 'a4', targetWorkspaceId: 'ws-home', pinned: true },
+        { tenantId: 't1', agentRef: 'conductor-1', roleRef: 'r1', assignmentRef: 'a1', targetWorkspaceId: 'ws-home', pinned: false },
+        { tenantId: 't1', agentRef: 'builder-1', roleRef: 'r2', assignmentRef: 'a2', targetWorkspaceId: 'ws-home', pinned: false },
+        { tenantId: 't1', agentRef: 'placement-1', roleRef: 'r5', assignmentRef: 'a5', targetWorkspaceId: null, pinned: false },
+      ],
+      open: true, permanent: false, order: 0,
+    }],
+  } as unknown as PaneNodeRecord;
+
+  const serveBranch = (query: string, isMemberAuthorized: (tenantId: string, workspaceId: string) => Promise<boolean> = async () => true) => {
+    const module = createPaneNamespaceModule({
+      authenticate: async (context, next) => {
+        context.set('user', { userId: 'u1', sessionId: 's1', role: 'editor', workspaceId: '' } as AuthUser);
+        await next();
+      },
+      deps: {
+        listNodes: async () => [],
+        readNode: async () => branchRecord,
+        isTenantAuthorized: async () => true,
+      },
+      treePorts: { roles, revokedRefs: new Set(), isMemberAuthorized },
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    return app.request(`/nodes/node-1/tree${query}`);
+  };
+
+  it('rejects missing, invalid and unknown scopes instead of serving an empty branch', async () => {
+    expect((await serveBranch('')).status).toBe(400);
+    expect((await serveBranch('?scope=bogus')).status).toBe(400);
+    expect((await serveBranch(`?scope=portfolio/01J0000000000000000000009`)).status).toBe(404);
+  });
+
+  it('serves the portfolioId alias for the tree branch', async () => {
+    const response = await serveBranch(`?portfolioId=${ULID_A}`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { branch: { entries: unknown[] } };
+    expect(body.branch.entries).not.toEqual([]);
+  });
+
+  it('sorts roster entries stably, keeps pins and binds cursors to scope and revision', async () => {
+    const response = await serveBranch(`?scope=portfolio/${ULID_A}`);
+    const body = await response.json() as { branch: { entries: Array<{ agentRef: string; pinned: boolean }> } };
+    expect(body.branch.entries.map((entry) => entry.agentRef)).toEqual(['builder-1', 'conductor-1', 'helper-1', 'placement-1']);
+    expect(body.branch.entries.find((entry) => entry.agentRef === 'helper-1')?.pinned).toBe(true);
+    const tampered = await serveBranch(`?scope=portfolio/${ULID_A}&cursor=${Buffer.from(JSON.stringify({ o: 99 }), 'utf8').toString('base64url')}`);
+    const tamperedBody = await tampered.json() as { branch: { entries: unknown[] } };
+    expect(tamperedBody.branch.entries).not.toEqual([]);
+  });
+
+  it('authorizes null-target placement managers against member workspaces', async () => {
+    const denied = await serveBranch(`?scope=portfolio/${ULID_A}`, async () => false);
+    expect((await denied.json() as { branch: { entries: unknown[] } }).branch.entries).toEqual([]);
+    const allowed = await serveBranch(`?scope=portfolio/${ULID_A}`, async (_tenantId, workspaceId) => workspaceId === 'ws-home');
+    const allowedBody = await allowed.json() as { branch: { entries: Array<{ agentRef: string }> } };
+    expect(allowedBody.branch.entries.map((entry) => entry.agentRef)).toContain('placement-1');
+    expect(allowedBody.branch.entries.map((entry) => entry.agentRef)).not.toContain('conductor-1');
   });
 });

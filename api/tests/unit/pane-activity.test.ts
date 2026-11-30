@@ -72,7 +72,15 @@ describe('pane decisions and tracking', () => {
       },
       deps: {
         listNodes: async () => [],
-        readNode: async () => ({ nodeId: 'node-1', tenantId: 't1', revision: 'rev-1', portfolios: [] }),
+        readNode: async () => ({
+          nodeId: 'node-1', tenantId: 't1', revision: 'rev-1',
+          portfolios: [{
+            schemaVersion: 1, id: '01J0000000000000000000001', name: 'First',
+            title: 'First', owner: { iss: 'sentropic', sub: 'u1' }, nodeId: 'node-1', revision: 'rev-1',
+            members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
+            managers: [], open: true, permanent: false, order: 0,
+          }],
+        }),
         isTenantAuthorized: async () => true,
       },
       treePorts: {
@@ -88,5 +96,135 @@ describe('pane decisions and tracking', () => {
     const body = await response.json() as { coverage: string; rows: Array<{ ref: string }> };
     expect(body.coverage).toBe('complete');
     expect(body.rows.map((row) => row.ref).sort()).toEqual(['d-shared', 'd1']);
+  });
+
+  it('refuses scopes for workspaces outside the validated node record', async () => {
+    const module = createPaneNamespaceModule({
+      authenticate: async (context, next) => {
+        context.set('user', { userId: 'u1', sessionId: 's1', role: 'editor', workspaceId: '' } as AuthUser);
+        await next();
+      },
+      deps: {
+        listNodes: async () => [],
+        readNode: async () => ({
+          nodeId: 'node-1', tenantId: 't1', revision: 'rev-1',
+          portfolios: [{
+            schemaVersion: 1, id: '01J0000000000000000000001', name: 'First',
+            title: 'First', owner: { iss: 'sentropic', sub: 'u1' }, nodeId: 'node-1', revision: 'rev-1',
+            members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
+            managers: [], open: true, permanent: false, order: 0,
+          }],
+        }),
+        isTenantAuthorized: async () => true,
+      },
+      treePorts: {
+        roles: { declaredConductor: () => null, registryRole: () => null },
+        revokedRefs: new Set(), isMemberAuthorized: async () => true,
+      },
+      activityPorts: { decisions: decisionSource, track: null },
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await app.request('/nodes/node-1/activity?scope=workspace/t1/ws-elsewhere&tab=decisions');
+    expect(response.status).toBe(404);
+    expect(JSON.stringify(await response.json())).not.toContain('ws-elsewhere');
+  });
+});
+
+describe('pane activity scope authorization and coverage', () => {
+  it('queries authorized slices only and never touches unauthorized workspaces', async () => {
+    const calls: string[] = [];
+    const source = {
+      listDecisions: async (input: { tenantId: string; workspaceId: string }) => {
+        calls.push(input.workspaceId);
+        return decisionSource.listDecisions(input);
+      },
+    };
+    const result = await readActivity({
+      scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'decisions',
+      decisions: source, track: null, authorizedScopes: [{ tenantId: 't1', workspaceId: 'ws-home' }],
+    });
+    expect(calls).toEqual(['ws-home']);
+    expect(result.rows.map((row) => row.ref).sort()).toEqual(['d-shared', 'd1']);
+  });
+
+  it('tenant-checks portfolio-level rows and refuses null-workspace rows without a grant', async () => {
+    const source = {
+      listDecisions: async () => [
+        { authority: 'track', ref: 'd-foreign', title: 'Foreign', tenantId: 't-evil', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
+        { authority: 'track', ref: 'd-local', title: 'Local', tenantId: 't1', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
+      ],
+      listPortfolioDecisions: async () => [
+        { authority: 'track', ref: 'd-foreign', title: 'Foreign', tenantId: 't-evil', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
+        { authority: 'track', ref: 'd-local', title: 'Local', tenantId: 't1', workspaceId: null, agentRef: null, revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: 'p1' },
+      ],
+    };
+    const portfolio = await readActivity({
+      scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'decisions',
+      decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(portfolio.rows.map((row) => row.ref)).toEqual(['d-local']);
+    const workspace = await readActivity({
+      scope: { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, scopeWorkspaces: scopes, tab: 'decisions',
+      decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(workspace.rows).toEqual([]);
+  });
+
+  it('marks an empty read partial when an authorized slice fails', async () => {
+    const source = {
+      listDecisions: async (input: { workspaceId: string }) => {
+        if (input.workspaceId === 'ws-other') throw new Error('provider down');
+        return [];
+      },
+    };
+    const result = await readActivity({
+      scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'decisions',
+      decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(result.coverage).toBe('partial');
+    expect(result.rows).toEqual([]);
+  });
+
+  it('parses agent scopes with the assignment ref and matches exact bindings', async () => {
+    const tree = await import('../../src/services/pane/tree');
+    expect(tree.parseScopeParam('agent/t1/ws-home/conductor-1/a9')).toEqual({
+      kind: 'agent', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: 'a9',
+    });
+    expect(tree.parseScopeParam('agent/t1/ws-home/conductor-1')).toEqual({
+      kind: 'agent', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1',
+    });
+    const source = {
+      listDecisions: async () => [
+        { authority: 'track', ref: 'd-a1', title: 'A1', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: 'a1', revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: 'dossier:track/d-a1' },
+        { authority: 'track', ref: 'd-a2', title: 'A2', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: 'a2', revision: 'r1', impact: 'blocking' as const, options: ['Yes'], portfolioId: null, answerForm: 'choice' as const, dossierLink: 'dossier:track/d-a2' },
+      ],
+    };
+    const assigned = await readActivity({
+      scope: { kind: 'agent', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1', assignmentRef: 'a1' } as unknown as Parameters<typeof readActivity>[0]['scope'],
+      scopeWorkspaces: scopes, tab: 'decisions', decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(assigned.rows.map((row) => row.ref)).toEqual(['d-a1']);
+    expect(assigned.rows[0]).toMatchObject({ answerForm: 'choice', dossierLink: 'dossier:track/d-a1' });
+    const unassigned = await readActivity({
+      scope: { kind: 'agent', tenantId: 't1', workspaceId: 'ws-home', agentRef: 'conductor-1' },
+      scopeWorkspaces: scopes, tab: 'decisions', decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(unassigned.rows.map((row) => row.ref).sort()).toEqual(['d-a1', 'd-a2']);
+  });
+
+  it('fetches portfolio-level rows with no workspace through the portfolio query', async () => {
+    const source = {
+      listDecisions: async () => [],
+      listPortfolioDecisions: async (input: { portfolioId: string }) => input.portfolioId === 'p1' ? [
+        { authority: 'track', ref: 'd-portfolio', title: 'Portfolio', tenantId: 't1', workspaceId: null, agentRef: null, revision: 'r1', impact: 'awaited' as const, options: ['Yes'], portfolioId: 'p1' },
+      ] : [],
+    };
+    const result = await readActivity({
+      scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'decisions',
+      decisions: source, track: null, authorizedScopes: scopes,
+    });
+    expect(result.coverage).toBe('complete');
+    expect(result.rows.map((row) => row.ref)).toEqual(['d-portfolio']);
   });
 });
