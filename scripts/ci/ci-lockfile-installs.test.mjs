@@ -455,7 +455,6 @@ test('should refuse CI and require explicit --write-locks in the guarded authori
   assert.ok(calls[0].includes('left-pad@1.3.0'));
   assert.ok(!calls[0].includes('--package-lock-only'), 'dependency install writes node_modules too');
 });
-
 test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane', () => {
   const root = new URL('../../', import.meta.url);
   const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
@@ -470,4 +469,30 @@ test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane'
       `${key}: top-level esbuild lock matches the pin`);
   }
   assert.equal(pins.size, 1, 'single esbuild pin across vite 8 profiles');
+});
+
+test('should restrict locked-consumer to bound candidate and probe calls', async () => {
+  const { checkConsumerBoundary } = await import('./install-bindings.mjs');
+  const shell = (args) => `node scripts/ci/locked-consumer.mjs ${args} >/dev/null`;
+  assert.deepEqual(checkConsumerBoundary(null, [['Makefile', shell('/pack/a.tgz --no-save --no-audit')]]), []);
+  assert.deepEqual(checkConsumerBoundary(null, [['Makefile', shell('--no-save --no-audit @sentropic/llm-mesh@0.19.2')]]).length, 1);
+  assert.deepEqual(checkConsumerBoundary(null, [['packages/cluster-mesh/tests/packaging/prepare.sh', shell('--no-save plain@1.0.0')]]), []);
+  assert.deepEqual(checkConsumerBoundary(null, [['tools/gateway-evolution/packed-test.sh', shell('--no-audit --no-fund')]]), []);
+  const js = (args) => `execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', ${args}]);`;
+  assert.deepEqual(checkConsumerBoundary(null, [['probe.mjs', js(`'--strict-peer-deps', 'plain@1.0.0'`)]]), []);
+  assert.deepEqual(checkConsumerBoundary(null, [['probe.mjs', js(`'plain@1.0.0'`)]]).length, 1);
+});
+
+test('should install the candidate-free llm0192 consumer from its committed lock', () => {
+  const root = new URL('../../', import.meta.url);
+  const mk = fs.readFileSync(new URL('packages/cluster-mesh/tests/packaging/llm0192.mk', root), 'utf8');
+  assert.ok(!mk.includes('locked-consumer.mjs'), 'llm0192 uses npm ci, not the frozen registry');
+  assert.ok(mk.includes('npm ci'), 'llm0192 installs from its committed consumer lock');
+  assert.ok(mk.includes('@sentropic/llm-mesh@0.19.2'), 'llm0192 still qualifies mesh 0.19.2');
+});
+
+test('should keep every locked-consumer call inside the permanent probe boundary', async () => {
+  const { checkConsumerBoundary } = await import('./install-bindings.mjs');
+  const root = new URL('../../', import.meta.url).pathname;
+  assert.deepEqual(checkConsumerBoundary(root), []);
 });
