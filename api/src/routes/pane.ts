@@ -82,6 +82,12 @@ const filterVisiblePortfolios = async (
 ): Promise<DecodedPortfolio[]> => {
   const visible: DecodedPortfolio[] = [];
   for (const portfolio of portfolios) {
+    // Zero-member portfolios stay visible once the node tenant is authorized:
+    // empty and closed headers remain readable.
+    if (portfolio.members.length === 0) {
+      visible.push(portfolio);
+      continue;
+    }
     for (const member of portfolio.members) {
       if (await isMemberAuthorized(member.tenantId, member.workspaceId)) {
         visible.push(portfolio);
@@ -246,8 +252,11 @@ export const createPaneNamespaceModule = (
         }
       }
       // An unauthorized scope reads nothing: refuse opaquely instead of
-      // serving a `complete` view with zero rows.
-      if (authorizedScopes.length === 0) return context.json({ error: 'pane_scope_not_found' }, 404);
+      // serving a `complete` view with zero rows. A portfolio with zero
+      // members is a valid empty scope, not an unauthorized one.
+      if (authorizedScopes.length === 0 && scopeWorkspaces.length > 0) {
+        return context.json({ error: 'pane_scope_not_found' }, 404);
+      }
       // Decision/Track provider bindings are upstream deliverables; unbound yields Unavailable.
       const activityPorts = options.activityPorts ?? { decisions: null, track: null };
       const result = await readActivity({

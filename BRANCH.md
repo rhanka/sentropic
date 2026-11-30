@@ -52,9 +52,9 @@ Fix PR #1100 after REQUEST CHANGES from Muse Wonder R2: keep empty portfolios vi
 
 ## Plan / Todo (lot-based)
 
-- [ ] **R2F1 — Empty portfolios vanish (major 1)**
+- [x] **R2F1 — Empty portfolios vanish (major 1)**
   - [x] RED: zero-member header kept, empty tree scope 200, empty activity scope 200
-  - [ ] GREEN: pane.ts filterVisiblePortfolios, tree/activity route empty handling, activity zero-slice complete
+  - [x] GREEN: pane.ts filterVisiblePortfolios, tree/activity route empty handling, activity zero-slice complete
   - [ ] Gate: make test-api-endpoints SCOPE=tests/api/pane-access.test.ts ENV=test-chatui-pane-api
 - [ ] **R2F2 — Node access demands workspace membership (major 2)**
   - [x] RED: tenant binding with approved membership, active tenant, zero workspaces
