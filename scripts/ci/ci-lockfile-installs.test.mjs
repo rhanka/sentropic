@@ -161,7 +161,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions and the catalog SCA gap owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['BRLOCK-EX1', 'candidate-archives', 'maintenance-targets', 'l5-snapshot', 'lock-authoring', 'catalog-sca', 'shared-node-tag']) {
+  for (const id of ['candidate-archives', 'maintenance-targets', 'l5-snapshot', 'lock-authoring', 'catalog-sca', 'shared-node-tag']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -170,13 +170,8 @@ test('should keep reviewed exemptions and the catalog SCA gap owned and unexpire
   }
   assert.equal(policy['catalog-sca'].status, 'open');
   assert.equal(policy['catalog-sca'].target_scanner, 'npm audit --package-lock-only --audit-level=high');
-  // BRLOCK-EX1 lives in the committed policy file, never in BRANCH.md.
-  // BRANCH.md is deleted before merge, so it cannot carry merge-time guarantees.
-  const brlock = policy['BRLOCK-EX1'];
-  assert.equal(brlock.owner, 'CI maintainers', 'BRLOCK-EX1 owner');
-  assert.equal(brlock.review_by, '2026-11-30T00:00:00Z', 'BRLOCK-EX1 UTC expiry');
-  assert.ok(brlock.scope.includes('Makefile'), 'BRLOCK-EX1 bounded scope');
-  assert.ok(brlock.removal_trigger.includes('PR 846'), 'BRLOCK-EX1 removal trigger');
+  // BRLOCK-EX1 was removed after PR 846 merged; it must stay absent from the policy.
+  assert.equal(policy['BRLOCK-EX1'], undefined, 'BRLOCK-EX1 removed after PR 846 merged');
 });
 
 test('should digest-pin the lock guard runtime and mock container base', () => {
