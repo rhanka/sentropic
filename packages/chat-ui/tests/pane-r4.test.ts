@@ -22,22 +22,30 @@ const ag = (t: string, w: string, a: string): PaneScope => ({ kind: 'agent', ten
 
 describe('pane r4 — frozen identity/scope vector', () => {
   it('maps portfolio/workspace/agent scopes to exact decision rows', () => {
-    expect(ids(pf(P.infra), 'decisions')).toEqual(['dA', 'dB', 'dG', 'dW', 'dP', 'dS', 'dN']);
+    expect(ids(pf(P.infra), 'decisions')).toEqual(['dA', 'dB', 'dG', 'dW', 'dP', 'dS', 'dN', 'dJ']);
     expect(ids(ws('t1', 'w-opendb'), 'decisions')).toEqual(['dA', 'dB', 'dW', 'dS']);
     expect(ids(ag('t1', 'w-opendb', 'agent-a'), 'decisions')).toEqual(['dA', 'dS']);
     expect(ids(ag('t1', 'w-opendb', 'agent-b'), 'decisions')).toEqual(['dB']);
-    expect(ids(pf(P.sent), 'decisions')).toEqual(['dH']);
+    expect(ids(pf(P.sent), 'decisions')).toEqual(['dH', 'dJ']);
   });
   it('maps the same scope vector on the tracking tab', () => {
-    expect(ids(pf(P.infra), 'tracking')).toEqual(['tA', 'tB', 'tG', 'tW', 'tP', 'tS']);
+    expect(ids(pf(P.infra), 'tracking')).toEqual(['tA', 'tB', 'tG', 'tW', 'tP', 'tS', 'tJ']);
     expect(ids(ws('t1', 'w-opendb'), 'tracking')).toEqual(['tA', 'tB', 'tW', 'tS']);
     expect(ids(ag('t1', 'w-opendb', 'agent-a'), 'tracking')).toEqual(['tA', 'tS']);
-    expect(ids(pf(P.sent), 'tracking')).toEqual(['tH']);
+    expect(ids(pf(P.sent), 'tracking')).toEqual(['tH', 'tJ']);
   });
   it('holds owned-only rows out of agent scopes and lists a shared objective once', () => {
     expect(ids(ag('t1', 'w-opendb', 'agent-a'), 'decisions')).toEqual(['dA', 'dS']);
     expect(ids(pf(P.infra), 'decisions').filter((id) => id === 'dS')).toHaveLength(1);
     expect(ids(ws('t1', 'w-norepo'), 'decisions')).toEqual(['dN']);
+  });
+  it('routes workspace and portfolio scope through the shared attribution set', () => {
+    expect(ids(ws('t1', 'w-graphlm'), 'decisions')).toEqual(['dG', 'dS', 'dJ']);
+    expect(ids(ws('t1', 'w-graphlm'), 'tracking')).toEqual(['tG', 'tS', 'tJ']);
+    expect(ids(ws('t1', 'w-h2a'), 'decisions')).toEqual(['dH', 'dJ']);
+    expect(ids(ag('t1', 'w-graphlm', 'agent-g'), 'decisions')).toEqual(['dG', 'dS', 'dJ']);
+    expect(ids(pf(P.infra), 'decisions')).toContain('dJ');
+    expect(ids(pf(P.infra), 'tracking')).toContain('tJ');
   });
   it('selects duplicate titles by ULID and isolates the same-named actor of another tenant', () => {
     expect(ids(pf(P.labA), 'decisions')).toEqual(['dLabA']);

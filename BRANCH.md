@@ -39,7 +39,7 @@ Build the chat-ui pane state model: frozen r4 identity/scope fixture, scope/tab/
 - **BRPANE-EX2** (retrospective record): lot 1 recount under the DESIGN:117 rule (additions plus deletions, tests and plan checkbox included) is +149/-4 = 153 changed lines, above the 150 ceiling and the 125 planned maximum; the reported 145 excluded the checkbox edit. Reason: fixture plus vector tests plus checkbox in one lot. Impact: accounting only; no extra behavior. Rollback: none (record only; future lots keep the split rule).
 - **Fixes — PR #1096 REQUEST CHANGES (Wonder review)**
 - [ ] **Fix 1** — chat-ui minor bump under BRPANE-EX1
-- [ ] **Fix 2** — workspace/portfolio matching through the shared attribution set (`also`); graphlm tests both tabs; also-only portfolio
+- [x] **Fix 2** — workspace/portfolio matching through the shared attribution set (`also`); graphlm tests both tabs; also-only portfolio
 - [ ] **Fix 3** — conflicted answers retryable (conflict -> refresh -> resubmit -> committed)
 - [ ] **Fix 5** — branch-collapse focus restore keeps focus on the branch itself
 - [ ] **Fix 6** — unmatched receipts change no focus; revision folds principal/node/visibility; receipt-after-reselection test

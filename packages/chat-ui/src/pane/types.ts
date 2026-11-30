@@ -23,13 +23,21 @@ function agentMatches(row: PaneRow, t: string, w: string, a: string): boolean {
   if (row.tenantId === t && row.workspaceId === w && row.agentRef === a) return true;
   return row.also?.some((e) => e.tenantId === t && e.workspaceId === w && e.agentRef === a) ?? false;
 }
+function workspaceMatches(row: PaneRow, t: string, w: string): boolean {
+  if (row.tenantId === t && row.workspaceId === w) return true;
+  return row.also?.some((e) => e.tenantId === t && e.workspaceId === w) ?? false;
+}
 export function rowsForScope(data: PaneFixture, scope: PaneScope, tab: ActiveTab): PaneRow[] {
   const rows = tab === 'decisions' ? data.decisions : data.tracking;
   if (scope.kind === 'agent') return rows.filter((r) => agentMatches(r, scope.tenantId, scope.workspaceId, scope.agentRef));
-  if (scope.kind === 'workspace') return rows.filter((r) => r.tenantId === scope.tenantId && r.workspaceId === scope.workspaceId);
+  if (scope.kind === 'workspace') return rows.filter((r) => workspaceMatches(r, scope.tenantId, scope.workspaceId));
   const portfolio = data.portfolios.find((p) => p.ulid === scope.portfolioUlid);
   if (portfolio === undefined) return [];
   const member = (t: string | null, w: string | null): boolean =>
     t !== null && w !== null && portfolio.members.some((m) => m.tenantId === t && m.workspaceId === w);
-  return rows.filter((r) => (r.workspaceId === null && r.portfolio === scope.portfolioUlid) || member(r.tenantId, r.workspaceId));
+  const attributed = (row: PaneRow): boolean => {
+    if (member(row.tenantId, row.workspaceId)) return true;
+    return row.also?.some((e) => member(e.tenantId, e.workspaceId)) ?? false;
+  };
+  return rows.filter((r) => (r.workspaceId === null && r.portfolio === scope.portfolioUlid) || attributed(r));
 }

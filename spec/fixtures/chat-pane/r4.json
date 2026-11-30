@@ -34,7 +34,8 @@
 {"id": "dDup1", "title": "Doublon", "impact": "undetermined", "portfolio": "01J9Z000000000000000000005", "tenantId": null, "workspaceId": null, "agentRef": null},
 {"id": "dDup2", "title": "Doublon", "impact": "undetermined", "portfolio": "01J9Z000000000000000000005", "tenantId": null, "workspaceId": null, "agentRef": null},
 {"id": "dX", "title": "Etranger X", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t2", "workspaceId": "w-opendb", "agentRef": "agent-b"},
-{"id": "dN", "title": "Sans depot N", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-norepo", "agentRef": null}
+{"id": "dN", "title": "Sans depot N", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-norepo", "agentRef": null},
+{"id": "dJ", "title": "Decider J", "impact": "awaited", "portfolio": "01J9Z000000000000000000002", "tenantId": "t1", "workspaceId": "w-h2a", "agentRef": "agent-h", "also": [{"tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"}]}
 ],
 "tracking": [
 {"id": "tA", "title": "Index A", "state": "failing", "impact": "blocking", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-a"},
@@ -43,6 +44,7 @@
 {"id": "tW", "title": "Rangement W", "state": "open", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": null},
 {"id": "tP", "title": "Cap P", "state": "done", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": null, "workspaceId": null, "agentRef": null},
 {"id": "tS", "title": "Partage S", "state": "open", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-a", "also": [{"tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"}]},
-{"id": "tH", "title": "Statut H", "state": "open", "impact": "undetermined", "portfolio": "01J9Z000000000000000000002", "tenantId": "t1", "workspaceId": "w-h2a", "agentRef": "agent-h"}
+{"id": "tH", "title": "Statut H", "state": "open", "impact": "undetermined", "portfolio": "01J9Z000000000000000000002", "tenantId": "t1", "workspaceId": "w-h2a", "agentRef": "agent-h"},
+{"id": "tJ", "title": "Suivi J", "state": "open", "impact": "awaited", "portfolio": "01J9Z000000000000000000002", "tenantId": "t1", "workspaceId": "w-h2a", "agentRef": "agent-h", "also": [{"tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"}]}
 ]
 }
