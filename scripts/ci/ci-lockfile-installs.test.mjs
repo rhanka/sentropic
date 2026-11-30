@@ -31,7 +31,7 @@ test('should reject range resolution in CI, container, Make and script install p
     ['scripts/tool.mjs', "execFileSync('npx', ['tool@^1']);"],
     ['.github/workflows/new.yml', 'run: make lock-root ENV=test-ci'],
   ]) assert.equal(violations(file, source).length, 1, file);
-  assert.deepEqual(violations('Makefile', 'lock-root:\n\tnpm install --package-lock-only\nbuild:\n\tnpm ci'), []);
+  assert.deepEqual(violations('Makefile', 'lock-root:\n\tnpm install --package-lock-only\nbuild:\n\tnpm ci'), ['Makefile:2: unlocked npm resolution']);
   assert.deepEqual(violations('scripts/test.sh', 'npm ci\nnpx --no-install vitest run'), []);
   assert.deepEqual(violations('api/Dockerfile', 'RUN rm /usr/local/bin/npx /root/.npm && ! command -v npx && test -e /app'), []);
 });
@@ -161,7 +161,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions and the catalog SCA gap owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['candidate-archives', 'maintenance-targets', 'l5-snapshot', 'lock-authoring', 'catalog-sca', 'shared-node-tag']) {
+  for (const id of ['candidate-archives', 'catalog-sca', 'shared-node-tag']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -207,4 +207,179 @@ test('should bind every scanned installer call to a committed profile or consume
     assert.ok(errors.some(s => s.includes('@sentropic/llm-mesh@999.0.0')));
     assert.ok(errors.some(s => s.includes('semver@999.0.1')));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('should author all locks through the single guarded command without policy exceptions', async () => {
+  const root = new URL('../../', import.meta.url);
+  const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
+  for (const id of ['maintenance-targets', 'l5-snapshot', 'lock-authoring']) {
+    assert.equal(policy[id], undefined, `${id} removed: authoring moved behind the guarded command`);
+  }
+  const guard = fs.readFileSync(new URL('./ci-lockfile-installs.mjs', import.meta.url), 'utf8');
+  assert.ok(!guard.includes('maintenanceTargets'), 'no Makefile maintenance-target skip remains');
+  assert.ok(!guard.includes('snapshotStart'), 'no L5 snapshot line-range skip remains');
+  assert.ok(guard.includes('scripts/ci/lock-authoring.mjs'), 'single guarded authoring boundary is exempted');
+  for (const [file, source] of [
+    ['Makefile', 'lock-root:\n\tnpm install --package-lock-only'],
+    ['Makefile', 'install-ui:\n\tnpm install ${NPM_LIB}'],
+    ['tools/memory-mcp-l5/pack.mjs', "execFileSync('npm', ['install', '--prefix', tmp]);"],
+  ]) assert.equal(violations(file, source).length, 1, `${file} raw authoring stays forbidden`);
+});
+
+test('should confine guarded authoring invocations to maintenance entrypoints', () => {
+  assert.deepEqual(violations('scripts/ci/lock-authoring.mjs', 'node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /tmp/x'), []);
+  assert.deepEqual(violations('scripts/ci/update-tool-locks.mjs', "import { renewCatalogs } from './lock-authoring.mjs';"), []);
+  assert.deepEqual(violations('tools/memory-mcp-l5/pack.mjs', "import { snapshotToolchain } from '../../scripts/ci/lock-authoring.mjs';"), []);
+  assert.deepEqual(violations('.security/ci-lockfile-installs.mk', 'node scripts/ci/update-tool-locks.mjs --write-locks'), []);
+  assert.deepEqual(violations('Makefile', 'install-ui:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace --workspace ui -- lodash@4.17.21'), []);
+  assert.deepEqual(violations('Makefile', 'memory-l5-toolchain-snapshot:\n\tnode tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --write-locks --root /workspace'), []);
+  for (const [file, source] of [
+    ['.github/workflows/new.yml', 'run: node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /tmp/x'],
+    ['.github/workflows/new.yml', 'run: make chat-migration-lockfiles ENV=test-ci'],
+    ['api/Dockerfile', 'RUN node scripts/ci/lock-authoring.mjs --write-locks add left-pad@1.3.0'],
+    ['scripts/runtime.mjs', "spawn('node', ['scripts/ci/lock-authoring.mjs', '--write-locks']);"],
+    ['scripts/other.mjs', 'node scripts/ci/update-tool-locks.mjs --write-locks'],
+    ['scripts/other.mjs', 'node tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --root /workspace'],
+    ['Makefile', 'build:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace'],
+  ]) assert.equal(violations(file, source).length, 1, `${file} unauthorized authoring is rejected`);
+});
+
+test('should refuse CI on the host and forward CI into authoring containers', () => {
+  const root = new URL('../../', import.meta.url);
+  const make = fs.readFileSync(new URL('Makefile', root), 'utf8');
+  const block = (target) => {
+    const lines = make.split('\n');
+    const start = lines.findIndex((line) => new RegExp(`^${target}:`).test(line));
+    assert.notEqual(start, -1, `${target} exists`);
+    const recipe = [];
+    for (let i = start + 1; i < lines.length && lines[i].startsWith('\t'); i++) recipe.push(lines[i]);
+    return recipe.join('\n');
+  };
+  for (const target of ['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev', 'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'memory-l5-toolchain-snapshot']) {
+    const recipe = block(target);
+    assert.ok(recipe.includes('test -z'), `${target} refuses CI on the host`);
+    assert.ok(recipe.includes('-e CI'), `${target} forwards CI into the container`);
+  }
+});
+
+test('should install workspace members through the root lockfile, never a member prefix', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const calls = [];
+  const run = (args) => { calls.push(args); return { status: 0 }; };
+  authoring.addDependency({ prefix: '/workspace', workspace: 'ui', specs: ['left-pad@1.3.0'] }, { run, env: {}, writeLocks: true });
+  assert.deepEqual(calls[0].slice(0, 5), ['install', '--prefix', '/workspace', '--workspace', 'ui']);
+  assert.ok(calls[0].includes('left-pad@1.3.0'));
+  assert.ok(!calls[0].some((arg) => arg === '/workspace/ui'), 'no member-dir prefix');
+  const root = new URL('../../', import.meta.url);
+  const make = fs.readFileSync(new URL('Makefile', root), 'utf8');
+  assert.match(make, /--prefix \/workspace --workspace ui/);
+  assert.match(make, /--prefix \/workspace --workspace api/);
+});
+
+test('should parse the authoring CLI without leaking flag values into specs', async () => {
+  const { parseAuthoringArgv } = await import('./lock-authoring.mjs');
+  for (const argv of [
+    ['--write-locks', 'add', '--prefix', '/workspace', '--workspace', 'ui', '--', 'lodash@4.17.21'],
+    ['--write-locks', 'add', '--prefix', '/workspace', '--workspace', 'ui', 'lodash@4.17.21'],
+  ]) {
+    const parsed = parseAuthoringArgv(argv);
+    assert.equal(parsed.command, 'add');
+    assert.equal(parsed.prefix, '/workspace');
+    assert.equal(parsed.workspace, 'ui');
+    assert.deepEqual(parsed.specs, ['lodash@4.17.21']);
+  }
+  assert.throws(() => parseAuthoringArgv(['--write-locks', 'add', '--prefix', '--', 'lodash@4.17.21']), /prefix/);
+  assert.throws(() => parseAuthoringArgv(['--write-locks', 'add', '--prefix', '/workspace', 'lodash@4.17.21', '--bogus']), /bogus/);
+  assert.throws(() => parseAuthoringArgv(['--write-locks', 'lock', '--bogus']), /bogus/);
+  const lockParsed = parseAuthoringArgv(['--write-locks', 'lock', '--prefix', '/workspace', '--workspaces-root']);
+  assert.equal(lockParsed.command, 'lock');
+  assert.equal(lockParsed.workspacesRoot, true);
+  const snapshotParsed = parseAuthoringArgv(['--write-locks', 'snapshot-toolchain', '--root', '/workspace']);
+  assert.equal(snapshotParsed.command, 'snapshot-toolchain');
+  assert.equal(snapshotParsed.root, '/workspace');
+  assert.equal(parseAuthoringArgv(['--write-locks', 'renew-catalog']).command, 'renew-catalog');
+  assert.throws(() => parseAuthoringArgv(['--write-locks']), /unknown command/);
+});
+
+test('should guard the toolchain snapshot with CI refusal, --write-locks and --ignore-scripts', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const root = new URL('../../', import.meta.url);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-guard-'));
+  try {
+    fs.writeFileSync(path.join(work, 'Makefile'), fs.readFileSync(new URL('Makefile', root)));
+    const calls = [];
+    const run = (args) => {
+      calls.push(args);
+      const tmp = args[args.indexOf('--prefix') + 1];
+      if (args[0] === 'install') {
+        const pkg = JSON.parse(fs.readFileSync(path.join(tmp, 'package.json'), 'utf8'));
+        const packages = {};
+        for (const [name, version] of Object.entries(pkg.dependencies)) packages[`node_modules/${name}`] = { version };
+        fs.writeFileSync(path.join(tmp, 'package-lock.json'), JSON.stringify({ packages }));
+      }
+      if (args[0] === 'install' || args[0] === 'ci') {
+        fs.mkdirSync(path.join(tmp, 'node_modules', '.bin'), { recursive: true });
+        for (const bin of ['tsc', 'api-extractor']) fs.writeFileSync(path.join(tmp, 'node_modules', '.bin', bin), '');
+      }
+      return { status: 0 };
+    };
+    assert.throws(() => authoring.snapshotToolchain(work, { run, env: { CI: 'true' }, writeLocks: true }), /forbidden in CI/);
+    assert.throws(() => authoring.snapshotToolchain(work, { run, env: {}, writeLocks: false }), /--write-locks/);
+    assert.equal(fs.existsSync(path.join(work, 'tools', 'memory-mcp-l5', 'artifacts', 'toolchain', 'toolchain.package-lock.json')), false, 'refused runs write nothing');
+    calls.length = 0;
+    authoring.snapshotToolchain(work, { run, env: {}, writeLocks: true });
+    assert.equal(calls[0][0], 'install');
+    assert.ok(calls[0].includes('--ignore-scripts'), 'resolve ignores scripts');
+    assert.equal(calls[1][0], 'ci');
+    assert.ok(calls[1].includes('--ignore-scripts'), 'replay ignores scripts');
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+});
+
+test('should guard catalog renewal with CI refusal and explicit --write-locks', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const run = (args) => args;
+  assert.throws(() => authoring.renewCatalogs({ run, env: { CI: 'true' }, writeLocks: true }), /forbidden in CI/);
+  assert.throws(() => authoring.renewCatalogs({ run, env: {}, writeLocks: false }), /--write-locks/);
+});
+
+test('should renew catalogs with lock-only, script-safe and offline flags', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-flags-'));
+  try {
+    for (const name of ['tool-locks.json', 'consumer-locks.json']) {
+      fs.writeFileSync(path.join(dir, name), JSON.stringify({ 'probe@1.0.0': { manifest: { name: 'probe', version: '1.0.0' } } }));
+    }
+    const calls = [];
+    const run = (args) => {
+      calls.push(args);
+      fs.writeFileSync(path.join(args[args.indexOf('--prefix') + 1], 'package-lock.json'), '{}');
+      return { status: 0 };
+    };
+    authoring.renewCatalogs({ run, env: {}, writeLocks: true, catalogDir: dir });
+    const installs = calls.filter((args) => args[0] === 'install');
+    assert.ok(installs.length >= 2, 'each catalog profile resolves');
+    for (const args of installs) {
+      for (const flag of ['--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']) {
+        assert.ok(args.includes(flag), `catalog renewal passes ${flag}`);
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('should refuse CI and require explicit --write-locks in the guarded authoring command', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const calls = [];
+  const run = (args) => { calls.push(args); return { status: 0 }; };
+  assert.throws(() => authoring.lockPackage({ prefix: '/tmp/p' }, { run, env: { CI: 'true' } }), /forbidden in CI/);
+  assert.throws(() => authoring.lockPackage({ prefix: '/tmp/p' }, { run, env: {}, writeLocks: false }), /--write-locks/);
+  calls.length = 0;
+  authoring.lockPackage({ prefix: '/tmp/p' }, { run, env: {}, writeLocks: true });
+  assert.deepEqual(calls[0].slice(0, 3), ['install', '--prefix', '/tmp/p']);
+  assert.ok(calls[0].includes('--package-lock-only'), 'lock is package-lock-only');
+  assert.ok(calls[0].includes('--ignore-scripts'), 'lock ignores scripts');
+  assert.throws(() => authoring.addDependency({ prefix: '/tmp/p', specs: [] }, { run, env: {}, writeLocks: true }), /spec/);
+  calls.length = 0;
+  authoring.addDependency({ prefix: '/tmp/p', specs: ['left-pad@1.3.0'] }, { run, env: {}, writeLocks: true });
+  assert.ok(calls[0].includes('left-pad@1.3.0'));
+  assert.ok(!calls[0].includes('--package-lock-only'), 'dependency install writes node_modules too');
 });
