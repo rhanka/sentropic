@@ -7,7 +7,7 @@
 //   package.json scripts, and symlinks.
 // KNOWN FAIL-OPEN LIMITS: JS/TS AST process-spawn calls and non-YAML-parsed flow mappings.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -446,6 +446,18 @@ export function scanFileInvocations(rel, content) {
   }
   if (/(?:^|\/)(?:dockerfile(?:\.[^/]+)?|[^/]+\.dockerfile)$/i.test(rel)) { scanDockerfile(lines, push); return hits; }
   if (/\.(?:yml|yaml)$/i.test(rel)) { scanYaml(rel, lines, push); return hits; }
+  if (basename(rel) === 'package.json') {
+    let pkg;
+    try { pkg = JSON.parse(content); } catch { push(1, '<unparseable package.json>'); return hits; }
+    if (pkg?.scripts && typeof pkg.scripts === 'object') {
+      const sIdx = Math.max(0, lines.findIndex((l) => /"scripts"\s*:/.test(l)));
+      for (const [k, v] of Object.entries(pkg.scripts)) {
+        if (typeof v !== 'string' || !scanShellSnippet(v)) continue;
+        const ln = lines.findIndex((l, idx) => idx >= sIdx && l.includes(`"${k}"`)) + 1 || 1;
+        push(ln, v);
+      }
+    }
+  }
   return hits;
 }
 
@@ -479,8 +491,20 @@ function main() {
   let invHits = [];
   for (const rel of all) {
     if (rel === 'scripts/no-python-allowlist.json') continue;
-    let buf;
-    try { buf = readFileSync(join(ROOT, rel)); } catch { invHits.push({ file: rel, line: 1, text: '<unreadable file>' }); continue; }
+    const abs = join(ROOT, rel);
+    let st, buf;
+    try { st = lstatSync(abs); } catch { invHits.push({ file: rel, line: 1, text: '<unreadable file>' }); continue; }
+    if (st.isSymbolicLink()) {
+      let target = '';
+      try { target = readlinkSync(abs); } catch {}
+      if (isPythonCommandWord(rel) || (target && (isPythonPath(target) || isPythonCommandWord(target)))) {
+        invHits.push({ file: rel, line: 1, text: `<symlink -> ${target}>` });
+        continue;
+      }
+      try { buf = readFileSync(abs); } catch { continue; }
+    } else {
+      try { buf = readFileSync(abs); } catch { invHits.push({ file: rel, line: 1, text: '<unreadable file>' }); continue; }
+    }
     if (!buf.subarray(0, 8192).includes(0)) invHits = invHits.concat(scanFileInvocations(rel, buf.toString('utf8')));
   }
   const unexcusedInv = invHits.filter((h) => {
