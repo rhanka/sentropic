@@ -239,3 +239,33 @@ test('t3a: negative checks, py-substrings, and bounded allowedInvocations', () =
     rawAllowlist: '{"allowedPaths":[],"allowedInvocations":[{"file":"a.sh","text":"python3 x","count":0}]}',
   });
 });
+
+test('t3b: heredocs, # backslash, case arms, find/eval/install, and Makefile/*.mk fail or pass as specified', () => {
+  const sh = (body) => `#!/usr/bin/env bash\n${body}\n`;
+  const cases = [
+    [{ 'tools/run.sh': sh('# harmless \\\npython3 x.py') }, 'tools/run.sh:3'],
+    [{ 'tools/run.sh': sh("bash <<'EOF'\npython3 x.py\nEOF") }, 'tools/run.sh:3'],
+    [{ 'tools/run.sh': sh('cat <<EOF\n$(python3 x.py)\nEOF') }, 'tools/run.sh:3'],
+    [{ 'tools/run.sh': sh('case "$t" in foo) python3 x.py ;; esac') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('find . -name "*.js" -exec python3 {} +') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('eval "python3 x.py"') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('apt-get install -y python3-pip') }, 'tools/run.sh:2'],
+    [{ 'tools/run.sh': sh('docker run --rm --entrypoint=python3 node:24') }, 'tools/run.sh:2'],
+    [{ Makefile: 'all:\n\techo ok\n\tpython3 gen.py\n' }, 'Makefile:3'],
+    [{ Makefile: 'build: ; python3 gen.py\n' }, 'Makefile:1'],
+    [{ Makefile: 'VER := 1\nOUT := $(shell python3 -V)\n' }, 'Makefile:2'],
+    [{ 'packages/demo/packaging.mk': 'OUT := ${shell python3 -V}\n' }, 'packages/demo/packaging.mk:1'],
+  ];
+  for (const [files, needle] of cases) assertFailsAt(files, needle);
+  const okTree = makeTempTree({
+    'tools/ok.sh': [
+      '#!/usr/bin/env bash',
+      'case "$tool" in python|python3|py) echo "blocked"; exit 1 ;; esac',
+      "cat <<'EOF'\npython3 is banned\nPoetry note\nEOF",
+      'cat <<EOF\npython3 is banned\nPoetry note\nEOF',
+      '',
+    ].join('\n'),
+    Makefile: '# python3 \\\npython3_commented := 1\ncheck:\n\tif command -v python3 >/dev/null 2>&1; then exit 1; fi\n',
+  });
+  try { assert.equal(runGuard(okTree).status, 0, `${runGuard(okTree).stdout}\n${runGuard(okTree).stderr}`); } finally { okTree.cleanup(); }
+});

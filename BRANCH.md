@@ -52,7 +52,7 @@ Extend `scripts/check-no-python.mjs` in four stacked SJ lots (`14b-1`..`14b-4`, 
   - [x] Implement `scanShellSnippet`, `segmentInvokesPython`, and shebang/`*.sh` scanning; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
 - [ ] **Lot 14b-2 (`SJ-0s-2b`) — Heredoc/case/`# comment \` shell engine & Makefile/*.mk scanner (<= 150 non-test lines)**
-  - [ ] RED: add `t3b` tests for `case ... in` arms, `# harmless \`, shell heredocs (`bash <<'EOF'`, `cat <<EOF $(...)`, negative `cat <<'EOF'`), and `Makefile`/`*.mk` (`$(shell ...)`, `${shell ...}`); run `make check-no-python ENV=test-cluster-mesh` (RED).
+  - [x] RED: add `t3b` tests for `case ... in` arms, `# harmless \`, shell heredocs (`bash <<'EOF'`, `cat <<EOF $(...)`, negative `cat <<'EOF'`), and `Makefile`/`*.mk` (`$(shell ...)`, `${shell ...}`); run `make check-no-python ENV=test-cluster-mesh` (RED).
   - [ ] Implement `splitShellSegments`, `scanShellLines` (heredocs + `#` non-continuation), and `Makefile`/`*.mk` scanner; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
 - [ ] **Lot 14b-3 (`SJ-0s-2c`) — Dockerfiles & YAML workflows/compose/k8s scanners (<= 150 non-test lines)**
