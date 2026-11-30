@@ -291,6 +291,14 @@ test('should parse the authoring CLI without leaking flag values into specs', as
   assert.throws(() => parseAuthoringArgv(['--write-locks', 'add', '--prefix', '--', 'lodash@4.17.21']), /prefix/);
   assert.throws(() => parseAuthoringArgv(['--write-locks', 'add', '--prefix', '/workspace', 'lodash@4.17.21', '--bogus']), /bogus/);
   assert.throws(() => parseAuthoringArgv(['--write-locks', 'lock', '--bogus']), /bogus/);
+  const lockParsed = parseAuthoringArgv(['--write-locks', 'lock', '--prefix', '/workspace', '--workspaces-root']);
+  assert.equal(lockParsed.command, 'lock');
+  assert.equal(lockParsed.workspacesRoot, true);
+  const snapshotParsed = parseAuthoringArgv(['--snapshot-toolchain', '--write-locks', '--root', '/workspace']);
+  assert.equal(snapshotParsed.command, 'snapshot-toolchain');
+  assert.equal(snapshotParsed.root, '/workspace');
+  assert.equal(parseAuthoringArgv(['--write-locks', 'renew-catalog']).command, 'renew-catalog');
+  assert.throws(() => parseAuthoringArgv(['--write-locks']), /unknown command/);
 });
 
 test('should guard the toolchain snapshot with CI refusal, --write-locks and --ignore-scripts', async () => {
@@ -332,6 +340,30 @@ test('should guard catalog renewal with CI refusal and explicit --write-locks', 
   const run = (args) => args;
   assert.throws(() => authoring.renewCatalogs({ run, env: { CI: 'true' }, writeLocks: true }), /forbidden in CI/);
   assert.throws(() => authoring.renewCatalogs({ run, env: {}, writeLocks: false }), /--write-locks/);
+});
+
+test('should renew catalogs with lock-only, script-safe and offline flags', async () => {
+  const authoring = await import('./lock-authoring.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-flags-'));
+  try {
+    for (const name of ['tool-locks.json', 'consumer-locks.json']) {
+      fs.writeFileSync(path.join(dir, name), JSON.stringify({ 'probe@1.0.0': { manifest: { name: 'probe', version: '1.0.0' } } }));
+    }
+    const calls = [];
+    const run = (args) => {
+      calls.push(args);
+      fs.writeFileSync(path.join(args[args.indexOf('--prefix') + 1], 'package-lock.json'), '{}');
+      return { status: 0 };
+    };
+    authoring.renewCatalogs({ run, env: {}, writeLocks: true, catalogDir: dir });
+    const installs = calls.filter((args) => args[0] === 'install');
+    assert.ok(installs.length >= 2, 'each catalog profile resolves');
+    for (const args of installs) {
+      for (const flag of ['--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']) {
+        assert.ok(args.includes(flag), `catalog renewal passes ${flag}`);
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('should refuse CI and require explicit --write-locks in the guarded authoring command', async () => {

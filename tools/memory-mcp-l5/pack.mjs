@@ -40,17 +40,18 @@ function readBytes(rootDir, relPath) {
   return readFileSync(abs);
 }
 
-function refreshToolchainSnapshot(rootDir) {
+function refreshToolchainSnapshot(rootDir, { writeLocks = process.argv.includes('--write-locks') } = {}) {
   // Single guarded authoring boundary: snapshot execution lives in
-  // scripts/ci/lock-authoring.mjs (refuses CI, adds --ignore-scripts).
-  return snapshotToolchain(rootDir);
+  // scripts/ci/lock-authoring.mjs (refuses CI, requires --write-locks, adds --ignore-scripts).
+  return snapshotToolchain(rootDir, { writeLocks });
 }
 
 function main() {
   if (process.argv.includes('--snapshot-toolchain')) {
+    if (!process.argv.includes('--write-locks')) throw new Error('pack.mjs: toolchain snapshot requires explicit --write-locks outside CI');
     const rootIdx = process.argv.indexOf('--root');
     const rootDir = resolve(rootIdx >= 0 && rootIdx + 1 < process.argv.length ? process.argv[rootIdx + 1] : join(HERE, '..', '..'));
-    refreshToolchainSnapshot(rootDir);
+    refreshToolchainSnapshot(rootDir, { writeLocks: true });
     return;
   }
   const stage = arg('--stage');
