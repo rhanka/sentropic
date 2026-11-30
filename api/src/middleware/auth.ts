@@ -98,6 +98,37 @@ export async function requireAuth(c: Context, next: Next) {
 }
 
 /**
+ * Pane principal middleware.
+ * Authenticates the session principal for owner/node pane reads without
+ * binding a conversation workspace: the `workspace_id` query param is
+ * ignored, an empty portfolio still yields a principal, and no workspace
+ * recovery or hidden-workspace rules apply on this path.
+ */
+export async function requirePanePrincipal(c: Context, next: Next) {
+  try {
+    const result = await authenticateCmHttpRequest(c.req.raw, true);
+    if (!result.accepted) return publishCmAuthenticationRefusal(result);
+    const validated = result.principal;
+    if (!validated) return c.json({ error: 'Authentication required' }, 401);
+
+    c.set('user', {
+      userId: validated.session.userId,
+      sessionId: validated.session.sessionId,
+      authenticatedAt: validated.sessionRecord.createdAt.toISOString(),
+      role: validated.role,
+      workspaceId: '',
+      email: validated.user.email ?? null,
+      displayName: validated.user.displayName ?? null,
+    });
+
+    await next();
+  } catch (error) {
+    logger.error({ code: cmErrorCode(error), path: c.req.path }, 'Pane authentication middleware error');
+    return c.json({ error: 'Authentication failed' }, 500);
+  }
+}
+
+/**
  * Optional authentication middleware
  * Attaches user info if token is valid, but doesn't block if missing/invalid
  */
