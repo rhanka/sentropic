@@ -67,3 +67,39 @@ export function checkBindings(root, tools, consumers) {
   }
   return errors;
 }
+
+// Permanent structural boundary (owner option C): locked-consumer.mjs plus the
+// frozen registry exist only for bound candidate or peer-solver probes — real
+// npm solver behavior against sha512-verified upstream bytes with zero live
+// packuments. Ordinary consumer installs use npm ci from committed locks.
+// A call is a bound probe when its arguments name a candidate (.tgz, file:),
+// drive the solver (-g, --strict-peer-deps, --save*, --package-lock-only), or
+// forward dynamic probe args ($tgz, $@, tarball/candidate/archive identifiers).
+// Manifest-bound or fully dynamic harnesses that cannot carry static markers
+// are enumerated explicitly; every other plain-version call must migrate.
+const CONSUMER_PROBE_ARGS = /\.tgz|file:|(?:^|\s)-g(?:\s|$)|--strict-peer-deps|(?:^|\s)--save(?:-dev|-exact)?(?:\s|$)|--package-lock-only|\$\$?tgz|\$\$?@|tarball|candidate|archive/;
+const CONSUMER_PROBE_FILES = new Set([
+  'scripts/ci/qualify-published-install.mjs',
+  'packages/cluster-mesh/tests/packaging/prepare.sh',
+  'packages/artifacts/probe/l8d/install.mjs',
+  'tools/gateway-evolution/packed-test.sh',
+]);
+
+const consumerCallPattern = /\bnode\s+["']?[^"'\s]*locked-consumer\.mjs["']?\s+([^;\n>&|]*)/g;
+const consumerArrayPattern = /(?:execFileSync|execFile|spawnSync|spawn|run)\(\s*process\.execPath\s*,\s*\[\s*(?:['"][^'"\n]*|join\([^)]*['"])locked-consumer\.mjs['"]?\)?\s*,([\s\S]*?)\]\)/g;
+
+export function checkConsumerBoundary(root, entries) {
+  const errors = [];
+  const sources = entries ?? scannedSources(root).filter(([file]) => file !== 'scripts/ci/install-bindings.mjs');
+  for (const [file, source] of sources) {
+    if (CONSUMER_PROBE_FILES.has(file)) continue;
+    const scrubbed = source.replace(/\\\r?\n\s*/g, ' ');
+    for (const match of scrubbed.matchAll(consumerCallPattern)) {
+      if (!CONSUMER_PROBE_ARGS.test(match[1])) errors.push(`${file}: locked-consumer call without a bound candidate or probe marker`);
+    }
+    for (const match of scrubbed.matchAll(consumerArrayPattern)) {
+      if (!CONSUMER_PROBE_ARGS.test(match[1])) errors.push(`${file}: locked-consumer call without a bound candidate or probe marker`);
+    }
+  }
+  return errors;
+}

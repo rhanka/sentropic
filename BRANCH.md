@@ -36,6 +36,7 @@
 - [x] Owner decision 30/11 received: candidate-archives approves Option C (codify locked-consumer.mjs plus frozenRegistry as a permanent test-enforced structural boundary, migrate candidate-free calls to npm ci, drop the 30-day timer; D2 not required, real -g and ERESOLVE solver probes preserved).
 - [x] No BRCA-EXn required: no forbidden or conditional path is touched. The llm0192.mk migration, install-bindings classification, policy deletion and docs need none.
 - [ ] shared-node-tag and catalog-sca entries stay in `.security/ci-lockfile-policy.json`; only candidate-archives is deleted here.
+- [x] Pre-existing finding (out of scope, not fixed here): `qualify-llm0192` installs cleanly via `npm ci` from the committed lock (mesh 0.19.2 version assertion passes), but `llm0192.mjs` fails on catalog drift — 9 `llm-mesh` descriptors (including `./speech`, absent from mesh 0.19.2 exports) versus the stale count of 5. Identical under the old installer by construction (probe reads only workspace dist plus the pinned mesh). Owner follow-up: bump the mesh pin or refresh the probe.
 
 ## AI Flaky tests
 - No AI flaky tests in scope (CI-only change, no AI specs).
@@ -56,12 +57,12 @@
   - [x] Export checkConsumerBoundary from scripts/ci/install-bindings.mjs (candidate/probe markers plus enumerated probe harnesses).
   - [x] Add unit tests plus the live-tree assertion and the llm0192 npm-ci regression test to scripts/ci/ci-lockfile-installs.test.mjs.
   - [x] Lot gate: new tests fail (llm0192.mk violates the boundary; probe sweep flags exactly llm0192.mk), existing tests stay green via make test-ci-lockfile-installs ENV=test-ci-exc-owner.
-- [ ] **Lot 2 — GREEN: migrate llm0192.mk to npm ci**
-  - [ ] Materialize the @sentropic/llm-mesh@0.19.2 manifest plus lock from scripts/ci/consumer-locks.json and run npm ci in qualify-llm0192.
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
-- [ ] **Lot 3 — Delete the expiring entry**
-  - [ ] Remove candidate-archives from .security/ci-lockfile-policy.json; document the permanent boundary in .security/ci-lockfile-installs.md; update the exemptions test (assert absence).
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
+- [x] **Lot 2 — GREEN: migrate llm0192.mk to npm ci**
+  - [x] Materialize the @sentropic/llm-mesh@0.19.2 manifest plus lock from scripts/ci/consumer-locks.json and run npm ci in qualify-llm0192.
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
+- [x] **Lot 3 — Delete the expiring entry**
+  - [x] Remove candidate-archives from .security/ci-lockfile-policy.json; document the permanent boundary in .security/ci-lockfile-installs.md; update the exemptions test (assert absence).
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
 - [ ] **Lot N — Final validation**
   - [ ] Run make test-ci-lockfile-installs ENV=test-ci-exc-owner.
   - [ ] Run make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-exc-owner (runtime locks on this branch; catalog auditing ships on the catalog-sca lane).
