@@ -27,7 +27,10 @@ export function classifyFileArea(file) {
   if (typeof file !== 'string' || file.length === 0) return 'unknown';
   if (file.endsWith('.md') || file === 'LICENSE' || file.startsWith('.track/')) return 'unrelated';
   if (file === 'package.json' || file === 'package-lock.json') return 'root-lock';
-  if ((file.startsWith('deploy/k8s/') && /\.(?:yaml|yml|json)$/.test(file))
+  // Declarative k8s inputs (manifests and mounted ConfigMap data such as the
+  // idp-identity-sync host/client maps) are deployment config. Executable
+  // deploy files (.sh/.sql/.mjs/run) stay runtime-security (see test).
+  if ((file.startsWith('deploy/k8s/') && /\.(?:yaml|yml|json|csv)$/.test(file))
     || file.startsWith('deploy/ci/')) return 'deployment';
   if (file === 'Makefile' || file === 'api/Dockerfile' || file === 'ui/Dockerfile'
     || file === '.dockerignore' || file.startsWith('.github/workflows/')
