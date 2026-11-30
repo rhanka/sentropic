@@ -50,7 +50,7 @@ const roles = {
 
 describe('pane node portfolios and roster', () => {
   it('orders headers and quarantines malformed portfolios without dropping siblings', () => {
-    const decoded = decodeNodeRecord({ ...record, portfolios: rawPortfolios }, { roles, revokedRefs: new Set() });
+    const decoded = decodeNodeRecord({ ...record, portfolios: rawPortfolios }, { roles, revokedRefs: new Set() }, { owner: nodeOwner, nodeId: 'node-1' });
     expect(decoded.headers.map((header) => header.id)).toEqual([ULID_A, ULID_B]);
     expect(decoded.quarantined).toEqual([{ index: 2, reason: 'invalid-id' }]);
   });
@@ -72,7 +72,7 @@ describe('pane node portfolios and roster', () => {
           { tenantId: 't1', agentRef: 'lost-1', roleRef: 'r5', assignmentRef: 'a5', targetWorkspaceId: 'ws-orphan', pinned: false },
         ],
       })],
-    }, { roles, revokedRefs: new Set(['a3']) });
+    }, { roles, revokedRefs: new Set(['a3']) }, { owner: nodeOwner, nodeId: 'node-1' });
     const page = await buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
       isMemberAuthorized: async () => true,
       pageSize: 1,
@@ -103,6 +103,7 @@ describe('pane node portfolios and roster', () => {
         }],
       } as unknown as Parameters<typeof decodeNodeRecord>[0],
       { roles, revokedRefs: new Set() },
+      { owner: nodeOwner, nodeId: 'node-1' },
     );
     const denied = await buildBranchPage(decoded, { kind: 'portfolio', portfolioId: ULID_A }, {
       isMemberAuthorized: async () => false,
@@ -130,6 +131,7 @@ describe('pane node portfolios and roster', () => {
         }],
       } as unknown as Parameters<typeof decodeNodeRecord>[0],
       { roles, revokedRefs: null as unknown as ReadonlySet<string> },
+      { owner: nodeOwner, nodeId: 'node-1' },
     );
     expect(decoded.portfolios[0]?.managers).toEqual([]);
   });
@@ -167,7 +169,18 @@ describe('pane portfolio contract validation', () => {
   const decode = (portfolios: unknown[]) => decodeNodeRecord(
     { ...record, portfolios } as unknown as Parameters<typeof decodeNodeRecord>[0],
     { roles, revokedRefs: new Set() },
+    { owner, nodeId: 'node-1' },
   );
+  const permanentPortfolio = (overrides: Record<string, unknown> = {}, supervisorRef = 'a-sup') => contractPortfolio({
+    supervisorAssignmentRef: supervisorRef,
+    managers: [{
+      tenantId: 't1', agentRef: 'sup-1', roleRef: 'r0', assignmentRef: supervisorRef,
+      targetWorkspaceId: null, pinned: true,
+      restoreTarget: { workspaceId: 'ws-home', scopeRef: 'scope-home' },
+    }],
+    permanent: true,
+    ...overrides,
+  });
 
   it('requires the pinned record fields and quarantines incomplete entries', () => {
     const decoded = decode([
@@ -190,8 +203,8 @@ describe('pane portfolio contract validation', () => {
 
   it('keeps exactly one home per filed workspace and recognizes at most one permanent', () => {
     const decoded = decode([
-      contractPortfolio({ permanent: true, order: 0 }),
-      contractPortfolio({ id: ULID_B, permanent: true, order: 1 }),
+      permanentPortfolio({ order: 0 }),
+      permanentPortfolio({ id: ULID_B, order: 1 }, 'a-sup-2'),
     ]);
     expect(decoded.portfolios.map((item) => item.permanent)).toEqual([true, false]);
     expect(decoded.quarantined.map((entry) => entry.reason)).toContain('duplicate-permanent');
@@ -290,6 +303,7 @@ describe('pane portfolio contract validation', () => {
         })],
       } as unknown as Parameters<typeof decodeNodeRecord>[0],
       { roles: labeled, revokedRefs: new Set() },
+      { owner, nodeId: 'node-1' },
     );
     expect(decoded.portfolios[0]?.managers[0]?.roleLabel).toBe('custom-role');
     expect(decoded.portfolios[0]?.title).toBe('Transverse');
@@ -308,7 +322,7 @@ describe('pane tree branch contract', () => {
         { tenantId: 't1', workspaceId: 'ws-audit', home: false, status: 'active' },
       ],
       managers: [
-        { tenantId: 't1', agentRef: 'helper-1', roleRef: 'r4', assignmentRef: 'a4', targetWorkspaceId: 'ws-home', pinned: true },
+        { tenantId: 't1', agentRef: 'helper-1', roleRef: 'r4', assignmentRef: 'a4', targetWorkspaceId: 'ws-home', pinned: true, restoreTarget: { workspaceId: 'ws-home', scopeRef: 'scope-home' } },
         { tenantId: 't1', agentRef: 'conductor-1', roleRef: 'r1', assignmentRef: 'a1', targetWorkspaceId: 'ws-home', pinned: false },
         { tenantId: 't1', agentRef: 'builder-1', roleRef: 'r2', assignmentRef: 'a2', targetWorkspaceId: 'ws-home', pinned: false },
         { tenantId: 't1', agentRef: 'placement-1', roleRef: 'r5', assignmentRef: 'a5', targetWorkspaceId: null, pinned: false },
@@ -403,7 +417,7 @@ describe('pane tree branch contract', () => {
   it('authorizes null-target placement managers against member workspaces', async () => {
     const denied = await serveBranch(`?scope=portfolio/${ULID_A}`, async () => false);
     expect(denied.status).toBe(404);
-    const decoded = decodeNodeRecord(branchRecord, { roles, revokedRefs: new Set() });
+    const decoded = decodeNodeRecord(branchRecord, { roles, revokedRefs: new Set() }, { owner, nodeId: 'node-1' });
     const dropped = await buildBranchPage(decoded, { kind: 'portfolio', portfolioId: ULID_A }, {
       isMemberAuthorized: async () => false,
     });

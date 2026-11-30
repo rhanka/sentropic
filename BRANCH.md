@@ -64,9 +64,9 @@ Fix PR #1100 after REQUEST CHANGES from Muse Wonder R2: keep empty portfolios vi
   - [x] RED: mixed portfolio plus workspace rows in one portfolio scope
   - [x] GREEN: activity.ts query both slice families
   - [ ] Gate: make test-api-unit SCOPE=tests/unit/pane-activity.test.ts ENV=test-chatui-pane-api
-- [ ] **R2F4 — Portfolios unbound, nested records unvalidated (medium 4)**
+- [x] **R2F4 — Portfolios unbound, nested records unvalidated (medium 4)**
   - [x] RED: owner/node mismatch quarantine, member/manager interiors, restoreTarget, permanent supervisor ref
-  - [ ] GREEN: node-provider.ts binding plus validation, pane.ts call sites
+  - [x] GREEN: node-provider.ts binding plus validation, pane.ts call sites
   - [ ] Gate: make test-api-unit SCOPE=tests/unit/pane-tree.test.ts ENV=test-chatui-pane-api
 - [ ] **R2F5 — Assignment scopes match unattributed rows (minor 5)**
   - [x] RED: assigned scope excludes rows without assignmentRef
