@@ -8,6 +8,9 @@ test-ci-lockfile-context: ## Prove the API lock installer inputs survive Docker 
 	@printf 'FROM scratch\nCOPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /inputs/\n' | docker buildx build --quiet --file - --output type=cacheonly .
 
 .PHONY: lock-ci-tools
+# Targeted renewal: LOCK_PROFILES is a space-separated list of single-token
+# --profile patterns (e.g. LOCK_PROFILES="hono@4.13.17 npm@11.21.3"); empty renews all.
+LOCK_PROFILE_ARGS = $(foreach profile,$(LOCK_PROFILES),--profile "$(profile)")
 lock-ci-tools: ## Deliberately update isolated tool locks for review; forbidden in CI
 	@test -z "$${CI:-}" || { echo 'Lock updates are forbidden in CI'; exit 1; }
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(CI_LOCKFILE_NODE_IMAGE) node scripts/ci/update-tool-locks.mjs --write-locks
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(CI_LOCKFILE_NODE_IMAGE) node scripts/ci/update-tool-locks.mjs --write-locks $(LOCK_PROFILE_ARGS)

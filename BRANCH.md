@@ -74,10 +74,10 @@
   - [x] Implement catalogProfiles, materializeCatalogProfile, auditCatalogDir, catalogAuditFindings, catalogAdvisoryInput in scripts/security/sca-gate.mjs.
   - [x] Wire catalog audit into main with per-profile findings under component ci-catalog.
   - [x] Lot gate: make test-security-sca-gate-unit ENV=test-ci-exc-catalog-sca green (17/17).
-- [ ] **Lot 3 — RED: targeted refresh selection tests**
-  - [ ] Add scripts/ci/update-tool-locks.test.mjs covering --profile selection (exact, substring, unknown fails, empty selects all).
-  - [ ] Wire the file into make test-ci-lockfile-installs.
-  - [ ] Lot gate: new tests fail (no selection API), existing tests stay green.
+- [x] **Lot 3 — RED: targeted refresh selection tests**
+  - [x] Add scripts/ci/update-tool-locks.test.mjs covering --profile selection (exact, substring, unknown fails, empty selects all).
+  - [x] Wire the file into make test-ci-lockfile-installs.
+  - [x] Lot gate: new tests fail (no selection API), existing tests stay green.
 - [ ] **Lot 4 — GREEN: --profile refresh plus semver bumps**
   - [ ] Implement --profile filtering in scripts/ci/update-tool-locks.mjs plus LOCK_PROFILES forwarding in .security/ci-lockfile-installs.mk.
   - [ ] Bump npm, hono, vitest, coverage-v8, sdk, vite-7 manifests plus key renames; sync every call-site spec.
