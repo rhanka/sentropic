@@ -1,0 +1,48 @@
+{
+"rev": "r4",
+"portfolios": [
+{"ulid": "01J9Z000000000000000000001", "name": "SENT-tech infra", "open": true, "order": 0, "members": [{"tenantId": "t1", "workspaceId": "w-opendb", "home": true}, {"tenantId": "t1", "workspaceId": "w-graphlm", "home": true}, {"tenantId": "t1", "workspaceId": "w-norepo", "home": true}]},
+{"ulid": "01J9Z000000000000000000002", "name": "Sentropic", "open": true, "order": 1, "members": [{"tenantId": "t1", "workspaceId": "w-h2a", "home": true}]},
+{"ulid": "01J9Z000000000000000000003", "name": "Lab", "open": true, "order": 2, "members": []},
+{"ulid": "01J9Z000000000000000000004", "name": "Lab", "open": true, "order": 3, "members": []},
+{"ulid": "01J9Z000000000000000000005", "name": "Autres", "open": false, "order": 4, "members": []},
+{"ulid": "01J9Z000000000000000000006", "name": "Vide", "open": true, "order": 5, "members": []}
+],
+"workspaces": [
+{"tenantId": "t1", "workspaceId": "w-opendb", "label": "opendb", "repo": true, "conductor": "agent-a"},
+{"tenantId": "t1", "workspaceId": "w-graphlm", "label": "graphlm", "repo": true, "conductor": null},
+{"tenantId": "t1", "workspaceId": "w-norepo", "label": "st-assistant", "repo": false, "conductor": null},
+{"tenantId": "t1", "workspaceId": "w-h2a", "label": "h2a", "repo": true, "conductor": "agent-h"}
+],
+"agents": [
+{"tenantId": "t1", "workspaceId": "w-opendb", "ref": "agent-a", "role": null, "delegator": null},
+{"tenantId": "t1", "workspaceId": "w-opendb", "ref": "agent-b", "role": "builder", "delegator": "agent-a"},
+{"tenantId": "t1", "workspaceId": "w-graphlm", "ref": "agent-g", "role": null, "delegator": null},
+{"tenantId": "t1", "workspaceId": "w-h2a", "ref": "agent-h", "role": "reviewer", "delegator": null},
+{"tenantId": "t2", "workspaceId": "w-opendb", "ref": "agent-b", "role": "builder", "delegator": null}
+],
+"decisions": [
+{"id": "dA", "title": "Valider index A", "impact": "blocking", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-a"},
+{"id": "dB", "title": "Choisir libelle B", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-b"},
+{"id": "dG", "title": "Revoir graphe G", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"},
+{"id": "dW", "title": "Ranger opendb W", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": null},
+{"id": "dP", "title": "Cap infra P", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": null, "workspaceId": null, "agentRef": null},
+{"id": "dS", "title": "Objectif partage S", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-a", "also": [{"tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"}]},
+{"id": "dH", "title": "Statuer H", "impact": "undetermined", "portfolio": "01J9Z000000000000000000002", "tenantId": "t1", "workspaceId": "w-h2a", "agentRef": "agent-h"},
+{"id": "dLabA", "title": "Sonde lab", "impact": "undetermined", "portfolio": "01J9Z000000000000000000003", "tenantId": null, "workspaceId": null, "agentRef": null},
+{"id": "dLabB", "title": "Sonde lab", "impact": "undetermined", "portfolio": "01J9Z000000000000000000004", "tenantId": null, "workspaceId": null, "agentRef": null},
+{"id": "dDup1", "title": "Doublon", "impact": "undetermined", "portfolio": "01J9Z000000000000000000005", "tenantId": null, "workspaceId": null, "agentRef": null},
+{"id": "dDup2", "title": "Doublon", "impact": "undetermined", "portfolio": "01J9Z000000000000000000005", "tenantId": null, "workspaceId": null, "agentRef": null},
+{"id": "dX", "title": "Etranger X", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t2", "workspaceId": "w-opendb", "agentRef": "agent-b"},
+{"id": "dN", "title": "Sans depot N", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-norepo", "agentRef": null}
+],
+"tracking": [
+{"id": "tA", "title": "Index A", "state": "failing", "impact": "blocking", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-a"},
+{"id": "tB", "title": "Libelle B", "state": "open", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-b"},
+{"id": "tG", "title": "Graphe G", "state": "open", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"},
+{"id": "tW", "title": "Rangement W", "state": "open", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": null},
+{"id": "tP", "title": "Cap P", "state": "done", "impact": "undetermined", "portfolio": "01J9Z000000000000000000001", "tenantId": null, "workspaceId": null, "agentRef": null},
+{"id": "tS", "title": "Partage S", "state": "open", "impact": "awaited", "portfolio": "01J9Z000000000000000000001", "tenantId": "t1", "workspaceId": "w-opendb", "agentRef": "agent-a", "also": [{"tenantId": "t1", "workspaceId": "w-graphlm", "agentRef": "agent-g"}]},
+{"id": "tH", "title": "Statut H", "state": "open", "impact": "undetermined", "portfolio": "01J9Z000000000000000000002", "tenantId": "t1", "workspaceId": "w-h2a", "agentRef": "agent-h"}
+]
+}

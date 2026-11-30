@@ -1,0 +1,35 @@
+export type ActiveTab = 'decisions' | 'tracking';
+export type DecisionImpact = 'blocking' | 'awaited' | 'undetermined';
+export type PortfolioScope = { kind: 'portfolio'; portfolioUlid: string };
+export type WorkspaceScope = { kind: 'workspace'; tenantId: string; workspaceId: string };
+export type AgentScope = { kind: 'agent'; tenantId: string; workspaceId: string; agentRef: string };
+export type PaneScope = PortfolioScope | WorkspaceScope | AgentScope;
+export type ActorAttribution = { tenantId: string; workspaceId: string; agentRef: string };
+export type PaneRow = { id: string; title: string; impact: DecisionImpact; state?: string; portfolio: string; tenantId: string | null; workspaceId: string | null; agentRef: string | null; also?: ActorAttribution[] };
+export type PaneAgent = { tenantId: string; workspaceId: string; ref: string; role: string | null; delegator: string | null };
+export type PaneWorkspace = { tenantId: string; workspaceId: string; label: string; repo: boolean; conductor: string | null };
+export type PanePortfolio = { ulid: string; name: string; open: boolean; order: number; members: { tenantId: string; workspaceId: string; home: boolean }[] };
+export type PaneFixture = { rev: string; portfolios: PanePortfolio[]; workspaces: PaneWorkspace[]; agents: PaneAgent[]; decisions: PaneRow[]; tracking: PaneRow[] };
+export function scopeKey(scope: PaneScope): string {
+  if (scope.kind === 'portfolio') return `portfolio:${scope.portfolioUlid}`;
+  if (scope.kind === 'workspace') return `workspace:${scope.tenantId}/${scope.workspaceId}`;
+  return `agent:${scope.tenantId}/${scope.workspaceId}/${scope.agentRef}`;
+}
+export function displayRole(agent: PaneAgent, workspace: PaneWorkspace): string {
+  if (workspace.conductor !== null && workspace.conductor === agent.ref) return 'conductor';
+  return agent.role ?? 'agent';
+}
+function agentMatches(row: PaneRow, t: string, w: string, a: string): boolean {
+  if (row.tenantId === t && row.workspaceId === w && row.agentRef === a) return true;
+  return row.also?.some((e) => e.tenantId === t && e.workspaceId === w && e.agentRef === a) ?? false;
+}
+export function rowsForScope(data: PaneFixture, scope: PaneScope, tab: ActiveTab): PaneRow[] {
+  const rows = tab === 'decisions' ? data.decisions : data.tracking;
+  if (scope.kind === 'agent') return rows.filter((r) => agentMatches(r, scope.tenantId, scope.workspaceId, scope.agentRef));
+  if (scope.kind === 'workspace') return rows.filter((r) => r.tenantId === scope.tenantId && r.workspaceId === scope.workspaceId);
+  const portfolio = data.portfolios.find((p) => p.ulid === scope.portfolioUlid);
+  if (portfolio === undefined) return [];
+  const member = (t: string | null, w: string | null): boolean =>
+    t !== null && w !== null && portfolio.members.some((m) => m.tenantId === t && m.workspaceId === w);
+  return rows.filter((r) => (r.workspaceId === null && r.portfolio === scope.portfolioUlid) || member(r.tenantId, r.workspaceId));
+}
