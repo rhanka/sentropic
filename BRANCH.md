@@ -63,8 +63,8 @@ Refresh the cluster-mesh selected packaging fixture and its lock plus the API lo
   - [x] Bump selected fixture tuple `0.27.1` -> `0.27.2` and peer range `>=0.22.0 <0.29.0` -> `>=0.28.0 <0.29.0` (mirrors `c019d3f877`).
   - [x] Sync `api/package-lock.json` via `make lock-api ENV=test-cluster-mesh`.
   - [x] Record union of 18b and 18b-2 with parents and file counts in `BRANCH.md`.
-- [ ] **Lot 2 — Final validation & PR**
-  - [ ] Run Row 18b-2 gate: `make scope-check ENV=test-cluster-mesh && make -f packages/cluster-mesh/packaging.mk test-lazy-package ENV=test-cluster-mesh` and `make test-ci-lockfile-installs ENV=test-ci-manifests`.
-  - [ ] Run Row 18b full gate on the stacked head (ports `API_PORT=9741 UI_PORT=5941 MAILDEV_UI_PORT=1841`).
+- [x] **Lot 2 — Final validation & PR**
+  - [x] Row 18b-2 gate on stacked head `42d92d40c7`: `make scope-check` (`PASS C2`), `make -f packages/cluster-mesh/packaging.mk test-lazy-package` (17 files / 149 tests pass, incl. `prepare-artifacts.spec.ts:51,:108` and `artifacts-tuple.spec.ts:74`), `make test-ci-lockfile-installs` (10/11; the single failure is the pre-existing `BRLOCK-EX1` review expiry `2026-11-30T00:00:00Z`, byte-identical on `origin/main`, outside both rows' scopes).
+  - [x] Row 18b full gate on the stacked head (ports `API_PORT=9741 UI_PORT=5941 MAILDEV_UI_PORT=1841`): `test-cluster-mesh` (2088 passed, 0 failed), `typecheck-cluster-mesh`, `pack-cluster-mesh` (`PASS @sentropic/cluster-mesh@0.27.2`), `memory-l5-lint` (`import-graph: ok`), `check-no-python` (`ZERO PYTHON OK`), `test-publishable-manifests` (43/43). Disk `80G` free.
   - [ ] Push both branches, open one PR `chore(cluster-mesh): pin engram 0.28.0 (rows 18b, 18b-2)` (no merge).
   - [ ] Write report to `.tmp/rv/sj-row18b.md` and `.tmp/rv/sj-row18b.done` marker.
