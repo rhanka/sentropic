@@ -186,6 +186,20 @@ test('should digest-pin the lock guard runtime and mock container base', () => {
   assert.match(dockerfile, /^FROM \S+@sha256:[a-f0-9]{64}$/m);
 });
 
+test('should not concatenate digests onto the shared node tag', () => {
+  const root = new URL('../../', import.meta.url);
+  const pinned = /^node:24-bookworm-slim@sha256:[0-9a-f]{64}$/;
+  for (const file of ['Makefile', 'deploy/ci/artifact-content/tests.mk', 'deploy/ci/artifact-data-guard/targets.mk']) {
+    const source = fs.readFileSync(new URL(file, root), 'utf8');
+    assert.ok(!/\$\(LLM_MESH_NODE_IMAGE\)@sha256:[0-9a-f]{64}/.test(source), `${file}: shared-tag digest concatenation`);
+  }
+  const make = fs.readFileSync(new URL('Makefile', root), 'utf8');
+  for (const name of ['IDP_SYNC_NODE_IMAGE', 'ARTIFACT_CONTENT_NODE_IMAGE', 'ARTIFACT_DATA_GUARD_NODE_IMAGE']) {
+    assert.match(make, new RegExp(`^${name} := \\S+@sha256:[0-9a-f]{64}$`, 'm'), `${name} digest-pinned`);
+    assert.ok(pinned.test(make.match(new RegExp(`^${name} := (\\S+)$`, 'm'))[1]), `${name} expected image`);
+  }
+});
+
 test('should bind every scanned installer call to a committed profile or consumer closure', async () => {
   const { checkBindings } = await import('./install-bindings.mjs');
   const root = new URL('../../', import.meta.url).pathname;
