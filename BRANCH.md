@@ -86,9 +86,9 @@
 - [x] **Lot 5 — Register non-CRITICAL residuals**
   - [x] Record remaining HIGH rows under component ci-catalog in .security/vulnerability-register.yaml (owner, justification, review_due 2026-12-14T00:00:00Z).
   - [x] Lot gate: make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-exc-owner green.
-- [ ] **Lot 6 — Delete the exception**
-  - [ ] Remove catalog-sca from .security/ci-lockfile-policy.json; update .security/ci-lockfile-installs.md and scripts/ci/ci-lockfile-installs.test.mjs (assert absence).
-  - [ ] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
+- [x] **Lot 6 — Delete the exception**
+  - [x] Remove catalog-sca from .security/ci-lockfile-policy.json; update .security/ci-lockfile-installs.md and scripts/ci/ci-lockfile-installs.test.mjs (assert absence).
+  - [x] Lot gate: make test-ci-lockfile-installs ENV=test-ci-exc-owner green.
 - [ ] **Lot N — Final validation**
   - [ ] Run make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-exc-owner.
   - [ ] Run make test-ci-lockfile-installs ENV=test-ci-exc-owner.
