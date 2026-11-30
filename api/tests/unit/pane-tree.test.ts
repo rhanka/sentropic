@@ -7,8 +7,8 @@ import { createPaneNamespaceModule } from '../../src/routes/pane';
 import type { PaneNodeRecord } from '../../src/services/pane/access';
 import type { AuthUser } from '../../src/middleware/auth';
 
-const ULID_A = '01J0000000000000000000001';
-const ULID_B = '01J0000000000000000000002';
+const ULID_A = '01J00000000000000000000001';
+const ULID_B = '01J00000000000000000000002';
 
 const record: PaneNodeRecord = {
   nodeId: 'node-1',
@@ -35,7 +35,7 @@ describe('pane node portfolios and roster', () => {
     expect(decoded.quarantined).toEqual([{ index: 2, reason: 'invalid-id' }]);
   });
 
-  it('rejects orphan and revoked bindings and paginates the authorized roster', () => {
+  it('rejects orphan and revoked bindings and paginates the authorized roster', async () => {
     const decoded = decodeNodeRecord({
       ...record,
       portfolios: [{
@@ -53,13 +53,13 @@ describe('pane node portfolios and roster', () => {
         ],
       }],
     }, { roles, revokedRefs: new Set(['a3']) });
-    const page = buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
+    const page = await buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
       isMemberAuthorized: async () => true,
       pageSize: 1,
     });
     expect(page.entries.map((entry) => entry.agentRef)).toEqual(['conductor-1']);
     expect(page.entries[0]?.roleLabel).toBe('conductor');
-    const rest = buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
+    const rest = await buildBranchPage(decoded, { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, {
       isMemberAuthorized: async () => true, pageSize: 10, cursor: page.nextCursor,
     });
     expect(rest.entries.map((entry) => entry.agentRef)).toEqual(['builder-1', 'helper-1']);
