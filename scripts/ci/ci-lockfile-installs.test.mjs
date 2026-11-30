@@ -441,3 +441,19 @@ test('should refuse CI and require explicit --write-locks in the guarded authori
   assert.ok(calls[0].includes('left-pad@1.3.0'));
   assert.ok(!calls[0].includes('--package-lock-only'), 'dependency install writes node_modules too');
 });
+
+test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane', () => {
+  const root = new URL('../../', import.meta.url);
+  const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
+  const vite8 = Object.entries(tools).filter(([, profile]) => profile.manifest?.dependencies?.vite === '8.0.16');
+  assert.equal(vite8.length, 2, 'exactly two vite 8 DOM profiles');
+  const pins = new Set();
+  for (const [key, profile] of vite8) {
+    const pinned = profile.manifest?.dependencies?.esbuild;
+    assert.ok(pinned && /^\d+\.\d+\.\d+$/.test(pinned), `${key}: direct esbuild pin`);
+    pins.add(pinned);
+    assert.equal(profile.lock?.packages?.['node_modules/esbuild']?.version, pinned,
+      `${key}: top-level esbuild lock matches the pin`);
+  }
+  assert.equal(pins.size, 1, 'single esbuild pin across vite 8 profiles');
+});
