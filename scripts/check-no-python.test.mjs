@@ -314,3 +314,14 @@ test('t3c: Dockerfiles, workflows, and YAML manifests detect Python calls/images
   });
   try { const ok = runGuard(okTree); assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`); } finally { okTree.cleanup(); }
 });
+
+test('t3d: package.json scripts (exact line after scripts key) and symlinks fail with path:line', () => {
+  assertFailsAt(
+    { 'packages/demo/package.json': '{\n  "name": "build",\n  "scripts": {\n    "lint": "echo ok",\n    "build": "python3 build.py"\n  }\n}\n' },
+    'packages/demo/package.json:5',
+  );
+  assertFailsAt({ 'packages/bad/package.json': '{not json' }, 'packages/bad/package.json:1');
+  assertFailsAt({}, 'bin/tool:1', { symlinks: { 'bin/tool': '/usr/bin/python3' } });
+  assertFailsAt({}, 'bin/python3:1', { symlinks: { 'bin/python3': '/bin/echo' } });
+  assertFailsAt({}, 'bin/pyref:1', { symlinks: { 'bin/pyref': 'other.py' } });
+});
