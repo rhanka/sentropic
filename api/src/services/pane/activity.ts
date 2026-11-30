@@ -121,6 +121,10 @@ export const readActivity = async (input: {
   if (input.tab === 'decisions' && input.decisions) {
     const source = input.decisions;
     const scope = input.scope;
+    // Portfolio scopes query both families: the portfolio port for
+    // portfolio-level rows plus every authorized workspace slice. Shared items
+    // deduplicate by authority plus ref below, so overlap is harmless and
+    // neither family can silently suppress the other.
     const listPortfolio = scope.kind === 'portfolio' ? source.listPortfolioDecisions : undefined;
     if (listPortfolio && scope.kind === 'portfolio') {
       const tenants = [...new Set(queryWorkspaces.map((item) => item.tenantId))].sort();
@@ -128,11 +132,10 @@ export const readActivity = async (input: {
         slices.push(async () => (await listPortfolio({ tenantId, portfolioId: scope.portfolioId }))
           .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) })));
       }
-    } else {
-      for (const workspace of queryWorkspaces) {
-        slices.push(async () => (await source.listDecisions(workspace))
-          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) })));
-      }
+    }
+    for (const workspace of queryWorkspaces) {
+      slices.push(async () => (await source.listDecisions(workspace))
+        .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) })));
     }
   } else if (input.tab === 'tracking' && isPaneTrackSourceBound(input.track)) {
     const journal = input.track;
