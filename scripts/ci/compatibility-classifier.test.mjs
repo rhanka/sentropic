@@ -166,6 +166,17 @@ test('should require full integration for executable deployment files including 
   }
 });
 
+test('should classify k8s ConfigMap data files as deployment config', () => {
+  for (const file of ['deploy/k8s/overlays/preprod/idp-identity-sync/host-map.csv',
+    'deploy/k8s/overlays/preprod/idp-identity-sync/client-map.csv']) {
+    assert.equal(classifyFileArea(file), 'deployment', file);
+  }
+  const files = ['deploy/ci/idp-identity-sync/README.md',
+    'deploy/ci/idp-identity-sync/clients-test.sh',
+    'deploy/k8s/overlays/preprod/idp-identity-sync/host-map.csv'];
+  assert.equal(classifyCompatibility({ files, packages: [] }).kind, 'deployment-only');
+});
+
 test('should classify Dockerfile and workflow edits as toolchain', () => {
   for (const file of ['api/Dockerfile', '.github/workflows/ci.yml', 'Makefile']) {
     assert.equal(classifyFileArea(file), 'toolchain', file);
