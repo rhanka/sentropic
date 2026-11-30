@@ -17,6 +17,7 @@ Expose owner/node pane read routes for empty-owner discovery, validated node tre
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
   - `api/src/app.ts`
   - `api/src/middleware/auth.ts`
   - `api/src/routes/pane.ts`
@@ -53,7 +54,7 @@ Expose owner/node pane read routes for empty-owner discovery, validated node tre
 ## Plan / Todo (lot-based)
 
 - [ ] **Lot 6 — Empty-owner/node read and tenant refusal**
-  - [ ] RED: api/tests/api/pane-access.test.ts
+  - [x] RED: api/tests/api/pane-access.test.ts
   - [ ] GREEN: pane route, access/product services, pane auth, app mount
   - [ ] Lot gate: make test-api-endpoints SCOPE=tests/api/pane-access.test.ts ENV=test-chatui-pane-api
 - [ ] **Lot 7 — Node portfolios validation and paginated roster**
