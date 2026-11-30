@@ -214,6 +214,7 @@ export const createPaneNamespaceModule = (
     router.get('/nodes/:nodeId/activity', async (context) => {
       const owner = resolvePaneOwner(context.get('user'));
       const deps = options.deps ?? createProductPaneDeps(owner.sub);
+      if (!isPaneSourceBound(deps)) return context.json({ error: 'pane_source_unavailable' }, 503);
       const ports = options.treePorts ?? defaultTreePorts(owner.sub);
       const node = await authorizeNodeRecord(
         await deps.readNode(owner, context.req.param('nodeId')),
@@ -228,23 +229,30 @@ export const createPaneNamespaceModule = (
         roles: ports.roles,
         revokedRefs: ports.revokedRefs,
       });
+      // Scopes resolve against the validated node record: workspace and agent
+      // scopes must name a member workspace of the node, portfolio scopes a
+      // portfolio of the node. Anything else is an opaque 404.
       const scopeWorkspaces = scope.kind === 'portfolio'
-        ? (decoded.portfolios.find((item) => item.id === scope.portfolioId)?.members ?? [])
-        : [{ tenantId: scope.tenantId, workspaceId: scope.workspaceId }];
-      if (scope.kind === 'portfolio' && !decoded.portfolios.some((item) => item.id === scope.portfolioId)) {
-        return context.json({ error: 'pane_scope_not_found' }, 404);
-      }
+        ? (decoded.portfolios.find((item) => item.id === scope.portfolioId)?.members.map((member) => ({ tenantId: member.tenantId, workspaceId: member.workspaceId })) ?? null)
+        : (decoded.portfolios.some((item) => item.members.some((member) =>
+          member.tenantId === scope.tenantId && member.workspaceId === scope.workspaceId))
+          ? [{ tenantId: scope.tenantId, workspaceId: scope.workspaceId }]
+          : null);
+      if (!scopeWorkspaces) return context.json({ error: 'pane_scope_not_found' }, 404);
       const authorizedScopes = [];
       for (const workspace of scopeWorkspaces) {
         if (await ports.isMemberAuthorized(workspace.tenantId, workspace.workspaceId)) {
           authorizedScopes.push({ tenantId: workspace.tenantId, workspaceId: workspace.workspaceId });
         }
       }
+      // An unauthorized scope reads nothing: refuse opaquely instead of
+      // serving a `complete` view with zero rows.
+      if (authorizedScopes.length === 0) return context.json({ error: 'pane_scope_not_found' }, 404);
       // Decision/Track provider bindings are upstream deliverables; unbound yields Unavailable.
       const activityPorts = options.activityPorts ?? { decisions: null, track: null };
       const result = await readActivity({
         scope,
-        scopeWorkspaces,
+        scopeWorkspaces: authorizedScopes,
         tab,
         decisions: activityPorts.decisions,
         track: activityPorts.track,
