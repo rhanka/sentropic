@@ -60,9 +60,9 @@ Extend `scripts/check-no-python.mjs` in four stacked SJ lots (`14b-1`..`14b-4`, 
   - [x] Implement `scanExecJson` and `Dockerfile` scanner (`t1`/`t2`/`t3a`/`t3b` stay green).
   - [x] Implement `.yml`/`.yaml` scanner (workflows + compose/k8s); run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
-- [ ] **Lot 14b-4 (`SJ-0s-2d`) — package.json scripts & symlinks (<= 150 non-test lines)**
+- [x] **Lot 14b-4 (`SJ-0s-2d`) — package.json scripts & symlinks (<= 150 non-test lines)**
   - [x] RED: add `t3d` tests for `package.json` `scripts` (after `"name": "build"`) and symlinks; run `make check-no-python ENV=test-cluster-mesh` (RED).
-  - [ ] Implement `package.json` `scripts` and symlink target/name checks; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
+  - [x] Implement `package.json` `scripts` and symlink target/name checks; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
 - [ ] **Lot N — Final validation**
   - [ ] Run `make scope-check SCOPE_BASE=origin/main ENV=test-memory-mcp`, `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh`, and `make test-publishable-manifests SCOPE=scripts/ci/publishable-ci-wiring.test.mjs ENV=test-cluster-mesh`.
