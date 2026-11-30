@@ -28,13 +28,22 @@ Build the chat-ui pane state model: frozen r4 identity/scope fixture, scope/tab/
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None used in lots 1-3.
+  - `packages/chat-ui/package.json` (BRPANE-EX1 only)
+  - `package-lock.json` (BRPANE-EX1 only, `packages/chat-ui` version entry)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-No exceptions declared. No blockers.
+- **BRPANE-EX1** (declared before use): land the `chat-ui` minor bump (`1.0.1` -> `1.1.0`) for the pane state model, per the design lot table (lot 4: "Bump the package minor") to satisfy `enforce-package-bump` (PR #1096 finding 1). Reason: lots 1-3 add `src/pane/*` without a version bump. Impact: version line only plus the matching root-lock `packages/chat-ui` entry (precedent `25d0997ac4`); no API change. Rollback: revert the two version lines.
+- **BRPANE-EX2** (retrospective record): lot 1 recount under the DESIGN:117 rule (additions plus deletions, tests and plan checkbox included) is +149/-4 = 153 changed lines, above the 150 ceiling and the 125 planned maximum; the reported 145 excluded the checkbox edit. Reason: fixture plus vector tests plus checkbox in one lot. Impact: accounting only; no extra behavior. Rollback: none (record only; future lots keep the split rule).
+- **Fixes — PR #1096 REQUEST CHANGES (Wonder review)**
+- [ ] **Fix 1** — chat-ui minor bump under BRPANE-EX1
+- [ ] **Fix 2** — workspace/portfolio matching through the shared attribution set (`also`); graphlm tests both tabs; also-only portfolio
+- [ ] **Fix 3** — conflicted answers retryable (conflict -> refresh -> resubmit -> committed)
+- [ ] **Fix 5** — branch-collapse focus restore keeps focus on the branch itself
+- [ ] **Fix 6** — unmatched receipts change no focus; revision folds principal/node/visibility; receipt-after-reselection test
+- [ ] **Fix 7** — remove the root branch file in the final merge-prep commit (no merge in this task)
 
 ## AI Flaky tests
 Accept only non-systematic provider/network nondeterminism as `flaky accepted`. Never amend tests with additive timeouts.
