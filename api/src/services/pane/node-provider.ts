@@ -145,36 +145,91 @@ export const decodeNodeRecord = (
     candidates.push(entry);
   });
 
-  // Homes declared by quarantined portfolios never legitimize members: the
-  // home set below is computed over validated candidates only.
+  // Cross-record rule: exactly one home per filed workspace. The first home
+  // in input order wins; later homes are demoted to secondary links. Homes
+  // declared by quarantined portfolios never legitimize members: only
+  // validated candidates participate.
   const homeWorkspaces = new Set<string>();
+  const demotedHomes = new Set<string>();
+  const candidateIndex = new Map<RawPortfolio, number>();
+  record.portfolios.forEach((entry, index) => {
+    if (typeof entry === 'object' && entry !== null && isPinnedPortfolio(entry)) candidateIndex.set(entry, index);
+  });
   for (const portfolio of candidates) {
-    for (const member of portfolio.members ?? []) {
-      if (member.home) homeWorkspaces.add(memberKey(member.tenantId, member.workspaceId));
+    const index = candidateIndex.get(portfolio) ?? -1;
+    for (const member of portfolio.members) {
+      if (member.home !== true) continue;
+      const key = memberKey(member.tenantId, member.workspaceId);
+      if (homeWorkspaces.has(key)) {
+        demotedHomes.add(`${index}\n${key}`);
+        quarantined.push({ index, reason: 'duplicate-home' });
+      } else {
+        homeWorkspaces.add(key);
+      }
     }
   }
+
+  // Cross-record rule: at most one recognized permanent. Input order decides.
+  let permanentSeen = false;
+  const demotedPermanent = new Set<number>();
+  for (const portfolio of candidates) {
+    if (portfolio.permanent !== true) continue;
+    if (permanentSeen) {
+      demotedPermanent.add(candidateIndex.get(portfolio) ?? -1);
+      quarantined.push({ index: candidateIndex.get(portfolio) ?? -1, reason: 'duplicate-permanent' });
+    } else {
+      permanentSeen = true;
+    }
+  }
+
+  // Cross-record rule: secondary links must agree with the home status.
+  const homeStatus = new Map<string, string>();
+  for (const portfolio of candidates) {
+    for (const member of portfolio.members) {
+      if (member.home !== true) continue;
+      const key = memberKey(member.tenantId, member.workspaceId);
+      if (!homeStatus.has(key)) homeStatus.set(key, member.status);
+    }
+  }
+
+  // Fail closed: unknown revocation evidence drops every manager binding.
   const revoked = ports.revokedRefs;
+  const seenPlacements = new Set<string>();
   const portfolios: DecodedPortfolio[] = [];
   for (const portfolio of candidates) {
-    const index = record.portfolios.indexOf(portfolio);
+    const index = candidateIndex.get(portfolio) ?? -1;
     const seenMembers = new Set<string>();
     const members: RawMember[] = [];
-    for (const member of portfolio.members ?? []) {
+    for (const member of portfolio.members) {
       const key = memberKey(member.tenantId, member.workspaceId);
-      if (seenMembers.has(key)) continue;
+      if (seenMembers.has(key)) {
+        quarantined.push({ index, reason: 'duplicate-member' });
+        continue;
+      }
       seenMembers.add(key);
+      const home = member.home === true && !demotedHomes.has(`${index}\n${key}`);
       if (!homeWorkspaces.has(key)) {
         quarantined.push({ index, reason: 'orphan-member' });
         continue;
       }
-      members.push(member);
+      if (!home && member.status !== homeStatus.get(key)) {
+        quarantined.push({ index, reason: 'status-conflict' });
+        continue;
+      }
+      members.push({ tenantId: member.tenantId, workspaceId: member.workspaceId, home, status: member.status });
     }
     const managers: DecodedManager[] = [];
     if (revoked) {
-      for (const manager of portfolio.managers ?? []) {
+      for (const manager of portfolio.managers) {
         if (revoked.has(manager.assignmentRef)) continue;
         if (manager.targetWorkspaceId
           && !homeWorkspaces.has(memberKey(manager.tenantId, manager.targetWorkspaceId))) continue;
+        const placement = `${manager.assignmentRef}\n${manager.targetWorkspaceId ?? ''}`;
+        if (seenPlacements.has(placement)) {
+          quarantined.push({ index, reason: 'duplicate-placement' });
+          continue;
+        }
+        seenPlacements.add(placement);
         managers.push({ ...manager, roleLabel: resolveRoleLabel(manager, ports.roles) });
       }
     }
@@ -182,8 +237,8 @@ export const decodeNodeRecord = (
       id: portfolio.id,
       title: stripLegacyPrefix(portfolio.name),
       order: portfolio.order,
-      open: portfolio.permanent ? true : portfolio.open,
-      permanent: portfolio.permanent,
+      open: portfolio.open,
+      permanent: demotedPermanent.has(index) ? false : portfolio.permanent,
       members,
       managers,
     });
