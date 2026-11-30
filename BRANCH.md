@@ -59,7 +59,7 @@ Accept only non-systematic provider/network nondeterminism as `flaky accepted`. 
   - [x] RED: `packages/chat-ui/tests/pane-state.test.ts` fails on missing `src/pane/state.ts`
   - [x] Add `packages/chat-ui/src/pane/state.ts`
   - [x] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
-- [ ] **Lot 3 — Stale reads and answer receipts**
-  - [ ] RED: `packages/chat-ui/tests/pane-requests.test.ts` fails on missing `src/pane/requests.ts`
-  - [ ] Add `packages/chat-ui/src/pane/requests.ts`, extend `src/pane/state.ts`
-  - [ ] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
+- [x] **Lot 3 — Stale reads and answer receipts** (101 lines, gate green 549 tests)
+  - [x] RED: `packages/chat-ui/tests/pane-requests.test.ts` fails on missing `src/pane/requests.ts`
+  - [x] Add `packages/chat-ui/src/pane/requests.ts`, extend `src/pane/state.ts`
+  - [x] Lot gate: `make test-chat-ui ENV=test-chatui-pane-state`
