@@ -277,6 +277,94 @@ function joinContinuations(lines) {
   if (buf !== '') out.push({ text: buf, line: start });
   return out;
 }
+function stripYamlComment(s) {
+  let sq = false, dq = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (sq) { if (c === "'" && s[i + 1] === "'") i++; else if (c === "'") sq = false; }
+    else if (dq) { if (c === '\\') i++; else if (c === '"') dq = false; }
+    else if (c === "'") sq = true; else if (c === '"') dq = true;
+    else if (c === '#' && (i === 0 || /\s/.test(s[i - 1]))) return s.slice(0, i).trimEnd();
+  }
+  return s;
+}
+function unquoteYaml(s) {
+  const t = stripYamlComment(s.trim());
+  if ((t.startsWith('"') || t.startsWith("'")) && t.length >= 2) {
+    const q = t[0]; let i = 1, out = '';
+    while (i < t.length) {
+      const c = t[i];
+      if (q === "'" && c === "'") { if (t[i + 1] === "'") { out += "'"; i += 2; continue; } return i === t.length - 1 ? out : t; }
+      if (q === '"' && c === '\\' && i + 1 < t.length) { out += t[i + 1]; i += 2; continue; }
+      if (q === '"' && c === '"') return i === t.length - 1 ? out : t;
+      out += c; i++;
+    }
+  }
+  return t;
+}
+function scanExecArray(arr, isArgs = false) {
+  if (!Array.isArray(arr) || arr.length === 0) return false;
+  if (segmentInvokesPython(arr.map((x) => JSON.stringify(String(x))).join(' '))) return true;
+  if (isArgs) {
+    const cIdx = arr.findIndex((x) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(String(x)));
+    if (cIdx >= 0 && arr[cIdx + 1] !== undefined && scanShellSnippet(String(arr[cIdx + 1]))) return true;
+  }
+  return false;
+}
+function scanExecJson(text, isArgs = false) {
+  const t = stripYamlComment(text.trim());
+  try { return scanExecArray(JSON.parse(t), isArgs); } catch {}
+  if (t.startsWith('[') && t.endsWith(']')) {
+    const items = []; let cur = '', sq = false, dq = false;
+    for (let i = 1; i < t.length - 1; i++) {
+      const c = t[i];
+      if (sq) { cur += c; if (c === "'" && t[i + 1] === "'") cur += t[++i]; else if (c === "'") sq = false; continue; }
+      if (dq) { cur += c; if (c === '\\' && i + 1 < t.length - 1) cur += t[++i]; else if (c === '"') dq = false; continue; }
+      if (c === "'") { sq = true; cur += c; } else if (c === '"') { dq = true; cur += c; }
+      else if (c === ',') { if (cur.trim()) items.push(unquoteYaml(cur)); cur = ''; } else cur += c;
+    }
+    if (cur.trim()) items.push(unquoteYaml(cur));
+    return scanExecArray(items, isArgs);
+  }
+  return scanShellSnippet(t);
+}
+function scanDockerfile(lines, push) {
+  const args = new Map(), heredocs = [];
+  const res = (s) => s.replace(/\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}/g, (_, k, d) => args.get(k) ?? d ?? '').replace(/\$([A-Za-z_]\w*)/g, (_, k) => args.get(k) ?? '');
+  let buf = '', bufStart = 0;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const l = lines[idx], ln = idx + 1;
+    if (heredocs.length > 0) {
+      const hd = heredocs[0];
+      if ((hd.stripTabs ? l.replace(/^\t+/, '') : l) === hd.delim) {
+        heredocs.shift();
+        if (hd.exec) { if (hd.body[0]?.startsWith('#!') && scanShellSnippet(hd.body[0].slice(2))) push(hd.bodyStart, hd.body[0]); scanShellLines(hd.body, hd.bodyStart, push); }
+        continue;
+      }
+      if (hd.body.length === 0) hd.bodyStart = ln;
+      hd.body.push(l); continue;
+    }
+    if (/^\s*(#|$)/.test(l)) continue;
+    if (buf === '') bufStart = ln;
+    if (/\\$/.test(l) && !/\\\\$/.test(l)) { buf += `${l.slice(0, -1)} `; continue; }
+    const text = buf + l; buf = '';
+    const am = /^\s*ARG\s+([A-Za-z_]\w*)(?:=(.*))?$/i.exec(text);
+    if (am) { if (am[2] !== undefined) args.set(am[1], stripQuotes(res(am[2].trim()))); continue; }
+    const fm = /^\s*FROM\s+(.*)$/i.exec(text);
+    if (fm) { const img = splitWords(res(fm[1])).find((w) => !w.startsWith('-')); if (img && isPythonImage(img)) push(bufStart, text); continue; }
+    const cm = /^\s*(?:ONBUILD\s+)?(RUN|CMD|ENTRYPOINT|COPY|ADD)\s+(.*)$/i.exec(text);
+    if (!cm) continue;
+    const op = cm[1].toUpperCase(), body = cm[2].replace(/^(?:--[a-z-]+=\S+\s+)+/i, '').trim();
+    if (op === 'COPY' || op === 'ADD') { for (const hd of extractHeredocs(body)) { hd.exec = false; hd.quoted = true; heredocs.push(hd); } continue; }
+    if (body.startsWith('[')) { if (scanExecJson(body)) push(bufStart, text); continue; }
+    if (op === 'RUN' && /^<</.test(body)) {
+      const hm = /^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))/.exec(body);
+      if (hm) { const tail = body.slice(hm[0].length).trim(); heredocs.push({ delim: hm[2] ?? hm[3] ?? hm[4], stripTabs: hm[1] === '-', exec: !tail || segmentInvokesPython(tail, true), body: [], bodyStart: ln + 1 }); continue; }
+    }
+    if (scanShellSnippet(body)) push(bufStart, text);
+    if (op === 'RUN') for (const hd of extractHeredocs(body)) { hd.bodyStart = ln + 1; heredocs.push(hd); }
+  }
+}
 export function scanFileInvocations(rel, content) {
   const hits = [], push = (line, text) => hits.push({ file: rel, line, text: text.trim().slice(0, 220) });
   const lines = content.split('\n'), first = lines[0] ?? '';
@@ -300,6 +388,7 @@ export function scanFileInvocations(rel, content) {
     }
     return hits;
   }
+  if (/(?:^|\/)(?:dockerfile(?:\.[^/]+)?|[^/]+\.dockerfile)$/i.test(rel)) { scanDockerfile(lines, push); return hits; }
   return hits;
 }
 
