@@ -87,7 +87,91 @@ export const isPythonImage = (ref) => {
     || /^python\d/i.test(tag);
 };
 
-export function scanFileInvocations() { return []; }
+function readBalanced(text, start, openCh, closeCh) {
+  let i = start + (openCh === '$(' ? 2 : 1), depth = 1, sq = false, dq = false;
+  while (i < text.length && depth > 0) {
+    const c = text[i++];
+    if (sq) { if (c === "'") sq = false; }
+    else if (dq) { if (c === '\\') i++; else if (c === '"') dq = false; }
+    else if (c === "'") sq = true; else if (c === '"') dq = true;
+    else if (openCh === '$(' && c === '$' && text[i] === '(') { depth++; i++; }
+    else if (c === openCh) depth++; else if (c === closeCh) depth--;
+  }
+  return [text.slice(start + (openCh === '$(' ? 2 : 1), Math.max(i - 1, start + 1)), i];
+}
+const splitWords = (seg) => seg.match(/(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\])+/g) || [];
+function segmentInvokesPython(seg) {
+  let words = splitWords(seg), i = 0;
+  if (words[0] === 'for') return false;
+  while (i < words.length) {
+    const raw = words[i++], u = stripQuotes(raw);
+    if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/i.test(raw) || SHELL_KW.has(u)) continue;
+    if (REDIR_START_RE.test(u)) { if (REDIR_OP_RE.test(u) && i < words.length) i++; continue; }
+    const low = cmdBase(raw).toLowerCase();
+    if (isPythonCommandWord(raw)) return true;
+    if (low === 'docker' && (words[i] === 'run' || words[i] === 'exec')) {
+      const sub = words[i++];
+      while (i < words.length && stripQuotes(words[i]).startsWith('-')) {
+        const f = stripQuotes(words[i++]); if (f === '--') break;
+        if (DOCKER_VAL_FLAGS.has(f) && i < words.length) i++;
+      }
+      if (i < words.length && sub === 'run' && isPythonImage(words[i])) return true;
+      i++; continue;
+    }
+    if (SHELL_RE.test(low)) {
+      let hasC = false;
+      while (i < words.length && /^[+-]./.test(stripQuotes(words[i]))) {
+        const opt = stripQuotes(words[i++]), fl = /^[+-]([a-zA-Z]+)$/.exec(opt)?.[1] ?? '';
+        if (opt === '--') break;
+        if (opt.startsWith('-') && (fl.includes('c') || opt === '--command')) hasC = true;
+        if (/[oO]$/.test(fl) || /^--(?:rcfile|init-file)$/.test(opt)) i++;
+      }
+      return hasC && words[i] ? scanShellSnippet(stripQuotes(words[i])) : false;
+    }
+    const vFlags = WRAPPERS.get(low);
+    if (!vFlags) return false;
+    while (i < words.length && stripQuotes(words[i]).startsWith('-')) {
+      const opt = stripQuotes(words[i++]); if (opt === '--') break;
+      if (low === 'command' && /^-[vV]$/.test(opt)) return false;
+      const sp = low === 'env' && /^(?:-[a-zA-Z]*?S(.*)|--split-string(?:=(.*))?)$/s.exec(opt);
+      if (sp) { const a = (sp[2] ?? (sp[1] || undefined)) ?? (words[i] ? stripQuotes(words[i++]) : undefined); if (a) { words = [...splitWords(a), ...words.slice(i)]; i = 0; } continue; }
+      if (vFlags.has(opt) && i < words.length) i++;
+    }
+  }
+  return false;
+}
+export function scanShellSnippet(text) {
+  const segs = []; let hit = false, cur = '', i = 0, sq = false, dq = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (sq) { cur += c; if (c === "'") sq = false; i++; continue; }
+    if (dq && c === '\\' && i + 1 < text.length) { cur += c + text[i + 1]; i += 2; continue; }
+    if (c === '$' && text[i + 1] === '(') { const [sub, end] = readBalanced(text, i, '$(', ')'); if (scanShellSnippet(sub)) hit = true; cur += ' '; i = end; continue; }
+    if (c === '`') { const e = text.indexOf('`', i + 1); if (scanShellSnippet(text.slice(i + 1, e < 0 ? text.length : e))) hit = true; cur += ' '; i = e < 0 ? text.length : e + 1; continue; }
+    if (c === '"') { dq = !dq; cur += c; i++; continue; }
+    if (!dq && c === "'") { sq = true; cur += c; i++; continue; }
+    if (!dq && c === '\\' && i + 1 < text.length) { cur += c + text[i + 1]; i += 2; continue; }
+    if (!dq && c === '#' && (i === 0 || /[\s;|&(){}!;\n]/.test(text[i - 1]))) { while (i < text.length && text[i] !== '\n') i++; continue; }
+    if (!dq && ((c === '&' && text[i + 1] === '&') || (c === '|' && text[i + 1] === '|'))) { segs.push(cur); cur = ''; i += 2; continue; }
+    if (!dq && ';|&\n()'.includes(c)) { segs.push(cur); cur = ''; i++; continue; }
+    cur += c; i++;
+  }
+  return hit || [...segs, cur].some(segmentInvokesPython);
+}
+export function scanFileInvocations(rel, content) {
+  const hits = [], push = (line, text) => hits.push({ file: rel, line, text: text.trim().slice(0, 220) });
+  const lines = content.split('\n'), first = lines[0] ?? '';
+  let shellShebang = false;
+  if (first.startsWith('#!')) {
+    const sb = first.slice(2).trim();
+    if (scanShellSnippet(sb)) push(1, first);
+    shellShebang = SHELL_RE.test(cmdBase(splitWords(sb)[0] ?? '')) || /\b(?:ba|da|k|z|a)?sh\b/.test(sb);
+  }
+  if (/\.(?:sh|bash|zsh|ksh)$/i.test(rel) || shellShebang) {
+    lines.forEach((l, idx) => { if (!/^\s*(#|$)/.test(l) && scanShellSnippet(l)) push(idx + 1, l); });
+  }
+  return hits;
+}
 
 function readInventoryFile(filePath) {
   return [...new Set(readFileSync(filePath, 'utf8').split('\0').filter(Boolean))];

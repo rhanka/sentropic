@@ -46,10 +46,10 @@ Extend `scripts/check-no-python.mjs` in four stacked SJ lots (`14b-1`..`14b-4`, 
   - [x] Confirm isolated worktree `tmp/sj-row14b` on branch `feat/sj-row14b-python-calls`, `Makefile` clean vs `origin/main`, and 96G free disk.
   - [x] Create `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` and pass baseline `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh`.
 
-- [ ] **Lot 14b-1 (`SJ-0s-2a`) — Core predicates, bounded allowlist, CI global filter & shell/shebang guard (<= 150 non-test lines)**
+- [x] **Lot 14b-1 (`SJ-0s-2a`) — Core predicates, bounded allowlist, CI global filter & shell/shebang guard (<= 150 non-test lines)**
   - [x] RED: add `t3a` tests for shell scripts, shebangs, wrappers, redirects, `uv`/`uvx`/`poetry`/`pipx`/`pypy3`/`py`, `copy`/`happy-service`, and bounded `allowedInvocations` (`count ?? 1`); run `make check-no-python ENV=test-cluster-mesh` (RED).
   - [x] Implement bounded `allowedInvocations`, predicates, `ci.yml` wiring (`BR10-EX1`), and `main()` (`t1`/`t2` stay green).
-  - [ ] Implement `scanShellSnippet`, `segmentInvokesPython`, and shebang/`*.sh` scanning; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
+  - [x] Implement `scanShellSnippet`, `segmentInvokesPython`, and shebang/`*.sh` scanning; run `make scope-check ENV=test-cluster-mesh && make check-no-python ENV=test-cluster-mesh` (GREEN).
 
 - [ ] **Lot 14b-2 (`SJ-0s-2b`) — Heredoc/case/`# comment \` shell engine & Makefile/*.mk scanner (<= 150 non-test lines)**
   - [ ] RED: add `t3b` tests for `case ... in` arms, `# harmless \`, shell heredocs (`bash <<'EOF'`, `cat <<EOF $(...)`, negative `cat <<'EOF'`), and `Makefile`/`*.mk` (`$(shell ...)`, `${shell ...}`); run `make check-no-python ENV=test-cluster-mesh` (RED).
