@@ -58,7 +58,7 @@ Expose owner/node pane read routes for empty-owner discovery, validated node tre
   - [x] GREEN: pane route, access/product services, pane auth, app mount
   - [x] Lot gate: make test-api-endpoints SCOPE=tests/api/pane-access.test.ts ENV=test-chatui-pane-api
 - [ ] **Lot 7 — Node portfolios validation and paginated roster**
-  - [ ] RED: api/tests/unit/pane-tree.test.ts
+  - [x] RED: api/tests/unit/pane-tree.test.ts
   - [ ] GREEN: node-provider/tree services, tree route
   - [ ] Lot gate: make test-api-unit SCOPE=tests/unit/pane-tree.test.ts ENV=test-chatui-pane-api
 - [ ] **Lot 8 — Decisions/Tracking read by exact attribution**
