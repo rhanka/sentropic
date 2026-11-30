@@ -10,14 +10,18 @@ export interface DecisionRecord {
   readonly tenantId: string;
   readonly workspaceId: string | null;
   readonly agentRef: string | null;
+  readonly assignmentRef: string | null;
   readonly revision: string;
   readonly impact: 'blocking' | 'awaited' | 'undetermined';
   readonly options: readonly string[];
   readonly portfolioId: string | null;
+  readonly answerForm: 'choice' | 'none';
+  readonly dossierLink: string | null;
 }
 
 export interface DecisionSource {
   listDecisions(input: { tenantId: string; workspaceId: string }): Promise<readonly DecisionRecord[]>;
+  listPortfolioDecisions?(input: { tenantId: string; portfolioId: string }): Promise<readonly DecisionRecord[]>;
 }
 
 export type ActivityRow =
@@ -45,25 +49,39 @@ interface AttributedRow {
   readonly tenantId: string;
   readonly workspaceId: string | null;
   readonly actorRefs: readonly string[];
+  readonly assignmentRef: string | null;
   readonly portfolioId: string | null;
 }
 
 const attribute = (row: ActivityRow): AttributedRow => row.kind === 'decision'
-  ? { tenantId: row.tenantId, workspaceId: row.workspaceId, actorRefs: row.agentRef ? [row.agentRef] : [], portfolioId: row.portfolioId }
-  : { tenantId: row.tenantId, workspaceId: row.workspaceId, actorRefs: row.actorRefs, portfolioId: null };
+  ? {
+    tenantId: row.tenantId, workspaceId: row.workspaceId,
+    actorRefs: row.agentRef ? [row.agentRef] : [], assignmentRef: row.assignmentRef ?? null,
+    portfolioId: row.portfolioId,
+  }
+  : {
+    tenantId: row.tenantId, workspaceId: row.workspaceId, actorRefs: row.actorRefs,
+    assignmentRef: null, portfolioId: null,
+  };
 
 const matchesScope = (
   row: AttributedRow,
   scope: PaneScope,
   scopeWorkspaces: readonly { tenantId: string; workspaceId: string }[],
 ): boolean => {
+  const scopeTenants = new Set(scopeWorkspaces.map((item) => item.tenantId));
   if (scope.kind === 'portfolio') {
-    if (row.portfolioId === scope.portfolioId) return true;
+    // Portfolio-level rows carry no workspace: they match only through the
+    // exact portfolio id plus the portfolio's tenant.
+    if (row.portfolioId === scope.portfolioId) return scopeTenants.has(row.tenantId);
     return !!row.workspaceId && scopeWorkspaces.some((item) =>
       item.tenantId === row.tenantId && item.workspaceId === row.workspaceId);
   }
   if (!row.workspaceId || row.tenantId !== scope.tenantId || row.workspaceId !== scope.workspaceId) return false;
-  return scope.kind === 'workspace' || row.actorRefs.includes(scope.agentRef);
+  if (scope.kind === 'workspace') return true;
+  if (!row.actorRefs.includes(scope.agentRef)) return false;
+  if (scope.assignmentRef && row.assignmentRef) return scope.assignmentRef === row.assignmentRef;
+  return true;
 };
 
 const decodeCursor = (cursor: string | null | undefined): number => {
@@ -76,6 +94,13 @@ const decodeCursor = (cursor: string | null | undefined): number => {
   }
 };
 
+const normalizeDecision = (record: DecisionRecord): DecisionRecord => ({
+  ...record,
+  assignmentRef: record.assignmentRef ?? null,
+  answerForm: record.answerForm ?? 'none',
+  dossierLink: record.dossierLink ?? null,
+});
+
 export const readActivity = async (input: {
   readonly scope: PaneScope;
   readonly scopeWorkspaces: readonly { tenantId: string; workspaceId: string }[];
@@ -87,16 +112,31 @@ export const readActivity = async (input: {
   readonly cursor?: string | null;
 }): Promise<ActivityResult> => {
   const pageSize = input.pageSize ?? 50;
+  const permitted = new Set(input.authorizedScopes.map((item) => `${item.tenantId}\n${item.workspaceId}`));
+  const permittedTenant = new Set(input.authorizedScopes.map((item) => item.tenantId));
+  // Query authorized slices only: unauthorized workspaces are never read, so
+  // their failures cannot flip coverage and their rows cannot leak.
+  const queryWorkspaces = input.scopeWorkspaces.filter((item) => permitted.has(`${item.tenantId}\n${item.workspaceId}`));
   const slices: Array<() => Promise<ActivityRow[]>> = [];
   if (input.tab === 'decisions' && input.decisions) {
     const source = input.decisions;
-    for (const workspace of input.scopeWorkspaces) {
-      slices.push(async () => (await source.listDecisions(workspace))
-        .map((record): ActivityRow => ({ kind: 'decision', ...record })));
+    const scope = input.scope;
+    const listPortfolio = scope.kind === 'portfolio' ? source.listPortfolioDecisions : undefined;
+    if (listPortfolio) {
+      const tenants = [...new Set(queryWorkspaces.map((item) => item.tenantId))].sort();
+      for (const tenantId of tenants) {
+        slices.push(async () => (await listPortfolio({ tenantId, portfolioId: scope.portfolioId }))
+          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) }));
+      }
+    } else {
+      for (const workspace of queryWorkspaces) {
+        slices.push(async () => (await source.listDecisions(workspace))
+          .map((record): ActivityRow => ({ kind: 'decision', ...normalizeDecision(record) }));
+      }
     }
   } else if (input.tab === 'tracking' && isPaneTrackSourceBound(input.track)) {
     const journal = input.track;
-    for (const workspace of input.scopeWorkspaces) {
+    for (const workspace of queryWorkspaces) {
       slices.push(async () => {
         const result = await journal.readItems(workspace);
         if (result.journalMissing) throw new Error('pane_journal_missing');
@@ -106,7 +146,6 @@ export const readActivity = async (input: {
   } else {
     return { coverage: 'unavailable', rows: [], nextCursor: null };
   }
-  const permitted = new Set(input.authorizedScopes.map((item) => `${item.tenantId}\n${item.workspaceId}`));
   const seen = new Set<string>();
   const rows: ActivityRow[] = [];
   let partial = false;
@@ -115,7 +154,13 @@ export const readActivity = async (input: {
     try {
       for (const row of await slice()) {
         const attributed = attribute(row);
-        if (attributed.workspaceId && !permitted.has(`${attributed.tenantId}\n${attributed.workspaceId}`)) continue;
+        if (attributed.workspaceId) {
+          if (!permitted.has(`${attributed.tenantId}\n${attributed.workspaceId}`)) continue;
+        } else if (!permittedTenant.has(attributed.tenantId)) {
+          // Portfolio-level rows skip the workspace set: they still require a
+          // grant in the row's tenant within this scope.
+          continue;
+        }
         if (!matchesScope(attributed, input.scope, input.scopeWorkspaces)) continue;
         const key = `${row.authority}\n${row.ref}`;
         if (seen.has(key)) continue;
@@ -130,9 +175,10 @@ export const readActivity = async (input: {
   const ordered = [...rows].sort((a, b) => (a.authority < b.authority ? -1 : a.authority > b.authority ? 1 : (a.ref < b.ref ? -1 : 1)));
   const offset = decodeCursor(input.cursor);
   const page = ordered.slice(offset, offset + pageSize);
-  const coverage: ActivityCoverage = ordered.length > 0
-    ? (partial ? 'partial' : 'complete')
-    : (readOk ? 'complete' : 'unavailable');
+  // A failed authorized slice marks the view partial even when no rows
+  // survive; a clean read with no rows is complete, and with no successful
+  // slice the source is unavailable.
+  const coverage: ActivityCoverage = !readOk ? 'unavailable' : (partial ? 'partial' : 'complete');
   return {
     coverage,
     rows: page,
