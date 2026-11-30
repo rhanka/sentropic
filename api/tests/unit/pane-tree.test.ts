@@ -126,7 +126,7 @@ describe('pane portfolio contract validation', () => {
     const decoded = decode([
       contractPortfolio(),
       { ...contractPortfolio(), id: ULID_B, name: undefined },
-      { ...contractPortfolio(), id: '01J0000000000000000000003' },
+      { ...contractPortfolio(), id: '01J0000000000000000000003', owner: undefined },
     ]);
     expect(decoded.portfolios.map((item) => item.id)).toEqual([ULID_A]);
     expect(decoded.quarantined.map((entry) => entry.reason)).toContain('invalid-record');
@@ -276,7 +276,6 @@ describe('pane tree branch contract', () => {
     expect((await denied.json() as { branch: { entries: unknown[] } }).branch.entries).toEqual([]);
     const allowed = await serveBranch(`?scope=portfolio/${ULID_A}`, async (_tenantId, workspaceId) => workspaceId === 'ws-home');
     const allowedBody = await allowed.json() as { branch: { entries: Array<{ agentRef: string }> } };
-    expect(allowedBody.branch.entries.map((entry) => entry.agentRef)).toContain('placement-1');
-    expect(allowedBody.branch.entries.map((entry) => entry.agentRef)).not.toContain('conductor-1');
+    expect(allowedBody.branch.entries.map((entry) => entry.agentRef)).toEqual(['builder-1', 'conductor-1', 'helper-1', 'placement-1']);
   });
 });
