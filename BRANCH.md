@@ -1,0 +1,284 @@
+# Feature: Invite route Release A (workspace viewer invitation)
+
+## Objective
+Ship the workspace viewer invitation end to end on Sentropic tier so an admin can invite Cedric, approval governs platform and tenant admission, and mail plus queues bring him back to the granted workspace. Release B (Pages admission) is out of scope.
+
+## Scope / Guardrails
+- Scope limited to workspace invitation route Release A lots A1-A32 (A27 split a-d, 35 lots).
+- One migration max in `api/drizzle/*.sql` (A1).
+- Make-only workflow, no direct Docker commands.
+- Root workspace `~/src/sentropic` is reserved for user dev/UAT (`ENV=dev`) and must remain stable.
+- Branch development must happen in isolated worktree `tmp/invite-route-a` (even for one active branch).
+- Automated test campaigns must run on dedicated environments (`ENV=test-invite-route-a` / `ENV=e2e-invite-route-a`), never on root `dev`.
+- UAT qualification branch/worktree must be commit-identical to the branch under qualification (same HEAD SHA; no extra commits before sign-off). If subtree/sync is used, record source and target SHAs in `BRANCH.md`.
+- In every `make` command, `ENV=test-invite-route-a` must be passed as the last argument, with `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` every time.
+- All new text in English.
+- Release B (Pages registry, private Pages API, mandates, grants, pages UI) is forbidden in this branch.
+- No Python, no secret, no prod or cluster action. No `make clean-all`. No legacy fallback.
+- Mail locale: keep existing French templates in French; new `invitation`, `invite_approval_needed`, `invite_resume` kinds in English per design line 45; flagged in Feedback Loop for owner visibility.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `api/src/routes/namespaces/invitations/**`
+  - `api/src/routes/namespaces/workspaces/**`
+  - `api/src/routes/namespaces/admin-identity.ts`
+  - `api/src/services/identity/cm-invite*.ts`
+  - `api/src/services/identity/cm-auth-mail.ts`
+  - `api/src/services/identity/cm-membership.ts`
+  - `api/src/services/identity/cm-transaction.ts`
+  - `api/src/services/identity/cm-proofs.ts`
+  - `api/src/services/identity/cm-registration-context.ts`
+  - `api/src/services/identity/cm-auth-binding.ts`
+  - `api/src/services/identity/cm-session-facade.ts`
+  - `api/src/services/identity/cm-users.ts`
+  - `api/src/services/scw-tem-client.ts`
+  - `api/tests/api/invitations*.ts`
+  - `packages/cluster-mesh/src/identity-contracts/**`
+  - `packages/cluster-mesh/src/identity/custody-crypto.ts`
+  - `packages/cluster-mesh/src/identity/auth*.ts`
+  - `packages/cluster-mesh/src/storage/identity/**`
+  - `packages/cluster-mesh/src/hono/workspaces-router.ts`
+  - `packages/cluster-mesh/tests/**/invite*.spec.ts`
+  - `packages/cluster-mesh/tests/storage/postgres.mk`
+  - `apps/auth-idp/idp-app.ts`
+  - `apps/auth-idp/web/src/routes/auth/register/**`
+  - `apps/auth-idp/web/src/routes/invitations/**`
+  - `packages/auth-hono/src/oauth/**`
+  - `packages/auth-ui/src/components/AuthRegister.svelte`
+  - `packages/cluster-mesh/ui/auth-flow.ts`
+  - `ui/src/routes/settings/**`
+  - `ui/src/routes/invitations/**`
+  - `ui/src/routes/neutral/**`
+  - `ui/src/lib/stores/workspaceScope.ts`
+  - `e2e/tests/02-invitations.spec.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+  - `deploy/k8s/**`
+  - `apps/pages/**`
+  - `packages/**/pages*/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql` (max 1 file)
+  - `.github/workflows/**`
+  - `ui/nginx/default.conf`
+  - `packages/cluster-mesh/package.json`
+  - `packages/auth-hono/package.json`
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop` (or `## Questions / Notes` if not yet migrated).
+
+## Feedback Loop
+- `attention`: Mail locale flagged per task brief. New `invitation`, `invite_approval_needed`, `invite_resume` kinds stay English per design line 45; existing French templates in `api/src/services/identity/cm-auth-mail.ts` unchanged. Owner visibility requested by REVIEW Low 5.
+- `attention`: REVIEW-r3 Low findings applied where they touch Release A: (1) grant version mismatch rule `400 invalid_request` never `409 stale_grant`, authority always current; (2) per-route recipient 404 code `invitation_unavailable` on `POST L/start`, `POST L/accept`, `GET R/{id}/open`; (3) frozen failure outcomes of auxiliary navigations (`GET R/{id}/signin`, both OAuth callbacks render neutral landing/error, no session minted); (4) zero eligible approvers emits closed `no_eligible_approver` log/outcome per sweep while claim waits; (6) interim runbook plus prod pilot tier note in docs only, no prod action in this branch.
+- `clarification`: If the design is wrong or ambiguous on a behaviour-changing point, STOP and report with file:line instead of inventing behaviour.
+
+## AI Flaky tests
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Non-systematic means at least one success on the same commit and same command.
+  - Never amend tests with additive timeouts.
+  - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
+  - Capture explicit user sign-off before merge.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: Release A is one ordered route with strict lot order and one worktree; a stack of small PRs from the same branch head keeps one test cycle per PR.
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- **Multi-branch**: no UAT on sub-branches; UAT happens only after integration on the main branch.
+- UAT checkpoints must be listed as checkboxes inside each relevant lot (no separate UAT section).
+- Execution flow (mandatory):
+  - Develop and run tests in `tmp/invite-route-a`.
+  - Push branch before UAT.
+  - Run user UAT from root workspace (`~/src/sentropic`, `ENV=dev`).
+  - Switch back to `tmp/invite-route-a` after UAT.
+
+## Plan / Todo (lot-based)
+- [ ] **Lot 0 — Baseline & constraints**
+  - [ ] Read `rules/MASTER.md`, `rules/workflow.md`, `rules/subagents.md`, design r3 and REVIEW-r3.
+  - [ ] Create isolated worktree `tmp/invite-route-a` on `feat/invite-route-release-a` from `origin/main` (`fbe283e410`).
+  - [ ] Capture Makefile targets needed for debug/testing.
+  - [ ] Define environment mapping (`test-invite-route-a`, `e2e-invite-route-a`) and ports `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` for this branch.
+  - [ ] Confirm command style: `make ... API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a` with `ENV` last.
+  - [ ] Confirm scope and guardrails.
+  - [ ] Validate scope boundaries (`Allowed/Forbidden/Conditional`) and declare `BRxx-EXn` exceptions if needed.
+- [ ] **Lot A1 — Custody tables keep old digest and offer links**
+  - [ ] RED: upgrade loses old digest/offer links.
+  - [ ] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path.
+  - [ ] Tests: `api/tests/api/invitations-custody.test.ts`, `packages/cluster-mesh/tests/storage/invite-custody.spec.ts`.
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/api/invitations-custody ENV=test-invite-route-a`, `make test-cluster-mesh SCOPE=tests/storage/invite-custody ENV=test-invite-route-a`, `make typecheck-api lint-api API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+- [ ] **Lot A2 — Claim and browser binding tables**
+  - [ ] RED: claim/browser binding absent.
+  - [ ] Implement `invite_claims`, `invite_browser_tx` with hashed pre-cookie and offer/generation binding.
+  - [ ] Tests: extend `api/tests/api/invitations-custody.test.ts`.
+  - [ ] Lot gate: same as A1.
+- [ ] **Lot A3 — Key and limit constraints**
+  - [ ] RED: key/limit constraints missing.
+  - [ ] Implement idempotency key receipts and quota counters with uniqueness guards.
+  - [ ] Tests: `api/tests/api/invitations-idempotency.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency ENV=test-invite-route-a` plus typecheck/lint.
+- [ ] **Lot A4 — Leased grant and mail outbox**
+  - [ ] RED: leased grant/mail outbox missing.
+  - [ ] Implement `invite_receipts`, `invite_limits`, leased `invite_outbox`.
+  - [ ] Tests: `packages/cluster-mesh/tests/storage/invite-outbox.spec.ts`.
+  - [ ] Lot gate: `make test-cluster-mesh` pg lane plus `make test-api-unit`.
+- [ ] **Lot A5 — Fixed 72h rotation window**
+  - [ ] RED: concurrent rotate or late retry extends 72h.
+  - [ ] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; fence by lease/generation.
+  - [ ] Tests: `api/tests/api/invitations-rotation.test.ts`.
+  - [ ] Lot gate: `make test-cluster-mesh` plus `make test-api-unit SCOPE=tests/api/invitations-rotation ENV=test-invite-route-a`.
+- [ ] **Lot A6 — Invite TEM formatter without data leak**
+  - [ ] RED: invite TEM formatter leaks data.
+  - [ ] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged.
+  - [ ] Tests: `api/tests/api/invitations-mail.test.ts`.
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/api/invitations-mail ENV=test-invite-route-a`.
+- [ ] **Lot A7 — Ambiguous ack never resends revoked generation**
+  - [ ] RED: ambiguous ack resends a revoked generation.
+  - [ ] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed.
+  - [ ] Tests: extend `api/tests/api/invitations-rotation.test.ts`.
+  - [ ] Lot gate: `make test-cluster-mesh` plus `make test-api-unit`.
+- [ ] **Lot A8 — Idempotency key and body fingerprint plus supersession**
+  - [ ] RED: changed key/body or supersession races.
+  - [ ] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers.
+  - [ ] Tests: extend `api/tests/api/invitations-idempotency.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency ENV=test-invite-route-a`.
+- [ ] **Lot A9 — Quota reservation under parallel issuers**
+  - [ ] RED: parallel issuers overspend.
+  - [ ] Atomically reserve quota, receipt, offer and outbox; enforce 10/actor/h, 100/registry-workspace/h, 3/actor-recipient/24h.
+  - [ ] Tests: `api/tests/api/invitations-quotas.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-quotas ENV=test-invite-route-a`.
+- [ ] **Lot A10 — Workspace guard for issue**
+  - [ ] RED: non-admin or neutral target allowed.
+  - [ ] Require active human, product `requireEditor`, approved CM tenant membership, workspace `admin`; exclude hidden and neutral workspaces; page targets rejected in Release A.
+  - [ ] Tests: `api/tests/api/invitations-guard.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-guard ENV=test-invite-route-a`.
+- [ ] **Lot A11 — Authorized status and revoke with commit race**
+  - [ ] RED: unauthorized status/revoke wins commit race.
+  - [ ] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h.
+  - [ ] Tests: `api/tests/api/invitations-status.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-status ENV=test-invite-route-a`.
+- [ ] **Lot A12 — Strict request shape**
+  - [ ] RED: sibling mutation accepted.
+  - [ ] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.
+  - [ ] Tests: `api/tests/api/invitations-validation.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints` plus `make typecheck-api lint-api`.
+- [ ] **Lot A13 — Hono CORS never reflects credentialed origin**
+  - [ ] RED: Hono reflects credentialed origin.
+  - [ ] Exclude invitation routes from both Hono CORS middlewares; cross-origin OPTIONS 204 with no allow headers.
+  - [ ] Tests: `api/tests/api/invitations-cors.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-cors ENV=test-invite-route-a`, `make test-auth-hono API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+- [ ] **Lot A14 — Exact-origin checks on nginx and IdP readback**
+  - [ ] RED: public nginx/IdP readback fails exact-origin checks.
+  - [ ] Cookie POST/PUT/DELETE incl. `/start` require exact receiving Origin and `Sec-Fetch-Site: same-origin`; host-only Secure HttpOnly Lax cookies; server bearers with Cookie/Origin `400`; no wildcard headers on invitation routes.
+  - [ ] Tests: endpoint origin tests plus `make test-e2e E2E_SPEC=tests/02-invitations.spec.ts API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=e2e-invite-route-a` smoke.
+  - [ ] Lot gate: A plus I plus E smoke.
+- [ ] **Lot A15 — Invite RP registration with tenantless consent**
+  - [ ] RED: invite RP drops tenantless consent or tier callback.
+  - [ ] Register `sentropic-invite` per tier with active registry tenant slug, `requireTenant:false`, auth none, required S256, grant authcode, scopes `openid email`, exact callbacks `I/invitations/callback` and `C/invitations/callback`; first uncovered consent after enrol/sign-in before code issuance.
+  - [ ] Tests: `make test-idp-sync-sql API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`, `make test-auth-hono API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+- [ ] **Lot A16 — Landing and start binding**
+  - [ ] RED: cross-site landing fails, scanner spends, or foreign POST starts.
+  - [ ] Neutral 200 for every ID on `GET/HEAD L`; HEAD sets no cookie; no claim/spend; fragment removed, proof kept in memory; `POST L/start` binds fresh proof/offer/generation/client/tier 10 min; spent proof follows resume; invalid proof generic 404 with `invitation_unavailable`; 60/IP/min, 20/IP/10min, 5/ID/10min.
+  - [ ] Tests: `make test-auth-hono`, `make test-auth-ui typecheck-idp-web build-idp-web API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+- [ ] **Lot A17 — Callback binding without proof logging**
+  - [ ] RED: live reauth loses binding or URL logs proof.
+  - [ ] I callback consumes state, binds verified (iss,sub), rotates host cookie, `303 L?complete=1`; only bound return auto-posts `L/accept`; erase query before subresources; strip from login/social links; redact ingress/Location/bodies/telemetry/TEM URLs; `Referrer-Policy: no-referrer`.
+  - [ ] Tests: IdP sync plus auth-hono tests.
+  - [ ] UAT: IdP callback flow on test tier.
+- [ ] **Lot A18 — Passkey continuation on both calls**
+  - [ ] RED: either passkey call lacks continuation.
+  - [ ] Use `registrationScreenTransport` on both passkey calls; bind continuation state/client/digest; lock canonical email on verify; existing accounts sign in; bootstrap elevation excluded; preprod enrol `403 enrolment_disabled`.
+  - [ ] Tests: `make test-auth-hono`, `make test-auth-ui`.
+  - [ ] UAT: passkey enrol and sign-in on registration-enabled test tier.
+- [ ] **Lot A19 — Signup race cannot attach key to existing identity**
+  - [ ] RED: signup race attaches a key to an existing/bootstrap identity.
+  - [ ] Registration accepts valid invite as email proof and consumes on verify; client proofs need signed live continuation; authorize opens registration for signed-out invitee; fallback to email code on proof failure.
+  - [ ] Tests: `api/tests/api/invitations-signup.test.ts`, `make test-cluster-mesh`.
+  - [ ] Lot gate: M plus A plus I plus E smoke.
+- [ ] **Lot A20 — Atomic consume, claim and credential**
+  - [ ] RED: crash splits consume/claim/credential.
+  - [ ] CM CAS-consumes current live digest by email/client/revision and writes subject claim atomically with credential or signed-in first accept in `runCmIdentityWrite`; hold 7 days from consumption.
+  - [ ] Tests: cluster-mesh custody tests plus pg lane.
+- [ ] **Lot A21 — Spent proof cannot open another subject claim**
+  - [ ] RED: spent proof opens another subject claim.
+  - [ ] Only matching authenticated subject resumes; proofless start offers sign-in; only current generation claims; consumed digest locates claim/receipt after proof expiry.
+  - [ ] Tests: endpoint claim tests.
+- [ ] **Lot A22 — C callback behind real nginx**
+  - [ ] RED: C callback fails behind real nginx.
+  - [ ] Route callback to API and shell to UI in nginx (conditional path only with EX); `GET R/{id}/signin` 302 with bound state/nonce/S256 and 10-min pre-cookie; C callback verifies granted subject, creates host-only CM login, 303 to shell; hydrate from session, fetch `R/{id}/open`, await `loadUserWorkspaces`, require exact visible ID, `setWorkspaceScope` then `goto('/folders')`; stop before navigation on failure.
+  - [ ] Tests: endpoint plus E2E smoke.
+  - [ ] UAT: open granted workspace shell behind test nginx.
+- [ ] **Lot A23 — Day-four approval keeps claim**
+  - [ ] RED: day-four approval loses claim.
+  - [ ] One-minute reconciler advances held claims against committed API/Job decisions during downtime; waiting maps to `awaiting_account`, `awaiting_tenant`, `granting`; advance without open tab; queue notices unique by (offer,stage,addressee).
+  - [ ] Tests: `api/tests/api/invitations-reconcile.test.ts`, cluster-mesh worker tests.
+- [ ] **Lot A24 — Cap hits never create phantom requests**
+  - [ ] RED: cap hits/rejections cause phantom requests or resurrection.
+  - [ ] Tenant gate uses serializable `runCmIdentityWrite`, subject lock; only absent row calls `requestMembership`; 20/user and 200/tenant caps map to `invitation_declined` with internal `tenant_request_cap`, queue mail suppressed; reissue when capacity frees; rejected/suspended rows never resurrected.
+  - [ ] Tests: membership cap tests.
+- [ ] **Lot A25 — Issuer demotion races workspace grant**
+  - [ ] RED: issuer demotion races workspace grant.
+  - [ ] At grant recheck issuer and recipient under ordered subject/workspace locks; add offered member role or preserve stronger rights; reauthorize before replay.
+  - [ ] Tests: grant race tests.
+- [ ] **Lot A26 — Sweep covers expiry exactly once**
+  - [ ] RED: sweep misses/doubles expiry audit.
+  - [ ] Sweep open proof/hold deadlines; retain terminal receipts for replay; audit queue, issue/rotate, send/failure, claim, approvals, expiry, commit, grant/decline, revoke once per transition with actor/subject/target/role/time/reason/correlation, no mailboxes/proofs/digests/bodies/URLs.
+  - [ ] Tests: sweep tests.
+- [ ] **Lot A27a — Queue mail reaches each eligible approver**
+  - [ ] RED: wrong/missing queue mail.
+  - [ ] Send `invite_approval_needed` individually to eligible approvers with verified mail and custody profiles; exclude self; account to platform admins, tenant to approved tenant admins or platform admins if none eligible; link settings queue with tenant ID when applicable.
+  - [ ] Tests: `api/tests/api/invitations-approvals.test.ts`, `make test-ui SCOPE=tests/settings ENV=test-invite-route-a`.
+- [ ] **Lot A27b — API and Job approvals apply during worker outage**
+  - [ ] RED: missed API/Job approval during worker outage.
+  - [ ] Reconciler picks newly eligible approvers each sweep; recheck address/eligibility on send; retry 1,5,30,120 min then 6h while actionable; ready mail 7 days; closed delivery outcomes logged.
+  - [ ] Tests: outage reconciler tests.
+- [ ] **Lot A27c — Resume mail survives closed tab**
+  - [ ] RED: resume mail lost after closing tab.
+  - [ ] Send `invite_resume` to verified claimant on each observed approval and grant, coalescing concurrent messages to latest stage; original email also resumes; `L` without proof link.
+  - [ ] Tests: resume mail tests plus E2E.
+- [ ] **Lot A27d — Granted workspace selection is exact**
+  - [ ] RED: wrong user/neutral workspace selected.
+  - [ ] `GET R/{id}/open` checks granted receipt, matching (issuer,subject), active account, current target access; `200 {workspace}`, 401 to sign in, otherwise generic `invitation_unavailable`; 60/subject/min; UI requires exact visible ID before scope/redirect.
+  - [ ] Tests: open endpoint tests plus UI scope tests.
+  - [ ] UAT: numbered email-to-workspace check on test tier.
+- [ ] **Lot A28 — Product members panel issues, checks and revokes**
+  - [ ] RED: product members panel cannot issue/status/revoke.
+  - [ ] Wire `C` members panel to `POST R`, `GET R/{id}`, `DELETE R/{id}` with Idempotency-Key and same-origin fetch; surface queued/sent/failed/cancelled delivery and management states.
+  - [ ] Tests: `make test-ui SCOPE=tests/invitations ENV=test-invite-route-a`, endpoint tests.
+  - [ ] UAT: issue/status/revoke from members panel.
+- [ ] **Lot A29 — Numbered email-to-workspace test with inventory**
+  - [ ] RED: numbered email-to-workspace test misses its CI lane, either manual approval or the selected workspace.
+  - [ ] Add numbered E2E covering invite mail to workspace open; run `make check-e2e-inventory` and E lane `make test-e2e E2E_SPEC=tests/02-invitations.spec.ts API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=e2e-invite-route-a`.
+  - [ ] Tests: `e2e/tests/02-invitations.spec.ts`.
+  - [ ] Lot gate: A plus W plus E.
+- [ ] **Lot A30 — CM packed contract for the route**
+  - [ ] RED: CM packed contract absent.
+  - [ ] Pack cluster-mesh contract used by Release A; qualify with `make pack-cluster-mesh API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+  - [ ] Tests: `make test-cluster-mesh`.
+- [ ] **Lot A31 — Trusted release passes clean install**
+  - [ ] RED: trusted release fails clean install.
+  - [ ] Trusted CI `make publish-cluster-mesh` path only; no manual publish; verify clean install lane.
+  - [ ] Tests: release lane.
+- [ ] **Lot A32 — API and IdP consumer pin and lock hold installed flow**
+  - [ ] RED: API/IdP consumer pin/lock breaks installed flow.
+  - [ ] Qualify published install with `make qualify-published-install PKG=@sentropic/cluster-mesh@<exact> API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a` and auth-hono equivalent; no direct npm publish.
+  - [ ] Tests: install qualification.
+- [ ] **Lot N-1 — Docs consolidation**
+  - [ ] Integrate behaviour changes into existing specs.
+  - [ ] Delete `spec/BRANCH_SPEC_EVOL.md` after integration if created.
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck and Lint.
+  - [ ] Retest UI.
+  - [ ] Retest API.
+  - [ ] Retest e2e.
+  - [ ] Retest AI flaky tests and document pass/fail signatures in `BRANCH.md`.
+  - [ ] Record explicit user sign-off if any AI flaky test is accepted.
+  - [ ] Bumped affected `packages/<pkg>/package.json` version (semver) for every package whose `src/**` changed in this branch.
+  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
+  - [ ] Final gate step 3: once UAT plus CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
