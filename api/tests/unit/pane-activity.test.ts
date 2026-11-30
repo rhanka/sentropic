@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 
 import { readActivity } from '../../src/services/pane/activity';
+import { PINNED_TRACK_PROVIDER } from '../../src/routes/namespaces/track';
 import { createPaneNamespaceModule } from '../../src/routes/pane';
 import type { AuthUser } from '../../src/middleware/auth';
 
@@ -57,7 +58,7 @@ describe('pane decisions and tracking', () => {
     const empty = await readActivity({
       scope: { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, scopeWorkspaces: scopes,
       tab: 'tracking', decisions: null,
-      track: { readItems: async () => ({ items: [], journalMissing: false }) },
+      track: { descriptor: PINNED_TRACK_PROVIDER, readItems: async () => ({ items: [], journalMissing: false }) },
       authorizedScopes: scopes,
     });
     expect(empty).toEqual({ coverage: 'complete', rows: [], nextCursor: null });
