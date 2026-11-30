@@ -67,6 +67,33 @@ describe('pane node portfolios and roster', () => {
     expect(rest.nextCursor).toBeNull();
   });
 
+  it('denies roster entries without workspace authorization', async () => {
+    const decoded = decodeNodeRecord(
+      {
+        ...record,
+        portfolios: [{
+          schemaVersion: 1, id: ULID_A, name: 'First', title: 'First',
+          owner: { iss: 'sentropic', sub: 'u1' }, nodeId: 'node-1', revision: 'rev-7',
+          members: [{ tenantId: 't1', workspaceId: 'ws-home', home: true, status: 'active' }],
+          managers: [{
+            tenantId: 't1', agentRef: 'conductor-1', roleRef: 'r1', assignmentRef: 'a1',
+            targetWorkspaceId: 'ws-home', pinned: false,
+          }],
+          open: true, permanent: false, order: 0,
+        }],
+      } as unknown as Parameters<typeof decodeNodeRecord>[0],
+      { roles, revokedRefs: new Set() },
+    );
+    const denied = await buildBranchPage(decoded, { kind: 'portfolio', portfolioId: ULID_A }, {
+      isMemberAuthorized: async () => false,
+    });
+    expect(denied.entries).toEqual([]);
+    const allowed = await buildBranchPage(decoded, { kind: 'portfolio', portfolioId: ULID_A }, {
+      isMemberAuthorized: async () => true,
+    });
+    expect(allowed.entries.map((entry) => entry.agentRef)).toEqual(['conductor-1']);
+  });
+
   it('drops managers while revocation evidence is unknown', () => {
     const decoded = decodeNodeRecord(
       {

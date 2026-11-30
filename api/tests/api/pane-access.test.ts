@@ -1,5 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Hono, type MiddlewareHandler } from 'hono';
+
+vi.mock('../../src/services/identity/cm-http-principal', () => ({
+  authenticateCmHttpRequest: async () => ({
+    accepted: true,
+    principal: {
+      role: 'editor',
+      session: { userId: 'owner-sub-1', sessionId: 'session-1' },
+      sessionRecord: { createdAt: new Date('2026-01-01T00:00:00.000Z') },
+      user: { email: 'owner@example.com', displayName: 'Owner' },
+    },
+  }),
+  publishCmAuthenticationRefusal: () => new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401 }),
+}));
 
 import type { AuthUser } from '../../src/middleware/auth';
 import { createPaneNamespaceModule } from '../../src/routes/pane';
@@ -158,6 +171,32 @@ describe('pane node access', () => {
     expect(branch.status).toBe(200);
     const forbidden = await app.request(`/nodes/node-1/tree?scope=portfolio/${ULID_B}`);
     expect(forbidden.status).toBe(404);
+  });
+});
+
+describe('pane session principal', () => {
+  it('authenticates the principal without workspace binding or recovery', async () => {
+    const { requirePanePrincipal } = await import('../../src/middleware/auth');
+    const seen: Array<{ workspaceId: string; userId: string }> = [];
+    const app = new Hono();
+    app.use('*', requirePanePrincipal);
+    app.get('/probe', (context) => {
+      const user = context.get('user');
+      seen.push({ workspaceId: user.workspaceId, userId: user.userId });
+      return context.json({ ok: true });
+    });
+    const response = await app.request('/probe?workspace_id=forged-workspace');
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([{ workspaceId: '', userId: 'owner-sub-1' }]);
+  });
+
+  it('mounts the product pane router under the product /api/v1/pane prefix', async () => {
+    const { createPaneNamespaceModule, PANE_READ_PATHS } = await import('../../src/routes/pane');
+    expect(PANE_READ_PATHS).toHaveLength(4);
+    const app = new Hono();
+    app.route('/api/v1/pane', createPaneNamespaceModule({ authenticate: stubAuthenticate }).createRouter());
+    const response = await app.request('/api/v1/pane/nodes');
+    expect(response.status).toBe(503);
   });
 });
 

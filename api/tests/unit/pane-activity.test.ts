@@ -49,6 +49,28 @@ describe('pane decisions and tracking', () => {
     expect(result.rows.map((row) => row.ref).sort()).toEqual(['d-shared', 'd1']);
   });
 
+  it('returns tracking items and marks a missing journal partial', async () => {
+    const track = {
+      descriptor: PINNED_TRACK_PROVIDER,
+      readItems: async (input: { tenantId: string; workspaceId: string }) => {
+        if (input.workspaceId === 'ws-other') return { items: [], journalMissing: true };
+        return {
+          items: [{
+            authority: 'track', ref: 't-track-1', title: 'Ship', state: 'open',
+            tenantId: 't1', workspaceId: 'ws-home', actorRefs: ['conductor-1'],
+          }],
+          journalMissing: false,
+        };
+      },
+    };
+    const result = await readActivity({
+      scope: { kind: 'portfolio', portfolioId: 'p1' }, scopeWorkspaces: scopes, tab: 'tracking',
+      decisions: null, track, authorizedScopes: scopes,
+    });
+    expect(result.coverage).toBe('partial');
+    expect(result.rows.map((row) => row.ref)).toEqual(['t-track-1']);
+  });
+
   it('returns unavailable without a bound source and complete on a successful empty read', async () => {
     const unavailable = await readActivity({
       scope: { kind: 'workspace', tenantId: 't1', workspaceId: 'ws-home' }, scopeWorkspaces: scopes,
