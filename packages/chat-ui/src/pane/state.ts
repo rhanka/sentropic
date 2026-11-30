@@ -29,7 +29,7 @@ export function closeDrawer(state: PaneControllerState): { state: PaneController
 }
 export function collapseBranch(state: PaneControllerState, key: string, parentKey: string): { state: PaneControllerState; restoreKey: string | null } {
   const expanded = state.expanded.filter((k) => k !== key);
-  const trapped = state.focusedKey !== null && (state.focusedKey === key || state.focusedKey.startsWith(`${key}/`));
+  const trapped = state.focusedKey !== null && state.focusedKey.startsWith(`${key}/`);
   const restoreKey = trapped ? parentKey : state.focusedKey;
   return { state: { ...state, expanded, focusedKey: restoreKey }, restoreKey };
 }

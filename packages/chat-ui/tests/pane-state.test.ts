@@ -49,5 +49,8 @@ describe('pane state — scope/tab/folds independent of session and placement', 
     expect(collapsed.restoreKey).toBe('tree-root');
     const kept = collapseBranch({ ...s, focusedKey: 'z' }, 'a', 'tree-root');
     expect(kept.restoreKey).toBe('z');
+    const itself = collapseBranch({ ...s, focusedKey: 'a' }, 'a', 'tree-root');
+    expect(itself.restoreKey).toBe('a');
+    expect(itself.state.focusedKey).toBe('a');
   });
 });
