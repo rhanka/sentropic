@@ -13,8 +13,47 @@ export const INVITE_ISSUER_ISS = 'sentropic';
 export const INVITE_CLIENT = 'sentropic-invite';
 
 export class InviteHttpError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(`invite_${status}_${code}`); }
+  constructor(readonly status: number, readonly code: string, readonly retryAfterSec: number | null = null) {
+    super(`invite_${status}_${code}`);
+  }
 }
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+export const INVITE_ACTOR_HOUR_CAP = 10;
+export const INVITE_TARGET_HOUR_CAP = 100;
+export const INVITE_PAIR_DAY_CAP = 3;
+
+const hourBucketStart = (nowMs: number): number => Math.floor(nowMs / HOUR_MS) * HOUR_MS;
+const dayBucketStart = (nowMs: number): number => {
+  const date = new Date(nowMs);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+};
+
+/** Atomically reserves one quota unit; throws 429 when the cap is spent. */
+export const reserveInviteQuota = async (
+  query: (text: string, values: unknown[]) => Promise<{ rows: Array<{ window_start: string; count: number }> }>,
+  scopeKey: string,
+  bucketStartMs: number,
+  bucketEndMs: number,
+  cap: number,
+  nowMs: number,
+): Promise<void> => {
+  const found = await query('SELECT window_start, count FROM public.invite_limits WHERE scope_key = $1 FOR UPDATE', [scopeKey]);
+  const bucketStart = new Date(bucketStartMs).toISOString();
+  if (!found.rows[0]) {
+    await query('INSERT INTO public.invite_limits (scope_key, window_start, count) VALUES ($1, $2, 1)', [scopeKey, bucketStart]);
+    return;
+  }
+  if (new Date(found.rows[0].window_start).getTime() < bucketStartMs) {
+    await query('UPDATE public.invite_limits SET window_start = $2, count = 1 WHERE scope_key = $1', [scopeKey, bucketStart]);
+    return;
+  }
+  if (found.rows[0].count >= cap) {
+    throw new InviteHttpError(429, 'rate_limited', Math.max(1, Math.ceil((bucketEndMs - nowMs) / 1000)));
+  }
+  await query('UPDATE public.invite_limits SET count = count + 1 WHERE scope_key = $1', [scopeKey]);
+};
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLES = new Set(['viewer', 'commenter', 'editor']);
@@ -96,6 +135,16 @@ export const issueWorkspaceInvitation = (input: {
     const invitationId = randomUUID();
     const now = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + INVITE_ROTATION_WINDOW_MS).toISOString();
+    const query = (text: string, values: unknown[]) =>
+      tx.hostTransaction.query(text, values) as Promise<{ rows: Array<{ window_start: string; count: number }> }>;
+    const hourStart = hourBucketStart(nowMs);
+    const dayStart = dayBucketStart(nowMs);
+    await reserveInviteQuota(query, `actor:${actorSub}:hour:${new Date(hourStart).toISOString()}`,
+      hourStart, hourStart + HOUR_MS, INVITE_ACTOR_HOUR_CAP, nowMs);
+    await reserveInviteQuota(query, `target:${body.workspace}:hour:${new Date(hourStart).toISOString()}`,
+      hourStart, hourStart + HOUR_MS, INVITE_TARGET_HOUR_CAP, nowMs);
+    await reserveInviteQuota(query, `pair:${actorSub}:${body.email}:day:${new Date(dayStart).toISOString().slice(0, 10)}`,
+      dayStart, dayStart + DAY_MS, INVITE_PAIR_DAY_CAP, nowMs);
     await tx.hostTransaction.query(
       `UPDATE public.invite_offers SET state = 'revoked'
        WHERE tier = $1 AND registry = $2 AND workspace_id = $3 AND email = $4

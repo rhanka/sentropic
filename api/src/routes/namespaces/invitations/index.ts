@@ -15,7 +15,12 @@ export const productInvitationsModule = {
     router.use('/invitations/:id', requireAuth);
     router.onError((error, c) => {
       c.header('Cache-Control', 'no-store');
-      if (error instanceof InviteHttpError) return c.json({ error: { code: error.code } }, error.status);
+      if (error instanceof InviteHttpError) {
+        if (error.status === 429 && error.retryAfterSec !== null) {
+          c.header('Retry-After', String(error.retryAfterSec));
+        }
+        return c.json({ error: { code: error.code } }, error.status);
+      }
       logger.error({ route: 'POST /invitations', errorType: error instanceof Error ? error.name : 'unknown' },
         'invite route failure');
       return c.json({ error: { code: 'unavailable' } }, 503);
