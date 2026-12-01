@@ -94,7 +94,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] RED: well-formed entry unbound, malformed entries bind (module missing, import error).
   - [x] `parseInviteProductBindings` in `cm-invite-bindings.ts` plus `INVITE_PRODUCT_BINDINGS_JSON`; ≤16 entries with exactly `clientId`/`entryUrl`; raw-string `{id}` check (URL parser encodes braces); any malformed entry binds nothing.
   - [x] Tests: `api/tests/unit/invitations-binding.test.ts` new (13/13 GREEN).
-  - [ ] Lot gate: `make test-api-unit` GREEN, `make typecheck-api lint-api` exit 0, `make scope-check` PASS.
+  - [x] Lot gate GREEN: `make test-api-unit` 282 files / 2667 passed, `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
 - [ ] **Lot N11 — Dispatch rule, scope, guarded router**
 - [ ] **Lot N12 — Body, key, and mailbox validation**
 - [ ] **Lot N13 — Inviter authority under locks**
