@@ -3,14 +3,19 @@
 // claim counts as one failure at takeover; the fifth failure stops the job
 // and declines the invitation. Retries never fall at or past expiry.
 
+import { randomUUID } from 'node:crypto';
+
 import { INVITE_AUDIT_KIND_DECLINED, INVITE_AUDIT_KIND_FAILED, INVITE_AUDIT_KIND_SENT } from
   './cm-invite-store';
-import { runCmIdentityWrite, withSerializationRetry } from './cm-transaction';
+import { runCmIdentityRead, runCmIdentityWrite, withSerializationRetry } from './cm-transaction';
 import type { InviteQuotaQuery } from './cm-invite-quotas';
+import { parseInviteProductBindings } from './cm-invite-bindings';
+import { sendInviteMail } from './cm-invite-mail';
 
 export const INVITE_SEND_DEADLINE_MS = 20_000;
 export const INVITE_CLAIM_LEASE_MS = 60_000;
 export const INVITE_SEND_RETRY_DELAYS_MS = [60_000, 300_000, 1_800_000, 7_200_000];
+export const INVITE_DELIVERY_BATCH = 20;
 
 /** Failure schedule: retries 1-4 wait 1, 5, 30 and 120 minutes; the fifth
  * failure stops, as does any retry at or past expiry. */
@@ -41,13 +46,13 @@ export const claimDueInviteJob = async (input: { readonly workerId: string; read
     const now = new Date(input.nowMs).toISOString();
     const leaseUntil = new Date(input.nowMs + INVITE_CLAIM_LEASE_MS).toISOString();
     const claimed = await query(
-      `UPDATE public.invite_outbox SET claim_owner = $2, lease_until = $3, claim_version = claim_version + 1,
+      `UPDATE public.invite_outbox SET claim_owner = $1, lease_until = $2, claim_version = claim_version + 1,
         attempts = attempts + CASE WHEN claim_owner IS NOT NULL THEN 1 ELSE 0 END
        WHERE offer_id IN (SELECT offer_id FROM public.invite_outbox WHERE state = 'pending'
-         AND next_attempt_at <= $4 AND (lease_until IS NULL OR lease_until <= $4)
+         AND next_attempt_at <= $3 AND (lease_until IS NULL OR lease_until <= $3)
          ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1)
        RETURNING offer_id, claim_owner, claim_version, attempts`,
-      [now, input.workerId, leaseUntil, now]);
+      [input.workerId, leaseUntil, now]);
     const job = claimed.rows[0];
     if (!job) return null;
     const offer = await query(
@@ -125,3 +130,39 @@ export const recordInviteSendResult = async (input: { readonly workerId: string;
        RETURNING offer_id`,
       [claim.offerId, input.workerId, claim.claimVersion, failures, new Date(decision.retryAtMs).toISOString()]);
   }));
+
+const tickWorkerId = randomUUID();
+
+/** One sweep tick: claims up to 20 due jobs and sends each after its claim
+ * commits, under the send deadline. A missing binding or inviter fails the
+ * send through the normal failure path. */
+export const runInviteDeliveryTick = async (options?: { readonly deadlineMs?: number; readonly limit?: number }):
+  Promise<{ readonly claimed: number; readonly sent: number }> => {
+  const deadlineMs = options?.deadlineMs ?? INVITE_SEND_DEADLINE_MS;
+  const limit = options?.limit ?? INVITE_DELIVERY_BATCH;
+  let claimed = 0;
+  let sent = 0;
+  for (let i = 0; i < limit; i += 1) {
+    const claim = await claimDueInviteJob({ workerId: tickWorkerId, nowMs: Date.now() });
+    if (!claim) break;
+    claimed += 1;
+    try {
+      await sendClaimedInvitation(claim, deadlineMs);
+      await recordInviteSendResult({ workerId: tickWorkerId, claim, ok: true, nowMs: Date.now() });
+      sent += 1;
+    } catch {
+      await recordInviteSendResult({ workerId: tickWorkerId, claim, ok: false, nowMs: Date.now() });
+    }
+  }
+  return { claimed, sent };
+};
+
+const sendClaimedInvitation = async (claim: InviteJobClaim, deadlineMs: number): Promise<void> => {
+  const bindings = parseInviteProductBindings(process.env.INVITE_PRODUCT_BINDINGS_JSON);
+  const entry = bindings.get(claim.clientId)?.entryUrl.replace('{id}', claim.offerId);
+  if (!entry) throw new Error('identity_invite_binding_missing');
+  const account = await runCmIdentityRead((tx) => tx.stores.accounts.findAccount(claim.issuerSub));
+  if (!account?.email) throw new Error('identity_inviter_missing');
+  await sendInviteMail({ to: claim.email, inviterAddress: account.email, entryUrl: entry,
+    expiresAtMs: claim.expiresAtMs, locale: claim.locale, signal: AbortSignal.timeout(deadlineMs) });
+};
