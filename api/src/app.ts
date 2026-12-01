@@ -26,6 +26,7 @@ import { productAuthPlugin } from './routes/namespaces/auth';
 import { GW_PATHS, productGwModule } from './routes/namespaces/gw';
 import { productChatModule } from './routes/namespaces/chat';
 import { productTrackModule, TRACK_READ_PATHS } from './routes/namespaces/track';
+import { productPaneModule } from './routes/pane';
 import { MEMORY_PATHS, productMemoryModule } from './routes/namespaces/memory';
 import {
   LLM_MESH_ADMIN_PATHS,
@@ -495,6 +496,10 @@ app.route('/api/v1', createClusterMeshPlugin({
   mounts: PRODUCT_CLUSTER_MESH_MOUNTS,
 }));
 app.route('/api/v1', createArtifactCommentsNamespaceRouter());
+// Pane reader (lots 6-8): owner/node reads outside the conversation-workspace
+// binding. The pane router enforces its own session-principal authentication,
+// so it mounts directly like the other product-owned routers above.
+app.route('/api/v1/pane', productPaneModule.createRouter());
 const perAppRegistrationLoader = (slug: string) =>
   loadAppRegistrationsFromEnv().loaded.find((registration) => registration.appSlug === slug);
 app.route('/', createPerAppMcpRouter(perAppRegistrationLoader));
