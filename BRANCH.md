@@ -143,10 +143,10 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Tests: `api/tests/unit/invitations-rotation.test.ts` (2 passed).
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
 - [ ] **Lot A6 — Invite TEM formatter without data leak**
-  - [ ] RED: invite TEM formatter leaks data.
-  - [ ] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged.
-  - [ ] Tests: `api/tests/api/invitations-mail.test.ts`.
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/api/invitations-mail ENV=test-invite-route-a`.
+  - [x] RED: invite TEM formatter leaks data (observed 3 failing: new kinds misrouted to the French magic-link template).
+  - [x] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged (GREEN).
+  - [x] Tests: `api/tests/unit/invitations-mail.test.ts` (3 passed).
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-mail.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
 - [ ] **Lot A7 — Ambiguous ack never resends revoked generation**
   - [ ] RED: ambiguous ack resends a revoked generation.
   - [ ] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed.
