@@ -155,7 +155,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN (3 passed); `make typecheck-api lint-api` exit 0 for the A5–A7 tree.
 - [ ] **Lot A8 — Idempotency key and body fingerprint plus supersession**
   - [x] RED: changed key/body or supersession races (observed 404: `POST /api/v1/invitations` unmounted).
-  - [ ] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers. Receipt id doubles as the invitation id for replay.
+  - [x] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers. Receipt id doubles as the invitation id for replay (store GREEN at unit level, route pending).
   - [ ] Tests: `api/tests/api/invitations-idempotency.test.ts`.
   - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency.test.ts` plus typecheck/lint.
 - [ ] **Lot A9 — Quota reservation under parallel issuers**

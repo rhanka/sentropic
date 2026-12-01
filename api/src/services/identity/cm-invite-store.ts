@@ -1,0 +1,119 @@
+// Release A lot A8: idempotency key receipts and durable enqueue. Receipts
+// are keyed by (tier,registry,issuer iss/sub,POST key); the receipt id doubles
+// as the invitation id so a same key/body replay returns the original 202.
+
+import { randomUUID } from 'node:crypto';
+import { fingerprintInviteBody } from './cm-invite-idempotency';
+import { INVITE_ROTATION_WINDOW_MS } from './cm-invite-rotation';
+import { runCmIdentityWrite, withSerializationRetry } from './cm-transaction';
+
+export const INVITE_TIER = 'sentropic';
+export const INVITE_REGISTRY = 'cm';
+export const INVITE_ISSUER_ISS = 'sentropic';
+export const INVITE_CLIENT = 'sentropic-invite';
+
+export class InviteHttpError extends Error {
+  constructor(readonly status: number, readonly code: string) { super(`invite_${status}_${code}`); }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROLES = new Set(['viewer', 'commenter', 'editor']);
+
+export interface ValidInviteIssue {
+  readonly email: string;
+  readonly workspace: string;
+  readonly role: string;
+}
+
+/** Exactly `{email, workspace, role}`; page targets arrive with Release B. */
+export const validateInviteIssueBody = (raw: unknown): ValidInviteIssue => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InviteHttpError(400, 'invalid_request');
+  const keys = Object.keys(raw).sort();
+  if (keys.length !== 3 || keys[0] !== 'email' || keys[1] !== 'role' || keys[2] !== 'workspace') {
+    throw new InviteHttpError(400, 'invalid_request');
+  }
+  const { email, workspace, role } = raw as Record<string, unknown>;
+  if (typeof email !== 'string' || typeof workspace !== 'string' || typeof role !== 'string') {
+    throw new InviteHttpError(400, 'invalid_request');
+  }
+  const normalized = email.trim().toLowerCase();
+  if (normalized.length === 0 || normalized.length > 254 || !normalized.includes('@')) {
+    throw new InviteHttpError(400, 'invalid_request');
+  }
+  if (workspace.length < 1 || workspace.length > 128 || !ROLES.has(role)) {
+    throw new InviteHttpError(400, 'invalid_request');
+  }
+  return { email: normalized, workspace, role };
+};
+
+export const parseIdempotencyKey = (value: string | null): string => {
+  if (!value || !UUID.test(value.trim())) throw new InviteHttpError(400, 'invalid_request');
+  return value.trim();
+};
+
+/** Null receipt reserves; equal hash replays; different hash conflicts. */
+export const decideReceiptOutcome = (
+  existingBodyHash: string | null,
+  bodyHash: string,
+): 'reserve' | 'replay' | 'conflict' => {
+  if (existingBodyHash === null) return 'reserve';
+  return existingBodyHash === bodyHash ? 'replay' : 'conflict';
+};
+
+export interface IssueInviteResult {
+  readonly invitationId: string;
+  readonly workspace: string;
+  readonly status: 'queued';
+  readonly expiresAt: string;
+}
+
+export const issueWorkspaceInvitation = (input: {
+  readonly actorSub: string;
+  readonly body: ValidInviteIssue;
+  readonly idemKey: string;
+  readonly nowMs: number;
+}): Promise<IssueInviteResult> =>
+  withSerializationRetry(() => runCmIdentityWrite(async tx => {
+    const { actorSub, body, idemKey, nowMs } = input;
+    if (!UUID.test(actorSub)) throw new InviteHttpError(403, 'forbidden');
+    const target = await tx.hostTransaction.query<{ id: string }>(
+      'SELECT id FROM public.workspaces WHERE id = $1', [body.workspace]);
+    if (!target.rows[0]) throw new InviteHttpError(403, 'forbidden');
+    const bodyHash = fingerprintInviteBody({ email: body.email, workspace: body.workspace, role: body.role });
+    const receipt = await tx.hostTransaction.query<{ id: string; body_hash: string }>(
+      `SELECT id, body_hash FROM public.invite_receipts
+       WHERE tier = $1 AND registry = $2 AND issuer_iss = $3 AND issuer_sub = $4 AND idem_key = $5`,
+      [INVITE_TIER, INVITE_REGISTRY, INVITE_ISSUER_ISS, actorSub, idemKey]);
+    const outcome = decideReceiptOutcome(receipt.rows[0]?.body_hash ?? null, bodyHash);
+    if (outcome === 'conflict') throw new InviteHttpError(409, 'idempotency_conflict');
+    if (outcome === 'replay') {
+      const offer = await tx.hostTransaction.query<{ workspace_id: string; expires_at: string }>(
+        'SELECT workspace_id, expires_at FROM public.invite_offers WHERE id = $1', [receipt.rows[0].id]);
+      if (!offer.rows[0]) throw new InviteHttpError(409, 'idempotency_conflict');
+      return { invitationId: receipt.rows[0].id, workspace: offer.rows[0].workspace_id,
+        status: 'queued' as const, expiresAt: new Date(offer.rows[0].expires_at).toISOString() };
+    }
+    const invitationId = randomUUID();
+    const now = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + INVITE_ROTATION_WINDOW_MS).toISOString();
+    await tx.hostTransaction.query(
+      `INSERT INTO public.invite_receipts (id, tier, registry, issuer_iss, issuer_sub, idem_key, body_hash, status, decided_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8)`,
+      [invitationId, INVITE_TIER, INVITE_REGISTRY, INVITE_ISSUER_ISS, actorSub, idemKey, bodyHash, now]);
+    await tx.hostTransaction.query(
+      `INSERT INTO public.invite_offers (id, tier, registry, email, issuer_iss, issuer_sub, workspace_id, role, client,
+        proof_generation, state, enqueued_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, 'queued', $10, $11)`,
+      [invitationId, INVITE_TIER, INVITE_REGISTRY, body.email, INVITE_ISSUER_ISS, actorSub,
+        body.workspace, body.role, INVITE_CLIENT, now, expiresAt]);
+    await tx.hostTransaction.query(
+      `UPDATE public.invite_offers SET state = 'revoked'
+       WHERE tier = $1 AND registry = $2 AND workspace_id = $3 AND email = $4
+         AND state IN ('queued', 'held') AND id <> $5`,
+      [INVITE_TIER, INVITE_REGISTRY, body.workspace, body.email, invitationId]);
+    await tx.hostTransaction.query(
+      `INSERT INTO public.invite_outbox (id, kind, offer_id, stage, addressee, state, next_attempt_at)
+       VALUES ($1, 'mail', $2, 'invite', $3, 'pending', $4)`,
+      [randomUUID(), invitationId, body.email, now]);
+    return { invitationId, workspace: body.workspace, status: 'queued' as const, expiresAt };
+  }));
