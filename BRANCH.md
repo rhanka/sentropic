@@ -170,9 +170,9 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [ ] Lot gate: endpoint GREEN; `make typecheck-api lint-api` pending for the A8–A11 tree.
 - [ ] **Lot A11 — Authorized status and revoke with commit race**
   - [x] RED: unauthorized status/revoke wins commit race (observed 404: `GET/DELETE /api/v1/invitations/:id` unmounted).
-  - [ ] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h.
-  - [ ] Tests: `api/tests/api/invitations-status.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-status.test.ts` plus typecheck/lint.
+  - [x] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h (store GREEN, route pending).
+  - [x] Tests: `api/tests/api/invitations-status.test.ts` plus `api/tests/unit/invitations-management.test.ts` (2 passed).
+  - [ ] Lot gate: endpoint pending route; `make typecheck-api lint-api` pending for the A8–A11 tree.
 - [ ] **Lot A12 — Strict request shape**
   - [ ] RED: sibling mutation accepted.
   - [ ] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.
