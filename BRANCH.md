@@ -102,7 +102,9 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N12 — Body, key, and mailbox validation**
   - [x] N12a RED: validators missing (import error on the new spec).
   - [x] N12b: `cm-invite-validation.ts` — `InviteHttpError`, UUID key parsing (copied pure piece), mailbox rule mirroring the DB CHECK, exact `{email, inviter:{iss,sub}}` + optional locale with `iss` equal to I.
-- [ ] **Lot N13 — Inviter authority under locks**
+  - [x] Lot gate GREEN: `make test-api-unit` 283 files / 2671 passed, `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
+- [x] **Lot N13 — Inviter authority under locks**
+  - [x] N13a RED: authority missing (import error on the new spec).
 - [ ] **Lot N14 — Idempotent issue with supersession (names audit kinds)**
 - [ ] **Lot N15 — Four quota reservations with hashed addresses**
 - [ ] **Lot N16 — Service status with computed expiry**
