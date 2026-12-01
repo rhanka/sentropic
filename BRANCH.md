@@ -145,7 +145,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N22 — Settlement in the composed hook (one merge unit)**
   - [x] N22a RED: approver/audit/grant missing, second account approved, demoted stays queued, bootstrap and neutral guards (today's behavior pinned; flips in N22d).
   - [x] N22b: shared locked read extracted in the admission module (no behavior change; N21 tests stay green). Gates: N21 admission tests green, typecheck exit 0, lint 0 errors.
-  - [ ] N22c: `cm-invite-settlement.ts` afterCmUserCreated (settle then provision) with hook swap; endpoint settlement tests still RED (unwired).
+  - [x] N22c: `cm-invite-settlement.ts` afterCmUserCreated (settle then provision) with hook swap; no approveAccount call. Endpoint settlement tests still RED (flips land in N22d). Gates: typecheck exit 0, lint 0 errors.
   - [ ] N22d: settlement test flips and remaining witnesses; full gate green.
 - [ ] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
 - [ ] **Lot N24 — Approval at issue with guest demotion**

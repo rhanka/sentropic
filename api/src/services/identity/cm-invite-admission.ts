@@ -7,9 +7,11 @@
 // case never fails the sign-up. Expiry is judged against SQL now(), the same
 // instant for every statement of the creation.
 
-import { IdentityCustodyErrorV1, IdentityNotFoundError } from '@sentropic/cluster-mesh';
+import { IdentityCustodyErrorV1, IdentityNotFoundError,
+  type IdentityTransactionV1 } from '@sentropic/cluster-mesh';
+import type { PoolClient } from 'pg';
 
-import { currentCmIdentityTransaction, type CmIdentityTransaction } from './cm-transaction';
+import { currentCmIdentityTransaction } from './cm-transaction';
 import { resolveOAuthServiceIssuer } from '../../routes/auth/oauth';
 
 export interface InviteAdmission {
@@ -52,14 +54,14 @@ const isGone = (error: unknown): boolean =>
   || (error instanceof IdentityCustodyErrorV1 && error.code === 'identity_subject_retired');
 
 /** Locks the address and returns its normalized form. */
-export const lockInviteAddress = async (tx: CmIdentityTransaction, email: string): Promise<string> => {
+export const lockInviteAddress = async (tx: IdentityTransactionV1<PoolClient>, email: string): Promise<string> => {
   const normalized = email.trim().toLowerCase();
   await tx.lockEmail(normalized);
   return normalized;
 };
 
 /** Open platform invitations for one address, locked for update. */
-export const listOpenInviteInvitations = async (tx: CmIdentityTransaction, email: string):
+export const listOpenInviteInvitations = async (tx: IdentityTransactionV1<PoolClient>, email: string):
   Promise<OpenInviteInvitation[]> => {
   const found = await tx.hostTransaction.query(
     `SELECT id, issuer_iss, issuer_sub, client, expires_at, enqueued_at FROM public.invite_offers
@@ -75,7 +77,7 @@ export const listOpenInviteInvitations = async (tx: CmIdentityTransaction, email
 /** Live entitlement of one inviter: the account exists first (so a missing or
  * retired inviter never fails the sign-up), then the subject is locked and
  * reread with its custody profile. */
-export const isInviteInviterEntitled = async (tx: CmIdentityTransaction, expectedIss: string,
+export const isInviteInviterEntitled = async (tx: IdentityTransactionV1<PoolClient>, expectedIss: string,
   issuerIss: string, issuerSub: string): Promise<boolean> => {
   if (issuerIss !== expectedIss) return false;
   const account = await tx.stores.accounts.findAccount(issuerSub);
@@ -93,7 +95,7 @@ export const isInviteInviterEntitled = async (tx: CmIdentityTransaction, expecte
     || current.globalRole === 'admin_app';
 };
 
-const readInviteAdmission = async (tx: CmIdentityTransaction, email: string): Promise<InviteAdmission | null> => {
+const readInviteAdmission = async (tx: IdentityTransactionV1<PoolClient>, email: string): Promise<InviteAdmission | null> => {
   const address = await lockInviteAddress(tx, email);
   const expectedIss = resolveOAuthServiceIssuer();
   const open = await listOpenInviteInvitations(tx, address);
