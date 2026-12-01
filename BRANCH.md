@@ -54,6 +54,14 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - Mirror the same exception in this file under `## Feedback Loop`.
 
 ## Feedback Loop
+- [ ] **Round 2 — PR #1104 review findings (RED-first, one RED plus one GREEN commit per group)**
+  - [x] F4/F5/F6 RED: tree shared-attribution, home-edge, liveness, keyboard, focus-rescue tests (4 witnessed failures, arrows/Home/End pass as documented).
+  - [ ] F4/F5/F6 GREEN: tree.ts plus PaneTree.svelte.
+  - [ ] F7/F8 RED plus GREEN: PaneActivity loading/partial/unqualified/last-decision.
+  - [ ] F1/F2/F9 RED plus GREEN: PortfolioPane stylesheet 50/50, Drawer contained, onDrawerClose.
+  - [ ] F3: lot-5 over-budget commits recorded truthfully (PR body plus here).
+  - [ ] F10: RED evidence for lots 11-13 via this round's RED commits.
+  - [ ] F11: gate ticks, exception ordering, root-lock note.
 - [x] BR01-EX1 (Makefile, lot 4): test-chat-ui-dom installs the literal 0.56.0 DS graph; test-chat-ui-dom-legacy installs the literal ^0.34.0 graph. Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green, with static call sites (no Make variable) so the lockfile binding guard passes. Impact: test recipes only. Rollback: revert the recipe hunks.
 - [x] BR01-EX3 (.github/workflows/ci.yml, CI follow-up): align installed-pair archive 1.1.0 with the allocated 1.2.0 candidate (precedent BR1096-EX3). Reason: pack-chat-ui names the tarball from package.json (1.2.0 since lot 5); the hardcoded qualify-chat-pair path still names 1.1.0 so the guard finds no file. Impact: one workflow line. Rollback: revert the line.
 - [x] BR01-EX4 (scripts/ci/ci-lockfile-installs.test.mjs, CI follow-up): raise the vite-8 DOM profile count from two to three. Reason: lot 4 commits the legitimate third profile (0.56.0 pane graph alongside the two ^0.34.0 graphs); the esbuild-pin assertions are unchanged. Impact: one count literal. Rollback: revert the literal.
