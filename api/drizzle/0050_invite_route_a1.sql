@@ -1,8 +1,6 @@
--- Release A lots A1-A4 (BR01-EX1; BR01-EX2 superseded): invite offer/proof,
--- claim, browser-tx, receipt, limit and outbox custody in a single migration so
--- the drizzle journal entry count never collides with an existing numeric
--- prefix (CI journal gate). Additive: no existing table is altered and
--- unlinked digests keep their registration path.
+-- Release A re-cut N1 (BR02-EX1): invite offers without proofs or generations.
+-- Single migration so the drizzle journal entry count never collides with an
+-- existing numeric prefix (CI journal gate). Additive: no existing table is altered.
 CREATE TABLE IF NOT EXISTS "invite_offers" (
   "id" text PRIMARY KEY NOT NULL,
   "tier" text NOT NULL,
@@ -15,25 +13,15 @@ CREATE TABLE IF NOT EXISTS "invite_offers" (
   "page_id" text,
   "role" text NOT NULL,
   "client" text NOT NULL,
-  "proof_generation" integer NOT NULL DEFAULT 1,
   "state" text NOT NULL DEFAULT 'queued',
   "enqueued_at" timestamp with time zone NOT NULL DEFAULT now(),
   "expires_at" timestamp with time zone NOT NULL,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "invite_proofs" (
-  "digest_id" text PRIMARY KEY NOT NULL,
-  "offer_id" text NOT NULL REFERENCES "invite_offers"("id") ON DELETE cascade,
-  "token_hash" text NOT NULL,
-  "created_at" timestamp with time zone DEFAULT now() NOT NULL
-);
---> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "invite_offers_open_target_idx" ON "invite_offers" USING btree ("tier","registry","workspace_id","email") WHERE "state" IN ('queued','held','committing');
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "invite_offers_expires_at_idx" ON "invite_offers" USING btree ("expires_at");
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "invite_proofs_offer_id_idx" ON "invite_proofs" USING btree ("offer_id");
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "invite_claims" (
   "offer_id" text PRIMARY KEY NOT NULL REFERENCES "invite_offers"("id") ON DELETE cascade,
