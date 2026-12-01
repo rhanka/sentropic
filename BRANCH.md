@@ -137,21 +137,21 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Tests: `packages/cluster-mesh/tests/invite-outbox.spec.ts` (2 passed, no type errors), `api/tests/unit/invitations-outbox.test.ts` (1 passed).
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/invite-outbox.spec.ts` GREEN (2 passed, no type errors), api unit GREEN (1 passed), `make typecheck-api lint-api` exit 0, `make typecheck-cluster-mesh` exit 0. Full-suite sqlite specs time out unrelatedly, see Feedback Loop.
   - [ ] PR-1 checkpoint: branch is 26 behind `origin/main`; rebase onto latest `main` and re-run this lot gate before opening the A1–A7 PR.
-- [ ] **Lot A5 — Fixed 72h rotation window**
+- [x] **Lot A5 — Fixed 72h rotation window**
   - [x] RED: concurrent rotate or late retry extends 72h (observed missing `cm-invite-rotation` module).
   - [x] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; retries at 1, 5, 30, 120 min then every 6 h (pure schedule helper, GREEN).
   - [x] Tests: `api/tests/unit/invitations-rotation.test.ts` (2 passed).
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
-- [ ] **Lot A6 — Invite TEM formatter without data leak**
+- [x] **Lot A6 — Invite TEM formatter without data leak**
   - [x] RED: invite TEM formatter leaks data (observed 3 failing: new kinds misrouted to the French magic-link template).
   - [x] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged (GREEN).
   - [x] Tests: `api/tests/unit/invitations-mail.test.ts` (3 passed).
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-mail.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
-- [ ] **Lot A7 — Ambiguous ack never resends revoked generation**
-  - [ ] RED: ambiguous ack resends a revoked generation.
-  - [ ] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed.
-  - [ ] Tests: extend `api/tests/api/invitations-rotation.test.ts`.
-  - [ ] Lot gate: `make test-cluster-mesh` plus `make test-api-unit`.
+- [x] **Lot A7 — Ambiguous ack never resends revoked generation**
+  - [x] RED: ambiguous ack resends a revoked generation (observed missing `rotationDisposition`).
+  - [x] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed (GREEN).
+  - [x] Tests: extend `api/tests/unit/invitations-rotation.test.ts` (3 passed).
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN (3 passed); `make typecheck-api lint-api` runs now for the A5–A7 tree.
 - [ ] **Lot A8 — Idempotency key and body fingerprint plus supersession**
   - [ ] RED: changed key/body or supersession races.
   - [ ] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers.

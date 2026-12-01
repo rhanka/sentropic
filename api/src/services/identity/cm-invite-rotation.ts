@@ -16,3 +16,14 @@ export const rotationRetryDelayMs = (attempt: number): number => {
   if (!Number.isInteger(attempt) || attempt < 0) throw new Error('invalid_attempt');
   return attempt < RETRY_DELAYS_MS.length ? RETRY_DELAYS_MS[attempt] : STEADY_RETRY_MS;
 };
+
+// Release A lot A7: rotate only on transient/ambiguous retry. The fifth
+// failure revokes the open proof and records declined/failed, so an
+// ambiguous ack never resends a revoked generation.
+export type RotationDisposition = { readonly action: 'retry'; readonly delayMs: number } | { readonly action: 'revoke' };
+
+export const rotationDisposition = (failures: number): RotationDisposition => {
+  if (!Number.isInteger(failures) || failures < 0) throw new Error('invalid_failures');
+  if (failures >= RETRY_DELAYS_MS.length) return { action: 'revoke' };
+  return { action: 'retry', delayMs: RETRY_DELAYS_MS[failures] };
+};
