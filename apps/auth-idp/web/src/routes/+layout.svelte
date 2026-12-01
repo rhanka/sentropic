@@ -20,10 +20,10 @@
            SENT logo mark + wordmark + built-in language selector, consistent with the main
            app's canonical header. `logoSrc` renders the DS brand-zone mark (the same
            /SENT-logo-squared.svg asset the main app ships); the mark stays decorative
-           (default empty alt) since the brand link is already labelled "SENT Sentropic ID". -->
+           (default empty alt) since the brand link is already labelled "Sentropic Auth". -->
       <AppChrome
-        brandName="SENT"
-        productName="Sentropic ID"
+        brandName="Sentropic"
+        productName="Auth"
         logoSrc="/SENT-logo-squared.svg"
         locale={$locale}
         onLocaleChange={setLocale}

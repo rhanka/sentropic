@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import fs, { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -134,4 +135,62 @@ test('should emit one workflow warning per covered lock without a manifest', () 
   assert.equal(manifestWarning('tools/x'), '::warning::covered lock tools/x/package-lock.json has no sibling package.json: not audited');
   assert.equal(manifestWarning('a\n::error::b').split('\n').length, 1);
   assert.equal(manifestWarning('a\n::error::b').slice(11).includes('::'), false);
+});
+
+test('should enumerate every catalog profile for SCA coverage', async () => {
+  const gate = await import('./sca-gate.mjs');
+  assert.equal(typeof gate.catalogProfiles, 'function', 'catalogProfiles API exists');
+  assert.deepEqual(gate.CATALOG_FILES, ['scripts/ci/tool-locks.json', 'scripts/ci/consumer-locks.json']);
+  assert.equal(gate.CATALOG_COMPONENT, 'ci-catalog');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const tools = JSON.parse(readFileSync(new URL('../ci/tool-locks.json', import.meta.url)));
+  const consumers = JSON.parse(readFileSync(new URL('../ci/consumer-locks.json', import.meta.url)));
+  const profiles = gate.catalogProfiles(root);
+  assert.deepEqual(profiles.map(p => `${p.catalog}:${p.key}`).sort(),
+    [...Object.keys(tools).map(k => `tool-locks.json:${k}`),
+      ...Object.keys(consumers).map(k => `consumer-locks.json:${k}`)].sort());
+});
+
+test('should block a seeded vulnerable catalog profile', async () => {
+  const gate = await import('./sca-gate.mjs');
+  assert.equal(typeof gate.catalogAuditFindings, 'function', 'catalogAuditFindings API exists');
+  assert.equal(typeof gate.materializeCatalogProfile, 'function', 'materializeCatalogProfile API exists');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-sca-red-'));
+  try {
+    const manifest = { name: 'sentropic-catalog-fixture', version: '1.0.0', private: true, dependencies: { hono: '4.13.0' } };
+    const lock = { name: 'sentropic-catalog-fixture', version: '1.0.0', lockfileVersion: 3, requires: true,
+      packages: { '': { name: 'sentropic-catalog-fixture', version: '1.0.0', dependencies: { hono: '4.13.0' } },
+        'node_modules/hono': { version: '4.13.0' } } };
+    gate.materializeCatalogProfile(dir, manifest, lock);
+    assert.ok(existsSync(path.join(dir, 'package.json')));
+    assert.ok(existsSync(path.join(dir, 'package-lock.json')));
+    const audit = { vulnerabilities: { hono: { via: [{ name: 'hono', severity: 'high',
+      url: 'https://github.com/advisories/GHSA-zzzz-zzzz-zzzz', range: '<4.13.1', title: 'seeded catalog advisory' }] } } };
+    const found = gate.catalogAuditFindings({ catalog: 'tool-locks.json', key: 'seeded@1.0.0' }, audit,
+      lock, parseRegister(register), '2026-11-07');
+    assert.equal(found.length, 1);
+    assert.equal(found[0].accepted, false);
+    assert.equal(found[0].dir, 'ci-catalog');
+    assert.equal(found[0].version, '4.13.0');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('should audit catalog profiles with the exact policy scanner', async () => {
+  const gate = await import('./sca-gate.mjs');
+  assert.equal(typeof gate.auditCatalogDir, 'function', 'auditCatalogDir API exists');
+  assert.equal(typeof gate.catalogAdvisoryInput, 'function', 'catalogAdvisoryInput API exists');
+  const calls = [];
+  const stub = (cmd, args, opts) => {
+    calls.push([cmd, args, opts.cwd]);
+    return { status: 0, stdout: JSON.stringify({ vulnerabilities: {} }), stderr: '' };
+  };
+  const out = gate.auditCatalogDir('/tmp/catalog-fixture', { spawnFn: stub });
+  assert.deepEqual(out, { dir: '/tmp/catalog-fixture', json: { vulnerabilities: {} } });
+  assert.deepEqual(calls, [['npm', ['audit', '--package-lock-only', '--audit-level=high', '--json'], '/tmp/catalog-fixture']]);
+  const failing = gate.auditCatalogDir('/tmp/catalog-fixture', { spawnFn: () => ({ status: 1, stdout: 'nope', stderr: 'boom' }) });
+  assert.match(failing.error, /produced no JSON/);
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const input = gate.catalogAdvisoryInput(gate.catalogProfiles(root));
+  assert.ok(Object.keys(input.pkgJson.dependencies).length > 0, 'catalog direct critical deps pooled');
+  assert.ok(Object.keys(input.lock.packages).length > 0, 'catalog locked versions pooled');
 });

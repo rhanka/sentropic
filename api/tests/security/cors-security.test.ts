@@ -69,8 +69,9 @@ describe('CORS Security Tests', () => {
       expect(headers.get('Access-Control-Allow-Credentials')).toBeNull();
     });
 
-    it('should handle wildcard subdomain patterns correctly', async () => {
-      // Test request from allowed wildcard subdomain
+    it('should reject former wildcard subdomains (exact-origin only)', async () => {
+      // No host wildcard is granted credentialed CORS anymore: an arbitrary
+      // subdomain gets no ACAO/ACAC even though the request itself succeeds.
       const response = await app.request('/api/v1/organizations', {
         method: 'GET',
         headers: {
@@ -80,10 +81,10 @@ describe('CORS Security Tests', () => {
       });
 
       expect(response.status).toBe(200);
-      
+
       const headers = response.headers;
-      expect(headers.get('Access-Control-Allow-Origin')).toBe('https://app.sent-tech.ca');
-      expect(headers.get('Access-Control-Allow-Credentials')).toBe('true');
+      expect(headers.get('Access-Control-Allow-Origin')).toBeNull();
+      expect(headers.get('Access-Control-Allow-Credentials')).toBeNull();
     });
 
     it('should reject requests from non-matching wildcard patterns', async () => {
