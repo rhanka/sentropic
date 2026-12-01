@@ -3,13 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestUser, cleanupTestUser } from '../utils/auth-helper';
+import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { cmQuery, cmTable } from '../utils/cm-identity-test-store';
 import { claimDueInviteJob, declineUnboundClientInvitations, recordInviteSendResult, runInviteDeliveryTick } from
   '../../src/services/identity/cm-invite-delivery';
 
 const CLIENT = 'test-invite-delivery';
 const GHOST = 'test-invite-ghost';
-const ISS = 'https://auth.sent-tech.ca';
+// The worker resolves I without a request, so fixtures issued straight into
+// the database use the same no-request resolution the recheck compares with.
+const ISS = resolveOAuthServiceIssuer();
 const RUN = randomUUID().slice(0, 8);
 // Every invitation-test client except the ghost: the sweep declines queued
 // invitations of unbound clients, so the shared-database suite must bind
