@@ -65,6 +65,6 @@ describe('pane r4 — frozen identity/scope vector', () => {
     const byWs = new Map(data.workspaces.map((w) => [`${w.tenantId}/${w.workspaceId}`, w]));
     expect(displayRole(byRef.get('t1/w-opendb/agent-a')!, byWs.get('t1/w-opendb')!)).toBe('conductor');
     expect(displayRole(byRef.get('t1/w-opendb/agent-b')!, byWs.get('t1/w-opendb')!)).toBe('builder');
-    expect(displayRole(byRef.get('t1/w-graphlm/agent-g')!, byWs.get('t1/w-graphlm')!)).toBe('agent');
+    expect(displayRole(byRef.get('t1/w-graphlm/agent-g')!, byWs.get('t1/w-graphlm')!)).toBeNull();
   });
 });
