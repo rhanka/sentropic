@@ -119,6 +119,13 @@ Implement pane writer routes for answers and placement commands on the product A
       - [ ] No E2E change in this lot.
     - [ ] non mandatory UAT if required user interaction strictly required before final validation
 
+- [ ] **Lot 3 — PR #1105 R2 review fixes (blockers 1-2, majors 3-5, mediums 6-7, process 9; EX1 bump removed to PR #1107)**
+  - [x] RED: `api/tests/api/pane-answer.test.ts` (+5) and `api/tests/api/pane-placement.test.ts` (+5) failing cases for null-revocation closed, member-bar auth, duplicate-after-revoke, null-body 400, unsupported-form, pin-target, unpin-target, cancel-throw.
+  - [ ] GREEN blockers 1-2: writer auth at #1100 member bar with addressed node, no bare-id lookups, authority in identity, revocation fails CLOSED.
+  - [ ] GREEN majors 3-5: auth-first ordering with scoped opIds and replay rechecks, pin-target validation, close cancellation in commit contract.
+  - [ ] GREEN mediums 6-7 + process 9: atomic commit with resulting revision, interleaved case, coverage gaps, non-object payload guards, lot-10 waiver in PR body.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/pane-answer.test.ts API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` + placement scope + `make typecheck-api lint-api ENV=test-chatui-pane-writers`.
+
 - [ ] **Lot N-2** UAT
   - [ ] Web app (splitted by sublist for each env)
     - [ ] No UI surface in lots 9-10; API-only UAT via phone-answer flow deferred to browser lots 18-20 integration.

@@ -232,6 +232,70 @@ describe('pane answer writer', () => {
     expect(writer.settlements.size).toBe(1);
   });
 
+  it('RED: fails closed when revocation evidence is unknown (null set)', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })]);
+    (writer.ports as { revokedRefs: unknown }).revokedRefs = null;
+    const app = buildApp(writer);
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(403);
+    expect(writer.settlements.size).toBe(0);
+  });
+
+  it('RED: refuses a workspace-denied caller at the #1100 member bar', async () => {
+    const writer = makeWriter([decision({ ref: 'd1', tenantId: 'tenant-allowed', workspaceId: 'ws-a' })]);
+    const module = createPaneNamespaceModule({
+      authenticate: stubAuthenticate,
+      deps: {
+        listNodes: async () => [{ nodeId: 'node-1', tenantId: 'tenant-allowed' }],
+        readNode: async (_owner, nodeId) => (nodeId === 'node-1' ? stubNode : null),
+        isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+      },
+      treePorts: {
+        roles: { declaredConductor: () => null, registryRole: () => null },
+        revokedRefs: writer.ports.revokedRefs ?? null,
+        isMemberAuthorized: async () => false,
+      },
+      answerPorts: writer.ports,
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect([403, 404]).toContain(response.status);
+    expect(writer.settlements.size).toBe(0);
+  });
+
+  it('RED: rechecks revocation on identical retry (duplicate after revoke)', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })]);
+    const app = buildApp(writer);
+    const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
+    const first = await answer(app, 'd1', body);
+    expect(first.status).toBe(200);
+    (writer.ports as { revokedRefs: unknown }).revokedRefs = new Set(['assign-1']);
+    const second = await answer(app, 'd1', body);
+    expect(second.status).toBe(403);
+  });
+
+  it('RED: rejects a null JSON body with 400 (not 500)', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await app.request('/nodes/node-1/decisions/d1/answers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'null',
+    });
+    expect(response.status).toBe(400);
+  });
+
+  it('RED: rejects a non-choice answer form with unsupported-form', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1', answerForm: 'none', options: [] })]));
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'pane_answer_conflict',
+      reason: 'unsupported-form',
+      currentRevision: 'rev-3',
+    });
+  });
+
   it('settles a decision exactly once across distinct operation IDs', async () => {
     const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
     const first = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });

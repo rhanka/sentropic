@@ -292,6 +292,67 @@ describe('pane placement writer', () => {
     expect(writer.applied.size).toBe(1);
   });
 
+  it('RED: fails closed when revocation evidence is unknown (null set)', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })]);
+    (writer.ports as { revokedRefs: unknown }).revokedRefs = null;
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(403);
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('RED: rejects a mismatched pin target against the portfolio assignments', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_PINNED })]);
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_PINNED, {
+      op: 'pin',
+      expectedRevision: 'rev-3',
+      opId: 'op-pin-1',
+      target: 'assign-9',
+    });
+    expect(response.status).toBe(409);
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('RED: rejects a non-null target on unpin', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_PINNED })]);
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_PINNED, {
+      op: 'unpin',
+      expectedRevision: 'rev-3',
+      opId: 'op-unpin-1',
+      target: 'assign-1',
+    });
+    expect(response.status).toBe(409);
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('RED: rejects a null JSON body with 400 (not 500)', async () => {
+    const app = buildApp(makeWriter([portfolio({ id: PORTFOLIO_OPEN })]));
+    const response = await app.request(`/nodes/node-1/portfolios/${PORTFOLIO_OPEN}/commands`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'null',
+    });
+    expect(response.status).toBe(400);
+  });
+
+  it('RED: close survives a cancellation throw without a 500 after the durable write', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN, open: true })]);
+    (writer as { queuedStarts: string[] }).queuedStarts.push('start-2');
+    const inner = writer.ports.cancelQueuedStarts;
+    let calls = 0;
+    (writer.ports as { cancelQueuedStarts: unknown }).cancelQueuedStarts = async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('pane_cancel_transient');
+      await inner();
+    };
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'close', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect([200, 503]).toContain(response.status);
+    expect(writer.applied.size).toBe(1);
+  });
+
   it('returns unavailable for an operation the writer does not advertise', async () => {
     const app = buildApp(makeWriter([portfolio({ id: PORTFOLIO_PINNED })], { advertisedOps: ['open', 'close'] }));
     const response = await command(app, PORTFOLIO_PINNED, {
