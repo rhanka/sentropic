@@ -94,10 +94,12 @@ describe('PaneTree', () => {
     expect(view.container.querySelectorAll('[data-row="workspace:t1/w1"]')).toHaveLength(1);
   });
   it('carries agent liveness to AgentRow instead of flattening to neutral', () => {
-    const live = (key: string): { status?: string } =>
-      (buildPaneTree(fixture, undefined, new Set(), new Map([[A, 'success'], [B, 'error']])) as unknown as Array<{ key: string; status?: string }>).find((n) => n.key === key) ?? {};
-    expect(live(A).status).toBe('success');
-    expect(live(B).status).toBe('error');
+    const all = buildPaneTree(fixture, undefined, new Set(), new Map([[A, 'success'], [B, 'error']])) as unknown as Array<{ key: string; status?: string; children: { key: string; status?: string; children: never[] }[] }>;
+    const seen = new Map<string, string | undefined>();
+    const gather = (list: typeof all): void => { for (const n of list) { seen.set(n.key, n.status); gather(n.children as typeof all); } };
+    gather(all);
+    expect(seen.get(A)).toBe('success');
+    expect(seen.get(B)).toBe('error');
     const nodes = buildPaneTree(fixture, undefined, new Set(), new Map([[A, 'success']]));
     const view = render(PaneTree, { nodes, expanded: [P, W, A], selectedKey: null });
     expect(view.container.querySelector(`[data-row="${A}"] .st-statusDot__dot--success`)).not.toBeNull();
