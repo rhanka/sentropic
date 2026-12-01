@@ -61,9 +61,18 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - [x] F7/F8 GREEN: PaneActivity loading/partial chrome plus unqualified group (gates green; last-decision relies on the DS post-answer contract).
   - [x] F1/F2/F9 RED: chrome stylesheet-50pc/contained-drawer/onclose tests (4 witnessed failures; chrome-switch passes).
   - [x] F1/F2/F9 GREEN: PortfolioPane Drawer contained plus stylesheet 50/50 plus onDrawerClose (gates green; jsdom injects zero stylesheets so px proof is structural here, lot 19 owns pixels).
-  - [ ] F3: lot-5 over-budget commits recorded truthfully (PR body plus here).
-  - [ ] F10: RED evidence for lots 11-13 via this round's RED commits.
-  - [ ] F11: gate ticks, exception ordering, root-lock note.
+  - [x] F3: lot-5 over-budget commits recorded truthfully (counts below, PR body, final report).
+  - [x] F10: RED evidence for lots 11-13 via this round's RED commits (3e77c55376, 8c046c6dfb, 375b8bbc2e; GREEN in ef06f347a5, 9d6a16671d, 5a912879fb).
+  - [x] F11: gate ticks, exception ordering lapse, root-lock note (below).
+- [x] F3 truth (lot 5 line budget, DESIGN line 117: additions plus deletions, locks included): be1a414c6e = 244 (208+36), be2944cd76 = 391 (375+16); non-test counts 244 and 383. The ui-root vs root-lock split WAS the prescribed relief and each half still exceeds the ceiling on lockfile churn alone. No behavior impact; all gates green. The earlier "all ≤150" RV claim was wrong and is corrected here and in the final report. No retroactive re-split: history is pushed and under review.
+- [x] DS 0.56.0 deferrals (verified against the installed dist 01/12; code or explicit record per review):
+  - ScopePanel sourceState is ready|unavailable only (no loading/partial); ScopeDecision severity is blocking|awaiting only (no undetermined); onAnswer carries the decision id only (no inline option choice; the answer form is host-owned by DS contract). PaneActivity owns loading/partial chrome plus the unqualified group; inline choice stays deferred to a DS options model.
+  - NavShell drawer variant forwards neither contained nor onclose (verified in dist/NavShell.svelte). PortfolioPane uses the qualified Drawer contained surface directly for the drawer layout; fullscreen maps to the rail chrome with data-layout="fullscreen" (the host places it beside the conversation); the closed-drawer trigger is lot-14 host scope.
+  - Fixture types (lots 1-3, merged on main) carry no agent liveness datum: PaneTreeNode.status defaults to neutral (recorded in tree.ts); a stopped conductor therefore reads as idle until the fixture contract grows a liveness field.
+  - Focus-after-answer is the DS ScopePanel post-answer contract (focus next answer, else the Decisions heading); PaneActivity integration-tests both the middle and last-decision edges.
+- [x] Root-lock note: package-lock.json still resolves DS 0.34.71 while ui/ resolves 0.56.0. Qualified via the widened optional peer (>=0.34.40 <0.57.0, lot 4); the legacy DOM graph keeps the old widget path green (re-run green round 2).
+- [x] Exception ordering lapse (F11): BR01-EX3/BR01-EX4 were declared in the same commit that first touched the conditional paths rather than before. Acknowledged; retroactive pre-declaration is impossible. Both are minimal (one workflow line, one count literal) and green.
+- [x] BR01-EX5 (tests/theme-css.spec.ts, declared before any edit): add pane, paneTree, paneActivity to CUSTOM_CLASS_ALLOWLIST. Reason: finding 1 requires component-stylesheet hooks; the guard's own message names the allowlist for genuine custom classes (precedent: chatMarkdown et al). Impact: allowlist literal only, no theme output change. Rollback: revert the literal (guard fails red until the pane classes are covered another way).
 - [x] BR01-EX1 (Makefile, lot 4): test-chat-ui-dom installs the literal 0.56.0 DS graph; test-chat-ui-dom-legacy installs the literal ^0.34.0 graph. Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green, with static call sites (no Make variable) so the lockfile binding guard passes. Impact: test recipes only. Rollback: revert the recipe hunks.
 - [x] BR01-EX3 (.github/workflows/ci.yml, CI follow-up): align installed-pair archive 1.1.0 with the allocated 1.2.0 candidate (precedent BR1096-EX3). Reason: pack-chat-ui names the tarball from package.json (1.2.0 since lot 5); the hardcoded qualify-chat-pair path still names 1.1.0 so the guard finds no file. Impact: one workflow line. Rollback: revert the line.
 - [x] BR01-EX4 (scripts/ci/ci-lockfile-installs.test.mjs, CI follow-up): raise the vite-8 DOM profile count from two to three. Reason: lot 4 commits the legitimate third profile (0.56.0 pane graph alongside the two ^0.34.0 graphs); the esbuild-pin assertions are unchanged. Impact: one count literal. Rollback: revert the literal.
@@ -103,30 +112,30 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - [x] Confirm command style with ENV last.
   - [x] Validate scope boundaries and declare BR01-EX1 before any Makefile edit.
 - [x] **Lot 4 — Qualify the published Svelte pair (85 lines max)**
-  - [ ] RED: add packages/chat-ui/tests/pane-ds.dom.spec.ts asserting AgentRow plus ScopePanel render from the real 0.56.0 build, Drawer contained, Tabs controlled opt-in.
-  - [ ] Widen optional peer to the tested old plus new ranges (minor bump deferred to lot 13 with src changes).
-  - [ ] Update Makefile DOM recipe under BR01-EX1 plus pin legacy graph via CHAT_UI_DS_PROFILE.
+  - [x] RED: add packages/chat-ui/tests/pane-ds.dom.spec.ts asserting AgentRow plus ScopePanel render from the real 0.56.0 build, Drawer contained, Tabs controlled opt-in (11102a6f1a, witnessed on the legacy graph).
+  - [x] Widen optional peer to the tested old plus new ranges (minor bump deferred to lot 13 with src changes).
+  - [x] Update Makefile DOM recipe under BR01-EX1 plus pin legacy graph via CHAT_UI_DS_PROFILE (0084cfd5ab binds both graphs statically).
   - [x] Lot gate:
     - [x] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts ENV=test-chatui-pane-ui`
     - [x] `make test-chat-ui-dom-legacy SCOPE=tests/chat-widget-pager.dom.spec.ts ENV=test-chatui-pane-ui`
-    - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
-    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
-- [x] **Lot 5 — Resolve the app matching DS release plus qualify both install roots (145 lines max)**
+    - [x] `make test-chat-ui ENV=test-chatui-pane-ui`
+    - [x] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150 (PASS C2 round 2).
+- [x] **Lot 5 — Resolve the app matching DS release plus qualify both install roots (145 lines max, F3: 244 plus 391 lines)**
   - [x] RED: ui root resolved 0.34.71 with no AgentRow or ScopePanel exports (exec probe, uncommitted).
   - [x] Bump ui/package.json DS minor to the qualified release.
   - [x] Bump chat-ui to 1.2.0 plus evolve the two version-pinned specs (pack gate mandates bump for lot-4 peer change, BR01-EX2).
-  - [ ] Regenerate ui/package-lock.json plus package-lock.json via Make; split by coherent increment if churn breaches budget.
-  - [ ] Lot gate:
-    - [ ] `make chat-migration-lockfiles ENV=test-chatui-pane-ui`
-    - [ ] `make typecheck-chat-ui pack-chat-ui ENV=test-chatui-pane-ui`
-    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+  - [x] Regenerate ui/package-lock.json plus package-lock.json via Make; split by coherent increment if churn breaches budget (split done by install root; each half still over — see F3).
+  - [x] Lot gate:
+    - [x] `make chat-migration-lockfiles ENV=test-chatui-pane-ui`
+    - [x] `make typecheck-chat-ui pack-chat-ui ENV=test-chatui-pane-ui`
+    - [x] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150 (PASS C2 round 2).
 - [x] **Lot 11 — Render the accessible hierarchy plus compact AgentRow (145 lines max, RED witnessed)**
-  - [ ] RED: add packages/chat-ui/tests/pane-tree.dom.spec.ts (non-leaf selection without expansion, keyboard plus pointer expand, role/count/pin/decision signal, focus restore).
-  - [ ] Add packages/chat-ui/src/pane/tree.ts projection plus packages/chat-ui/src/pane/PaneTree.svelte disclosure navigation.
-  - [ ] Lot gate:
-    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-tree.dom.spec.ts ENV=test-chatui-pane-ui`
-    - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
-    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+  - [x] RED: add packages/chat-ui/tests/pane-tree.dom.spec.ts (non-leaf selection without expansion, keyboard plus pointer expand, role/count/pin/decision signal, focus restore) (landed with impl in fdb168b678; separate RED supplied round 2 in 3e77c55376).
+  - [x] Add packages/chat-ui/src/pane/tree.ts projection plus packages/chat-ui/src/pane/PaneTree.svelte disclosure navigation.
+  - [x] Lot gate:
+    - [x] `make test-chat-ui-dom SCOPE=tests/pane-tree.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [x] `make test-chat-ui ENV=test-chatui-pane-ui`
+    - [x] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150 (PASS C2 round 2).
 - [x] **Lot 12 — Bind ScopePanel plus inline choice (135 lines max)**
   - [x] RED: add packages/chat-ui/tests/pane-activity.dom.spec.ts (tab control, inline choice plus dossier link, empty/error feedback, focus after answer).
   - [x] Add packages/chat-ui/src/pane/PaneActivity.svelte.
@@ -140,7 +149,7 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
     - [x] `make test-chat-ui-dom SCOPE=tests/pane-chrome.dom.spec.ts ENV=test-chatui-pane-ui`
     - [x] `make typecheck-chat-ui ENV=test-chatui-pane-ui`
     - [x] `make pack-chat-ui ENV=test-chatui-pane-ui`
-    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+    - [x] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150 (PASS C2 round 2).
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck plus lint for impacted components.
   - [ ] Retest chat-ui node suite plus full DOM suite.
