@@ -168,28 +168,26 @@ export const magicLinkContinuations = pgTable('magic_link_continuations', {
   expiresAtIdx: index('magic_link_continuations_expires_at_idx').on(table.expiresAt),
 }));
 
-// Release A re-cut N1 (BR02-EX1): invite offers without proofs or generations.
-// With no proof there is nothing to rotate. Additive: existing tables are untouched.
+// Release A re-cut N7 (BR02-EX1): platform invitation custody. The r5
+// vocabularies, mailbox rule, nullability, grant and expiry checks live in
+// migration 0050; drizzle keeps plain indexes here.
 export const inviteOffers = pgTable('invite_offers', {
   id: text('id').primaryKey(),
-  tier: text('tier').notNull(),
   registry: text('registry').notNull(),
   email: text('email').notNull(),
   issuerIss: text('issuer_iss').notNull(),
   issuerSub: text('issuer_sub').notNull(),
+  client: text('client').notNull(),
+  locale: text('locale').notNull().default('fr'),
   tenantId: text('tenant_id'),
   workspaceId: text('workspace_id'),
-  pageId: text('page_id'),
-  role: text('role').notNull(),
-  client: text('client').notNull(),
+  role: text('role'),
   state: text('state').notNull().default('queued'),
+  consumedBy: text('consumed_by'),
   enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
-  // The partial-unique form (open states only) is enforced by migration
-  // 0050; drizzle keeps the plain composite index here.
-  openTargetIdx: index('invite_offers_open_target_idx').on(table.tier, table.registry, table.workspaceId, table.email),
+  emailIdx: index('invite_offers_email_idx').on(table.email),
   expiresAtIdx: index('invite_offers_expires_at_idx').on(table.expiresAt),
 }));
 
