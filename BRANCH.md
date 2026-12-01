@@ -41,6 +41,7 @@ Apply the owner 30 % rule to the chat-ui portfolio pane: Decisions/Tracking zone
 - `decide` D3 (conductor): finished Tracking means `state === done|cancelled`; every other state (including absent) stays visible. Group label pins the owner wording `N faits ou annulés`.
 - `decide` D4 (conductor): keyboard step is 5 points on Arrow keys, Home/End jump to 20/50. No terminal oracle exposes the step; reversible.
 - `attention`: DS default role text `agent` still exists inside DS AgentRow for rows WITH a resolved role path (never rendered for null roles by D1).
+- `decide` BR-RSZ-EX1 (conductor): touch conditional path `.github/workflows/ci.yml` (one line) to align the `qualify-chat-pair` UI_ARCHIVE pin with the 1.3.0 candidate tarball. Reason: the bump rule mandates the minor bump and CI addresses the packed candidate by exact tarball name; without alignment the qualify step fails on a missing file (precedent BR1096-EX3). Impact: CI-only, PR-scoped. Rollback: revert the one line.
 
 ## AI Flaky tests
 - Acceptance rule:
