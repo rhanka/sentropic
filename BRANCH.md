@@ -21,6 +21,7 @@ Apply the owner 30 % rule to the chat-ui portfolio pane: Decisions/Tracking zone
   - `packages/chat-ui/tests/pane-*.dom.spec.ts`
   - `packages/chat-ui/tests/theme-css.spec.ts` (allowlist only)
   - `packages/chat-ui/package.json` (version bump only)
+  - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
