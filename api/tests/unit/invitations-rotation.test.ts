@@ -11,28 +11,29 @@ describe('N5 single window and disposition', () => {
     expect(inviteExpiresAt(enqueuedAt)).toBe(expiresAt);
   });
 
-  it('RED: failures 1-4 retry at 1, 5, 30 and 120 minutes', () => {
+  it('RED: failure ordinals 1-4 retry at 1, 5, 30 and 120 minutes', () => {
     const delays = [60_000, 300_000, 1_800_000, 7_200_000];
-    delays.forEach((delayMs, failures) => {
+    delays.forEach((delayMs, index) => {
+      const failureOrdinal = index + 1;
       const nowMs = enqueuedAt;
-      expect(inviteDeliveryDisposition({ failures, nowMs, expiresAtMs: expiresAt }))
+      expect(inviteDeliveryDisposition({ failureOrdinal, nowMs, expiresAtMs: expiresAt }))
         .toEqual({ action: 'retry', delayMs, nextAttemptAtMs: nowMs + delayMs });
     });
   });
 
-  it('RED: fifth failure stops instead of answering a six-hour delay', () => {
-    expect(inviteDeliveryDisposition({ failures: 4, nowMs: enqueuedAt, expiresAtMs: expiresAt }))
-      .toEqual({ action: 'stop' });
-    expect(inviteDeliveryDisposition({ failures: 9, nowMs: enqueuedAt, expiresAtMs: expiresAt }))
-      .toEqual({ action: 'stop' });
+  it('RED: fifth failure stops with a fifth-failure reason', () => {
+    expect(inviteDeliveryDisposition({ failureOrdinal: 5, nowMs: enqueuedAt, expiresAtMs: expiresAt }))
+      .toEqual({ action: 'stop', reason: 'fifth-failure' });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 9, nowMs: enqueuedAt, expiresAtMs: expiresAt }))
+      .toEqual({ action: 'stop', reason: 'fifth-failure' });
   });
 
   it('RED: no retry is scheduled at or after expiry', () => {
-    expect(inviteDeliveryDisposition({ failures: 0, nowMs: expiresAt - 30_000, expiresAtMs: expiresAt }))
-      .toEqual({ action: 'stop' });
-    expect(inviteDeliveryDisposition({ failures: 0, nowMs: expiresAt, expiresAtMs: expiresAt }))
-      .toEqual({ action: 'stop' });
-    expect(inviteDeliveryDisposition({ failures: 3, nowMs: expiresAt - 7_200_000, expiresAtMs: expiresAt }))
-      .toEqual({ action: 'stop' });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 1, nowMs: expiresAt - 30_000, expiresAtMs: expiresAt }))
+      .toEqual({ action: 'stop', reason: 'expired' });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 1, nowMs: expiresAt, expiresAtMs: expiresAt }))
+      .toEqual({ action: 'stop', reason: 'expired' });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 4, nowMs: expiresAt - 7_200_000, expiresAtMs: expiresAt }))
+      .toEqual({ action: 'stop', reason: 'expired' });
   });
 });
