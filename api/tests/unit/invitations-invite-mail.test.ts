@@ -32,26 +32,43 @@ const input = {
   entryUrl: 'https://pages.sent-tech.ca/invitations/0196a2f0-0000-7000-8000-0000000000a1',
   expiresAtMs: Date.parse('2026-12-03T00:00:00.000Z'),
 };
+const UNTIL = '2026-12-03 00:00 UTC';
 
 describe('N6 single standard invitation mail', () => {
   afterEach(() => vi.restoreAllMocks());
-  it('RED: French default carries only inviter, link and expiry', async () => {
+  it('RED: French default renders the exact frozen body', async () => {
     const fetchMock = okTem();
     await sendInviteMail(input);
     const body = lastPayload(fetchMock);
     expect(body.subject).toBe('Invitation à rejoindre Sentropic');
-    expect(body.text).toContain('owner@example.com vous invite sur Sentropic.');
-    expect(body.text).toContain('https://pages.sent-tech.ca/invitations/0196a2f0-0000-7000-8000-0000000000a1');
-    expect(body.text).toContain('2026-12-03 00:00 UTC');
+    expect(body.text).toBe(
+      `Bonjour,\n\nowner@example.com vous invite sur Sentropic.\nOuvrir l'invitation : ${input.entryUrl}\nCréez votre compte, ou connectez-vous, avec cette adresse e-mail. Tant que l'invitation est valable, un compte créé avec cette adresse est approuvé dès sa création.\nL'invitation expire le ${UNTIL}. La personne qui vous invite peut la retirer avant.\nL'équipe Sentropic`,
+    );
+    expect(body.html).toBe(
+      `<p>Bonjour,</p><p><strong>owner@example.com</strong> vous invite sur Sentropic.</p><p>Ouvrir l'invitation : <a href="${input.entryUrl}">${input.entryUrl}</a></p><p>Créez votre compte, ou connectez-vous, avec cette adresse e-mail. Tant que l'invitation est valable, un compte créé avec cette adresse est approuvé dès sa création.</p><p>L'invitation expire le ${UNTIL}. La personne qui vous invite peut la retirer avant.</p><p>L'équipe Sentropic</p>`,
+    );
   });
 
-  it('RED: English variant mirrors the French structure', async () => {
+  it('RED: English variant renders the exact frozen body', async () => {
     const fetchMock = okTem();
     await sendInviteMail({ ...input, locale: 'en' });
     const body = lastPayload(fetchMock);
     expect(body.subject).toBe('Invitation to join Sentropic');
-    expect(body.text).toContain('owner@example.com invites you to Sentropic.');
-    expect(body.text).toContain('2026-12-03 00:00 UTC');
+    expect(body.text).toBe(
+      `Hello,\n\nowner@example.com invites you to Sentropic.\nOpen the invitation: ${input.entryUrl}\nCreate your account, or sign in, with this email address. While the invitation is valid, an account created with this address is approved as soon as it is created.\nThe invitation expires on ${UNTIL}. The person who invited you can withdraw it earlier.\nThe Sentropic team`,
+    );
+    expect(body.html).toBe(
+      `<p>Hello,</p><p><strong>owner@example.com</strong> invites you to Sentropic.</p><p>Open the invitation: <a href="${input.entryUrl}">${input.entryUrl}</a></p><p>Create your account, or sign in, with this email address. While the invitation is valid, an account created with this address is approved as soon as it is created.</p><p>The invitation expires on ${UNTIL}. The person who invited you can withdraw it earlier.</p><p>The Sentropic team</p>`,
+    );
+  });
+
+  it('RED: HTML keeps the visible link text', async () => {
+    const fr = okTem();
+    await sendInviteMail(input);
+    expect(String(lastPayload(fr).html)).toContain(`>${input.entryUrl}</a>`);
+    const en = okTem();
+    await sendInviteMail({ ...input, locale: 'en' });
+    expect(String(lastPayload(en).html)).toContain(`>${input.entryUrl}</a>`);
   });
 
   it('RED: variables are escaped in HTML', async () => {
@@ -66,4 +83,3 @@ describe('N6 single standard invitation mail', () => {
     await expect(sendInviteMail({ ...input, locale: 'de' as 'fr' })).rejects.toThrow();
   });
 });
-
