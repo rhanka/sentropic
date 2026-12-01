@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.3
+
+- Add additive invitation custody helpers for Release A (`src/identity/invite-outbox.ts`
+  and the `src/identity-contracts/custody-auth.ts` mail/outbox wiring). No public
+  subpath is removed or remapped.
+
 ## 0.27.1
 
 - Widen optional `@sentropic/engram` peer range from `>=0.22.0 <0.23.0` to
