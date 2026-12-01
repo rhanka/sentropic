@@ -108,7 +108,7 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
     - [ ] `make chat-migration-lockfiles ENV=test-chatui-pane-ui`
     - [ ] `make typecheck-chat-ui pack-chat-ui ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
-- [ ] **Lot 11 — Render the accessible hierarchy plus compact AgentRow (145 lines max)**
+- [x] **Lot 11 — Render the accessible hierarchy plus compact AgentRow (145 lines max, RED witnessed)**
   - [ ] RED: add packages/chat-ui/tests/pane-tree.dom.spec.ts (non-leaf selection without expansion, keyboard plus pointer expand, role/count/pin/decision signal, focus restore).
   - [ ] Add packages/chat-ui/src/pane/tree.ts projection plus packages/chat-ui/src/pane/PaneTree.svelte disclosure navigation.
   - [ ] Lot gate:
