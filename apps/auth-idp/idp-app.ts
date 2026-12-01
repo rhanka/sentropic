@@ -128,12 +128,15 @@ export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePort
   );
 
   // Strict CORS with credentials, mirroring api/src/app.ts so RP browser flows
-  // (cross-subdomain) and discovery fetches behave identically at the IdP origin.
+  // (exact origins) and discovery fetches behave identically at the IdP origin.
   app.use('*', async (c, next) => {
     const origin = c.req.header('Origin');
     const method = c.req.method;
 
     if (method === 'OPTIONS') {
+      // The answer varies per Origin (and per requested headers, which are
+      // echoed): caches must key on both. (Security fix 30/11, R3 finding 4.)
+      c.header('Vary', 'Origin, Access-Control-Request-Headers');
       if (origin && isOriginAllowed(origin, allowedOrigins)) {
         const requestedHeaders = c.req.header('Access-Control-Request-Headers');
         const allowHeaders = requestedHeaders
@@ -154,9 +157,15 @@ export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePort
 
     await next();
 
-    if (origin && isOriginAllowed(origin, allowedOrigins)) {
-      c.res.headers.set('Access-Control-Allow-Origin', origin);
-      c.res.headers.set('Access-Control-Allow-Credentials', 'true');
+    // Vary: Origin whenever an Origin was presented (allowed or not), since
+    // the ACAO answer differs per origin. (R3 finding 4.)
+    if (origin) {
+      const existing = c.res.headers.get('Vary');
+      c.res.headers.set('Vary', existing && existing.includes('Origin') ? existing : existing ? `${existing}, Origin` : 'Origin');
+      if (isOriginAllowed(origin, allowedOrigins)) {
+        c.res.headers.set('Access-Control-Allow-Origin', origin);
+        c.res.headers.set('Access-Control-Allow-Credentials', 'true');
+      }
     }
   });
 
