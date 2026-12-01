@@ -206,27 +206,24 @@ export const inviteReceipts = pgTable('invite_receipts', {
   inviterKeyIdx: index('invite_receipts_inviter_key_idx').on(table.issuerIss, table.issuerSub, table.idemKey),
 }));
 
+// Release A re-cut N9 (BR02-EX1): one fenced mail job per invitation with
+// claim fencing, plus quota counters with a count floor. States and attempts
+// are database vocabularies in migration 0050.
 export const inviteLimits = pgTable('invite_limits', {
   scopeKey: text('scope_key').primaryKey(),
   windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
-  count: integer('count').notNull().default(0),
+  count: integer('count').notNull(),
 });
 
-// Release A lot A4: leased grant/mail outbox. The unique (offer,stage,
-// addressee) form is enforced by migration 0051; drizzle keeps plain indexes.
 export const inviteOutbox = pgTable('invite_outbox', {
-  id: text('id').primaryKey(),
-  kind: text('kind').notNull(),
-  offerId: text('offer_id').references(() => inviteOffers.id, { onDelete: 'cascade' }),
-  stage: text('stage'),
-  addressee: text('addressee'),
+  offerId: text('offer_id').primaryKey().references(() => inviteOffers.id, { onDelete: 'cascade' }),
   state: text('state').notNull().default('pending'),
-  leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
   attempts: integer('attempts').notNull().default(0),
   nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => ({
-  offerStageIdx: index('invite_outbox_offer_stage_idx').on(table.offerId, table.stage, table.addressee),
-}));
+  claimOwner: text('claim_owner'),
+  claimVersion: integer('claim_version').notNull().default(0),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+});
 
 export const oauthClients = pgTable('oauth_clients', {
   id: text('id').primaryKey(),

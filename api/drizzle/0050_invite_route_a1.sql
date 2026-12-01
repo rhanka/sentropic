@@ -52,19 +52,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS "invite_receipts_inviter_key_idx" ON "invite_r
 CREATE TABLE IF NOT EXISTS "invite_limits" (
   "scope_key" text PRIMARY KEY NOT NULL,
   "window_start" timestamp with time zone NOT NULL,
-  "count" integer NOT NULL DEFAULT 0
+  "count" integer NOT NULL,
+  CONSTRAINT "invite_limits_count_check" CHECK ("count" >= 1)
 );
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "invite_outbox" (
-  "id" text PRIMARY KEY NOT NULL,
-  "kind" text NOT NULL,
-  "offer_id" text REFERENCES "invite_offers"("id") ON DELETE cascade,
-  "stage" text,
-  "addressee" text,
+  "offer_id" text PRIMARY KEY NOT NULL REFERENCES "invite_offers"("id") ON DELETE cascade,
   "state" text NOT NULL DEFAULT 'pending',
-  "lease_expires_at" timestamp with time zone,
   "attempts" integer NOT NULL DEFAULT 0,
-  "next_attempt_at" timestamp with time zone NOT NULL DEFAULT now()
+  "next_attempt_at" timestamp with time zone NOT NULL DEFAULT now(),
+  "claim_owner" text,
+  "claim_version" integer NOT NULL DEFAULT 0,
+  "lease_until" timestamp with time zone,
+  CONSTRAINT "invite_outbox_state_check" CHECK ("state" IN ('pending', 'sent', 'failed', 'cancelled')),
+  CONSTRAINT "invite_outbox_attempts_check" CHECK ("attempts" >= 0 AND "attempts" <= 5),
+  CONSTRAINT "invite_outbox_claim_check" CHECK (("claim_owner" IS NULL AND "lease_until" IS NULL) OR ("claim_owner" IS NOT NULL AND "lease_until" IS NOT NULL))
 );
---> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "invite_outbox_offer_stage_idx" ON "invite_outbox" USING btree ("offer_id","stage","addressee") WHERE "offer_id" IS NOT NULL;
