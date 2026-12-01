@@ -1,0 +1,236 @@
+import { describe, expect, it } from 'vitest';
+import { Hono, type MiddlewareHandler } from 'hono';
+
+vi.mock('../../src/services/identity/cm-http-principal', () => ({
+  authenticateCmHttpRequest: async () => ({
+    accepted: true,
+    principal: {
+      role: 'editor',
+      session: { userId: 'owner-sub-1', sessionId: 'session-1' },
+      sessionRecord: { createdAt: new Date('2026-01-01T00:00:00.000Z') },
+      user: { email: 'owner@example.com', displayName: 'Owner' },
+    },
+  }),
+  publishCmAuthenticationRefusal: () => new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401 }),
+}));
+
+import type { AuthUser } from '../../src/middleware/auth';
+import { createPaneNamespaceModule } from '../../src/routes/pane';
+import type { PaneNodeRecord } from '../../src/services/pane/access';
+import type { DecisionRecord } from '../../src/services/pane/activity';
+import { UncertainAnswerError, type AnswerReceipt, type AnswerWriterPorts } from '../../src/services/pane/answer';
+
+const stubUser: AuthUser = {
+  userId: 'owner-sub-1',
+  sessionId: 'session-1',
+  role: 'editor',
+  workspaceId: '',
+  email: 'owner@example.com',
+  displayName: 'Owner',
+};
+
+const stubAuthenticate: MiddlewareHandler = async (context, next) => {
+  context.set('user', stubUser);
+  await next();
+};
+
+const refusingAuthenticate: MiddlewareHandler = async (context) => context.json({ error: 'Authentication required' }, 401);
+
+const decision = (overrides: Partial<DecisionRecord> & { ref: string }): DecisionRecord => ({
+  authority: 'track',
+  title: 'Valider',
+  tenantId: 'tenant-allowed',
+  workspaceId: 'ws-a',
+  agentRef: 'conductor-1',
+  assignmentRef: 'assign-1',
+  revision: 'rev-3',
+  impact: 'blocking',
+  options: ['Yes', 'No'],
+  portfolioId: null,
+  answerForm: 'choice',
+  dossierLink: null,
+  ...overrides,
+});
+
+const stubNode = {
+  nodeId: 'node-1',
+  tenantId: 'tenant-allowed',
+  revision: 'rev-1',
+  portfolios: [],
+} as unknown as PaneNodeRecord;
+
+interface WriterHarness {
+  readonly ports: AnswerWriterPorts;
+  readonly settlements: Map<string, AnswerReceipt>;
+  readonly receipts: Map<string, AnswerReceipt>;
+}
+
+const makeWriter = (
+  records: DecisionRecord[],
+  options: { permitted?: (record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean } = {},
+): WriterHarness => {
+  const settlements = new Map<string, AnswerReceipt>();
+  const receipts = new Map<string, AnswerReceipt>();
+  let commitCalls = 0;
+  const ports: AnswerWriterPorts = {
+    findDecision: async (ref) => records.find((record) => record.ref === ref) ?? null,
+    isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+    isAnswerPermitted: options.permitted ?? (async () => true),
+    revokedRefs: new Set<string>(),
+    loadReceipt: async (opId) => receipts.get(opId) ?? null,
+    loadSettlement: async (decisionRef) => settlements.get(decisionRef) ?? null,
+    commitAnswer: async (receipt) => {
+      commitCalls += 1;
+      settlements.set(receipt.decisionRef, receipt);
+      receipts.set(receipt.opId, receipt);
+      if (options.failFirstCommit && commitCalls === 1) throw new UncertainAnswerError(receipt.opId);
+    },
+  };
+  return { ports, settlements, receipts };
+};
+
+const buildApp = (writer: WriterHarness, authenticate: MiddlewareHandler = stubAuthenticate) => {
+  const module = createPaneNamespaceModule({
+    authenticate,
+    deps: {
+      listNodes: async () => [{ nodeId: 'node-1', tenantId: 'tenant-allowed' }],
+      readNode: async (_owner, nodeId) => (nodeId === 'node-1' ? stubNode : null),
+      isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+    },
+    treePorts: {
+      roles: { declaredConductor: () => null, registryRole: () => null },
+      revokedRefs: writer.ports.revokedRefs ?? null,
+      isMemberAuthorized: async () => true,
+    },
+    answerPorts: writer.ports,
+  });
+  const app = new Hono();
+  app.route('/', module.createRouter());
+  return app;
+};
+
+const answer = (app: Hono, ref: string, body: unknown) =>
+  app.request(`/nodes/node-1/decisions/${ref}/answers`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+describe('pane answer writer', () => {
+  it('rejects unauthenticated answer submissions', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]), refusingAuthenticate);
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(401);
+  });
+
+  it('records an answer at the original writer without a conversation message', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { receipt: AnswerReceipt };
+    expect(body.receipt).toMatchObject({ decisionRef: 'd1', option: 'Yes', revision: 'rev-3', opId: 'op-1' });
+    expect(body.receipt.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(body).not.toHaveProperty('message');
+    expect(Object.keys(body)).toEqual(['receipt']);
+  });
+
+  it('refuses a forged node without leaking the tenant', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await app.request('/nodes/node-9/decisions/d1/answers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' }),
+    });
+    expect(response.status).toBe(404);
+    expect(JSON.stringify(await response.json())).not.toContain('tenant-allowed');
+  });
+
+  it('refuses an unknown decision opaquely', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await answer(app, 'd-missing', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'pane_node_not_found' });
+  });
+
+  it('forbids answering after revocation of the writer binding', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })]);
+    writer.ports.revokedRefs?.add('assign-1');
+    const app = buildApp(writer);
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(403);
+    expect(writer.settlements.size).toBe(0);
+  });
+
+  it('routes same-named decisions to their exact reference', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' }), decision({ ref: 'd2' })]);
+    const app = buildApp(writer);
+    const first = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(first.status).toBe(200);
+    const second = await answer(app, 'd2', { option: 'No', expectedRevision: 'rev-3', opId: 'op-2' });
+    expect(second.status).toBe(200);
+    expect(writer.settlements.get('d1')?.option).toBe('Yes');
+    expect(writer.settlements.get('d2')?.option).toBe('No');
+  });
+
+  it('returns a conflict requiring refresh on a stale expected revision', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-2', opId: 'op-1' });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'pane_answer_conflict',
+      reason: 'stale-revision',
+      currentRevision: 'rev-3',
+    });
+  });
+
+  it('returns the recorded receipt on an identical retry', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })]);
+    const app = buildApp(writer);
+    const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
+    const first = await response_json(await answer(app, 'd1', body));
+    const second = await response_json(await answer(app, 'd1', body));
+    expect(first).toEqual(second);
+    expect(writer.settlements.size).toBe(1);
+  });
+
+  it('returns a conflict on changed-payload reuse of an operation ID', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const first = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(first.status).toBe(200);
+    const second = await answer(app, 'd1', { option: 'No', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({
+      error: 'pane_answer_conflict',
+      reason: 'changed-payload',
+      currentRevision: 'rev-3',
+    });
+  });
+
+  it('reconciles a timeout-after-commit by operation ID', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })], { failFirstCommit: true });
+    const app = buildApp(writer);
+    const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
+    const lost = await answer(app, 'd1', body);
+    expect(lost.status).toBe(503);
+    const retry = await answer(app, 'd1', body);
+    expect(retry.status).toBe(200);
+    const receipt = (await retry.json() as { receipt: AnswerReceipt }).receipt;
+    expect(receipt).toMatchObject({ decisionRef: 'd1', option: 'Yes', opId: 'op-1' });
+    expect(writer.settlements.size).toBe(1);
+  });
+
+  it('settles a decision exactly once across distinct operation IDs', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const first = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(first.status).toBe(200);
+    const second = await answer(app, 'd1', { option: 'No', expectedRevision: 'rev-3', opId: 'op-2' });
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({
+      error: 'pane_answer_conflict',
+      reason: 'already-answered',
+      currentRevision: 'rev-3',
+    });
+  });
+});
+
+const response_json = async (response: Response) => response.json();
