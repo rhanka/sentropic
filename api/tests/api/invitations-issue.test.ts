@@ -53,6 +53,19 @@ const ISS = resolveOAuthServiceIssuer(new Request(INVITE_URL));
 const bodyFor = (sub: string, email = 'cedric@example.com') =>
   ({ email, inviter: { iss: ISS, sub } });
 
+/** Quotas persist across runs on the shared test database; every N14 issue
+ * must start from an empty bucket, or N15 refusals leak into this file. */
+const resetQuotas = async (): Promise<void> => {
+  const day = new Date();
+  const dayStart = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
+  const bucket = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`, [`client-hour:${CLIENT}:${bucket}`]);
+  for (const email of ['cedric@example.com', 'other@example.com']) {
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`,
+      [`recipient-day:${createHash('sha256').update(email).digest('hex')}:${dayStart}`]);
+  }
+};
+
 const auditFor = (invitationId: string) => cmQuery<{ kind: string; actor_id: string; subject_id: string; detail: string }>(
   `SELECT kind, actor_id, subject_id, detail FROM ${cmTable('cm_identity_audit_events')} WHERE subject_id = $1 ORDER BY at`,
   [invitationId]);
@@ -71,6 +84,7 @@ describe('N14 idempotent platform issue', () => {
       { clientId: CLIENT, entryUrl: 'https://pages.sent-tech.ca/invitations/{id}' }]);
     token = await mint();
     ownerId = (await createTestUser({ email: 'owner-issue@example.com', role: 'editor', withWorkspace: false })).id;
+    await resetQuotas();
   });
 
   afterEach(async () => {

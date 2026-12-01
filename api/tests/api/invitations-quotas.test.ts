@@ -43,6 +43,10 @@ const post = (token: string, body: unknown, key: string) => app.request(INVITE_U
 
 const ISS = resolveOAuthServiceIssuer(new Request(INVITE_URL));
 const bodyFor = (sub: string, email: string) => ({ email, inviter: { iss: ISS, sub } });
+/** Per-run address nonce: recipient quotas persist on the shared test database,
+ * so fixed addresses would exhaust their day bucket across runs. */
+const RUN = randomUUID().slice(0, 8);
+const addr = (name: string): string => `${name}-${RUN}@example.com`;
 
 describe('N15 platform quotas', () => {
   let token: string;
@@ -57,6 +61,9 @@ describe('N15 platform quotas', () => {
     process.env.INVITE_PRODUCT_BINDINGS_JSON = JSON.stringify([
       { clientId: CLIENT, entryUrl: 'https://pages.sent-tech.ca/invitations/{id}' }]);
     token = await mint();
+    const bucket = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`,
+      [`client-hour:${CLIENT}:${bucket}`]);
   });
 
   afterEach(async () => {
@@ -75,10 +82,10 @@ describe('N15 platform quotas', () => {
   it('RED: the 11th issue per inviter and hour is refused', async () => {
     const sub = await inviter('inviter-hour@example.com');
     for (let i = 0; i < 10; i += 1) {
-      const response = await post(token, bodyFor(sub, `hour-${i}@example.com`), randomUUID());
+      const response = await post(token, bodyFor(sub, addr(`hour-${i}`)), randomUUID());
       expect(response.status).toBe(202);
     }
-    const refused = await post(token, bodyFor(sub, 'hour-10@example.com'), randomUUID());
+    const refused = await post(token, bodyFor(sub, addr('hour-10')), randomUUID());
     expect(refused.status).toBe(429);
     expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('rate_limited');
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
@@ -87,10 +94,10 @@ describe('N15 platform quotas', () => {
   it('RED: the 4th issue per pair and day is refused', async () => {
     const sub = await inviter('pair-day@example.com');
     for (let i = 0; i < 3; i += 1) {
-      const response = await post(token, bodyFor(sub, 'pair-target@example.com'), randomUUID());
+      const response = await post(token, bodyFor(sub, addr('pair-target')), randomUUID());
       expect(response.status).toBe(202);
     }
-    const refused = await post(token, bodyFor(sub, 'pair-target@example.com'), randomUUID());
+    const refused = await post(token, bodyFor(sub, addr('pair-target')), randomUUID());
     expect(refused.status).toBe(429);
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
   });
@@ -99,21 +106,21 @@ describe('N15 platform quotas', () => {
     const first = await inviter('recipient-a@example.com');
     const second = await inviter('recipient-b@example.com');
     for (let i = 0; i < 3; i += 1) {
-      expect((await post(token, bodyFor(first, 'shared-target@example.com'), randomUUID())).status).toBe(202);
+      expect((await post(token, bodyFor(first, addr('shared-target')), randomUUID())).status).toBe(202);
     }
     for (let i = 0; i < 2; i += 1) {
-      expect((await post(token, bodyFor(second, 'shared-target@example.com'), randomUUID())).status).toBe(202);
+      expect((await post(token, bodyFor(second, addr('shared-target')), randomUUID())).status).toBe(202);
     }
-    const refused = await post(token, bodyFor(second, 'shared-target@example.com'), randomUUID());
+    const refused = await post(token, bodyFor(second, addr('shared-target')), randomUUID());
     expect(refused.status).toBe(429);
   });
 
   it('RED: parallel issues do not overspend the inviter quota', async () => {
     const sub = await inviter('parallel-quota@example.com');
     const outcomes = await Promise.all(Array.from({ length: 10 }, (_, i) =>
-      post(token, bodyFor(sub, `parallel-${i}@example.com`), randomUUID())));
+      post(token, bodyFor(sub, addr(`parallel-${i}`)), randomUUID())));
     expect(outcomes.map((r) => r.status)).toEqual(Array(10).fill(202));
-    const refused = await post(token, bodyFor(sub, 'parallel-10@example.com'), randomUUID());
+    const refused = await post(token, bodyFor(sub, addr('parallel-10')), randomUUID());
     expect(refused.status).toBe(429);
   });
 
@@ -123,9 +130,9 @@ describe('N15 platform quotas', () => {
       VALUES ($1, $2, 99) ON CONFLICT (scope_key) DO UPDATE SET count = 99`,
       [`client-hour:${CLIENT}:${bucket}`, new Date(bucket).toISOString()]);
     const sub = await inviter('client-quota@example.com');
-    const last = await post(token, bodyFor(sub, 'client-99@example.com'), randomUUID());
+    const last = await post(token, bodyFor(sub, addr('client-99')), randomUUID());
     expect(last.status).toBe(202);
-    const refused = await post(token, bodyFor(sub, 'client-100@example.com'), randomUUID());
+    const refused = await post(token, bodyFor(sub, addr('client-100')), randomUUID());
     expect(refused.status).toBe(429);
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
     const keys = await cmQuery<{ scope_key: string }>(`SELECT scope_key FROM public.invite_limits`);

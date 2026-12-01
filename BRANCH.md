@@ -112,7 +112,10 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N14a RED: 6 issue flows witnessed on the unmounted route (all 404).
   - [x] N14b: `cm-invite-store.ts` — receipt decision (copied pure piece), race-safe reserve, supersession with in-transaction mail cancel, invitation + mail job, six audit kinds with inviter actor and client-only detail.
   - [x] N14c: `POST /` handler in the platform router — 415/400 envelope, authority + issue in one retried transaction, 202/409/403/503 mapping. Endpoint run found three wiring faults, all fixed: offer-before-receipt insert with supersede-first (open-offer unique index) plus orphan delete on key race; unknown-subject lock maps to 403; issue suite uses its own client fixture; audit reads `cm_identity_audit_events` like the bootstrap suite. One transient OOM (exit 137) on the unit scope, green on identical re-run. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: unit 60/60, endpoints 12/12, typecheck exit 0, lint exit 0.
-- [ ] **Lot N15 — Four quota reservations with hashed addresses**
+- [x] **Lot N15 — Four quota reservations with hashed addresses**
+  - [x] N15a RED: 5 quota boundaries witnessed without enforcement (all 202).
+  - [x] N15b: deterministic quota fixtures — per-run address nonce, client-bucket reset, N14 file resets its own quotas. RED witnessed without enforcement (all boundaries accept).
+  - [ ] N15c: `cm-invite-quotas.ts` — inviter/hour 10, pair/day 3, recipient/day 5, client/hour 100, SHA-256 address keys, locked reserve with 429 + Retry-After and insert-race retry, wired after the receipt read.
 - [ ] **Lot N16 — Service status with computed expiry**
 - [ ] **Lot N17 — Service revoke with fenced mail job**
 - [ ] **Lot N18 — Claim, fenced send, 20s deadline**
