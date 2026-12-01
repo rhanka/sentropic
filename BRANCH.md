@@ -31,6 +31,8 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - `packages/chat-ui/src/pane/PortfolioPane.svelte`
   - `packages/chat-ui/src/pane/PortfolioPane.svelte.d.ts`
   - `packages/chat-ui/tests/pane-chrome.dom.spec.ts`
+  - `packages/chat-ui/tests/chat-conversation.spec.ts` (BR01-EX2 version string only)
+  - `packages/chat-ui/tests/documents-module.spec.ts` (BR01-EX2 version string only)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
@@ -53,6 +55,7 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
 ## Feedback Loop
 - [ ] BR01-EX1 (Makefile, lot 4): parameterize test-chat-ui-dom with CHAT_UI_DS_PROFILE (current vs legacy DS graph). Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green. Impact: test recipe only. Rollback: revert the recipe hunk.
 - [ ] NOTE tool-locks.json: scripts/ci/tool-locks.json pins the legacy ^0.34.0 DOM graph (resolved 0.34.75). Lot 4 adds the 0.56.0 profile entry plus the Makefile selector under BR01-EX1.
+- [ ] BR01-EX2 (lot 5): packages/chat-ui/tests/chat-conversation.spec.ts plus documents-module.spec.ts, version-string assertions only. Reason: publishable-manifest guard mandates the minor bump for the lot-4 peer change. Impact: title plus assertion per file. Rollback: revert the version strings.
 - [x] RED witnessed on the legacy graph: mostSevereDecision is not a function, ScopePanel renders undefined, no contained backdrop.
 - [ ] NOTE npm 30/11 22:05 confirmed: @sentropic/design-system-svelte 0.56.0 and @sentropic/design-system-vue 0.50.0-next.0 are on npm. Re-verified 01/12 via npm view.
 
@@ -96,13 +99,14 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
     - [ ] `make test-chat-ui-dom SCOPE=tests/chat-widget-pager.dom.spec.ts CHAT_UI_DS_PROFILE=legacy ENV=test-chatui-pane-ui`
     - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
-- [ ] **Lot 5 — Resolve the app matching DS release plus qualify both install roots (145 lines max)**
-  - [ ] RED: extend pane-ds coverage to the ui install root resolving AgentRow plus ScopePanel exports.
-  - [ ] Bump ui/package.json DS minor to the qualified release.
+- [x] **Lot 5 — Resolve the app matching DS release plus qualify both install roots (145 lines max)**
+  - [x] RED: ui root resolved 0.34.71 with no AgentRow or ScopePanel exports (exec probe, uncommitted).
+  - [x] Bump ui/package.json DS minor to the qualified release.
+  - [x] Bump chat-ui to 1.2.0 plus evolve the two version-pinned specs (pack gate mandates bump for lot-4 peer change, BR01-EX2).
   - [ ] Regenerate ui/package-lock.json plus package-lock.json via Make; split by coherent increment if churn breaches budget.
   - [ ] Lot gate:
-    - [ ] `make typecheck-chat-ui ENV=test-chatui-pane-ui`
-    - [ ] `make pack-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make chat-migration-lockfiles ENV=test-chatui-pane-ui`
+    - [ ] `make typecheck-chat-ui pack-chat-ui ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
 - [ ] **Lot 11 — Render the accessible hierarchy plus compact AgentRow (145 lines max)**
   - [ ] RED: add packages/chat-ui/tests/pane-tree.dom.spec.ts (non-leaf selection without expansion, keyboard plus pointer expand, role/count/pin/decision signal, focus restore).
