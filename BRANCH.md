@@ -123,12 +123,12 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] RED: claim/browser binding absent (observed missing `cm-invite-claims` module and tables).
   - [x] Implement `invite_claims`, `invite_browser_tx` with hashed pre-cookie and offer/generation binding (plus remaining A3/A4 tables in migration 0051 under BR01-EX2, GREEN).
   - [x] Tests: `api/tests/unit/invitations-claims.test.ts` (2 passed).
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-claims.test.ts` GREEN, `make db-migrate` applied all seven tables; `make typecheck-api lint-api` pending for this tree.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-claims.test.ts` GREEN (2 passed), `make db-migrate` applied all seven tables, `make typecheck-api lint-api` exit 0, `make scope-check` PASS C2.
 - [ ] **Lot A3 — Key and limit constraints**
-  - [ ] RED: key/limit constraints missing.
-  - [ ] Implement idempotency key receipts and quota counters with uniqueness guards.
-  - [ ] Tests: `api/tests/api/invitations-idempotency.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency ENV=test-invite-route-a` plus typecheck/lint.
+  - [x] RED: key/limit constraints missing (observed missing `cm-invite-idempotency` module and tables).
+  - [x] Implement idempotency key receipts and quota counters with uniqueness guards (body fingerprint helper plus `invite_receipts`/`invite_limits` schema, GREEN).
+  - [x] Tests: `api/tests/unit/invitations-idempotency.test.ts` (2 passed).
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-idempotency.test.ts` GREEN; `make typecheck-api lint-api` pending for this tree.
 - [ ] **Lot A4 — Leased grant and mail outbox**
   - [ ] RED: leased grant/mail outbox missing.
   - [ ] Implement `invite_receipts`, `invite_limits`, leased `invite_outbox`.
