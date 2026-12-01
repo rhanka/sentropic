@@ -229,13 +229,32 @@ export const recordInviteSendResult = async (input: { readonly workerId: string;
 
 const tickWorkerId = randomUUID();
 
-/** One sweep tick: declines unbound-client invitations, then claims up to 20
- * due jobs and sends each after its claim commits, under the send deadline.
- * A missing binding or inviter fails the send through the normal failure path. */
+/** Deletes invitations 30 days after expiry — receipts and mail jobs cascade —
+ * and quota rows two days after their window opened. Returns the deleted counts. */
+export const runInviteRetentionSweep = async (input: { readonly nowMs: number }):
+  Promise<{ readonly invitations: number; readonly quotas: number }> =>
+  withSerializationRetry(() => runCmIdentityWrite(async (tx) => {
+    const query = ((text: string, values: unknown[]) =>
+      tx.hostTransaction.query(text, values)) as InviteQuotaQuery;
+    const offers = await query(
+      `DELETE FROM public.invite_offers WHERE expires_at <= $1 RETURNING id`,
+      [new Date(input.nowMs - 30 * 86_400_000).toISOString()]);
+    const quotas = await query(
+      `DELETE FROM public.invite_limits WHERE window_start <= $1 RETURNING scope_key`,
+      [new Date(input.nowMs - 2 * 86_400_000).toISOString()]);
+    return { invitations: offers.rows.length, quotas: quotas.rows.length };
+  }));
+
+/** One sweep tick: retains, declines unbound-client invitations, then claims
+ * up to 20 due jobs and sends each after its claim commits, under the send
+ * deadline. A missing binding or inviter fails the send through the normal
+ * failure path. */
 export const runInviteDeliveryTick = async (options?: { readonly deadlineMs?: number; readonly limit?: number }):
-  Promise<{ readonly claimed: number; readonly sent: number; readonly declined: number }> => {
+  Promise<{ readonly claimed: number; readonly sent: number; readonly declined: number;
+    readonly retained: { readonly invitations: number; readonly quotas: number } }> => {
   const deadlineMs = options?.deadlineMs ?? INVITE_SEND_DEADLINE_MS;
   const limit = options?.limit ?? INVITE_DELIVERY_BATCH;
+  const retained = await runInviteRetentionSweep({ nowMs: Date.now() });
   const declined = await declineUnboundClientInvitations({ nowMs: Date.now() });
   let claimed = 0;
   let sent = 0;
@@ -251,7 +270,7 @@ export const runInviteDeliveryTick = async (options?: { readonly deadlineMs?: nu
       await recordInviteSendResult({ workerId: tickWorkerId, claim, ok: false, nowMs: Date.now() });
     }
   }
-  return { claimed, sent, declined };
+  return { claimed, sent, declined, retained };
 };
 
 const sendClaimedInvitation = async (claim: InviteJobClaim, deadlineMs: number): Promise<void> => {

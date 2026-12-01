@@ -134,7 +134,9 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N19 — Send-time outcomes with inviter and client rechecks**
   - [x] N19a RED: revoked/expired/granted/demoted/unbound/unrecorded witnesses (claim succeeds where it must settle).
   - [x] N19b: claim-tx recheck under subject lock (dead cancel; demotion/unbind decline + audit) and unbound-client sweep decline; tick runs the sweep first. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 38/38, unit 68/68, typecheck exit 0, lint 0 errors.
-- [ ] **Lot N20 — Retention in the same sweep**
+- [x] **Lot N20 — Retention in the same sweep**
+  - [x] N20a RED: 30-day invitation+receipt+job delete, live-row survival, 2-day quota delete (no function).
+  - [x] N20b: `runInviteRetentionSweep` (cascading deletes, counts) wired first in the tick. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 41/41, unit 68/68, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N21 — Admission decision at creation (bound read, no pool)**
 - [ ] **Lot N22 — Settlement in the composed hook (one merge unit)**
 - [ ] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
