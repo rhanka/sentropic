@@ -1,0 +1,135 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+
+import { app } from '../../src/app';
+import { db } from '../../src/db/client';
+import { serviceClients } from '../../src/db/schema';
+import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
+import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
+import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
+import { createCmTenant } from '../../src/services/identity/cm-tenancy';
+import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
+import { cleanupTestUser, createTestUser } from '../utils/auth-helper';
+import { cmQuery, cmTable } from '../utils/cm-identity-test-store';
+
+const ISSUER = 'http://localhost:9197';
+const RESOURCE = ISSUER;
+const TOKEN_URL = `${ISSUER}/api/v1/oauth/token`;
+const INVITE_URL = `${ISSUER}/api/v1/invitations`;
+const CLIENT = 'test-invite-quotas';
+const SECRET = 'test-invite-quotas-secret-dev-only';
+const TENANT = 'test-invite-quotas-tenant';
+
+const seedClient = async (): Promise<void> => {
+  await db.insert(serviceClients).values({ allowedScopes: ['invitations:issue'], clientId: CLIENT,
+    clientSecretHash: createHash('sha256').update(SECRET).digest('hex'), createdAt: new Date(),
+    displayName: 'Invite Quotas', dpopBoundAccessTokens: false, id: 'test-invite-quotas-client',
+    resourceIndicators: [RESOURCE], revokedAt: null }).onConflictDoNothing();
+};
+
+const mint = async (): Promise<string> => {
+  const response = await app.request(TOKEN_URL, { body: new URLSearchParams(
+    { grant_type: 'client_credentials', resource: RESOURCE, scope: 'invitations:issue' }).toString(),
+    headers: { authorization: `Basic ${Buffer.from(`${CLIENT}:${SECRET}`, 'utf8').toString('base64')}`,
+      'content-type': 'application/x-www-form-urlencoded' }, method: 'POST' });
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { access_token: string }).access_token;
+};
+
+const post = (token: string, body: unknown, key: string) => app.request(INVITE_URL, { body: JSON.stringify(body),
+  headers: { authorization: `Bearer ${token}`, 'idempotency-key': key, 'content-type': 'application/json' }, method: 'POST' });
+
+const ISS = resolveOAuthServiceIssuer(new Request(INVITE_URL));
+const bodyFor = (sub: string, email: string) => ({ email, inviter: { iss: ISS, sub } });
+
+describe('N15 platform quotas', () => {
+  let token: string;
+  const owned: string[] = [];
+
+  beforeEach(async () => {
+    const jwks = createJwksAdapter();
+    if (!(await jwks.getActiveKey())) { try { await jwks.generateAndStoreNewKey({ kid: 'invite-quotas' }); } catch {} }
+    await seedClient();
+    await createCmTenant({ tenantId: TENANT, slug: TENANT, status: 'active' }).catch(() => {});
+    await runCmIdentityWrite((tx) => bindCmServiceClientTenant(tx, CLIENT, TENANT));
+    process.env.INVITE_PRODUCT_BINDINGS_JSON = JSON.stringify([
+      { clientId: CLIENT, entryUrl: 'https://pages.sent-tech.ca/invitations/{id}' }]);
+    token = await mint();
+  });
+
+  afterEach(async () => {
+    delete process.env.INVITE_PRODUCT_BINDINGS_JSON;
+    for (const id of owned.splice(0)) await cleanupTestUser(id).catch(() => {});
+    await db.delete(serviceClients).where(eq(serviceClients.clientId, CLIENT));
+    await cmQuery(`DELETE FROM ${cmTable('cm_service_clients')} WHERE client_id = $1`, [CLIENT]).catch(() => {});
+  });
+
+  const inviter = async (email: string): Promise<string> => {
+    const id = (await createTestUser({ email, role: 'editor', withWorkspace: false })).id;
+    owned.push(id);
+    return id;
+  };
+
+  it('RED: the 11th issue per inviter and hour is refused', async () => {
+    const sub = await inviter('inviter-hour@example.com');
+    for (let i = 0; i < 10; i += 1) {
+      const response = await post(token, bodyFor(sub, `hour-${i}@example.com`), randomUUID());
+      expect(response.status).toBe(202);
+    }
+    const refused = await post(token, bodyFor(sub, 'hour-10@example.com'), randomUUID());
+    expect(refused.status).toBe(429);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('rate_limited');
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('RED: the 4th issue per pair and day is refused', async () => {
+    const sub = await inviter('pair-day@example.com');
+    for (let i = 0; i < 3; i += 1) {
+      const response = await post(token, bodyFor(sub, 'pair-target@example.com'), randomUUID());
+      expect(response.status).toBe(202);
+    }
+    const refused = await post(token, bodyFor(sub, 'pair-target@example.com'), randomUUID());
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('RED: the 6th issue per recipient and day across inviters is refused', async () => {
+    const first = await inviter('recipient-a@example.com');
+    const second = await inviter('recipient-b@example.com');
+    for (let i = 0; i < 3; i += 1) {
+      expect((await post(token, bodyFor(first, 'shared-target@example.com'), randomUUID())).status).toBe(202);
+    }
+    for (let i = 0; i < 2; i += 1) {
+      expect((await post(token, bodyFor(second, 'shared-target@example.com'), randomUUID())).status).toBe(202);
+    }
+    const refused = await post(token, bodyFor(second, 'shared-target@example.com'), randomUUID());
+    expect(refused.status).toBe(429);
+  });
+
+  it('RED: parallel issues do not overspend the inviter quota', async () => {
+    const sub = await inviter('parallel-quota@example.com');
+    const outcomes = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      post(token, bodyFor(sub, `parallel-${i}@example.com`), randomUUID())));
+    expect(outcomes.map((r) => r.status)).toEqual(Array(10).fill(202));
+    const refused = await post(token, bodyFor(sub, 'parallel-10@example.com'), randomUUID());
+    expect(refused.status).toBe(429);
+  });
+
+  it('RED: the 101st issue per client and hour is refused and keys hold no address', async () => {
+    const bucket = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    await cmQuery(`INSERT INTO public.invite_limits (scope_key, window_start, count)
+      VALUES ($1, $2, 99) ON CONFLICT (scope_key) DO UPDATE SET count = 99`,
+      [`client-hour:${CLIENT}:${bucket}`, new Date(bucket).toISOString()]);
+    const sub = await inviter('client-quota@example.com');
+    const last = await post(token, bodyFor(sub, 'client-99@example.com'), randomUUID());
+    expect(last.status).toBe(202);
+    const refused = await post(token, bodyFor(sub, 'client-100@example.com'), randomUUID());
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    const keys = await cmQuery<{ scope_key: string }>(`SELECT scope_key FROM public.invite_limits`);
+    expect(keys.length).toBeGreaterThan(0);
+    for (const { scope_key } of keys) expect(scope_key).not.toContain('@');
+  });
+});
