@@ -75,6 +75,9 @@ export interface PlacementWriterPorts {
   cancelQueuedStarts(portfolioId: string): Promise<void>;
   /**
    * Durably apply one placement command and return the resulting receipt.
+   * The binder MUST enforce expectedRevision atomically: a commit against a
+   * stale revision fails without applying, so concurrent writers settle one
+   * placement effect per portfolio.
    * Queued-start cancellation for Close is owned by the caller
    * (submitPlacement), which runs it on the recorded and the reconciled
    * duplicate paths; a cancel failure surfaces as unavailable so a retry
@@ -133,6 +136,10 @@ export const submitPlacement = async (
     }
     if (!member) return { status: 'not-found' };
   }
+  const revokedLive = ports.revokedRefs;
+  if ((record.assignmentRef && revokedLive.has(record.assignmentRef))
+    || (record.agentRef && revokedLive.has(record.agentRef))) return { status: 'forbidden' };
+  if (!(await ports.isPlacementPermitted(owner, record, submit.op))) return { status: 'forbidden' };
   const seen = await ports.loadReceipt({
     owner,
     nodeId: submit.nodeId,
@@ -172,10 +179,6 @@ export const submitPlacement = async (
   if (record.revision !== submit.expectedRevision) {
     return { status: 'conflict', reason: 'stale-revision', currentRevision: record.revision };
   }
-  const revoked = ports.revokedRefs;
-  if ((record.assignmentRef && revoked.has(record.assignmentRef))
-    || (record.agentRef && revoked.has(record.agentRef))) return { status: 'forbidden' };
-  if (!(await ports.isPlacementPermitted(owner, record, submit.op))) return { status: 'forbidden' };
   const fingerprint = fingerprintPlacement(submit.op, submit.expectedRevision, submit.target);
   let receipt: PlacementReceipt;
   try {
