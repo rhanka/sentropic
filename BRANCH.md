@@ -1,62 +1,31 @@
-# Feature: Invite route Release A (workspace viewer invitation)
+# Feature: Invite route Release A re-cut, PR #1103 (platform custody N1-N9)
 
 ## Objective
-Ship the workspace viewer invitation end to end on Sentropic tier so an admin can invite Cedric, approval governs platform and tenant admission, and mail plus queues bring him back to the granted workspace. Release B (Pages admission) is out of scope.
+Ship PR #1103 as DESIGN r5 Decision 4 lots N1-N9: one migration (0050, four custody tables with database constraints), pure helpers (window/disposition, single mail template, fingerprint), zero package changes. Invitation = approval and the platform contract land in the second PR (N10-N26). Release B (Pages admission) is NOT in scope.
 
 ## Scope / Guardrails
-- Scope limited to workspace invitation route Release A lots A1-A32 (A27 split a-d, 35 lots).
-- One migration max in `api/drizzle/*.sql` (A1).
+- Scope limited to r5 lots N1-N9 (cherry-picked from `feat/invite-route-release-a`, store/route hunks dropped: the session route and store live on the feature branch for W1a/W1b).
+- One migration in `api/drizzle/*.sql` (0050 edited in place; PR unmerged, disposable DBs only).
 - Make-only workflow, no direct Docker commands.
 - Root workspace `~/src/sentropic` is reserved for user dev/UAT (`ENV=dev`) and must remain stable.
-- Branch development must happen in isolated worktree `tmp/invite-route-a` (even for one active branch).
-- Automated test campaigns must run on dedicated environments (`ENV=test-invite-route-a` / `ENV=e2e-invite-route-a`), never on root `dev`.
-- UAT qualification branch/worktree must be commit-identical to the branch under qualification (same HEAD SHA; no extra commits before sign-off). If subtree/sync is used, record source and target SHAs in `BRANCH.md`.
+- Branch development happens in isolated worktree `tmp/invite-route-pr1` on `feat/invite-route-release-a-pr1`.
+- Automated test campaigns run on `ENV=test-invite-route-a`, never on root `dev`.
 - In every `make` command, `ENV=test-invite-route-a` must be passed as the last argument, with `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` every time.
 - All new text in English.
-- Release B (Pages registry, private Pages API, mandates, grants, pages UI) is forbidden in this branch.
+- Release B (Pages admission) is forbidden in this branch.
 - No Python, no secret, no prod or cluster action. No `make clean-all`. No legacy fallback.
-- Mail locale: keep existing French templates in French; new `invitation`, `invite_approval_needed`, `invite_resume` kinds in English per design line 45; flagged in Feedback Loop for owner visibility.
+- Mail locale: single invitation template, French default with `locale: "en"` English variant per Decision 1; existing French templates untouched.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `api/src/db/schema.ts`
   - `api/drizzle/meta/_journal.json`
-  - `api/tests/unit/invitations-*.test.ts`
-  - `api/tests/api/invitations-*.test.ts`
-  - `api/src/routes/namespaces/invitations/**`
-  - `api/src/routes/namespaces/workspaces/**`
-  - `api/src/routes/namespaces/admin-identity.ts`
-  - `api/src/services/identity/cm-invite*.ts`
+  - `api/src/services/identity/cm-invite-rotation.ts`
+  - `api/src/services/identity/cm-invite-idempotency.ts`
+  - `api/src/services/identity/cm-invite-mail.ts`
   - `api/src/services/identity/cm-auth-mail.ts`
-  - `api/src/services/identity/cm-membership.ts`
-  - `api/src/services/identity/cm-transaction.ts`
-  - `api/src/services/identity/cm-proofs.ts`
-  - `api/src/services/identity/cm-registration-context.ts`
-  - `api/src/services/identity/cm-auth-binding.ts`
-  - `api/src/services/identity/cm-session-facade.ts`
-  - `api/src/services/identity/cm-users.ts`
-  - `api/src/services/scw-tem-client.ts`
-  - `api/tests/api/invitations*.ts`
-  - `packages/cluster-mesh/src/identity-contracts/**`
-  - `packages/cluster-mesh/src/identity/custody-crypto.ts`
-  - `packages/cluster-mesh/src/identity/invite-*.ts`
-  - `packages/cluster-mesh/src/identity/auth*.ts`
-  - `packages/cluster-mesh/src/storage/identity/**`
-  - `packages/cluster-mesh/src/hono/workspaces-router.ts`
-  - `packages/cluster-mesh/tests/**/invite*.spec.ts`
-  - `packages/cluster-mesh/tests/storage/postgres.mk`
-  - `apps/auth-idp/idp-app.ts`
-  - `apps/auth-idp/web/src/routes/auth/register/**`
-  - `apps/auth-idp/web/src/routes/invitations/**`
-  - `packages/auth-hono/src/oauth/**`
-  - `packages/auth-ui/src/components/AuthRegister.svelte`
-  - `packages/cluster-mesh/ui/auth-flow.ts`
-  - `ui/src/routes/settings/**`
-  - `ui/src/routes/invitations/**`
-  - `ui/src/routes/neutral/**`
-  - `ui/src/lib/stores/workspaceScope.ts`
-  - `e2e/tests/02-invitations.spec.ts`
+  - `api/tests/unit/invitations-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -64,17 +33,17 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - `plan/NN-BRANCH_*.md` (except this branch file)
   - `deploy/k8s/**`
   - `apps/pages/**`
-  - `packages/**/pages*/**`
+  - `apps/auth-idp/**`
+  - `packages/**` (reverted to main; Release A changes no package)
+  - `api/src/routes/**`, `api/src/app.ts` (session route lives on the feature branch for W1a/W1b)
+  - `api/src/services/identity/cm-invite-store.ts` (rebuilt in N14 on the second PR)
+  - `packages/auth-hono/**`, `packages/auth-ui/**`
+  - `e2e/**`, `ui/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql` (max 1 file)
+  - `api/drizzle/0050_invite_route_a1.sql` (max 1 file, BR02-EX1 only)
+  - `package-lock.json`, `api/package-lock.json`,
+    `packages/cluster-mesh/tests/packaging/fixtures/**` (BR02-EX2 revert to main only)
   - `.github/workflows/**`
-  - `ui/nginx/default.conf`
-  - `packages/cluster-mesh/package.json`
-  - `packages/auth-hono/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md` (BR01-EX4 only)
-  - `package-lock.json` (BR01-EX4 only, version sync)
-  - `api/package-lock.json` (BR01-EX4 only, version sync)
-  - `packages/cluster-mesh/tests/packaging/fixtures/**` (BR01-EX4 only, candidate tuple alignment)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
