@@ -120,7 +120,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N16 — Service status with computed expiry**
   - [x] N16a RED: 4 status flows witnessed on the unmounted route (all 404); N16a runs 111 lines (+1 breach recorded above).
   - [x] N16b: `cm-invite-status.ts` — issuing-client read, computed `expired`, delivery mapping, 300/min read quota; witnesses fixed (expiry backdate preserves the 72h CHECK, read-bucket reset). Gates: unit, typecheck exit 0, lint 0 errors (route unwired, endpoints still RED).
-  - [ ] N16c: `GET /:id` wiring with the shared error envelope.
+  - [x] N16c: `GET /:id` wiring with the shared error envelope. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 21/21, unit 64/64, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N17 — Service revoke with fenced mail job**
 - [ ] **Lot N18 — Claim, fenced send, 20s deadline**
 - [ ] **Lot N19 — Send-time outcomes with inviter and client rechecks**

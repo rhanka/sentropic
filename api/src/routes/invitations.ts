@@ -4,6 +4,7 @@ import { Hono, type Context, type MiddlewareHandler, type Next } from 'hono';
 import { parseInviteProductBindings } from '../services/identity/cm-invite-bindings';
 import { assertPlatformInviterEntitled } from '../services/identity/cm-invite-authority';
 import { issuePlatformInvitation } from '../services/identity/cm-invite-store';
+import { readPlatformInvitation } from '../services/identity/cm-invite-status';
 import { InviteHttpError, parseIdempotencyKey, parseInviteBody } from '../services/identity/cm-invite-validation';
 import { runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
 import { getSentropicOAuthPorts, resolveOAuthServiceIssuer, resolveOAuthServiceResource } from './auth/oauth';
@@ -62,18 +63,51 @@ const requireInviteBinding: MiddlewareHandler = async (c, next) => {
 };
 
 /** Guarded platform router, mounted directly on the app like the builder
- * route, with no namespace registry entry. `POST` lands here in N14; `GET`
- * and `DELETE` follow in N16/N17. */
+ * route, with no namespace registry entry. `POST` landed in N14, `GET` lands
+ * here in N16; `DELETE` follows in N17. */
 export function createProductInvitationsRouter(): Hono {
   const router = new Hono();
   router.use('/*', dispatchPlatform, requireInviteService, requireInviteBinding);
   router.post('/', handlePostInvitation);
+  router.get('/:id', handleGetInvitation);
   return router;
 }
 
-/** `POST R`: idempotent issue with supersession, audited. Authority, receipt,
- * supersession, invitation and mail job commit in one retried transaction
- * (quotas join the same transaction in N15). */
+/** The route error envelope: code from the domain error, `Retry-After` when
+ * the error carries one, `unavailable` for anything unexpected. */
+const inviteErrorResponse = (c: Context, error: unknown): Response => {
+  if (error instanceof InviteHttpError) {
+    const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+    if (error.retryAfterSec !== null) headers['Retry-After'] = String(error.retryAfterSec);
+    return c.json({ error: { code: error.code } }, error.status, headers);
+  }
+  return c.json({ error: { code: 'unavailable' } }, 503, { 'Cache-Control': 'no-store' });
+};
+
+const INVITATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `GET R/{id}`: the issuing client reads its invitation with computed status.
+ * Unknown, malformed and foreign IDs all answer `404 not_found`. */
+async function handleGetInvitation(c: Context): Promise<Response> {
+  try {
+    const invitationId = c.req.param('id');
+    if (invitationId === undefined || !INVITATION_ID.test(invitationId)) {
+      return c.json({ error: { code: 'not_found' } }, 404, { 'Cache-Control': 'no-store' });
+    }
+    const client = (c.get as (key: string) => unknown)('serviceClient') as { clientId: string };
+    const result = await withSerializationRetry(() => runCmIdentityWrite(async (tx) =>
+      readPlatformInvitation({
+        query: (text, values) => tx.hostTransaction.query(text, values),
+      }, { invitationId, clientId: client.clientId, nowMs: Date.now() })));
+    return c.json(result, 200, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    return inviteErrorResponse(c, error);
+  }
+}
+
+/** `POST R`: idempotent issue with supersession, audited. Authority, quotas,
+ * receipt, supersession, invitation and mail job commit in one retried
+ * transaction. */
 async function handlePostInvitation(c: Context): Promise<Response> {
   try {
     if (!c.req.header('content-type')?.includes('application/json')) {
@@ -98,11 +132,6 @@ async function handlePostInvitation(c: Context): Promise<Response> {
     }));
     return c.json(result, 202, { 'Cache-Control': 'no-store' });
   } catch (error) {
-    if (error instanceof InviteHttpError) {
-      const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
-      if (error.retryAfterSec !== null) headers['Retry-After'] = String(error.retryAfterSec);
-      return c.json({ error: { code: error.code } }, error.status, headers);
-    }
-    return c.json({ error: { code: 'unavailable' } }, 503, { 'Cache-Control': 'no-store' });
+    return inviteErrorResponse(c, error);
   }
 }
