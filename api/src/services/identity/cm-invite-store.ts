@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fingerprintInviteBody } from './cm-invite-idempotency';
 import { INVITE_ROTATION_WINDOW_MS } from './cm-invite-rotation';
-import { runCmIdentityWrite, withSerializationRetry } from './cm-transaction';
+import { runCmIdentityWrite, withSerializationRetry, type CmIdentityTransaction } from './cm-transaction';
 
 export const INVITE_TIER = 'sentropic';
 export const INVITE_REGISTRY = 'cm';
@@ -106,6 +106,22 @@ export interface IssueInviteResult {
   readonly expiresAt: string;
 }
 
+export type InviteManagementStatus =
+  | 'queued' | 'held' | 'committing' | 'granted' | 'revoked' | 'expired' | 'declined';
+export type InviteDeliveryState = 'queued' | 'sent' | 'failed' | 'cancelled';
+
+/** Stored queued/held offers read as `expired` once their deadline passes. */
+export const managementStatusOf = (state: string, expiresAtMs: number, nowMs: number): InviteManagementStatus => {
+  if (state === 'queued' || state === 'held') return nowMs > expiresAtMs ? 'expired' : state;
+  if (state === 'committing' || state === 'granted' || state === 'revoked' || state === 'declined') return state;
+  throw new InviteHttpError(503, 'unavailable');
+};
+
+export const deliveryOfOutboxState = (state: string | null): InviteDeliveryState => {
+  if (state === 'sent' || state === 'failed' || state === 'cancelled') return state;
+  return 'queued';
+};
+
 export const issueWorkspaceInvitation = (input: {
   readonly actorSub: string;
   readonly body: ValidInviteIssue;
@@ -183,4 +199,85 @@ export const issueWorkspaceInvitation = (input: {
        VALUES ($1, 'mail', $2, 'invite', $3, 'pending', $4)`,
       [randomUUID(), invitationId, body.email, now]);
     return { invitationId, workspace: body.workspace, status: 'queued' as const, expiresAt };
+  }));
+
+export interface InviteManagementView {
+  readonly invitationId: string;
+  readonly workspace: string;
+  readonly expiresAt: string;
+  readonly status: InviteManagementStatus;
+  readonly delivery: InviteDeliveryState;
+}
+
+interface ManagedOfferRow {
+  readonly id: string;
+  readonly workspace_id: string;
+  readonly issuer_sub: string;
+  readonly expires_at: string;
+  readonly state: string;
+}
+
+/** Original issuer with current authority, or a current target admin. Otherwise 404. */
+const assertManagementAccess = async (
+  tx: CmIdentityTransaction,
+  actorSub: string,
+  offer: ManagedOfferRow,
+): Promise<void> => {
+  const account = await tx.stores.accounts.findAccount(actorSub);
+  if (!account || account.accountStatus !== 'active') throw new InviteHttpError(404, 'not_found');
+  const member = await tx.stores.workspaceMembers.findWorkspaceMember(offer.workspace_id, actorSub);
+  if (!member || member.role !== 'admin') throw new InviteHttpError(404, 'not_found');
+};
+
+const quotaQuery = (tx: CmIdentityTransaction) =>
+  (text: string, values: unknown[]) =>
+    tx.hostTransaction.query(text, values) as Promise<{ rows: Array<{ window_start: string; count: number }> }>;
+
+export const getInviteManagement = (input: {
+  readonly actorSub: string;
+  readonly invitationId: string;
+  readonly nowMs: number;
+}): Promise<InviteManagementView> =>
+  withSerializationRetry(() => runCmIdentityWrite(async tx => {
+    const { actorSub, invitationId, nowMs } = input;
+    if (!UUID.test(actorSub) || !UUID.test(invitationId)) throw new InviteHttpError(404, 'not_found');
+    const minuteStart = Math.floor(nowMs / 60_000) * 60_000;
+    await reserveInviteQuota(quotaQuery(tx), `mstatus:${actorSub}:min:${new Date(minuteStart).toISOString()}`,
+      minuteStart, minuteStart + 60_000, 60, nowMs);
+    const offer = await tx.hostTransaction.query<ManagedOfferRow>(
+      'SELECT id, workspace_id, issuer_sub, expires_at, state FROM public.invite_offers WHERE id = $1', [invitationId]);
+    if (!offer.rows[0]) throw new InviteHttpError(404, 'not_found');
+    await assertManagementAccess(tx, actorSub, offer.rows[0]);
+    const outbox = await tx.hostTransaction.query<{ state: string }>(
+      `SELECT state FROM public.invite_outbox WHERE offer_id = $1 AND kind = 'mail' AND stage = 'invite'
+       ORDER BY next_attempt_at DESC LIMIT 1`, [invitationId]);
+    const expiresAtMs = new Date(offer.rows[0].expires_at).getTime();
+    return { invitationId: offer.rows[0].id, workspace: offer.rows[0].workspace_id,
+      expiresAt: new Date(offer.rows[0].expires_at).toISOString(),
+      status: managementStatusOf(offer.rows[0].state, expiresAtMs, nowMs),
+      delivery: deliveryOfOutboxState(outbox.rows[0]?.state ?? null) };
+  }));
+
+export const revokeInviteOffer = (input: {
+  readonly actorSub: string;
+  readonly invitationId: string;
+  readonly nowMs: number;
+}): Promise<void> =>
+  withSerializationRetry(() => runCmIdentityWrite(async tx => {
+    const { actorSub, invitationId, nowMs } = input;
+    if (!UUID.test(actorSub) || !UUID.test(invitationId)) throw new InviteHttpError(404, 'not_found');
+    const hourStart = hourBucketStart(nowMs);
+    await reserveInviteQuota(quotaQuery(tx), `mrevoke:${actorSub}:hour:${new Date(hourStart).toISOString()}`,
+      hourStart, hourStart + HOUR_MS, 20, nowMs);
+    const offer = await tx.hostTransaction.query<ManagedOfferRow>(
+      `SELECT id, workspace_id, issuer_sub, expires_at, state FROM public.invite_offers
+       WHERE id = $1 FOR UPDATE`, [invitationId]);
+    if (!offer.rows[0]) throw new InviteHttpError(404, 'not_found');
+    await assertManagementAccess(tx, actorSub, offer.rows[0]);
+    const state = offer.rows[0].state;
+    if (state === 'committing' || state === 'granted') throw new InviteHttpError(409, 'grant_committed');
+    if (state === 'revoked' || state === 'declined') return;
+    await tx.hostTransaction.query(`UPDATE public.invite_offers SET state = 'revoked' WHERE id = $1`, [invitationId]);
+    await tx.hostTransaction.query(
+      `UPDATE public.invite_outbox SET state = 'cancelled' WHERE offer_id = $1 AND state = 'pending'`, [invitationId]);
   }));
