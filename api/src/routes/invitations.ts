@@ -2,6 +2,10 @@ import { createRequireServiceAuth, type ServiceAuthPorts } from '@sentropic/mcp-
 import { Hono, type Context, type MiddlewareHandler, type Next } from 'hono';
 
 import { parseInviteProductBindings } from '../services/identity/cm-invite-bindings';
+import { assertPlatformInviterEntitled } from '../services/identity/cm-invite-authority';
+import { issuePlatformInvitation } from '../services/identity/cm-invite-store';
+import { InviteHttpError, parseIdempotencyKey, parseInviteBody } from '../services/identity/cm-invite-validation';
+import { runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
 import { getSentropicOAuthPorts, resolveOAuthServiceIssuer, resolveOAuthServiceResource } from './auth/oauth';
 
 /** Product scope a Pages server needs to invite. */
@@ -58,10 +62,47 @@ const requireInviteBinding: MiddlewareHandler = async (c, next) => {
 };
 
 /** Guarded platform router, mounted directly on the app like the builder
- * route, with no namespace registry entry. No method handler lands here until
- * N14/N16/N17, so the guard refusals above are the whole N11 surface. */
+ * route, with no namespace registry entry. `POST` lands here in N14; `GET`
+ * and `DELETE` follow in N16/N17. */
 export function createProductInvitationsRouter(): Hono {
   const router = new Hono();
   router.use('/*', dispatchPlatform, requireInviteService, requireInviteBinding);
+  router.post('/', handlePostInvitation);
   return router;
+}
+
+/** `POST R`: idempotent issue with supersession, audited. Authority, receipt,
+ * supersession, invitation and mail job commit in one retried transaction
+ * (quotas join the same transaction in N15). */
+async function handlePostInvitation(c: Context): Promise<Response> {
+  try {
+    if (!c.req.header('content-type')?.includes('application/json')) {
+      return c.json({ error: { code: 'unsupported_media_type' } }, 415, { 'Cache-Control': 'no-store' });
+    }
+    const raw = await c.req.json().catch(() => null);
+    const issuer = resolveOAuthServiceIssuer(c.req.raw);
+    const body = parseInviteBody(raw, issuer);
+    const idemKey = parseIdempotencyKey(c.req.header('idempotency-key'));
+    const client = (c.get as (key: string) => unknown)('serviceClient') as { clientId: string };
+    const result = await withSerializationRetry(() => runCmIdentityWrite(async (tx) => {
+      const { accountId } = await assertPlatformInviterEntitled({
+        lockSubject: (id) => tx.lockSubject(id),
+        findAccount: (id) => tx.stores.accounts.findAccount(id),
+        findProfile: (id) => tx.custody.profiles.find(id),
+      }, { iss: body.inviterIss, sub: body.inviterSub }, issuer);
+      return issuePlatformInvitation({
+        query: (text, values) => tx.hostTransaction.query(text, values),
+        appendAudit: (event) => tx.stores.audit.append(event),
+      }, { issuerIss: issuer, issuerSub: accountId, clientId: client.clientId,
+        email: body.email, locale: body.locale, idemKey, nowMs: Date.now() });
+    }));
+    return c.json(result, 202, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    if (error instanceof InviteHttpError) {
+      const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+      if (error.retryAfterSec !== null) headers['Retry-After'] = String(error.retryAfterSec);
+      return c.json({ error: { code: error.code } }, error.status, headers);
+    }
+    return c.json({ error: { code: 'unavailable' } }, 503, { 'Cache-Control': 'no-store' });
+  }
 }

@@ -10,7 +10,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - Root workspace `~/src/sentropic` is reserved for user dev/UAT (`ENV=dev`) and must remain stable.
 - Branch development happens in isolated worktree `tmp/invite-route-b` on `feat/invite-route-platform`.
 - Automated test campaigns run on `ENV=test-invite-route-a`, never on root `dev`.
-- In every `make` command, `ENV=test-invite-route-a` must be passed as the last argument, with `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` every time.
+- In every `make` command, `ENV=test-invite-route-b` must be passed as the last argument, with `API_PORT=9799 UI_PORT=5999 MAILDEV_UI_PORT=1899` every time.
 - All new text in English.
 - Release B and workspace lots W1a-W6 are forbidden in this branch.
 - No Python, no secret, no prod or cluster action. No `make clean-all`. No legacy fallback.
@@ -31,6 +31,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - `api/src/services/identity/cm-auth-workspace.ts`
   - `api/src/services/scw-tem-client.ts`
   - `api/src/routes/namespaces/invitations/**`
+  - `api/src/routes/invitations.ts` (platform router, direct mount like the builder route per Decision 3; N11/N14/N16/N17 handlers)
   - `api/src/services/auth/service-client-provisioning.ts`
   - `api/src/app.ts` (mount registration only: import plus one route entry, like the builder route)
   - `api/tests/unit/invitations-*.test.ts`
@@ -88,7 +89,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot 0 — Baseline**
   - [x] Read `rules/MASTER.md`, design r5 and REVIEW-r5.
   - [x] Worktree `tmp/invite-route-b` on `feat/invite-route-platform` from `origin/main`.
-  - [x] Ports `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` with `ENV=test-invite-route-a` last on every make call.
+  - [x] Ports `API_PORT=9799 UI_PORT=5999 MAILDEV_UI_PORT=1899` with `ENV=test-invite-route-b` last on every make call.
   - [x] Scope boundaries listed; no exception needed yet (N25 decided at N25 time).
 - [x] **Lot N10 — Product binding parser and env key**
   - [x] RED: well-formed entry unbound, malformed entries bind (module missing, import error).
@@ -110,6 +111,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N14 — Idempotent issue with supersession (names audit kinds)**
   - [x] N14a RED: 6 issue flows witnessed on the unmounted route (all 404).
   - [x] N14b: `cm-invite-store.ts` — receipt decision (copied pure piece), race-safe reserve, supersession with in-transaction mail cancel, invitation + mail job, six audit kinds with inviter actor and client-only detail.
+  - [x] N14c: `POST /` handler in the platform router — 415/400 envelope, authority + issue in one retried transaction, 202/409/403/503 mapping. Endpoint run found three wiring faults, all fixed: offer-before-receipt insert with supersede-first (open-offer unique index) plus orphan delete on key race; unknown-subject lock maps to 403; issue suite uses its own client fixture; audit reads `cm_identity_audit_events` like the bootstrap suite. One transient OOM (exit 137) on the unit scope, green on identical re-run. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: unit 60/60, endpoints 12/12, typecheck exit 0, lint exit 0.
 - [ ] **Lot N15 — Four quota reservations with hashed addresses**
 - [ ] **Lot N16 — Service status with computed expiry**
 - [ ] **Lot N17 — Service revoke with fenced mail job**
