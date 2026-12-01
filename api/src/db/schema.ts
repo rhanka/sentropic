@@ -170,7 +170,9 @@ export const magicLinkContinuations = pgTable('magic_link_continuations', {
 
 // Release A re-cut N7 (BR02-EX1): platform invitation custody. The r5
 // vocabularies, mailbox rule, nullability, grant and expiry checks live in
-// migration 0050; drizzle keeps plain indexes here.
+// migration 0050. The index declarations below mirror that migration: the
+// email index is partial on queued rows, and the open-offer key is the unique
+// coalesce form over registry, inviter, workspace and address.
 export const inviteOffers = pgTable('invite_offers', {
   id: text('id').primaryKey(),
   registry: text('registry').notNull(),
@@ -187,7 +189,17 @@ export const inviteOffers = pgTable('invite_offers', {
   enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 }, (table) => ({
-  emailIdx: index('invite_offers_email_idx').on(table.email),
+  emailIdx: index('invite_offers_email_idx')
+    .on(table.email)
+    .where(sql`${table.state} = 'queued'`),
+  openOfferIdx: uniqueIndex('invite_offers_open_offer_idx')
+    .on(
+      table.registry,
+      table.issuerSub,
+      sql`COALESCE(${table.workspaceId}, '')`,
+      table.email,
+    )
+    .where(sql`${table.state} = 'queued'`),
   expiresAtIdx: index('invite_offers_expires_at_idx').on(table.expiresAt),
 }));
 
@@ -203,7 +215,8 @@ export const inviteReceipts = pgTable('invite_receipts', {
   bodyHash: text('body_hash').notNull(),
   decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
-  inviterKeyIdx: index('invite_receipts_inviter_key_idx').on(table.issuerIss, table.issuerSub, table.idemKey),
+  // Unique inviter/key pair mirroring migration 0050.
+  inviterKeyIdx: uniqueIndex('invite_receipts_inviter_key_idx').on(table.issuerIss, table.issuerSub, table.idemKey),
 }));
 
 // Release A re-cut N9 (BR02-EX1): one fenced mail job per invitation with
