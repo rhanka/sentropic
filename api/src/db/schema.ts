@@ -168,6 +168,42 @@ export const magicLinkContinuations = pgTable('magic_link_continuations', {
   expiresAtIdx: index('magic_link_continuations_expires_at_idx').on(table.expiresAt),
 }));
 
+// Release A lot A1 (BR01-EX1): invite offers linked to the existing digest
+// invitations, plus one proof row per digest. Additive: existing tables are
+// untouched and unlinked digests keep their registration path.
+export const inviteOffers = pgTable('invite_offers', {
+  id: text('id').primaryKey(),
+  tier: text('tier').notNull(),
+  registry: text('registry').notNull(),
+  email: text('email').notNull(),
+  issuerIss: text('issuer_iss').notNull(),
+  issuerSub: text('issuer_sub').notNull(),
+  tenantId: text('tenant_id'),
+  workspaceId: text('workspace_id'),
+  pageId: text('page_id'),
+  role: text('role').notNull(),
+  client: text('client').notNull(),
+  proofGeneration: integer('proof_generation').notNull().default(1),
+  state: text('state').notNull().default('queued'),
+  enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  // The partial-unique form (open states only) is enforced by migration
+  // 0050; drizzle keeps the plain composite index here.
+  openTargetIdx: index('invite_offers_open_target_idx').on(table.tier, table.registry, table.workspaceId, table.email),
+  expiresAtIdx: index('invite_offers_expires_at_idx').on(table.expiresAt),
+}));
+
+export const inviteProofs = pgTable('invite_proofs', {
+  digestId: text('digest_id').primaryKey(),
+  offerId: text('offer_id').notNull().references(() => inviteOffers.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  offerIdIdx: index('invite_proofs_offer_id_idx').on(table.offerId),
+}));
+
 export const oauthClients = pgTable('oauth_clients', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().unique(),

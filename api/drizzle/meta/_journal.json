@@ -323,6 +323,13 @@
       "when": 1794000000000,
       "tag": "0049_oauth_clients_magic_link_sign_in",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1794750000000,
+      "tag": "0050_invite_route_a1",
+      "breakpoints": true
     }
   ]
 }
