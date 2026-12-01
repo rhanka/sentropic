@@ -242,17 +242,24 @@ export const createPaneNamespaceModule = (
       } catch {
         return context.json({ error: 'pane_invalid_answer' }, 400);
       }
+      if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+        return context.json({ error: 'pane_invalid_answer' }, 400);
+      }
       const body = payload as Record<string, unknown>;
+      const authority = body['authority'];
       const option = body['option'];
       const expectedRevision = body['expectedRevision'];
       const opId = body['opId'];
-      if (typeof option !== 'string' || option.length === 0
+      if (typeof authority !== 'string' || authority.length === 0
+        || typeof option !== 'string' || option.length === 0
         || typeof expectedRevision !== 'string' || expectedRevision.length === 0
         || typeof opId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(opId)) {
         return context.json({ error: 'pane_invalid_answer' }, 400);
       }
       const ports = options.treePorts ?? defaultTreePorts(owner.sub);
       const result = await submitAnswer(owner, {
+        nodeId: context.req.param('nodeId'),
+        authority,
         decisionRef: context.req.param('decisionRef'),
         option,
         expectedRevision,
@@ -260,6 +267,8 @@ export const createPaneNamespaceModule = (
       }, {
         ...answerPorts,
         isTenantAuthorized: (candidate, tenantId) => deps.isTenantAuthorized(candidate, tenantId),
+        isMemberAuthorized: (candidate, tenantId, workspaceId) =>
+          ports.isMemberAuthorized(tenantId, workspaceId),
         revokedRefs: ports.revokedRefs,
       });
       switch (result.status) {
