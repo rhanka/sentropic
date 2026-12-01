@@ -467,7 +467,7 @@ test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane'
   const root = new URL('../../', import.meta.url);
   const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
   const vite8 = Object.entries(tools).filter(([, profile]) => profile.manifest?.dependencies?.vite === '8.0.16');
-  assert.equal(vite8.length, 2, 'exactly two vite 8 DOM profiles');
+  assert.equal(vite8.length, 3, 'exactly three vite 8 DOM profiles (BR01-EX4: two ^0.34.0 plus the 0.56.0 pane graph)');
   const pins = new Set();
   for (const [key, profile] of vite8) {
     const pinned = profile.manifest?.dependencies?.esbuild;
