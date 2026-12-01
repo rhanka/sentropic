@@ -72,7 +72,7 @@
     </PanelSection>
   </PanelStack>
 {/snippet}
-{#snippet footer()}
+{#snippet paneFooter()}
   <div role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Redimensionner la zone d'activité"
     aria-valuemin={PANE_SPLIT_MIN} aria-valuemax={PANE_SPLIT_MAX} aria-valuenow={split} class="paneSplit"
     onkeydown={onSplitKeyDown} onpointerdown={onSplitPointerDown} onpointermove={onSplitPointerMove} onpointerup={onSplitPointerUp} onpointercancel={onSplitPointerUp}></div>
@@ -91,7 +91,7 @@
             {@render chrome()}
           {/snippet}
           {#snippet footer()}
-            {@render footer()}
+            {@render paneFooter()}
           {/snippet}
         </NavShell>
       {/snippet}
@@ -104,7 +104,7 @@
         {@render chrome()}
       {/snippet}
       {#snippet footer()}
-        {@render footer()}
+        {@render paneFooter()}
       {/snippet}
     </NavShell>
   </div>
