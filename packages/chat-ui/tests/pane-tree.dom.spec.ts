@@ -34,7 +34,7 @@ describe('PaneTree', () => {
     expect(rowA?.textContent).toContain('Attendue');
     expect(screen.getByLabelText('Pinned agent-b')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'opendb' }).getAttribute('aria-current')).toBe('true');
-    const titleEls = [...view.container.querySelectorAll('.st-agentRow__name[title]')];
+    const titleEls = [...view.container.querySelectorAll('[data-row] [title]')];
     expect(titleEls.some((el) => el.getAttribute('title')?.length === 80)).toBe(true);
   });
   it('expands with pointer and keyboard while keeping a visible focus target', async () => {
