@@ -17,6 +17,9 @@ import { getWebAuthnConfig } from '../../src/services/webauthn-config';
 import { cleanupTestUser, createTestUser, generateTestVerificationToken } from '../utils/auth-helper';
 import { createSyntheticPasskey } from '../utils/synthetic-passkey';
 import { cmQuery, cmTable, cmDeleteForUsers } from '../utils/cm-identity-test-store';
+import { runCmIdentityRead, runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
+import { afterCmUserCreated } from '../../src/services/identity/cm-invite-settlement';
+import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 
 const BASE = resolveOAuthServiceIssuer();
 const TOKEN_URL = `${BASE}/api/v1/oauth/token`;
@@ -169,5 +172,78 @@ describe('N22 invitation settlement at creation', () => {
       `SELECT id FROM public.workspaces WHERE owner_user_id = $1 AND type = 'neutral'`, [user!.id]);
     expect(rows.length).toBeGreaterThan(0);
     owned.push(user!.id);
+  });
+
+  it('RED: a revoked invitation aborts the settlement instead of approving', async () => {
+    const sub = await inviter(`owner-abort-${RUN}@example.com`);
+    const email = `abort-${RUN}@example.com`;
+    const invitationId = await issue(sub, email);
+    expect((await register(email)).status).toBe(200);
+    const user = (await findCmUserByEmail(email))!;
+    await cmQuery(`UPDATE public.invite_offers SET state = 'revoked' WHERE id = $1`, [invitationId]);
+    const before = await kindsFor(invitationId);
+    const error = await runCmIdentityWrite((tx) => afterCmUserCreated(user, tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((error as IdentityCustodyErrorV1).code).toBe('identity_record_conflict');
+    expect(await offerStateOf(invitationId)).toBe('revoked');
+    expect(await kindsFor(invitationId)).toEqual(before);
+    owned.push(user.id);
+  });
+
+  it('RED: a demoted inviter aborts the settlement', async () => {
+    const sub = await inviter(`owner-abort2-${RUN}@example.com`);
+    const email = `abort2-${RUN}@example.com`;
+    const invitationId = await issue(sub, email);
+    expect((await register(email)).status).toBe(200);
+    const user = (await findCmUserByEmail(email))!;
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET global_role = 'guest' WHERE user_id = $1`,
+      [sub]);
+    const before = await kindsFor(invitationId);
+    const error = await runCmIdentityWrite((tx) => afterCmUserCreated(user, tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((error as IdentityCustodyErrorV1).code).toBe('identity_record_conflict');
+    expect(await kindsFor(invitationId)).toEqual(before);
+    owned.push(user.id);
+  });
+
+  it('RED: an unverified address aborts the settlement', async () => {
+    const sub = await inviter(`owner-abort3-${RUN}@example.com`);
+    const email = `abort3-${RUN}@example.com`;
+    await issue(sub, email);
+    expect((await register(email)).status).toBe(200);
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET account_status = 'active' WHERE user_id = $1`,
+      [sub]);
+    const stale = (await findCmUserByEmail(email))!;
+    await cmQuery(`UPDATE "cm_identity"."identity_account_profiles" SET email_verified = false WHERE user_id = $1`,
+      [stale.id]);
+    const user = (await findCmUserByEmail(email))!;
+    const error = await runCmIdentityWrite((tx) => afterCmUserCreated(user, tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((error as IdentityCustodyErrorV1).code).toBe('identity_record_conflict');
+    owned.push(user.id);
+  });
+
+  it('RED: a non-guest active account aborts the settlement', async () => {
+    const sub = await inviter(`owner-abort4-${RUN}@example.com`);
+    const email = `abort4-${RUN}@example.com`;
+    await issue(sub, email);
+    expect((await register(email)).status).toBe(200);
+    const created = (await findCmUserByEmail(email))!;
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET global_role = 'editor' WHERE user_id = $1`,
+      [created.id]);
+    const user = (await findCmUserByEmail(email))!;
+    const error = await runCmIdentityWrite((tx) => afterCmUserCreated(user, tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((error as IdentityCustodyErrorV1).code).toBe('identity_record_conflict');
+    owned.push(user.id);
+  });
+
+  it('RED: settlement without a bound write transaction throws instead of reading through the pool', async () => {
+    const user = { id: 'ghost-subject', email: `ghost-${RUN}@example.com`, accountStatus: 'active',
+      emailVerified: true, role: 'guest', displayName: null, approvalDueAt: null,
+      createdAt: new Date(), updatedAt: new Date() };
+    const error = await runCmIdentityRead((tx) => afterCmUserCreated(user as never, tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((error as IdentityCustodyErrorV1).code).toBe('identity_transaction_unbound');
   });
 });
