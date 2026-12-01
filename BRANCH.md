@@ -80,7 +80,7 @@ Apply the owner 30 % rule to the chat-ui portfolio pane: Decisions/Tracking zone
   - [ ] `C/src/pane/split.ts`: constants 30/20/50, clamp, pointer fraction, localStorage load/save with safe fallback.
   - [ ] `C/src/pane/PortfolioPane.svelte` + `.d.ts`: separator with role/aria/keyboard/pointer, `--pane-split` root property, stylesheet height with clamp and 30 fallback, clean separator with no overflow.
   - [ ] Lot gate: `make test-chat-ui ENV=test-chatui-pane-resize`, `make test-chat-ui-dom SCOPE=tests/pane-chrome.dom.spec.ts ENV=test-chatui-pane-resize`, `make typecheck-chat-ui ENV=test-chatui-pane-resize`.
-- [ ] **Lot 3 — GREEN Tracking grouping**
+- [x] **Lot 3 — GREEN Tracking grouping**
   - [ ] `C/src/pane/PaneActivity.svelte`: open tracks to ScopePanel, finished under expandable `N faits ou annulés` with DS Badge state tint.
   - [ ] Lot gate: `make test-chat-ui-dom SCOPE=tests/pane-activity.dom.spec.ts ENV=test-chatui-pane-resize`.
 - [ ] **Lot 4 — GREEN role and tint**
