@@ -7,8 +7,8 @@
   // relying party with an authorization code.
   let message = $derived(
     ($locale ?? 'fr').startsWith('fr')
-      ? 'Vous êtes connecté à Sentropic ID.'
-      : 'You are signed in to Sentropic ID.',
+      ? 'Vous êtes connecté à Sentropic Auth.'
+      : 'You are signed in to Sentropic Auth.',
   );
 </script>
 
