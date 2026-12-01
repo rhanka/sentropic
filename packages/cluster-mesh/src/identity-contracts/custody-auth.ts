@@ -10,10 +10,7 @@ import type { ServiceTenantEnrollmentSourceV1 } from './service-tenancy.js';
 
 export type IdentityDeferredMailV1 =
   | { readonly kind: 'code'; readonly email: string; readonly code: string; readonly expiresAt: string }
-  | { readonly kind: 'magic_link'; readonly email: string; readonly token: string; readonly expiresAt: string; readonly url: string }
-  | { readonly kind: 'invitation'; readonly email: string; readonly target: string; readonly role: string; readonly expiresAt: string; readonly url: string }
-  | { readonly kind: 'invite_approval_needed'; readonly email: string; readonly scope: 'account' | 'tenant'; readonly subject: string; readonly tenantId: string | null; readonly heldUntil: string; readonly url: string }
-  | { readonly kind: 'invite_resume'; readonly email: string; readonly stage: string; readonly url: string };
+  | { readonly kind: 'magic_link'; readonly email: string; readonly token: string; readonly expiresAt: string; readonly url: string };
 export type IdentityAuthAccountPolicyV1 = Pick<AuthHonoAccountPolicyPort, 'normalizeEmail' | 'deriveDisplayName' | 'resolveUserVerification' | 'roleForNewUser' | 'statusForNewUser'>;
 export interface IdentityAuthBusinessHooksV1<H> {
   afterUserCreated(user: AuthHonoUserRecord, tx: IdentityTransactionV1<H>): Promise<void>;
