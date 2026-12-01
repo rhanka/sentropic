@@ -229,6 +229,29 @@ export const inviteBrowserTx = pgTable('invite_browser_tx', {
   expiresAtIdx: index('invite_browser_tx_expires_at_idx').on(table.expiresAt),
 }));
 
+// Release A lot A3: idempotency receipts keyed by
+// (tier,registry,issuer iss/sub,POST key) and quota counters per scope.
+export const inviteReceipts = pgTable('invite_receipts', {
+  id: text('id').primaryKey(),
+  tier: text('tier').notNull(),
+  registry: text('registry').notNull(),
+  issuerIss: text('issuer_iss').notNull(),
+  issuerSub: text('issuer_sub').notNull(),
+  idemKey: text('idem_key').notNull(),
+  bodyHash: text('body_hash').notNull(),
+  status: text('status').notNull(),
+  decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  // The unique form is enforced by migration 0051; drizzle keeps the plain index.
+  keyIdx: index('invite_receipts_key_idx').on(table.tier, table.registry, table.issuerIss, table.issuerSub, table.idemKey),
+}));
+
+export const inviteLimits = pgTable('invite_limits', {
+  scopeKey: text('scope_key').primaryKey(),
+  windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+  count: integer('count').notNull().default(0),
+});
+
 export const oauthClients = pgTable('oauth_clients', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().unique(),
