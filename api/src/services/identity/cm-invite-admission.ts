@@ -18,6 +18,15 @@ export interface InviteAdmission {
   readonly approvalDueAt: null;
 }
 
+export interface OpenInviteInvitation {
+  readonly offerId: string;
+  readonly issuerIss: string;
+  readonly issuerSub: string;
+  readonly clientId: string;
+  readonly expiresAtMs: number;
+  readonly enqueuedAtMs: number;
+}
+
 const byTransaction = new WeakMap<object, Map<string, Promise<InviteAdmission | null>>>();
 
 /** Shared admission decision for one address in the creation transaction. */
@@ -42,32 +51,58 @@ const isGone = (error: unknown): boolean =>
   error instanceof IdentityNotFoundError
   || (error instanceof IdentityCustodyErrorV1 && error.code === 'identity_subject_retired');
 
-const readInviteAdmission = async (tx: CmIdentityTransaction, email: string): Promise<InviteAdmission | null> => {
-  await tx.lockEmail(email);
-  const expectedIss = resolveOAuthServiceIssuer();
-  const open = await tx.hostTransaction.query(
-    `SELECT issuer_iss, issuer_sub FROM public.invite_offers
+/** Locks the address and returns its normalized form. */
+export const lockInviteAddress = async (tx: CmIdentityTransaction, email: string): Promise<string> => {
+  const normalized = email.trim().toLowerCase();
+  await tx.lockEmail(normalized);
+  return normalized;
+};
+
+/** Open platform invitations for one address, locked for update. */
+export const listOpenInviteInvitations = async (tx: CmIdentityTransaction, email: string):
+  Promise<OpenInviteInvitation[]> => {
+  const found = await tx.hostTransaction.query(
+    `SELECT id, issuer_iss, issuer_sub, client, expires_at, enqueued_at FROM public.invite_offers
      WHERE registry = 'platform' AND email = $1 AND state = 'queued' AND consumed_by IS NULL AND expires_at > now()
-     FOR UPDATE`,
+     ORDER BY enqueued_at, id FOR UPDATE`,
     [email]);
-  const inviters = [...new Set(open.rows.map((row) => String(row.issuer_sub)))].sort();
+  return found.rows.map((row) => ({ offerId: String(row.id), issuerIss: String(row.issuer_iss),
+    issuerSub: String(row.issuer_sub), clientId: String(row.client),
+    expiresAtMs: new Date(String(row.expires_at)).getTime(),
+    enqueuedAtMs: new Date(String(row.enqueued_at)).getTime() }));
+};
+
+/** Live entitlement of one inviter: the account exists first (so a missing or
+ * retired inviter never fails the sign-up), then the subject is locked and
+ * reread with its custody profile. */
+export const isInviteInviterEntitled = async (tx: CmIdentityTransaction, expectedIss: string,
+  issuerIss: string, issuerSub: string): Promise<boolean> => {
+  if (issuerIss !== expectedIss) return false;
+  const account = await tx.stores.accounts.findAccount(issuerSub);
+  if (!account) return false;
+  try {
+    await tx.lockSubject(issuerSub);
+  } catch (error) {
+    if (isGone(error)) return false;
+    throw error;
+  }
+  const current = await tx.stores.accounts.findAccount(issuerSub);
+  const profile = await tx.custody.profiles.find(issuerSub);
+  if (!current || current.accountStatus !== 'active' || !profile || profile.emailVerified !== true) return false;
+  return current.globalRole === 'editor' || current.globalRole === 'admin_org'
+    || current.globalRole === 'admin_app';
+};
+
+const readInviteAdmission = async (tx: CmIdentityTransaction, email: string): Promise<InviteAdmission | null> => {
+  const address = await lockInviteAddress(tx, email);
+  const expectedIss = resolveOAuthServiceIssuer();
+  const open = await listOpenInviteInvitations(tx, address);
+  const inviters = [...new Set(open.map((row) => row.issuerSub))].sort();
   for (const issuerSub of inviters) {
-    const account = await tx.stores.accounts.findAccount(issuerSub);
-    if (!account) continue;
-    try {
-      await tx.lockSubject(issuerSub);
-    } catch (error) {
-      if (isGone(error)) continue;
-      throw error;
+    const row = open.find((candidate) => candidate.issuerSub === issuerSub);
+    if (row && await isInviteInviterEntitled(tx, expectedIss, row.issuerIss, issuerSub)) {
+      return { role: 'guest', accountStatus: 'active', approvalDueAt: null };
     }
-    const current = await tx.stores.accounts.findAccount(issuerSub);
-    const profile = await tx.custody.profiles.find(issuerSub);
-    const row = open.rows.find((candidate) => String(candidate.issuer_sub) === issuerSub);
-    if (String(row?.issuer_iss) !== expectedIss) continue;
-    if (!current || current.accountStatus !== 'active' || !profile || profile.emailVerified !== true) continue;
-    if (current.globalRole !== 'editor' && current.globalRole !== 'admin_org'
-      && current.globalRole !== 'admin_app') continue;
-    return { role: 'guest', accountStatus: 'active', approvalDueAt: null };
   }
   return null;
 };
