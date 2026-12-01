@@ -115,11 +115,11 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
     - [ ] `make test-chat-ui-dom SCOPE=tests/pane-tree.dom.spec.ts ENV=test-chatui-pane-ui`
     - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
-- [ ] **Lot 12 — Bind ScopePanel plus inline choice (135 lines max)**
-  - [ ] RED: add packages/chat-ui/tests/pane-activity.dom.spec.ts (tab control, inline choice plus dossier link, empty/error feedback, focus after answer).
-  - [ ] Add packages/chat-ui/src/pane/PaneActivity.svelte.
-  - [ ] Lot gate:
-    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-activity.dom.spec.ts ENV=test-chatui-pane-ui`
+- [x] **Lot 12 — Bind ScopePanel plus inline choice (135 lines max)**
+  - [x] RED: add packages/chat-ui/tests/pane-activity.dom.spec.ts (tab control, inline choice plus dossier link, empty/error feedback, focus after answer).
+  - [x] Add packages/chat-ui/src/pane/PaneActivity.svelte.
+  - [x] Lot gate:
+    - [x] `make test-chat-ui-dom SCOPE=tests/pane-activity.dom.spec.ts ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
 - [ ] **Lot 13 — Assemble NavShell plus PanelStack (140 lines max)**
   - [ ] RED: add packages/chat-ui/tests/pane-chrome.dom.spec.ts (tree above panel, rail plus bounded drawer, scope plus tab preserved).
