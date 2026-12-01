@@ -1,0 +1,136 @@
+# Feature: chat-ui portfolio pane UI lots 4, 5, 11, 12, 13
+
+## Objective
+Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and build the pane UI in packages/chat-ui: PaneTree, PaneActivity, PortfolioPane assembly. Lots 1-3 (PR #1096) and 6-8 (PR #1100) are merged on main.
+
+## Scope / Guardrails
+- Scope limited to DS qualification plus pane UI components in packages/chat-ui and ui install roots.
+- Make-only workflow, Docker-first, no direct npm/docker/python on host.
+- Branch work in isolated worktree tmp/chatui-pane-ui, branch feat/chatui-pane-ui, from origin/main.
+- Test env ENV=test-chatui-pane-ui with API_PORT=9795 UI_PORT=5995 MAILDEV_UI_PORT=1895, ENV passed last on every make call.
+- Never test on ENV=dev, never run make clean-all.
+- Atomic commits, max 150 changed lines per commit including tests and BRANCH.md checkbox.
+- RED test first for every lot, verify branch before every commit.
+- Selective git add per file, add and commit as separate calls, make commit with no AI attribution.
+- All text in English.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `packages/chat-ui/package.json`
+  - `scripts/ci/tool-locks.json`
+  - `Makefile`
+  - `packages/chat-ui/tests/pane-ds.dom.spec.ts`
+  - `ui/package.json`
+  - `ui/package-lock.json`
+  - `package-lock.json`
+  - `packages/chat-ui/src/pane/PaneTree.svelte`
+  - `packages/chat-ui/src/pane/tree.ts`
+  - `packages/chat-ui/tests/pane-tree.dom.spec.ts`
+  - `packages/chat-ui/src/pane/PaneActivity.svelte`
+  - `packages/chat-ui/tests/pane-activity.dom.spec.ts`
+  - `packages/chat-ui/src/pane/PortfolioPane.svelte`
+  - `packages/chat-ui/src/pane/PortfolioPane.svelte.d.ts`
+  - `packages/chat-ui/tests/pane-chrome.dom.spec.ts`
+  - `BRANCH.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+  - `api/**`
+  - `e2e/**`
+  - `spec/**`
+  - `ui/src/**`
+  - `packages/chat-ui/src/components/**`
+  - `packages/chat-ui/src/state/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql` (max 1 file)
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop`.
+
+## Feedback Loop
+- [ ] BR01-EX1 (Makefile, lot 4): parameterize test-chat-ui-dom with CHAT_UI_DS_PROFILE (current vs legacy DS graph). Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green. Impact: test recipe only. Rollback: revert the recipe hunk.
+- [ ] NOTE tool-locks.json: scripts/ci/tool-locks.json from the design does not exist on current origin/main. The DS pin lives in the Makefile test-chat-ui-dom ephemeral install line, updated under BR01-EX1. No separate lockfile to edit.
+- [ ] NOTE npm 30/11 22:05 confirmed: @sentropic/design-system-svelte 0.56.0 and @sentropic/design-system-vue 0.50.0-next.0 are on npm. Re-verified 01/12 via npm view.
+
+## AI Flaky tests
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Non-systematic means at least one success on the same commit and same command.
+  - Never amend tests with additive timeouts.
+  - If flaky, analyze impact vs `main`: if unrelated, accept and record command plus failing test file plus signature in `BRANCH.md`; if related, treat as blocking.
+  - Capture explicit user sign-off before merge.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: single agent, sequential lots, one branch, one final PR.
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- UAT checkpoints are listed as checkboxes inside each relevant lot (no separate UAT section).
+- Execution flow (mandatory):
+  - Develop and run tests in `tmp/chatui-pane-ui`.
+  - Push branch before UAT.
+  - Run user UAT from root workspace (`~/src/top-ai-ideas-fullstack`, `ENV=dev`).
+  - Switch back to `tmp/chatui-pane-ui` after UAT.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline plus constraints**
+  - [x] Read rules/MASTER.md, rules/workflow.md, DESIGN-chatui-pane.md lots table, NOTE-hcond-inc4.md.
+  - [x] Create isolated worktree tmp/chatui-pane-ui on feat/chatui-pane-ui from origin/main.
+  - [x] Confirm DS 0.56.0 plus 0.50.0-next.0 on npm.
+  - [x] Define environment mapping ENV=test-chatui-pane-ui, API_PORT=9795 UI_PORT=5995 MAILDEV_UI_PORT=1895.
+  - [x] Confirm command style with ENV last.
+  - [x] Validate scope boundaries and declare BR01-EX1 before any Makefile edit.
+- [ ] **Lot 4 — Qualify the published Svelte pair (85 lines max)**
+  - [ ] RED: add packages/chat-ui/tests/pane-ds.dom.spec.ts asserting AgentRow plus ScopePanel render from the real 0.56.0 build, Drawer contained, Tabs controlled opt-in.
+  - [ ] Bump packages/chat-ui minor plus widen optional peer to the tested old plus new ranges.
+  - [ ] Update Makefile DOM recipe under BR01-EX1 plus pin legacy graph via CHAT_UI_DS_PROFILE.
+  - [ ] Lot gate:
+    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts CHAT_UI_DS_PROFILE=legacy ENV=test-chatui-pane-ui`
+    - [ ] `make test-chat-ui-dom SCOPE=tests/chat-widget-pager.dom.spec.ts CHAT_UI_DS_PROFILE=legacy ENV=test-chatui-pane-ui`
+    - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+- [ ] **Lot 5 — Resolve the app matching DS release plus qualify both install roots (145 lines max)**
+  - [ ] RED: extend pane-ds coverage to the ui install root resolving AgentRow plus ScopePanel exports.
+  - [ ] Bump ui/package.json DS minor to the qualified release.
+  - [ ] Regenerate ui/package-lock.json plus package-lock.json via Make; split by coherent increment if churn breaches budget.
+  - [ ] Lot gate:
+    - [ ] `make typecheck-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make pack-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+- [ ] **Lot 11 — Render the accessible hierarchy plus compact AgentRow (145 lines max)**
+  - [ ] RED: add packages/chat-ui/tests/pane-tree.dom.spec.ts (non-leaf selection without expansion, keyboard plus pointer expand, role/count/pin/decision signal, focus restore).
+  - [ ] Add packages/chat-ui/src/pane/tree.ts projection plus packages/chat-ui/src/pane/PaneTree.svelte disclosure navigation.
+  - [ ] Lot gate:
+    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-tree.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+- [ ] **Lot 12 — Bind ScopePanel plus inline choice (135 lines max)**
+  - [ ] RED: add packages/chat-ui/tests/pane-activity.dom.spec.ts (tab control, inline choice plus dossier link, empty/error feedback, focus after answer).
+  - [ ] Add packages/chat-ui/src/pane/PaneActivity.svelte.
+  - [ ] Lot gate:
+    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-activity.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+- [ ] **Lot 13 — Assemble NavShell plus PanelStack (140 lines max)**
+  - [ ] RED: add packages/chat-ui/tests/pane-chrome.dom.spec.ts (tree above panel, rail plus bounded drawer, scope plus tab preserved).
+  - [ ] Add packages/chat-ui/src/pane/PortfolioPane.svelte plus PortfolioPane.svelte.d.ts.
+  - [ ] Lot gate:
+    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-chrome.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [ ] `make typecheck-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make pack-chat-ui ENV=test-chatui-pane-ui`
+    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck plus lint for impacted components.
+  - [ ] Retest chat-ui node suite plus full DOM suite.
+  - [ ] Retest UI (no ui/src changes expected, smoke only).
+  - [ ] Record explicit user sign-off if any AI flaky test is accepted.
+  - [ ] Bumped packages/chat-ui/package.json version (minor) for src changes.
+  - [ ] Final gate step 1: create PR with BRANCH.md text as PR body.
+  - [ ] Final gate step 2: run/verify branch CI on that PR plus resolve blockers.
+  - [ ] Final gate step 3: once UAT plus CI are both OK, commit removal of BRANCH.md, push, no merge.
+  - [ ] Tear down: make down with the same ENV.
