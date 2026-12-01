@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { AgentRow } from '@sentropic/design-system-svelte';
+  import MessageCircle from '@lucide/svelte/icons/message-circle';
+  import Pin from '@lucide/svelte/icons/pin';
+  import { AgentRow, Badge, StatusDot } from '@sentropic/design-system-svelte';
   import type { PaneTreeNode } from './tree.js';
   type Props = {
     nodes: PaneTreeNode[];
@@ -84,10 +86,27 @@
   </ul>
 </nav>
 
+{#snippet agentFallback(node: PaneTreeNode)}
+  <!-- Owner 01/12: unknown roles show no placeholder word. The row keeps the
+    native disclosure/name pattern with a discreet DS StatusDot tint instead. -->
+  {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? 'Collapse ' : 'Expand ') + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
+  <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
+    <StatusDot tone={node.status ?? 'neutral'} />
+    <span title={node.label}>{node.label}</span>
+    {#if node.childCount > 0}<Badge shape="circle" size="sm" aria-label={`${node.childCount} sub-agents`}>{node.childCount}</Badge>{/if}
+    {#if node.children.length === 0 || open(node.key) ? node.own === 'blocking' : node.decision === 'blocking'}<Badge tone="error">Bloquante</Badge>
+    {:else if node.children.length === 0 || open(node.key) ? node.own === 'awaiting' : node.decision === 'awaiting'}<Badge tone="warning">Attendue</Badge>{/if}
+    {#if node.pinned}<span role="img" aria-label={`Pinned ${node.label}`}><Pin size={12} aria-hidden="true" /></span>{/if}
+  </button>
+  {#if onOpenConversation}<button type="button" aria-label={`Ouvrir la conversation ${node.label}`} onclick={() => onOpenConversation(node.key)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
+{/snippet}
+
 {#snippet row(node: PaneTreeNode)}
   <li data-row={node.key}>
-    {#if node.kind === 'agent'}
-      <AgentRow name={node.label} role={node.role ?? 'agent'} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => onSelect?.(node.key)} onOpenConversation={onOpenConversation ? () => onOpenConversation(node.key) : undefined} />
+    {#if node.kind === 'agent' && node.role !== null}
+      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => onSelect?.(node.key)} onOpenConversation={onOpenConversation ? () => onOpenConversation(node.key) : undefined} />
+    {:else if node.kind === 'agent'}
+      {@render agentFallback(node)}
     {:else}
       {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? 'Collapse ' : 'Expand ') + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
       <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>{node.label}</button>

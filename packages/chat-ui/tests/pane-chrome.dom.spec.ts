@@ -15,7 +15,10 @@ function styleRule(source: string, selector: string): string {
   return style.slice(start, style.indexOf('}', start));
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const scope = { kind: 'workspace' as const, tenantId: 't1', workspaceId: 'w-opendb' };
 const decisions: PaneRow[] = [{ id: 'd1', title: 'Choose A', impact: 'awaited', portfolio: 'p', tenantId: 't1', workspaceId: 'w-opendb', agentRef: 'a' }];
@@ -33,13 +36,23 @@ function zones(view: { container: HTMLElement }): { root: HTMLElement; tree: HTM
   return { root, tree, activity };
 }
 
+/** The dynamic split travels as a custom property only; no sizing declaration may sit inline. */
+function expectCleanInlineStyles(root: HTMLElement, tree: HTMLElement, activity: HTMLElement): void {
+  for (const el of [tree, activity]) expect(el.hasAttribute('style')).toBe(false);
+  const separator = root.parentElement?.querySelector('[role="separator"]') ?? root.querySelector('[role="separator"]');
+  if (separator !== null) expect(separator.hasAttribute('style')).toBe(false);
+  const inline = root.getAttribute('style') ?? '';
+  expect(inline, 'pane root carries only the --pane-split custom property').toMatch(/--pane-split/);
+  expect(root.style.length, 'no inline sizing declaration on the pane root').toBe(1);
+}
+
 describe('PortfolioPane', () => {
   // Harness limit (probed 01/12): this jsdom pipeline injects zero stylesheets
   // (document.styleSheets is empty) and computes no layout, so no px assertion is
   // possible here. These tests pin the stylesheet hooks instead: pane-owned classes,
-  // zero inline sizing on pane elements (sizing lives in the component stylesheet),
-  // distinct scroll containers per zone, and the qualified contained backdrop.
-  // Pixel-level 50% proof belongs to the e2e geometry lot (lot 19, browser).
+  // a single custom property for the dynamic split (never inline sizing), distinct
+  // scroll containers per zone, and the qualified contained backdrop.
+  // Pixel-level 30% proof belongs to the e2e geometry lot (lot 19, browser).
   it.each(['rail', 'fullscreen'] as const)('gives %s bounded independently scrolling tree and activity zones from the stylesheet', (layout) => {
     const view = render(PortfolioPane, { ...base, layout, drawerOpen: true });
     const { root, tree, activity } = zones(view);
@@ -50,7 +63,7 @@ describe('PortfolioPane', () => {
     expect(root.className).toContain('pane');
     expect(tree.className).toContain('paneTree');
     expect(activity.className).toContain('paneActivity');
-    for (const el of [root, tree, activity]) expect(el.hasAttribute('style')).toBe(false);
+    expectCleanInlineStyles(root, tree, activity);
     // Tree and activity are distinct scroll containers that keep their own offset.
     tree.scrollTop = 40;
     activity.scrollTop = 90;
@@ -66,7 +79,7 @@ describe('PortfolioPane', () => {
     expect(root.className).toContain('pane');
     const backdrop = root.querySelector('.st-drawer__backdrop--contained') as HTMLElement;
     expect(backdrop).not.toBeNull();
-    for (const el of [root, tree, activity]) expect(el.hasAttribute('style')).toBe(false);
+    expectCleanInlineStyles(root, tree, activity);
     tree.scrollTop = 15;
     activity.scrollTop = 60;
     expect(tree.scrollTop).toBe(15);
@@ -82,15 +95,22 @@ describe('PortfolioPane', () => {
     render(PortfolioPane, { ...base, layout: 'drawer', drawerOpen: false, onDrawerClose });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
-describe('owner 50% stylesheet contract (one stylesheet shared by every layout)', () => {
+describe('owner 30% resizable split (one stylesheet shared by every layout)', () => {
   // Source-level pin (same technique as theme-css.spec.ts): this jsdom
   // pipeline injects zero stylesheets and computes no layout, so the rule
-  // that owns the owner 30/11 split is asserted at its declaration site.
+  // that owns the owner 01/12 split is asserted at its declaration site.
   // Pixel-level proof stays with the e2e geometry lot (lot 19, browser).
   const paneSource = readFileSync(join(PKG_ROOT, 'src', 'pane', 'PortfolioPane.svelte'), 'utf8');
-  it('pins the activity zone at exactly 50% of the pane height', () => {
-    // Fails when the value is weakened (e.g. 50cqh -> 10cqh).
-    expect(styleRule(paneSource, '.paneActivity')).toMatch(/height:\s*50cqh/);
+  it('pins the activity zone at 30% of the pane height by default', () => {
+    // Fails when the value is weakened (e.g. 30 -> 50) or the custom property is dropped.
+    const rule = styleRule(paneSource, '.paneActivity');
+    expect(rule).toMatch(/var\(--pane-split/);
+    expect(rule).toMatch(/--pane-split,\s*30/);
+  });
+  it('pins the 20-50 clamp in the stylesheet', () => {
+    // Fails when the band is widened or the clamp is dropped.
+    expect(styleRule(paneSource, '.paneActivity')).toMatch(/clamp\(20/);
+    expect(styleRule(paneSource, '.paneActivity')).toMatch(/,\s*50\)/);
   });
   it('pins independent scroll on the tree and activity zones', () => {
     // Fails when either overflow declaration is dropped.
@@ -101,16 +121,89 @@ describe('owner 50% stylesheet contract (one stylesheet shared by every layout)'
     expect(styleRule(paneSource, '.pane')).toMatch(/container-type:\s*size/);
     expect(styleRule(paneSource, '.pane')).toMatch(/height:\s*100%/);
   });
+  it('pins a clean separator with no overflow', () => {
+    const rule = styleRule(paneSource, '.paneSplit');
+    expect(rule).toMatch(/cursor:\s*row-resize/);
+    expect(rule).toMatch(/var\(--st-semantic-border-subtle/);
+  });
   it('documents the host-definite-height precondition for consumers', () => {
     const dts = readFileSync(join(PKG_ROOT, 'src', 'pane', 'PortfolioPane.svelte.d.ts'), 'utf8');
     expect(dts).toMatch(/definite height/);
   });
-  it.each(['rail', 'drawer', 'fullscreen'] as const)('mounts %s on the shared hooks with no inline sizing', (layout) => {
+  it.each(['rail', 'drawer', 'fullscreen'] as const)('mounts %s on the shared hooks with a clean separator and no inline sizing', (layout) => {
     const view = render(PortfolioPane, { ...base, layout, drawerOpen: true });
     expect(view.container.querySelector('[data-layout]')?.getAttribute('data-layout')).toBe(layout);
-    for (const el of [view.container.querySelector('[data-layout]')!, view.container.querySelector('[data-zone="tree"]')!, view.container.querySelector('[data-zone="activity"]')!]) {
-      expect(el.hasAttribute('style')).toBe(false);
-    }
+    const { root, tree, activity } = zones(view);
+    expectCleanInlineStyles(root, tree, activity);
+    const separator = view.container.querySelector('[role="separator"]') as HTMLElement;
+    expect(separator).not.toBeNull();
+    expect(tree.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(separator.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('split separator interactions', () => {
+  it('exposes the separator with its 20-50 band and current value', () => {
+    render(PortfolioPane, { ...base, layout: 'rail' });
+    const separator = screen.getByRole('separator');
+    expect(separator.getAttribute('aria-valuemin')).toBe('20');
+    expect(separator.getAttribute('aria-valuemax')).toBe('50');
+    expect(separator.getAttribute('aria-valuenow')).toBe('30');
+    expect(separator.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(separator.getAttribute('tabindex')).toBe('0');
+  });
+  it('resizes with Arrow keys in 5-point steps', async () => {
+    render(PortfolioPane, { ...base, layout: 'rail' });
+    const separator = screen.getByRole('separator');
+    await fireEvent.keyDown(separator, { key: 'ArrowDown' });
+    expect(separator.getAttribute('aria-valuenow')).toBe('25');
+    await fireEvent.keyDown(separator, { key: 'ArrowUp' });
+    await fireEvent.keyDown(separator, { key: 'ArrowUp' });
+    expect(separator.getAttribute('aria-valuenow')).toBe('35');
+  });
+  it('clamps keyboard resize at 20 and 50', async () => {
+    render(PortfolioPane, { ...base, layout: 'rail' });
+    const separator = screen.getByRole('separator');
+    await fireEvent.keyDown(separator, { key: 'Home' });
+    expect(separator.getAttribute('aria-valuenow')).toBe('20');
+    await fireEvent.keyDown(separator, { key: 'ArrowDown' });
+    expect(separator.getAttribute('aria-valuenow')).toBe('20');
+    await fireEvent.keyDown(separator, { key: 'End' });
+    expect(separator.getAttribute('aria-valuenow')).toBe('50');
+    await fireEvent.keyDown(separator, { key: 'ArrowUp' });
+    expect(separator.getAttribute('aria-valuenow')).toBe('50');
+  });
+  it('resizes with pointer drag against the pane height', async () => {
+    const view = render(PortfolioPane, { ...base, layout: 'rail' });
+    const root = view.container.querySelector('[data-layout]') as HTMLElement;
+    root.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 400, right: 300, height: 400, width: 300, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const separator = screen.getByRole('separator');
+    await fireEvent.pointerDown(separator, { clientY: 280 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('30');
+    await fireEvent.pointerMove(separator, { clientY: 240 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('40');
+    await fireEvent.pointerMove(separator, { clientY: 100 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('50');
+    await fireEvent.pointerMove(separator, { clientY: 390 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('20');
+    await fireEvent.pointerUp(separator);
+  });
+  it('remembers the proportion across mounts', async () => {
+    const first = render(PortfolioPane, { ...base, layout: 'rail' });
+    expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('30');
+    await fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowUp' });
+    await fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowUp' });
+    expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('40');
+    first.unmount();
+    cleanup();
+    render(PortfolioPane, { ...base, layout: 'fullscreen' });
+    expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('40');
+  });
+  it('renders no placeholder text markers', () => {
+    const view = render(PortfolioPane, { ...base, layout: 'rail' });
+    const text = view.container.textContent ?? '';
+    expect(text).not.toContain('(?)');
+    expect(text).not.toContain('[ailleurs]');
   });
 });
 
