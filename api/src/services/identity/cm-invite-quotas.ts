@@ -41,7 +41,7 @@ export const clientHourKey = (clientId: string, nowMs: number): string =>
   `client-hour:${clientId}:${inviteHourBucketStart(nowMs)}`;
 
 export type InviteQuotaQuery = (text: string, values: unknown[]) => Promise<{
-  readonly rows: Array<Record<string, string | number>>;
+  readonly rows: Array<Record<string, string | number | null>>;
 }>;
 
 /** One locked reservation; throws 429 with `Retry-After` when the cap is spent.
