@@ -122,7 +122,7 @@ Implement pane writer routes for answers and placement commands on the product A
 - [ ] **Lot 3 — PR #1105 R2 review fixes (blockers 1-2, majors 3-5, mediums 6-7, process 9; EX1 bump removed to PR #1107)**
   - [x] RED: `api/tests/api/pane-answer.test.ts` (+5) and `api/tests/api/pane-placement.test.ts` (+5) failing cases for null-revocation closed, member-bar auth, duplicate-after-revoke, null-body 400, unsupported-form, pin-target, unpin-target, cancel-throw.
   - [x] GREEN answer writer: auth-first at #1100 member bar, addressed node + authority identity, revocation CLOSED, scoped opIds, replay rechecks, unsupported-form, null-body 400. Placement writer pending.
-  - [ ] GREEN majors 3-5: auth-first ordering with scoped opIds and replay rechecks, pin-target validation, close cancellation in commit contract.
+  - [x] GREEN placement writer: member-bar over member workspaces, revocation CLOSED, pin-target allowlist + unpin/open/close null-target, cancel on recorded + reconcile paths, cancel failure is 503, null-body 400.
   - [ ] GREEN mediums 6-7 + process 9: atomic commit with resulting revision, interleaved case, coverage gaps, non-object payload guards, lot-10 waiver in PR body.
   - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/pane-answer.test.ts API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` + placement scope + `make typecheck-api lint-api ENV=test-chatui-pane-writers`.
 

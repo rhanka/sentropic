@@ -307,6 +307,9 @@ export const createPaneNamespaceModule = (
       } catch {
         return context.json({ error: 'pane_invalid_placement' }, 400);
       }
+      if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+        return context.json({ error: 'pane_invalid_placement' }, 400);
+      }
       const body = payload as Record<string, unknown>;
       const op = body['op'];
       const expectedRevision = body['expectedRevision'];
@@ -320,6 +323,7 @@ export const createPaneNamespaceModule = (
       }
       const ports = options.treePorts ?? defaultTreePorts(owner.sub);
       const result = await submitPlacement(owner, {
+        nodeId: context.req.param('nodeId'),
         portfolioId: context.req.param('portfolioId'),
         op,
         expectedRevision,
@@ -328,6 +332,8 @@ export const createPaneNamespaceModule = (
       }, {
         ...placementPorts,
         isTenantAuthorized: (candidate, tenantId) => deps.isTenantAuthorized(candidate, tenantId),
+        isMemberAuthorized: (candidate, tenantId, workspaceId) =>
+          ports.isMemberAuthorized(tenantId, workspaceId),
         revokedRefs: ports.revokedRefs,
       });
       switch (result.status) {
