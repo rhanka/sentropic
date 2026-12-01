@@ -19,6 +19,8 @@ Apply the owner 30 % rule to the chat-ui portfolio pane: Decisions/Tracking zone
   - `packages/chat-ui/src/pane/**`
   - `packages/chat-ui/tests/pane-*.test.ts`
   - `packages/chat-ui/tests/pane-*.dom.spec.ts`
+  - `packages/chat-ui/tests/chat-conversation.spec.ts` (version pin only)
+  - `packages/chat-ui/tests/documents-module.spec.ts` (version pin only)
   - `packages/chat-ui/tests/theme-css.spec.ts` (allowlist only)
   - `packages/chat-ui/package.json` (version bump only)
   - `BRANCH.md`
