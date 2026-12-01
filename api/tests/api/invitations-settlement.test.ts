@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { app } from '../../src/app';
 import { db } from '../../src/db/client';
 import { serviceClients } from '../../src/db/schema';
+import { env } from '../../src/config/env';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
 import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
@@ -24,6 +25,8 @@ const CLIENT = 'test-invite-settle';
 const SECRET = 'test-invite-settle-secret-dev-only';
 const TENANT = 'test-invite-settle-tenant';
 const RUN = randomUUID().slice(0, 8);
+// Same frozen env object the policy and settlement read.
+const ADMIN_EMAIL = env.ADMIN_EMAIL ?? 'admin@example.com';
 
 const seedClient = async (): Promise<void> => {
   await db.insert(serviceClients).values({ allowedScopes: ['invitations:issue'], clientId: CLIENT,
@@ -77,6 +80,11 @@ describe('N22 invitation settlement at creation', () => {
   const offerOf = async (id: string) =>
     (await cmQuery<{ state: string; consumed_by: string | null; client: string }>(
       `SELECT state, consumed_by, client FROM public.invite_offers WHERE id = $1`, [id]))[0];
+  const offerStateOf = async (id: string): Promise<string | null> =>
+    (await cmQuery<{ state: string }>(`SELECT state FROM public.invite_offers WHERE id = $1`, [id]))[0]?.state ?? null;
+  const kindsFor = async (id: string): Promise<string[]> => (await cmQuery<{ kind: string }>(
+    `SELECT kind FROM ${cmTable('cm_identity_audit_events')} WHERE subject_id = $1 ORDER BY at`, [id]))
+    .map((e) => e.kind);
   beforeEach(async () => {
     const jwks = createJwksAdapter();
     if (!(await jwks.getActiveKey())) { try { await jwks.generateAndStoreNewKey({ kid: 'invite-settle' }); } catch {} }
@@ -86,6 +94,17 @@ describe('N22 invitation settlement at creation', () => {
     process.env.INVITE_PRODUCT_BINDINGS_JSON = JSON.stringify([
       { clientId: CLIENT, entryUrl: 'https://pages.sent-tech.ca/invitations/{id}' }]);
     token = await mint();
+    // Quota rows persist across runs on the shared test database: the fixed
+    // bootstrap address would exhaust its recipient bucket, and the shared
+    // client its hourly bucket.
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`,
+      [`client-hour:${CLIENT}:${hour}`]);
+    const day = new Date();
+    const dayStart = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
+    const adminHash = createHash('sha256').update(ADMIN_EMAIL).digest('hex');
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`,
+      [`recipient-day:${adminHash}:${dayStart}`]);
   });
   afterEach(async () => {
     delete process.env.INVITE_PRODUCT_BINDINGS_JSON;
@@ -99,13 +118,16 @@ describe('N22 invitation settlement at creation', () => {
     const invitationId = await issue(sub, email);
     expect((await register(email)).status).toBe(200);
     const user = await findCmUserByEmail(email);
-    expect(user).toMatchObject({ accountStatus: 'active', role: 'guest' });
-    expect(user!.approvedByUserId).toBeNull();
-    expect((await auditFor(user!.id)).map((e) => e.kind)).not.toContain('account.approved');
-    expect(await offerOf(invitationId)).toMatchObject({ state: 'queued', consumed_by: null });
+    expect(user).toMatchObject({ accountStatus: 'active', role: 'guest', approvedByUserId: sub });
+    const events = await auditFor(user!.id);
+    expect(events.map((e) => e.kind)).toContain('account.approved');
+    expect(events.find((e) => e.kind === 'account.approved')).toMatchObject({ actor_id: sub,
+      detail: JSON.stringify({ invitation: invitationId, client: CLIENT }) });
+    expect(await offerOf(invitationId)).toMatchObject(
+      { state: 'granted', consumed_by: user!.id, client: CLIENT });
     owned.push(user!.id);
   });
-  it('RED: the same invitation approves a second account', async () => {
+  it('RED: the same invitation does not approve a second account', async () => {
     const sub = await inviter(`owner-twice-${RUN}@example.com`);
     const email = `twice-${RUN}@example.com`;
     await issue(sub, email);
@@ -113,6 +135,39 @@ describe('N22 invitation settlement at creation', () => {
     const first = await findCmUserByEmail(email);
     await cmDeleteForUsers([first!.id]);
     expect((await register(email)).status).toBe(200);
-    expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'active' });
+    expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'pending_admin_approval' });
+    owned.push((await findCmUserByEmail(email))!.id);
+  });
+  it('RED: an invitation whose inviter lost the right is declined at settlement', async () => {
+    const sub = await inviter(`owner-demoted-${RUN}@example.com`);
+    const email = `demoted-${RUN}@example.com`;
+    const invitationId = await issue(sub, email);
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET global_role = 'guest' WHERE user_id = $1`,
+      [sub]);
+    expect((await register(email)).status).toBe(200);
+    expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'pending_admin_approval' });
+    expect(await offerStateOf(invitationId)).toBe('declined');
+    expect(await kindsFor(invitationId)).toEqual(['invitation.issued', 'invitation.declined']);
+    owned.push((await findCmUserByEmail(email))!.id);
+  });
+  it('RED: the bootstrap admin address is never altered', async () => {
+    const sub = await inviter(`owner-admin-${RUN}@example.com`);
+    const invitationId = await issue(sub, ADMIN_EMAIL);
+    expect((await register(ADMIN_EMAIL)).status).toBe(200);
+    expect(await findCmUserByEmail(ADMIN_EMAIL)).toMatchObject({ accountStatus: 'active', role: 'admin_app' });
+    expect(await offerStateOf(invitationId)).toBe('queued');
+    expect(await kindsFor(invitationId)).toEqual(['invitation.issued']);
+    owned.push((await findCmUserByEmail(ADMIN_EMAIL))!.id);
+  });
+  it('RED: the invited account opens in the neutral workspace', async () => {
+    const sub = await inviter(`owner-neutral-${RUN}@example.com`);
+    const email = `neutral-${RUN}@example.com`;
+    await issue(sub, email);
+    expect((await register(email)).status).toBe(200);
+    const user = await findCmUserByEmail(email);
+    const rows = await cmQuery<{ id: string }>(
+      `SELECT id FROM public.workspaces WHERE owner_user_id = $1 AND type = 'neutral'`, [user!.id]);
+    expect(rows.length).toBeGreaterThan(0);
+    owned.push(user!.id);
   });
 });
