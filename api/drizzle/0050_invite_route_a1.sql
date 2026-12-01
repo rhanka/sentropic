@@ -1,4 +1,5 @@
--- Release A re-cut N1 (BR02-EX1): invite offers without proofs or generations.
+-- Release A re-cut N1-N2 (BR02-EX1): invite offers without proofs, generations,
+-- claims or browser transactions.
 -- Single migration so the drizzle journal entry count never collides with an
 -- existing numeric prefix (CI journal gate). Additive: no existing table is altered.
 CREATE TABLE IF NOT EXISTS "invite_offers" (
@@ -22,26 +23,6 @@ CREATE TABLE IF NOT EXISTS "invite_offers" (
 CREATE UNIQUE INDEX IF NOT EXISTS "invite_offers_open_target_idx" ON "invite_offers" USING btree ("tier","registry","workspace_id","email") WHERE "state" IN ('queued','held','committing');
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "invite_offers_expires_at_idx" ON "invite_offers" USING btree ("expires_at");
---> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "invite_claims" (
-  "offer_id" text PRIMARY KEY NOT NULL REFERENCES "invite_offers"("id") ON DELETE cascade,
-  "email" text NOT NULL,
-  "subject_iss" text,
-  "subject_sub" text,
-  "claimed_at" timestamp with time zone NOT NULL DEFAULT now(),
-  "held_until" timestamp with time zone NOT NULL,
-  "stage" text NOT NULL DEFAULT 'held'
-);
---> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "invite_browser_tx" (
-  "pre_cookie_hash" text PRIMARY KEY NOT NULL,
-  "offer_id" text NOT NULL REFERENCES "invite_offers"("id") ON DELETE cascade,
-  "generation" integer NOT NULL DEFAULT 1,
-  "oauth_state" text,
-  "oauth_nonce" text,
-  "code_verifier" text,
-  "expires_at" timestamp with time zone NOT NULL
-);
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "invite_receipts" (
   "id" text PRIMARY KEY NOT NULL,
@@ -76,5 +57,3 @@ CREATE TABLE IF NOT EXISTS "invite_outbox" (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "invite_outbox_offer_stage_idx" ON "invite_outbox" USING btree ("offer_id","stage","addressee") WHERE "offer_id" IS NOT NULL;
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "invite_browser_tx_expires_at_idx" ON "invite_browser_tx" USING btree ("expires_at");
