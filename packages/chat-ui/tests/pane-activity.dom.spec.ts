@@ -77,4 +77,16 @@ describe('PaneActivity', () => {
     await waitFor(() => expect(document.activeElement?.textContent).toBe('Décisions'));
     expect(screen.getByText('Aucune décision')).not.toBeNull();
   });
+  it('marks the region busy and clears rows while loading', async () => {
+    const base = { scope, scopeLabel: 'opendb', decisions, tracking, onTabChange: vi.fn(), onAnswer: vi.fn(), onOpenDossier: vi.fn() };
+    const view = render(PaneActivity, { ...base, activeTab: 'decisions', sourceState: 'loading' });
+    // Busy-marked region with stale rows cleared: no live answer action on old data.
+    expect(view.container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(view.container.querySelector('section[aria-label="Workspace opendb"]')).toBeNull();
+    expect(screen.queryByText('Choose A')).toBeNull();
+    expect(view.getByRole('status').textContent).toMatch(/Chargement/);
+    await view.rerender({ ...base, activeTab: 'decisions', sourceState: 'ready' });
+    expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(screen.getByText('Choose A')).not.toBeNull();
+  });
 });

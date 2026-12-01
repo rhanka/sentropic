@@ -1,7 +1,19 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PortfolioPane from '../src/pane/PortfolioPane.svelte';
 import type { PaneRow } from '../src/pane/types.js';
+
+const PKG_ROOT = resolve(__dirname, '..');
+
+/** Extract one rule body from the component <style> block; fails when the selector is absent. */
+function styleRule(source: string, selector: string): string {
+  const style = source.slice(source.indexOf('<style>'), source.indexOf('</style>'));
+  const start = style.indexOf(`${selector} {`);
+  expect(start, `missing ${selector} rule in PortfolioPane.svelte <style>`).toBeGreaterThan(-1);
+  return style.slice(start, style.indexOf('}', start));
+}
 
 afterEach(cleanup);
 
@@ -70,6 +82,39 @@ describe('PortfolioPane', () => {
     render(PortfolioPane, { ...base, layout: 'drawer', drawerOpen: false, onDrawerClose });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+describe('owner 50% stylesheet contract (one stylesheet shared by every layout)', () => {
+  // Source-level pin (same technique as theme-css.spec.ts): this jsdom
+  // pipeline injects zero stylesheets and computes no layout, so the rule
+  // that owns the owner 30/11 split is asserted at its declaration site.
+  // Pixel-level proof stays with the e2e geometry lot (lot 19, browser).
+  const paneSource = readFileSync(join(PKG_ROOT, 'src', 'pane', 'PortfolioPane.svelte'), 'utf8');
+  it('pins the activity zone at exactly 50% of the pane height', () => {
+    // Fails when the value is weakened (e.g. 50cqh -> 10cqh).
+    expect(styleRule(paneSource, '.paneActivity')).toMatch(/height:\s*50cqh/);
+  });
+  it('pins independent scroll on the tree and activity zones', () => {
+    // Fails when either overflow declaration is dropped.
+    expect(styleRule(paneSource, '.paneTree')).toMatch(/overflow-y:\s*auto/);
+    expect(styleRule(paneSource, '.paneActivity')).toMatch(/overflow-y:\s*auto/);
+  });
+  it('pins the pane sizing precondition the container units resolve against', () => {
+    expect(styleRule(paneSource, '.pane')).toMatch(/container-type:\s*size/);
+    expect(styleRule(paneSource, '.pane')).toMatch(/height:\s*100%/);
+  });
+  it('documents the host-definite-height precondition for consumers', () => {
+    const dts = readFileSync(join(PKG_ROOT, 'src', 'pane', 'PortfolioPane.svelte.d.ts'), 'utf8');
+    expect(dts).toMatch(/definite height/);
+  });
+  it.each(['rail', 'drawer', 'fullscreen'] as const)('mounts %s on the shared hooks with no inline sizing', (layout) => {
+    const view = render(PortfolioPane, { ...base, layout, drawerOpen: true });
+    expect(view.container.querySelector('[data-layout]')?.getAttribute('data-layout')).toBe(layout);
+    for (const el of [view.container.querySelector('[data-layout]')!, view.container.querySelector('[data-zone="tree"]')!, view.container.querySelector('[data-zone="activity"]')!]) {
+      expect(el.hasAttribute('style')).toBe(false);
+    }
+  });
+});
+
+describe('chrome switching', () => {
   it('preserves scope and tab when the chrome switches', async () => {
     const view = render(PortfolioPane, { ...base, layout: 'rail' as const });
     expect(screen.getByRole('tab', { name: 'Décisions' }).getAttribute('aria-selected')).toBe('true');
@@ -79,4 +124,5 @@ describe('PortfolioPane', () => {
     expect(screen.getByText('Choose A')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'opendb' }).getAttribute('aria-current')).toBe('true');
   });
+});
 });
