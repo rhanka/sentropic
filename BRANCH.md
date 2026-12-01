@@ -34,6 +34,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - `api/src/routes/invitations.ts` (platform router, direct mount like the builder route per Decision 3; N11/N14/N16/N17 handlers)
   - `api/src/services/auth/service-client-provisioning.ts`
   - `api/src/app.ts` (mount registration only: import plus one route entry, like the builder route)
+  - `api/src/index.ts` (sweep registration only: import plus one 30s interval, like the revocation drain)
   - `api/tests/unit/invitations-*.test.ts`
   - `api/tests/api/invitations-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -129,7 +130,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N18a RED: claim exclusivity, future-job silence, takeover fence, hanging TEM, sent+audit (import error).
   - [x] N18b RED: schedule pins, deadline const, TEM signal passthrough (import error + missing param).
   - [x] N18c: `cm-invite-delivery.ts` — claim/record/settle/schedule; TEM + mail `signal` (r5 Low 3). Gates: unit 68/68, typecheck exit 0, lint 0 errors (tick + sweep land in N18d; endpoint delivery tests still RED on the missing tick).
-  - [ ] N18d: tick, send, 30s sweep registration, endpoint green.
+  - [x] N18d: tick + send with 20s deadline, 30s sweep registration. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 31/31, unit 68/68, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N19 — Send-time outcomes with inviter and client rechecks**
 - [ ] **Lot N20 — Retention in the same sweep**
 - [ ] **Lot N21 — Admission decision at creation (bound read, no pool)**

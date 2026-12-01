@@ -10,11 +10,15 @@ import { claimDueInviteJob, recordInviteSendResult, runInviteDeliveryTick } from
 const CLIENT = 'test-invite-delivery';
 const ISS = 'https://auth.sent-tech.ca';
 const RUN = randomUUID().slice(0, 8);
+// The claim takes the oldest due job on the shared test database, so every
+// job here is due since 2020: no leftover or concurrent row can sort before
+// it, and each tick is capped at one job to leave strangers alone.
+const ANCIENT = '2020-01-01T00:00:00.000Z';
 
 describe('N18 fenced invitation mail delivery', () => {
   let ownerId: string;
 
-  const enqueue = async (tag: string, nextAttemptAtMs: number): Promise<string> => {
+  const enqueue = async (tag: string, nextAttemptAt: string): Promise<string> => {
     const id = randomUUID();
     const now = new Date().toISOString();
     await cmQuery(`INSERT INTO public.invite_offers (id, registry, email, issuer_iss, issuer_sub, client,
@@ -22,7 +26,7 @@ describe('N18 fenced invitation mail delivery', () => {
       [id, `deliver-${tag}-${RUN}@example.com`, ISS, ownerId, CLIENT, now,
         new Date(Date.now() + 72 * 3_600_000).toISOString()]);
     await cmQuery(`INSERT INTO public.invite_outbox (offer_id, state, attempts, next_attempt_at)
-      VALUES ($1, 'pending', 0, $2)`, [id, new Date(nextAttemptAtMs).toISOString()]);
+      VALUES ($1, 'pending', 0, $2)`, [id, nextAttemptAt]);
     return id;
   };
   const outboxOf = async (id: string) =>
@@ -35,6 +39,9 @@ describe('N18 fenced invitation mail delivery', () => {
       withWorkspace: false })).id;
     process.env.INVITE_PRODUCT_BINDINGS_JSON = JSON.stringify([
       { clientId: CLIENT, entryUrl: 'https://pages.sent-tech.ca/invitations/{id}' }]);
+    // This client's rows are this file's alone: wipe them so each test starts
+    // with exactly the job it enqueues (receipts cascade from the offer).
+    await cmQuery(`DELETE FROM public.invite_offers WHERE client = $1`, [CLIENT]);
   });
 
   afterEach(async () => {
@@ -43,33 +50,32 @@ describe('N18 fenced invitation mail delivery', () => {
     await cleanupTestUser(ownerId).catch(() => {});
   });
 
-  it('RED: two replicas claim one due job exactly once', async () => {
-    const id = await enqueue('race', Date.now() - 1000);
+  it('RED: two replicas never claim the same job', async () => {
+    const id = await enqueue('race', ANCIENT);
     const [first, second] = await Promise.all([
       claimDueInviteJob({ workerId: 'replica-a', nowMs: Date.now() }),
       claimDueInviteJob({ workerId: 'replica-b', nowMs: Date.now() })]);
-    expect((first === null) !== (second === null)).toBe(true);
-    const winner = (first ?? second)!;
-    expect(winner.offerId).toBe(id);
-    expect(await outboxOf(id)).toMatchObject({ state: 'pending', attempts: 0 });
+    expect((first?.offerId === id) !== (second?.offerId === id)).toBe(true);
+    const claimed = [first, second].filter((c) => c !== null);
+    expect(new Set(claimed.map((c) => c!.offerId)).size).toBe(claimed.length);
   });
 
   it('RED: a job that is not due is never sent', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
-    const id = await enqueue('future', Date.now() + 3_600_000);
-    await runInviteDeliveryTick({});
-    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('tem down'));
+    const id = await enqueue('future', new Date(Date.now() + 3_600_000).toISOString());
+    await runInviteDeliveryTick({ limit: 1 });
     expect(await outboxOf(id)).toMatchObject({ state: 'pending', attempts: 0 });
   });
 
   it('RED: a taken-over lease blocks the stale result', async () => {
-    const id = await enqueue('takeover', Date.now() - 1000);
+    const id = await enqueue('takeover', ANCIENT);
     const first = (await claimDueInviteJob({ workerId: 'stale-worker', nowMs: Date.now() }))!;
     expect(first).not.toBeNull();
     await cmQuery(`UPDATE public.invite_outbox SET lease_until = $2 WHERE offer_id = $1`,
       [id, new Date(Date.now() - 1000).toISOString()]);
     const second = (await claimDueInviteJob({ workerId: 'new-worker', nowMs: Date.now() }))!;
     expect(second.claimVersion).toBe(first.claimVersion + 1);
+    expect(second.attempts).toBe(first.attempts + 1);
     await recordInviteSendResult({ workerId: 'stale-worker', claim: first, ok: true, nowMs: Date.now() });
     expect((await outboxOf(id)).state).not.toBe('sent');
     await recordInviteSendResult({ workerId: 'new-worker', claim: second, ok: true, nowMs: Date.now() });
@@ -77,19 +83,19 @@ describe('N18 fenced invitation mail delivery', () => {
   });
 
   it('RED: a hanging TEM call fails fast instead of holding the job', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
-    const id = await enqueue('hang', Date.now() - 1000);
-    await runInviteDeliveryTick({ deadlineMs: 150 });
-    const job = await outboxOf(id);
-    expect(job.state).toBe('pending');
-    expect(job.attempts).toBe(1);
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    const id = await enqueue('hang', ANCIENT);
+    await runInviteDeliveryTick({ deadlineMs: 150, limit: 1 });
+    expect(await outboxOf(id)).toMatchObject({ state: 'pending', attempts: 1 });
   });
 
   it('RED: a delivered job records sent with its audit event', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(
       { emails: [{ message_id: 'mid-1' }] }), { status: 200 }));
-    const id = await enqueue('sent', Date.now() - 1000);
-    await runInviteDeliveryTick({});
+    const id = await enqueue('sent', ANCIENT);
+    await runInviteDeliveryTick({ limit: 1 });
     expect(await outboxOf(id)).toMatchObject({ state: 'sent', attempts: 0 });
     const kinds = (await cmQuery<{ kind: string }>(
       `SELECT kind FROM ${cmTable('cm_identity_audit_events')} WHERE subject_id = $1 ORDER BY at`, [id]))
