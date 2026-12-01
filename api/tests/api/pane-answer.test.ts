@@ -320,12 +320,14 @@ describe('pane answer writer', () => {
   });
 
   it('settles exactly one of two concurrent distinct operation IDs', async () => {
-    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const writer = makeWriter([decision({ ref: 'd1' })]);
+    const app = buildApp(writer);
     const [first, second] = await Promise.all([
       answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' }),
       answer(app, 'd1', { option: 'No', expectedRevision: 'rev-3', opId: 'op-2' }),
     ]);
     expect([first.status, second.status].sort()).toEqual([200, 409]);
+    expect(writer.settlements.size).toBe(1);
   });
 
   it('fails the second concurrent commit atomically at the port', async () => {

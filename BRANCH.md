@@ -14,7 +14,7 @@ Implement pane writer routes for answers and placement commands on the product A
 - In every `make` command, `ENV=<env>` must be passed as the last argument.
 - All new text in English.
 - Environment mapping for this branch: `ENV=test-chatui-pane-writers` with `API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896`, passed LAST on every make call. Never `ENV=dev`. Never `make clean-all`.
-- Base: `origin/main@87114f5e4dd455f700fbf39822802cc3410f1c50` (verified fresh via `git fetch origin main` on 2026-12-01).
+- Base: `origin/main@65441807ef6da44ed2e75b6725951902897bc` (PR #1107 merged; rebased via `git fetch origin main` on 2026-12-01).
 - Upstream context: `.tmp/chatui-pane/DESIGN-chatui-pane.md` lines 115-133 (lots 9-10), `.tmp/chatui-pane/NOTE-hcond-inc4.md` (workspace-level attachment, conductor role source), `.tmp/rv/chatui-pane-api.md` (lots 6-8 read routes, PR #1100 head `6ec53e099b`, writers follow-up note).
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -42,7 +42,9 @@ Implement pane writer routes for answers and placement commands on the product A
 
 ## Feedback Loop
 - None at setup. Pre-declaration: any `Makefile` / `docker-compose*.yml` / `.github/workflows/**` / `docker-compose.test.yml` / `api/drizzle/*.sql` touch requires a `BR-chatui-pane-writers-EX1+` entry here with reason, impact, and rollback before editing.
-- Line-budget waiver (lot 9): the lot's own 11-case coverage list needs a 12-case endpoint file, so the lot total exceeds the 140-line plan (per-commit non-test lines stay ≤150). Precedent: PR #1100 per-lot waiver note. No scope change.
+- Line-budget waiver (lots 9-10): lot 9 exceeds the 140-line plan and lot 10 exceeds the 120-line plan including tests because the 11-case coverage list needs 26/24-case endpoint files; per-commit non-test lines stay ≤150. Precedent: PR #1100 per-lot waiver note. No scope change.
+- Expectation refinements (R2 GREEN): (1) timeout-after-commit reconciles inside the request to 200 (RED expected 503 then retry); the still-uncertain 503 case is added; (2) answer receipt carries the post-write revision rev-4 (RED expected rev-3), matching placement and the lot-3/15 contract; (3) pin success target is assign-1 inside the assignmentRefs allowlist (RED used assign-9). Behavior strengthened, matches design lots 9-10.
+- Production reorder (R3): revocation and permission checks run before the conflict branches in both writers; member-visible revisions are unchanged, member-denied callers now receive 403 before 409.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -124,6 +126,7 @@ Implement pane writer routes for answers and placement commands on the product A
   - [x] GREEN answer writer: auth-first at #1100 member bar, addressed node + authority identity, revocation CLOSED, scoped opIds, replay rechecks, unsupported-form, null-body 400. Placement writer pending.
   - [x] GREEN placement writer: member-bar over member workspaces, revocation CLOSED, pin-target allowlist + unpin/open/close null-target, cancel on recorded + reconcile paths, cancel failure is 503, null-body 400.
   - [x] GREEN mediums 6-7 + process 9: atomic commit + resulting revision + interleaved case, foreign-tenant/authority/permission/unbound/malformed coverage, tenant-grant rows, duplicate-after-revoke both writers.
+  - [x] R3 (Wonder r2 process + missing cases): rebase on post-#1107 main; revocation/permission before conflicts both writers + placement atomic-revision sentence; answer interleaved single-settlement assert; placement pin-missing, foreign-tenant, still-uncertain; placement cancel-throw tightened to 503 then same-op 200 with cleared queue and one durable write.
   - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/pane-answer.test.ts API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` + placement scope + `make typecheck-api lint-api ENV=test-chatui-pane-writers`.
 
 - [ ] **Lot N-2** UAT

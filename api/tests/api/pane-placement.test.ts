@@ -357,8 +357,58 @@ describe('pane placement writer', () => {
       await inner();
     };
     const app = buildApp(writer);
-    const response = await command(app, PORTFOLIO_OPEN, { op: 'close', expectedRevision: 'rev-3', opId: 'op-1' });
-    expect([200, 503]).toContain(response.status);
+    const body = { op: 'close', expectedRevision: 'rev-3', opId: 'op-1' } as const;
+    const first = await command(app, PORTFOLIO_OPEN, body);
+    expect(first.status).toBe(503);
+    expect(await first.json()).toEqual({ error: 'pane_source_unavailable' });
+    expect(writer.applied.size).toBe(1);
+    expect(writer.queuedStarts).toEqual(['start-1', 'start-2']);
+    const second = await command(app, PORTFOLIO_OPEN, body);
+    expect(second.status).toBe(200);
+    const receipt = (await second.json() as { receipt: PlacementReceipt }).receipt;
+    expect(receipt).toMatchObject({ portfolioId: PORTFOLIO_OPEN, op: 'close', opId: 'op-1' });
+    expect(writer.queuedStarts).toEqual([]);
+    expect(writer.applied.size).toBe(1);
+    expect(writer.commits()).toBe(1);
+  });
+
+  it('rejects a pin with a missing target', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_PINNED })]);
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_PINNED, {
+      op: 'pin',
+      expectedRevision: 'rev-3',
+      opId: 'op-pin-missing',
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'pane_placement_conflict',
+      reason: 'invalid-target',
+      currentRevision: 'rev-3',
+    });
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('refuses a foreign-tenant portfolio opaquely through a valid node', async () => {
+    const writer = makeWriter([
+      portfolio({ id: PORTFOLIO_OPEN, tenantId: 'tenant-foreign', memberWorkspaces: [] }),
+    ]);
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(404);
+    expect(JSON.stringify(await response.json())).not.toContain('tenant-foreign');
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('asks for a same-operation retry while the outcome stays uncertain', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })], { uncertainWithoutStore: true });
+    const app = buildApp(writer);
+    const body = { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' };
+    const lost = await command(app, PORTFOLIO_OPEN, body);
+    expect(lost.status).toBe(503);
+    expect(await lost.json()).toEqual({ error: 'pane_source_unavailable' });
+    const retry = await command(app, PORTFOLIO_OPEN, body);
+    expect(retry.status).toBe(200);
     expect(writer.applied.size).toBe(1);
   });
 
