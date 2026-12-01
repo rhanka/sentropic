@@ -90,11 +90,11 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] Worktree `tmp/invite-route-b` on `feat/invite-route-platform` from `origin/main`.
   - [x] Ports `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` with `ENV=test-invite-route-a` last on every make call.
   - [x] Scope boundaries listed; no exception needed yet (N25 decided at N25 time).
-- [ ] **Lot N10 — Product binding parser and env key**
-  - [ ] RED: binding with extra key, duplicate client, `http` address, missing `{id}`, query, or 17th entry still binds.
-  - [ ] Binding parser plus `INVITE_PRODUCT_BINDINGS_JSON`; at most 16 entries with exactly `clientId` and `entryUrl`; any malformed entry binds nothing.
-  - [ ] Tests: `api/tests/unit/invitations-binding.test.ts` new.
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-binding.test.ts` GREEN, `make typecheck-api lint-api` exit 0.
+- [x] **Lot N10 — Product binding parser and env key**
+  - [x] RED: well-formed entry unbound, malformed entries bind (module missing, import error).
+  - [x] `parseInviteProductBindings` in `cm-invite-bindings.ts` plus `INVITE_PRODUCT_BINDINGS_JSON`; ≤16 entries with exactly `clientId`/`entryUrl`; raw-string `{id}` check (URL parser encodes braces); any malformed entry binds nothing.
+  - [x] Tests: `api/tests/unit/invitations-binding.test.ts` new (13/13 GREEN).
+  - [ ] Lot gate: `make test-api-unit` GREEN, `make typecheck-api lint-api` exit 0, `make scope-check` PASS.
 - [ ] **Lot N11 — Dispatch rule, scope, guarded router**
 - [ ] **Lot N12 — Body, key, and mailbox validation**
 - [ ] **Lot N13 — Inviter authority under locks**
