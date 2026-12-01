@@ -20,6 +20,8 @@ Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x
   - `ui/package-lock.json` (standalone ui lock)
   - `e2e/package-lock.json` (verify-only, no cross-spawn references)
   - `apps/auth-idp/web/package-lock.json` (verify-only, no cross-spawn references)
+  - `scripts/ci/tool-locks.json` (ci-catalog tool profiles)
+  - `scripts/ci/consumer-locks.json` (ci-catalog consumer profiles)
   - `BRANCH.md` (this file, checkboxes updated with each commit)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -40,7 +42,7 @@ Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x
 ## Feedback Loop
 - No exceptions declared.
 - Min-release-age policy check: searched `.security/**`, `scripts/security/`, `Makefile`, `.github/workflows/ci.yml` for any min-age, quarantine, or release-freshness rule. None exists in this repo, so the STOP condition (report the rule and stop rather than weaken the gate) does not trigger. Proceeding with registry-published patched versions.
-- Missing-repo-files note: `.security/ci-lockfile-policy.json`, `scripts/ci/ci-lockfile-installs.test.mjs`, and `scripts/ci` tool/consumer locks do not exist on `origin/main`; the enforced equivalents are `api/Dockerfile` + `ui/Dockerfile` audit gates, `make test-*-security-sca`, and `scripts/security/security-compliance.sh`. No `packages/*/package-lock.json` files exist (workspace packages resolve via the root lock).
+- Tool-locks process: `scripts/ci/tool-locks.json` + `scripts/ci/consumer-locks.json` renewed via `scripts/ci/lock-authoring.mjs renew-catalog --profile` (guarded by `scripts/ci/ci-lockfile-installs.mjs` + test). No `.security/ci-lockfile-policy.json` or other min-age/quarantine rule exists on `origin/main`. Covered non-catalog locks with no cross-spawn: `e2e`, `apps/auth-idp/web`, `apps/sandbox-node/k8s/build-tools`, `e2e/npm-toolchain`, `packages/llm-mesh/seat-tools`, `spec/ci-cd-ten-minutes/dossier`, `tools/scw-tem-mock`.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -72,6 +74,8 @@ Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x
   - [x] Refresh `api/package-lock.json` and `ui/package-lock.json` to 7.1.0 the same way.
   - [x] Verify `e2e` and `apps/auth-idp/web` locks still contain no cross-spawn.
   - [x] Confirm resolved versions: 7.0.6 to 7.1.0, nested 6.0.6 to 6.0.10. No `overrides`, no register change.
+  - [x] Renew ci-catalog profiles via sanctioned `scripts/ci/lock-authoring.mjs --write-locks renew-catalog --profile` (parent lock refresh, no overrides): `tool-locks.json` eslint profile 7.0.6 to 7.1.2, nut-js profile 6.0.6 to 6.0.10; `consumer-locks.json` four cluster-mesh profiles 7.0.6 to 7.1.2. Six lines changed total, everything else already at max.
+  - [x] Full local `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-sca-gate` passes: 10 lockfiles + 75 catalog profiles, 0 unregistered, 0 errors (unit tests 17/17).
   - [ ] Lot gate:
     - [x] `node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root` passes in Docker (api base/production gate equivalent).
     - [x] `node .security/audit-gate.mjs --omit=dev --workspace sentropic-ui` passes in Docker (ui base gate equivalent).
