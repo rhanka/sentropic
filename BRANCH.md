@@ -100,17 +100,18 @@ Implement pane writer routes for answers and placement commands on the product A
     - [ ] non mandatory UAT if required user interaction strictly required before Lot 2, splitted by sublist for each env
 
 - [ ] **Lot 2 — Placement writer (design lot 10)**
-  - [ ] Delegate explicit placement commands with revision and operation ID: durable Open/Close and Pin/Unpin only with bound placement writer advertising the operation; ULID, exact assignment/target for pin, `opId`, expected revision; roll back rejected optimistic indicator.
-  - [ ] Guard permanent Close (reject) and pin targets; closing a portfolio cancels queued starts, leaves live session running.
+  - [x] Delegate explicit placement commands with revision and operation ID: durable Open/Close and Pin/Unpin only with bound placement writer advertising the operation; ULID, exact assignment/target for pin, `opId`, expected revision; roll back rejected optimistic indicator.
+  - [x] Guard permanent Close (reject) and pin targets; closing a portfolio cancels queued starts, leaves live session running.
   - [ ] Files: `api/src/services/pane/placement.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-placement.test.ts`.
   - [x] RED: `api/tests/api/pane-placement.test.ts` added (failing until route wired).
   - [x] GREEN service: `api/src/services/pane/placement.ts` added (revision/opId reconciliation, permanent-Close and pin-target guards) + `placementPorts` option.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
-    - [ ] **API tests**
-      - [ ] Add `api/tests/api/pane-placement.test.ts` covering single durable write, rejected permanent Close, live session survival, stale revision, identical replay, auth/revocation.
-      - [ ] Sub-lot gate: `make test-api ENV=test-chatui-pane-writers`
-      - [ ] AI flaky tests run (non-blocking only under acceptance rule): `make test-api-ai ENV=test-chatui-pane-writers` and document status/signature in `BRANCH.md`
+  - [x] GREEN route: `POST /nodes/:nodeId/portfolios/:portfolioId/commands` in `api/src/routes/pane.ts`.
+  - [x] Lot gate:
+    - [x] `make typecheck-api` clean + `make lint-api` 0 errors
+    - [x] **API tests**
+      - [x] `api/tests/api/pane-placement.test.ts` (13 tests) covering auth, single durable write, pin target, forged node, unknown portfolio, revocation, permanent Close, live session survival, stale revision, identical replay, changed-payload replay, timeout-after-commit, unadvertised op.
+      - [x] Sub-lot gate: `make test-api-endpoints SCOPE=tests/api/pane-placement.test.ts API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` → 13/13; regressions pane-answer 12/12, pane-access 16/16, pane-activity 14/14, pane-tree 19/19.
+      - [x] AI flaky tests: `make test-api-ai API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` → 32 passed, 14 skipped, 0 failed (no flaky accepted).
     - [ ] **UI tests (TypeScript only)**
       - [ ] No UI change in this lot; no UI test update.
       - [ ] Sub-lot gate: `make test-ui ENV=test-chatui-pane-writers` only if UI touched (not planned).
