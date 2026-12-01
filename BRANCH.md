@@ -1,0 +1,134 @@
+# Feature: chatui-pane writers (lots 9-10)
+
+## Objective
+Implement pane writer routes for answers and placement commands on the product API, following DESIGN-chatui-pane.md lots 9-10.
+
+## Scope / Guardrails
+- Scope limited to pane answer writer (lot 9) and pane placement writer (lot 10).
+- One migration max in `api/drizzle/*.sql` (if applicable).
+- Make-only workflow, no direct Docker commands.
+- Root workspace `~/src/top-ai-ideas-fullstack` is reserved for user dev/UAT (`ENV=dev`) and must remain stable.
+- Branch development must happen in isolated worktree `tmp/chatui-pane-writers` (even for one active branch).
+- Automated test campaigns must run on dedicated environments (`ENV=test` / `ENV=e2e`), never on root `dev`.
+- UAT qualification branch/worktree must be commit-identical to the branch under qualification (same HEAD SHA; no extra commits before sign-off). If subtree/sync is used, record source and target SHAs in `BRANCH.md`.
+- In every `make` command, `ENV=<env>` must be passed as the last argument.
+- All new text in English.
+- Environment mapping for this branch: `ENV=test-chatui-pane-writers` with `API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896`, passed LAST on every make call. Never `ENV=dev`. Never `make clean-all`.
+- Base: `origin/main@87114f5e4dd455f700fbf39822802cc3410f1c50` (verified fresh via `git fetch origin main` on 2026-12-01).
+- Upstream context: `.tmp/chatui-pane/DESIGN-chatui-pane.md` lines 115-133 (lots 9-10), `.tmp/chatui-pane/NOTE-hcond-inc4.md` (workspace-level attachment, conductor role source), `.tmp/rv/chatui-pane-api.md` (lots 6-8 read routes, PR #1100 head `6ec53e099b`, writers follow-up note).
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md` (lot checkboxes only)
+  - `api/src/services/pane/answer.ts`
+  - `api/src/services/pane/placement.ts`
+  - `api/src/routes/pane.ts`
+  - `api/tests/api/pane-answer.test.ts`
+  - `api/tests/api/pane-placement.test.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql` (max 1 file)
+  - `.github/workflows/**`
+  - `docker-compose.test.yml`
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop` (or `## Questions / Notes` if not yet migrated).
+  - No exception declared at setup. No `Makefile` edit is planned for lots 9-10 (gate A only). Any future `Makefile` or compose touch requires a `BR-chatui-pane-writers-EXn` entry below BEFORE the edit.
+
+## Feedback Loop
+- None at setup. Pre-declaration: any `Makefile` / `docker-compose*.yml` / `.github/workflows/**` / `docker-compose.test.yml` / `api/drizzle/*.sql` touch requires a `BR-chatui-pane-writers-EX1+` entry here with reason, impact, and rollback before editing.
+
+## AI Flaky tests
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Non-systematic means at least one success on the same commit and same command.
+  - Never amend tests with additive timeouts.
+  - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
+  - Capture explicit user sign-off before merge.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: Lots 9-10 are two sequential API writer lots on one isolated branch with a single final test cycle.
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- **Multi-branch**: no UAT on sub-branches; UAT happens only after integration on the main branch.
+- UAT checkpoints must be listed as checkboxes inside each relevant lot (no separate UAT section).
+- Execution flow (mandatory):
+  - Develop and run tests in `tmp/chatui-pane-writers`.
+  - Push branch before UAT.
+  - Run user UAT from root workspace (`~/src/top-ai-ideas-fullstack`, `ENV=dev`).
+  - Switch back to `tmp/chatui-pane-writers` after UAT.
+
+## Plan / Todo (lot-based)
+- [ ] **Lot 0 — Baseline & constraints**
+  - [ ] Read the relevant `.mdc` files and `README.md`.
+  - [ ] Create/confirm isolated worktree `tmp/chatui-pane-writers` and run development there.
+  - [ ] Capture Makefile targets needed for debug/testing.
+  - [ ] Define environment mapping (`dev`, `test`, `e2e`) and ports for this branch.
+  - [ ] Confirm command style: `make ... <vars> ENV=<env>` with `ENV` last.
+  - [ ] Confirm scope and guardrails.
+  - [ ] Validate scope boundaries (`Allowed/Forbidden/Conditional`) and declare `BRxx-EXn` exceptions if needed.
+  - [ ] If the branch is complex, add `spec/BRANCH_SPEC_EVOL.md` (initial draft).
+
+- [ ] **Lot 1 — Answer writer (design lot 9)**
+  - [ ] Route answers to their original writer: `POST decisions/:decisionRef/answers` with option/source-supported answer, opaque expected revision, operation ID.
+  - [ ] Recheck owner, node, tenant, exact decision, current choices, right to answer at the writer; atomically apply choice, record operation ID and payload fingerprint.
+  - [ ] Reconcile timeouts, stale choices, retries: identical retry returns recorded receipt; changed reuse or stale choice returns conflict requiring refresh; uncertain outcome reconciles by operation ID before retry.
+  - [ ] Files: `api/src/services/pane/answer.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-answer.test.ts`.
+  - [x] RED: `api/tests/api/pane-answer.test.ts` added (11 failing tests: service + route not yet wired).
+  - [ ] Lot gate:
+    - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
+    - [ ] **API tests**
+      - [ ] Add `api/tests/api/pane-answer.test.ts` covering auth, revocation, same-name keys, forged node/scope, stale revision, identical replay, changed-payload replay, timeout-after-commit, exactly-one settlement, no conversation message.
+      - [ ] Sub-lot gate: `make test-api ENV=test-chatui-pane-writers`
+      - [ ] AI flaky tests run (non-blocking only under acceptance rule): `make test-api-ai ENV=test-chatui-pane-writers` and document status/signature in `BRANCH.md`
+    - [ ] **UI tests (TypeScript only)**
+      - [ ] No UI change in this lot; no UI test update.
+      - [ ] Sub-lot gate: `make test-ui ENV=test-chatui-pane-writers` only if UI touched (not planned).
+    - [ ] **E2E tests**
+      - [ ] No E2E change in this lot.
+    - [ ] non mandatory UAT if required user interaction strictly required before Lot 2, splitted by sublist for each env
+
+- [ ] **Lot 2 — Placement writer (design lot 10)**
+  - [ ] Delegate explicit placement commands with revision and operation ID: durable Open/Close and Pin/Unpin only with bound placement writer advertising the operation; ULID, exact assignment/target for pin, `opId`, expected revision; roll back rejected optimistic indicator.
+  - [ ] Guard permanent Close (reject) and pin targets; closing a portfolio cancels queued starts, leaves live session running.
+  - [ ] Files: `api/src/services/pane/placement.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-placement.test.ts`.
+  - [ ] Lot gate:
+    - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
+    - [ ] **API tests**
+      - [ ] Add `api/tests/api/pane-placement.test.ts` covering single durable write, rejected permanent Close, live session survival, stale revision, identical replay, auth/revocation.
+      - [ ] Sub-lot gate: `make test-api ENV=test-chatui-pane-writers`
+      - [ ] AI flaky tests run (non-blocking only under acceptance rule): `make test-api-ai ENV=test-chatui-pane-writers` and document status/signature in `BRANCH.md`
+    - [ ] **UI tests (TypeScript only)**
+      - [ ] No UI change in this lot; no UI test update.
+      - [ ] Sub-lot gate: `make test-ui ENV=test-chatui-pane-writers` only if UI touched (not planned).
+    - [ ] **E2E tests**
+      - [ ] No E2E change in this lot.
+    - [ ] non mandatory UAT if required user interaction strictly required before final validation
+
+- [ ] **Lot N-2** UAT
+  - [ ] Web app (splitted by sublist for each env)
+    - [ ] No UI surface in lots 9-10; API-only UAT via phone-answer flow deferred to browser lots 18-20 integration.
+
+- [ ] **Lot N-1 — Docs consolidation**
+  - [ ] Refactor and integrate `spec/BRANCH_SPEC_EVOL.md` into existing specs (if not a new standalone spec).
+  - [ ] Delete `spec/BRANCH_SPEC_EVOL.md` after integration.
+
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck & Lint
+  - [ ] Retest UI (cf Lot1, copy checklist)
+  - [ ] Retest API (cf Lot1, copy checklist)
+  - [ ] Retest e2e (cf lots e2e_groups like in Lot1)
+  - [ ] Retest AI flaky tests (non-blocking only under acceptance rule) and document pass/fail signatures in `BRANCH.md`
+  - [ ] Record explicit user sign-off if any AI flaky test is accepted
+  - [ ] Bumped affected `packages/<pkg>/package.json` version (semver) for every package whose `src/**` changed in this branch — enforced by CI `enforce-package-bump`. See `rules/workflow.md → Package Publication`.
+  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
+  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
