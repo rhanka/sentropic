@@ -19,6 +19,11 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `api/src/db/schema.ts`
+  - `api/drizzle/meta/_journal.json`
+  - `api/tests/unit/invitations-*.test.ts`
+  - `api/tests/api/invitations-*.test.ts`
   - `api/src/routes/namespaces/invitations/**`
   - `api/src/routes/namespaces/workspaces/**`
   - `api/src/routes/namespaces/admin-identity.ts`
@@ -74,6 +79,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
 - `attention`: Mail locale flagged per task brief. New `invitation`, `invite_approval_needed`, `invite_resume` kinds stay English per design line 45; existing French templates in `api/src/services/identity/cm-auth-mail.ts` unchanged. Owner visibility requested by REVIEW Low 5.
 - `attention`: REVIEW-r3 Low findings applied where they touch Release A: (1) grant version mismatch rule `400 invalid_request` never `409 stale_grant`, authority always current; (2) per-route recipient 404 code `invitation_unavailable` on `POST L/start`, `POST L/accept`, `GET R/{id}/open`; (3) frozen failure outcomes of auxiliary navigations (`GET R/{id}/signin`, both OAuth callbacks render neutral landing/error, no session minted); (4) zero eligible approvers emits closed `no_eligible_approver` log/outcome per sweep while claim waits; (6) interim runbook plus prod pilot tier note in docs only, no prod action in this branch.
 - `clarification`: If the design is wrong or ambiguous on a behaviour-changing point, STOP and report with file:line instead of inventing behaviour.
+- `BR01-EX1`: touch conditional `api/drizzle/*.sql` plus `api/drizzle/meta/_journal.json` for exactly one file `0050_invite_route_a1.sql` (`invite_offers`, `invite_proofs`, both `IF NOT EXISTS`, no existing table altered). Reason: Release A lot A1 needs the shared offer/proof custody tables. Impact: additive migration only. Rollback: drop the two tables and remove the journal entry.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -109,7 +115,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [ ] Validate scope boundaries (`Allowed/Forbidden/Conditional`) and declare `BRxx-EXn` exceptions if needed.
 - [ ] **Lot A1 — Custody tables keep old digest and offer links**
   - [x] RED: upgrade loses old digest/offer links (observed missing `cm-invite-custody` module).
-  - [x] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path (contract helper GREEN).
+  - [x] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path (contract helper GREEN, migration 0050 GREEN).
   - [ ] Tests: `api/tests/api/invitations-custody.test.ts`, `packages/cluster-mesh/tests/storage/invite-custody.spec.ts`.
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/api/invitations-custody ENV=test-invite-route-a`, `make test-cluster-mesh SCOPE=tests/storage/invite-custody ENV=test-invite-route-a`, `make typecheck-api lint-api API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
 - [ ] **Lot A2 — Claim and browser binding tables**
