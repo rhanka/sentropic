@@ -83,50 +83,48 @@ Ship PR #1103 as DESIGN r5 Decision 4 lots N1-N9: one migration (0050, four cust
   - Switch back to `tmp/invite-route-a` after UAT.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Read `rules/MASTER.md`, `rules/workflow.md`, `rules/subagents.md`, design r3 and REVIEW-r3.
-  - [ ] Create isolated worktree `tmp/invite-route-a` on `feat/invite-route-release-a` from `origin/main` (`fbe283e410`).
-  - [ ] Capture Makefile targets needed for debug/testing.
-  - [ ] Define environment mapping (`test-invite-route-a`, `e2e-invite-route-a`) and ports `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` for this branch.
-  - [ ] Confirm command style: `make ... API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a` with `ENV` last.
-  - [ ] Confirm scope and guardrails.
-  - [ ] Validate scope boundaries (`Allowed/Forbidden/Conditional`) and declare `BRxx-EXn` exceptions if needed.
-- [x] **Lot A1 — Custody tables keep old digest and offer links**
-  - [x] RED: upgrade loses old digest/offer links (observed missing `cm-invite-custody` module and tables).
-  - [x] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path (helper plus migration 0050 GREEN, tables applied to test DB).
-  - [x] Tests: `api/tests/unit/invitations-custody.test.ts` (2 passed).
-  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-custody.test.ts` GREEN, `make db-migrate` applied `invite_offers`+`invite_proofs`, `make typecheck-api lint-api` exit 0, `make scope-check` PASS C2.
-- [ ] **Lot A2 — Claim and browser binding tables**
-  - [x] RED: claim/browser binding absent (observed missing `cm-invite-claims` module and tables).
-  - [x] Implement `invite_claims`, `invite_browser_tx` with hashed pre-cookie and offer/generation binding (plus remaining A3/A4 tables, squashed into migration 0050 on the PR-1 head after the CI journal gate; BR01-EX2 superseded, GREEN).
-  - [x] Tests: `api/tests/unit/invitations-claims.test.ts` (2 passed).
-  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-claims.test.ts` GREEN (2 passed), `make db-migrate` applied all seven tables, `make typecheck-api lint-api` exit 0, `make scope-check` PASS C2.
-- [ ] **Lot A3 — Key and limit constraints**
-  - [x] RED: key/limit constraints missing (observed missing `cm-invite-idempotency` module and tables).
-  - [x] Implement idempotency key receipts and quota counters with uniqueness guards (body fingerprint helper plus `invite_receipts`/`invite_limits` schema, GREEN).
-  - [x] Tests: `api/tests/unit/invitations-idempotency.test.ts` (2 passed).
-  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-idempotency.test.ts` GREEN (2 passed); static gate runs with A4.
-- [x] **Lot A4 — Leased grant and mail outbox**
-  - [x] RED: leased grant/mail outbox missing (observed failing `invite-outbox` suites in both lanes).
-  - [x] Implement `invite_receipts`, `invite_limits`, leased `invite_outbox` (lease helper plus `invite_outbox` schema; tables in migration 0050, GREEN).
-  - [x] Tests: `packages/cluster-mesh/tests/invite-outbox.spec.ts` (2 passed, no type errors), `api/tests/unit/invitations-outbox.test.ts` (1 passed).
-  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/invite-outbox.spec.ts` GREEN (2 passed, no type errors), api unit GREEN (1 passed), `make typecheck-api lint-api` exit 0, `make typecheck-cluster-mesh` exit 0. Full-suite sqlite specs time out unrelatedly, see Feedback Loop.
-  - [ ] PR-1 checkpoint: branch is 26 behind `origin/main`; rebase onto latest `main` and re-run this lot gate before opening the A1–A7 PR.
-- [x] **Lot A5 — Fixed 72h rotation window**
-  - [x] RED: concurrent rotate or late retry extends 72h (observed missing `cm-invite-rotation` module).
-  - [x] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; retries at 1, 5, 30, 120 min then every 6 h (pure schedule helper, GREEN).
-  - [x] Tests: `api/tests/unit/invitations-rotation.test.ts` (2 passed).
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
-- [x] **Lot A6 — Invite TEM formatter without data leak**
-  - [x] RED: invite TEM formatter leaks data (observed 3 failing: new kinds misrouted to the French magic-link template).
-  - [x] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged (GREEN).
-  - [x] Tests: `api/tests/unit/invitations-mail.test.ts` (3 passed).
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-mail.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
-- [x] **Lot A7 — Ambiguous ack never resends revoked generation**
-  - [x] RED: ambiguous ack resends a revoked generation (observed missing `rotationDisposition`).
-  - [x] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed (GREEN).
-  - [x] Tests: extend `api/tests/unit/invitations-rotation.test.ts` (3 passed).
-  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN (3 passed); `make typecheck-api lint-api` runs now for the A5–A7 tree.
+- [x] **Lot 0 — Baseline & re-cut**
+  - [x] Read `rules/MASTER.md`, design r5 and both reviews; merged `origin/main` into this branch.
+  - [x] Worktree `tmp/invite-route-pr1` on `feat/invite-route-release-a-pr1`; ports `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893`, `ENV=test-invite-route-a` last.
+  - [x] Scope narrowed to N1-N9; BR02-EX1 (0050 in place) and BR02-EX2 (locks revert to main) declared.
+  - [x] Cherry-picked N1-N9 from the feature branch (store/route hunks dropped; namespace entry never existed here).
+- [x] **Lot N1 — Drop proofs and generation**
+  - [x] RED: schema still finds `invite_proofs`, `proof_generation` or the digest-link helper.
+  - [x] Tests: custody helper and test deleted; absence verified by file and schema search.
+- [x] **Lot N2 — Drop claims and browser binding**
+  - [x] RED: schema still finds `invite_claims` or `invite_browser_tx`.
+  - [x] Tests: claims helper and test deleted; absence verified.
+- [x] **Lot N3 — Restore mail to main, delete three-kind test**
+  - [x] RED: formatter renders three English kinds, one with a target name.
+  - [x] `cm-auth-mail.ts` byte-identical to main; three-kind test deleted.
+- [x] **Lot N4 — Revert cluster-mesh bump and lease helper**
+  - [x] RED: `packages/` differs from main (9 files, 0.27.3, helper, kinds, fixtures).
+  - [x] Helper and its spec deleted; contract kinds, changelog, version, fixtures, lockfiles restored; `packages/` byte-identical to main.
+- [x] **Lot N5 — Single window and disposition function**
+  - [x] RED: six-hour delay after a fifth failure while disposition revokes; retry scheduled past expiry (4 failed on the new spec).
+  - [x] `INVITE_WINDOW_MS` plus `inviteDeliveryDisposition` (1/5/30/120 min, stop at fifth, stop at/after expiry); `invitations-rotation.test.ts` 4/4.
+- [x] **Lot N6 — Single invitation template both locales**
+  - [x] RED: French default missing (module missing, import error).
+  - [x] `cm-invite-mail.ts` French default + `en` variant, escaped HTML, `YYYY-MM-DD HH:mm UTC`; `invitations-invite-mail.test.ts` 4/4.
+- [x] **Lot N7 — invite_offers custody with DB constraints**
+  - [x] RED: 19 failed (columns absent, 42703; no CHECK vocabularies in 0050).
+  - [x] Registry/state/locale vocabularies, mailbox rule, issuer form, nullability, coalesce unique index, 72h expiry equality; `invitations-offers-custody.test.ts` 19/19.
+- [x] **Lot N8 — invite_receipts keyed to invitation plus fingerprint**
+  - [x] RED: 4 failed (offer linkage absent, 42703).
+  - [x] Offer PK/FK with cascade, unique inviter/key, 64-hex body hash; fingerprint pins registry/client/locale; receipts 4/4, fingerprint 3/3.
+- [x] **Lot N9 — invite_outbox single job plus invite_limits**
+  - [x] RED: 6 failed (columns absent; one bad row accepted on the old schema).
+  - [x] Fenced single job per invitation (state/attempts/claim CHECKs) plus count floor; `invitations-outbox-custody.test.ts` 6/6.
+- [ ] **Lot gate PR — full verification on this branch**
+  - [ ] `make test-publishable-manifests` (C), `make test-cluster-mesh` (M), `make test-api-unit` (A), `make db-migrate` (D) GREEN.
+  - [ ] `make typecheck-api lint-api` exit 0, `make scope-check` PASS.
+  - [ ] Push and watch PR #1103 CI; conductor reviews and merges, never self-merge.
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck and Lint.
+  - [ ] Retest API.
+  - [ ] PR body from `BRANCH.md` lots above; CI green on the PR.
+  - [ ] No package version bump: no `packages/*/src/**` changed in this branch.
+  - [ ] Once CI is `OK`, conductor merges; this branch keeps `BRANCH.md` until merge.
 - [ ] **Lot A8 — Idempotency key and body fingerprint plus supersession**
   - [ ] RED: changed key/body or supersession races.
   - [ ] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers.
