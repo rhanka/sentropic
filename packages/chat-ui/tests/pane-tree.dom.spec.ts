@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaneTree from '../src/pane/PaneTree.svelte';
 import { buildPaneTree } from '../src/pane/tree.js';
@@ -52,5 +52,86 @@ describe('PaneTree', () => {
     await fireEvent.keyDown(openChevron, { key: 'ArrowLeft' });
     expect(onToggle).toHaveBeenCalledWith(A, false);
     expect(document.activeElement).toBe(openChevron);
+  });
+  it('raises a shared severity on the secondary agent and its folded workspace', () => {
+    const shared: PaneFixture = {
+      rev: 's',
+      portfolios: [{ ulid: 'p1', name: 'Infra', open: true, order: 0, members: [{ tenantId: 't1', workspaceId: 'w-opendb', home: true }, { tenantId: 't1', workspaceId: 'w-graphlm', home: true }] }],
+      workspaces: [
+        { tenantId: 't1', workspaceId: 'w-opendb', label: 'opendb', repo: true, conductor: 'agent-a' },
+        { tenantId: 't1', workspaceId: 'w-graphlm', label: 'graphlm', repo: true, conductor: null },
+      ],
+      agents: [
+        { tenantId: 't1', workspaceId: 'w-opendb', ref: 'agent-a', role: null, delegator: null },
+        { tenantId: 't1', workspaceId: 'w-graphlm', ref: 'agent-g', role: null, delegator: null },
+      ],
+      decisions: [{ id: 'dS', title: 'Shared S', impact: 'awaited', portfolio: 'p1', tenantId: 't1', workspaceId: 'w-opendb', agentRef: 'agent-a', also: [{ tenantId: 't1', workspaceId: 'w-graphlm', agentRef: 'agent-g' }] }],
+      tracking: [],
+    };
+    const nodes = buildPaneTree(shared);
+    const byKey = new Map<string, (typeof nodes)[number]>();
+    const collect = (list: typeof nodes): void => { for (const n of list) { byKey.set(n.key, n); collect(n.children); } };
+    collect(nodes);
+    expect(byKey.get('agent:t1/w-graphlm/agent-g')?.decision).toBe('awaiting');
+    expect(byKey.get('workspace:t1/w-graphlm')?.decision).toBe('awaiting');
+  });
+  it('renders each workspace once under its home portfolio', () => {
+    const dual: PaneFixture = {
+      rev: 'h',
+      portfolios: [
+        { ulid: 'p-home', name: 'Home', open: true, order: 0, members: [{ tenantId: 't1', workspaceId: 'w1', home: true }] },
+        { ulid: 'p-second', name: 'Second', open: true, order: 1, members: [{ tenantId: 't1', workspaceId: 'w1', home: false }] },
+      ],
+      workspaces: [{ tenantId: 't1', workspaceId: 'w1', label: 'w1', repo: true, conductor: null }],
+      agents: [],
+      decisions: [],
+      tracking: [],
+    };
+    const nodes = buildPaneTree(dual);
+    expect(nodes.find((n) => n.key === 'portfolio:p-home')?.children).toHaveLength(1);
+    expect(nodes.find((n) => n.key === 'portfolio:p-second')?.children).toHaveLength(0);
+    const view = render(PaneTree, { nodes, expanded: ['portfolio:p-home', 'workspace:t1/w1'], selectedKey: null });
+    expect(view.container.querySelectorAll('[data-row="workspace:t1/w1"]')).toHaveLength(1);
+  });
+  it('carries agent liveness to AgentRow instead of flattening to neutral', () => {
+    const live = (key: string): { status?: string } =>
+      (buildPaneTree(fixture, undefined, new Set(), new Map([[A, 'success'], [B, 'error']])) as unknown as Array<{ key: string; status?: string }>).find((n) => n.key === key) ?? {};
+    expect(live(A).status).toBe('success');
+    expect(live(B).status).toBe('error');
+    const nodes = buildPaneTree(fixture, undefined, new Set(), new Map([[A, 'success']]));
+    const view = render(PaneTree, { nodes, expanded: [P, W, A], selectedKey: null });
+    expect(view.container.querySelector(`[data-row="${A}"] .st-statusDot__dot--success`)).not.toBeNull();
+    expect(view.container.querySelector(`[data-row="${B}"] .st-statusDot__dot--neutral`)).not.toBeNull();
+  });
+  it('moves focus with ArrowUp/Down/Home/End and keeps it after collapse', async () => {
+    const onToggle = vi.fn();
+    const nodes = buildPaneTree(fixture);
+    const last = 'portfolio:p-closed';
+    const view = render(PaneTree, { nodes, expanded: [P, W, A], selectedKey: null, onToggle });
+    const first = view.container.querySelector(`[data-row="${P}"] button`) as HTMLElement;
+    first.focus();
+    await fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(view.container.querySelector(`[data-row="${W}"] button`));
+    await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'End' });
+    expect(document.activeElement).toBe(view.container.querySelector(`[data-row="${last}"] button`));
+    await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Home' });
+    expect(document.activeElement).toBe(first);
+    await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(first);
+    const chevA = view.container.querySelector(`[data-row="${A}"] button`) as HTMLElement;
+    chevA.focus();
+    await fireEvent.keyDown(chevA, { key: 'ArrowLeft' });
+    expect(onToggle).toHaveBeenCalledWith(A, false);
+    await view.rerender({ nodes, expanded: [P, W], selectedKey: null, onToggle });
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Expand agent-a'));
+  });
+  it('rescues focus when an expanded ancestor collapses under it', async () => {
+    const nodes = buildPaneTree(fixture);
+    const view = render(PaneTree, { nodes, expanded: [P, W, A], selectedKey: null });
+    const descendant = view.container.querySelector(`[data-row="${B}"] button`) as HTMLElement;
+    descendant.focus();
+    await view.rerender({ nodes, expanded: [P, W], selectedKey: null });
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(view.container.querySelector(`[data-row="${A}"]`)?.contains(document.activeElement)).toBe(true);
   });
 });
