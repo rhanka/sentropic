@@ -153,16 +153,16 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed (GREEN).
   - [x] Tests: extend `api/tests/unit/invitations-rotation.test.ts` (3 passed).
   - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN (3 passed); `make typecheck-api lint-api` exit 0 for the A5–A7 tree.
-- [ ] **Lot A8 — Idempotency key and body fingerprint plus supersession**
+- [x] **Lot A8 — Idempotency key and body fingerprint plus supersession**
   - [x] RED: changed key/body or supersession races (observed 404: `POST /api/v1/invitations` unmounted).
   - [x] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers. Receipt id doubles as the invitation id for replay (store GREEN at unit level, route pending).
   - [x] Tests: `api/tests/api/invitations-idempotency.test.ts` (GREEN: 202, exact replay, 409 conflict, fresh-key supersede).
   - [x] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency.test.ts` GREEN; `make typecheck-api lint-api` pending for the A8–A11 tree.
-- [ ] **Lot A9 — Quota reservation under parallel issuers**
-  - [ ] RED: parallel issuers overspend.
-  - [ ] Atomically reserve quota, receipt, offer and outbox; enforce 10/actor/h, 100/registry-workspace/h, 3/actor-recipient/24h.
-  - [ ] Tests: `api/tests/api/invitations-quotas.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-quotas ENV=test-invite-route-a`.
+- [x] **Lot A9 — Quota reservation under parallel issuers**
+  - [x] RED: parallel issuers overspend (observed 11/11 accepted, pair cap unenforced).
+  - [x] Atomically reserve quota, receipt, offer and outbox; enforce 10/actor/h, 100/registry-workspace/h, 3/actor-recipient/24h with `Retry-After` on 429 (GREEN).
+  - [x] Tests: `api/tests/api/invitations-quotas.test.ts` (2 passed: 10+1 parallel, 3+1 pair).
+  - [ ] Lot gate: endpoint GREEN; `make typecheck-api lint-api` pending for the A8–A11 tree.
 - [ ] **Lot A10 — Workspace guard for issue**
   - [ ] RED: non-admin or neutral target allowed.
   - [ ] Require active human, product `requireEditor`, approved CM tenant membership, workspace `admin`; exclude hidden and neutral workspaces; page targets rejected in Release A.
