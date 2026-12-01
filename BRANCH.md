@@ -149,7 +149,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N22d: settlement test flips (approver+audit+grant, no double approval) and remaining witnesses (demoted decline, bootstrap skip, neutral workspace). Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 48/48, unit 69/69, typecheck exit 0, lint 0 errors.
 - [x] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
   - [x] N23a RED: direct-settlement aborts on revoked/demoted/unverified/non-guest and on read-only tx (no throw before).
-  - [ ] N23b: abort rule in settlement (active + no entitled/unverified/non-guest → identity_record_conflict, whole creation rolls back). Single timestamp via SQL now() in the creation tx.
+  - [x] N23b: abort rule in settlement (active + no entitled/unverified/non-guest → identity_record_conflict, whole creation rolls back). Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 53/53, unit 69/69, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N24 — Approval at issue with guest demotion**
 - [ ] **Lot N25 — Binding key in both overlays plus secrets entry (hand-off if needed)**
 - [ ] **Lot N26 — Endpoint journey without product change**
