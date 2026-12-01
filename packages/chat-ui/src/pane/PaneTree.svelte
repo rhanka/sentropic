@@ -1,0 +1,103 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { AgentRow } from '@sentropic/design-system-svelte';
+  import type { PaneTreeNode } from './tree.js';
+  type Props = {
+    nodes: PaneTreeNode[];
+    expanded?: string[];
+    selectedKey?: string | null;
+    onToggle?: (key: string, expanded: boolean) => void;
+    onSelect?: (key: string) => void;
+    onOpenConversation?: (key: string) => void;
+  };
+  let { nodes, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
+  let nav: HTMLElement | undefined = $state();
+  const open = (key: string): boolean => expanded.includes(key);
+  // AgentRow nests its buttons inside its own root, so the first focusable control
+  // of a row is a descendant button, not a direct child.
+  const handle = (key: string): HTMLButtonElement | null => nav?.querySelector(`[data-row="${key}"] button`) ?? null;
+  function walk(list: PaneTreeNode[], up: Map<string, string | null>, rows: PaneTreeNode[], parent: string | null): void {
+    for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
+  }
+  function parents(list: PaneTreeNode[], up: Map<string, string | null>, parent: string | null): void {
+    for (const n of list) { up.set(n.key, parent); parents(n.children, up, n.key); }
+  }
+  // Focus rescue (review F5): folding an ancestor unmounts the focused descendant and
+  // drops focus to the document body. Track the last focused row; after the visible
+  // rows change, restore focus to the collapse requester, the still-visible row, or
+  // its nearest visible ancestor — never the body.
+  let pendingFocus: string | null = null;
+  let lastKey: string | null = null;
+  let focusInside = false;
+  function noteFocus(event: FocusEvent): void {
+    focusInside = true;
+    lastKey = (event.target as HTMLElement | null)?.closest?.('[data-row]')?.getAttribute('data-row') ?? lastKey;
+  }
+  function noteBlur(event: FocusEvent): void {
+    if (!((event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null))) focusInside = false;
+  }
+  $effect(() => {
+    const rows: PaneTreeNode[] = [];
+    const up = new Map<string, string | null>();
+    walk(nodes, up, rows, null);
+    const keys = new Set(rows.map((n) => n.key));
+    const full = new Map<string, string | null>();
+    parents(nodes, full, null);
+    const request = pendingFocus;
+    pendingFocus = null;
+    void tick().then(() => {
+      if (request !== null) {
+        (keys.has(request) ? handle(request) : null ?? (rows[0] !== undefined ? handle(rows[0].key) : null))?.focus();
+        return;
+      }
+      if (!focusInside || (document.activeElement !== document.body && document.activeElement !== null)) return;
+      if (lastKey !== null && keys.has(lastKey)) { handle(lastKey)?.focus(); return; }
+      let ancestor: string | null | undefined = lastKey === null ? undefined : full.get(lastKey);
+      while (ancestor !== null && ancestor !== undefined && !keys.has(ancestor)) ancestor = full.get(ancestor);
+      const target = typeof ancestor === 'string' ? ancestor : rows[0]?.key;
+      if (target !== undefined) handle(target)?.focus();
+    });
+  });
+  function onKeyDown(event: KeyboardEvent): void {
+    const rows: PaneTreeNode[] = []; const up = new Map<string, string | null>(); walk(nodes, up, rows, null);
+    const here = (document.activeElement as HTMLElement | null)?.closest('[data-row]')?.getAttribute('data-row');
+    const at = rows.findIndex((n) => n.key === here); if (at < 0) return;
+    const node = rows[at]; const kids = node.children.length > 0; let next: string | undefined;
+    if (event.key === 'ArrowDown') next = rows[at + 1]?.key;
+    else if (event.key === 'ArrowUp') next = rows[at - 1]?.key;
+    else if (event.key === 'Home') next = rows[0]?.key;
+    else if (event.key === 'End') next = rows[rows.length - 1]?.key;
+    else if (event.key === 'ArrowRight' && kids && !open(node.key)) onToggle?.(node.key, true);
+    else if (event.key === 'ArrowRight' && kids) next = node.children[0]?.key;
+    else if (event.key === 'ArrowLeft' && kids && open(node.key)) { pendingFocus = node.key; onToggle?.(node.key, false); }
+    else if (event.key === 'ArrowLeft') next = up.get(node.key) ?? undefined;
+    else return;
+    event.preventDefault(); if (next !== undefined) handle(next)?.focus();
+  }
+</script>
+
+<nav bind:this={nav} aria-label="Portfolios" onkeydown={onKeyDown} onfocusin={noteFocus} onfocusout={noteBlur}>
+  <ul>
+    {#each nodes as node (node.key)}
+      {@render row(node)}
+    {/each}
+  </ul>
+</nav>
+
+{#snippet row(node: PaneTreeNode)}
+  <li data-row={node.key}>
+    {#if node.kind === 'agent'}
+      <AgentRow name={node.label} role={node.role ?? 'agent'} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => onSelect?.(node.key)} onOpenConversation={onOpenConversation ? () => onOpenConversation(node.key) : undefined} />
+    {:else}
+      {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? 'Collapse ' : 'Expand ') + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
+      <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>{node.label}</button>
+    {/if}
+    {#if node.children.length > 0 && open(node.key)}
+      <ul>
+        {#each node.children as child (child.key)}
+          {@render row(child)}
+        {/each}
+      </ul>
+    {/if}
+  </li>
+{/snippet}
