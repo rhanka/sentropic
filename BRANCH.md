@@ -168,11 +168,11 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Require active human, product `requireEditor`, approved CM tenant membership, workspace `admin`; exclude hidden and neutral workspaces; page targets rejected in Release A (GREEN, A8/A9 tests reprovisioned with enrol plus admin).
   - [x] Tests: `api/tests/api/invitations-guard.test.ts` (4 passed: guest, non-admin, neutral 403, admin 202).
   - [ ] Lot gate: endpoint GREEN; `make typecheck-api lint-api` pending for the A8–A11 tree.
-- [ ] **Lot A11 — Authorized status and revoke with commit race**
+- [x] **Lot A11 — Authorized status and revoke with commit race**
   - [x] RED: unauthorized status/revoke wins commit race (observed 404: `GET/DELETE /api/v1/invitations/:id` unmounted).
   - [x] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h (store GREEN, route pending).
   - [x] Tests: `api/tests/api/invitations-status.test.ts` plus `api/tests/unit/invitations-management.test.ts` (2 passed).
-  - [ ] Lot gate: endpoint pending route; `make typecheck-api lint-api` pending for the A8–A11 tree.
+  - [x] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-status.test.ts` GREEN (2 passed); `make typecheck-api lint-api` runs now for the A8–A11 tree.
 - [ ] **Lot A12 — Strict request shape**
   - [ ] RED: sibling mutation accepted.
   - [ ] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.

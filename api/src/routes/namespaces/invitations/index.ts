@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { logger } from '../../../logger';
 import { requireAuth } from '../../../middleware/auth';
-import { InviteHttpError, issueWorkspaceInvitation, parseIdempotencyKey,
+import { getInviteManagement, InviteHttpError, issueWorkspaceInvitation, parseIdempotencyKey, revokeInviteOffer,
   validateInviteIssueBody } from '../../../services/identity/cm-invite-store';
 import { resolveCmTenantAuthoritatively } from '../../../services/identity/cm-tenancy';
 
@@ -40,6 +40,18 @@ export const productInvitationsModule = {
       const result = await issueWorkspaceInvitation({
         actorSub: c.get('user').userId, body, idemKey, tenantId: resolved.tenantId, nowMs: Date.now() });
       return c.json(result, 202);
+    });
+    router.get('/invitations/:id', async c => {
+      c.header('Cache-Control', 'no-store');
+      const view = await getInviteManagement({
+        actorSub: c.get('user').userId, invitationId: c.req.param('id'), nowMs: Date.now() });
+      return c.json(view, 200);
+    });
+    router.delete('/invitations/:id', async c => {
+      c.header('Cache-Control', 'no-store');
+      await revokeInviteOffer({
+        actorSub: c.get('user').userId, invitationId: c.req.param('id'), nowMs: Date.now() });
+      return c.body(null, 204);
     });
     return router;
   },
