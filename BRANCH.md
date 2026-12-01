@@ -32,6 +32,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - `api/src/services/scw-tem-client.ts`
   - `api/src/routes/namespaces/invitations/**`
   - `api/src/routes/invitations.ts` (platform router, direct mount like the builder route per Decision 3; N11/N14/N16/N17 handlers)
+  - `api/src/routes/auth/oauth.ts` (account policy only: invitation-aware role/status, N21)
   - `api/src/services/auth/service-client-provisioning.ts`
   - `api/src/app.ts` (mount registration only: import plus one route entry, like the builder route)
   - `api/src/index.ts` (sweep registration only: import plus one 30s interval, like the revocation drain)
@@ -139,6 +140,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N20b: `runInviteRetentionSweep` (cascading deletes, counts) wired first in the tick. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 41/41, unit 68/68, typecheck exit 0, lint 0 errors.
 - [x] **Lot N21 — Admission decision at creation (bound read, no pool)**
   - [x] N21a RED: passkey flow under an open invitation yields pending today; deleted inviter yields ordinary pending; admission module missing (import error). Magic-link/federation share users.create + policy (same seam, covered by decision tests + existing flow suites).
+  - [x] N21b: `cm-invite-admission.ts` — bound-tx locked read (address lock, FOR UPDATE, byte-ordered inviter locks, SQL-now expiry, missing/retired inviter skipped); oauth policy consults it (bootstrap first, unbound → ordinary). Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 43/43 (admission flipped to active guest), unit 69/69, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N22 — Settlement in the composed hook (one merge unit)**
 - [ ] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
 - [ ] **Lot N24 — Approval at issue with guest demotion**

@@ -17,8 +17,11 @@ import { cleanupTestUser, createTestUser, generateTestVerificationToken } from '
 import { createSyntheticPasskey } from '../utils/synthetic-passkey';
 import { cmQuery, cmTable, cmDeleteForUsers } from '../utils/cm-identity-test-store';
 
-const ISSUER = 'http://localhost:9197';
-const INVITE_URL = `${ISSUER}/api/v1/invitations`;
+// The worker resolves I without a request, so the suite issues through that
+// same no-request base: route, stored row and recheck then agree exactly.
+const BASE = resolveOAuthServiceIssuer();
+const TOKEN_URL = `${BASE}/api/v1/oauth/token`;
+const INVITE_URL = `${BASE}/api/v1/invitations`;
 const CLIENT = 'test-invite-admission';
 const SECRET = 'test-invite-admission-secret-dev-only';
 const TENANT = 'test-invite-admission-tenant';
@@ -28,12 +31,12 @@ const seedClient = async (): Promise<void> => {
   await db.insert(serviceClients).values({ allowedScopes: ['invitations:issue'], clientId: CLIENT,
     clientSecretHash: createHash('sha256').update(SECRET).digest('hex'), createdAt: new Date(),
     displayName: 'Invite Admission', dpopBoundAccessTokens: false, id: 'test-invite-admission-client',
-    resourceIndicators: [ISSUER], revokedAt: null }).onConflictDoNothing();
+    resourceIndicators: [BASE], revokedAt: null }).onConflictDoNothing();
 };
 
 const mint = async (): Promise<string> => {
-  const response = await app.request(`${ISSUER}/api/v1/oauth/token`, { body: new URLSearchParams(
-    { grant_type: 'client_credentials', resource: ISSUER, scope: 'invitations:issue' }).toString(),
+  const response = await app.request(TOKEN_URL, { body: new URLSearchParams(
+    { grant_type: 'client_credentials', resource: BASE, scope: 'invitations:issue' }).toString(),
     headers: { authorization: `Basic ${Buffer.from(`${CLIENT}:${SECRET}`, 'utf8').toString('base64')}`,
     'content-type': 'application/x-www-form-urlencoded' }, method: 'POST' });
   expect(response.status).toBe(200);
@@ -94,14 +97,14 @@ describe('N21 invitation approval at creation', () => {
     await cmQuery(`DELETE FROM ${cmTable('cm_service_clients')} WHERE client_id = $1`, [CLIENT]).catch(() => {});
   });
 
-  it('RED: registration with code and passkey under an open invitation yields pending_admin_approval', async () => {
+  it('RED: registration with code and passkey under an open invitation yields an active guest', async () => {
     const sub = await inviter(`owner-admit-${RUN}@example.com`);
     const email = `admit-${RUN}@example.com`;
     await issue(sub, email);
     const registered = await register(email);
     expect(registered.status).toBe(200);
     const user = await findCmUserByEmail(email);
-    expect(user).toMatchObject({ accountStatus: 'pending_admin_approval', role: 'editor' });
+    expect(user).toMatchObject({ accountStatus: 'active', role: 'guest' });
     owned.push(user!.id);
   });
 
@@ -113,7 +116,7 @@ describe('N21 invitation approval at creation', () => {
     const registered = await register(email);
     expect(registered.status).toBe(200);
     const user = await findCmUserByEmail(email);
-    expect(user).toMatchObject({ accountStatus: 'pending_admin_approval' });
+    expect(user).toMatchObject({ accountStatus: 'pending_admin_approval', role: 'editor' });
     owned.push(user!.id);
   });
 });
