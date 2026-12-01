@@ -108,7 +108,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [ ] Confirm scope and guardrails.
   - [ ] Validate scope boundaries (`Allowed/Forbidden/Conditional`) and declare `BRxx-EXn` exceptions if needed.
 - [ ] **Lot A1 — Custody tables keep old digest and offer links**
-  - [ ] RED: upgrade loses old digest/offer links.
+  - [x] RED: upgrade loses old digest/offer links (observed missing `cm-invite-custody` module).
   - [ ] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path.
   - [ ] Tests: `api/tests/api/invitations-custody.test.ts`, `packages/cluster-mesh/tests/storage/invite-custody.spec.ts`.
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/api/invitations-custody ENV=test-invite-route-a`, `make test-cluster-mesh SCOPE=tests/storage/invite-custody ENV=test-invite-route-a`, `make typecheck-api lint-api API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
