@@ -78,6 +78,25 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
   const invitationId = randomUUID();
   const now = new Date(input.nowMs).toISOString();
   const expiresAt = new Date(input.nowMs + INVITE_WINDOW_MS).toISOString();
+  // Supersession revokes the previous queued row first: the open-offer unique
+  // index admits exactly one queued invitation per inviter and address.
+  const superseded = await stores.query(
+    `UPDATE public.invite_offers SET state = 'revoked'
+     WHERE registry = 'platform' AND issuer_sub = $1 AND email = $2 AND state = 'queued'
+     RETURNING id`,
+    [input.issuerSub, input.email]);
+  for (const row of superseded.rows) {
+    await stores.query(`UPDATE public.invite_outbox SET state = 'cancelled' WHERE offer_id = $1`, [row.id]);
+    await stores.appendAudit({ at: now, kind: INVITE_AUDIT_KIND_REVOKED, actorId: input.issuerSub,
+      subjectId: row.id, detail: detailFor(input.clientId, { supersededBy: invitationId }) });
+  }
+  // The invitation row lands before its receipt: the receipt's cascading
+  // foreign key requires it in the same transaction.
+  await stores.query(
+    `INSERT INTO public.invite_offers (id, registry, email, issuer_iss, issuer_sub, client, locale,
+      tenant_id, workspace_id, role, state, consumed_by, enqueued_at, expires_at)
+     VALUES ($1, 'platform', $2, $3, $4, $5, $6, NULL, NULL, NULL, 'queued', NULL, $7, $8)`,
+    [invitationId, input.email, input.issuerIss, input.issuerSub, input.clientId, input.locale, now, expiresAt]);
   let inserted = false;
   try {
     await stores.query(
@@ -87,6 +106,9 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
     inserted = true;
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && (error as { code: string }).code === '23505')) throw error;
+    // A concurrent call won the key: our invitation is still unreferenced, so
+    // drop it before replaying the winner or answering the conflict.
+    await stores.query(`DELETE FROM public.invite_offers WHERE id = $1`, [invitationId]);
   }
   if (!inserted) {
     const raced = await stores.query(
@@ -100,21 +122,6 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
     if (!replayed) throw new InviteHttpError(409, 'idempotency_conflict');
     return replayed;
   }
-  const superseded = await stores.query(
-    `UPDATE public.invite_offers SET state = 'revoked'
-     WHERE registry = 'platform' AND issuer_sub = $1 AND email = $2 AND state = 'queued'
-     RETURNING id`,
-    [input.issuerSub, input.email]);
-  for (const row of superseded.rows) {
-    await stores.query(`UPDATE public.invite_outbox SET state = 'cancelled' WHERE offer_id = $1`, [row.id]);
-    await stores.appendAudit({ at: now, kind: INVITE_AUDIT_KIND_REVOKED, actorId: input.issuerSub,
-      subjectId: row.id, detail: detailFor(input.clientId, { supersededBy: invitationId }) });
-  }
-  await stores.query(
-    `INSERT INTO public.invite_offers (id, registry, email, issuer_iss, issuer_sub, client, locale,
-      tenant_id, workspace_id, role, state, consumed_by, enqueued_at, expires_at)
-     VALUES ($1, 'platform', $2, $3, $4, $5, $6, NULL, NULL, NULL, 'queued', NULL, $7, $8)`,
-    [invitationId, input.email, input.issuerIss, input.issuerSub, input.clientId, input.locale, now, expiresAt]);
   await stores.query(
     `INSERT INTO public.invite_outbox (offer_id, state, attempts, next_attempt_at)
      VALUES ($1, 'pending', 0, $2)`,

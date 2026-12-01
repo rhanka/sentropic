@@ -4,6 +4,8 @@
 // custody profile with a verified address, and global role `editor`,
 // `admin_org` or `admin_app`. Every cause of refusal answers one code.
 
+import { IdentityNotFoundError } from '@sentropic/cluster-mesh';
+
 import { InviteHttpError } from './cm-invite-validation';
 
 /** Minimal authority port: subject lock plus the two reads N14 reuses. */
@@ -20,7 +22,14 @@ export async function assertPlatformInviterEntitled(stores: InviteAuthorityStore
   if (inviter.iss !== expectedIss || inviter.sub.length === 0) {
     throw new InviteHttpError(403, 'forbidden');
   }
-  await stores.lockSubject(inviter.sub);
+  try {
+    await stores.lockSubject(inviter.sub);
+  } catch (error) {
+    // An unknown subject locks nothing: it is refused like every other
+    // cause, instead of surfacing the contract's not-found error as a 503.
+    if (error instanceof IdentityNotFoundError) throw new InviteHttpError(403, 'forbidden');
+    throw error;
+  }
   const account = await stores.findAccount(inviter.sub);
   if (!account || account.accountStatus !== 'active') throw new InviteHttpError(403, 'forbidden');
   const profile = await stores.findProfile(inviter.sub);

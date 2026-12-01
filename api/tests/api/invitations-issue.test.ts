@@ -7,6 +7,7 @@ import { app } from '../../src/app';
 import { db } from '../../src/db/client';
 import { serviceClients } from '../../src/db/schema';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
+import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
 import { createCmTenant } from '../../src/services/identity/cm-tenancy';
 import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
@@ -17,8 +18,8 @@ const ISSUER = 'http://localhost:9197';
 const RESOURCE = ISSUER;
 const TOKEN_URL = `${ISSUER}/api/v1/oauth/token`;
 const INVITE_URL = `${ISSUER}/api/v1/invitations`;
-const CLIENT = 'test-invite-pages';
-const SECRET = 'test-invite-pages-secret-dev-only';
+const CLIENT = 'test-invite-issue';
+const SECRET = 'test-invite-issue-secret-dev-only';
 const TENANT = 'test-invite-issue-tenant';
 const KEY = '0196a2f0-0000-7000-8000-0000000000a1';
 const KEY2 = '0196a2f0-0000-7000-8000-0000000000a2';
@@ -27,7 +28,7 @@ const seedClient = async (): Promise<void> => {
   await db.insert(serviceClients).values({
     allowedScopes: ['invitations:issue'], clientId: CLIENT,
     clientSecretHash: createHash('sha256').update(SECRET).digest('hex'), createdAt: new Date(),
-    displayName: 'Invite Pages', dpopBoundAccessTokens: false, id: 'test-invite-pages-client',
+    displayName: 'Invite Issue', dpopBoundAccessTokens: false, id: 'test-invite-issue-client',
     resourceIndicators: [RESOURCE], revokedAt: null,
   }).onConflictDoNothing();
 };
@@ -48,11 +49,12 @@ const post = (token: string, body: unknown, key: string, contentType = 'applicat
     headers: { authorization: `Bearer ${token}`, 'idempotency-key': key, 'content-type': contentType },
     method: 'POST' });
 
+const ISS = resolveOAuthServiceIssuer(new Request(INVITE_URL));
 const bodyFor = (sub: string, email = 'cedric@example.com') =>
-  ({ email, inviter: { iss: 'https://auth.sent-tech.ca', sub } });
+  ({ email, inviter: { iss: ISS, sub } });
 
 const auditFor = (invitationId: string) => cmQuery<{ kind: string; actor_id: string; subject_id: string; detail: string }>(
-  `SELECT kind, actor_id, subject_id, detail FROM ${cmTable('identity_audit_events')} WHERE subject_id = $1 ORDER BY at`,
+  `SELECT kind, actor_id, subject_id, detail FROM ${cmTable('cm_identity_audit_events')} WHERE subject_id = $1 ORDER BY at`,
   [invitationId]);
 
 describe('N14 idempotent platform issue', () => {
