@@ -24,16 +24,17 @@ export const afterCmUserCreated = async (user: AuthHonoUserRecord, tx: IdentityT
   if (user.email === null) throw new IdentityCustodyErrorV1('identity_material_missing');
   const email = user.email.trim().toLowerCase();
   if (!(env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.toLowerCase())) {
-    await settleInvitationsForNewUser(tx, user.id, email, user.accountStatus);
+    await settleInvitationsForNewUser(tx, user, email);
   }
   await provisionCmAuthWorkspace(user.id, tx);
 };
 
-const settleInvitationsForNewUser = async (tx: IdentityTransactionV1<PoolClient>, userId: string, email: string,
-  accountStatus: string): Promise<void> => {
+const settleInvitationsForNewUser = async (tx: IdentityTransactionV1<PoolClient>,
+  user: Pick<AuthHonoUserRecord, 'id' | 'accountStatus' | 'emailVerified' | 'role'>,
+  email: string): Promise<void> => {
+  const userId = user.id;
   const address = await lockInviteAddress(tx, email);
   const open = await listOpenInviteInvitations(tx, address);
-  if (open.length === 0) return;
   const expectedIss = resolveOAuthServiceIssuer();
   const entitled = new Map<string, boolean>();
   for (const issuerSub of [...new Set(open.map((row) => row.issuerSub))].sort()) {
@@ -41,6 +42,13 @@ const settleInvitationsForNewUser = async (tx: IdentityTransactionV1<PoolClient>
     entitled.set(issuerSub, row ? await isInviteInviterEntitled(tx, expectedIss, row.issuerIss, issuerSub) : false);
   }
   const remaining = open.filter((row) => entitled.get(row.issuerSub));
+  // Abort rule: an active invited account with no open invitation from an
+  // entitled inviter left — or with an unverified address or a non-guest
+  // role — never commits. The whole creation rolls back.
+  if (user.accountStatus === 'active'
+    && (remaining.length === 0 || !user.emailVerified || user.role !== 'guest')) {
+    throw new IdentityCustodyErrorV1('identity_record_conflict');
+  }
   const now = new Date().toISOString();
   for (const row of open) {
     if (entitled.get(row.issuerSub)) continue;
@@ -52,7 +60,7 @@ const settleInvitationsForNewUser = async (tx: IdentityTransactionV1<PoolClient>
     await tx.stores.audit.append({ at: now, kind: INVITE_AUDIT_KIND_DECLINED, actorId: row.issuerSub,
       subjectId: row.offerId, detail: JSON.stringify({ client: row.clientId }) });
   }
-  if (accountStatus !== 'active') return;
+  if (user.accountStatus !== 'active') return;
   const earliest = [...remaining].sort((a, b) => a.enqueuedAtMs - b.enqueuedAtMs)[0];
   if (!earliest) return;
   const profile = await tx.custody.profiles.find(userId);
