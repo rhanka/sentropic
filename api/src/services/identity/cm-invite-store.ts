@@ -12,8 +12,10 @@ export const INVITE_REGISTRY = 'cm';
 export const INVITE_ISSUER_ISS = 'sentropic';
 export const INVITE_CLIENT = 'sentropic-invite';
 
+export type InviteHttpStatus = 400 | 403 | 404 | 409 | 415 | 429 | 503;
+
 export class InviteHttpError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly retryAfterSec: number | null = null) {
+  constructor(readonly status: InviteHttpStatus, readonly code: string, readonly retryAfterSec: number | null = null) {
     super(`invite_${status}_${code}`);
   }
 }
@@ -85,7 +87,7 @@ export const validateInviteIssueBody = (raw: unknown): ValidInviteIssue => {
   return { email: normalized, workspace, role };
 };
 
-export const parseIdempotencyKey = (value: string | null): string => {
+export const parseIdempotencyKey = (value: string | null | undefined): string => {
   if (!value || !UUID.test(value.trim())) throw new InviteHttpError(400, 'invalid_request');
   return value.trim();
 };
