@@ -110,14 +110,32 @@ export const issueWorkspaceInvitation = (input: {
   readonly actorSub: string;
   readonly body: ValidInviteIssue;
   readonly idemKey: string;
+  readonly tenantId: string;
   readonly nowMs: number;
 }): Promise<IssueInviteResult> =>
   withSerializationRetry(() => runCmIdentityWrite(async tx => {
-    const { actorSub, body, idemKey, nowMs } = input;
+    const { actorSub, body, idemKey, tenantId, nowMs } = input;
     if (!UUID.test(actorSub)) throw new InviteHttpError(403, 'forbidden');
-    const target = await tx.hostTransaction.query<{ id: string }>(
-      'SELECT id FROM public.workspaces WHERE id = $1', [body.workspace]);
+    for (const id of [actorSub]) await tx.lockSubject(id);
+    await tx.lockWorkspace(body.workspace);
+    const target = await tx.hostTransaction.query<{ id: string; type: string; hidden_at: string | null }>(
+      'SELECT id, type, hidden_at FROM public.workspaces WHERE id = $1', [body.workspace]);
     if (!target.rows[0]) throw new InviteHttpError(403, 'forbidden');
+    if (target.rows[0].type === 'neutral' || target.rows[0].hidden_at !== null) {
+      throw new InviteHttpError(403, 'forbidden');
+    }
+    const account = await tx.stores.accounts.findAccount(actorSub);
+    if (!account || account.accountStatus !== 'active') throw new InviteHttpError(403, 'forbidden');
+    if (account.globalRole !== 'admin_app' && account.globalRole !== 'admin_org' && account.globalRole !== 'editor') {
+      throw new InviteHttpError(403, 'forbidden');
+    }
+    if (!(await tx.custody.profiles.find(actorSub))) throw new InviteHttpError(403, 'forbidden');
+    const tenant = await tx.stores.tenants.findTenant(tenantId);
+    if (!tenant || tenant.status !== 'active') throw new InviteHttpError(403, 'forbidden');
+    const membership = await tx.stores.memberships.findMembership(actorSub, tenantId);
+    if (!membership || membership.status !== 'approved') throw new InviteHttpError(403, 'forbidden');
+    const member = await tx.stores.workspaceMembers.findWorkspaceMember(body.workspace, actorSub);
+    if (!member || member.role !== 'admin') throw new InviteHttpError(403, 'forbidden');
     const bodyHash = fingerprintInviteBody({ email: body.email, workspace: body.workspace, role: body.role });
     const receipt = await tx.hostTransaction.query<{ id: string; body_hash: string }>(
       `SELECT id, body_hash FROM public.invite_receipts

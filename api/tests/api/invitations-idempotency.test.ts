@@ -5,6 +5,8 @@ import { authenticatedRequest, createAuthenticatedUser, cleanupAuthData } from '
 import { db } from '../../src/db/client';
 import { workspaces } from '../../src/db/schema';
 import { createTestId } from '../utils/test-helpers';
+import { enrolCmWorkspace, putCmWorkspaceMember } from '../../src/services/identity/cm-tenancy';
+import { PLATFORM_TENANT_ID } from '../../src/services/workspace-service';
 
 describe('A8 invite idempotency and supersession', () => {
   afterEach(async () => {
@@ -16,6 +18,8 @@ describe('A8 invite idempotency and supersession', () => {
     const issuer = await createAuthenticatedUser('editor', `issuer-a8-${suffix}@example.com`);
     const workspaceId = `ws-invite-a8-${suffix}`;
     await db.insert(workspaces).values({ id: workspaceId, ownerUserId: issuer.id, name: 'Invite tile', type: 'ai-priorities' });
+    await enrolCmWorkspace({ workspaceId, tenantId: PLATFORM_TENANT_ID });
+    await putCmWorkspaceMember(workspaceId, issuer.id, 'admin');
     const body = { email: 'cedric@example.com', workspace: workspaceId, role: 'viewer' };
     const key = randomUUID();
 

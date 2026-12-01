@@ -5,6 +5,8 @@ import { authenticatedRequest, createAuthenticatedUser, cleanupAuthData } from '
 import { db } from '../../src/db/client';
 import { workspaces } from '../../src/db/schema';
 import { createTestId } from '../utils/test-helpers';
+import { enrolCmWorkspace, putCmWorkspaceMember } from '../../src/services/identity/cm-tenancy';
+import { PLATFORM_TENANT_ID } from '../../src/services/workspace-service';
 
 describe('A9 invite quotas under parallel issuers', () => {
   afterEach(async () => {
@@ -16,6 +18,8 @@ describe('A9 invite quotas under parallel issuers', () => {
     const issuer = await createAuthenticatedUser('editor', `issuer-a9-${suffix}@example.com`);
     const workspaceId = `ws-invite-a9-${suffix}`;
     await db.insert(workspaces).values({ id: workspaceId, ownerUserId: issuer.id, name: 'Quotas', type: 'ai-priorities' });
+    await enrolCmWorkspace({ workspaceId, tenantId: PLATFORM_TENANT_ID });
+    await putCmWorkspaceMember(workspaceId, issuer.id, 'admin');
     const results = await Promise.all(Array.from({ length: 11 }, (_, index) =>
       authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!,
         { email: `recipient-${index}-${suffix}@example.com`, workspace: workspaceId, role: 'viewer' },
@@ -31,6 +35,8 @@ describe('A9 invite quotas under parallel issuers', () => {
     const issuer = await createAuthenticatedUser('editor', `issuer-a9b-${suffix}@example.com`);
     const workspaceId = `ws-invite-a9b-${suffix}`;
     await db.insert(workspaces).values({ id: workspaceId, ownerUserId: issuer.id, name: 'Quotas', type: 'ai-priorities' });
+    await enrolCmWorkspace({ workspaceId, tenantId: PLATFORM_TENANT_ID });
+    await putCmWorkspaceMember(workspaceId, issuer.id, 'admin');
     const statuses: number[] = [];
     for (let index = 0; index < 4; index += 1) {
       const response = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!,
