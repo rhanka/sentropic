@@ -19,6 +19,7 @@ import {
 import { buildBranchPage, parseScopeParam } from '../services/pane/tree';
 import { readActivity, type ActivityTab, type DecisionSource } from '../services/pane/activity';
 import { submitAnswer, type AnswerWriterPorts } from '../services/pane/answer';
+import { isPlacementOp, submitPlacement, type PlacementWriterPorts } from '../services/pane/placement';
 import type { PaneTrackJournalPort } from '../services/pane/track-provider';
 import { findCmTenant, findCmWorkspace, isCmApprovedMember } from '../services/identity/cm-tenancy';
 import { getWorkspaceRole, isWorkspaceDeleted } from '../services/workspace-access';
@@ -118,6 +119,7 @@ export interface CreatePaneNamespaceModuleOptions {
   readonly treePorts?: PaneTreePorts;
   readonly activityPorts?: PaneActivityPorts;
   readonly answerPorts?: AnswerWriterPorts | null;
+  readonly placementPorts?: PlacementWriterPorts | null;
 }
 
 export interface PaneNamespaceModule {
@@ -269,6 +271,65 @@ export const createPaneNamespaceModule = (
         case 'conflict':
           return context.json(
             { error: 'pane_answer_conflict', reason: result.reason, currentRevision: result.currentRevision },
+            409,
+          );
+        case 'unavailable':
+          return context.json({ error: 'pane_source_unavailable' }, 503);
+        case 'not-found':
+        default:
+          return context.json({ error: 'pane_node_not_found' }, 404);
+      }
+    });
+
+    router.post('/nodes/:nodeId/portfolios/:portfolioId/commands', async (context) => {
+      const owner = resolvePaneOwner(context.get('user'));
+      const deps = options.deps ?? createProductPaneDeps(owner.sub);
+      if (!isPaneSourceBound(deps)) return context.json({ error: 'pane_source_unavailable' }, 503);
+      const node = await authorizeNodeRecord(
+        await deps.readNode(owner, context.req.param('nodeId')),
+        (tenantId) => deps.isTenantAuthorized(owner, tenantId),
+      );
+      if (!node) return context.json({ error: 'pane_node_not_found' }, 404);
+      const placementPorts = options.placementPorts ?? null;
+      if (!placementPorts) return context.json({ error: 'pane_source_unavailable' }, 503);
+      let payload: unknown;
+      try {
+        payload = await context.req.json();
+      } catch {
+        return context.json({ error: 'pane_invalid_placement' }, 400);
+      }
+      const body = payload as Record<string, unknown>;
+      const op = body['op'];
+      const expectedRevision = body['expectedRevision'];
+      const opId = body['opId'];
+      const targetRaw = body['target'] ?? null;
+      if (!isPlacementOp(op)
+        || typeof expectedRevision !== 'string' || expectedRevision.length === 0
+        || typeof opId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(opId)
+        || (targetRaw !== null && typeof targetRaw !== 'string')) {
+        return context.json({ error: 'pane_invalid_placement' }, 400);
+      }
+      const ports = options.treePorts ?? defaultTreePorts(owner.sub);
+      const result = await submitPlacement(owner, {
+        portfolioId: context.req.param('portfolioId'),
+        op,
+        expectedRevision,
+        opId,
+        target: typeof targetRaw === 'string' ? targetRaw : null,
+      }, {
+        ...placementPorts,
+        isTenantAuthorized: (candidate, tenantId) => deps.isTenantAuthorized(candidate, tenantId),
+        revokedRefs: ports.revokedRefs,
+      });
+      switch (result.status) {
+        case 'recorded':
+        case 'duplicate':
+          return context.json({ receipt: result.receipt });
+        case 'forbidden':
+          return context.json({ error: 'pane_placement_forbidden' }, 403);
+        case 'conflict':
+          return context.json(
+            { error: 'pane_placement_conflict', reason: result.reason, currentRevision: result.currentRevision },
             409,
           );
         case 'unavailable':
