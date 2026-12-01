@@ -110,19 +110,6 @@ export const submitAnswer = async (
       return { status: 'not-found' };
     }
   }
-  if (record.answerForm !== 'choice') {
-    return { status: 'conflict', reason: 'unsupported-form', currentRevision: record.revision };
-  }
-  if (!record.options.includes(submit.option)) {
-    return { status: 'conflict', reason: 'unknown-option', currentRevision: record.revision };
-  }
-  if (record.revision !== submit.expectedRevision) {
-    return { status: 'conflict', reason: 'stale-revision', currentRevision: record.revision };
-  }
-  const revoked = ports.revokedRefs;
-  if ((record.assignmentRef && revoked.has(record.assignmentRef))
-    || (record.agentRef && revoked.has(record.agentRef))) return { status: 'forbidden' };
-  if (!(await ports.isAnswerPermitted(owner, record))) return { status: 'forbidden' };
   const seen = await ports.loadReceipt({
     owner,
     nodeId: submit.nodeId,
@@ -149,6 +136,19 @@ export const submitAnswer = async (
     decisionRef: submit.decisionRef,
   });
   if (settled) return { status: 'conflict', reason: 'already-answered', currentRevision: settled.revision };
+  if (record.answerForm !== 'choice') {
+    return { status: 'conflict', reason: 'unsupported-form', currentRevision: record.revision };
+  }
+  if (!record.options.includes(submit.option)) {
+    return { status: 'conflict', reason: 'unknown-option', currentRevision: record.revision };
+  }
+  if (record.revision !== submit.expectedRevision) {
+    return { status: 'conflict', reason: 'stale-revision', currentRevision: record.revision };
+  }
+  const revoked = ports.revokedRefs;
+  if ((record.assignmentRef && revoked.has(record.assignmentRef))
+    || (record.agentRef && revoked.has(record.agentRef))) return { status: 'forbidden' };
+  if (!(await ports.isAnswerPermitted(owner, record))) return { status: 'forbidden' };
   const provisional: AnswerReceipt = {
     authority: submit.authority,
     decisionRef: submit.decisionRef,

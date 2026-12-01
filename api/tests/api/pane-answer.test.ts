@@ -255,7 +255,7 @@ describe('pane answer writer', () => {
     expect(writer.settlements.size).toBe(1);
   });
 
-  it('RED: fails closed when revocation evidence is unknown (null set)', async () => {
+  it('fails closed when revocation evidence is unknown (null set)', async () => {
     const writer = makeWriter([decision({ ref: 'd1' })]);
     (writer.ports as unknown as { revokedRefs: ReadonlySet<string> | null }).revokedRefs = null;
     const app = buildApp(writer);
@@ -264,7 +264,7 @@ describe('pane answer writer', () => {
     expect(writer.settlements.size).toBe(0);
   });
 
-  it('RED: refuses a workspace-denied caller at the #1100 member bar', async () => {
+  it('refuses a workspace-denied caller at the #1100 member bar', async () => {
     const writer = makeWriter([decision({ ref: 'd1', tenantId: 'tenant-allowed', workspaceId: 'ws-a' })]);
     const module = createPaneNamespaceModule({
       authenticate: stubAuthenticate,
@@ -287,7 +287,7 @@ describe('pane answer writer', () => {
     expect(writer.settlements.size).toBe(0);
   });
 
-  it('RED: rechecks revocation on identical retry (duplicate after revoke)', async () => {
+  it('rechecks revocation on identical retry (duplicate after revoke)', async () => {
     const writer = makeWriter([decision({ ref: 'd1' })]);
     const app = buildApp(writer);
     const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
@@ -298,7 +298,7 @@ describe('pane answer writer', () => {
     expect(second.status).toBe(403);
   });
 
-  it('RED: rejects a null JSON body with 400 (not 500)', async () => {
+  it('rejects a null JSON body with 400 (not 500)', async () => {
     const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
     const response = await app.request('/nodes/node-1/decisions/d1/answers', {
       method: 'POST',
@@ -308,7 +308,7 @@ describe('pane answer writer', () => {
     expect(response.status).toBe(400);
   });
 
-  it('RED: rejects a non-choice answer form with unsupported-form', async () => {
+  it('rejects a non-choice answer form with unsupported-form', async () => {
     const app = buildApp(makeWriter([decision({ ref: 'd1', answerForm: 'none', options: [] })]));
     const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
     expect(response.status).toBe(409);
@@ -317,6 +317,96 @@ describe('pane answer writer', () => {
       reason: 'unsupported-form',
       currentRevision: 'rev-3',
     });
+  });
+
+  it('settles exactly one of two concurrent distinct operation IDs', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const [first, second] = await Promise.all([
+      answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' }),
+      answer(app, 'd1', { option: 'No', expectedRevision: 'rev-3', opId: 'op-2' }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+  });
+
+  it('fails the second concurrent commit atomically at the port', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })]);
+    const owner = { iss: 'sentropic', sub: 'owner-sub-1' } as const;
+    await writer.ports.commitAnswer({
+      owner,
+      nodeId: 'node-1',
+      receipt: { authority: 'track', decisionRef: 'd1', option: 'Yes', revision: 'rev-3', opId: 'op-a', fingerprint: 'fpa' },
+    });
+    await expect(writer.ports.commitAnswer({
+      owner,
+      nodeId: 'node-1',
+      receipt: { authority: 'track', decisionRef: 'd1', option: 'No', revision: 'rev-3', opId: 'op-b', fingerprint: 'fpb' },
+    })).rejects.toBeInstanceOf(AnswerAlreadySettledError);
+  });
+
+  it('refuses a foreign-tenant decision opaquely through a valid node', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1', tenantId: 'tenant-foreign', workspaceId: 'ws-x' })]));
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(404);
+    expect(JSON.stringify(await response.json())).not.toContain('tenant-foreign');
+  });
+
+  it('refuses a mismatched authority opaquely', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await answer(app, 'd1', { authority: 'other', option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(404);
+  });
+
+  it('forbids a permission-port refusal without settling', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })], { permitted: async () => false });
+    const app = buildApp(writer);
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(403);
+    expect(writer.settlements.size).toBe(0);
+  });
+
+  it('rejects an unknown option with unknown-option', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const response = await answer(app, 'd1', { option: 'Maybe', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'pane_answer_conflict',
+      reason: 'unknown-option',
+      currentRevision: 'rev-3',
+    });
+  });
+
+  it('answers a portfolio-level row on the tenant grant (null workspace)', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1', workspaceId: null })]));
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(200);
+  });
+
+  it('returns unavailable when no answer writer is bound', async () => {
+    const module = createPaneNamespaceModule({
+      authenticate: stubAuthenticate,
+      deps: {
+        listNodes: async () => [{ nodeId: 'node-1', tenantId: 'tenant-allowed' }],
+        readNode: async (_owner, nodeId) => (nodeId === 'node-1' ? stubNode : null),
+        isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+      },
+      answerPorts: null,
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(503);
+  });
+
+  it('rejects an array body and a missing operation ID with 400', async () => {
+    const app = buildApp(makeWriter([decision({ ref: 'd1' })]));
+    const arrayResponse = await app.request('/nodes/node-1/decisions/d1/answers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '[]',
+    });
+    expect(arrayResponse.status).toBe(400);
+    const missingResponse = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3' });
+    expect(missingResponse.status).toBe(400);
   });
 
   it('settles a decision exactly once across distinct operation IDs', async () => {
