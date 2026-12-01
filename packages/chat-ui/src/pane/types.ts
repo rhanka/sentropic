@@ -15,9 +15,16 @@ export function scopeKey(scope: PaneScope): string {
   if (scope.kind === 'workspace') return `workspace:${scope.tenantId}/${scope.workspaceId}`;
   return `agent:${scope.tenantId}/${scope.workspaceId}/${scope.agentRef}`;
 }
-export function displayRole(agent: PaneAgent, workspace: PaneWorkspace): string {
+/**
+ * Owner 01/12: a real role or nothing — never the `agent` placeholder. The
+ * conductor resolves from the workspace declaration first, then the declared
+ * registry/config role; unknown roles resolve to null and the tree renders
+ * those rows with a discreet status tint instead of a placeholder word.
+ */
+export function displayRole(agent: PaneAgent, workspace: PaneWorkspace): string | null {
   if (workspace.conductor !== null && workspace.conductor === agent.ref) return 'conductor';
-  return agent.role ?? 'agent';
+  const declared = agent.role?.trim();
+  return declared === undefined || declared === '' ? null : declared;
 }
 function agentMatches(row: PaneRow, t: string, w: string, a: string): boolean {
   if (row.tenantId === t && row.workspaceId === w && row.agentRef === a) return true;

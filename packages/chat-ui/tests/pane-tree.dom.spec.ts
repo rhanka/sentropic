@@ -34,7 +34,7 @@ describe('PaneTree', () => {
     expect(rowA?.textContent).toContain('Attendue');
     expect(screen.getByLabelText('Pinned agent-b')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'opendb' }).getAttribute('aria-current')).toBe('true');
-    const titleEls = [...view.container.querySelectorAll('.st-agentRow__name[title]')];
+    const titleEls = [...view.container.querySelectorAll('[data-row] [title]')];
     expect(titleEls.some((el) => el.getAttribute('title')?.length === 80)).toBe(true);
   });
   it('expands with pointer and keyboard while keeping a visible focus target', async () => {
@@ -92,6 +92,20 @@ describe('PaneTree', () => {
     expect(nodes.find((n) => n.key === 'portfolio:p-second')?.children).toHaveLength(0);
     const view = render(PaneTree, { nodes, expanded: ['portfolio:p-home', 'workspace:t1/w1'], selectedKey: null });
     expect(view.container.querySelectorAll('[data-row="workspace:t1/w1"]')).toHaveLength(1);
+  });
+  it('shows a real role or nothing, never the agent placeholder', () => {
+    const nodes = buildPaneTree(fixture, undefined, new Set(), new Map());
+    const view = render(PaneTree, { nodes, expanded: [P, W], selectedKey: null, onToggle: vi.fn() });
+    const longRow = view.container.querySelector(`[data-row="agent:t1/w-opendb/${LONG}"]`);
+    expect(longRow).not.toBeNull();
+    // The pane emits no placeholder role text: the unknown role renders
+    // with a discreet status tint instead of the word « agent ».
+    expect(longRow?.querySelector('.st-agentRow__role')).toBeNull();
+    expect(longRow?.textContent).not.toContain('agent');
+    expect(longRow?.querySelector('.st-statusDot')).not.toBeNull();
+    // Resolved roles still render through the DS pair.
+    const rowA = view.container.querySelector(`[data-row="${A}"] .st-agentRow`);
+    expect(rowA?.textContent).toContain('conductor');
   });
   it('carries agent liveness to AgentRow instead of flattening to neutral', () => {
     const all = buildPaneTree(fixture, undefined, new Set(), new Map([[A, 'success'], [B, 'error']])) as unknown as Array<{ key: string; status?: string; children: { key: string; status?: string; children: never[] }[] }>;
