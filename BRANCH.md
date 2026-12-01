@@ -98,6 +98,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N11 — Dispatch rule, scope, guarded router**
   - [x] N11a RED: 6 dispatch refusals witnessed on the unmounted path (all 404).
 - [x] N11b: `invitations:issue` scope, dispatch rule with frozen order (DPoP accepted as the guard behaves), service guard, per-request binding, direct mount like the builder route.
+- [x] Lot gate GREEN: `make test-api-unit` 282 files / 2667 passed, `make test-api-endpoints` 195 files / 2085 passed (dispatch 6/6), `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
 - [ ] **Lot N12 — Body, key, and mailbox validation**
 - [ ] **Lot N13 — Inviter authority under locks**
 - [ ] **Lot N14 — Idempotent issue with supersession (names audit kinds)**
