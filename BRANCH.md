@@ -70,13 +70,13 @@ Apply the owner 30 % rule to the chat-ui portfolio pane: Decisions/Tracking zone
   - [x] Confirm command style `make ... ENV=test-chatui-pane-resize` with `ENV` last; ports API_PORT=9798 UI_PORT=5998 MAILDEV_UI_PORT=1898.
   - [x] Confirm scope boundaries; no exception needed (no conditional path touched).
   - [x] Read DS 0.56.0 AgentRow/ScopePanel/NavShell APIs from the DS tag; record D1-D4.
-- [ ] **Lot 1 — RED failing tests**
+- [x] **Lot 1 — RED failing tests**
   - [ ] `C/tests/pane-split.test.ts`: default 30, clamp 20/50, pointer fraction, persistence round-trip and safe fallback.
   - [ ] `C/tests/pane-chrome.dom.spec.ts`: 30 % stylesheet contract (fallback, clamp, independent scroll), separator ARIA, keyboard and pointer resize, persistence, no text markers.
   - [ ] `C/tests/pane-activity.dom.spec.ts`: done/cancelled hidden under `N faits ou annulés`, expandable.
   - [ ] `C/tests/pane-r4.test.ts` + `C/tests/pane-tree.dom.spec.ts`: `displayRole` null fallback, no `agent` placeholder in pane rows.
   - [ ] Lot gate: full RED run `make test-chat-ui ENV=test-chatui-pane-resize` + `make test-chat-ui-dom SCOPE=tests/pane-split.test.ts ENV=test-chatui-pane-resize` (last arg ENV), all new assertions fail for the right reason.
-- [ ] **Lot 2 — GREEN split and separator**
+- [x] **Lot 2 — GREEN split and separator**
   - [ ] `C/src/pane/split.ts`: constants 30/20/50, clamp, pointer fraction, localStorage load/save with safe fallback.
   - [ ] `C/src/pane/PortfolioPane.svelte` + `.d.ts`: separator with role/aria/keyboard/pointer, `--pane-split` root property, stylesheet height with clamp and 30 fallback, clean separator with no overflow.
   - [ ] Lot gate: `make test-chat-ui ENV=test-chatui-pane-resize`, `make test-chat-ui-dom SCOPE=tests/pane-chrome.dom.spec.ts ENV=test-chatui-pane-resize`, `make typecheck-chat-ui ENV=test-chatui-pane-resize`.
