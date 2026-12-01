@@ -38,18 +38,16 @@ CREATE INDEX IF NOT EXISTS "invite_offers_email_idx" ON "invite_offers" USING bt
 CREATE INDEX IF NOT EXISTS "invite_offers_expires_at_idx" ON "invite_offers" USING btree ("expires_at");
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "invite_receipts" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tier" text NOT NULL,
-  "registry" text NOT NULL,
+  "offer_id" text PRIMARY KEY NOT NULL REFERENCES "invite_offers"("id") ON DELETE cascade,
   "issuer_iss" text NOT NULL,
   "issuer_sub" text NOT NULL,
   "idem_key" text NOT NULL,
   "body_hash" text NOT NULL,
-  "status" text NOT NULL,
-  "decided_at" timestamp with time zone NOT NULL DEFAULT now()
+  "decided_at" timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT "invite_receipts_body_hash_check" CHECK ("body_hash" ~ '^[0-9a-f]{64}$')
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "invite_receipts_key_idx" ON "invite_receipts" USING btree ("tier","registry","issuer_iss","issuer_sub","idem_key");
+CREATE UNIQUE INDEX IF NOT EXISTS "invite_receipts_inviter_key_idx" ON "invite_receipts" USING btree ("issuer_iss","issuer_sub","idem_key");
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "invite_limits" (
   "scope_key" text PRIMARY KEY NOT NULL,
