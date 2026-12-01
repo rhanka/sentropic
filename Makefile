@@ -2502,6 +2502,12 @@ qualify-local-scheduler-host: build-local-scheduler ## Opt-in host-only qualific
 	@node packages/local-scheduler/tests/fixtures/qualify-host.mjs
 
 IDP_SYNC_KUBECTL_IMAGE := registry.k8s.io/kubectl:v1.35.0@sha256:0bb95b2a450875fc8ceaea2f9987a99fe27c228846e2e00b93b65ebb0d59034e
+# Node-tag step 1 (owner option B): dedicated digest-pinned images replace the
+# `$(LLM_MESH_NODE_IMAGE)@sha256:...` concatenations. Same digest bytes, no
+# Makefile:115 change, no L5 identity change; step 2 pins the shared default.
+IDP_SYNC_NODE_IMAGE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+ARTIFACT_CONTENT_NODE_IMAGE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+ARTIFACT_DATA_GUARD_NODE_IMAGE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
 include deploy/ci/artifact-content/tests.mk
 include deploy/ci/preprod-a4/targets.mk
 include deploy/ci/artifact-data-guard/targets.mk
@@ -2529,7 +2535,7 @@ test-idp-sync-selftest: ## Build and check the IdP sync bundles locally without 
 		-v "$(CURDIR)/deploy:/workspace/deploy:ro" -v "$(CURDIR)/.github:/workspace/.github:ro" \
 		-v "$(CURDIR)/Makefile:/workspace/Makefile:ro" -v "$$rendered:/rendered:ro" -w /workspace \
 		$(LOCKED_INSTALL_MOUNTS) \
-		$(LLM_MESH_NODE_IMAGE)@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 \
+		$(IDP_SYNC_NODE_IMAGE) \
 		sh -ec 'node /workspace/scripts/ci/locked-tools.mjs --prefix /tmp/idp-tools --ignore-scripts --no-audit --no-fund yaml@2.8.1 >/dev/null; node deploy/ci/idp-identity-sync/idp-sync.selftest.mjs'
 
 .PHONY: test-idp-sync-sql
@@ -2547,7 +2553,7 @@ test-idp-sync-sql: ## Test isolated IdP SQL and imported-client authorize accept
 		-v "$(CURDIR)/packages/auth-hono/package.json:/workspace/packages/auth-hono/package.json:ro" \
 		$(LOCKED_INSTALL_MOUNTS) \
 		-v "$$acceptance:/acceptance:ro" -w /workspace \
-		$(LLM_MESH_NODE_IMAGE)@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 \
+		$(IDP_SYNC_NODE_IMAGE) \
 		sh -ec 'node /workspace/scripts/ci/locked-tools.mjs --prefix /tmp/idp-tools --ignore-scripts --no-audit --no-fund tsx@4.20.6 >/dev/null; /tmp/idp-tools/node_modules/.bin/tsx deploy/ci/idp-identity-sync/authorize.selftest.mjs'
 
 .PHONY: scope-check
