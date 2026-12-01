@@ -131,7 +131,9 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N18b RED: schedule pins, deadline const, TEM signal passthrough (import error + missing param).
   - [x] N18c: `cm-invite-delivery.ts` — claim/record/settle/schedule; TEM + mail `signal` (r5 Low 3). Gates: unit 68/68, typecheck exit 0, lint 0 errors (tick + sweep land in N18d; endpoint delivery tests still RED on the missing tick).
   - [x] N18d: tick + send with 20s deadline, 30s sweep registration. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 31/31, unit 68/68, typecheck exit 0, lint 0 errors.
-- [ ] **Lot N19 — Send-time outcomes with inviter and client rechecks**
+- [x] **Lot N19 — Send-time outcomes with inviter and client rechecks**
+  - [x] N19a RED: revoked/expired/granted/demoted/unbound/unrecorded witnesses (claim succeeds where it must settle).
+  - [x] N19b: claim-tx recheck under subject lock (dead cancel; demotion/unbind decline + audit) and unbound-client sweep decline; tick runs the sweep first. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 38/38, unit 68/68, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N20 — Retention in the same sweep**
 - [ ] **Lot N21 — Admission decision at creation (bound read, no pool)**
 - [ ] **Lot N22 — Settlement in the composed hook (one merge unit)**
