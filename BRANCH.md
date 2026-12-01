@@ -157,7 +157,8 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N25 — Binding key in both overlays plus secrets entry (hand-off if needed)**
   - [x] N25 docs: `docs/secrets.md` product-client section (scope, binding key + shape, per-tier provisioning, 90-day rotation, kill switch, audit query). No scope exception taken: `deploy/k8s/**` stays untouched (Forbidden).
   - [ ] N25 handoff (k8s session owns it): create the per-tier product clients (scope `invitations:issue`, tier issuer audience) with secrets in SealedSecrets + GH env secrets; add `INVITE_PRODUCT_BINDINGS_JSON` to the preprod + prod api ConfigMaps with the tier entry URLs; apply, restart api, verify with a scoped token issue + `GET` status on each tier. Tier hosts and client IDs need owner confirmation — not invented here.
-- [ ] **Lot N26 — Endpoint journey without product change**
+- [x] **Lot N26 — Endpoint journey without product change**
+  - [x] N26: `invitations-journey.test.ts` — token, issue, ticked mail captured from maildev, code+passkey sign-up, active guest with approver, status granted + consumed. Green on first run (all steps were already green; no product change per the lot).
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck and Lint.
   - [ ] Retest API.
