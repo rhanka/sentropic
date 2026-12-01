@@ -91,7 +91,8 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
      RETURNING id`,
     [input.issuerSub, input.email]);
   for (const row of superseded.rows) {
-    await stores.query(`UPDATE public.invite_outbox SET state = 'cancelled' WHERE offer_id = $1`, [row.id]);
+    await stores.query(`UPDATE public.invite_outbox SET state = 'cancelled' WHERE offer_id = $1 AND state = 'pending'`,
+      [row.id]);
     await stores.appendAudit({ at: now, kind: INVITE_AUDIT_KIND_REVOKED, actorId: input.issuerSub,
       subjectId: row.id, detail: detailFor(input.clientId, { supersededBy: invitationId }) });
   }

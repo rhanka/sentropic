@@ -5,6 +5,7 @@ import { parseInviteProductBindings } from '../services/identity/cm-invite-bindi
 import { assertPlatformInviterEntitled } from '../services/identity/cm-invite-authority';
 import { issuePlatformInvitation } from '../services/identity/cm-invite-store';
 import { readPlatformInvitation } from '../services/identity/cm-invite-status';
+import { revokePlatformInvitation } from '../services/identity/cm-invite-revoke';
 import { InviteHttpError, parseIdempotencyKey, parseInviteBody } from '../services/identity/cm-invite-validation';
 import { runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
 import { getSentropicOAuthPorts, resolveOAuthServiceIssuer, resolveOAuthServiceResource } from './auth/oauth';
@@ -70,7 +71,32 @@ export function createProductInvitationsRouter(): Hono {
   router.use('/*', dispatchPlatform, requireInviteService, requireInviteBinding);
   router.post('/', handlePostInvitation);
   router.get('/:id', handleGetInvitation);
+  router.delete('/:id', handleDeleteInvitation);
   return router;
+}
+
+/** `DELETE R/{id}`: the issuing client revokes, idempotently. An empty body
+ * is required; unknown, malformed and foreign IDs answer `404 not_found`, a
+ * granted invitation `409 grant_committed`, an ended one `204` unchanged. */
+async function handleDeleteInvitation(c: Context): Promise<Response> {
+  try {
+    const invitationId = c.req.param('id');
+    if (invitationId === undefined || !INVITATION_ID.test(invitationId)) {
+      return c.json({ error: { code: 'not_found' } }, 404, { 'Cache-Control': 'no-store' });
+    }
+    if ((await c.req.text()).length > 0) {
+      return c.json({ error: { code: 'invalid_request' } }, 400, { 'Cache-Control': 'no-store' });
+    }
+    const client = (c.get as (key: string) => unknown)('serviceClient') as { clientId: string };
+    await withSerializationRetry(() => runCmIdentityWrite(async (tx) =>
+      revokePlatformInvitation({
+        query: (text, values) => tx.hostTransaction.query(text, values),
+        appendAudit: (event) => tx.stores.audit.append(event),
+      }, { invitationId, clientId: client.clientId, nowMs: Date.now() })));
+    return c.body(null, 204, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    return inviteErrorResponse(c, error);
+  }
 }
 
 /** The route error envelope: code from the domain error, `Retry-After` when
