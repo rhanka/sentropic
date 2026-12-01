@@ -72,13 +72,13 @@
   - [x] Lot gate:
     - [x] `make -f Makefile -f packages/llm-mesh/ner.mk test-ner-offline ENV=test-ner`
     - [x] `make scope-check ENV=test-ner` before commit
-- [ ] **Lot S01a — Service inventory + descriptor digest**
-  - [ ] Add NER service inventory under `packages/llm-mesh/src/ner/**` (inventory only, no v1 impl).
-  - [ ] Add descriptor digest with failing witness: a NER ref cannot resolve as a model or route.
-  - [ ] Add `packages/llm-mesh/tests/ner/catalog.test.ts`.
-  - [ ] Lot gate:
-    - [ ] `make test-llm-mesh SCOPE=tests/ner/catalog.test.ts ENV=test-ner`
-    - [ ] `make scope-check ENV=test-ner` before commit
+- [x] **Lot S01a — Service inventory + descriptor digest**
+  - [x] Add NER service inventory under `packages/llm-mesh/src/ner/**` (inventory only, no v1 impl).
+  - [x] Add descriptor digest with failing witness: a NER ref cannot resolve as a model or route.
+  - [x] Add `packages/llm-mesh/tests/ner/catalog.test.ts`.
+  - [x] Lot gate:
+    - [x] `make test-llm-mesh SCOPE=tests/ner/catalog.test.ts ENV=test-ner`
+    - [x] `make scope-check ENV=test-ner` before commit
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck & Lint
   - [ ] Retest S00 gate (`make -f Makefile -f packages/llm-mesh/ner.mk test-ner-offline ENV=test-ner`)
