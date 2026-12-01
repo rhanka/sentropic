@@ -14,7 +14,7 @@ services:
     environment:
       - HOME=/tmp
       - npm_config_cache=/tmp/npm-cache
-      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:${UI_PORT:-5173},http://127.0.0.1:${UI_PORT:-5173},http://ui:5173,https://*.sent-tech.ca,chrome-extension://*,vscode-webview://*}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:${UI_PORT:-5173},http://127.0.0.1:${UI_PORT:-5173},http://ui:5173,https://sentropic.sent-tech.ca,https://auth.sent-tech.ca,https://design-system.sent-tech.ca}
       - DISABLE_RATE_LIMIT=${DISABLE_RATE_LIMIT}
       - WEBAUTHN_ORIGIN=${WEBAUTHN_ORIGIN}
       - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID}

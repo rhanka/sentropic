@@ -477,7 +477,7 @@ test('cluster-mesh qualification installs every declared optional Sentropic peer
 });
 
 test('candidate and post-publication qualification for mcp-auth and cluster-mesh', () => {
-  for (const [slug, peers] of [['mcp-auth', ' PEERS=hono@4.10.7'], ['cluster-mesh', CLUSTER_MESH_PEERS]]) {
+  for (const [slug, peers] of [['mcp-auth', ' PEERS=hono@4.13.17'], ['cluster-mesh', CLUSTER_MESH_PEERS]]) {
     const steps = jobs[`validate-${slug}`].steps;
     if (slug === 'cluster-mesh') {
       assert.deepEqual(needsOf('validate-cluster-mesh'), ['changes', 'package-candidates']);

@@ -192,7 +192,7 @@ PRUNE
 FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS dependencies
 # Security: Pin npm to a known-good version (reproducible build) to fix glob vulnerabilities in npm dependencies
 COPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
-RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.16.0 && \
+RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.21.3 && \
     rm -rf /usr/local/lib/node_modules/npm && \
     cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm
 # Security: Patch npm's bundled brace-expansion for CVE-2026-102276 / CVE-2026-102278

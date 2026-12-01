@@ -17,18 +17,22 @@ describe('CORS utilities', () => {
       expect(isOriginAllowed('https://malicious.com', allowedOrigins)).toBe(false);
     });
 
-    it('should allow wildcard subdomain patterns', () => {
+    it('should refuse wildcard subdomain patterns unconditionally (exact-origin only, no opt-in)', () => {
+      // There is no wildcard fallback: a `*` entry never matches, including
+      // attacker-controlled Pages subdomains. (Security fix 30/11, R3 finding 1.)
       const allowedOrigins = ['https://*.sent-tech.ca'];
-      
-      expect(isOriginAllowed('https://app.sent-tech.ca', allowedOrigins)).toBe(true);
-      expect(isOriginAllowed('https://api.sent-tech.ca', allowedOrigins)).toBe(true);
-      expect(isOriginAllowed('https://dev.sent-tech.ca', allowedOrigins)).toBe(true);
-      expect(isOriginAllowed('https://staging.app.sent-tech.ca', allowedOrigins)).toBe(true);
+
+      expect(isOriginAllowed('https://app.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://api.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://dev.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://staging.app.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://evil.pages.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://x.pages.immo.sent-tech.ca', allowedOrigins)).toBe(false);
     });
 
     it('should reject origins that do not match wildcard pattern', () => {
       const allowedOrigins = ['https://*.sent-tech.ca'];
-      
+
       expect(isOriginAllowed('https://sent-tech.ca', allowedOrigins)).toBe(false);
       expect(isOriginAllowed('https://sent-tech.com', allowedOrigins)).toBe(false);
       expect(isOriginAllowed('https://malicious-sent-tech.ca', allowedOrigins)).toBe(false);
@@ -42,11 +46,11 @@ describe('CORS utilities', () => {
         'https://*.sent-tech.ca',
         'https://*.example.com'
       ];
-      
+
       expect(isOriginAllowed('http://localhost:5173', allowedOrigins)).toBe(true);
       expect(isOriginAllowed('http://127.0.0.1:5173', allowedOrigins)).toBe(true);
-      expect(isOriginAllowed('https://app.sent-tech.ca', allowedOrigins)).toBe(true);
-      expect(isOriginAllowed('https://api.example.com', allowedOrigins)).toBe(true);
+      expect(isOriginAllowed('https://app.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://api.example.com', allowedOrigins)).toBe(false);
       expect(isOriginAllowed('https://malicious.com', allowedOrigins)).toBe(false);
     });
 
