@@ -38,9 +38,9 @@ describe('N17 platform invitation revoke', () => {
   let token: string;
   let otherToken: string;
   let ownerId: string;
-  const issue = async (): Promise<string> => {
+  const issue = async (tag: string): Promise<string> => {
     const response = await app.request(INVITE_URL, { body: JSON.stringify(
-      { email: `revoke-${RUN}@example.com`, inviter: { iss: ISS, sub: ownerId } }),
+      { email: `revoke-${tag}-${RUN}@example.com`, inviter: { iss: ISS, sub: ownerId } }),
       headers: { authorization: `Bearer ${token}`, 'idempotency-key': randomUUID(),
       'content-type': 'application/json' }, method: 'POST' });
     expect(response.status).toBe(202);
@@ -68,6 +68,10 @@ describe('N17 platform invitation revoke', () => {
     otherToken = await mint(OTHER, 'test-invite-revoke-other-secret-dev-only');
     ownerId = (await createTestUser({ email: `owner-revoke-${RUN}@example.com`, role: 'editor',
       withWorkspace: false })).id;
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    for (const key of [`client-hour:${CLIENT}:${hour}`, `client-revoke:${CLIENT}:${hour}`]) {
+      await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`, [key]);
+    }
   });
   afterEach(async () => {
     delete process.env.INVITE_PRODUCT_BINDINGS_JSON;
@@ -75,7 +79,7 @@ describe('N17 platform invitation revoke', () => {
     for (const client of [CLIENT, OTHER]) await db.delete(serviceClients).where(eq(serviceClients.clientId, client));
   });
   it('RED: revoking a queued invitation answers 204 and cancels its mail job', async () => {
-    const invitationId = await issue();
+    const invitationId = await issue('a');
     expect(await outboxOf(invitationId)).toBe('pending');
     const response = await revoke(invitationId, token);
     expect(response.status).toBe(204);
@@ -87,17 +91,37 @@ describe('N17 platform invitation revoke', () => {
     expect(((await read.json()) as { status: string }).status).toBe('revoked');
   });
   it('RED: another client, an unknown id and a malformed id revoke 404', async () => {
-    const invitationId = await issue();
+    const invitationId = await issue('b');
     expect((await revoke(invitationId, otherToken)).status).toBe(404);
     expect((await revoke(randomUUID(), token)).status).toBe(404);
     expect((await revoke('not-an-id', token)).status).toBe(404);
   });
   it('RED: revoking a granted invitation answers 409 and keeps it granted', async () => {
-    const invitationId = await issue();
+    const invitationId = await issue('c');
     await cmQuery(`UPDATE public.invite_offers SET state = 'granted', consumed_by = $2 WHERE id = $1`,
       [invitationId, ownerId]);
     const response = await revoke(invitationId, token);
     expect(response.status).toBe(409);
     expect(((await response.json()) as { error: { code: string } }).error.code).toBe('grant_committed');
+  });
+  it('RED: revoking an ended invitation still answers 204', async () => {
+    const revoked = await issue('d1');
+    expect((await revoke(revoked, token)).status).toBe(204);
+    expect((await revoke(revoked, token)).status).toBe(204);
+    const declined = await issue('d2');
+    await cmQuery(`UPDATE public.invite_offers SET state = 'declined' WHERE id = $1`, [declined]);
+    expect((await revoke(declined, token)).status).toBe(204);
+    expect(await kindsFor(declined)).toEqual(['invitation.issued']);
+  });
+  it('RED: the 101st revoke in an hour is refused', async () => {
+    const invitationId = await issue('e');
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    await cmQuery(`INSERT INTO public.invite_limits (scope_key, window_start, count)
+      VALUES ($1, $2, 99) ON CONFLICT (scope_key) DO UPDATE SET count = 99`,
+      [`client-revoke:${CLIENT}:${hour}`, new Date(hour).toISOString()]);
+    expect((await revoke(invitationId, token)).status).toBe(204);
+    const refused = await revoke(invitationId, token);
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
   });
 });
