@@ -79,9 +79,9 @@ Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x
     - [ ] `make test-api-security-sca ENV=test-sca-cross-spawn` passes (last argument).
     - [ ] `make test-ui-security-sca ENV=test-sca-cross-spawn` passes (last argument).
 - [ ] **Lot 2 — Regression gates**
-  - [ ] `make typecheck-api ENV=test-sca-cross-spawn` passes (covers the local typecheck-api Docker build path).
-  - [ ] `make build-api-image ENV=test-sca-cross-spawn` passes (exercises both api Dockerfile audit gates).
-  - [ ] `make build-ui ENV=test-sca-cross-spawn` passes (exercises the ui Dockerfile audit gate).
+  - [x] `make typecheck-api ENV=test-sca-cross-spawn` passes (covers the local typecheck-api Docker build path).
+  - [x] `make build-api-image ENV=test-sca-cross-spawn` passes (exercises both api Dockerfile audit gates).
+  - [x] `make build-ui ENV=test-sca-cross-spawn` passes (exercises the ui Dockerfile audit gate).
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck and lint for impacted components.
   - [ ] No `packages/*/src/**` changed: no package version bump required (`enforce-package-bump` not triggered).
