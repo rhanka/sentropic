@@ -20,6 +20,7 @@
   - `packages/llm-mesh/tests/ner/**`
   - `packages/llm-mesh/src/ner/**` (inventory only, no v1 impl)
   - `tests/ner/**` (if applicable)
+  - `packages/llm-mesh/package.json` + `packages/llm-mesh/CHANGELOG.md` + `package-lock.json` (semver-bump companions only: version + changelog entry + lockfile sync for `packages/llm-mesh/src/**` change, CI `enforce-package-bump` mandatory per `rules/workflow.md → Package Publication`)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -85,7 +86,7 @@
   - [ ] Retest S01a gate (`make test-llm-mesh SCOPE=tests/ner/catalog.test.ts ENV=test-ner`)
   - [ ] Retest AI flaky tests (non-blocking only under acceptance rule) and document pass/fail signatures in `BRANCH.md`
   - [ ] Record explicit user sign-off if any AI flaky test is accepted
-  - [ ] Bumped affected `packages/<pkg>/package.json` version (semver) for every package whose `src/**` changed in this branch — enforced by CI `enforce-package-bump`. See `rules/workflow.md → Package Publication`.
+  - [x] Bumped affected `packages/<pkg>/package.json` version (semver) for every package whose `src/**` changed in this branch — enforced by CI `enforce-package-bump`. See `rules/workflow.md → Package Publication`. (`@sentropic/llm-mesh` 0.38.11 → 0.38.12, patch: inventory-only, no public surface change; published npm version verified 0.38.11.)
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
