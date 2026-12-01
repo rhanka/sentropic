@@ -164,10 +164,10 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Tests: `api/tests/api/invitations-quotas.test.ts` (2 passed: 10+1 parallel, 3+1 pair).
   - [ ] Lot gate: endpoint GREEN; `make typecheck-api lint-api` pending for the A8–A11 tree.
 - [ ] **Lot A10 — Workspace guard for issue**
-  - [ ] RED: non-admin or neutral target allowed.
+  - [x] RED: non-admin or neutral target allowed (observed 3 pass-through 202s, positive 202 already GREEN).
   - [ ] Require active human, product `requireEditor`, approved CM tenant membership, workspace `admin`; exclude hidden and neutral workspaces; page targets rejected in Release A.
   - [ ] Tests: `api/tests/api/invitations-guard.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-guard ENV=test-invite-route-a`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-guard.test.ts` plus typecheck/lint.
 - [ ] **Lot A11 — Authorized status and revoke with commit race**
   - [ ] RED: unauthorized status/revoke wins commit race.
   - [ ] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h.
