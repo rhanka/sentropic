@@ -19,6 +19,7 @@ interface SendTransactionalEmailParams {
   text: string;
   fromEmail?: string;
   fromName?: string;
+  signal?: AbortSignal;
 }
 
 interface SendTransactionalEmailResult {
@@ -42,7 +43,7 @@ interface TemSuccessResponse {
 export async function sendTransactionalEmail(
   params: SendTransactionalEmailParams
 ): Promise<SendTransactionalEmailResult> {
-  const { to, subject, html, text, fromEmail, fromName } = params;
+  const { to, subject, html, text, fromEmail, fromName, signal } = params;
 
   const url = `${env.SCW_TEM_API_BASE_URL}/transactional-email/v1alpha1/regions/${env.SCW_TEM_REGION}/emails`;
 
@@ -65,6 +66,7 @@ export async function sendTransactionalEmail(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
