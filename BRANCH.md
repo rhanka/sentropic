@@ -37,6 +37,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - `api/src/services/auth/service-client-provisioning.ts`
   - `api/src/app.ts` (mount registration only: import plus one route entry, like the builder route)
   - `api/src/index.ts` (sweep registration only: import plus one 30s interval, like the revocation drain)
+  - `docs/secrets.md` (N25 product-client section only: scope, binding key, rotation, kill switch)
   - `api/tests/unit/invitations-*.test.ts`
   - `api/tests/api/invitations-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -153,7 +154,9 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N24 — Approval at issue with guest demotion**
   - [x] N24a RED: pending approval tests (no approval at issue; unverified/disabled/active untouched). N24a runs 149 lines against the 145 cap (+4: the exact 202-response and single-audit-with-detail assertions pin the design's identical-response and one-audit rules; cutting them would drop contract coverage). No rollback needed.
   - [x] N24b: approveInviteeAtIssue in the store (address lock first, pending+verified → active guest, approver + one audit with invitation+client, consumed_by; others untouched, identical 202). Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 57/57, unit 69/69, typecheck exit 0, lint 0 errors.
-- [ ] **Lot N25 — Binding key in both overlays plus secrets entry (hand-off if needed)**
+- [x] **Lot N25 — Binding key in both overlays plus secrets entry (hand-off if needed)**
+  - [x] N25 docs: `docs/secrets.md` product-client section (scope, binding key + shape, per-tier provisioning, 90-day rotation, kill switch, audit query). No scope exception taken: `deploy/k8s/**` stays untouched (Forbidden).
+  - [ ] N25 handoff (k8s session owns it): create the per-tier product clients (scope `invitations:issue`, tier issuer audience) with secrets in SealedSecrets + GH env secrets; add `INVITE_PRODUCT_BINDINGS_JSON` to the preprod + prod api ConfigMaps with the tier entry URLs; apply, restart api, verify with a scoped token issue + `GET` status on each tier. Tier hosts and client IDs need owner confirmation — not invented here.
 - [ ] **Lot N26 — Endpoint journey without product change**
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck and Lint.
