@@ -137,7 +137,8 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N20 — Retention in the same sweep**
   - [x] N20a RED: 30-day invitation+receipt+job delete, live-row survival, 2-day quota delete (no function).
   - [x] N20b: `runInviteRetentionSweep` (cascading deletes, counts) wired first in the tick. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 41/41, unit 68/68, typecheck exit 0, lint 0 errors.
-- [ ] **Lot N21 — Admission decision at creation (bound read, no pool)**
+- [x] **Lot N21 — Admission decision at creation (bound read, no pool)**
+  - [x] N21a RED: passkey flow under an open invitation yields pending today; deleted inviter yields ordinary pending; admission module missing (import error). Magic-link/federation share users.create + policy (same seam, covered by decision tests + existing flow suites).
 - [ ] **Lot N22 — Settlement in the composed hook (one merge unit)**
 - [ ] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
 - [ ] **Lot N24 — Approval at issue with guest demotion**
