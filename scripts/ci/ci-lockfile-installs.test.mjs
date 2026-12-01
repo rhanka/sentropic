@@ -161,7 +161,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['candidate-archives', 'shared-node-tag']) {
+  for (const id of ['shared-node-tag']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -173,6 +173,14 @@ test('should keep reviewed exemptions owned and unexpired', () => {
   // BRLOCK-EX1 was removed after PR 846 merged; it must stay absent from the policy.
   assert.equal(policy['catalog-sca'], undefined, 'catalog-sca removed under owner option A');
   assert.equal(policy['BRLOCK-EX1'], undefined, 'BRLOCK-EX1 removed after PR 846 merged');
+  // candidate-archives was reclassified as a permanent structural boundary under
+  // owner option C; it must stay absent from the policy.
+  assert.equal(policy['candidate-archives'], undefined, 'candidate-archives reclassified as a permanent boundary');
+  // maintenance-targets, l5-snapshot and lock-authoring were removed once all
+  // authoring moved behind the single guarded command; they must stay absent.
+  for (const id of ['maintenance-targets', 'l5-snapshot', 'lock-authoring']) {
+    assert.equal(policy[id], undefined, `${id} removed: authoring moved behind the guarded command`);
+  }
 });
 
 test('should digest-pin the lock guard runtime and mock container base', () => {
@@ -455,7 +463,6 @@ test('should refuse CI and require explicit --write-locks in the guarded authori
   assert.ok(calls[0].includes('left-pad@1.3.0'));
   assert.ok(!calls[0].includes('--package-lock-only'), 'dependency install writes node_modules too');
 });
-
 test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane', () => {
   const root = new URL('../../', import.meta.url);
   const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
@@ -470,4 +477,54 @@ test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane'
       `${key}: top-level esbuild lock matches the pin`);
   }
   assert.equal(pins.size, 1, 'single esbuild pin across vite 8 profiles');
+});
+
+test('should restrict locked-consumer to bound candidate and probe calls', async () => {
+  const { checkConsumerBoundary } = await import('./install-bindings.mjs');
+  const shell = (args) => `node scripts/ci/locked-consumer.mjs ${args} >/dev/null`;
+  assert.deepEqual(checkConsumerBoundary(null, [['Makefile', shell('/pack/a.tgz --no-save --no-audit')]]), []);
+  assert.deepEqual(checkConsumerBoundary(null, [['Makefile', shell('--no-save --no-audit @sentropic/llm-mesh@0.19.2')]]).length, 1);
+  assert.deepEqual(checkConsumerBoundary(null, [['packages/cluster-mesh/tests/packaging/prepare.sh', shell('--no-save plain@1.0.0')]]), []);
+  assert.deepEqual(checkConsumerBoundary(null, [['tools/gateway-evolution/packed-test.sh', shell('--no-audit --no-fund')]]), []);
+  const js = (args) => `execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', ${args}]);`;
+  assert.deepEqual(checkConsumerBoundary(null, [['probe.mjs', js(`'--strict-peer-deps', 'plain@1.0.0'`)]]), []);
+  assert.deepEqual(checkConsumerBoundary(null, [['probe.mjs', js(`'plain@1.0.0'`)]]).length, 1);
+});
+
+test('should see every live JS call shape and quoted markers', async () => {
+  const { checkConsumerBoundary } = await import('./install-bindings.mjs');
+  const seen = (source) => checkConsumerBoundary(null, [['probe.mjs', source]]);
+  // Finding 2: the five live JS shapes, each carrying a plain-version probe,
+  // must be seen (exactly one boundary error) instead of passing silently.
+  assert.equal(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0'], { cwd: consumer });`).length, 1, 'execFileSync plus options');
+  assert.equal(seen(`spawnSync(process.execPath, ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0'], { cwd: consumer });`).length, 1, 'spawnSync plus options');
+  assert.equal(seen(`run('node', ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0']);`).length, 1, 'run node array');
+  assert.equal(seen(`for (const [command, args] of [[process.execPath, ['scripts/ci/locked-consumer.mjs', 'plain@1.0.0']]]) {}`).length, 1, 'data tuple dispatch');
+  assert.equal(seen(`run(process.execPath, [join(sourceRoot, 'scripts/ci/locked-consumer.mjs'), 'plain@1.0.0'], dir);`).length, 1, 'join path plus dir');
+  // The same five shapes with genuine probe markers stay allowed.
+  assert.deepEqual(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '/pack/a.tgz'], { cwd: consumer });`), []);
+  assert.deepEqual(seen(`spawnSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '--strict-peer-deps', 'plain@1.0.0'], { cwd: consumer });`), []);
+  assert.deepEqual(seen(`run('node', ['scripts/ci/locked-consumer.mjs', '/input/a.tgz']);`), []);
+  assert.deepEqual(seen(`for (const [command, args] of [[process.execPath, ['scripts/ci/locked-consumer.mjs', '--strict-peer-deps']]]) {}`), []);
+  assert.deepEqual(seen(`run(process.execPath, [join(sourceRoot, 'scripts/ci/locked-consumer.mjs'), tarball], dir);`), []);
+  // Finding 3: quoted JS markers count as token boundaries; bare words in
+  // paths or package names do not count as dynamic admissions.
+  assert.deepEqual(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '-g', 'plain@1.0.0']);`), [], 'quoted -g');
+  assert.deepEqual(seen(`execFileSync(process.execPath, ['scripts/ci/locked-consumer.mjs', '--save-dev', 'plain@1.0.0']);`), [], 'quoted --save-dev');
+  assert.equal(seen(`node scripts/ci/locked-consumer.mjs --prefix /tmp/candidate-x plain@1.0.0`).length, 1, 'candidate-word path');
+  assert.equal(seen(`node scripts/ci/locked-consumer.mjs --no-save --no-audit plain@1.0.0`).length, 1, '--no-save stays rejected');
+});
+
+test('should install the candidate-free llm0192 consumer from its committed lock', () => {
+  const root = new URL('../../', import.meta.url);
+  const mk = fs.readFileSync(new URL('packages/cluster-mesh/tests/packaging/llm0192.mk', root), 'utf8');
+  assert.ok(!mk.includes('locked-consumer.mjs'), 'llm0192 uses npm ci, not the frozen registry');
+  assert.ok(mk.includes('npm ci'), 'llm0192 installs from its committed consumer lock');
+  assert.ok(mk.includes('@sentropic/llm-mesh@0.19.2'), 'llm0192 still qualifies mesh 0.19.2');
+});
+
+test('should keep every locked-consumer call inside the permanent probe boundary', async () => {
+  const { checkConsumerBoundary } = await import('./install-bindings.mjs');
+  const root = new URL('../../', import.meta.url).pathname;
+  assert.deepEqual(checkConsumerBoundary(root), []);
 });

@@ -3,10 +3,5 @@
     "owner": "CI maintainers", "review_by": "2026-12-30T00:00:00Z",
     "scope": "Pre-existing shared LLM_MESH_NODE_IMAGE tag default outside the new digest-pinned CI_LOCKFILE_NODE_IMAGE targets; IdP appends its own digest and L5 fingerprints the shared default",
     "removal_trigger": "Coordinate shared digest migration with a new immutable L5 qualification identity and remove IdP digest concatenation; never change or bypass the retained L5 fingerprint"
-  },
-  "candidate-archives": {
-    "owner": "Package qualification maintainers", "review_by": "2026-12-30T00:00:00Z",
-    "scope": "Only archives named in install arguments or manifest file specs; post-publication primary bytes verified against registry integrity",
-    "removal_trigger": "Replace when npm can qualify unpublished candidate archives with a fully committed consumer lock"
   }
 }
