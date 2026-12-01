@@ -3,6 +3,7 @@ import { logger } from '../../../logger';
 import { requireAuth } from '../../../middleware/auth';
 import { InviteHttpError, issueWorkspaceInvitation, parseIdempotencyKey,
   validateInviteIssueBody } from '../../../services/identity/cm-invite-store';
+import { resolveCmTenantAuthoritatively } from '../../../services/identity/cm-tenancy';
 
 export const INVITATION_PATHS = ['/invitations', '/invitations/:id'] as const;
 
@@ -33,8 +34,11 @@ export const productInvitationsModule = {
       }
       const idemKey = parseIdempotencyKey(c.req.header('Idempotency-Key'));
       const body = validateInviteIssueBody(await c.req.json().catch(() => null));
+      const resolved = await resolveCmTenantAuthoritatively(
+        { workspaceId: body.workspace, userId: c.get('user').userId }).catch(() => ({ error: 'unknown' as const }));
+      if ('error' in resolved) throw new InviteHttpError(403, 'forbidden');
       const result = await issueWorkspaceInvitation({
-        actorSub: c.get('user').userId, body, idemKey, nowMs: Date.now() });
+        actorSub: c.get('user').userId, body, idemKey, tenantId: resolved.tenantId, nowMs: Date.now() });
       return c.json(result, 202);
     });
     return router;
