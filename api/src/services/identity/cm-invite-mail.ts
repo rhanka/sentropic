@@ -38,12 +38,12 @@ export async function sendInviteMail(input: InviteMailInput): Promise<void> {
     ? {
       subject: 'Invitation to join Sentropic',
       text: `Hello,\n\n${inviterAddress} invites you to Sentropic.\nOpen the invitation: ${entryUrl}\nCreate your account, or sign in, with this email address. While the invitation is valid, an account created with this address is approved as soon as it is created.\nThe invitation expires on ${until}. The person who invited you can withdraw it earlier.\nThe Sentropic team`,
-      html: `<p>Hello,</p><p><strong>${inviterHtml}</strong> invites you to Sentropic.</p><p><a href="${urlHtml}">Open the invitation</a></p><p>Create your account, or sign in, with this email address. While the invitation is valid, an account created with this address is approved as soon as it is created.</p><p>The invitation expires on ${until}. The person who invited you can withdraw it earlier.</p><p>The Sentropic team</p>`,
+      html: `<p>Hello,</p><p><strong>${inviterHtml}</strong> invites you to Sentropic.</p><p>Open the invitation: <a href="${urlHtml}">${urlHtml}</a></p><p>Create your account, or sign in, with this email address. While the invitation is valid, an account created with this address is approved as soon as it is created.</p><p>The invitation expires on ${until}. The person who invited you can withdraw it earlier.</p><p>The Sentropic team</p>`,
     }
     : {
       subject: 'Invitation à rejoindre Sentropic',
       text: `Bonjour,\n\n${inviterAddress} vous invite sur Sentropic.\nOuvrir l'invitation : ${entryUrl}\nCréez votre compte, ou connectez-vous, avec cette adresse e-mail. Tant que l'invitation est valable, un compte créé avec cette adresse est approuvé dès sa création.\nL'invitation expire le ${until}. La personne qui vous invite peut la retirer avant.\nL'équipe Sentropic`,
-      html: `<p>Bonjour,</p><p><strong>${inviterHtml}</strong> vous invite sur Sentropic.</p><p><a href="${urlHtml}">Ouvrir l'invitation</a></p><p>Créez votre compte, ou connectez-vous, avec cette adresse e-mail. Tant que l'invitation est valable, un compte créé avec cette adresse est approuvé dès sa création.</p><p>L'invitation expire le ${until}. La personne qui vous invite peut la retirer avant.</p><p>L'équipe Sentropic</p>`,
+      html: `<p>Bonjour,</p><p><strong>${inviterHtml}</strong> vous invite sur Sentropic.</p><p>Ouvrir l'invitation : <a href="${urlHtml}">${urlHtml}</a></p><p>Créez votre compte, ou connectez-vous, avec cette adresse e-mail. Tant que l'invitation est valable, un compte créé avec cette adresse est approuvé dès sa création.</p><p>L'invitation expire le ${until}. La personne qui vous invite peut la retirer avant.</p><p>L'équipe Sentropic</p>`,
     };
   try {
     await sendTransactionalEmail({ to, subject, text, html });
