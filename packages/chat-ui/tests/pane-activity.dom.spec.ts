@@ -44,4 +44,36 @@ describe('PaneActivity', () => {
     await two.rerender({ ...base, activeTab: 'decisions', decisions: decisions.filter((d) => d.id !== 'd1') });
     await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Répondre à « Force B »'));
   });
+  it('announces loading and partial coverage with a retry path', async () => {
+    const onRetry = vi.fn();
+    const base = { scope, scopeLabel: 'opendb', decisions, tracking, onTabChange: vi.fn(), onAnswer: vi.fn(), onOpenDossier: vi.fn() };
+    const loading = render(PaneActivity, { ...base, activeTab: 'decisions', sourceState: 'loading' as never });
+    expect(loading.getByRole('status').textContent).toMatch(/Chargement/);
+    cleanup();
+    const partial = render(PaneActivity, { ...base, activeTab: 'decisions', sourceState: 'partial' as never, onRetry });
+    expect(screen.getByText(/Couverture partielle/)).not.toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Réessayer' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(partial.container.querySelector('section[aria-label="Workspace opendb"]')).not.toBeNull();
+  });
+  it('lists unqualified decisions without an answer action', async () => {
+    const onAnswer = vi.fn(); const onOpenDossier = vi.fn();
+    render(PaneActivity, { scope, scopeLabel: 'opendb', activeTab: 'decisions', decisions, tracking, onTabChange: vi.fn(), onAnswer, onOpenDossier });
+    expect(screen.getByText('Mull U')).not.toBeNull();
+    expect(screen.queryByLabelText('Répondre à « Mull U »')).toBeNull();
+    await fireEvent.click(screen.getByLabelText('Ouvrir le dossier « Mull U »'));
+    expect(onOpenDossier).toHaveBeenCalledWith('dU');
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+  it('moves focus to the list heading when the last decision settles', async () => {
+    const onAnswer = vi.fn();
+    const base = { scope, scopeLabel: 'opendb', tracking, onTabChange: vi.fn(), onAnswer, onOpenDossier: vi.fn() };
+    const single = decisions.filter((d) => d.id === 'd1');
+    const view = render(PaneActivity, { ...base, activeTab: 'decisions', decisions: single });
+    await fireEvent.click(screen.getByLabelText('Répondre à « Choose A »'));
+    expect(onAnswer).toHaveBeenCalledWith('d1');
+    await view.rerender({ ...base, activeTab: 'decisions', decisions: [] });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Décisions'));
+    expect(screen.getByText('Aucune décision')).not.toBeNull();
+  });
 });

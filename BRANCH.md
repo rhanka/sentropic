@@ -57,7 +57,8 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
 - [ ] **Round 2 — PR #1104 review findings (RED-first, one RED plus one GREEN commit per group)**
   - [x] F4/F5/F6 RED: tree shared-attribution, home-edge, liveness, keyboard, focus-rescue tests (4 witnessed failures, arrows/Home/End pass as documented).
   - [x] F4/F5/F6 GREEN: tree.ts plus PaneTree.svelte (also-aware badges, home-only placement, liveness, focus rescue; gates green).
-  - [ ] F7/F8 RED plus GREEN: PaneActivity loading/partial/unqualified/last-decision.
+  - [x] F7/F8 RED: PaneActivity loading/partial/unqualified/last-decision tests (2 witnessed failures; last-decision passes via the DS post-answer contract).
+  - [ ] F7/F8 GREEN: PaneActivity extended states plus unqualified group.
   - [ ] F1/F2/F9 RED plus GREEN: PortfolioPane stylesheet 50/50, Drawer contained, onDrawerClose.
   - [ ] F3: lot-5 over-budget commits recorded truthfully (PR body plus here).
   - [ ] F10: RED evidence for lots 11-13 via this round's RED commits.
