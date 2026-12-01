@@ -180,11 +180,11 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.
   - [x] Tests: `api/tests/api/invitations-validation.test.ts` (2 passed: 11 shape rejections with envelope plus no-store, key/415/unknown-id cases).
   - [ ] Lot gate: endpoint GREEN; `make typecheck-api lint-api` pending for the A12–A14 tree.
-- [ ] **Lot A13 — Hono CORS never reflects credentialed origin**
-  - [ ] RED: Hono reflects credentialed origin.
-  - [ ] Exclude invitation routes from both Hono CORS middlewares; cross-origin OPTIONS 204 with no allow headers.
-  - [ ] Tests: `api/tests/api/invitations-cors.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-cors ENV=test-invite-route-a`, `make test-auth-hono API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+- [x] **Lot A13 — Hono CORS never reflects credentialed origin**
+  - [x] RED: Hono reflects credentialed origin (observed ACAO reflection on OPTIONS and POST).
+  - [x] Exclude invitation routes from both Hono CORS middlewares; cross-origin OPTIONS 204 with no allow headers (GREEN both lanes).
+  - [x] Tests: `api/tests/api/invitations-cors.test.ts` (2 passed).
+  - [x] Lot gate: endpoint GREEN (2 passed); `make test-auth-hono` 270 passed; `make typecheck-idp` exit 0; `make typecheck-api lint-api` pending for the A12–A14 tree.
 - [ ] **Lot A14 — Exact-origin checks on nginx and IdP readback**
   - [ ] RED: public nginx/IdP readback fails exact-origin checks.
   - [ ] Cookie POST/PUT/DELETE incl. `/start` require exact receiving Origin and `Sec-Fetch-Site: same-origin`; host-only Secure HttpOnly Lax cookies; server bearers with Cookie/Origin `400`; no wildcard headers on invitation routes.

@@ -129,12 +129,15 @@ export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePort
 
   // Strict CORS with credentials, mirroring api/src/app.ts so RP browser flows
   // (cross-subdomain) and discovery fetches behave identically at the IdP origin.
+  // Invitation landing routes stay excluded like the API side (Release A lot A13).
+  const isInvitationRoute = (path: string): boolean =>
+    path === '/invitations' || path.startsWith('/invitations/');
   app.use('*', async (c, next) => {
     const origin = c.req.header('Origin');
     const method = c.req.method;
 
     if (method === 'OPTIONS') {
-      if (origin && isOriginAllowed(origin, allowedOrigins)) {
+      if (!isInvitationRoute(c.req.path) && origin && isOriginAllowed(origin, allowedOrigins)) {
         const requestedHeaders = c.req.header('Access-Control-Request-Headers');
         const allowHeaders = requestedHeaders
           ? requestedHeaders
@@ -154,7 +157,7 @@ export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePort
 
     await next();
 
-    if (origin && isOriginAllowed(origin, allowedOrigins)) {
+    if (!isInvitationRoute(c.req.path) && origin && isOriginAllowed(origin, allowedOrigins)) {
       c.res.headers.set('Access-Control-Allow-Origin', origin);
       c.res.headers.set('Access-Control-Allow-Credentials', 'true');
     }
