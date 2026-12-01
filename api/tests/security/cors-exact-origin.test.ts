@@ -47,6 +47,8 @@ describe('Exact-origin credentialed CORS', () => {
         expect(response.status).toBe(204);
         expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
         expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+        // Denied preflights still vary the (empty) answer per origin. (R3 finding 4.)
+        expect(response.headers.get('Vary')).toContain('Origin');
       });
 
       it(`actual request from ${evil} gets no ACAO/ACAC`, async () => {
@@ -57,6 +59,7 @@ describe('Exact-origin credentialed CORS', () => {
         expect(response.status).toBe(200);
         expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
         expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+        expect(response.headers.get('Vary')).toContain('Origin');
       });
     }
 
@@ -85,6 +88,9 @@ describe('Exact-origin credentialed CORS', () => {
         expect(response.status).toBe(204);
         expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
         expect(response.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+        // Preflight echoes the requested headers, so it varies on both. (R3 finding 4.)
+        expect(response.headers.get('Vary')).toContain('Origin');
+        expect(response.headers.get('Vary')).toContain('Access-Control-Request-Headers');
       });
 
       it(`actual request from exact origin ${origin} keeps ACAO/ACAC`, async () => {
@@ -95,6 +101,7 @@ describe('Exact-origin credentialed CORS', () => {
         expect(response.status).toBe(200);
         expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
         expect(response.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+        expect(response.headers.get('Vary')).toContain('Origin');
       });
     }
 

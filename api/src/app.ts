@@ -419,6 +419,9 @@ app.use('*', async (c, next) => {
 
   // Handle preflight OPTIONS requests
   if (method === 'OPTIONS') {
+    // The answer varies per Origin (and per requested headers, which are
+    // echoed): caches must key on both. (Security fix 30/11, R3 finding 4.)
+    c.header('Vary', 'Origin, Access-Control-Request-Headers');
     if (origin && isOriginAllowed(origin, allowedOrigins)) {
       const requestedHeaders = c.req.header('Access-Control-Request-Headers');
       const allowHeaders = requestedHeaders
@@ -436,14 +439,20 @@ app.use('*', async (c, next) => {
     }
     return c.body(null, 204);
   }
-  
+
   await next();
 
   // Apply CORS headers to the final response. Some routes forward raw Response
   // objects, so headers set before next() would otherwise be lost.
-  if (origin && isOriginAllowed(origin, allowedOrigins)) {
-    c.res.headers.set('Access-Control-Allow-Origin', origin);
-    c.res.headers.set('Access-Control-Allow-Credentials', 'true');
+  // Vary: Origin is set whenever an Origin was presented (allowed or not),
+  // since the ACAO answer differs per origin. (R3 finding 4.)
+  if (origin) {
+    const existing = c.res.headers.get('Vary');
+    c.res.headers.set('Vary', existing && existing.includes('Origin') ? existing : existing ? `${existing}, Origin` : 'Origin');
+    if (isOriginAllowed(origin, allowedOrigins)) {
+      c.res.headers.set('Access-Control-Allow-Origin', origin);
+      c.res.headers.set('Access-Control-Allow-Credentials', 'true');
+    }
   }
 });
 

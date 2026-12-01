@@ -1,33 +1,17 @@
 /**
- * Validate if origin matches allowed patterns.
+ * Validate if origin is allowlisted for credentialed CORS.
  *
- * Credentialed CORS is exact-origin ONLY by default: a pattern containing a
- * `*` host wildcard (e.g. `https://*.sent-tech.ca`) or a non-https scheme
- * wildcard (e.g. `chrome-extension://*`) never matches unless the caller
- * passes the explicit opt-in `{ allowWildcardHosts: true }`. Production
- * never sets that opt-in, so an attacker-controlled subdomain (Pages user
- * content, present or future) can never inherit credentialed access.
+ * Credentialed CORS is exact-origin ONLY: a pattern containing a `*`
+ * (e.g. `https://*.sent-tech.ca`, `chrome-extension://*`) NEVER matches.
+ * There is no wildcard opt-in and no legacy fallback — an
+ * attacker-controlled subdomain (Pages user content, present or future)
+ * can never inherit credentialed access by pattern expansion.
  */
-export interface OriginCheckOptions {
-  allowWildcardHosts?: boolean;
-}
-
-export function isOriginAllowed(origin: string, allowedOrigins: string[], options: OriginCheckOptions = {}): boolean {
+export function isOriginAllowed(origin: string, allowedOrigins: string[]): boolean {
   for (const pattern of allowedOrigins) {
-    // Exact match
+    // Exact match only. Wildcard entries never match anything.
     if (pattern === origin) {
       return true;
-    }
-
-    // Wildcard match only with the explicit opt-in (never set in production).
-    if (options.allowWildcardHosts && pattern.includes('*')) {
-      const regexPattern = pattern
-        .replace(/\./g, '\\.')  // Escape dots
-        .replace(/\*/g, '.*');  // Replace * with .*
-      const regex = new RegExp(`^${regexPattern}$`);
-      if (regex.test(origin)) {
-        return true;
-      }
     }
   }
   return false;

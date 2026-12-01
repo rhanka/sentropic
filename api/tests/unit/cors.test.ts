@@ -17,23 +17,17 @@ describe('CORS utilities', () => {
       expect(isOriginAllowed('https://malicious.com', allowedOrigins)).toBe(false);
     });
 
-    it('should refuse wildcard subdomain patterns by default (exact-origin only)', () => {
+    it('should refuse wildcard subdomain patterns unconditionally (exact-origin only, no opt-in)', () => {
+      // There is no wildcard fallback: a `*` entry never matches, including
+      // attacker-controlled Pages subdomains. (Security fix 30/11, R3 finding 1.)
       const allowedOrigins = ['https://*.sent-tech.ca'];
 
       expect(isOriginAllowed('https://app.sent-tech.ca', allowedOrigins)).toBe(false);
       expect(isOriginAllowed('https://api.sent-tech.ca', allowedOrigins)).toBe(false);
       expect(isOriginAllowed('https://dev.sent-tech.ca', allowedOrigins)).toBe(false);
       expect(isOriginAllowed('https://staging.app.sent-tech.ca', allowedOrigins)).toBe(false);
-    });
-
-    it('should allow wildcard subdomain patterns only with the explicit opt-in', () => {
-      const allowedOrigins = ['https://*.sent-tech.ca'];
-      const options = { allowWildcardHosts: true };
-
-      expect(isOriginAllowed('https://app.sent-tech.ca', allowedOrigins, options)).toBe(true);
-      expect(isOriginAllowed('https://api.sent-tech.ca', allowedOrigins, options)).toBe(true);
-      expect(isOriginAllowed('https://dev.sent-tech.ca', allowedOrigins, options)).toBe(true);
-      expect(isOriginAllowed('https://staging.app.sent-tech.ca', allowedOrigins, options)).toBe(true);
+      expect(isOriginAllowed('https://evil.pages.sent-tech.ca', allowedOrigins)).toBe(false);
+      expect(isOriginAllowed('https://x.pages.immo.sent-tech.ca', allowedOrigins)).toBe(false);
     });
 
     it('should reject origins that do not match wildcard pattern', () => {
