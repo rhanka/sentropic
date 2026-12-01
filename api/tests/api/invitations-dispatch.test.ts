@@ -7,6 +7,10 @@ import { app } from '../../src/app';
 import { db } from '../../src/db/client';
 import { serviceClients } from '../../src/db/schema';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
+import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
+import { createCmTenant } from '../../src/services/identity/cm-tenancy';
+import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
+import { cmDeleteTenants, cmQuery, cmTable } from '../utils/cm-identity-test-store';
 
 const ISSUER = 'http://localhost:9197';
 const RESOURCE = ISSUER;
@@ -16,6 +20,7 @@ const CLIENT_A = 'test-invite-pages';
 const SECRET_A = 'test-invite-pages-secret-dev-only';
 const CLIENT_B = 'test-invite-other';
 const SECRET_B = 'test-invite-other-secret-dev-only';
+const TENANT = 'test-invite-dispatch-tenant';
 
 const seedClient = async (clientId: string, secret: string, scopes: string[]): Promise<void> => {
   const now = new Date();
@@ -66,6 +71,9 @@ describe('N11 platform dispatch', () => {
     await ensureActiveSigningKey('test-invite-kid');
     await seedClient(CLIENT_A, SECRET_A, ['invitations:issue', 'service:read']);
     await seedClient(CLIENT_B, SECRET_B, ['invitations:issue']);
+    await createCmTenant({ tenantId: TENANT, slug: TENANT, status: 'active' }).catch(() => {});
+    await runCmIdentityWrite((tx) => bindCmServiceClientTenant(tx, CLIENT_A, TENANT));
+    await runCmIdentityWrite((tx) => bindCmServiceClientTenant(tx, CLIENT_B, TENANT));
     process.env.INVITE_PRODUCT_BINDINGS_JSON = JSON.stringify([
       { clientId: CLIENT_A, entryUrl: 'https://pages.sent-tech.ca/invitations/{id}' }]);
   });
@@ -74,6 +82,9 @@ describe('N11 platform dispatch', () => {
     delete process.env.INVITE_PRODUCT_BINDINGS_JSON;
     await db.delete(serviceClients).where(eq(serviceClients.clientId, CLIENT_A));
     await db.delete(serviceClients).where(eq(serviceClients.clientId, CLIENT_B));
+    await cmQuery(`DELETE FROM ${cmTable('cm_service_clients')} WHERE client_id IN ($1, $2)`,
+      [CLIENT_A, CLIENT_B]);
+    await cmDeleteTenants([TENANT]);
   });
 
   it('RED: refuses a request without Authorization', async () => {
@@ -91,6 +102,8 @@ describe('N11 platform dispatch', () => {
     const garbage = await app.request(INVITE_URL,
       { headers: { authorization: 'Bearer garbage' }, method: 'POST' });
     expect(await codeOf(garbage)).toEqual({ status: 401, code: 'invalid_token' });
+    await db.update(serviceClients).set({ resourceIndicators: [RESOURCE, `${RESOURCE}/other`] })
+      .where(eq(serviceClients.clientId, CLIENT_A));
     const other = await mintToken('invitations:issue', CLIENT_A, SECRET_A, `${RESOURCE}/other`);
     const foreign = await app.request(INVITE_URL,
       { headers: { authorization: `Bearer ${other}` }, method: 'POST' });
