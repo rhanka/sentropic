@@ -104,6 +104,7 @@ Implement pane writer routes for answers and placement commands on the product A
   - [ ] Guard permanent Close (reject) and pin targets; closing a portfolio cancels queued starts, leaves live session running.
   - [ ] Files: `api/src/services/pane/placement.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-placement.test.ts`.
   - [x] RED: `api/tests/api/pane-placement.test.ts` added (failing until route wired).
+  - [x] GREEN service: `api/src/services/pane/placement.ts` added (revision/opId reconciliation, permanent-Close and pin-target guards) + `placementPorts` option.
   - [ ] Lot gate:
     - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
     - [ ] **API tests**
