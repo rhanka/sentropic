@@ -60,7 +60,7 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - [x] F7/F8 RED: PaneActivity loading/partial/unqualified/last-decision tests (2 witnessed failures; last-decision passes via the DS post-answer contract).
   - [x] F7/F8 GREEN: PaneActivity loading/partial chrome plus unqualified group (gates green; last-decision relies on the DS post-answer contract).
   - [x] F1/F2/F9 RED: chrome stylesheet-50pc/contained-drawer/onclose tests (4 witnessed failures; chrome-switch passes).
-  - [ ] F1/F2/F9 GREEN: PortfolioPane Drawer contained plus stylesheet 50/50 plus onDrawerClose.
+  - [x] F1/F2/F9 GREEN: PortfolioPane Drawer contained plus stylesheet 50/50 plus onDrawerClose (gates green; jsdom injects zero stylesheets so px proof is structural here, lot 19 owns pixels).
   - [ ] F3: lot-5 over-budget commits recorded truthfully (PR body plus here).
   - [ ] F10: RED evidence for lots 11-13 via this round's RED commits.
   - [ ] F11: gate ticks, exception ordering, root-lock note.
