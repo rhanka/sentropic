@@ -6,7 +6,8 @@
 // Runs only behind `make test-security-sca-gate` (admitted node image, no host npm).
 // Usage: node scripts/security/sca-gate.mjs --mode=pr|scheduled [--root=/workspace] [--out=.security]
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const CRITICAL_PACKAGES = ['hono', '@hono/node-server', '@hono/zod-validator', 'hono-rate-limiter',
@@ -115,6 +116,66 @@ function auditDir(root, dir) {
   return { dir, json };
 }
 
+// Catalog SCA coverage (removes the catalog-sca policy exception): every
+// { manifest, lock } profile in scripts/ci/tool-locks.json and
+// scripts/ci/consumer-locks.json is audited with the policy scanner
+// `npm audit --package-lock-only --audit-level=high`. Findings share one
+// component so a single register entry covers every affected profile.
+export const CATALOG_FILES = ['scripts/ci/tool-locks.json', 'scripts/ci/consumer-locks.json'];
+export const CATALOG_COMPONENT = 'ci-catalog';
+
+export function catalogProfiles(root) {
+  const out = [];
+  for (const catalog of CATALOG_FILES) {
+    const profiles = JSON.parse(readFileSync(path.join(root, catalog), 'utf8'));
+    for (const [key, profile] of Object.entries(profiles)) {
+      out.push({ catalog: path.basename(catalog), key, manifest: profile.manifest, lock: profile.lock });
+    }
+  }
+  out.sort((a, b) => `${a.catalog}:${a.key}`.localeCompare(`${b.catalog}:${b.key}`));
+  return out;
+}
+
+export function materializeCatalogProfile(dir, manifest, lock) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'sentropic-catalog-audit', version: '1.0.0', private: true, ...manifest }));
+  writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
+}
+
+// Exact policy scanner for catalog profiles: their manifests keep tooling in
+// dependencies, so no --omit flag is needed or wanted. The runner is
+// injectable so unit tests pin the audited arguments without network access.
+export function auditCatalogDir(dir, { spawnFn = spawnSync } = {}) {
+  const r = spawnFn('npm', ['audit', '--package-lock-only', '--audit-level=high', '--json'],
+    { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, npm_config_update_notifier: 'false' } });
+  let json;
+  try { json = JSON.parse(r.stdout); } catch { return { dir, error: `npm audit produced no JSON (exit ${r.status}): ${(r.stderr || '').slice(0, 300)}` }; }
+  if (json.error) return { dir, error: `${json.error.code}: ${json.error.summary}` };
+  return { dir, json };
+}
+
+export function catalogAuditFindings(profile, json, lock, entries, today) {
+  return auditFindings(CATALOG_COMPONENT, json, lock, entries, today)
+    .map(f => ({ ...f, catalog: profile.catalog, profiles: [profile.key] }));
+}
+
+// One advisory pass over the merged catalog graph: a single query per
+// allowlisted direct dependency, with locked versions pooled across profiles.
+export function catalogAdvisoryInput(profiles) {
+  const dependencies = {};
+  const packages = {};
+  for (const { manifest, lock } of profiles) {
+    for (const [dep, range] of Object.entries(manifest.dependencies || {})) {
+      if (CRITICAL_PACKAGES.includes(dep) && !dependencies[dep]) dependencies[dep] = range;
+    }
+    for (const [k, v] of Object.entries(lock.packages || {})) {
+      if (v && v.version && !v.dev && !packages[k]) packages[k] = { version: v.version };
+    }
+  }
+  return { pkgJson: { dependencies }, lock: { packages } };
+}
+
 export function auditFindings(dir, json, lock, entries, today) {
   const findings = [];
   for (const [name, v] of Object.entries(json.vulnerabilities || {})) {
@@ -205,10 +266,33 @@ async function main() {
     const routed = routeAdvisoryErrors(mode, adv.errors);
     errors.push(...routed.errors); warnings.push(...routed.warnings);
   }
-  const seen = new Set();
-  const unique = findings.filter(f => { const k = [f.dir, f.package, f.version, f.ghsa].join('|'); return !seen.has(k) && seen.add(k); });
+  const profiles = catalogProfiles(root);
+  for (const profile of profiles) {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'sca-catalog-'));
+    try {
+      materializeCatalogProfile(tmp, profile.manifest, profile.lock);
+      const audit = auditCatalogDir(tmp);
+      if (audit.error) errors.push(`ci-catalog ${profile.catalog}:${profile.key}: ${audit.error}`);
+      else findings.push(...catalogAuditFindings(profile, audit.json, profile.lock, entries, today));
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
+  const catalogInput = catalogAdvisoryInput(profiles);
+  const catalogAdv = await advisoryFindings({ dir: CATALOG_COMPONENT, pkgJson: catalogInput.pkgJson,
+    lock: catalogInput.lock, entries, today, token: process.env.GITHUB_TOKEN, repo: process.env.GITHUB_REPOSITORY });
+  findings.push(...catalogAdv.findings);
+  const routedCatalog = routeAdvisoryErrors(mode, catalogAdv.errors);
+  errors.push(...routedCatalog.errors); warnings.push(...routedCatalog.warnings);
+  const byKey = new Map();
+  for (const f of findings) {
+    const k = [f.dir, f.package, f.version, f.ghsa].join('|');
+    const prior = byKey.get(k);
+    if (!prior) byKey.set(k, f);
+    else if (prior.profiles && f.profiles) prior.profiles = [...new Set([...prior.profiles, ...f.profiles])];
+  }
+  const unique = [...byKey.values()];
   const failing = unique.filter(f => !f.accepted);
-  const report = { mode, today, lockfiles: dirs, excludedLocks: excluded, locksWithoutManifest: noManifest, findings: unique, failing, errors, warnings };
+  const report = { mode, today, lockfiles: dirs, excludedLocks: excluded, locksWithoutManifest: noManifest,
+    catalogProfiles: profiles.map(p => `${p.catalog}:${p.key}`), findings: unique, failing, errors, warnings };
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, 'sca-gate.json'), JSON.stringify(report, null, 2));
   const md = ['# SCA gate findings', '', ...failing.map(issueLine),
@@ -218,7 +302,7 @@ async function main() {
   for (const d of noManifest) console.log(manifestWarning(d));
   for (const f of failing) console.log(errorAnnotation(f));
   for (const e of errors) console.log(`::error::${clean(e)}`);
-  console.log(`sca-gate: ${dirs.length} lockfiles (${excluded.length} excluded by policy, ${noManifest.length} without manifest), ${unique.length} findings, ${failing.length} unregistered, ${errors.length} errors, ${warnings.length} warnings`);
+  console.log(`sca-gate: ${dirs.length} lockfiles + ${profiles.length} catalog profiles (${excluded.length} excluded by policy, ${noManifest.length} without manifest), ${unique.length} findings, ${failing.length} unregistered, ${errors.length} errors, ${warnings.length} warnings`);
   process.exit(failing.length || errors.length ? 1 : 0);
 }
 
