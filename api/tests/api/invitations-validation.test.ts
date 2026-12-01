@@ -23,9 +23,12 @@ describe('A12 strict invite request shape', () => {
     return { issuer, workspaceId };
   };
 
+  // The in-process client sends no Host; tests present the ingress triple explicitly.
+  const SAME_ORIGIN = { Host: 'localhost', Origin: 'http://localhost', 'Sec-Fetch-Site': 'same-origin' };
+
   const post = (sessionToken: string, body: unknown, headers?: Record<string, string>) =>
     authenticatedRequest(app, 'POST', '/api/v1/invitations', sessionToken, body as never, {
-      'Idempotency-Key': randomUUID(), ...headers });
+      'Idempotency-Key': randomUUID(), ...SAME_ORIGIN, ...headers });
 
   it('RED: rejects sibling shapes with the closed envelope', async () => {
     const { issuer, workspaceId } = await setupIssuer();
@@ -54,18 +57,18 @@ describe('A12 strict invite request shape', () => {
     const token = issuer.sessionToken!;
     const body = { email: 'a@b.co', workspace: workspaceId, role: 'viewer' };
 
-    const noKey = await authenticatedRequest(app, 'POST', '/api/v1/invitations', token, body as never, {});
+    const noKey = await authenticatedRequest(app, 'POST', '/api/v1/invitations', token, body as never, SAME_ORIGIN);
     expect(noKey.status).toBe(400);
     const badKey = await post(token, body, { 'Idempotency-Key': 'not-a-uuid' });
     expect(badKey.status).toBe(400);
 
     const plain = await authenticatedRequest(app, 'POST', '/api/v1/invitations', token, body as never,
-      { 'Idempotency-Key': randomUUID(), 'Content-Type': 'text/plain' });
+      { 'Idempotency-Key': randomUUID(), ...SAME_ORIGIN, 'Content-Type': 'text/plain' });
     expect(plain.status).toBe(415);
     expect(await plain.json()).toEqual({ error: { code: 'unsupported_media_type' } });
 
     const unknown = await authenticatedRequest(app, 'GET',
-      `/api/v1/invitations/${randomUUID()}`, token);
+      `/api/v1/invitations/${randomUUID()}`, token, undefined, SAME_ORIGIN);
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({ error: { code: 'not_found' } });
     expect(unknown.headers.get('cache-control')).toBe('no-store');
