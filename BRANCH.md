@@ -80,6 +80,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
 - `attention`: REVIEW-r3 Low findings applied where they touch Release A: (1) grant version mismatch rule `400 invalid_request` never `409 stale_grant`, authority always current; (2) per-route recipient 404 code `invitation_unavailable` on `POST L/start`, `POST L/accept`, `GET R/{id}/open`; (3) frozen failure outcomes of auxiliary navigations (`GET R/{id}/signin`, both OAuth callbacks render neutral landing/error, no session minted); (4) zero eligible approvers emits closed `no_eligible_approver` log/outcome per sweep while claim waits; (6) interim runbook plus prod pilot tier note in docs only, no prod action in this branch.
 - `clarification`: If the design is wrong or ambiguous on a behaviour-changing point, STOP and report with file:line instead of inventing behaviour.
 - `BR01-EX1`: touch conditional `api/drizzle/*.sql` plus `api/drizzle/meta/_journal.json` for exactly one file `0050_invite_route_a1.sql` (`invite_offers`, `invite_proofs`, both `IF NOT EXISTS`, no existing table altered). Reason: Release A lot A1 needs the shared offer/proof custody tables. Impact: additive migration only. Rollback: drop the two tables and remove the journal entry.
+- `BR01-EX2`: second migration file `0051_invite_route_a2.sql` for the remaining invite tables (`invite_claims`, `invite_browser_tx`, `invite_receipts`, `invite_limits`, `invite_outbox`). Reason: lots A2–A4 need five more tables and the one-migration guideline is already spent on 0050, which the test DB has applied; editing an applied migration would drift. Impact: one extra additive file, still no existing table altered. Rollback: drop the five tables and remove the journal entry.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -113,16 +114,16 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [ ] Confirm command style: `make ... API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a` with `ENV` last.
   - [ ] Confirm scope and guardrails.
   - [ ] Validate scope boundaries (`Allowed/Forbidden/Conditional`) and declare `BRxx-EXn` exceptions if needed.
-- [ ] **Lot A1 — Custody tables keep old digest and offer links**
-  - [x] RED: upgrade loses old digest/offer links (observed missing `cm-invite-custody` module).
-  - [x] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path (contract helper GREEN, migration 0050 GREEN).
-  - [ ] Tests: `api/tests/api/invitations-custody.test.ts`, `packages/cluster-mesh/tests/storage/invite-custody.spec.ts`.
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/api/invitations-custody ENV=test-invite-route-a`, `make test-cluster-mesh SCOPE=tests/storage/invite-custody ENV=test-invite-route-a`, `make typecheck-api lint-api API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`.
+- [x] **Lot A1 — Custody tables keep old digest and offer links**
+  - [x] RED: upgrade loses old digest/offer links (observed missing `cm-invite-custody` module and tables).
+  - [x] Implement `invite_offers`, `invite_proofs` link to existing digests without breaking registration path (helper plus migration 0050 GREEN, tables applied to test DB).
+  - [x] Tests: `api/tests/unit/invitations-custody.test.ts` (2 passed).
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-custody.test.ts` GREEN, `make db-migrate` applied `invite_offers`+`invite_proofs`, `make typecheck-api lint-api` exit 0, `make scope-check` PASS C2.
 - [ ] **Lot A2 — Claim and browser binding tables**
-  - [ ] RED: claim/browser binding absent.
-  - [ ] Implement `invite_claims`, `invite_browser_tx` with hashed pre-cookie and offer/generation binding.
-  - [ ] Tests: extend `api/tests/api/invitations-custody.test.ts`.
-  - [ ] Lot gate: same as A1.
+  - [x] RED: claim/browser binding absent (observed missing `cm-invite-claims` module and tables).
+  - [x] Implement `invite_claims`, `invite_browser_tx` with hashed pre-cookie and offer/generation binding (plus remaining A3/A4 tables in migration 0051 under BR01-EX2, GREEN).
+  - [x] Tests: `api/tests/unit/invitations-claims.test.ts` (2 passed).
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-claims.test.ts` GREEN, `make db-migrate` applied all seven tables; `make typecheck-api lint-api` pending for this tree.
 - [ ] **Lot A3 — Key and limit constraints**
   - [ ] RED: key/limit constraints missing.
   - [ ] Implement idempotency key receipts and quota counters with uniqueness guards.

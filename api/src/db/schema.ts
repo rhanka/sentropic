@@ -204,6 +204,31 @@ export const inviteProofs = pgTable('invite_proofs', {
   offerIdIdx: index('invite_proofs_offer_id_idx').on(table.offerId),
 }));
 
+// Release A lot A2 (BR01-EX2): subject claim per offer and hashed browser
+// transactions bound to an offer generation. Receipt, limit and outbox
+// tables are created by migration 0051; their schema rows land in A3/A4.
+export const inviteClaims = pgTable('invite_claims', {
+  offerId: text('offer_id').primaryKey().references(() => inviteOffers.id, { onDelete: 'cascade' }),
+  email: text('email').notNull(),
+  subjectIss: text('subject_iss'),
+  subjectSub: text('subject_sub'),
+  claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
+  heldUntil: timestamp('held_until', { withTimezone: true }).notNull(),
+  stage: text('stage').notNull().default('held'),
+});
+
+export const inviteBrowserTx = pgTable('invite_browser_tx', {
+  preCookieHash: text('pre_cookie_hash').primaryKey(),
+  offerId: text('offer_id').notNull().references(() => inviteOffers.id, { onDelete: 'cascade' }),
+  generation: integer('generation').notNull().default(1),
+  oauthState: text('oauth_state'),
+  oauthNonce: text('oauth_nonce'),
+  codeVerifier: text('code_verifier'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, (table) => ({
+  expiresAtIdx: index('invite_browser_tx_expires_at_idx').on(table.expiresAt),
+}));
+
 export const oauthClients = pgTable('oauth_clients', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().unique(),
