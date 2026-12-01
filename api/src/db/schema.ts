@@ -252,6 +252,22 @@ export const inviteLimits = pgTable('invite_limits', {
   count: integer('count').notNull().default(0),
 });
 
+// Release A lot A4: leased grant/mail outbox. The unique (offer,stage,
+// addressee) form is enforced by migration 0051; drizzle keeps plain indexes.
+export const inviteOutbox = pgTable('invite_outbox', {
+  id: text('id').primaryKey(),
+  kind: text('kind').notNull(),
+  offerId: text('offer_id').references(() => inviteOffers.id, { onDelete: 'cascade' }),
+  stage: text('stage'),
+  addressee: text('addressee'),
+  state: text('state').notNull().default('pending'),
+  leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+  attempts: integer('attempts').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  offerStageIdx: index('invite_outbox_offer_stage_idx').on(table.offerId, table.stage, table.addressee),
+}));
+
 export const oauthClients = pgTable('oauth_clients', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().unique(),

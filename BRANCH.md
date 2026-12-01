@@ -40,6 +40,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - `api/tests/api/invitations*.ts`
   - `packages/cluster-mesh/src/identity-contracts/**`
   - `packages/cluster-mesh/src/identity/custody-crypto.ts`
+  - `packages/cluster-mesh/src/identity/invite-*.ts`
   - `packages/cluster-mesh/src/identity/auth*.ts`
   - `packages/cluster-mesh/src/storage/identity/**`
   - `packages/cluster-mesh/src/hono/workspaces-router.ts`
@@ -128,12 +129,12 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] RED: key/limit constraints missing (observed missing `cm-invite-idempotency` module and tables).
   - [x] Implement idempotency key receipts and quota counters with uniqueness guards (body fingerprint helper plus `invite_receipts`/`invite_limits` schema, GREEN).
   - [x] Tests: `api/tests/unit/invitations-idempotency.test.ts` (2 passed).
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-idempotency.test.ts` GREEN; `make typecheck-api lint-api` pending for this tree.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-idempotency.test.ts` GREEN (2 passed); static gate runs with A4.
 - [ ] **Lot A4 — Leased grant and mail outbox**
-  - [ ] RED: leased grant/mail outbox missing.
-  - [ ] Implement `invite_receipts`, `invite_limits`, leased `invite_outbox`.
-  - [ ] Tests: `packages/cluster-mesh/tests/storage/invite-outbox.spec.ts`.
-  - [ ] Lot gate: `make test-cluster-mesh` pg lane plus `make test-api-unit`.
+  - [x] RED: leased grant/mail outbox missing (observed failing `invite-outbox` suites in both lanes).
+  - [x] Implement `invite_receipts`, `invite_limits`, leased `invite_outbox` (lease helper plus `invite_outbox` schema; tables already in migration 0051, GREEN).
+  - [x] Tests: `packages/cluster-mesh/tests/invite-outbox.spec.ts` (2 passed, no type errors), `api/tests/unit/invitations-outbox.test.ts` (1 passed).
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/invite-outbox.spec.ts` GREEN, api unit GREEN; `make typecheck-api lint-api`, `make typecheck-cluster-mesh lint-cluster-mesh`, pg lane pending for the A1–A4 tree.
 - [ ] **Lot A5 — Fixed 72h rotation window**
   - [ ] RED: concurrent rotate or late retry extends 72h.
   - [ ] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; fence by lease/generation.
