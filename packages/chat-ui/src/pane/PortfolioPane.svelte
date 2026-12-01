@@ -41,7 +41,7 @@
 {#if layout === 'drawer'}
   <!-- Bounded overlay: the qualified DS Drawer `contained` surface keeps the backdrop
     inside this positioned pane (no private-DOM reach). Fullscreen uses rail chrome;
-    the host places it beside the conversation (F9 deferral, recorded in BRANCH.md). -->
+    the host places it beside the conversation (F9 deferral, recorded in the PR #1104 body). -->
   <div data-layout="drawer" class="pane">
     <Drawer open={drawerOpen} contained side="left" title="Portfolios" onclose={() => onDrawerClose?.()}>
       {#snippet children()}

@@ -39,6 +39,11 @@ export type PortfolioPaneProps = {
  * keeps 50% of pane height (owner 30/11, stylesheet-driven) and scrolls apart
  * from the tree. Fullscreen maps to the rail chrome; the host places it beside
  * the conversation. The closed-drawer trigger is lot-14 host scope.
+ *
+ * Host precondition: the pane root needs a definite height. `.pane` is
+ * `height: 100%` with `container-type: size`, so the `50cqh` activity share
+ * resolves against the host-provided height; without a definite host height
+ * the split and the independent scroll regions do not hold.
  */
 declare const PortfolioPane: Component<PortfolioPaneProps>;
 
