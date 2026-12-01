@@ -16,9 +16,9 @@ vi.mock('../../src/services/identity/cm-http-principal', () => ({
 
 import type { AuthUser } from '../../src/middleware/auth';
 import { createPaneNamespaceModule } from '../../src/routes/pane';
-import type { PaneNodeRecord } from '../../src/services/pane/access';
+import type { PaneNodeRecord, PaneOwner } from '../../src/services/pane/access';
 import type { DecisionRecord } from '../../src/services/pane/activity';
-import { UncertainAnswerError, type AnswerReceipt, type AnswerWriterPorts } from '../../src/services/pane/answer';
+import { AnswerAlreadySettledError, UncertainAnswerError, type AnswerReceipt, type AnswerWriterPorts } from '../../src/services/pane/answer';
 
 const stubUser: AuthUser = {
   userId: 'owner-sub-1',
@@ -65,26 +65,49 @@ interface WriterHarness {
   readonly receipts: Map<string, AnswerReceipt>;
 }
 
+const receiptKey = (ownerSub: string, nodeId: string, authority: string, ref: string, opId: string): string =>
+  `${ownerSub}\n${nodeId}\n${authority}\n${ref}\n${opId}`;
+
+const settlementKey = (nodeId: string, authority: string, ref: string): string =>
+  `${nodeId}\n${authority}\n${ref}`;
+
+const bumpAnswerRevision = (revision: string): string => {
+  const sequence = Number(revision.split('-')[1] ?? '0');
+  return `rev-${sequence + 1}`;
+};
+
 const makeWriter = (
   records: DecisionRecord[],
-  options: { permitted?: (record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean; revoked?: string[]; uncertainWithoutStore?: boolean } = {},
+  options: { permitted?: (owner: PaneOwner, record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean; revoked?: string[]; uncertainWithoutStore?: boolean } = {},
 ): WriterHarness => {
   const settlements = new Map<string, AnswerReceipt>();
   const receipts = new Map<string, AnswerReceipt>();
   let commitCalls = 0;
   const ports: AnswerWriterPorts = {
-    findDecision: async (ref) => records.find((record) => record.ref === ref) ?? null,
+    findDecision: async (input) => {
+      if (input.nodeId !== 'node-1') return null;
+      return records.find((record) => record.authority === input.authority && record.ref === input.ref) ?? null;
+    },
     isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+    isMemberAuthorized: async () => true,
     isAnswerPermitted: options.permitted ?? (async () => true),
     revokedRefs: new Set(options.revoked ?? []),
-    loadReceipt: async (opId) => receipts.get(opId) ?? null,
-    loadSettlement: async (decisionRef) => settlements.get(decisionRef) ?? null,
-    commitAnswer: async (receipt) => {
+    loadReceipt: async (input) =>
+      receipts.get(receiptKey(input.owner.sub, input.nodeId, input.authority, input.decisionRef, input.opId)) ?? null,
+    loadSettlement: async (input) => settlements.get(settlementKey(input.nodeId, input.authority, input.decisionRef)) ?? null,
+    commitAnswer: async ({ owner, nodeId, receipt }) => {
       commitCalls += 1;
+      const key = settlementKey(nodeId, receipt.authority, receipt.decisionRef);
+      const existing = settlements.get(key);
+      if (existing && existing.opId !== receipt.opId) {
+        throw new AnswerAlreadySettledError(existing.revision);
+      }
       if (options.uncertainWithoutStore && commitCalls === 1) throw new UncertainAnswerError(receipt.opId);
-      settlements.set(receipt.decisionRef, receipt);
-      receipts.set(receipt.opId, receipt);
+      const settled: AnswerReceipt = { ...receipt, revision: bumpAnswerRevision(receipt.revision) };
+      settlements.set(key, settled);
+      receipts.set(receiptKey(owner.sub, nodeId, receipt.authority, receipt.decisionRef, receipt.opId), settled);
       if (options.failFirstCommit && commitCalls === 1) throw new UncertainAnswerError(receipt.opId);
+      return settled;
     },
   };
   return { ports, settlements, receipts };
@@ -110,11 +133,11 @@ const buildApp = (writer: WriterHarness, authenticate: MiddlewareHandler = stubA
   return app;
 };
 
-const answer = (app: Hono, ref: string, body: unknown) =>
+const answer = (app: Hono, ref: string, body: Record<string, unknown>) =>
   app.request(`/nodes/node-1/decisions/${ref}/answers`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ authority: 'track', ...body }),
   });
 
 describe('pane answer writer', () => {
@@ -129,7 +152,7 @@ describe('pane answer writer', () => {
     const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
     expect(response.status).toBe(200);
     const body = await response.json() as { receipt: AnswerReceipt };
-    expect(body.receipt).toMatchObject({ decisionRef: 'd1', option: 'Yes', revision: 'rev-3', opId: 'op-1' });
+    expect(body.receipt).toMatchObject({ decisionRef: 'd1', option: 'Yes', revision: 'rev-4', opId: 'op-1' });
     expect(body.receipt.fingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(body).not.toHaveProperty('message');
     expect(Object.keys(body)).toEqual(['receipt']);
@@ -168,8 +191,8 @@ describe('pane answer writer', () => {
     expect(first.status).toBe(200);
     const second = await answer(app, 'd2', { option: 'No', expectedRevision: 'rev-3', opId: 'op-2' });
     expect(second.status).toBe(200);
-    expect(writer.settlements.get('d1')?.option).toBe('Yes');
-    expect(writer.settlements.get('d2')?.option).toBe('No');
+    expect(writer.settlements.get(settlementKey('node-1', 'track', 'd1'))?.option).toBe('Yes');
+    expect(writer.settlements.get(settlementKey('node-1', 'track', 'd2'))?.option).toBe('No');
   });
 
   it('returns a conflict requiring refresh on a stale expected revision', async () => {
@@ -202,7 +225,7 @@ describe('pane answer writer', () => {
     expect(await second.json()).toEqual({
       error: 'pane_answer_conflict',
       reason: 'changed-payload',
-      currentRevision: 'rev-3',
+      currentRevision: 'rev-4',
     });
   });
 
@@ -234,7 +257,7 @@ describe('pane answer writer', () => {
 
   it('RED: fails closed when revocation evidence is unknown (null set)', async () => {
     const writer = makeWriter([decision({ ref: 'd1' })]);
-    (writer.ports as { revokedRefs: unknown }).revokedRefs = null;
+    (writer.ports as unknown as { revokedRefs: ReadonlySet<string> | null }).revokedRefs = null;
     const app = buildApp(writer);
     const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
     expect(response.status).toBe(403);
@@ -270,7 +293,7 @@ describe('pane answer writer', () => {
     const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
     const first = await answer(app, 'd1', body);
     expect(first.status).toBe(200);
-    (writer.ports as { revokedRefs: unknown }).revokedRefs = new Set(['assign-1']);
+    (writer.ports.revokedRefs as unknown as Set<string>).add('assign-1');
     const second = await answer(app, 'd1', body);
     expect(second.status).toBe(403);
   });
@@ -305,7 +328,7 @@ describe('pane answer writer', () => {
     expect(await second.json()).toEqual({
       error: 'pane_answer_conflict',
       reason: 'already-answered',
-      currentRevision: 'rev-3',
+      currentRevision: 'rev-4',
     });
   });
 });
