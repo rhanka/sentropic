@@ -421,14 +421,18 @@ app.use('*', async (c, next) => {
   }
 });
 
-// Custom CORS middleware (strict mode with credentials)
+// Custom CORS middleware (strict mode with credentials). Invitation routes are
+// excluded: cross-origin OPTIONS answers 204 with no allow headers and actual
+// responses never reflect an origin (Release A lot A13).
+const isInvitationRoute = (path: string): boolean =>
+  path === '/api/v1/invitations' || path.startsWith('/api/v1/invitations/');
 app.use('*', async (c, next) => {
   const origin = c.req.header('Origin');
   const method = c.req.method;
-  
+
   // Handle preflight OPTIONS requests
   if (method === 'OPTIONS') {
-    if (origin && isOriginAllowed(origin, allowedOrigins)) {
+    if (!isInvitationRoute(c.req.path) && origin && isOriginAllowed(origin, allowedOrigins)) {
       const requestedHeaders = c.req.header('Access-Control-Request-Headers');
       const allowHeaders = requestedHeaders
         ? requestedHeaders
@@ -450,7 +454,7 @@ app.use('*', async (c, next) => {
 
   // Apply CORS headers to the final response. Some routes forward raw Response
   // objects, so headers set before next() would otherwise be lost.
-  if (origin && isOriginAllowed(origin, allowedOrigins)) {
+  if (!isInvitationRoute(c.req.path) && origin && isOriginAllowed(origin, allowedOrigins)) {
     c.res.headers.set('Access-Control-Allow-Origin', origin);
     c.res.headers.set('Access-Control-Allow-Credentials', 'true');
   }
