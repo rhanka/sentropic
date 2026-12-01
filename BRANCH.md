@@ -120,14 +120,14 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - [x] Add packages/chat-ui/src/pane/PaneActivity.svelte.
   - [x] Lot gate:
     - [x] `make test-chat-ui-dom SCOPE=tests/pane-activity.dom.spec.ts ENV=test-chatui-pane-ui`
-    - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
-- [ ] **Lot 13 — Assemble NavShell plus PanelStack (140 lines max)**
-  - [ ] RED: add packages/chat-ui/tests/pane-chrome.dom.spec.ts (tree above panel, rail plus bounded drawer, scope plus tab preserved).
-  - [ ] Add packages/chat-ui/src/pane/PortfolioPane.svelte plus PortfolioPane.svelte.d.ts.
-  - [ ] Lot gate:
-    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-chrome.dom.spec.ts ENV=test-chatui-pane-ui`
-    - [ ] `make typecheck-chat-ui ENV=test-chatui-pane-ui`
-    - [ ] `make pack-chat-ui ENV=test-chatui-pane-ui`
+    - [x] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
+- [x] **Lot 13 — Assemble NavShell plus PanelStack (140 lines max)**
+  - [x] RED: add packages/chat-ui/tests/pane-chrome.dom.spec.ts (tree above panel, rail plus bounded drawer, scope plus tab preserved).
+  - [x] Add packages/chat-ui/src/pane/PortfolioPane.svelte plus PortfolioPane.svelte.d.ts.
+  - [x] Lot gate:
+    - [x] `make test-chat-ui-dom SCOPE=tests/pane-chrome.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [x] `make typecheck-chat-ui ENV=test-chatui-pane-ui`
+    - [x] `make pack-chat-ui ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck plus lint for impacted components.
