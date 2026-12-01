@@ -146,7 +146,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N22a RED: approver/audit/grant missing, second account approved, demoted stays queued, bootstrap and neutral guards (today's behavior pinned; flips in N22d).
   - [x] N22b: shared locked read extracted in the admission module (no behavior change; N21 tests stay green). Gates: N21 admission tests green, typecheck exit 0, lint 0 errors.
   - [x] N22c: `cm-invite-settlement.ts` afterCmUserCreated (settle then provision) with hook swap; no approveAccount call. Endpoint settlement tests still RED (flips land in N22d). Gates: typecheck exit 0, lint 0 errors.
-  - [ ] N22d: settlement test flips and remaining witnesses; full gate green.
+  - [x] N22d: settlement test flips (approver+audit+grant, no double approval) and remaining witnesses (demoted decline, bootstrap skip, neutral workspace). Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: endpoints 48/48, unit 69/69, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
 - [ ] **Lot N24 — Approval at issue with guest demotion**
 - [ ] **Lot N25 — Binding key in both overlays plus secrets entry (hand-off if needed)**
