@@ -1,0 +1,90 @@
+# Fix: SCA cross-spawn GHSA-ghv9-86vm-4v8m
+
+## Objective
+Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x to 7.1.0 or later) in all lockfiles the SCA gates scan, unblocking all PRs and the next main run.
+
+## Scope / Guardrails
+- Scope limited to lockfile version bumps for GHSA-ghv9-86vm-4v8m (cross-spawn command injection, Windows batch files).
+- Advisory range: vulnerable below 6.0.7 and from 7.0.0 below 7.1.0; patched 6.0.7 and 7.1.0 (published 2026-11-29, verified on npm registry).
+- Make-only workflow, Docker-first, no direct host installs.
+- Branch development happens in isolated worktree `tmp/sca-cross-spawn`.
+- All verification runs on dedicated environment (`ENV=test-sca-cross-spawn`), never on root `dev`.
+- In every `make` command, `ENV=<env>` must be passed as the last argument.
+- No `make clean-all`. Selective `git add` only, add and commit in separate calls, no AI attribution trailers.
+- All new text in English.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `package-lock.json` (root workspaces lock: root, api, ui, packages)
+  - `api/package-lock.json` (standalone api lock)
+  - `ui/package-lock.json` (standalone ui lock)
+  - `e2e/package-lock.json` (verify-only, no cross-spawn references)
+  - `apps/auth-idp/web/package-lock.json` (verify-only, no cross-spawn references)
+  - `BRANCH.md` (this file, checkboxes updated with each commit)
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `package.json` (root, api, ui: only for an `overrides` entry if no parent update exists)
+  - `.security/vulnerability-register.yaml` (only to record an override exception per harness-security)
+  - `.github/workflows/**`
+  - `api/drizzle/*.sql` (max 1 file, not expected)
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop`.
+  - No exceptions declared: no Makefile or workflow edit is planned. Targeted transitive refresh reuses the `lock-root` container pattern (`node:24-alpine`, `--package-lock-only`) because no make target exists for a single-package lock refresh; a full `make lock-root` refresh is rejected as non-minimal.
+
+## Feedback Loop
+- No exceptions declared.
+- Min-release-age policy check: searched `.security/**`, `scripts/security/`, `Makefile`, `.github/workflows/ci.yml` for any min-age, quarantine, or release-freshness rule. None exists in this repo, so the STOP condition (report the rule and stop rather than weaken the gate) does not trigger. Proceeding with registry-published patched versions.
+- Missing-repo-files note: `.security/ci-lockfile-policy.json`, `scripts/ci/ci-lockfile-installs.test.mjs`, and `scripts/ci` tool/consumer locks do not exist on `origin/main`; the enforced equivalents are `api/Dockerfile` + `ui/Dockerfile` audit gates, `make test-*-security-sca`, and `scripts/security/security-compliance.sh`. No `packages/*/package-lock.json` files exist (workspace packages resolve via the root lock).
+
+## AI Flaky tests
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Non-systematic means at least one success on the same commit and same command.
+  - Never amend tests with additive timeouts.
+  - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
+  - Capture explicit user sign-off before merge.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick** (single dependency fix, one test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: one orthogonal lockfile bump, no behavior change, single branch suffices.
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- No UI changes in this branch: no UAT required. Verification is gate-based (audit gates, typecheck, CI green).
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Create isolated worktree `tmp/sca-cross-spawn` from `origin/main` on branch `fix/sca-cross-spawn-ghsa-ghv9` and verify branch.
+  - [x] Baseline `npm audit` on root workspaces tree: exactly one HIGH/CRITICAL, cross-spawn GHSA-ghv9-86vm-4v8m.
+  - [x] Verify patched versions exist on npm registry: 6.0.7 and 7.1.0 (also 7.1.1, 7.1.2 published).
+  - [x] Map cross-spawn parents: root (sdk ^7.0.5, eslint ^7.0.6, execa ^6.0.0 nested 6.0.6, foreground-child ^7.0.6), api (sdk, eslint, foreground-child), ui (eslint). All ranges admit patched versions, so a lock refresh suffices and no `overrides` entry is expected.
+  - [x] Confirm no min-release-age gate exists in the repo.
+  - [x] Confirm scope boundaries, no exceptions needed.
+- [x] **Lot 1 — Bump cross-spawn in scanned lockfiles**
+  - [x] Refresh root `package-lock.json`: nested `execa` copy 6.0.6 to 6.0.10 via targeted `npm update cross-spawn --package-lock-only` in `node:24-alpine` (same pattern as `lock-root`); top-level 7.0.6 to 7.1.0 via surgical lock entry update (npm refuses hoisted transitive moves; 7.1.0 manifest deps and engines verified identical to 7.0.6, integrity from registry `dist.integrity`).
+  - [x] Refresh `api/package-lock.json` and `ui/package-lock.json` to 7.1.0 the same way.
+  - [x] Verify `e2e` and `apps/auth-idp/web` locks still contain no cross-spawn.
+  - [x] Confirm resolved versions: 7.0.6 to 7.1.0, nested 6.0.6 to 6.0.10. No `overrides`, no register change.
+  - [ ] Lot gate:
+    - [x] `node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root` passes in Docker (api base/production gate equivalent).
+    - [x] `node .security/audit-gate.mjs --omit=dev --workspace sentropic-ui` passes in Docker (ui base gate equivalent).
+    - [x] Raw `npm audit --audit-level=high --omit=dev` clean for the `apps/auth-idp/web` stage gate (unaffected, verify-only).
+    - [ ] `make test-api-security-sca ENV=test-sca-cross-spawn` passes (last argument).
+    - [ ] `make test-ui-security-sca ENV=test-sca-cross-spawn` passes (last argument).
+- [ ] **Lot 2 — Regression gates**
+  - [ ] `make typecheck-api ENV=test-sca-cross-spawn` passes (covers the local typecheck-api Docker build path).
+  - [ ] `make build-api-image ENV=test-sca-cross-spawn` passes (exercises both api Dockerfile audit gates).
+  - [ ] `make build-ui ENV=test-sca-cross-spawn` passes (exercises the ui Dockerfile audit gate).
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck and lint for impacted components.
+  - [ ] No `packages/*/src/**` changed: no package version bump required (`enforce-package-bump` not triggered).
+  - [ ] Final gate step 1: create PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run and verify branch CI on that PR and resolve remaining blockers (stay on task until CI is green).
+  - [ ] Final gate step 3: once CI is green, commit removal of `BRANCH.md`, push, report. Do not merge.
