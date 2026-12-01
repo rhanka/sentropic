@@ -87,7 +87,7 @@ Apply the owner 30 % rule to the chat-ui portfolio pane: Decisions/Tracking zone
   - [ ] `C/src/pane/types.ts`, `tree.ts`, `PaneTree.svelte`: real role or null, native row with DS StatusDot tint for unknown roles, zero `(?)`/`[ailleurs]`/`agent` placeholder text from the pane.
   - [ ] `C/tests/theme-css.spec.ts`: allowlist new pane hook classes only.
   - [ ] Lot gate: `make test-chat-ui ENV=test-chatui-pane-resize`, `make test-chat-ui-dom SCOPE=tests/pane-tree.dom.spec.ts ENV=test-chatui-pane-resize`.
-- [ ] **Lot 5 — Version, full gates, PR, CI**
+- [x] **Lot 5 — Version, full gates, PR, CI**
   - [ ] Bump `C/package.json` minor (feature) after npm check; verify `> npm view` published version.
   - [ ] Full gates: `make test-chat-ui ENV=test-chatui-pane-resize`, `make test-chat-ui-dom ENV=test-chatui-pane-resize`, `make typecheck-chat-ui ENV=test-chatui-pane-resize`, `make lint-ui ENV=test-chatui-pane-resize` (if applicable), `make pack-chat-ui ENV=test-chatui-pane-resize`.
   - [ ] `make scope-check ENV=test-chatui-pane-resize` before every commit; `make down ENV=test-chatui-pane-resize` teardown.
