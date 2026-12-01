@@ -186,10 +186,10 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Tests: `api/tests/api/invitations-cors.test.ts` (2 passed).
   - [x] Lot gate: endpoint GREEN (2 passed); `make test-auth-hono` 270 passed; `make typecheck-idp` exit 0; `make typecheck-api lint-api` pending for the A12–A14 tree.
 - [ ] **Lot A14 — Exact-origin checks on nginx and IdP readback**
-  - [ ] RED: public nginx/IdP readback fails exact-origin checks.
-  - [ ] Cookie POST/PUT/DELETE incl. `/start` require exact receiving Origin and `Sec-Fetch-Site: same-origin`; host-only Secure HttpOnly Lax cookies; server bearers with Cookie/Origin `400`; no wildcard headers on invitation routes.
-  - [ ] Tests: endpoint origin tests plus `make test-e2e E2E_SPEC=tests/02-invitations.spec.ts API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=e2e-invite-route-a` smoke.
-  - [ ] Lot gate: A plus I plus E smoke.
+  - [x] RED: missing/null/foreign/conflicting browser signals accepted (observed 202 instead of 403).
+  - [ ] Cookie POST/PUT/DELETE require exact receiving Origin and `Sec-Fetch-Site: same-origin` (helper plus route enforcement; `/start` and IdP readback land with A15–A18).
+  - [ ] Tests: `api/tests/api/invitations-origin.test.ts` plus `api/tests/unit/invitations-origin.test.ts`.
+  - [ ] Lot gate: endpoint suites GREEN; `make typecheck-api lint-api` pending for the A12–A14 tree; nginx carve-out verified in E2E (A29).
 - [ ] **Lot A15 — Invite RP registration with tenantless consent**
   - [ ] RED: invite RP drops tenantless consent or tier callback.
   - [ ] Register `sentropic-invite` per tier with active registry tenant slug, `requireTenant:false`, auth none, required S256, grant authcode, scopes `openid email`, exact callbacks `I/invitations/callback` and `C/invitations/callback`; first uncovered consent after enrol/sign-in before code issuance.
