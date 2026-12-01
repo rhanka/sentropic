@@ -301,7 +301,7 @@ describe('pane placement writer', () => {
     expect(writer.applied.size).toBe(1);
   });
 
-  it('RED: fails closed when revocation evidence is unknown (null set)', async () => {
+  it('fails closed when revocation evidence is unknown (null set)', async () => {
     const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })]);
     (writer.ports as unknown as { revokedRefs: ReadonlySet<string> | null }).revokedRefs = null;
     const app = buildApp(writer);
@@ -310,7 +310,7 @@ describe('pane placement writer', () => {
     expect(writer.applied.size).toBe(0);
   });
 
-  it('RED: rejects a mismatched pin target against the portfolio assignments', async () => {
+  it('rejects a mismatched pin target against the portfolio assignments', async () => {
     const writer = makeWriter([portfolio({ id: PORTFOLIO_PINNED })]);
     const app = buildApp(writer);
     const response = await command(app, PORTFOLIO_PINNED, {
@@ -323,7 +323,7 @@ describe('pane placement writer', () => {
     expect(writer.applied.size).toBe(0);
   });
 
-  it('RED: rejects a non-null target on unpin', async () => {
+  it('rejects a non-null target on unpin', async () => {
     const writer = makeWriter([portfolio({ id: PORTFOLIO_PINNED })]);
     const app = buildApp(writer);
     const response = await command(app, PORTFOLIO_PINNED, {
@@ -336,7 +336,7 @@ describe('pane placement writer', () => {
     expect(writer.applied.size).toBe(0);
   });
 
-  it('RED: rejects a null JSON body with 400 (not 500)', async () => {
+  it('rejects a null JSON body with 400 (not 500)', async () => {
     const app = buildApp(makeWriter([portfolio({ id: PORTFOLIO_OPEN })]));
     const response = await app.request(`/nodes/node-1/portfolios/${PORTFOLIO_OPEN}/commands`, {
       method: 'POST',
@@ -346,7 +346,7 @@ describe('pane placement writer', () => {
     expect(response.status).toBe(400);
   });
 
-  it('RED: close survives a cancellation throw without a 500 after the durable write', async () => {
+  it('close survives a cancellation throw without a 500 after the durable write', async () => {
     const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN, open: true })]);
     (writer as { queuedStarts: string[] }).queuedStarts.push('start-2');
     const inner = writer.ports.cancelQueuedStarts;
@@ -360,6 +360,85 @@ describe('pane placement writer', () => {
     const response = await command(app, PORTFOLIO_OPEN, { op: 'close', expectedRevision: 'rev-3', opId: 'op-1' });
     expect([200, 503]).toContain(response.status);
     expect(writer.applied.size).toBe(1);
+  });
+
+  it('refuses a workspace-denied caller opaquely', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })]);
+    const module = createPaneNamespaceModule({
+      authenticate: stubAuthenticate,
+      deps: {
+        listNodes: async () => [{ nodeId: 'node-1', tenantId: 'tenant-allowed' }],
+        readNode: async (_owner, nodeId) => (nodeId === 'node-1' ? stubNode : null),
+        isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+      },
+      treePorts: {
+        roles: { declaredConductor: () => null, registryRole: () => null },
+        revokedRefs: writer.ports.revokedRefs ?? null,
+        isMemberAuthorized: async () => false,
+      },
+      placementPorts: writer.ports,
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect([403, 404]).toContain(response.status);
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('applies a command on the tenant grant when the portfolio has no members', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN, memberWorkspaces: [] })]);
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(200);
+  });
+
+  it('forbids a permission-port refusal without applying', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })], {
+      permitted: async () => false,
+    });
+    const app = buildApp(writer);
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(403);
+    expect(writer.applied.size).toBe(0);
+  });
+
+  it('rechecks revocation on identical retry (duplicate after revoke)', async () => {
+    const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })]);
+    const app = buildApp(writer);
+    const body = { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' };
+    const first = await command(app, PORTFOLIO_OPEN, body);
+    expect(first.status).toBe(200);
+    (writer.ports.revokedRefs as unknown as Set<string>).add('assign-1');
+    const second = await command(app, PORTFOLIO_OPEN, body);
+    expect(second.status).toBe(403);
+  });
+
+  it('returns unavailable when no placement writer is bound', async () => {
+    const module = createPaneNamespaceModule({
+      authenticate: stubAuthenticate,
+      deps: {
+        listNodes: async () => [{ nodeId: 'node-1', tenantId: 'tenant-allowed' }],
+        readNode: async (_owner, nodeId) => (nodeId === 'node-1' ? stubNode : null),
+        isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+      },
+      placementPorts: null,
+    });
+    const app = new Hono();
+    app.route('/', module.createRouter());
+    const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
+    expect(response.status).toBe(503);
+  });
+
+  it('rejects an array body and a missing operation ID with 400', async () => {
+    const app = buildApp(makeWriter([portfolio({ id: PORTFOLIO_OPEN })]));
+    const arrayResponse = await app.request(`/nodes/node-1/portfolios/${PORTFOLIO_OPEN}/commands`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '[]',
+    });
+    expect(arrayResponse.status).toBe(400);
+    const missingResponse = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3' });
+    expect(missingResponse.status).toBe(400);
   });
 
   it('returns unavailable for an operation the writer does not advertise', async () => {
