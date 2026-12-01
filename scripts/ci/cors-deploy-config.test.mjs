@@ -35,6 +35,17 @@ test('ui/nginx contains no wildcard origin header anywhere', () => {
   }
 });
 
+test('ui/nginx sets no parallel Allow-Methods/Allow-Headers (the API answers preflight)', () => {
+  // R3 finding 5: the API echoes the exact origin plus the requested headers
+  // on preflight, so a second nginx list would only duplicate (and narrow)
+  // that answer. Only Expose-Headers may stay — the API never sets it.
+  const conf = readRepoFile('ui/nginx/default.conf');
+  for (const line of conf.split('\n')) {
+    assert.doesNotMatch(line, /^\s*add_header\s+['"]?Access-Control-Allow-Methods/i);
+    assert.doesNotMatch(line, /^\s*add_header\s+['"]?Access-Control-Allow-Headers/i);
+  }
+});
+
 test('prod api overlay pins the exact prod origins, no wildcard', () => {
   const file = 'deploy/k8s/overlays/prod/patch-api-config.yaml';
   const value = corsAllowedOriginsValue(readRepoFile(file), file);
