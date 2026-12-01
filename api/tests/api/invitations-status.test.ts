@@ -65,8 +65,9 @@ describe('N16 platform invitation status', () => {
     otherToken = await mint(OTHER, 'test-invite-status-other-secret-dev-only');
     ownerId = (await createTestUser({ email: `owner-status-${RUN}@example.com`, role: 'editor',
       withWorkspace: false })).id;
-    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`,
-      [`client-hour:${CLIENT}:${Math.floor(Date.now() / 3_600_000) * 3_600_000}`]);
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key IN ($1, $2)`,
+      [`client-hour:${CLIENT}:${Math.floor(Date.now() / 3_600_000) * 3_600_000}`,
+        `client-read:${CLIENT}:${Math.floor(Date.now() / 60_000) * 60_000}`]);
   });
   afterEach(async () => {
     delete process.env.INVITE_PRODUCT_BINDINGS_JSON;
@@ -90,8 +91,8 @@ describe('N16 platform invitation status', () => {
   });
   it('RED: a queued invitation past its expiry reads expired', async () => {
     const invitationId = await issue();
-    await cmQuery(`UPDATE public.invite_offers SET expires_at = $2 WHERE id = $1`,
-      [invitationId, new Date(Date.now() - 1000).toISOString()]);
+    await cmQuery(`UPDATE public.invite_offers SET enqueued_at = now() - make_interval(hours => 73),
+      expires_at = now() - make_interval(hours => 1) WHERE id = $1`, [invitationId]);
     const response = await get(invitationId, token);
     expect(response.status).toBe(200);
     expect(((await response.json()) as { status: string }).status).toBe('expired');

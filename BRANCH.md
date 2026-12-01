@@ -58,6 +58,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 
 ## Feedback Loop
 - `attention`: r5 Low findings land here: (1) six audit kinds and actors named before N14; (2) revoke/supersession cancel the pending mail job inside the transaction (N14/N17); (3) 20-second TEM deadline with optional AbortSignal inside N18; (5) DPoP accepted or refused explicitly in the dispatch rule (N11).
+- `note`: N16a runs 111 lines against the 110 cap (+1): the unknown-ID 404 assertion pins the design's unknown cell on the same miss path as the foreign ID, so cutting it would drop contract coverage for a line. No rollback needed.
 - `clarification`: If the design is wrong or ambiguous on a behaviour-changing point, STOP and report with file:line instead of inventing behaviour.
 - `note`: N25 needs scope exceptions for `deploy/k8s` and the Makefile test list, or a hand-off to the k8s session — decided at N25 time; no k8s edit happens before.
 - `note`: second PR from main per Decision 4; copies only quota reservation, receipt decision, key parsing and status mapping from the built store.
@@ -116,7 +117,10 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N15a RED: 5 quota boundaries witnessed without enforcement (all 202).
   - [x] N15b: deterministic quota fixtures — per-run address nonce, client-bucket reset, N14 file resets its own quotas. RED witnessed without enforcement (all boundaries accept).
   - [x] N15c: `cm-invite-quotas.ts` — inviter/hour 10, pair/day 3, recipient/day 5, client/hour 100, SHA-256 address keys, locked reserve with 429 + Retry-After and insert-race retry, wired after the receipt read. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: unit 62/62, endpoints 17/17, typecheck exit 0, lint 0 errors.
-- [ ] **Lot N16 — Service status with computed expiry**
+- [x] **Lot N16 — Service status with computed expiry**
+  - [x] N16a RED: 4 status flows witnessed on the unmounted route (all 404); N16a runs 111 lines (+1 breach recorded above).
+  - [x] N16b: `cm-invite-status.ts` — issuing-client read, computed `expired`, delivery mapping, 300/min read quota; witnesses fixed (expiry backdate preserves the 72h CHECK, read-bucket reset). Gates: unit, typecheck exit 0, lint 0 errors (route unwired, endpoints still RED).
+  - [ ] N16c: `GET /:id` wiring with the shared error envelope.
 - [ ] **Lot N17 — Service revoke with fenced mail job**
 - [ ] **Lot N18 — Claim, fenced send, 20s deadline**
 - [ ] **Lot N19 — Send-time outcomes with inviter and client rechecks**
