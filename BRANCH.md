@@ -73,6 +73,10 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - `ui/nginx/default.conf`
   - `packages/cluster-mesh/package.json`
   - `packages/auth-hono/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md` (BR01-EX4 only)
+  - `package-lock.json` (BR01-EX4 only, version sync)
+  - `api/package-lock.json` (BR01-EX4 only, version sync)
+  - `packages/cluster-mesh/tests/packaging/fixtures/**` (BR01-EX4 only, candidate tuple alignment)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -87,6 +91,8 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
 - `BR01-EX3`: touch conditional `ui/nginx/default.conf` for one location block `^/api/v1/invitations(/|$)` that proxies like the generic `/api/v1/` block but emits no wildcard CORS headers. Reason: Release A lot A14 removes nginx's wildcard headers from invitation routes. Impact: nginx routing only; API behavior unchanged. Rollback: delete the block.
 - `note`: PR-1 must bump `packages/contracts/package.json` (namespace registry gained `/invitations`) plus any other touched package with `src/**` changes, per the package-bump gate.
 - `BR01-EX2`: second migration file `0051_invite_route_a2.sql` for the remaining invite tables (`invite_claims`, `invite_browser_tx`, `invite_receipts`, `invite_limits`, `invite_outbox`). Reason: lots A2–A4 need five more tables and the one-migration guideline is already spent on 0050, which the test DB has applied; editing an applied migration would drift. Impact: one extra additive file, still no existing table altered. Rollback: drop the five tables and remove the journal entry. SUPERSEDED (synced from the PR-1 head): the CI journal gate (`drizzle-journal-integrity`, next slot 0048 collision at 48 entries) forced a squash back into `0050_invite_route_a1.sql`; `0051` is deleted and the journal holds 47 entries.
+- `BR01-EX4`: bump `packages/cluster-mesh/package.json` 0.27.2→0.27.3 with CHANGELOG entry plus version sync in `package-lock.json` and `api/package-lock.json`, and align the packaging fixture (`tests/packaging/fixtures/selected/package.json` plus its lock) to the `0.27.3` candidate tuple, synced from the PR-1 head. Reason: enforce-package-bump CI gate and the tuple tests pin the fixture to the candidate version now that lot A4 adds `packages/cluster-mesh/src/` files. Impact: version strings, fixture spec and changelog only, no code. Rollback: revert the sync commit.
+- `note`: PR-1 CI fixes (journal squash, 0.27.3 bump, fixture tuple) synced verbatim onto this branch so PR-2's merge tree carries the same content; PR-1 is green (104 pass, ci-gate pass, run 46566260732).
 
 ## AI Flaky tests
 - Acceptance rule:
