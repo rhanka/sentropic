@@ -70,7 +70,44 @@ export function addDependency(
 }
 
 const AUTHORING_COMMANDS = ['lock', 'add', 'snapshot-toolchain', 'renew-catalog'];
-const VALUE_FLAGS = new Set(['--prefix', '--workspace', '--root']);
+const VALUE_FLAGS = new Set(['--prefix', '--workspace', '--root', '--profile']);
+
+// Targeted renewal: --profile <pattern> (repeatable, also --profile=<pattern>)
+// selects catalog profiles whose key contains the pattern, or exactly matches
+// `<catalog>:<key>`. No pattern selects every profile. An unknown pattern fails
+// closed so a typo never silently refreshes the whole catalog.
+export function parseProfileArgs(argv) {
+  const patterns = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--profile') {
+      const value = argv[++i];
+      if (!value || value.startsWith('--')) throw new Error('--profile requires a value');
+      patterns.push(value);
+    } else if (arg.startsWith('--profile=')) {
+      const value = arg.slice('--profile='.length);
+      if (!value) throw new Error('--profile requires a value');
+      patterns.push(value);
+    }
+  }
+  return patterns;
+}
+
+export function selectProfiles(entries, patterns) {
+  if (!patterns.length) return [...entries];
+  const selected = [];
+  const seen = new Set();
+  for (const pattern of patterns) {
+    const hits = entries.filter(({ catalog, key }) =>
+      key === pattern || key.includes(pattern) || `${catalog}:${key}` === pattern);
+    if (!hits.length) throw new Error(`No committed tool profile matches --profile: ${pattern}`);
+    for (const hit of hits) {
+      const id = `${hit.catalog}:${hit.key}`;
+      if (!seen.has(id)) { seen.add(id); selected.push(hit); }
+    }
+  }
+  return selected;
+}
 
 // Strict CLI parsing: option scanning stops at `--`, flag-like option values are
 // rejected, and unknown flags fail closed.
@@ -96,6 +133,7 @@ export function parseAuthoringArgv(argv) {
       'workspaces-root': { type: 'boolean', default: false },
       'legacy-peer-deps': { type: 'boolean', default: false },
       shallow: { type: 'boolean', default: false },
+      profile: { type: 'string', multiple: true, default: [] },
     },
     strict: true,
     allowPositionals: true,
@@ -120,6 +158,7 @@ export function parseAuthoringArgv(argv) {
     workspacesRoot: values['workspaces-root'] === true,
     legacyPeerDeps: values['legacy-peer-deps'] === true,
     shallow: values.shallow === true,
+    profiles: values.profile ?? [],
     specs,
   };
 }
@@ -179,27 +218,39 @@ export function snapshotToolchain(
   }
 }
 
-// Renew every tool/consumer catalog profile (moved from update-tool-locks.mjs).
+// Renew tool/consumer catalog profiles (moved from update-tool-locks.mjs).
+// Empty profiles renews every profile; otherwise only matching profiles are
+// re-solved and only touched catalogs are rewritten.
 export function renewCatalogs(
-  { run = defaultRun, env = process.env, writeLocks = process.argv.includes('--write-locks'), catalogDir = dirname(fileURLToPath(import.meta.url)) } = {},
+  { run = defaultRun, env = process.env, writeLocks = process.argv.includes('--write-locks'), catalogDir = dirname(fileURLToPath(import.meta.url)), profiles = [] } = {},
 ) {
   requireAuthoring({ env, writeLocks });
+  const catalogs = new Map();
+  const entries = [];
   for (const catalogName of ['tool-locks.json', 'consumer-locks.json']) {
     const catalogPath = join(catalogDir, catalogName);
     const catalog = JSON.parse(readFileSync(catalogPath));
-    for (const [key, profile] of Object.entries(catalog)) {
-      const prefix = mkdtempSync(join(tmpdir(), 'ci-lock-update-'));
-      try {
-        writeFileSync(join(prefix, 'package.json'), JSON.stringify(profile.manifest));
-        const args = ['install', '--prefix', prefix, '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'];
-        if (profile.shallow) args.push('--install-strategy=shallow');
-        run(args, { stdio: 'inherit' });
-        profile.lock = JSON.parse(readFileSync(join(prefix, 'package-lock.json')));
-        console.log(`Updated ${key}`);
-      } finally {
-        rmSync(prefix, { recursive: true, force: true });
-      }
+    catalogs.set(catalogName, { path: catalogPath, catalog });
+    for (const [key, profile] of Object.entries(catalog)) entries.push({ catalog: catalogName, key, profile });
+  }
+  const selected = selectProfiles(entries, profiles);
+  const touched = new Set();
+  for (const { catalog: catalogName, key, profile } of selected) {
+    const prefix = mkdtempSync(join(tmpdir(), 'ci-lock-update-'));
+    try {
+      writeFileSync(join(prefix, 'package.json'), JSON.stringify(profile.manifest));
+      const args = ['install', '--prefix', prefix, '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'];
+      if (profile.shallow) args.push('--install-strategy=shallow');
+      run(args, { stdio: 'inherit' });
+      profile.lock = JSON.parse(readFileSync(join(prefix, 'package-lock.json')));
+      console.log(`Updated ${key}`);
+    } finally {
+      rmSync(prefix, { recursive: true, force: true });
     }
+    touched.add(catalogName);
+  }
+  for (const catalogName of touched) {
+    const { path: catalogPath, catalog } = catalogs.get(catalogName);
     const text = '{\n' + Object.entries(catalog).map(([key, value]) => `  ${JSON.stringify(key)}:${JSON.stringify(value)}`).join(',\n') + '\n}\n';
     writeFileSync(catalogPath, text);
   }
@@ -227,6 +278,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (!parsed.writeLocks) throw new Error('Lock authoring requires explicit --write-locks outside CI');
     snapshotToolchain(parsed.root ?? process.cwd(), { writeLocks: parsed.writeLocks });
   } else if (parsed.command === 'renew-catalog') {
-    renewCatalogs({ writeLocks: parsed.writeLocks });
+    renewCatalogs({ writeLocks: parsed.writeLocks, profiles: parsed.profiles });
   }
 }
