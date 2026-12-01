@@ -19,6 +19,7 @@ export interface PlacementReceipt {
 }
 
 export interface PlacementSubmit {
+  readonly nodeId: string;
   readonly portfolioId: string;
   readonly op: PlacementOp;
   readonly expectedRevision: string;
@@ -34,6 +35,10 @@ export interface PlacementPortfolioState {
   readonly open: boolean;
   readonly assignmentRef: string | null;
   readonly agentRef: string | null;
+  /** Valid pin targets: the portfolio's known assignment refs. */
+  readonly assignmentRefs: readonly string[];
+  /** Member workspaces granting visibility; empty means tenant grant only. */
+  readonly memberWorkspaces: readonly { readonly tenantId: string; readonly workspaceId: string }[];
 }
 
 export interface PlacementCommit {
@@ -57,12 +62,25 @@ export interface PlacementWriterPorts {
   readonly bound?: boolean;
   readonly advertisedOps?: readonly PlacementOp[] | null;
   readonly revokedRefs?: ReadonlySet<string> | null;
-  findPortfolio(id: string): Promise<PlacementPortfolioState | null>;
+  findPortfolio(input: { nodeId: string; id: string }): Promise<PlacementPortfolioState | null>;
   isTenantAuthorized(owner: PaneOwner, tenantId: string): Promise<boolean>;
-  isPlacementPermitted(record: PlacementPortfolioState, op: PlacementOp): Promise<boolean>;
-  loadReceipt(opId: string): Promise<PlacementReceipt | null>;
+  isMemberAuthorized(owner: PaneOwner, tenantId: string, workspaceId: string): Promise<boolean>;
+  isPlacementPermitted(owner: PaneOwner, record: PlacementPortfolioState, op: PlacementOp): Promise<boolean>;
+  loadReceipt(input: {
+    owner: PaneOwner;
+    nodeId: string;
+    portfolioId: string;
+    opId: string;
+  }): Promise<PlacementReceipt | null>;
   cancelQueuedStarts(portfolioId: string): Promise<void>;
-  commitPlacement(input: PlacementCommit): Promise<PlacementReceipt>;
+  /**
+   * Durably apply one placement command and return the resulting receipt.
+   * Queued-start cancellation for Close is owned by the caller
+   * (submitPlacement), which runs it on the recorded and the reconciled
+   * duplicate paths; a cancel failure surfaces as unavailable so a retry
+   * with the same operation ID re-runs the cancellation.
+   */
+  commitPlacement(input: PlacementCommit & { owner: PaneOwner; nodeId: string }): Promise<PlacementReceipt>;
 }
 
 /**
@@ -85,13 +103,13 @@ export const fingerprintPlacement = (op: PlacementOp, expectedRevision: string, 
   createHash('sha256').update(`${op}\n${expectedRevision}\n${target ?? ''}`).digest('hex');
 
 /**
- * Delegate one explicit placement command to its bound writer. Rechecks the
- * tenant, the advertised operation, the permanent-Close and pin-target
- * guards, the current revision and the placement right at the writer, then
- * applies the command under the operation ID. Closing cancels queued
- * starts while live sessions keep running. Identical retries replay the
- * recorded receipt; a reused operation ID with a changed payload or a
- * stale expected revision conflicts.
+ * Delegate one explicit placement command to its bound writer. Auth runs
+ * first at the #1100 member bar over the portfolio's member workspaces (or
+ * the tenant grant when it has none); unknown revocation fails closed.
+ * Pin targets must name a portfolio assignment; unpin, open and close carry
+ * no target. Close cancels queued starts while live sessions survive; the
+ * cancellation re-runs on the reconcile path and a cancel failure reports
+ * unavailable so the same operation retries the cancellation.
  */
 export const submitPlacement = async (
   owner: PaneOwner,
@@ -100,35 +118,70 @@ export const submitPlacement = async (
 ): Promise<PlacementResult> => {
   if (ports.bound === false) return { status: 'unavailable' };
   if (ports.advertisedOps && !ports.advertisedOps.includes(submit.op)) return { status: 'unavailable' };
-  const seen = await ports.loadReceipt(submit.opId);
+  if (ports.revokedRefs == null) return { status: 'forbidden' };
+  const record = await ports.findPortfolio({ nodeId: submit.nodeId, id: submit.portfolioId });
+  if (!record) return { status: 'not-found' };
+  if (!(await ports.isTenantAuthorized(owner, record.tenantId))) return { status: 'not-found' };
+  if (record.memberWorkspaces.length > 0) {
+    let member = false;
+    for (const workspace of record.memberWorkspaces) {
+      if (workspace.tenantId !== record.tenantId) continue;
+      if (await ports.isMemberAuthorized(owner, workspace.tenantId, workspace.workspaceId)) {
+        member = true;
+        break;
+      }
+    }
+    if (!member) return { status: 'not-found' };
+  }
+  const seen = await ports.loadReceipt({
+    owner,
+    nodeId: submit.nodeId,
+    portfolioId: submit.portfolioId,
+    opId: submit.opId,
+  });
   if (seen) {
     if (seen.portfolioId !== submit.portfolioId
       || seen.op !== submit.op
       || seen.fingerprint !== fingerprintPlacement(submit.op, submit.expectedRevision, submit.target)) {
       return { status: 'conflict', reason: 'changed-payload', currentRevision: seen.revision };
     }
+    if (ports.revokedRefs == null) return { status: 'forbidden' };
+    const live = ports.revokedRefs;
+    if ((record.assignmentRef && live.has(record.assignmentRef))
+      || (record.agentRef && live.has(record.agentRef))) return { status: 'forbidden' };
+    if (!(await ports.isPlacementPermitted(owner, record, submit.op))) return { status: 'forbidden' };
+    if (submit.op === 'close') {
+      try {
+        await ports.cancelQueuedStarts(submit.portfolioId);
+      } catch {
+        return { status: 'unavailable' };
+      }
+    }
     return { status: 'duplicate', receipt: seen };
   }
-  const record = await ports.findPortfolio(submit.portfolioId);
-  if (!record) return { status: 'not-found' };
-  if (!(await ports.isTenantAuthorized(owner, record.tenantId))) return { status: 'not-found' };
   if (submit.op === 'close' && record.permanent) {
     return { status: 'conflict', reason: 'permanent-close', currentRevision: record.revision };
   }
-  if (submit.op === 'pin' && (submit.target === null || submit.target.length === 0)) {
+  if (submit.op === 'pin') {
+    if (submit.target === null || submit.target.length === 0 || !record.assignmentRefs.includes(submit.target)) {
+      return { status: 'conflict', reason: 'invalid-target', currentRevision: record.revision };
+    }
+  } else if (submit.target !== null) {
     return { status: 'conflict', reason: 'invalid-target', currentRevision: record.revision };
   }
   if (record.revision !== submit.expectedRevision) {
     return { status: 'conflict', reason: 'stale-revision', currentRevision: record.revision };
   }
   const revoked = ports.revokedRefs;
-  if ((record.assignmentRef && revoked?.has(record.assignmentRef)) === true
-    || (record.agentRef && revoked?.has(record.agentRef) === true)) return { status: 'forbidden' };
-  if (!(await ports.isPlacementPermitted(record, submit.op))) return { status: 'forbidden' };
+  if ((record.assignmentRef && revoked.has(record.assignmentRef))
+    || (record.agentRef && revoked.has(record.agentRef))) return { status: 'forbidden' };
+  if (!(await ports.isPlacementPermitted(owner, record, submit.op))) return { status: 'forbidden' };
   const fingerprint = fingerprintPlacement(submit.op, submit.expectedRevision, submit.target);
   let receipt: PlacementReceipt;
   try {
     receipt = await ports.commitPlacement({
+      owner,
+      nodeId: submit.nodeId,
       portfolioId: submit.portfolioId,
       op: submit.op,
       expectedRevision: submit.expectedRevision,
@@ -138,12 +191,35 @@ export const submitPlacement = async (
     });
   } catch (error) {
     if (error instanceof UncertainPlacementError) {
-      const reconciled = await ports.loadReceipt(submit.opId);
-      if (reconciled) return { status: 'duplicate', receipt: reconciled };
-      return { status: 'unavailable' };
+      const reconciled = await ports.loadReceipt({
+        owner,
+        nodeId: submit.nodeId,
+        portfolioId: submit.portfolioId,
+        opId: submit.opId,
+      });
+      if (!reconciled) return { status: 'unavailable' };
+      if (ports.revokedRefs == null) return { status: 'forbidden' };
+      const live = ports.revokedRefs;
+      if ((record.assignmentRef && live.has(record.assignmentRef))
+        || (record.agentRef && live.has(record.agentRef))) return { status: 'forbidden' };
+      if (!(await ports.isPlacementPermitted(owner, record, submit.op))) return { status: 'forbidden' };
+      if (submit.op === 'close') {
+        try {
+          await ports.cancelQueuedStarts(submit.portfolioId);
+        } catch {
+          return { status: 'unavailable' };
+        }
+      }
+      return { status: 'duplicate', receipt: reconciled };
     }
     throw error;
   }
-  if (submit.op === 'close') await ports.cancelQueuedStarts(submit.portfolioId);
+  if (submit.op === 'close') {
+    try {
+      await ports.cancelQueuedStarts(submit.portfolioId);
+    } catch {
+      return { status: 'unavailable' };
+    }
+  }
   return { status: 'recorded', receipt };
 };

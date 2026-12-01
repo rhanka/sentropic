@@ -16,7 +16,7 @@ vi.mock('../../src/services/identity/cm-http-principal', () => ({
 
 import type { AuthUser } from '../../src/middleware/auth';
 import { createPaneNamespaceModule } from '../../src/routes/pane';
-import type { PaneNodeRecord } from '../../src/services/pane/access';
+import type { PaneNodeRecord, PaneOwner } from '../../src/services/pane/access';
 import {
   UncertainPlacementError,
   type PlacementOp,
@@ -52,6 +52,8 @@ const portfolio = (overrides: Partial<PlacementPortfolioState> & { id: string })
   open: false,
   assignmentRef: 'assign-1',
   agentRef: null,
+  assignmentRefs: ['assign-1'],
+  memberWorkspaces: [{ tenantId: 'tenant-allowed', workspaceId: 'ws-a' }],
   ...overrides,
 });
 
@@ -76,10 +78,13 @@ const bumpRevision = (revision: string): string => {
   return `rev-${sequence + 1}`;
 };
 
+const placementReceiptKey = (ownerSub: string, nodeId: string, portfolioId: string, opId: string): string =>
+  `${ownerSub}\n${nodeId}\n${portfolioId}\n${opId}`;
+
 const makeWriter = (
   states: PlacementPortfolioState[],
   options: {
-    permitted?: (record: PlacementPortfolioState, op: PlacementOp) => Promise<boolean>;
+    permitted?: (owner: PaneOwner, record: PlacementPortfolioState, op: PlacementOp) => Promise<boolean>;
     revoked?: string[];
     advertisedOps?: readonly PlacementOp[] | null;
     bound?: boolean;
@@ -97,10 +102,15 @@ const makeWriter = (
     bound: options.bound,
     advertisedOps: options.advertisedOps,
     revokedRefs: new Set(options.revoked ?? []),
-    findPortfolio: async (id) => live.get(id) ?? null,
+    findPortfolio: async (input) => {
+      if (input.nodeId !== 'node-1') return null;
+      return live.get(input.id) ?? null;
+    },
     isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
+    isMemberAuthorized: async () => true,
     isPlacementPermitted: options.permitted ?? (async () => true),
-    loadReceipt: async (opId) => receipts.get(opId) ?? null,
+    loadReceipt: async (input) =>
+      receipts.get(placementReceiptKey(input.owner.sub, input.nodeId, input.portfolioId, input.opId)) ?? null,
     cancelQueuedStarts: async () => {
       queuedStarts.length = 0;
     },
@@ -123,8 +133,7 @@ const makeWriter = (
         open: input.op === 'close' ? false : input.op === 'open' ? true : current.open,
       });
       applied.set(receipt.portfolioId, receipt);
-      receipts.set(receipt.opId, receipt);
-      if (input.op === 'close') queuedStarts.length = 0;
+      receipts.set(placementReceiptKey(input.owner.sub, input.nodeId, receipt.portfolioId, receipt.opId), receipt);
       if (options.failFirstCommit && commitCalls === 1) throw new UncertainPlacementError(receipt.opId);
       return receipt;
     },
@@ -187,11 +196,11 @@ describe('pane placement writer', () => {
       op: 'pin',
       expectedRevision: 'rev-3',
       opId: 'op-pin-1',
-      target: 'assign-9',
+      target: 'assign-1',
     });
     expect(response.status).toBe(200);
     const body = await response.json() as { receipt: PlacementReceipt };
-    expect(body.receipt).toMatchObject({ portfolioId: PORTFOLIO_PINNED, op: 'pin', target: 'assign-9' });
+    expect(body.receipt).toMatchObject({ portfolioId: PORTFOLIO_PINNED, op: 'pin', target: 'assign-1' });
   });
 
   it('refuses a forged node without leaking the tenant', async () => {
@@ -294,7 +303,7 @@ describe('pane placement writer', () => {
 
   it('RED: fails closed when revocation evidence is unknown (null set)', async () => {
     const writer = makeWriter([portfolio({ id: PORTFOLIO_OPEN })]);
-    (writer.ports as { revokedRefs: unknown }).revokedRefs = null;
+    (writer.ports as unknown as { revokedRefs: ReadonlySet<string> | null }).revokedRefs = null;
     const app = buildApp(writer);
     const response = await command(app, PORTFOLIO_OPEN, { op: 'open', expectedRevision: 'rev-3', opId: 'op-1' });
     expect(response.status).toBe(403);
@@ -342,7 +351,7 @@ describe('pane placement writer', () => {
     (writer as { queuedStarts: string[] }).queuedStarts.push('start-2');
     const inner = writer.ports.cancelQueuedStarts;
     let calls = 0;
-    (writer.ports as { cancelQueuedStarts: unknown }).cancelQueuedStarts = async () => {
+    (writer.ports as unknown as { cancelQueuedStarts: () => Promise<void> }).cancelQueuedStarts = async () => {
       calls += 1;
       if (calls === 1) throw new Error('pane_cancel_transient');
       await inner();
