@@ -168,9 +168,8 @@ export const magicLinkContinuations = pgTable('magic_link_continuations', {
   expiresAtIdx: index('magic_link_continuations_expires_at_idx').on(table.expiresAt),
 }));
 
-// Release A lot A1 (BR01-EX1): invite offers linked to the existing digest
-// invitations, plus one proof row per digest. Additive: existing tables are
-// untouched and unlinked digests keep their registration path.
+// Release A re-cut N1 (BR02-EX1): invite offers without proofs or generations.
+// With no proof there is nothing to rotate. Additive: existing tables are untouched.
 export const inviteOffers = pgTable('invite_offers', {
   id: text('id').primaryKey(),
   tier: text('tier').notNull(),
@@ -183,7 +182,6 @@ export const inviteOffers = pgTable('invite_offers', {
   pageId: text('page_id'),
   role: text('role').notNull(),
   client: text('client').notNull(),
-  proofGeneration: integer('proof_generation').notNull().default(1),
   state: text('state').notNull().default('queued'),
   enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
@@ -193,15 +191,6 @@ export const inviteOffers = pgTable('invite_offers', {
   // 0050; drizzle keeps the plain composite index here.
   openTargetIdx: index('invite_offers_open_target_idx').on(table.tier, table.registry, table.workspaceId, table.email),
   expiresAtIdx: index('invite_offers_expires_at_idx').on(table.expiresAt),
-}));
-
-export const inviteProofs = pgTable('invite_proofs', {
-  digestId: text('digest_id').primaryKey(),
-  offerId: text('offer_id').notNull().references(() => inviteOffers.id, { onDelete: 'cascade' }),
-  tokenHash: text('token_hash').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => ({
-  offerIdIdx: index('invite_proofs_offer_id_idx').on(table.offerId),
 }));
 
 // Release A lot A2 (BR01-EX2): subject claim per offer and hashed browser
