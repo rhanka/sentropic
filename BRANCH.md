@@ -105,6 +105,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] Lot gate GREEN: `make test-api-unit` 283 files / 2671 passed, `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
 - [x] **Lot N13 — Inviter authority under locks**
   - [x] N13a RED: authority missing (import error on the new spec).
+  - [x] N13b: `cm-invite-authority.ts` — `iss` check, subject lock, active account, verified custody profile, editor/admin roles; one `403 forbidden` for every cause.
 - [ ] **Lot N14 — Idempotent issue with supersession (names audit kinds)**
 - [ ] **Lot N15 — Four quota reservations with hashed addresses**
 - [ ] **Lot N16 — Service status with computed expiry**
