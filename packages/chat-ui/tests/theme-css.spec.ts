@@ -31,7 +31,12 @@ const CUSTOM_CLASS_ALLOWLIST = new Set([
   'composer-rich',
   'composer-single-line',
   'shiki',
-  'lucide-icon'
+  'lucide-icon',
+  // BR01-EX5: PortfolioPane stylesheet hooks (owner 50/50 split, tree/activity
+  // scroll regions); sizing lives in the component <style>, never inline.
+  'pane',
+  'paneActivity',
+  'paneTree'
 ]);
 
 /** Package hook-class prefixes (semantic hooks for host/theme CSS, never Tailwind). */
