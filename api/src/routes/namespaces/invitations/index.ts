@@ -4,7 +4,19 @@ import { logger } from '../../../logger';
 import { requireAuth } from '../../../middleware/auth';
 import { getInviteManagement, InviteHttpError, issueWorkspaceInvitation, parseIdempotencyKey, revokeInviteOffer,
   validateInviteIssueBody } from '../../../services/identity/cm-invite-store';
+import { admitsInviteBrowserOrigin } from '../../../services/identity/cm-invite-origin';
 import { resolveCmTenantAuthoritatively } from '../../../services/identity/cm-tenancy';
+
+const checkBrowserOrigin = (c: { req: { header(name: string): string | undefined } }): void => {
+  if (!admitsInviteBrowserOrigin({
+    origin: c.req.header('Origin'),
+    fetchSite: c.req.header('Sec-Fetch-Site'),
+    forwardedProto: c.req.header('X-Forwarded-Proto'),
+    host: c.req.header('Host'),
+  })) {
+    throw new InviteHttpError(403, 'forbidden');
+  }
+};
 
 export const INVITATION_PATHS = ['/invitations', '/invitations/:id'] as const;
 
@@ -29,6 +41,7 @@ export const productInvitationsModule: ClusterMeshHonoNamespaceModule = {
     });
     router.post('/invitations', async c => {
       c.header('Cache-Control', 'no-store');
+      checkBrowserOrigin(c);
       const contentType = c.req.header('content-type') ?? '';
       if (!contentType.includes('application/json')) {
         return c.json({ error: { code: 'unsupported_media_type' } }, 415);
@@ -44,12 +57,14 @@ export const productInvitationsModule: ClusterMeshHonoNamespaceModule = {
     });
     router.get('/invitations/:id', async c => {
       c.header('Cache-Control', 'no-store');
+      checkBrowserOrigin(c);
       const view = await getInviteManagement({
         actorSub: c.get('user').userId, invitationId: c.req.param('id'), nowMs: Date.now() });
       return c.json(view, 200);
     });
     router.delete('/invitations/:id', async c => {
       c.header('Cache-Control', 'no-store');
+      checkBrowserOrigin(c);
       await revokeInviteOffer({
         actorSub: c.get('user').userId, invitationId: c.req.param('id'), nowMs: Date.now() });
       return c.body(null, 204);

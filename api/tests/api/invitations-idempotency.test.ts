@@ -8,6 +8,9 @@ import { createTestId } from '../utils/test-helpers';
 import { enrolCmWorkspace, putCmWorkspaceMember } from '../../src/services/identity/cm-tenancy';
 import { PLATFORM_TENANT_ID } from '../../src/services/workspace-service';
 
+// The in-process client sends no Host; tests present the ingress triple explicitly.
+const SAME_ORIGIN = { Host: 'localhost', Origin: 'http://localhost', 'Sec-Fetch-Site': 'same-origin' };
+
 describe('A8 invite idempotency and supersession', () => {
   afterEach(async () => {
     await cleanupAuthData();
@@ -23,21 +26,21 @@ describe('A8 invite idempotency and supersession', () => {
     const body = { email: 'cedric@example.com', workspace: workspaceId, role: 'viewer' };
     const key = randomUUID();
 
-    const first = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!, body, { 'Idempotency-Key': key });
+    const first = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!, body, { 'Idempotency-Key': key, ...SAME_ORIGIN });
     expect(first.status).toBe(202);
     const firstJson = await first.json();
     expect(firstJson.status).toBe('queued');
 
-    const replay = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!, body, { 'Idempotency-Key': key });
+    const replay = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!, body, { 'Idempotency-Key': key, ...SAME_ORIGIN });
     expect(replay.status).toBe(202);
     expect(await replay.json()).toEqual(firstJson);
 
     const conflict = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!,
-      { ...body, role: 'editor' }, { 'Idempotency-Key': key });
+      { ...body, role: 'editor' }, { 'Idempotency-Key': key, ...SAME_ORIGIN });
     expect(conflict.status).toBe(409);
 
     const second = await authenticatedRequest(app, 'POST', '/api/v1/invitations', issuer.sessionToken!,
-      body, { 'Idempotency-Key': randomUUID() });
+      body, { 'Idempotency-Key': randomUUID(), ...SAME_ORIGIN });
     expect(second.status).toBe(202);
     expect((await second.json()).invitationId).not.toBe(firstJson.invitationId);
   });
