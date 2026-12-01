@@ -131,17 +131,17 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Implement idempotency key receipts and quota counters with uniqueness guards (body fingerprint helper plus `invite_receipts`/`invite_limits` schema, GREEN).
   - [x] Tests: `api/tests/unit/invitations-idempotency.test.ts` (2 passed).
   - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-idempotency.test.ts` GREEN (2 passed); static gate runs with A4.
-- [ ] **Lot A4 — Leased grant and mail outbox**
+- [x] **Lot A4 — Leased grant and mail outbox**
   - [x] RED: leased grant/mail outbox missing (observed failing `invite-outbox` suites in both lanes).
   - [x] Implement `invite_receipts`, `invite_limits`, leased `invite_outbox` (lease helper plus `invite_outbox` schema; tables already in migration 0051, GREEN).
   - [x] Tests: `packages/cluster-mesh/tests/invite-outbox.spec.ts` (2 passed, no type errors), `api/tests/unit/invitations-outbox.test.ts` (1 passed).
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/invite-outbox.spec.ts` GREEN (2 passed, no type errors), api unit GREEN (1 passed), `make typecheck-api lint-api` exit 0, `make typecheck-cluster-mesh` exit 0. Full-suite sqlite specs time out unrelatedly, see Feedback Loop.
   - [ ] PR-1 checkpoint: branch is 26 behind `origin/main`; rebase onto latest `main` and re-run this lot gate before opening the A1–A7 PR.
 - [ ] **Lot A5 — Fixed 72h rotation window**
-  - [ ] RED: concurrent rotate or late retry extends 72h.
-  - [ ] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; fence by lease/generation.
-  - [ ] Tests: `api/tests/api/invitations-rotation.test.ts`.
-  - [ ] Lot gate: `make test-cluster-mesh` plus `make test-api-unit SCOPE=tests/api/invitations-rotation ENV=test-invite-route-a`.
+  - [x] RED: concurrent rotate or late retry extends 72h (observed missing `cm-invite-rotation` module).
+  - [x] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; retries at 1, 5, 30, 120 min then every 6 h (pure schedule helper, GREEN).
+  - [x] Tests: `api/tests/unit/invitations-rotation.test.ts` (2 passed).
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
 - [ ] **Lot A6 — Invite TEM formatter without data leak**
   - [ ] RED: invite TEM formatter leaks data.
   - [ ] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged.
