@@ -21,6 +21,7 @@
   - `packages/llm-mesh/src/ner/**` (inventory only, no v1 impl)
   - `tests/ner/**` (if applicable)
   - `packages/llm-mesh/package.json` + `packages/llm-mesh/CHANGELOG.md` + `package-lock.json` (semver-bump companions only: version + changelog entry + lockfile sync for `packages/llm-mesh/src/**` change, CI `enforce-package-bump` mandatory per `rules/workflow.md → Package Publication`)
+  - `packages/llm-mesh/tests/decision-public-surface.test.ts` (one-line companion only: hardcoded `pkg.version` assertion updated 0.38.11 → 0.38.12 to match the mandatory bump; no other change)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
