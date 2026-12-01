@@ -108,7 +108,8 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
   - [x] N13b: `cm-invite-authority.ts` — `iss` check, subject lock, active account, verified custody profile, editor/admin roles; one `403 forbidden` for every cause.
   - [x] Lot gate GREEN: `make test-api-unit` 283 files / 2673 passed (authority 2/2), `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
 - [x] **Lot N14 — Idempotent issue with supersession (names audit kinds)**
-  - [x] N14a RED: 6 issue flows witnessed on the unmounted route (all 404; witness run pending).
+  - [x] N14a RED: 6 issue flows witnessed on the unmounted route (all 404).
+  - [x] N14b: `cm-invite-store.ts` — receipt decision (copied pure piece), race-safe reserve, supersession with in-transaction mail cancel, invitation + mail job, six audit kinds with inviter actor and client-only detail.
 - [ ] **Lot N15 — Four quota reservations with hashed addresses**
 - [ ] **Lot N16 — Service status with computed expiry**
 - [ ] **Lot N17 — Service revoke with fenced mail job**
