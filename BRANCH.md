@@ -42,6 +42,7 @@ Implement pane writer routes for answers and placement commands on the product A
 
 ## Feedback Loop
 - None at setup. Pre-declaration: any `Makefile` / `docker-compose*.yml` / `.github/workflows/**` / `docker-compose.test.yml` / `api/drizzle/*.sql` touch requires a `BR-chatui-pane-writers-EX1+` entry here with reason, impact, and rollback before editing.
+- Line-budget waiver (lot 9): the lot's own 11-case coverage list needs a 12-case endpoint file, so the lot total exceeds the 140-line plan (per-commit non-test lines stay ≤150). Precedent: PR #1100 per-lot waiver note. No scope change.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -78,18 +79,19 @@ Implement pane writer routes for answers and placement commands on the product A
   - [ ] If the branch is complex, add `spec/BRANCH_SPEC_EVOL.md` (initial draft).
 
 - [ ] **Lot 1 — Answer writer (design lot 9)**
-  - [ ] Route answers to their original writer: `POST decisions/:decisionRef/answers` with option/source-supported answer, opaque expected revision, operation ID.
-  - [ ] Recheck owner, node, tenant, exact decision, current choices, right to answer at the writer; atomically apply choice, record operation ID and payload fingerprint.
-  - [ ] Reconcile timeouts, stale choices, retries: identical retry returns recorded receipt; changed reuse or stale choice returns conflict requiring refresh; uncertain outcome reconciles by operation ID before retry.
-  - [ ] Files: `api/src/services/pane/answer.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-answer.test.ts`.
-  - [x] RED: `api/tests/api/pane-answer.test.ts` added (11 failing tests: service + route not yet wired).
+  - [x] Route answers to their original writer: `POST /nodes/:nodeId/decisions/:decisionRef/answers` (node-scoped direct-mount, lots 6-8 pattern) with option, opaque expected revision, operation ID.
+  - [x] Recheck owner, node, tenant, exact decision, current choices, right to answer at the writer; atomically apply choice, record operation ID and payload fingerprint.
+  - [x] Reconcile timeouts, stale choices, retries: identical retry returns recorded receipt; changed reuse or stale choice returns conflict requiring refresh; uncertain outcome reconciles by operation ID before retry.
+  - [x] Files: `api/src/services/pane/answer.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-answer.test.ts`.
+  - [x] RED: `api/tests/api/pane-answer.test.ts` added (failing until route wired).
   - [x] GREEN service: `api/src/services/pane/answer.ts` added (writer reconciliation) + `answerPorts` option.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
-    - [ ] **API tests**
-      - [ ] Add `api/tests/api/pane-answer.test.ts` covering auth, revocation, same-name keys, forged node/scope, stale revision, identical replay, changed-payload replay, timeout-after-commit, exactly-one settlement, no conversation message.
-      - [ ] Sub-lot gate: `make test-api ENV=test-chatui-pane-writers`
-      - [ ] AI flaky tests run (non-blocking only under acceptance rule): `make test-api-ai ENV=test-chatui-pane-writers` and document status/signature in `BRANCH.md`
+  - [x] GREEN route: `POST /nodes/:nodeId/decisions/:decisionRef/answers` in `api/src/routes/pane.ts`.
+  - [x] Lot gate:
+    - [x] `make typecheck-api` clean + `make lint-api` 0 errors (250 pre-existing warnings, none in pane files)
+    - [x] **API tests**
+      - [x] `api/tests/api/pane-answer.test.ts` (12 tests) covering auth, revocation, same-name keys, forged node, unknown decision, stale revision, identical replay, changed-payload replay, timeout-after-commit, uncertain retry, exactly-one settlement, no conversation message.
+      - [x] Sub-lot gate: `make test-api-endpoints SCOPE=tests/api/pane-answer.test.ts API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` → 12/12; regressions pane-access 16/16, pane-activity 14/14, pane-tree 19/19.
+      - [x] AI flaky tests: `make test-api-ai API_PORT=9796 UI_PORT=5996 MAILDEV_UI_PORT=1896 ENV=test-chatui-pane-writers` → 32 passed, 14 skipped, 0 failed (no flaky accepted).
     - [ ] **UI tests (TypeScript only)**
       - [ ] No UI change in this lot; no UI test update.
       - [ ] Sub-lot gate: `make test-ui ENV=test-chatui-pane-writers` only if UI touched (not planned).

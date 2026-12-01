@@ -18,7 +18,7 @@ import {
 } from '../services/pane/node-provider';
 import { buildBranchPage, parseScopeParam } from '../services/pane/tree';
 import { readActivity, type ActivityTab, type DecisionSource } from '../services/pane/activity';
-import type { AnswerWriterPorts } from '../services/pane/answer';
+import { submitAnswer, type AnswerWriterPorts } from '../services/pane/answer';
 import type { PaneTrackJournalPort } from '../services/pane/track-provider';
 import { findCmTenant, findCmWorkspace, isCmApprovedMember } from '../services/identity/cm-tenancy';
 import { getWorkspaceRole, isWorkspaceDeleted } from '../services/workspace-access';
@@ -221,6 +221,62 @@ export const createPaneNamespaceModule = (
         scope,
         branch,
       });
+    });
+
+    router.post('/nodes/:nodeId/decisions/:decisionRef/answers', async (context) => {
+      const owner = resolvePaneOwner(context.get('user'));
+      const deps = options.deps ?? createProductPaneDeps(owner.sub);
+      if (!isPaneSourceBound(deps)) return context.json({ error: 'pane_source_unavailable' }, 503);
+      const node = await authorizeNodeRecord(
+        await deps.readNode(owner, context.req.param('nodeId')),
+        (tenantId) => deps.isTenantAuthorized(owner, tenantId),
+      );
+      if (!node) return context.json({ error: 'pane_node_not_found' }, 404);
+      const answerPorts = options.answerPorts ?? null;
+      if (!answerPorts) return context.json({ error: 'pane_source_unavailable' }, 503);
+      let payload: unknown;
+      try {
+        payload = await context.req.json();
+      } catch {
+        return context.json({ error: 'pane_invalid_answer' }, 400);
+      }
+      const body = payload as Record<string, unknown>;
+      const option = body['option'];
+      const expectedRevision = body['expectedRevision'];
+      const opId = body['opId'];
+      if (typeof option !== 'string' || option.length === 0
+        || typeof expectedRevision !== 'string' || expectedRevision.length === 0
+        || typeof opId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(opId)) {
+        return context.json({ error: 'pane_invalid_answer' }, 400);
+      }
+      const ports = options.treePorts ?? defaultTreePorts(owner.sub);
+      const result = await submitAnswer(owner, {
+        decisionRef: context.req.param('decisionRef'),
+        option,
+        expectedRevision,
+        opId,
+      }, {
+        ...answerPorts,
+        isTenantAuthorized: (candidate, tenantId) => deps.isTenantAuthorized(candidate, tenantId),
+        revokedRefs: ports.revokedRefs,
+      });
+      switch (result.status) {
+        case 'recorded':
+        case 'duplicate':
+          return context.json({ receipt: result.receipt });
+        case 'forbidden':
+          return context.json({ error: 'pane_answer_forbidden' }, 403);
+        case 'conflict':
+          return context.json(
+            { error: 'pane_answer_conflict', reason: result.reason, currentRevision: result.currentRevision },
+            409,
+          );
+        case 'unavailable':
+          return context.json({ error: 'pane_source_unavailable' }, 503);
+        case 'not-found':
+        default:
+          return context.json({ error: 'pane_node_not_found' }, 404);
+      }
     });
 
     router.get('/nodes/:nodeId/activity', async (context) => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Hono, type MiddlewareHandler } from 'hono';
 
 vi.mock('../../src/services/identity/cm-http-principal', () => ({
@@ -67,7 +67,7 @@ interface WriterHarness {
 
 const makeWriter = (
   records: DecisionRecord[],
-  options: { permitted?: (record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean; revoked?: string[] } = {},
+  options: { permitted?: (record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean; revoked?: string[]; uncertainWithoutStore?: boolean } = {},
 ): WriterHarness => {
   const settlements = new Map<string, AnswerReceipt>();
   const receipts = new Map<string, AnswerReceipt>();
@@ -81,6 +81,7 @@ const makeWriter = (
     loadSettlement: async (decisionRef) => settlements.get(decisionRef) ?? null,
     commitAnswer: async (receipt) => {
       commitCalls += 1;
+      if (options.uncertainWithoutStore && commitCalls === 1) throw new UncertainAnswerError(receipt.opId);
       settlements.set(receipt.decisionRef, receipt);
       receipts.set(receipt.opId, receipt);
       if (options.failFirstCommit && commitCalls === 1) throw new UncertainAnswerError(receipt.opId);
@@ -210,11 +211,24 @@ describe('pane answer writer', () => {
     const app = buildApp(writer);
     const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
     const lost = await answer(app, 'd1', body);
-    expect(lost.status).toBe(503);
+    expect(lost.status).toBe(200);
+    const receipt = (await lost.json() as { receipt: AnswerReceipt }).receipt;
+    expect(receipt).toMatchObject({ decisionRef: 'd1', option: 'Yes', opId: 'op-1' });
     const retry = await answer(app, 'd1', body);
     expect(retry.status).toBe(200);
-    const receipt = (await retry.json() as { receipt: AnswerReceipt }).receipt;
-    expect(receipt).toMatchObject({ decisionRef: 'd1', option: 'Yes', opId: 'op-1' });
+    expect(await retry.json()).toEqual({ receipt });
+    expect(writer.settlements.size).toBe(1);
+  });
+
+  it('asks for a same-operation retry while the outcome stays uncertain', async () => {
+    const writer = makeWriter([decision({ ref: 'd1' })], { uncertainWithoutStore: true });
+    const app = buildApp(writer);
+    const body = { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' };
+    const lost = await answer(app, 'd1', body);
+    expect(lost.status).toBe(503);
+    expect(await lost.json()).toEqual({ error: 'pane_source_unavailable' });
+    const retry = await answer(app, 'd1', body);
+    expect(retry.status).toBe(200);
     expect(writer.settlements.size).toBe(1);
   });
 
