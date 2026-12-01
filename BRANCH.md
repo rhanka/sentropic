@@ -47,13 +47,16 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql` (max 1 file)
   - `.github/workflows/**`
+  - `scripts/ci/ci-lockfile-installs.test.mjs` (BR01-EX4 only, one count literal)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
   - Mirror the same exception in this file under `## Feedback Loop`.
 
 ## Feedback Loop
-- [ ] BR01-EX1 (Makefile, lot 4): parameterize test-chat-ui-dom with CHAT_UI_DS_PROFILE (current vs legacy DS graph). Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green. Impact: test recipe only. Rollback: revert the recipe hunk.
+- [x] BR01-EX1 (Makefile, lot 4): test-chat-ui-dom installs the literal 0.56.0 DS graph; test-chat-ui-dom-legacy installs the literal ^0.34.0 graph. Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green, with static call sites (no Make variable) so the lockfile binding guard passes. Impact: test recipes only. Rollback: revert the recipe hunks.
+- [x] BR01-EX3 (.github/workflows/ci.yml, CI follow-up): align installed-pair archive 1.1.0 with the allocated 1.2.0 candidate (precedent BR1096-EX3). Reason: pack-chat-ui names the tarball from package.json (1.2.0 since lot 5); the hardcoded qualify-chat-pair path still names 1.1.0 so the guard finds no file. Impact: one workflow line. Rollback: revert the line.
+- [x] BR01-EX4 (scripts/ci/ci-lockfile-installs.test.mjs, CI follow-up): raise the vite-8 DOM profile count from two to three. Reason: lot 4 commits the legitimate third profile (0.56.0 pane graph alongside the two ^0.34.0 graphs); the esbuild-pin assertions are unchanged. Impact: one count literal. Rollback: revert the literal.
 - [ ] NOTE tool-locks.json: scripts/ci/tool-locks.json pins the legacy ^0.34.0 DOM graph (resolved 0.34.75). Lot 4 adds the 0.56.0 profile entry plus the Makefile selector under BR01-EX1.
 - [ ] BR01-EX2 (lot 5): packages/chat-ui/tests/chat-conversation.spec.ts plus documents-module.spec.ts, version-string assertions only. Reason: publishable-manifest guard mandates the minor bump for the lot-4 peer change. Impact: title plus assertion per file. Rollback: revert the version strings.
 - [x] RED witnessed on the legacy graph: mostSevereDecision is not a function, ScopePanel renders undefined, no contained backdrop.
@@ -93,10 +96,9 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - [ ] RED: add packages/chat-ui/tests/pane-ds.dom.spec.ts asserting AgentRow plus ScopePanel render from the real 0.56.0 build, Drawer contained, Tabs controlled opt-in.
   - [ ] Widen optional peer to the tested old plus new ranges (minor bump deferred to lot 13 with src changes).
   - [ ] Update Makefile DOM recipe under BR01-EX1 plus pin legacy graph via CHAT_UI_DS_PROFILE.
-  - [ ] Lot gate:
-    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts ENV=test-chatui-pane-ui`
-    - [ ] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts CHAT_UI_DS_PROFILE=legacy ENV=test-chatui-pane-ui`
-    - [ ] `make test-chat-ui-dom SCOPE=tests/chat-widget-pager.dom.spec.ts CHAT_UI_DS_PROFILE=legacy ENV=test-chatui-pane-ui`
+  - [x] Lot gate:
+    - [x] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts ENV=test-chatui-pane-ui`
+    - [x] `make test-chat-ui-dom-legacy SCOPE=tests/chat-widget-pager.dom.spec.ts ENV=test-chatui-pane-ui`
     - [ ] `make test-chat-ui ENV=test-chatui-pane-ui`
     - [ ] `make scope-check ENV=test-chatui-pane-ui` plus line count at most 150.
 - [x] **Lot 5 — Resolve the app matching DS release plus qualify both install roots (145 lines max)**
