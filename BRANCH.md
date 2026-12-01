@@ -175,11 +175,11 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h (store GREEN, route pending).
   - [x] Tests: `api/tests/api/invitations-status.test.ts` plus `api/tests/unit/invitations-management.test.ts` (2 passed).
   - [x] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-status.test.ts` GREEN (2 passed); `make typecheck-api` exit 0, `make lint-api` pending for the A8–A11 tree.
-- [ ] **Lot A12 — Strict request shape**
-  - [ ] RED: sibling mutation accepted.
-  - [ ] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.
-  - [ ] Tests: `api/tests/api/invitations-validation.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints` plus `make typecheck-api lint-api`.
+- [x] **Lot A12 — Strict request shape**
+  - [x] RED: sibling mutation accepted. Each shape rule below was RED in its A8–A11 lot (exact keys, roles, key UUID, 415, envelope); A12 locks them in one suite, which passes on the first run with the page-target variant added.
+  - [x] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.
+  - [x] Tests: `api/tests/api/invitations-validation.test.ts` (2 passed: 11 shape rejections with envelope plus no-store, key/415/unknown-id cases).
+  - [ ] Lot gate: endpoint GREEN; `make typecheck-api lint-api` pending for the A12–A14 tree.
 - [ ] **Lot A13 — Hono CORS never reflects credentialed origin**
   - [ ] RED: Hono reflects credentialed origin.
   - [ ] Exclude invitation routes from both Hono CORS middlewares; cross-origin OPTIONS 204 with no allow headers.
