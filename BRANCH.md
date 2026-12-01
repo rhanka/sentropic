@@ -52,7 +52,8 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
 
 ## Feedback Loop
 - [ ] BR01-EX1 (Makefile, lot 4): parameterize test-chat-ui-dom with CHAT_UI_DS_PROFILE (current vs legacy DS graph). Reason: qualify 0.56.0 while keeping the 0.34.x non-pane widget green. Impact: test recipe only. Rollback: revert the recipe hunk.
-- [ ] NOTE tool-locks.json: scripts/ci/tool-locks.json from the design does not exist on current origin/main. The DS pin lives in the Makefile test-chat-ui-dom ephemeral install line, updated under BR01-EX1. No separate lockfile to edit.
+- [ ] NOTE tool-locks.json: scripts/ci/tool-locks.json pins the legacy ^0.34.0 DOM graph (resolved 0.34.75). Lot 4 adds the 0.56.0 profile entry plus the Makefile selector under BR01-EX1.
+- [x] RED witnessed on the legacy graph: mostSevereDecision is not a function, ScopePanel renders undefined, no contained backdrop.
 - [ ] NOTE npm 30/11 22:05 confirmed: @sentropic/design-system-svelte 0.56.0 and @sentropic/design-system-vue 0.50.0-next.0 are on npm. Re-verified 01/12 via npm view.
 
 ## AI Flaky tests
