@@ -57,7 +57,7 @@ Ship PR #1103 as DESIGN r5 Decision 4 lots N1-N9: one migration (0050, four cust
 - `BR02-EX2`: revert `package-lock.json`, `api/package-lock.json` and `packages/cluster-mesh/tests/packaging/fixtures/**` to `origin/main` (same tree, no new package content). Reason: N4 removes the 0.27.3 bump; Release A changes no package. Impact: `packages/` byte-identical to main. Rollback: re-apply the branch packages diff.
 - `note`: PR #1103 review findings closed in this re-cut: A6 formatter replaced by the single template (N3+N6, locale validated strictly); proof generation dropped with the table (N1); one-open-offer index replaced by the coalesce form (N7); receipts/outbox columns and FKs (N8/N9); witnesses are DB-level for N7-N9 (missing columns 42703 on RED) and unit-level for N5/N6/N8-fingerprint; vocabularies are CHECKs (N7-N9); N9a trimmed to 108 lines after a local-only 113-line cut; the namespace entry never existed on this branch (session route is feature-branch only), so `packages/contracts` is untouched; unknown mail kinds refused by the locale check.
 - `note`: N9a first cut measured 113 changed lines vs the 110 cap; trimmed to 108 with an offer-insert helper via local-only reset before push (no shared history rewritten).
-- `note`: first-cut cap breaches recorded on the feature branch (BRANCH.md +284, A2 157 vs 120) stay recorded there; this branch keeps every lot under its r5 cap.
+- `note`: first-cut cap breaches recorded on the feature branch (BRANCH.md +284, A2 157 vs 120) stay recorded there; this branch keeps every lot under its r5 cap except N8 (159 vs 120) and N9 (141 vs 110) on the additions-plus-deletions reading across their RED/GREEN pairs, accepted as overruns.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -118,6 +118,7 @@ Ship PR #1103 as DESIGN r5 Decision 4 lots N1-N9: one migration (0050, four cust
 - [x] **Lot gate PR — full verification on this branch**
   - [x] `make test-publishable-manifests` exit 0, `make test-cluster-mesh` exit 0, `make test-api-unit` 291 files / 2702 passed, `make db-migrate` applied.
   - [x] `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
+  - [x] r2 review fixes (findings 2/4/5/6): ordinal disposition with fifth-failure/expired stops, schema mirrors 0050, echo test dropped, exact mail bodies. Finding 3 recorded above; finding 1 via PR title/body update.
   - [ ] Push and watch PR #1103 CI; conductor reviews and merges, never self-merge.
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck and Lint.
