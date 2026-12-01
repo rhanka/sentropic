@@ -115,9 +115,9 @@ Ship PR #1103 as DESIGN r5 Decision 4 lots N1-N9: one migration (0050, four cust
 - [x] **Lot N9 — invite_outbox single job plus invite_limits**
   - [x] RED: 6 failed (columns absent; one bad row accepted on the old schema).
   - [x] Fenced single job per invitation (state/attempts/claim CHECKs) plus count floor; `invitations-outbox-custody.test.ts` 6/6.
-- [ ] **Lot gate PR — full verification on this branch**
-  - [ ] `make test-publishable-manifests` (C), `make test-cluster-mesh` (M), `make test-api-unit` (A), `make db-migrate` (D) GREEN.
-  - [ ] `make typecheck-api lint-api` exit 0, `make scope-check` PASS.
+- [x] **Lot gate PR — full verification on this branch**
+  - [x] `make test-publishable-manifests` exit 0, `make test-cluster-mesh` exit 0, `make test-api-unit` 291 files / 2702 passed, `make db-migrate` applied.
+  - [x] `make typecheck-api` exit 0, `make lint-api` exit 0, `make scope-check` PASS C2. Ports API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a.
   - [ ] Push and watch PR #1103 CI; conductor reviews and merges, never self-merge.
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck and Lint.
