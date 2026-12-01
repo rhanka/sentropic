@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestUser, cleanupTestUser } from '../utils/auth-helper';
 import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { cmQuery, cmTable } from '../utils/cm-identity-test-store';
-import { claimDueInviteJob, declineUnboundClientInvitations, recordInviteSendResult, runInviteDeliveryTick } from
-  '../../src/services/identity/cm-invite-delivery';
+import { claimDueInviteJob, declineUnboundClientInvitations, recordInviteSendResult, runInviteDeliveryTick,
+  runInviteRetentionSweep } from '../../src/services/identity/cm-invite-delivery';
 
 const CLIENT = 'test-invite-delivery';
 const GHOST = 'test-invite-ghost';
@@ -54,6 +54,7 @@ describe('N18 fenced invitation mail delivery', () => {
     // This client's rows are this file's alone: wipe them so each test starts
     // with exactly the job it enqueues (receipts cascade from the offer).
     await cmQuery(`DELETE FROM public.invite_offers WHERE client = $1`, [CLIENT]);
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key IN ('retention-old', 'retention-fresh')`);
   });
 
   afterEach(async () => {
@@ -182,5 +183,34 @@ describe('N18 fenced invitation mail delivery', () => {
     await recordInviteSendResult({ workerId: 'crashed', claim, ok: true, nowMs: Date.now() });
     expect(await outboxOf(id)).toMatchObject({ state: 'cancelled', attempts: 0 });
     expect(await kindsFor(id)).toEqual([]);
+  });
+
+  it('RED: an invitation, its receipt and its job are deleted 30 days after expiry', async () => {
+    const id = await enqueue('retired', ANCIENT);
+    await cmQuery(`UPDATE public.invite_offers SET enqueued_at = now() - make_interval(days => 33, hours => 1),
+      expires_at = now() - make_interval(days => 30, hours => 1) WHERE id = $1`, [id]);
+    await cmQuery(`INSERT INTO public.invite_receipts (offer_id, issuer_iss, issuer_sub, idem_key, body_hash)
+      VALUES ($1, $2, $3, $4, $5)`, [id, ISS, ownerId, randomUUID(), 'b'.repeat(64)]);
+    expect(await runInviteRetentionSweep({ nowMs: Date.now() })).toEqual({ invitations: 1, quotas: 0 });
+    expect(await cmQuery(`SELECT id FROM public.invite_offers WHERE id = $1`, [id])).toEqual([]);
+    expect(await cmQuery(`SELECT offer_id FROM public.invite_receipts WHERE offer_id = $1`, [id])).toEqual([]);
+    expect(await cmQuery(`SELECT offer_id FROM public.invite_outbox WHERE offer_id = $1`, [id])).toEqual([]);
+  });
+
+  it('RED: a live invitation and a fresh quota row survive retention', async () => {
+    const id = await enqueue('retained', ANCIENT);
+    await cmQuery(`INSERT INTO public.invite_limits (scope_key, window_start, count)
+      VALUES ('retention-fresh', $1, 3)`, [new Date().toISOString()]);
+    expect(await runInviteRetentionSweep({ nowMs: Date.now() })).toEqual({ invitations: 0, quotas: 0 });
+    expect((await outboxOf(id)).state).toBe('pending');
+    expect(await cmQuery<{ count: number }>(
+      `SELECT count FROM public.invite_limits WHERE scope_key = 'retention-fresh'`)).not.toEqual([]);
+  });
+
+  it('RED: a quota row is deleted two days after its window opened', async () => {
+    await cmQuery(`INSERT INTO public.invite_limits (scope_key, window_start, count)
+      VALUES ('retention-old', $1, 7)`, [new Date(Date.now() - 3 * 86_400_000).toISOString()]);
+    expect(await runInviteRetentionSweep({ nowMs: Date.now() })).toEqual({ invitations: 0, quotas: 1 });
+    expect(await cmQuery(`SELECT scope_key FROM public.invite_limits WHERE scope_key = 'retention-old'`)).toEqual([]);
   });
 });
