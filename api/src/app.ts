@@ -64,6 +64,10 @@ import {
   WORKSPACE_PATHS,
 } from './routes/namespaces/workspaces';
 import {
+  INVITATION_PATHS,
+  productInvitationsModule,
+} from './routes/namespaces/invitations';
+import {
   CONFIG_ADMIN_PATHS,
   CONFIG_PATHS,
   productConfigModule,
@@ -318,6 +322,11 @@ export const ROOT_MOUNTED_NAMESPACE_REGISTRY = [
       paths: ANALYTICS_EDITOR_PATHS,
       pathPrefixes: ['/analytics/executive-summary'],
     }],
+  },
+  {
+    namespace: '/invitations',
+    module: productInvitationsModule,
+    authPaths: INVITATION_PATHS,
   },
   {
     namespace: '/workspaces',

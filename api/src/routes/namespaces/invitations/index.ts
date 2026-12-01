@@ -1,0 +1,37 @@
+import { Hono } from 'hono';
+import { logger } from '../../../logger';
+import { requireAuth } from '../../../middleware/auth';
+import { InviteHttpError, issueWorkspaceInvitation, parseIdempotencyKey,
+  validateInviteIssueBody } from '../../../services/identity/cm-invite-store';
+
+export const INVITATION_PATHS = ['/invitations', '/invitations/:id'] as const;
+
+export const productInvitationsModule = {
+  namespace: '/invitations',
+  enabled: true,
+  createRouter() {
+    const router = new Hono();
+    router.use('/invitations', requireAuth);
+    router.use('/invitations/:id', requireAuth);
+    router.onError((error, c) => {
+      c.header('Cache-Control', 'no-store');
+      if (error instanceof InviteHttpError) return c.json({ error: { code: error.code } }, error.status);
+      logger.error({ route: 'POST /invitations', errorType: error instanceof Error ? error.name : 'unknown' },
+        'invite route failure');
+      return c.json({ error: { code: 'unavailable' } }, 503);
+    });
+    router.post('/invitations', async c => {
+      c.header('Cache-Control', 'no-store');
+      const contentType = c.req.header('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        return c.json({ error: { code: 'unsupported_media_type' } }, 415);
+      }
+      const idemKey = parseIdempotencyKey(c.req.header('Idempotency-Key'));
+      const body = validateInviteIssueBody(await c.req.json().catch(() => null));
+      const result = await issueWorkspaceInvitation({
+        actorSub: c.get('user').userId, body, idemKey, nowMs: Date.now() });
+      return c.json(result, 202);
+    });
+    return router;
+  },
+};
