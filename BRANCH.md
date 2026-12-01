@@ -103,6 +103,7 @@ Implement pane writer routes for answers and placement commands on the product A
   - [ ] Delegate explicit placement commands with revision and operation ID: durable Open/Close and Pin/Unpin only with bound placement writer advertising the operation; ULID, exact assignment/target for pin, `opId`, expected revision; roll back rejected optimistic indicator.
   - [ ] Guard permanent Close (reject) and pin targets; closing a portfolio cancels queued starts, leaves live session running.
   - [ ] Files: `api/src/services/pane/placement.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-placement.test.ts`.
+  - [x] RED: `api/tests/api/pane-placement.test.ts` added (failing until route wired).
   - [ ] Lot gate:
     - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
     - [ ] **API tests**
