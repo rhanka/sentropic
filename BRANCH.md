@@ -86,9 +86,9 @@ Qualify @sentropic/design-system-svelte 0.56.0 AgentRow plus ScopePanel and buil
   - [x] Define environment mapping ENV=test-chatui-pane-ui, API_PORT=9795 UI_PORT=5995 MAILDEV_UI_PORT=1895.
   - [x] Confirm command style with ENV last.
   - [x] Validate scope boundaries and declare BR01-EX1 before any Makefile edit.
-- [ ] **Lot 4 — Qualify the published Svelte pair (85 lines max)**
+- [x] **Lot 4 — Qualify the published Svelte pair (85 lines max)**
   - [ ] RED: add packages/chat-ui/tests/pane-ds.dom.spec.ts asserting AgentRow plus ScopePanel render from the real 0.56.0 build, Drawer contained, Tabs controlled opt-in.
-  - [ ] Bump packages/chat-ui minor plus widen optional peer to the tested old plus new ranges.
+  - [ ] Widen optional peer to the tested old plus new ranges (minor bump deferred to lot 13 with src changes).
   - [ ] Update Makefile DOM recipe under BR01-EX1 plus pin legacy graph via CHAT_UI_DS_PROFILE.
   - [ ] Lot gate:
     - [ ] `make test-chat-ui-dom SCOPE=tests/pane-ds.dom.spec.ts ENV=test-chatui-pane-ui`

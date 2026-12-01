@@ -261,7 +261,7 @@
   },
   "peerDependencies": {
     "@sentropic/chat-core": "^0.3.0",
-    "@sentropic/design-system-svelte": "^0.34.0",
+    "@sentropic/design-system-svelte": ">=0.34.40 <0.57.0",
     "@lucide/svelte": "^0.562.0",
     "svelte": "^5.0.0",
     "svelte-streamdown": "^3.0.1"
