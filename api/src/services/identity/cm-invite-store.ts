@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 
 import { INVITE_WINDOW_MS } from './cm-invite-rotation';
 import { fingerprintInviteBody } from './cm-invite-idempotency';
+import { reservePlatformQuotas } from './cm-invite-quotas';
 import { InviteHttpError } from './cm-invite-validation';
 
 /** Identity audit vocabulary for the invitation route (r5 Low 1). Every
@@ -78,6 +79,10 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
   const invitationId = randomUUID();
   const now = new Date(input.nowMs).toISOString();
   const expiresAt = new Date(input.nowMs + INVITE_WINDOW_MS).toISOString();
+  // Quotas are reserved before anything is written: a refusal changes nothing,
+  // and a replay above already returned at no quota cost.
+  await reservePlatformQuotas(stores.query, { issuerSub: input.issuerSub,
+    clientId: input.clientId, email: input.email, nowMs: input.nowMs });
   // Supersession revokes the previous queued row first: the open-offer unique
   // index admits exactly one queued invitation per inviter and address.
   const superseded = await stores.query(

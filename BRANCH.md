@@ -115,7 +115,7 @@ Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh bra
 - [x] **Lot N15 — Four quota reservations with hashed addresses**
   - [x] N15a RED: 5 quota boundaries witnessed without enforcement (all 202).
   - [x] N15b: deterministic quota fixtures — per-run address nonce, client-bucket reset, N14 file resets its own quotas. RED witnessed without enforcement (all boundaries accept).
-  - [ ] N15c: `cm-invite-quotas.ts` — inviter/hour 10, pair/day 3, recipient/day 5, client/hour 100, SHA-256 address keys, locked reserve with 429 + Retry-After and insert-race retry, wired after the receipt read.
+  - [x] N15c: `cm-invite-quotas.ts` — inviter/hour 10, pair/day 3, recipient/day 5, client/hour 100, SHA-256 address keys, locked reserve with 429 + Retry-After and insert-race retry, wired after the receipt read. Gates on `ENV=test-invite-route-b` ports 9799/5999/1899: unit 62/62, endpoints 17/17, typecheck exit 0, lint 0 errors.
 - [ ] **Lot N16 — Service status with computed expiry**
 - [ ] **Lot N17 — Service revoke with fenced mail job**
 - [ ] **Lot N18 — Claim, fenced send, 20s deadline**
