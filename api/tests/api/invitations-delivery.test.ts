@@ -18,7 +18,8 @@ const RUN = randomUUID().slice(0, 8);
 // invitations of unbound clients, so the shared-database suite must bind
 // them all. Keep in sync when adding invitation test clients (cap 16).
 const KNOWN_CLIENTS = ['test-invite-pages', 'test-invite-other', 'test-invite-issue', 'test-invite-quotas',
-  'test-invite-status', 'test-invite-status-other', 'test-invite-revoke', 'test-invite-revoke-other', CLIENT];
+  'test-invite-status', 'test-invite-status-other', 'test-invite-revoke', 'test-invite-revoke-other',
+  'test-invite-admission', CLIENT];
 // The claim takes the oldest due job on the shared test database, so every
 // job here is due since 2020: no leftover or concurrent row can sort before
 // it, and each tick is capped at one job to leave strangers alone.
