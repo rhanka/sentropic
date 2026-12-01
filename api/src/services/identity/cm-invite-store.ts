@@ -97,6 +97,11 @@ export const issueWorkspaceInvitation = (input: {
     const now = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + INVITE_ROTATION_WINDOW_MS).toISOString();
     await tx.hostTransaction.query(
+      `UPDATE public.invite_offers SET state = 'revoked'
+       WHERE tier = $1 AND registry = $2 AND workspace_id = $3 AND email = $4
+         AND state IN ('queued', 'held')`,
+      [INVITE_TIER, INVITE_REGISTRY, body.workspace, body.email]);
+    await tx.hostTransaction.query(
       `INSERT INTO public.invite_receipts (id, tier, registry, issuer_iss, issuer_sub, idem_key, body_hash, status, decided_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8)`,
       [invitationId, INVITE_TIER, INVITE_REGISTRY, INVITE_ISSUER_ISS, actorSub, idemKey, bodyHash, now]);
@@ -106,11 +111,6 @@ export const issueWorkspaceInvitation = (input: {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, 'queued', $10, $11)`,
       [invitationId, INVITE_TIER, INVITE_REGISTRY, body.email, INVITE_ISSUER_ISS, actorSub,
         body.workspace, body.role, INVITE_CLIENT, now, expiresAt]);
-    await tx.hostTransaction.query(
-      `UPDATE public.invite_offers SET state = 'revoked'
-       WHERE tier = $1 AND registry = $2 AND workspace_id = $3 AND email = $4
-         AND state IN ('queued', 'held') AND id <> $5`,
-      [INVITE_TIER, INVITE_REGISTRY, body.workspace, body.email, invitationId]);
     await tx.hostTransaction.query(
       `INSERT INTO public.invite_outbox (id, kind, offer_id, stage, addressee, state, next_attempt_at)
        VALUES ($1, 'mail', $2, 'invite', $3, 'pending', $4)`,
