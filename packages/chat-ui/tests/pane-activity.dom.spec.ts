@@ -14,12 +14,13 @@ const decisions: PaneRow[] = [
 const tracking: PaneRow[] = [{ id: 't1', title: 'Track T', impact: 'awaited', state: 'open', portfolio: 'p', tenantId: 't1', workspaceId: 'w-opendb', agentRef: 'a' }];
 
 describe('PaneActivity', () => {
-  it('binds scope rows with answer and dossier intents, excluding unqualified rows', async () => {
+  it('binds scope rows with answer and dossier intents, listing unqualified rows', async () => {
     const onTabChange = vi.fn(); const onAnswer = vi.fn(); const onOpenDossier = vi.fn();
     const view = render(PaneActivity, { scope, scopeLabel: 'opendb', activeTab: 'decisions', decisions, tracking, onTabChange, onAnswer, onOpenDossier });
     expect(view.container.querySelector('section[aria-label="Workspace opendb"]')).not.toBeNull();
     expect(screen.getByText('Choose A')).not.toBeNull();
-    expect(screen.queryByText('Mull U')).toBeNull();
+    expect(screen.getByText('Mull U')).not.toBeNull();
+    expect(screen.queryByLabelText('Répondre à « Mull U »')).toBeNull();
     await fireEvent.click(screen.getByLabelText('Répondre à « Choose A »'));
     expect(onAnswer).toHaveBeenCalledWith('d1');
     await fireEvent.click(screen.getByLabelText('Ouvrir le dossier « Force B »'));
