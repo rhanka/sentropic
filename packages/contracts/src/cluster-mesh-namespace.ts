@@ -30,6 +30,7 @@ export const CLUSTER_MESH_NAMESPACES = [
   '/apps',
   '/catalog',
   '/resources',
+  '/invitations',
 ] as const;
 
 export type ClusterMeshNamespace = (typeof CLUSTER_MESH_NAMESPACES)[number];

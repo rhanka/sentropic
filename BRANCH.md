@@ -42,6 +42,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - `packages/cluster-mesh/src/identity-contracts/**`
   - `packages/cluster-mesh/src/identity/custody-crypto.ts`
   - `packages/cluster-mesh/src/identity/invite-*.ts`
+  - `packages/contracts/src/cluster-mesh-namespace.ts` (add `/invitations` to the namespace registry only)
   - `packages/cluster-mesh/src/identity/auth*.ts`
   - `packages/cluster-mesh/src/storage/identity/**`
   - `packages/cluster-mesh/src/hono/workspaces-router.ts`
@@ -83,6 +84,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
 - `clarification`: If the design is wrong or ambiguous on a behaviour-changing point, STOP and report with file:line instead of inventing behaviour.
 - `BR01-EX1`: touch conditional `api/drizzle/*.sql` plus `api/drizzle/meta/_journal.json` for exactly one file `0050_invite_route_a1.sql` (`invite_offers`, `invite_proofs`, both `IF NOT EXISTS`, no existing table altered). Reason: Release A lot A1 needs the shared offer/proof custody tables. Impact: additive migration only. Rollback: drop the two tables and remove the journal entry.
 - `attention`: full cluster-mesh suite shows `Test timed out in 5000ms` in sqlite identity specs (`replica-sync`, `auth-completion`, `custody-storage`, `custody-import`, `remote-delivery`). Unrelated to this branch: `git diff --name-only origin/main...HEAD` shows zero modified cluster-mesh files (two additive files only, imported solely by the new `invite-outbox` spec which passes), and different tests time out on solo rerun vs in-suite (`custody-storage`: `applies custody schema assets idempotently` in-suite, `advances credential counters exactly once per revision` solo). Signature: 5 s vitest timeouts under loaded disposable container. Commands: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test` and `make test-cluster-mesh SCOPE=tests/identity/custody-storage.spec.ts`, both with `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`. Scoped lanes for the new code stay GREEN. Owner sign-off needed at PR time if the full suite still times out after rebase.
+- `note`: PR-1 must bump `packages/contracts/package.json` (namespace registry gained `/invitations`) plus any other touched package with `src/**` changes, per the package-bump gate.
 - `BR01-EX2`: second migration file `0051_invite_route_a2.sql` for the remaining invite tables (`invite_claims`, `invite_browser_tx`, `invite_receipts`, `invite_limits`, `invite_outbox`). Reason: lots A2–A4 need five more tables and the one-migration guideline is already spent on 0050, which the test DB has applied; editing an applied migration would drift. Impact: one extra additive file, still no existing table altered. Rollback: drop the five tables and remove the journal entry.
 
 ## AI Flaky tests
@@ -172,7 +174,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] RED: unauthorized status/revoke wins commit race (observed 404: `GET/DELETE /api/v1/invitations/:id` unmounted).
   - [x] Original issuer with current authority or current target admin/owner; `DELETE` 204 incl. terminal replay; committing/granted `409 grant_committed`; inaccessible `404 not_found`; 20/actor/h (store GREEN, route pending).
   - [x] Tests: `api/tests/api/invitations-status.test.ts` plus `api/tests/unit/invitations-management.test.ts` (2 passed).
-  - [x] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-status.test.ts` GREEN (2 passed); `make typecheck-api lint-api` runs now for the A8–A11 tree.
+  - [x] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-status.test.ts` GREEN (2 passed); `make typecheck-api` exit 0, `make lint-api` pending for the A8–A11 tree.
 - [ ] **Lot A12 — Strict request shape**
   - [ ] RED: sibling mutation accepted.
   - [ ] Admit only listed fields; reject extra fields, both/neither targets, admin/owner/public roles, caller URLs; UUIDs, 1-128 workspace IDs, RFC3339 UTC, `Cache-Control: no-store`, JSON content checks.

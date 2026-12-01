@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { logger } from '../../../logger';
 import { requireAuth } from '../../../middleware/auth';
 import { getInviteManagement, InviteHttpError, issueWorkspaceInvitation, parseIdempotencyKey, revokeInviteOffer,
@@ -7,7 +8,7 @@ import { resolveCmTenantAuthoritatively } from '../../../services/identity/cm-te
 
 export const INVITATION_PATHS = ['/invitations', '/invitations/:id'] as const;
 
-export const productInvitationsModule = {
+export const productInvitationsModule: ClusterMeshHonoNamespaceModule = {
   namespace: '/invitations',
   enabled: true,
   createRouter() {
