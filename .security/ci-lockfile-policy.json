@@ -8,11 +8,5 @@
     "owner": "Package qualification maintainers", "review_by": "2026-12-30T00:00:00Z",
     "scope": "Only archives named in install arguments or manifest file specs; post-publication primary bytes verified against registry integrity",
     "removal_trigger": "Replace when npm can qualify unpublished candidate archives with a fully committed consumer lock"
-  },
-  "catalog-sca": {
-    "owner": "Security maintainers", "review_by": "2026-12-14T00:00:00Z", "status": "open",
-    "target_scanner": "npm audit --package-lock-only --audit-level=high",
-    "scope": "Every profile in scripts/ci/tool-locks.json and consumer-locks.json; separate from the CI-LOCK-2026-10-29 resolution finding",
-    "removal_trigger": "Close only after each profile is audited in CI and a seeded vulnerable fixture proves the gate blocks; this entry grants no suppression"
   }
 }

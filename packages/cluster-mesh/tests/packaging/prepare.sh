@@ -279,7 +279,7 @@ tuple selected
 # Session mode: the public auth-hono tarball at llm-gateway's declared peer range.
 if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
 consumer "$work/selected-session" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/llm-mesh=$mesh_spec" \
-  "@sentropic/llm-gateway=$gateway_spec" "@sentropic/auth-hono=0.15.0" "hono=4.10.7"
+  "@sentropic/llm-gateway=$gateway_spec" "@sentropic/auth-hono=0.15.0" "hono=4.13.17"
 sources "$work/selected-session"
 (cd "$work/selected-session" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
 tuple selected-session

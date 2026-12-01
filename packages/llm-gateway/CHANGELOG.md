@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 0.26.1: Rebuilt `dist` declarations against `hono@4.13.17` (owner option A
+  catalog renewal; no source or API change) so the packed bytes carry their own
+  version.
 - 0.26.0: Sub-lot L1.3c pure-TS vendored `agent-stats` secret scanner core
   (`SecretScannerPort`, `KUBECONFIG_PATTERNS`, structured `CustomSecretPattern[]`
   / `scanCustom`, disjoint-interval `dedupeRanges` partial-overlap merge fix,
