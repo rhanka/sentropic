@@ -67,7 +67,7 @@ interface WriterHarness {
 
 const makeWriter = (
   records: DecisionRecord[],
-  options: { permitted?: (record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean } = {},
+  options: { permitted?: (record: DecisionRecord) => Promise<boolean>; failFirstCommit?: boolean; revoked?: string[] } = {},
 ): WriterHarness => {
   const settlements = new Map<string, AnswerReceipt>();
   const receipts = new Map<string, AnswerReceipt>();
@@ -76,7 +76,7 @@ const makeWriter = (
     findDecision: async (ref) => records.find((record) => record.ref === ref) ?? null,
     isTenantAuthorized: async (_owner, tenantId) => tenantId === 'tenant-allowed',
     isAnswerPermitted: options.permitted ?? (async () => true),
-    revokedRefs: new Set<string>(),
+    revokedRefs: new Set(options.revoked ?? []),
     loadReceipt: async (opId) => receipts.get(opId) ?? null,
     loadSettlement: async (decisionRef) => settlements.get(decisionRef) ?? null,
     commitAnswer: async (receipt) => {
@@ -153,8 +153,7 @@ describe('pane answer writer', () => {
   });
 
   it('forbids answering after revocation of the writer binding', async () => {
-    const writer = makeWriter([decision({ ref: 'd1' })]);
-    writer.ports.revokedRefs?.add('assign-1');
+    const writer = makeWriter([decision({ ref: 'd1' })], { revoked: ['assign-1'] });
     const app = buildApp(writer);
     const response = await answer(app, 'd1', { option: 'Yes', expectedRevision: 'rev-3', opId: 'op-1' });
     expect(response.status).toBe(403);

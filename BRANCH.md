@@ -83,6 +83,7 @@ Implement pane writer routes for answers and placement commands on the product A
   - [ ] Reconcile timeouts, stale choices, retries: identical retry returns recorded receipt; changed reuse or stale choice returns conflict requiring refresh; uncertain outcome reconciles by operation ID before retry.
   - [ ] Files: `api/src/services/pane/answer.ts`, `api/src/routes/pane.ts`, `api/tests/api/pane-answer.test.ts`.
   - [x] RED: `api/tests/api/pane-answer.test.ts` added (11 failing tests: service + route not yet wired).
+  - [x] GREEN service: `api/src/services/pane/answer.ts` added (writer reconciliation) + `answerPorts` option.
   - [ ] Lot gate:
     - [ ] `make typecheck-<ui/api>` + `make lint-<ui/api>`>
     - [ ] **API tests**
