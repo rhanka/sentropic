@@ -18,6 +18,7 @@ import {
 } from '../services/pane/node-provider';
 import { buildBranchPage, parseScopeParam } from '../services/pane/tree';
 import { readActivity, type ActivityTab, type DecisionSource } from '../services/pane/activity';
+import type { AnswerWriterPorts } from '../services/pane/answer';
 import type { PaneTrackJournalPort } from '../services/pane/track-provider';
 import { findCmTenant, findCmWorkspace, isCmApprovedMember } from '../services/identity/cm-tenancy';
 import { getWorkspaceRole, isWorkspaceDeleted } from '../services/workspace-access';
@@ -116,6 +117,7 @@ export interface CreatePaneNamespaceModuleOptions {
   readonly deps?: PaneRouteDeps;
   readonly treePorts?: PaneTreePorts;
   readonly activityPorts?: PaneActivityPorts;
+  readonly answerPorts?: AnswerWriterPorts | null;
 }
 
 export interface PaneNamespaceModule {
