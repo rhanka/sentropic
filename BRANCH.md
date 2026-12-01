@@ -71,6 +71,9 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - `ui/nginx/default.conf`
   - `packages/cluster-mesh/package.json`
   - `packages/auth-hono/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md` (BR01-EX4 only)
+  - `package-lock.json` (BR01-EX4 only, version sync)
+  - `api/package-lock.json` (BR01-EX4 only, version sync)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -83,6 +86,8 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
 - `BR01-EX1`: touch conditional `api/drizzle/*.sql` plus `api/drizzle/meta/_journal.json` for exactly one file `0050_invite_route_a1.sql` (`invite_offers`, `invite_proofs`, both `IF NOT EXISTS`, no existing table altered). Reason: Release A lot A1 needs the shared offer/proof custody tables. Impact: additive migration only. Rollback: drop the two tables and remove the journal entry.
 - `attention`: full cluster-mesh suite shows `Test timed out in 5000ms` in sqlite identity specs (`replica-sync`, `auth-completion`, `custody-storage`, `custody-import`, `remote-delivery`). Unrelated to this branch: `git diff --name-only origin/main...HEAD` shows zero modified cluster-mesh files (two additive files only, imported solely by the new `invite-outbox` spec which passes), and different tests time out on solo rerun vs in-suite (`custody-storage`: `applies custody schema assets idempotently` in-suite, `advances credential counters exactly once per revision` solo). Signature: 5 s vitest timeouts under loaded disposable container. Commands: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test` and `make test-cluster-mesh SCOPE=tests/identity/custody-storage.spec.ts`, both with `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893 ENV=test-invite-route-a`. Scoped lanes for the new code stay GREEN. Owner sign-off needed at PR time if the full suite still times out after rebase.
 - `BR01-EX2`: second migration file `0051_invite_route_a2.sql` for the remaining invite tables (`invite_claims`, `invite_browser_tx`, `invite_receipts`, `invite_limits`, `invite_outbox`). Reason: lots A2–A4 need five more tables and the one-migration guideline is already spent on 0050, which the test DB has applied; editing an applied migration would drift. Impact: one extra additive file, still no existing table altered. Rollback: drop the five tables and remove the journal entry.
+- `BR01-EX4`: bump `packages/cluster-mesh/package.json` 0.27.2→0.27.3 with CHANGELOG entry plus version sync in `package-lock.json` and `api/package-lock.json`, on the PR-1 head only. Reason: enforce-package-bump CI gate fails PR-1 because lot A4 adds `packages/cluster-mesh/src/` files. Impact: version strings and changelog only, no code. Rollback: revert the bump commit.
+- `note`: PR-1 CI fix for enforce-package-bump (`fail` 13s on run 46562990978): A4 `packages/cluster-mesh/src/` changes require the 0.27.3 patch bump above; `api` links it via `file:` spec so no spec change is needed.
 
 ## AI Flaky tests
 - Acceptance rule:
