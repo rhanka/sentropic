@@ -41,8 +41,8 @@ Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x
 
 ## Feedback Loop
 - No exceptions declared.
-- Min-release-age policy check: searched `.security/**`, `scripts/security/`, `Makefile`, `.github/workflows/ci.yml` for any min-age, quarantine, or release-freshness rule. None exists in this repo, so the STOP condition (report the rule and stop rather than weaken the gate) does not trigger. Proceeding with registry-published patched versions.
-- Tool-locks process: `scripts/ci/tool-locks.json` + `scripts/ci/consumer-locks.json` renewed via `scripts/ci/lock-authoring.mjs renew-catalog --profile` (guarded by `scripts/ci/ci-lockfile-installs.mjs` + test). No `.security/ci-lockfile-policy.json` or other min-age/quarantine rule exists on `origin/main`. Covered non-catalog locks with no cross-spawn: `e2e`, `apps/auth-idp/web`, `apps/sandbox-node/k8s/build-tools`, `e2e/npm-toolchain`, `packages/llm-mesh/seat-tools`, `spec/ci-cd-ten-minutes/dossier`, `tools/scw-tem-mock`.
+- Min-release-age policy check: `.security/ci-lockfile-policy.json` exists and contains only the `shared-node-tag` image-digest exemption (owner CI maintainers, review_by 2026-12-30); no min-age, quarantine, or release-freshness rule exists anywhere in the repo. The STOP condition does not trigger. Patched versions verified on the registry (6.0.7 and 7.1.0 published 2026-11-29).
+- Tool-locks process: `scripts/ci/tool-locks.json` + `scripts/ci/consumer-locks.json` renewed via `scripts/ci/lock-authoring.mjs renew-catalog --profile` (sanctioned entrypoint `make lock-ci-tools LOCK_PROFILES=...`; guarded by `scripts/ci/ci-lockfile-installs.mjs` + test). Covered non-catalog locks with no cross-spawn: `e2e`, `apps/auth-idp/web`, `apps/sandbox-node/k8s/build-tools`, `e2e/npm-toolchain`, `packages/llm-mesh/seat-tools`, `spec/ci-cd-ten-minutes/dossier`, `tools/scw-tem-mock`.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -74,8 +74,11 @@ Bump every resolved cross-spawn to a patched version (6.x to 6.0.7 or later, 7.x
   - [x] Refresh `api/package-lock.json` and `ui/package-lock.json` to 7.1.0 the same way.
   - [x] Verify `e2e` and `apps/auth-idp/web` locks still contain no cross-spawn.
   - [x] Confirm resolved versions: 7.0.6 to 7.1.0, nested 6.0.6 to 6.0.10. No `overrides`, no register change.
-  - [x] Renew ci-catalog profiles via sanctioned `scripts/ci/lock-authoring.mjs --write-locks renew-catalog --profile` (parent lock refresh, no overrides): `tool-locks.json` eslint profile 7.0.6 to 7.1.2, nut-js profile 6.0.6 to 6.0.10; `consumer-locks.json` four cluster-mesh profiles 7.0.6 to 7.1.2. Six lines changed total, everything else already at max.
+  - [x] Renew ci-catalog profiles via `scripts/ci/lock-authoring.mjs --write-locks renew-catalog --profile` (parent lock refresh, no overrides; the sanctioned entrypoint is `make lock-ci-tools LOCK_PROFILES=...`, the same container pattern was invoked directly for the first pass).
+  - [x] Scope the renewal to cross-spawn only: the full re-resolve also floated unrelated versions (notably `@sentropic/mcp-platform` 0.4.0 to 0.4.3 in the cluster-mesh consumer profiles), which removed 0.4.0 from the frozen-registry universe and broke `validate-cluster-mesh (install, memory-mcp)` — `@sentropic/engram@0.28.0` pins exact optional peer `0.4.0` (CI ETARGET, two consecutive runs). Restored every non-cross-spawn record byte-identical from the previous commit; the six profiles now differ only in cross-spawn (7.0.6 to 7.1.2, 6.0.6 to 6.0.10). No authoring entrypoint supports version-scoped profile edits; every applied record is verbatim npm-resolved output, no new graph was resolved by hand.
   - [x] Full local `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-ci-sca-gate` passes: 10 lockfiles + 75 catalog profiles, 0 unregistered, 0 errors (unit tests 17/17).
+  - [x] `make test-ci-lockfile-installs ENV=test-sca-cross-spawn` passes 29/29 (frozen-registry, locked-consumer, install-bindings).
+  - [x] Frozen-universe peer repro passes: installing the registry `@sentropic/engram@0.28.0` tarball through the worktree universe (`locked-consumer.mjs`) exits 0 and resolves cross-spawn 7.1.2.
   - [ ] Lot gate:
     - [x] `node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root` passes in Docker (api base/production gate equivalent).
     - [x] `node .security/audit-gate.mjs --omit=dev --workspace sentropic-ui` passes in Docker (ui base gate equivalent).
