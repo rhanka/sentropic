@@ -24,6 +24,7 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - `api/drizzle/meta/_journal.json`
   - `api/tests/unit/invitations-*.test.ts`
   - `api/tests/api/invitations-*.test.ts`
+  - `api/src/app.ts` (mount registration only: import plus one registry entry)
   - `api/src/routes/namespaces/invitations/**`
   - `api/src/routes/namespaces/workspaces/**`
   - `api/src/routes/namespaces/admin-identity.ts`
@@ -141,22 +142,22 @@ Ship the workspace viewer invitation end to end on Sentropic tier so an admin ca
   - [x] RED: concurrent rotate or late retry extends 72h (observed missing `cm-invite-rotation` module).
   - [x] Implement `expiresAt=enqueuedAt+72h` pinned on every rotation; retries at 1, 5, 30, 120 min then every 6 h (pure schedule helper, GREEN).
   - [x] Tests: `api/tests/unit/invitations-rotation.test.ts` (2 passed).
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN; `make typecheck-api lint-api` exit 0 for the A5–A7 tree.
 - [x] **Lot A6 — Invite TEM formatter without data leak**
   - [x] RED: invite TEM formatter leaks data (observed 3 failing: new kinds misrouted to the French magic-link template).
   - [x] Extend `IdentityDeferredMailV1` and `sendCmDeferredMail` with English `invitation`, `invite_approval_needed`, `invite_resume` kinds; verified sender, escaped text/HTML, fixed hosts, UTC; keep existing French templates unchanged (GREEN).
   - [x] Tests: `api/tests/unit/invitations-mail.test.ts` (3 passed).
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-mail.test.ts` GREEN; `make typecheck-api lint-api` pending for the A5–A7 tree.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-mail.test.ts` GREEN (3 passed); `make typecheck-api lint-api` exit 0 for the A5–A7 tree.
 - [x] **Lot A7 — Ambiguous ack never resends revoked generation**
   - [x] RED: ambiguous ack resends a revoked generation (observed missing `rotationDisposition`).
   - [x] Rotate only on transient/ambiguous retry at 1,5,30,120 min; fifth failure revokes open proof and records declined/failed (GREEN).
   - [x] Tests: extend `api/tests/unit/invitations-rotation.test.ts` (3 passed).
-  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN (3 passed); `make typecheck-api lint-api` runs now for the A5–A7 tree.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-rotation.test.ts` GREEN (3 passed); `make typecheck-api lint-api` exit 0 for the A5–A7 tree.
 - [ ] **Lot A8 — Idempotency key and body fingerprint plus supersession**
-  - [ ] RED: changed key/body or supersession races.
-  - [ ] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers.
-  - [ ] Tests: extend `api/tests/api/invitations-idempotency.test.ts`.
-  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency ENV=test-invite-route-a`.
+  - [x] RED: changed key/body or supersession races (observed 404: `POST /api/v1/invitations` unmounted).
+  - [ ] Key receipts by (tier,registry,issuer iss/sub,POST,key) with normalized body hash; same key/body replays 202 free 7 days; changed body `409 idempotency_conflict`; fresh keys supersede held/queued offers. Receipt id doubles as the invitation id for replay.
+  - [ ] Tests: `api/tests/api/invitations-idempotency.test.ts`.
+  - [ ] Lot gate: `make test-api-endpoints SCOPE=tests/api/invitations-idempotency.test.ts` plus typecheck/lint.
 - [ ] **Lot A9 — Quota reservation under parallel issuers**
   - [ ] RED: parallel issuers overspend.
   - [ ] Atomically reserve quota, receipt, offer and outbox; enforce 10/actor/h, 100/registry-workspace/h, 3/actor-recipient/24h.
