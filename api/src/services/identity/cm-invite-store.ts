@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 
+import type { IdentityAccountProfileV1 } from '@sentropic/cluster-mesh';
 import { INVITE_WINDOW_MS } from './cm-invite-rotation';
 import { fingerprintInviteBody } from './cm-invite-idempotency';
 import { reservePlatformQuotas } from './cm-invite-quotas';
@@ -33,6 +34,13 @@ export const decideReceiptOutcome = (
 export interface PlatformIssueStores {
   readonly query: (text: string, values: unknown[]) => Promise<{ rows: Array<Record<string, string>> }>;
   readonly appendAudit: (event: { at: string; kind: string; actorId: string; subjectId: string; detail: string }) => Promise<void>;
+  readonly findAccountByEmail: (email: string) => Promise<{ readonly userId: string; readonly accountStatus: string;
+    readonly globalRole: string } | null>;
+  readonly setAccountStatus: (userId: string, status: 'active', at: string) => Promise<unknown>;
+  readonly setGlobalRole: (userId: string, role: 'guest', at: string) => Promise<unknown>;
+  readonly findProfile: (userId: string) => Promise<IdentityAccountProfileV1 | null>;
+  readonly putProfile: (record: IdentityAccountProfileV1) => Promise<void>;
+  readonly advanceRevision: (userId: string, at: string) => Promise<void>;
 }
 
 export interface PlatformIssueInput {
@@ -134,5 +142,31 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
     [invitationId, now]);
   await stores.appendAudit({ at: now, kind: INVITE_AUDIT_KIND_ISSUED, actorId: input.issuerSub,
     subjectId: invitationId, detail: detailFor(input.clientId) });
+  await approveInviteeAtIssue(stores, { invitationId, issuerSub: input.issuerSub,
+    clientId: input.clientId, email: input.email, nowMs: input.nowMs });
   return { invitationId, status: 'queued', expiresAt };
 }
+
+/** Release A re-cut N24: approval at issue with guest demotion. A pending
+ * verified address is approved as guest on the spot: status, role, approver
+ * and subject revision advance together, one account.approved audit names
+ * inviter, invitation and client, and the invitation records the account as
+ * its consumer. Anything else — no account, unverified, disabled, already
+ * active — is left untouched, and the 202 answer is identical either way. */
+export const approveInviteeAtIssue = async (stores: PlatformIssueStores, input: {
+  readonly invitationId: string; readonly issuerSub: string; readonly clientId: string;
+  readonly email: string; readonly nowMs: number }): Promise<void> => {
+  const account = await stores.findAccountByEmail(input.email);
+  if (!account || account.accountStatus !== 'pending_admin_approval') return;
+  const profile = await stores.findProfile(account.userId);
+  if (!profile || profile.emailVerified !== true) return;
+  const now = new Date(input.nowMs).toISOString();
+  await stores.setAccountStatus(account.userId, 'active', now);
+  await stores.setGlobalRole(account.userId, 'guest', now);
+  await stores.putProfile({ ...profile, approvalDueAt: null, approvedAt: now, approvedByUserId: input.issuerSub });
+  await stores.advanceRevision(account.userId, now);
+  await stores.appendAudit({ at: now, kind: 'account.approved', actorId: input.issuerSub,
+    subjectId: account.userId, detail: JSON.stringify({ invitation: input.invitationId, client: input.clientId }) });
+  await stores.query(`UPDATE public.invite_offers SET consumed_by = $2 WHERE id = $1 AND state = 'queued'`,
+    [input.invitationId, account.userId]);
+};

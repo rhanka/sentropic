@@ -145,6 +145,8 @@ async function handlePostInvitation(c: Context): Promise<Response> {
     const idemKey = parseIdempotencyKey(c.req.header('idempotency-key'));
     const client = (c.get as (key: string) => unknown)('serviceClient') as { clientId: string };
     const result = await withSerializationRetry(() => runCmIdentityWrite(async (tx) => {
+      // The address lock comes first, like account registration takes it.
+      await tx.lockEmail(body.email);
       const { accountId } = await assertPlatformInviterEntitled({
         lockSubject: (id) => tx.lockSubject(id),
         findAccount: (id) => tx.stores.accounts.findAccount(id),
@@ -153,6 +155,12 @@ async function handlePostInvitation(c: Context): Promise<Response> {
       return issuePlatformInvitation({
         query: (text, values) => tx.hostTransaction.query(text, values),
         appendAudit: (event) => tx.stores.audit.append(event),
+        findAccountByEmail: (email) => tx.stores.accounts.findAccountByEmail(email),
+        setAccountStatus: (userId, status, at) => tx.stores.accounts.setAccountStatus(userId, status, at),
+        setGlobalRole: (userId, role, at) => tx.stores.accounts.setGlobalRole(userId, role, at),
+        findProfile: (userId) => tx.custody.profiles.find(userId),
+        putProfile: (record) => tx.custody.profiles.put(record),
+        advanceRevision: (userId, at) => tx.advanceSubjectRevision(userId, at, false),
       }, { issuerIss: issuer, issuerSub: accountId, clientId: client.clientId,
         email: body.email, locale: body.locale, idemKey, nowMs: Date.now() });
     }));

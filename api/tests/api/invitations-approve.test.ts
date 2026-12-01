@@ -88,6 +88,8 @@ describe('N24 approval at issue', () => {
     const sub = await inviter(`owner-approve-${RUN}@example.com`);
     const email = `approve-${RUN}@example.com`;
     await createTestUser({ email, role: 'editor', withWorkspace: false });
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET account_status = 'pending_admin_approval'
+      WHERE user_id = $1`, [(await findCmUserByEmail(email))!.id]);
     const { invitationId, status, body } = await issue(sub, email);
     expect(status).toBe(202);
     expect(body).toEqual({ invitationId, status: 'queued', expiresAt: expect.any(String) });
@@ -110,6 +112,8 @@ describe('N24 approval at issue', () => {
     const email = `unverified-${RUN}@example.com`;
     const pending = await createTestUser({ email, role: 'editor', emailVerified: false, withWorkspace: false });
     owned.push(pending.id);
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET account_status = 'pending_admin_approval'
+      WHERE user_id = $1`, [pending.id]);
     const { invitationId, status } = await issue(sub, email);
     expect(status).toBe(202);
     expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'pending_admin_approval', role: 'editor' });
@@ -130,7 +134,9 @@ describe('N24 approval at issue', () => {
       [pending.id]);
     const { status } = await issue(sub, email);
     expect(status).toBe(202);
-    expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'disabled', role: 'editor' });
+    expect((await cmQuery<{ account_status: string; global_role: string }>(
+      `SELECT account_status, global_role FROM "cm_identity"."identity_user_accounts" WHERE user_id = $1`,
+      [pending.id]))[0]).toMatchObject({ account_status: 'disabled', global_role: 'editor' });
     expect(await kindsFor(pending.id)).toEqual([]);
   });
 
