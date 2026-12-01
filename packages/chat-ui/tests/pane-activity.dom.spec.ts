@@ -12,6 +12,11 @@ const decisions: PaneRow[] = [
   { id: 'dU', title: 'Mull U', impact: 'undetermined', portfolio: 'p', tenantId: 't1', workspaceId: 'w-opendb', agentRef: null },
 ];
 const tracking: PaneRow[] = [{ id: 't1', title: 'Track T', impact: 'awaited', state: 'open', portfolio: 'p', tenantId: 't1', workspaceId: 'w-opendb', agentRef: 'a' }];
+const trackingMixed: PaneRow[] = [
+  ...tracking,
+  { id: 't-done', title: 'Old T', impact: 'awaited', state: 'done', portfolio: 'p', tenantId: 't1', workspaceId: 'w-opendb', agentRef: 'a' },
+  { id: 't-cancel', title: 'Dropped T', impact: 'awaited', state: 'cancelled', portfolio: 'p', tenantId: 't1', workspaceId: 'w-opendb', agentRef: 'a' },
+];
 
 describe('PaneActivity', () => {
   it('binds scope rows with answer and dossier intents, listing unqualified rows', async () => {
@@ -76,6 +81,21 @@ describe('PaneActivity', () => {
     await view.rerender({ ...base, activeTab: 'decisions', decisions: [] });
     await waitFor(() => expect(document.activeElement?.textContent).toBe('Décisions'));
     expect(screen.getByText('Aucune décision')).not.toBeNull();
+  });
+  it('hides done and cancelled tracking under an expandable group', async () => {
+    const base = { scope, scopeLabel: 'opendb', decisions, tracking: trackingMixed, onTabChange: vi.fn(), onAnswer: vi.fn(), onOpenDossier: vi.fn() };
+    render(PaneActivity, { ...base, activeTab: 'tracking' });
+    expect(screen.getByText('Track T')).not.toBeNull();
+    expect(screen.queryByText('Old T')).toBeNull();
+    expect(screen.queryByText('Dropped T')).toBeNull();
+    const toggle = screen.getByRole('button', { name: '2 faits ou annulés' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Old T')).not.toBeNull();
+    expect(screen.getByText('Dropped T')).not.toBeNull();
+    await fireEvent.click(toggle);
+    expect(screen.queryByText('Old T')).toBeNull();
   });
   it('marks the region busy and clears rows while loading', async () => {
     const base = { scope, scopeLabel: 'opendb', decisions, tracking, onTabChange: vi.fn(), onAnswer: vi.fn(), onOpenDossier: vi.fn() };

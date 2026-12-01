@@ -36,7 +36,10 @@ const CUSTOM_CLASS_ALLOWLIST = new Set([
   // scroll regions); sizing lives in the component <style>, never inline.
   'pane',
   'paneActivity',
-  'paneTree'
+  'paneTree',
+  // Owner 01/12: resizable split separator and finished-tracking group hooks.
+  'paneSplit',
+  'paneDone'
 ]);
 
 /** Package hook-class prefixes (semantic hooks for host/theme CSS, never Tailwind). */
