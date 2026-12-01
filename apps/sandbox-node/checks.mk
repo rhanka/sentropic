@@ -50,7 +50,7 @@ check-sandbox-node:
 	  mkdir -p /tmp/qualification/apps/sandbox-node; \
 	  tar -C /source/apps/sandbox-node --exclude=k8s/out -cf - . | tar -xf - -C /tmp/qualification/apps/sandbox-node; \
 	  mkdir -p /tmp/qualification/spec; cp /source/spec/SPEC_EVOL_SANDBOX_NODE.md /tmp/qualification/spec/; \
-	  node /source/scripts/ci/locked-tools.mjs --prefix /tmp/qualification --ignore-scripts --no-audit --no-fund vitest@4.0.18 typescript@5.4.5 @types/node >/dev/null; \
+	  node /source/scripts/ci/locked-tools.mjs --prefix /tmp/qualification --ignore-scripts --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node >/dev/null; \
 	  cd /tmp/qualification/apps/sandbox-node; \
 	  sh -n k8s/start.sh k8s/build-artifact.sh k8s/qualify-restart-mounts.sh k8s/qualify-isolation.sh k8s/qualify-data-plane.sh; \
 	  ../../node_modules/.bin/tsc --project tsconfig.json; \

@@ -15,9 +15,9 @@ Consumer tests still use npm's real install and peer-conflict behavior, install 
 
 This freezes dependency selection and integrity, not registry availability. A locked archive can still be unavailable; the run fails instead of choosing a newer version. Existing image, artifact, SAST and dependency audit gates retain their separate coverage.
 
-The root workspace dependency audit does not itself scan isolated tool and consumer catalogs as installed trees. Those catalogs are a distinct SCA coverage boundary; this guard enforces their version and integrity inputs without granting a scanner exception.
+Every profile in `scripts/ci/tool-locks.json` and `scripts/ci/consumer-locks.json` is audited by `scripts/security/sca-gate.mjs` with `npm audit --package-lock-only --audit-level=high` plus a seeded vulnerable-profile fixture; this guard enforces their version and integrity inputs and the gate fails on any unregistered HIGH/CRITICAL finding.
 
-The open `catalog-sca` gap is tracked in [ci-lockfile-policy.json](ci-lockfile-policy.json), owned by Security maintainers, review_by `2026-12-14T00:00:00Z`. The target scanner is `npm audit --package-lock-only --audit-level=high` per catalog profile. Closure requires CI audit receipts for every profile and a vulnerable regression fixture that fails the gate. This remains distinct from the installation-resolution finding and grants no scanner suppression.
+The former `catalog-sca` gap closed on 2026-11-30 under owner option A: every catalog profile is audited in CI with a blocking vulnerable fixture (the `security-sca-gate` job and the daily schedule), the pins moved to repo-proven semver bumps, and the 10 non-CRITICAL residuals live under component `ci-catalog` in the vulnerability register with review_due `2026-12-14`. This remains distinct from the installation-resolution finding and grants no scanner suppression.
 
 The new guard/lock-authoring targets use their own digest-pinned `CI_LOCKFILE_NODE_IMAGE`; the mock container base is also digest-pinned. The pre-existing shared `LLM_MESH_NODE_IMAGE` tag is dated debt under `shared-node-tag`, owner CI maintainers, review_by `2026-12-30T00:00:00Z`. Migrating it requires coordinating IdP's explicit digest and a new immutable L5 build-input identity; no retained fingerprint is bypassed or rewritten here.
 

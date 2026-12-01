@@ -158,19 +158,20 @@ test('should install the locked transitive version even when upstream publishes 
   }
 });
 
-test('should keep reviewed exemptions and the catalog SCA gap owned and unexpired', () => {
+test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['candidate-archives', 'catalog-sca', 'shared-node-tag']) {
+  for (const id of ['candidate-archives', 'shared-node-tag']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
     assert.ok(Date.parse(entry.review_by) > Date.now(), `${id} review expired`);
     assert.ok(entry.scope && entry.removal_trigger, `${id} bounded scope and removal trigger`);
   }
-  assert.equal(policy['catalog-sca'].status, 'open');
-  assert.equal(policy['catalog-sca'].target_scanner, 'npm audit --package-lock-only --audit-level=high');
+  // catalog-sca closed under owner option A (every catalog profile is audited by
+  // the SCA gate with a blocking vulnerable fixture); it must stay absent.
   // BRLOCK-EX1 was removed after PR 846 merged; it must stay absent from the policy.
+  assert.equal(policy['catalog-sca'], undefined, 'catalog-sca removed under owner option A');
   assert.equal(policy['BRLOCK-EX1'], undefined, 'BRLOCK-EX1 removed after PR 846 merged');
 });
 
@@ -366,6 +367,63 @@ test('should renew catalogs with lock-only, script-safe and offline flags', asyn
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('should select catalog renewal profiles with repeatable --profile flags', async () => {
+  const { parseProfileArgs, selectProfiles } = await import('./lock-authoring.mjs');
+  const entries = [
+    { catalog: 'tool-locks.json', key: 'npm@11.16.0' },
+    { catalog: 'tool-locks.json', key: '@types/node hono@4.10.7 typescript@5.4.5' },
+    { catalog: 'consumer-locks.json', key: '@sentropic/auth-hono@0.15.0' },
+  ];
+  assert.deepEqual(parseProfileArgs(['--write-locks', '--profile', 'hono@4.10.7', '--profile=sdk@1.32.1']),
+    ['hono@4.10.7', 'sdk@1.32.1']);
+  assert.deepEqual(parseProfileArgs(['--write-locks']), []);
+  assert.deepEqual(selectProfiles(entries, []).map((e) => e.key),
+    ['npm@11.16.0', '@types/node hono@4.10.7 typescript@5.4.5', '@sentropic/auth-hono@0.15.0']);
+  assert.deepEqual(selectProfiles(entries, ['npm@11.16.0']).map((e) => e.key), ['npm@11.16.0']);
+  assert.deepEqual(selectProfiles(entries, ['hono@4.10.7']).map((e) => e.key),
+    ['@types/node hono@4.10.7 typescript@5.4.5']);
+  assert.deepEqual(selectProfiles(entries, ['consumer-locks.json:@sentropic/auth-hono@0.15.0']).map((e) => e.key),
+    ['@sentropic/auth-hono@0.15.0']);
+  assert.deepEqual(selectProfiles(entries, ['hono@4.10.7', '@types/node hono@4.10.7 typescript@5.4.5']).map((e) => e.key),
+    ['@types/node hono@4.10.7 typescript@5.4.5']);
+  assert.throws(() => selectProfiles(entries, ['vitest@9.9.9']), /No committed tool profile/);
+});
+
+test('should parse repeatable --profile flags on renew-catalog', async () => {
+  const { parseAuthoringArgv } = await import('./lock-authoring.mjs');
+  const parsed = parseAuthoringArgv(['--write-locks', 'renew-catalog', '--profile', 'hono@4.10.7', '--profile=sdk@1.32.1']);
+  assert.deepEqual(parsed.profiles, ['hono@4.10.7', 'sdk@1.32.1']);
+  assert.equal(parseAuthoringArgv(['--write-locks', 'renew-catalog']).profiles.length, 0);
+});
+
+test('should renew only selected profiles and rewrite only touched catalogs', async () => {
+  const { renewCatalogs } = await import('./lock-authoring.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-profiles-'));
+  try {
+    const write = (name, doc) => fs.writeFileSync(path.join(dir, name), JSON.stringify(doc));
+    write('tool-locks.json', { 'a@1.0.0': { manifest: { dependencies: { a: '1.0.0' } }, lock: {} } });
+    write('consumer-locks.json', { 'b@2.0.0': { manifest: { dependencies: { b: '2.0.0' } }, lock: {} } });
+    const calls = [];
+    renewCatalogs({
+      writeLocks: true,
+      catalogDir: dir,
+      profiles: ['a@1.0.0'],
+      env: {},
+      run: (args) => {
+        calls.push(args);
+        const prefix = args[args.indexOf('--prefix') + 1];
+        fs.writeFileSync(path.join(prefix, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+        return { status: 0 };
+      },
+    });
+    assert.equal(calls.length, 1);
+    const toolDoc = JSON.parse(fs.readFileSync(path.join(dir, 'tool-locks.json')));
+    assert.deepEqual(toolDoc['a@1.0.0'].lock, { lockfileVersion: 3, packages: {} });
+    const consumerText = fs.readFileSync(path.join(dir, 'consumer-locks.json'), 'utf8');
+    assert.equal(consumerText, JSON.stringify({ 'b@2.0.0': { manifest: { dependencies: { b: '2.0.0' } }, lock: {} } }));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('should refuse CI and require explicit --write-locks in the guarded authoring command', async () => {
   const authoring = await import('./lock-authoring.mjs');
   const calls = [];
@@ -382,4 +440,20 @@ test('should refuse CI and require explicit --write-locks in the guarded authori
   authoring.addDependency({ prefix: '/tmp/p', specs: ['left-pad@1.3.0'] }, { run, env: {}, writeLocks: true });
   assert.ok(calls[0].includes('left-pad@1.3.0'));
   assert.ok(!calls[0].includes('--package-lock-only'), 'dependency install writes node_modules too');
+});
+
+test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane', () => {
+  const root = new URL('../../', import.meta.url);
+  const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
+  const vite8 = Object.entries(tools).filter(([, profile]) => profile.manifest?.dependencies?.vite === '8.0.16');
+  assert.equal(vite8.length, 2, 'exactly two vite 8 DOM profiles');
+  const pins = new Set();
+  for (const [key, profile] of vite8) {
+    const pinned = profile.manifest?.dependencies?.esbuild;
+    assert.ok(pinned && /^\d+\.\d+\.\d+$/.test(pinned), `${key}: direct esbuild pin`);
+    pins.add(pinned);
+    assert.equal(profile.lock?.packages?.['node_modules/esbuild']?.version, pinned,
+      `${key}: top-level esbuild lock matches the pin`);
+  }
+  assert.equal(pins.size, 1, 'single esbuild pin across vite 8 profiles');
 });
