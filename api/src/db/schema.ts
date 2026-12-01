@@ -193,21 +193,17 @@ export const inviteOffers = pgTable('invite_offers', {
 
 // Release A re-cut N2 (BR02-EX1): claims and browser transactions dropped;
 // nothing is held and no pre-cookie exists.
-// Release A lot A3: idempotency receipts keyed by
-// (tier,registry,issuer iss/sub,POST key) and quota counters per scope.
+// Release A re-cut N8 (BR02-EX1): receipts keyed to their invitation; the
+// replay is rebuilt from the invitation row, never stored.
 export const inviteReceipts = pgTable('invite_receipts', {
-  id: text('id').primaryKey(),
-  tier: text('tier').notNull(),
-  registry: text('registry').notNull(),
+  offerId: text('offer_id').primaryKey().references(() => inviteOffers.id, { onDelete: 'cascade' }),
   issuerIss: text('issuer_iss').notNull(),
   issuerSub: text('issuer_sub').notNull(),
   idemKey: text('idem_key').notNull(),
   bodyHash: text('body_hash').notNull(),
-  status: text('status').notNull(),
   decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
-  // The unique form is enforced by migration 0051; drizzle keeps the plain index.
-  keyIdx: index('invite_receipts_key_idx').on(table.tier, table.registry, table.issuerIss, table.issuerSub, table.idemKey),
+  inviterKeyIdx: index('invite_receipts_inviter_key_idx').on(table.issuerIss, table.issuerSub, table.idemKey),
 }));
 
 export const inviteLimits = pgTable('invite_limits', {
