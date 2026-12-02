@@ -15,8 +15,9 @@ import type { AtomicUnit } from '../storage/atomic.js';
 import { MEMORY_DESCRIPTOR } from './manifest.js';
 import { MEMORY_PG_QUERIES } from './postgres-queries.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
-import { projectMemoryPgEffects, validateMemoryPgEffects } from './projection.js';
+import { memoryPgMap, parseMemoryMetamodelRecordKey, projectMemoryPgEffects, validateMemoryPgEffects } from './projection.js';
 import type { PgRegisteredProjection } from '../storage/postgres/protocol.js';
+import type { PgRecordRef } from '../storage/postgres/effects.js';
 import {
   isMemoryAdmissionOutcome,
   isMemoryCaptureProof,
@@ -134,11 +135,70 @@ export const validateMemoryEffects = async (
   }
 };
 
+/**
+ * Track-lineage overwrite witness (§5.3): a record whose metamodel key
+ * carries the `track` lineage may only be overwritten with its authority
+ * witness — a `trackControlled` value embedding the `sentropic.track`
+ * mandate that carries the `track:control` right and names the incumbent
+ * content hash as its expected revision. Structural check only: mandate
+ * signature verification is row 20 (6A-S1b) and is not pre-empted here.
+ * Identical replays (same bytes, same hash) bypass the witness.
+ */
+export const assertMemoryTrackOverwrite = async (
+  records: ReadonlyArray<{
+    readonly key: string;
+    readonly value: { readonly data: string };
+    readonly contentHash: string;
+  }>,
+  resolveIncumbentContentHash: (key: string) => Promise<string | null>,
+): Promise<void> => {
+  for (const record of records) {
+    if (parseMemoryMetamodelRecordKey(record.key)?.lineage !== 'track') continue;
+    const incumbent = await resolveIncumbentContentHash(record.key);
+    if (incumbent === null || incumbent === record.contentHash) continue;
+    let value: unknown = null;
+    try { value = JSON.parse(record.value.data); } catch { value = null; }
+    const candidate = (value ?? {}) as Record<string, unknown>;
+    const control = candidate['trackControl'] as Record<string, unknown> | undefined;
+    const mandate = control?.['mandate'] as Record<string, unknown> | undefined;
+    const rights = (mandate?.['body'] as Record<string, unknown> | undefined)?.['rights'];
+    const signatures = mandate?.['signatures'];
+    if (
+      candidate['trackControlled'] !== true ||
+      typeof control !== 'object' || control === null ||
+      typeof mandate !== 'object' || mandate === null ||
+      mandate['protocol'] !== 'sentropic.h2a' ||
+      mandate['artifactKind'] !== 'MANDATE' ||
+      !Array.isArray(rights) || !rights.includes('track:control') ||
+      !Array.isArray(signatures) || signatures.length === 0 ||
+      control['expectedRevisionDigestSha256'] !== incumbent
+    ) {
+      throw new StorageDeniedError('track-lineage overwrite requires its authority witness');
+    }
+  }
+};
+
+/**
+ * Registration-time effects validation: the track-overwrite guard reads
+ * incumbents through the kernel session (earlier contributions of the unit
+ * are visible), then the shared row-19 validator runs. Conflicting rewrites
+ * are refused earlier by the kernel's immutable-record check, so the neutral
+ * handle enforces this same guard pre-kernel (neutral-handle.ts); this
+ * wrapper is the registration-layer backstop for direct kernel paths.
+ */
+export const validateMemoryPgEffectsWithTrackGuard: PgRegisteredProjection = async (effects, context) => {
+  await assertMemoryTrackOverwrite(effects.records, async (key) => {
+    const incumbent = await memoryPgMap<PgRecordRef>(context, context.root, 'record', key);
+    return incumbent?.contentHash ?? null;
+  });
+  await validateMemoryPgEffects(effects, context);
+};
+
 export const createMemoryPostgresRegistration = async (): Promise<MemoryPostgresRegistration> =>
   Object.freeze({
     assets: await loadPgAssets({ memory: true }),
     descriptor: MEMORY_DESCRIPTOR,
-    validateEffects: validateMemoryPgEffects,
+    validateEffects: validateMemoryPgEffectsWithTrackGuard,
     projection: projectMemoryPgEffects,
     queries: MEMORY_PG_QUERIES,
     limits: MEMORY_STORAGE_LIMITS,
