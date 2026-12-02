@@ -4,8 +4,9 @@ import { Hono, type Context, type MiddlewareHandler, type Next } from 'hono';
 import { parseInviteProductBindings } from '../services/identity/cm-invite-bindings';
 import { assertPlatformInviterEntitled } from '../services/identity/cm-invite-authority';
 import { issuePlatformInvitation } from '../services/identity/cm-invite-store';
-import { readPlatformInvitation } from '../services/identity/cm-invite-status';
-import { revokePlatformInvitation } from '../services/identity/cm-invite-revoke';
+import { INVITE_READ_MINUTE_CAP, readPlatformInvitation } from '../services/identity/cm-invite-status';
+import { INVITE_REVOKE_HOUR_CAP, revokePlatformInvitation } from '../services/identity/cm-invite-revoke';
+import { reserveInviteQuota } from '../services/identity/cm-invite-quotas';
 import { InviteHttpError, parseIdempotencyKey, parseInviteBody } from '../services/identity/cm-invite-validation';
 import { runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
 import { getSentropicOAuthPorts, resolveOAuthServiceIssuer, resolveOAuthServiceResource } from './auth/oauth';
@@ -95,11 +96,19 @@ async function handleDeleteInvitation(c: Context): Promise<Response> {
       return c.json({ error: { code: 'invalid_request' } }, 400, { 'Cache-Control': 'no-store' });
     }
     const client = (c.get as (key: string) => unknown)('serviceClient') as { clientId: string };
+    const nowMs = Date.now();
+    const hourStart = Math.floor(nowMs / 3_600_000) * 3_600_000;
+    // The revoke quota commits before the outcome is known, so a 404 or 409
+    // still counts the attempt instead of rolling the reservation back.
+    await withSerializationRetry(() => runCmIdentityWrite((tx) =>
+      reserveInviteQuota((text, values) => tx.hostTransaction.query(text, values),
+        `client-revoke:${client.clientId}:${hourStart}`,
+        hourStart, hourStart + 3_600_000, INVITE_REVOKE_HOUR_CAP, nowMs)));
     await withSerializationRetry(() => runCmIdentityWrite(async (tx) =>
       revokePlatformInvitation({
         query: (text, values) => tx.hostTransaction.query(text, values),
         appendAudit: (event) => tx.stores.audit.append(event),
-      }, { invitationId, clientId: client.clientId, nowMs: Date.now() })));
+      }, { invitationId, clientId: client.clientId, nowMs })));
     return c.body(null, 204, { 'Cache-Control': 'no-store' });
   } catch (error) {
     return inviteErrorResponse(c, error);
@@ -128,10 +137,18 @@ async function handleGetInvitation(c: Context): Promise<Response> {
       return c.json({ error: { code: 'not_found' } }, 404, { 'Cache-Control': 'no-store' });
     }
     const client = (c.get as (key: string) => unknown)('serviceClient') as { clientId: string };
+    const nowMs = Date.now();
+    const minuteStart = Math.floor(nowMs / 60_000) * 60_000;
+    // The read quota commits before the outcome is known, so a 404 still
+    // counts the attempt instead of rolling the reservation back.
+    await withSerializationRetry(() => runCmIdentityWrite((tx) =>
+      reserveInviteQuota((text, values) => tx.hostTransaction.query(text, values),
+        `client-read:${client.clientId}:${minuteStart}`,
+        minuteStart, minuteStart + 60_000, INVITE_READ_MINUTE_CAP, nowMs)));
     const result = await withSerializationRetry(() => runCmIdentityWrite(async (tx) =>
       readPlatformInvitation({
         query: (text, values) => tx.hostTransaction.query(text, values),
-      }, { invitationId, clientId: client.clientId, nowMs: Date.now() })));
+      }, { invitationId, clientId: client.clientId, nowMs })));
     return c.json(result, 200, { 'Cache-Control': 'no-store' });
   } catch (error) {
     return inviteErrorResponse(c, error);

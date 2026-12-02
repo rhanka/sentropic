@@ -99,12 +99,16 @@ describe('N17 platform invitation revoke', () => {
 
   it('RED: foreign and unknown ids still consume the revoke quota', async () => {
     const invitationId = await issue('counted');
-    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-revoke:${CLIENT}:%`]);
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key LIKE $1`, ['client-revoke:%']);
     expect((await revoke(invitationId, otherToken)).status).toBe(404);
     expect((await revoke(randomUUID(), token)).status).toBe(404);
-    const rows = await cmQuery<{ count: number }>(
-      `SELECT count FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-revoke:${CLIENT}:%`]);
-    expect(rows.reduce((sum, row) => sum + Number(row.count), 0)).toBe(2);
+    // Each attempt counts under its own client's bucket: the foreign probe
+    // under the probing client, the unknown id under the issuing client.
+    const sumFor = async (client: string): Promise<number> => (await cmQuery<{ count: number }>(
+      `SELECT count FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-revoke:${client}:%`]))
+      .reduce((sum, row) => sum + Number(row.count), 0);
+    expect(await sumFor(OTHER)).toBe(1);
+    expect(await sumFor(CLIENT)).toBe(1);
   });
   it('RED: revoking a granted invitation answers 409 and keeps it granted', async () => {
     const invitationId = await issue('c');

@@ -92,12 +92,16 @@ describe('N16 platform invitation status', () => {
 
   it('RED: foreign and unknown ids still consume the read quota', async () => {
     const invitationId = await issue();
-    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-read:${CLIENT}:%`]);
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key LIKE $1`, ['client-read:%']);
     expect((await get(invitationId, otherToken)).status).toBe(404);
     expect((await get(randomUUID(), token)).status).toBe(404);
-    const rows = await cmQuery<{ count: number }>(
-      `SELECT count FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-read:${CLIENT}:%`]);
-    expect(rows.reduce((sum, row) => sum + Number(row.count), 0)).toBe(2);
+    // Each attempt counts under its own client's bucket: the foreign probe
+    // under the probing client, the unknown id under the issuing client.
+    const sumFor = async (client: string): Promise<number> => (await cmQuery<{ count: number }>(
+      `SELECT count FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-read:${client}:%`]))
+      .reduce((sum, row) => sum + Number(row.count), 0);
+    expect(await sumFor(OTHER)).toBe(1);
+    expect(await sumFor(CLIENT)).toBe(1);
   });
   it('RED: a queued invitation past its expiry reads expired', async () => {
     const invitationId = await issue();
