@@ -214,4 +214,31 @@ describe('N18 fenced invitation mail delivery', () => {
     expect(await runInviteRetentionSweep({ nowMs: Date.now() })).toEqual({ invitations: 0, quotas: 1 });
     expect(await cmQuery(`SELECT scope_key FROM public.invite_limits WHERE scope_key = 'retention-old'`)).toEqual([]);
   });
+
+  it('RED: the fifth failure stops the job and declines the invitation', async () => {
+    const id = await enqueue('fifth', ANCIENT);
+    await cmQuery(`UPDATE public.invite_outbox SET attempts = 4 WHERE offer_id = $1`, [id]);
+    const claim = (await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
+    expect(claim).not.toBeNull();
+    await recordInviteSendResult({ workerId: 'retrying', claim, ok: false, nowMs: Date.now() });
+    expect(await outboxOf(id)).toMatchObject({ state: 'failed', attempts: 5 });
+    expect((await cmQuery<{ state: string }>(
+      `SELECT state FROM public.invite_offers WHERE id = $1`, [id]))[0]?.state).toBe('declined');
+    const kinds = await kindsFor(id);
+    expect(kinds).toHaveLength(2);
+    expect(kinds).toEqual(expect.arrayContaining(['invitation.failed', 'invitation.declined']));
+  });
+
+  it('RED: a retry that would cross expiry fails the job without declining', async () => {
+    const id = await enqueue('crossing', ANCIENT);
+    await cmQuery(`UPDATE public.invite_offers SET expires_at = $2 WHERE id = $1`,
+      [id, new Date(Date.now() + 45_000).toISOString()]);
+    const claim = (await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
+    expect(claim).not.toBeNull();
+    await recordInviteSendResult({ workerId: 'retrying', claim, ok: false, nowMs: Date.now() });
+    expect(await outboxOf(id)).toMatchObject({ state: 'failed' });
+    expect((await cmQuery<{ state: string }>(
+      `SELECT state FROM public.invite_offers WHERE id = $1`, [id]))[0]?.state).toBe('queued');
+    expect(await kindsFor(id)).toEqual(['invitation.failed']);
+  });
 });
