@@ -153,7 +153,7 @@ export const validateMemoryEffects = async (
 export const assertMemoryTrackOverwrite = async (
   records: ReadonlyArray<{
     readonly key: string;
-    readonly value: { readonly data: string };
+    readonly bytes: { readonly data: string };
     readonly contentHash: string;
   }>,
   resolveIncumbentContentHash: (key: string) => Promise<string | null>,
@@ -163,7 +163,7 @@ export const assertMemoryTrackOverwrite = async (
     const incumbent = await resolveIncumbentContentHash(record.key);
     if (incumbent === null || incumbent === record.contentHash) continue;
     let value: unknown = null;
-    try { value = JSON.parse(record.value.data); } catch { value = null; }
+    try { value = JSON.parse(record.bytes.data); } catch { value = null; }
     const candidate = (value ?? {}) as Record<string, unknown>;
     const control = candidate['trackControl'] as Record<string, unknown> | undefined;
     const mandate = control?.['mandate'] as Record<string, unknown> | undefined;
