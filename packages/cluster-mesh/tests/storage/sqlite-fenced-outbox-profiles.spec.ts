@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
-import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
+import { createSqliteKernel, sqliteProfileClaims, type SqliteKernel } from '../../src/storage/sqlite/index.js';
+import { pgProfileClaims } from '../../src/storage/postgres/profiles.js';
 import { isStorageModuleId } from '../../src/storage/contracts.js';
 import { CanonicalOwnershipError } from '../../src/storage/instance-ownership.js';
 import { StorageInvalidCommandError, UnsupportedProfileError } from '../../src/storage/errors.js';
@@ -279,6 +280,56 @@ describe('SqliteKernel fenced writers, boundaries and outbox', () => {
         await assert.rejects(bound.declareCoverage('row18-parent', 'row18-child'), refused('visibility-barriers-v1'), `${moduleId} refuses barrier coverage`);
         await assert.rejects(bound.configureLifecycle(undefined), refused('purge-jobs-v1'), `${moduleId} refuses purge lifecycle configuration`);
         await assert.rejects(bound.completePurge('row18-intent'), refused('purge-jobs-v1'), `${moduleId} refuses purge completion`);
+      }
+    } finally {
+      for (const kernel of kernels.values()) {
+        try { kernel.close(); } catch { /* already closed */ }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('SqliteKernel advertises owner-session claims that diverge from the durable postgres digests', () => {
+    const session = new Map(sqliteProfileClaims('session-db', true).map((claim) => [claim.profile as string, claim.digest]));
+    const durable = new Map(pgProfileClaims('session-db', true).map((claim) => [claim.profile as string, claim.digest]));
+    for (const profile of TRIO) {
+      assert.ok(session.has(profile), `session-db advertises ${profile} on sqlite`);
+      assert.ok(durable.has(profile), `session-db advertises ${profile} on postgres`);
+      assert.notEqual(session.get(profile), durable.get(profile), `${profile} carries a digest distinct from the durable postgres claim`);
+    }
+  });
+
+  it('SqliteKernel contains poison, refuses unknown manifests and serves bound handles', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-sqlite-row18-poison-'));
+    const kernels = new Map<string, SqliteKernel>();
+    try {
+      for (const moduleId of MODULES) {
+        const kernel = createSqliteKernel({
+          path: join(dir, `${moduleId}.db`), moduleId, cursorSecret: 'row18-secret', incarnation: `row18-${moduleId}`,
+        });
+        kernels.set(moduleId, kernel);
+        const bound = kernel.bindNew(grant(moduleId)) as unknown as Row18Bound;
+        await bound.appendChain('b1', { id: 'e1', bytes: '{"n":1}', hash: 'hash-e-1' }, { kind: 'absent', allocation: '0' });
+        await bound.appendChain('b1', { id: 'e2', bytes: '{"n":2}', hash: 'hash-e-2' }, { kind: 'head', hash: 'hash-e-1' });
+        const fence = await bound.journalFence();
+        const journal = await bound.journalRead('c1', 0, 10);
+        const failed = journal.events[0]!.eventId;
+        await bound.journalMarkPoison('c1', failed, 'row18 poison probe');
+        const stalled = await bound.journalInspect('c1');
+        assert.equal(stalled.status, 'stalled', `${moduleId} stalls the poisoned consumer`);
+        assert.equal(stalled.failedEvent, failed);
+        await assert.rejects(bound.journalCheckpoint('c1', 0, 1, fence), /checkpoint exceeds delivered running progress/, `${moduleId} refuses a checkpoint while stalled`);
+        await bound.journalRetry('c1', failed, fence);
+        assert.equal((await bound.journalInspect('c1')).status, 'running');
+        await assert.rejects(bound.journalCheckpoint('c1', 0, 1, fence), /poison requires authorized redelivery/, `${moduleId} refuses an unauthorized poison checkpoint`);
+        await bound.journalRead('c1', 0, 10);
+        await bound.journalCheckpoint('c1', 0, 1, fence);
+        const cleared = await bound.journalInspect('c1');
+        assert.deepEqual([cleared.status, cleared.failedEvent, cleared.cursor], ['running', null, 1], `${moduleId} clears the authorized poison`);
+        await assert.rejects(bound.verifyManifest('row18-unknown-manifest'), /unknown retained storage manifest/, `${moduleId} refuses an unknown manifest digest`);
+        const primary = kernel.bind(grant(moduleId)) as unknown as Row18Bound;
+        await primary.appendChain('b2', { id: 'f1', bytes: '{"n":1}', hash: 'hash-f-1' }, { kind: 'absent', allocation: '0' });
+        assert.equal(await primary.readHead('b2'), 'hash-f-1', `${moduleId} serves a bound handle through bind()`);
       }
     } finally {
       for (const kernel of kernels.values()) {
