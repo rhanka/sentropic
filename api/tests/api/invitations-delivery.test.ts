@@ -217,6 +217,19 @@ describe('N18 fenced invitation mail delivery', () => {
     expect(await cmQuery(`SELECT scope_key FROM public.invite_limits WHERE scope_key = 'retention-old'`)).toEqual([]);
   });
 
+  it('RED: a settled-at-claim job does not end the tick early', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(
+      { emails: [{ message_id: 'mid-1' }] }), { status: 200 }));
+    const expired = await enqueue('settled-first', ANCIENT);
+    await cmQuery(`UPDATE public.invite_offers SET enqueued_at = now() - make_interval(hours => 73),
+      expires_at = now() - make_interval(hours => 1) WHERE id = $1`, [expired]);
+    const live = await enqueue('settled-second', '2020-01-01T00:00:01.000Z');
+    const tick = await runInviteDeliveryTick({ limit: 2 });
+    expect(tick.sent).toBe(1);
+    expect(await outboxOf(expired)).toMatchObject({ state: 'cancelled' });
+    expect(await outboxOf(live)).toMatchObject({ state: 'sent' });
+  });
+
   it('RED: the fifth failure stops the job and declines the invitation', async () => {
     const id = await enqueue('fifth', ANCIENT);
     await cmQuery(`UPDATE public.invite_outbox SET attempts = 4 WHERE offer_id = $1`, [id]);
