@@ -35,10 +35,15 @@ export interface InviteJobClaim {
   readonly expiresAtMs: number; readonly clientId: string; readonly issuerSub: string;
 }
 
+/** A claim outcome: a job to send, a job settled at claim time, or no due
+ * job left. Settled-at-claim and empty share no signal, so the tick can keep
+ * draining after a settled job instead of stopping early. */
+export type InviteJobClaimOutcome = InviteJobClaim | { readonly settled: true } | null;
+
 /** Claims one due job: pending, due, lease absent or lapsed. Taking over a
  * lapsed claim costs one attempt; the fifth failure settles at once. */
 export const claimDueInviteJob = async (input: { readonly workerId: string; readonly nowMs: number }):
-  Promise<InviteJobClaim | null> =>
+  Promise<InviteJobClaimOutcome> =>
   withSerializationRetry(() => runCmIdentityWrite(async (tx) => {
     const query = ((text: string, values: unknown[]) =>
       tx.hostTransaction.query(text, values)) as InviteQuotaQuery;
@@ -64,7 +69,7 @@ export const claimDueInviteJob = async (input: { readonly workerId: string; read
     if (!invitation) throw new Error('identity_invitation_missing');
     const settled = await settleUnsentInvitation({ query, appendAudit }, tx, String(job.offer_id), invitation,
       String(job.claim_owner), Number(job.claim_version), input.nowMs);
-    if (settled) return null;
+    if (settled) return { settled: true as const };
     const attempts = Number(job.attempts);
     // A takeover that reaches five failures stops for max attempts, the same
     // fifth-failure row the disposition returns; expiry was already cancelled
@@ -72,7 +77,7 @@ export const claimDueInviteJob = async (input: { readonly workerId: string; read
     if (attempts >= 5) {
       await settleInviteJob({ query, appendAudit }, String(job.offer_id), String(invitation.issuer_sub),
         String(invitation.client), input.workerId, Number(job.claim_version), attempts, input.nowMs);
-      return null;
+      return { settled: true as const };
     }
     return { offerId: String(job.offer_id), claimOwner: String(job.claim_owner),
       claimVersion: Number(job.claim_version), attempts, email: String(invitation.email),
@@ -281,6 +286,9 @@ export const runInviteDeliveryTick = async (options?: { readonly deadlineMs?: nu
   for (let i = 0; i < limit; i += 1) {
     const claim = await claimDueInviteJob({ workerId: tickWorkerId, nowMs: Date.now() });
     if (!claim) break;
+    // A settled job consumed this iteration without sending: keep draining
+    // the tick instead of mistaking it for an empty queue.
+    if ('settled' in claim) continue;
     claimed += 1;
     try {
       await sendClaimedInvitation(claim, deadlineMs);
