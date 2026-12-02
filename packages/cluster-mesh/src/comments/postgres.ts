@@ -35,6 +35,7 @@ export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
     'comments-authority-1',
     'comments-lifecycle-evidence-1',
     'comments-review-evidence-1',
+    'comments-by-thread-1',
   ]),
   requiredProfiles: Object.freeze([
     'atomic-units-v1',

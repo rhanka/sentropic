@@ -5,7 +5,9 @@
 - Comments listings CA0 (comments track review pending): `listByResource` and
   `listThreadComments` module services with `GET /threads/by-resource` and
   `GET /threads/:id/comments` canonical routes; new `by-thread` registered query
-  over the comment header links; each listing authorizes `read` on the target
+  over the comment header links, backed by the `comments_by_thread` index on
+  `(scope_key, (links->>'threadId'))` (new `007-by-thread` storage asset);
+  each listing authorizes `read` on the target
   before the query and returns authorized module records.
 - Module catalogue admits the 0.28.x comments leaf (`>=0.21.0 <0.29.0`).
 
