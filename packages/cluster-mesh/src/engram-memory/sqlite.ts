@@ -315,6 +315,156 @@ export interface MemorySqliteNeutralAssembly {
   readonly close: () => void;
 }
 
+/** Row 19b durable workflow machine (crash recovery, single-use elicitation). One state machine, two bindings. */
+export type MemoryWorkflowPreimage = Record<string, unknown>;
+export type MemoryWorkflowLookupKey = Record<string, unknown>;
+export type MemoryWorkflowSession = Record<string, unknown>;
+
+export interface MemoryWorkflowReservation {
+  readonly lookup_key: unknown;
+  readonly preimage: unknown;
+  readonly operation_digest: string;
+  readonly policy_versions: unknown;
+  readonly execution_generation: string;
+  readonly recovery_state:
+    | 'pending_confirmation'
+    | 'authorized_uncommitted'
+    | 'executing_unknown_outcome'
+    | 'canonical_committed_receipt'
+    | 'completed_response';
+  readonly confirmation_ref?: string;
+  readonly canonical_replay_ref?: string;
+  readonly stored_output?: unknown;
+}
+
+export type MemoryWorkflowReservationResult =
+  | { readonly ok: true; readonly value: MemoryWorkflowReservation }
+  | { readonly ok: false; readonly error_code: 'NOT_FOUND' | 'INVALID_SCHEMA' | 'MUTATION_OUTCOME_UNKNOWN'; readonly message: string };
+
+export type MemoryWorkflowProjector = (preimage: MemoryWorkflowPreimage) =>
+  | { readonly ok: true; readonly value: { readonly operation_digest: string; readonly policy_versions: unknown } }
+  | { readonly ok: false; readonly error_code: string; readonly message?: string };
+
+export interface MemoryWorkflowReservationPort {
+  readonly reserveOrLoad: (lookupKey: MemoryWorkflowLookupKey, preimage: MemoryWorkflowPreimage) => Promise<MemoryWorkflowReservationResult>;
+  readonly attachConfirmation: (reservationRef: string, confirmationRef: string, operationDigest: string, session: MemoryWorkflowSession) => Promise<MemoryWorkflowReservationResult>;
+  readonly claimFencedExecution: (reservationRef: string, executionGeneration: string) => Promise<MemoryWorkflowReservationResult>;
+  readonly reconcileCanonicalOutcome: (reservationRef: string, canonicalReplayRef: string) => Promise<MemoryWorkflowReservationResult>;
+  readonly recordCompletion: (reservationRef: string, storedOutput: unknown) => Promise<MemoryWorkflowReservationResult>;
+}
+
+export interface MemoryWorkflowStoreSession {
+  readonly execute: (statement: { readonly text: string; readonly values: readonly unknown[] }) => Promise<{ readonly rows: readonly Record<string, unknown>[] }>;
+}
+
+const workflowOk = (value: MemoryWorkflowReservation): MemoryWorkflowReservationResult => ({ ok: true, value });
+const workflowFail = (error_code: 'NOT_FOUND' | 'INVALID_SCHEMA' | 'MUTATION_OUTCOME_UNKNOWN', message: string): MemoryWorkflowReservationResult =>
+  ({ ok: false, error_code, message });
+
+const PENDING_TOOLS = ['engram_memory_withdraw', 'engram_memory_forget'];
+
+export const createMemoryWorkflowReservationPort = (input: {
+  readonly transact: <T>(operation: (session: MemoryWorkflowStoreSession) => Promise<T>) => Promise<T>;
+  readonly project: MemoryWorkflowProjector;
+  readonly reservationsTable: string;
+  readonly confirmationsTable: string;
+}): MemoryWorkflowReservationPort => {
+  const { transact, project, reservationsTable, confirmationsTable } = input;
+  const readEntry = async (session: MemoryWorkflowStoreSession, ref: string): Promise<MemoryWorkflowReservation | null> => {
+    const row = (await session.execute({
+      text: `SELECT entry FROM ${reservationsTable} WHERE ref = $1`, values: [ref],
+    })).rows[0];
+    return row ? (JSON.parse(String(row['entry'])) as MemoryWorkflowReservation) : null;
+  };
+  return {
+    reserveOrLoad: (lookupKey, preimage) => transact(async (session) => {
+      const projected = project(preimage);
+      if (!projected.ok) return workflowFail('INVALID_SCHEMA', 'workflow projection refused the preimage');
+      const reservationRef = String(preimage['reservation_ref'] ?? '');
+      if (!reservationRef) return workflowFail('INVALID_SCHEMA', 'workflow preimage requires a reservation ref');
+      const toolName = String(preimage['tool_name'] ?? '');
+      const entry: MemoryWorkflowReservation = {
+        lookup_key: lookupKey, preimage,
+        operation_digest: projected.value.operation_digest, policy_versions: projected.value.policy_versions,
+        execution_generation: '0',
+        recovery_state: PENDING_TOOLS.includes(toolName) ? 'pending_confirmation' : 'authorized_uncommitted',
+      };
+      const key = JSON.stringify(lookupKey);
+      await session.execute({
+        text: `INSERT INTO ${reservationsTable}(ref, lookup_key, entry) VALUES($1, $2, $3) ON CONFLICT DO NOTHING`,
+        values: [reservationRef, key, JSON.stringify(entry)],
+      });
+      const stored = (await session.execute({
+        text: `SELECT entry FROM ${reservationsTable} WHERE lookup_key = $1`, values: [key],
+      })).rows[0];
+      if (!stored) return workflowFail('NOT_FOUND', 'workflow reservation was not retained');
+      return workflowOk(JSON.parse(String(stored['entry'])) as MemoryWorkflowReservation);
+    }),
+    attachConfirmation: (ref, confirmationRef, digest, session) => transact(async (tx) => {
+      const entry = await readEntry(tx, ref);
+      if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      if (entry.operation_digest !== digest) return workflowFail('INVALID_SCHEMA', 'confirmation digest differs');
+      const sessionId = String(session['session_id'] ?? '');
+      const consumed = (await tx.execute({
+        text: `SELECT reservation_ref, session_id FROM ${confirmationsTable} WHERE confirmation_ref = $1`,
+        values: [confirmationRef],
+      })).rows[0];
+      if (consumed) {
+        if (consumed['reservation_ref'] !== ref || consumed['session_id'] !== sessionId) {
+          return workflowFail('INVALID_SCHEMA', 'confirmation ref is single-use');
+        }
+      } else {
+        await tx.execute({
+          text: `INSERT INTO ${confirmationsTable}(confirmation_ref, reservation_ref, session_id) VALUES($1, $2, $3)`,
+          values: [confirmationRef, ref, sessionId],
+        });
+      }
+      const next: MemoryWorkflowReservation = { ...entry, confirmation_ref: confirmationRef,
+        recovery_state: entry.recovery_state === 'pending_confirmation' ? 'authorized_uncommitted' : entry.recovery_state, };
+      await tx.execute({
+        text: `UPDATE ${reservationsTable} SET entry = $1 WHERE ref = $2`, values: [JSON.stringify(next), ref],
+      });
+      return workflowOk(next);
+    }),
+    claimFencedExecution: (ref, generation) => transact(async (tx) => {
+      const entry = await readEntry(tx, ref);
+      if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      if (entry.recovery_state !== 'authorized_uncommitted') {
+        return workflowFail('MUTATION_OUTCOME_UNKNOWN', 'reservation is not authorized-uncommitted');
+      }
+      const next: MemoryWorkflowReservation = { ...entry,
+        execution_generation: generation, recovery_state: 'executing_unknown_outcome' };
+      await tx.execute({
+        text: `UPDATE ${reservationsTable} SET entry = $1 WHERE ref = $2`, values: [JSON.stringify(next), ref],
+      });
+      return workflowOk(next);
+    }),
+    reconcileCanonicalOutcome: (ref, replayRef) => transact(async (tx) => {
+      const entry = await readEntry(tx, ref);
+      if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      const next: MemoryWorkflowReservation = { ...entry,
+        canonical_replay_ref: replayRef, recovery_state: 'canonical_committed_receipt' };
+      await tx.execute({
+        text: `UPDATE ${reservationsTable} SET entry = $1 WHERE ref = $2`, values: [JSON.stringify(next), ref],
+      });
+      return workflowOk(next);
+    }),
+    recordCompletion: (ref, output) => transact(async (tx) => {
+      const entry = await readEntry(tx, ref);
+      if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      if (entry.recovery_state !== 'canonical_committed_receipt') {
+        return workflowFail('INVALID_SCHEMA', 'reservation has no canonical receipt');
+      }
+      const next: MemoryWorkflowReservation = { ...entry,
+        stored_output: output, recovery_state: 'completed_response' };
+      await tx.execute({
+        text: `UPDATE ${reservationsTable} SET entry = $1 WHERE ref = $2`, values: [JSON.stringify(next), ref],
+      });
+      return workflowOk(next);
+    }),
+  };
+};
+
 export const createMemorySqliteNeutralAssembly = (
   options: MemorySqliteNeutralAssemblyOptions,
 ): MemorySqliteNeutralAssembly => {
