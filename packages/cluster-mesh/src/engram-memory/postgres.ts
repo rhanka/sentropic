@@ -5,7 +5,13 @@
 // migration execution in registration. A host cannot override mandatory
 // validation, recovery or ownership through the storage factory.
 
-import type { InjectedPgDriver, PostgresStorageOptions } from '../storage/postgres/protocol.js';
+import type { InjectedPgDriver, PgSession, PostgresStorageOptions, SqlValue } from '../storage/postgres/protocol.js';
+import {
+  createMemoryWorkflowReservationPort,
+  type MemoryWorkflowProjector,
+  type MemoryWorkflowStoreHandle,
+  type MemoryWorkflowStoreSession,
+} from './sqlite.js';
 import { createPostgresKernel } from '../storage/postgres/index.js';
 import { loadPgAssets } from '../storage/postgres/migrations.js';
 import { decodePgText } from '../storage/postgres/codec.js';
@@ -372,4 +378,43 @@ export const createMemoryPostgresStorage = async (
     history,
     cursorSecret,
   });
+};
+
+/** Postgres binding of the durable workflow machine (shared port core in `sqlite.ts`). */
+export const createMemoryPostgresWorkflowStoreV1 = async (input: {
+  readonly driver: unknown;
+  readonly schemaName: string;
+  readonly project: MemoryWorkflowProjector;
+}): Promise<MemoryWorkflowStoreHandle> => {
+  const provider = checkMemoryPostgresDriver(input?.driver);
+  const schemaName = input?.schemaName;
+  if (typeof schemaName !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(schemaName)) {
+    throw new StorageInvalidCommandError('memory Postgres workflow store requires a valid schema name');
+  }
+  if (typeof input?.project !== 'function') {
+    throw new StorageInvalidCommandError('memory workflow store requires a projector');
+  }
+  const reservationsTable = `"${schemaName}".memory_workflow_reservations`;
+  const confirmationsTable = `"${schemaName}".memory_workflow_confirmations`;
+  const sessionFor = (session: PgSession): MemoryWorkflowStoreSession => ({
+    execute: async (statement) => {
+      const result = await session.execute({ text: statement.text, values: statement.values as SqlValue[] });
+      return { rows: result.rows.map((row) => ({ ...row })) };
+    },
+  });
+  const transact = <T>(operation: (session: MemoryWorkflowStoreSession) => Promise<T>): Promise<T> =>
+    provider.pool.transaction({ isolation: 'serializable', readOnly: false, deadlineMs: 5000 }, (session) =>
+      operation(sessionFor(session)));
+  await transact(async (session): Promise<void> => {
+    await session.execute({
+      text: `CREATE TABLE IF NOT EXISTS ${reservationsTable}(ref text PRIMARY KEY, lookup_key text UNIQUE NOT NULL, entry text NOT NULL);` +
+        `CREATE TABLE IF NOT EXISTS ${confirmationsTable}(confirmation_ref text PRIMARY KEY, reservation_ref text NOT NULL, session_id text NOT NULL)`,
+      values: [],
+    });
+  });
+  const store = createMemoryWorkflowReservationPort({
+    transact, project: input.project, reservationsTable, confirmationsTable,
+  });
+  // The pool stays host-owned: closing the store releases nothing.
+  return { store, close: async (): Promise<void> => undefined };
 };
