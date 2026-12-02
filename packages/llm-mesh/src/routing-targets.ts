@@ -39,6 +39,16 @@ export const MUSE_CONTRIBUTOR_MODEL = 'muse-spark-1.3-contributor';
  */
 export const VIBE_CLI_WIRE_MODEL = 'mistral-vibe-cli-latest';
 
+/**
+ * Stable public aliases for the Mistral-hosted flash models (owner request
+ * 2026-12-01). Each alias dereferences to the serving wire id in
+ * `normalizeExactModelId`, so the strict (non-equivalent) resolvers accept it
+ * exactly like `VIBE_CLI_WIRE_MODEL`. The wire ids stay independently
+ * routable and provider-faithful.
+ */
+export const GLM_FLASH_ALIAS = 'glm-5.3-flash';
+export const DEEPSEEK_FLASH_ALIAS = 'deepseek-4.1-flash';
+
 export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = {
   'muse-spark-1.3': {
     providerId: 'muse', transportProviderId: 'muse', model: 'muse-spark-1.3',
@@ -134,6 +144,23 @@ export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = 
   },
   'zai-glm-5-3': {
     providerId: 'mistral', transportProviderId: 'mistral-vibe', model: 'zai-glm-5-3',
+  },
+  // Mistral-hosted flash fleet (owner request 2026-12-01): GLM 5.3 Flash and
+  // DeepSeek 4.1 Flash serve on api.mistral.ai over the plan-billed
+  // `mistral-vibe` account transport like the rest of the Mistral fleet.
+  // Faithful wire-id routes plus the stable public aliases that dereference
+  // to them.
+  'zai-glm-5-3-flash': {
+    providerId: 'mistral', transportProviderId: 'mistral-vibe', model: 'zai-glm-5-3-flash',
+  },
+  [GLM_FLASH_ALIAS]: {
+    providerId: 'mistral', transportProviderId: 'mistral-vibe', model: 'zai-glm-5-3-flash',
+  },
+  'deepseek-v4-1-flash-1017': {
+    providerId: 'mistral', transportProviderId: 'mistral-vibe', model: 'deepseek-v4-1-flash-1017',
+  },
+  [DEEPSEEK_FLASH_ALIAS]: {
+    providerId: 'mistral', transportProviderId: 'mistral-vibe', model: 'deepseek-v4-1-flash-1017',
   },
 };
 
@@ -621,6 +648,8 @@ export const isRetiredRoutingModelId = (model: string): boolean =>
 export const normalizeExactModelId = (model: string): string => {
   if (isRetiredRoutingModelId(model)) return model;
   if (model === VIBE_CLI_WIRE_MODEL) return 'mistral-medium-3.5';
+  if (model === GLM_FLASH_ALIAS) return 'zai-glm-5-3-flash';
+  if (model === DEEPSEEK_FLASH_ALIAS) return 'deepseek-v4-1-flash-1017';
   if (modelProfiles.some((profile) => profile.modelId === model)) return model;
   const base = withoutEffortSuffix(model);
   return modelProfiles.some((profile) => profile.modelId === base)

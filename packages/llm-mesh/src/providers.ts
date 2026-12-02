@@ -53,6 +53,14 @@ export const knownModelIds = [
   // Mistral wire id is `zai-glm-5-3` — NOT the bare Z.ai `glm-5.3`, keeping
   // the catalog key identical to the serving wire model.
   'zai-glm-5-3',
+  // Z.ai GLM 5.3 Flash: fast tier of the Mistral-hosted GLM 5.3 family
+  // (owner request 2026-12-01). Same wire-key-equals-catalog-key rule: the
+  // Mistral model id is `zai-glm-5-3-flash`.
+  'zai-glm-5-3-flash',
+  // DeepSeek 4.1 Flash: Mistral-hosted fast reasoning model (owner request
+  // 2026-12-01). Mistral wire id `deepseek-v4-1-flash-1017`, including the
+  // upstream snapshot suffix; the catalog key stays identical to the wire.
+  'deepseek-v4-1-flash-1017',
   'command-a-03-2025',
   'command-a-reasoning-08-2025',
   // GCP (Model Garden) catalog keys use the `{publisher}/{model}@gcp` scheme so
@@ -112,7 +120,7 @@ export const knownModelIdsByProvider = {
   ],
   gemini: ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'],
   anthropic: ['claude-sonnet-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2'],
-  mistral: ['mistral-small-2603', 'magistral-medium-2509', 'mistral-large-4', 'mistral-medium-3.5', 'zai-glm-5-3'],
+  mistral: ['mistral-small-2603', 'magistral-medium-2509', 'mistral-large-4', 'mistral-medium-3.5', 'zai-glm-5-3', 'zai-glm-5-3-flash', 'deepseek-v4-1-flash-1017'],
   cohere: ['command-a-03-2025', 'command-a-reasoning-08-2025'],
   gcp: ['google/gemini-3.5-flash@gcp', 'google/gemini-3.1-flash-lite@gcp', 'anthropic/claude-sonnet-4-6@gcp', 'anthropic/claude-opus-4-6@gcp'],
   local: ['laneformer-2b-it'],
