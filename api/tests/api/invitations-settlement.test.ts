@@ -130,6 +130,26 @@ describe('N22 invitation settlement at creation', () => {
       { state: 'granted', consumed_by: user!.id, client: CLIENT });
     owned.push(user!.id);
   });
+  it('RED: every granted invitation carries its own audit event', async () => {
+    const sub = await inviter(`owner-grant-${RUN}@example.com`);
+    const other = await inviter(`owner-grant2-${RUN}@example.com`);
+    const email = `granted-${RUN}@example.com`;
+    const first = await issue(sub, email);
+    const second = await issue(other, email);
+    expect((await register(email)).status).toBe(200);
+    const user = await findCmUserByEmail(email);
+    expect(await offerStateOf(first)).toBe('granted');
+    expect(await offerStateOf(second)).toBe('granted');
+    for (const [invitationId, inviterSub] of [[first, sub], [second, other]] as const) {
+      const kinds = await kindsFor(invitationId);
+      expect(kinds).toContain('invitation.granted');
+      const events = await auditFor(invitationId);
+      expect(events.find((e) => e.kind === 'invitation.granted')).toMatchObject({ actor_id: inviterSub,
+        detail: JSON.stringify({ client: CLIENT }) });
+    }
+    owned.push(user!.id);
+  });
+
   it('RED: the same invitation does not approve a second account', async () => {
     const sub = await inviter(`owner-twice-${RUN}@example.com`);
     const email = `twice-${RUN}@example.com`;
