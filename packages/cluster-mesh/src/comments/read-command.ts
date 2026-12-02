@@ -1,4 +1,4 @@
-import { CanonicalCommandError, isCommandCapability } from '@sentropic/comments';
+import { CanonicalCommandError, isCommandCapability, isResourceRef } from '@sentropic/comments';
 import type {
   CanonicalReadSelection,
   CanonicalStoreScope,
@@ -8,7 +8,7 @@ import type {
 } from '@sentropic/comments';
 import type { PgInstalledContext } from '../storage/postgres/installed-contracts.js';
 import type { CommentsServiceOptions } from './lifecycle-contracts.js';
-import { authorizeComments } from './authority.js';
+import { assertCommentsAuthority, authorizeComments } from './authority.js';
 import { chainIdentity, decodeRecord, invalid, sameScope } from './storage-schema.js';
 import { readCommentsAuthorityTargets } from './authority-projection.js';
 import { commentsRecordResources } from './export-readers.js';
@@ -17,6 +17,7 @@ import { commentsPgValue } from './postgres-records.js';
 import { canonicalRecordKey } from './storage-schema.js';
 import type { CommandCapability, ResourceRef } from '@sentropic/comments';
 import { assertCommentsReadAudience } from './read-audience.js';
+import { commentsPgQuery } from './postgres-queries.js';
 export interface CommentsReadRequest {
   readonly scope: CanonicalStoreScope;
   readonly selection: CanonicalReadSelection;
@@ -49,6 +50,104 @@ export const executeCommentsTargets = async (
   await authorizeComments(options, context, request.capability, targets);
   context.replayed();
   return targets;
+};
+export interface CommentsListByResourceRequest {
+  readonly scope: CanonicalStoreScope;
+  readonly resource: ResourceRef;
+  readonly page?: CanonicalPageRequest;
+}
+export interface CommentsListingPage {
+  readonly records: readonly CanonicalChainRecord[];
+  readonly nextCursor: string | null;
+}
+type ListedHeader = { readonly chainId: string; readonly selection: CanonicalReadSelection; readonly availability: string };
+const listingBounds = (page: CanonicalPageRequest | undefined) => {
+  const limit = page?.limit ?? 50;
+  const cursor = page?.cursor ?? null;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (cursor !== null && typeof cursor !== 'string'))
+    return invalid('invalid comments listing page bounds');
+  return { limit, cursor };
+};
+const readListedChains = async (
+  options: CommentsServiceOptions,
+  context: PgInstalledContext,
+  headers: readonly ListedHeader[],
+): Promise<CanonicalChainRecord[]> => {
+  const records: CanonicalChainRecord[] = [];
+  for (const header of headers) {
+    if (header.availability !== 'available') continue;
+    const metadata = await context.headMetadata(header.chainId);
+    if (!metadata) continue;
+    const targets = await readCommentsAuthorityTargets(context, header.selection, metadata.head);
+    try {
+      await assertCommentsAuthority(options, context.grant, 'read', targets);
+    } catch (error) {
+      if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
+      continue;
+    }
+    let record: CanonicalChainRecord | null;
+    try {
+      const head = await context.head(header.chainId);
+      record = head ? decodeRecord(head.bytes, head.hash) : null;
+      if (record) assertCommentsReadAudience(context.grant.principalId, record);
+    } catch (error) {
+      if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
+      continue;
+    }
+    if (!record) continue;
+    context.revalidate(() => assertCommentsAuthority(options, context.grant, 'read', targets));
+    records.push(record);
+  }
+  return records;
+};
+export const executeCommentsListByResource = async (
+  options: CommentsServiceOptions,
+  context: PgInstalledContext,
+  supplied: unknown,
+): Promise<CommentsListingPage> => {
+  const request = supplied as CommentsListByResourceRequest;
+  if (!request || !sameScope(request.scope, context.grant.scope))
+    throw new CanonicalCommandError('denied', 'Comments listing scope is unavailable');
+  if (!isResourceRef(request.resource) || !sameScope(request.resource.scope, request.scope))
+    throw new CanonicalCommandError('denied', 'Comments listing target is unavailable');
+  await authorizeComments(options, context, 'read', [request.resource]);
+  const { limit, cursor } = listingBounds(request.page);
+  const result = await commentsPgQuery('by-resource')(
+    { resource: request.resource },
+    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
+  );
+  const records = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  context.replayed();
+  return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
+};
+export interface CommentsListThreadCommentsRequest {
+  readonly scope: CanonicalStoreScope;
+  readonly threadId: string;
+  readonly page?: CanonicalPageRequest;
+}
+export const executeCommentsListThreadComments = async (
+  options: CommentsServiceOptions,
+  context: PgInstalledContext,
+  supplied: unknown,
+): Promise<CommentsListingPage | null> => {
+  const request = supplied as CommentsListThreadCommentsRequest;
+  if (!request || typeof request.threadId !== 'string' || !request.threadId || !sameScope(request.scope, context.grant.scope))
+    throw new CanonicalCommandError('denied', 'Comments listing scope is unavailable');
+  const selection: CanonicalReadSelection = { kind: 'thread-structure-revisions', threadId: request.threadId };
+  const metadata = await context.headMetadata(chainIdentity(selection).key);
+  if (!metadata) {
+    context.replayed();
+    return null;
+  }
+  await authorizeComments(options, context, 'read', await readCommentsAuthorityTargets(context, selection, metadata.head));
+  const { limit, cursor } = listingBounds(request.page);
+  const result = await commentsPgQuery('by-thread')(
+    { threadId: request.threadId },
+    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
+  );
+  const records = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  context.replayed();
+  return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
 };
 export const executeCommentsRead = async (
   options: CommentsServiceOptions,

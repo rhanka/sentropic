@@ -23,15 +23,21 @@ const available = async (context: PgQueryContext, target: string, seen = new Set
   return true;
 };
 export const commentsPgQuery =
-  (name: 'by-resource' | 'scope-chain-index' | 'retained-headers'): PgRegisteredQuery =>
+  (name: 'by-resource' | 'by-thread' | 'scope-chain-index' | 'retained-headers'): PgRegisteredQuery =>
   async (supplied, context) => {
-    const input = supplied as { resource?: unknown; selection?: CanonicalReadSelection };
+    const input = supplied as { resource?: unknown; selection?: CanonicalReadSelection; threadId?: unknown };
     let resource: string | null = null;
     let selection: string | null = null;
+    let thread: string | null = null;
     if (name === 'by-resource') {
       if (!isResourceRef(input?.resource) || !sameScope(input.resource.scope, context.grant.scope))
         return invalid('resource query scope mismatch');
       resource = commentsResourceKey(input.resource);
+    }
+    if (name === 'by-thread') {
+      if (typeof input?.threadId !== 'string' || !input.threadId || input.threadId.length > 4096 || input.threadId.includes('\0'))
+        return invalid('invalid thread query');
+      thread = input.threadId;
     }
     if (name === 'retained-headers') selection = chainIdentity(input?.selection as CanonicalReadSelection).key;
     if (context.cursor !== null && typeof context.cursor !== 'string')
@@ -47,8 +53,9 @@ export const commentsPgQuery =
         ${projection}.comments_headers h ON h.scope_key=c.scope_key AND h.chain_key=c.chain_key AND h.hash=m.metadata->>'head' WHERE c.scope_key=$2
         AND ($3::text IS NULL OR c.chain_key>$3 COLLATE "C") AND ($5::text IS NULL OR c.chain_key=$5) AND ($4::text IS NULL OR EXISTS(SELECT
         1 FROM ${projection}.comments_resources r WHERE r.scope_key=c.scope_key AND r.chain_key=c.chain_key AND r.hash=h.hash AND r.resource_key=$4))
+        AND ($7::text IS NULL OR h.links->>'threadId'=$7)
         ORDER BY c.chain_key COLLATE "C" LIMIT $6`,
-      values: [context.root, scope, context.cursor as string | null, resource, selection, context.limit + 1],
+      values: [context.root, scope, context.cursor as string | null, resource, selection, context.limit + 1, thread],
     });
     const records: unknown[] = [];
     let last: string | null = null;
