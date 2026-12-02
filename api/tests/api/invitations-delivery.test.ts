@@ -31,10 +31,12 @@ describe('N18 fenced invitation mail delivery', () => {
   const enqueue = async (tag: string, nextAttemptAt: string, client = CLIENT): Promise<string> => {
     const id = randomUUID();
     const now = new Date().toISOString();
+    // The expiry check fixes expires_at to enqueued_at plus exactly 72 hours:
+    // both derive from one timestamp SQL-side so no millisecond straddles.
     await cmQuery(`INSERT INTO public.invite_offers (id, registry, email, issuer_iss, issuer_sub, client,
-      locale, state, enqueued_at, expires_at) VALUES ($1, 'platform', $2, $3, $4, $5, 'fr', 'queued', $6, $7)`,
-      [id, `deliver-${tag}-${RUN}@example.com`, ISS, ownerId, client, now,
-        new Date(Date.now() + 72 * 3_600_000).toISOString()]);
+      locale, state, enqueued_at, expires_at) VALUES ($1, 'platform', $2, $3, $4, $5, 'fr', 'queued',
+      $6::timestamptz, $6::timestamptz + INTERVAL '72 hours')`,
+      [id, `deliver-${tag}-${RUN}@example.com`, ISS, ownerId, client, now]);
     await cmQuery(`INSERT INTO public.invite_outbox (offer_id, state, attempts, next_attempt_at)
       VALUES ($1, 'pending', 0, $2)`, [id, nextAttemptAt]);
     return id;
@@ -231,8 +233,11 @@ describe('N18 fenced invitation mail delivery', () => {
 
   it('RED: a retry that would cross expiry fails the job without declining', async () => {
     const id = await enqueue('crossing', ANCIENT);
-    await cmQuery(`UPDATE public.invite_offers SET expires_at = $2 WHERE id = $1`,
-      [id, new Date(Date.now() + 45_000).toISOString()]);
+    // The expiry check fixes expires_at to enqueued_at plus 72 hours, so the
+    // near-expiry invitation moves both timestamps together.
+    await cmQuery(`UPDATE public.invite_offers SET enqueued_at = $2::timestamptz,
+      expires_at = $2::timestamptz + make_interval(hours => 72) WHERE id = $1`,
+      [id, new Date(Date.now() - 72 * 3_600_000 + 45_000).toISOString()]);
     const claim = (await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
     expect(claim).not.toBeNull();
     await recordInviteSendResult({ workerId: 'retrying', claim, ok: false, nowMs: Date.now() });

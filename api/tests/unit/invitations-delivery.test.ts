@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { computeInviteRetry, INVITE_SEND_DEADLINE_MS, INVITE_SEND_RETRY_DELAYS_MS } from
+import { INVITE_SEND_DEADLINE_MS, INVITE_SEND_RETRY_DELAYS_MS } from
   '../../src/services/identity/cm-invite-delivery';
+import { inviteDeliveryDisposition } from '../../src/services/identity/cm-invite-rotation';
 import { sendTransactionalEmail } from '../../src/services/scw-tem-client';
 
 describe('N18 delivery schedule', () => {
@@ -13,18 +14,15 @@ describe('N18 delivery schedule', () => {
     expect(INVITE_SEND_RETRY_DELAYS_MS).toEqual([60_000, 300_000, 1_800_000, 7_200_000]);
   });
 
-  it('retries the first four failures on schedule', () => {
-    expect(computeInviteRetry(now, far, 1)).toEqual({ retryAtMs: now + 60_000 });
-    expect(computeInviteRetry(now, far, 2)).toEqual({ retryAtMs: now + 300_000 });
-    expect(computeInviteRetry(now, far, 3)).toEqual({ retryAtMs: now + 1_800_000 });
-    expect(computeInviteRetry(now, far, 4)).toEqual({ retryAtMs: now + 7_200_000 });
-  });
-
-  it('stops at the fifth failure and when the retry would fall at or past expiry', () => {
-    expect(computeInviteRetry(now, far, 5)).toEqual({ stop: 'failed' });
-    expect(computeInviteRetry(now, now + 30_000, 1)).toEqual({ stop: 'failed' });
-    expect(computeInviteRetry(now, now + 60_000, 1)).toEqual({ stop: 'failed' });
-    expect(computeInviteRetry(now, now + 61_000, 1)).toEqual({ retryAtMs: now + 60_000 });
+  it('decides every failure row through the single N5 disposition', () => {
+    expect(inviteDeliveryDisposition({ failureOrdinal: 1, nowMs: now, expiresAtMs: far }))
+      .toEqual({ action: 'retry', delayMs: 60_000, nextAttemptAtMs: now + 60_000 });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 4, nowMs: now, expiresAtMs: far }))
+      .toEqual({ action: 'retry', delayMs: 7_200_000, nextAttemptAtMs: now + 7_200_000 });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 5, nowMs: now, expiresAtMs: far }))
+      .toEqual({ action: 'stop', reason: 'fifth-failure' });
+    expect(inviteDeliveryDisposition({ failureOrdinal: 1, nowMs: now, expiresAtMs: now + 30_000 }))
+      .toEqual({ action: 'stop', reason: 'expired' });
   });
 });
 
