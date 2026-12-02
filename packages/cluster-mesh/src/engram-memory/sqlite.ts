@@ -7,9 +7,12 @@
 // errors instead of selecting a fallback or an implicit driver.
 
 import { StorageDeniedError, StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
+import { randomUUID } from 'node:crypto';
 import type { EncodedValue, PageLimits } from '../storage/contracts.js';
 import type { U64AtomicUnit } from '../storage/atomic.js';
 import type { MemoryKernelTransactionPort } from './wire-adaptation.js';
+import { createMemoryNeutralHandle, type MemoryNeutralKernelPort } from './neutral-handle.js';
+import type { NeutralMemoryHandle, NeutralWriterFence } from './neutral-contract.js';
 import { createSqliteKernel, type SqliteKernel } from '../storage/sqlite/index.js';
 import type { SqliteOpenOptions } from '../storage/sqlite/engine.js';
 import { MEMORY_DESCRIPTOR, MEMORY_REQUIRED_PROFILES } from './manifest.js';
@@ -300,5 +303,63 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
           write.key, write.digest, write.resultHash);
       }
     },
+  });
+};
+
+/** Neutral assembly over the record store: fenced single-transaction handle. */
+export interface MemorySqliteNeutralAssemblyOptions extends MemorySqliteStoreOptions {}
+
+export interface MemorySqliteNeutralAssembly {
+  readonly handle: NeutralMemoryHandle;
+  readonly readRecord: (key: string) => Promise<{ readonly bytes: EncodedValue; readonly contentHash: string } | null>;
+  readonly close: () => void;
+}
+
+export const createMemorySqliteNeutralAssembly = (
+  options: MemorySqliteNeutralAssemblyOptions,
+): MemorySqliteNeutralAssembly => {
+  const store = openMemorySqliteStore(options);
+  const kernel = store.kernel;
+  let provisioned: NeutralWriterFence | null = null;
+  const kernelPort: MemoryNeutralKernelPort = {
+    ownership: {
+      handle: { instanceId: kernel.engine.receipt.instanceId, storageEpoch: kernel.engine.receipt.storageEpoch },
+      verify: async (): Promise<void> => { kernel.engine.assertOwnership(); },
+      release: async (): Promise<void> => { /* the engine close owns terminal release */ },
+    },
+    provisionFence: async (_grant, fence): Promise<void> => { provisioned = fence; },
+    bind: async () => ({
+      transact: async (txOptions: unknown, operation: (tx: MemoryKernelTransactionPort) => Promise<unknown>) => {
+        kernel.engine.assertOwnership();
+        const fence = (txOptions as { fence?: NeutralWriterFence } | null)?.fence;
+        if (!provisioned || !fence || fence.fenceId !== provisioned.fenceId || fence.epoch !== provisioned.epoch) {
+          throw Object.assign(new Error('canonical fence differs'), { code: 'fence-conflict' });
+        }
+        // Governed validate-then-apply in one backend transaction.
+        const db = kernel.engine.db;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const value = await operation(createMemorySqliteRecordPort(store));
+          db.exec('COMMIT');
+          return { value, receipt: { commitId: `sqlite-${randomUUID()}`, moduleId: 'engram-memory' } };
+        } catch (error) {
+          try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+          throw error;
+        }
+      },
+      readAggregate: async () => null,
+      readCommitResult: async () => null,
+      query: async () => {
+        throw new StorageUnavailableError('memory query requires the G1d qualified SQLite backend');
+      },
+    }),
+  };
+  const assembly = createMemoryNeutralHandle({
+    kernel: kernelPort, binding: options.binding, driver: store.driver, schemaName: 'main', backend: 'sqlite',
+  });
+  return Object.freeze({
+    handle: assembly.handle,
+    readRecord: async (key: string) => store.readStoredRecord(key),
+    close: (): void => { store.close(); },
   });
 };
