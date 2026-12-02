@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
 import { isStorageModuleId } from '../../src/storage/contracts.js';
+import { CanonicalOwnershipError } from '../../src/storage/instance-ownership.js';
 import { grantFor } from './authority-corpus.js';
 
 const MODULES = ['session-db', 'engram-memory'] as const;
@@ -25,15 +26,15 @@ interface Row18Bound {
   readHead(id: string): Promise<string | null>;
   captureManifest(input: { selections: string[] }): Promise<{ digest: string; manifest: unknown }>;
   verifyManifest(digest: string): Promise<unknown>;
-  readManifestPage(digest: string, chain: string, limit: number, cursor: unknown, bytes: number): Promise<{ outcome: string; records: readonly { id: string }[] }>;
+  manifestReadPage(digest: string, chain: string, limit: number, cursor: unknown, bytes: number): Promise<{ outcome: string; records: readonly { id: string }[] }>;
   readPage(chain: string, limit: number, cursor: unknown, bytes: number): Promise<{ records: readonly { id: string }[]; nextCursor: string | null }>;
   journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number; eventId: string }[]; watermark: number }>;
   journalCheckpoint(consumer: string, expected: number, next: number, fence: unknown): Promise<void>;
-  journalInspect(consumer: string): Promise<{ cursor: number; status: string; lag: number }>;
+  journalInspect(consumer: string): Promise<{ cursor: number; status: string; failedEvent: null; failedReason: null; lag: number }>;
   journalPause(consumer: string, fence: unknown): Promise<void>;
   journalRetry(consumer: string, expected: string | null, fence: unknown): Promise<void>;
   journalResync(consumer: string, fence: unknown): Promise<{ snapshotRoot: string; journalSeq: number }>;
-  snapshotRead(token: string, after: number, limit: number): Promise<unknown>;
+  snapshotRead(token: string, after: number, limit: number): Promise<{ rows: readonly { kind: string; key: string }[]; watermark: number; next: number | null }>;
 }
 
 const grant = (moduleId: string, token = `row18-${moduleId}`, scope = { tenantId: 'tenant-a', workspaceId: 'workspace-a' }) =>
@@ -84,6 +85,7 @@ describe('SqliteKernel fenced writers, boundaries and outbox', () => {
   it('SqliteKernel provides fenced-writers-v1, immutable-boundaries-v1 and scope-outbox-v1 for session-db and engram-memory under process isolation and exclusive locking, with no sidecar table contention', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-sqlite-row18-'));
     const kernels = new Map<string, SqliteKernel>();
+    const reopenState: { moduleId: string; path: string; stale: Row18Bound; nextCursor: string }[] = [];
     try {
       for (const moduleId of MODULES) {
         assert.ok(isStorageModuleId(moduleId), `${moduleId} is a known storage module`);
@@ -116,28 +118,57 @@ describe('SqliteKernel fenced writers, boundaries and outbox', () => {
         assert.ok(captured.digest.length > 0, 'manifest digest issued');
         assert.deepEqual(await bound.verifyManifest(captured.digest), captured.manifest);
         assert.equal((await bound.captureManifest({ selections: ['b1'] })).digest, captured.digest, 'manifest digest is deterministic');
-        const page = await bound.readManifestPage(captured.digest, 'b1', 10, null, 1 << 20);
+        const page = await bound.manifestReadPage(captured.digest, 'b1', 10, null, 1 << 18);
         assert.deepEqual([page.outcome, page.records.map((entry) => entry.id)], ['page', ['e1', 'e2']]);
-        const first = await bound.readPage('b1', 1, null, 1 << 20);
+        const first = await bound.readPage('b1', 1, null, 1 << 18);
         assert.deepEqual(first.records.map((entry) => entry.id), ['e1']);
         assert.ok(typeof first.nextCursor === 'string', 'exact-head cursor issued');
         const journal = await bound.journalRead('c1', 0, 10);
         assert.deepEqual(journal.events.map((event) => event.seq), [1, 2]);
         assert.equal(journal.watermark, 2);
         await bound.journalCheckpoint('c1', 0, 2, fence);
-        assert.deepEqual(await bound.journalInspect('c1'), { cursor: 2, status: 'running', lag: 0 });
+        assert.deepEqual(await bound.journalInspect('c1'), { cursor: 2, status: 'running', failedEvent: null, failedReason: null, lag: 0 });
         await bound.journalPause('c1', fence);
         assert.equal((await bound.journalInspect('c1')).status, 'paused');
         await bound.journalRetry('c1', null, fence);
         assert.equal((await bound.journalInspect('c1')).status, 'running');
         const snapshot = await bound.journalResync('c1', fence);
         assert.equal(snapshot.journalSeq, 2);
-        assert.ok(Array.isArray(await bound.snapshotRead(snapshot.snapshotRoot, 0, 100)), 'snapshot resync reads');
+        const resync = await bound.snapshotRead(snapshot.snapshotRoot, 0, 100);
+        assert.equal(resync.watermark, 2);
+        assert.ok(resync.rows.some((row) => row.kind === 'chain' && row.key === 'b1'), 'snapshot resync reads');
         assert.deepEqual(tableNames(kernel), CORE_TABLES, 'no sidecar table');
         const child = await runChildOpener(path);
         assert.equal(child.status, 3, 'a second OS process is refused');
         assert.equal(child.ok, false);
-        assert.ok(/busy/i.test(child.message ?? ''), `refusal is the exclusive lock: ${child.message}`);
+        assert.ok(/busy|locked/i.test(child.message ?? ''), `refusal is the exclusive lock: ${child.message}`);
+        reopenState.push({ moduleId, path, stale: bound, nextCursor: first.nextCursor! });
+      }
+      for (const state of reopenState) {
+        const kernel = kernels.get(state.moduleId)!;
+        const epoch = kernel.engine.receipt.storageEpoch;
+        kernel.close();
+        const reopened = createSqliteKernel({ path: state.path, moduleId: state.moduleId, cursorSecret: 'row18-secret', incarnation: `row18-${state.moduleId}` });
+        kernels.set(state.moduleId, reopened);
+        assert.ok(BigInt(reopened.engine.receipt.storageEpoch) > BigInt(epoch), 'reopen bumps the owner epoch lane');
+        await assert.rejects(state.stale.readHead('b1'), (error: unknown) => {
+          assert.ok(error instanceof CanonicalOwnershipError && error.code === 'terminal-loss', 'stale handle refuses loudly');
+          return true;
+        });
+        const bound = reopened.bindNew(grant(state.moduleId)) as unknown as Row18Bound;
+        assert.equal(await bound.readHead('b1'), 'hash-e-2', 'ordinary state is durable');
+        assert.deepEqual(tableNames(reopened), CORE_TABLES, 'reopen adds no sidecar table');
+        const second = await bound.readPage('b1', 1, state.nextCursor, 1 << 18);
+        assert.deepEqual(second.records.map((entry) => entry.id), ['e2'], 'exact-head cursor verifies after reopen');
+        const fresh = await bound.journalFence();
+        assert.equal(fresh.epoch, '1', 'explicit recovery starts a new lane');
+        await assert.rejects(bound.captureManifest({ selections: ['b1'] }), /explicit staged migration/);
+        await assert.rejects(bound.journalRead('c1', 0, 10), /explicit staged migration/);
+        const scope = { tenantId: 'tenant-a', workspaceId: 'workspace-b' };
+        const other = reopened.bindNew(grant(state.moduleId, `row18-${state.moduleId}-b`, scope)) as unknown as Row18Bound;
+        await other.appendChain('fresh', { id: 'f1', bytes: '{"n":1}', hash: 'hash-f-1' }, { kind: 'absent', allocation: '0' });
+        assert.ok((await other.captureManifest({ selections: ['fresh'] })).digest.length > 0, 'reopened kernel serves new scopes');
+        assert.equal((await other.journalRead('c9', 0, 10)).watermark, 1);
       }
     } finally {
       for (const kernel of kernels.values()) {
@@ -145,5 +176,5 @@ describe('SqliteKernel fenced writers, boundaries and outbox', () => {
       }
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 120_000);
 });
