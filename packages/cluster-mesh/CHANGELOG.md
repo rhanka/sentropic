@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0
+
+- Comments listings CA0 (comments track review pending): `listByResource` and
+  `listThreadComments` module services with `GET /threads/by-resource` and
+  `GET /threads/:id/comments` canonical routes; new `by-thread` registered query
+  over the comment header links; each listing authorizes `read` on the target
+  before the query and returns authorized module records.
+- Module catalogue admits the 0.28.x comments leaf (`>=0.21.0 <0.29.0`).
+
 ## 0.27.1
 
 - Widen optional `@sentropic/engram` peer range from `>=0.22.0 <0.23.0` to
