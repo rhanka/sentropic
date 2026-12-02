@@ -3,7 +3,7 @@
 // computed on read: a queued invitation past its deadline reports expired
 // without a state write. Reads are capped at 300 per client per minute.
 
-import { reserveInviteQuota, type InviteQuotaQuery } from './cm-invite-quotas';
+import { type InviteQuotaQuery } from './cm-invite-quotas';
 import { InviteHttpError } from './cm-invite-validation';
 
 export const INVITE_READ_MINUTE_CAP = 300;
@@ -42,14 +42,12 @@ export interface PlatformInvitationRead {
   readonly expiresAt: string;
 }
 
-/** Reserves the per-minute read quota, then reads the invitation for exactly
- * the issuing client. Unknown, malformed (rejected earlier) and foreign IDs
- * all answer `404 not_found`. */
+/** Reads the invitation for exactly the issuing client. The per-minute read
+ * quota is reserved by the caller in its own transaction first, so a 404
+ * still counts the attempt. Unknown, malformed (rejected earlier) and
+ * foreign IDs all answer `404 not_found`. */
 export const readPlatformInvitation = async (stores: PlatformStatusStores,
   input: PlatformStatusInput): Promise<PlatformInvitationRead> => {
-  const minuteStart = Math.floor(input.nowMs / 60_000) * 60_000;
-  await reserveInviteQuota(stores.query, `client-read:${input.clientId}:${minuteStart}`,
-    minuteStart, minuteStart + 60_000, INVITE_READ_MINUTE_CAP, input.nowMs);
   const found = await stores.query(
     `SELECT o.state, o.expires_at, b.state AS outbox_state
      FROM public.invite_offers o LEFT JOIN public.invite_outbox b ON b.offer_id = o.id

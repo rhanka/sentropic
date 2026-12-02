@@ -7,7 +7,7 @@
 // mail job in the same transaction; jobs already sent, failed or cancelled
 // are left alone. Revokes are capped at 100 per client per hour.
 
-import { reserveInviteQuota, type InviteQuotaQuery } from './cm-invite-quotas';
+import { type InviteQuotaQuery } from './cm-invite-quotas';
 import { INVITE_AUDIT_KIND_REVOKED } from './cm-invite-store';
 import { InviteHttpError } from './cm-invite-validation';
 
@@ -24,12 +24,11 @@ export interface PlatformRevokeInput {
   readonly nowMs: number;
 }
 
-/** Revokes the invitation; `revoked` tells whether a transition happened. */
+/** Revokes the invitation; `revoked` tells whether a transition happened. The
+ * per-hour revoke quota is reserved by the caller in its own transaction
+ * first, so a 404 or 409 still counts the attempt. */
 export const revokePlatformInvitation = async (stores: PlatformRevokeStores,
   input: PlatformRevokeInput): Promise<{ readonly revoked: boolean }> => {
-  const hourStart = Math.floor(input.nowMs / 3_600_000) * 3_600_000;
-  await reserveInviteQuota(stores.query, `client-revoke:${input.clientId}:${hourStart}`,
-    hourStart, hourStart + 3_600_000, INVITE_REVOKE_HOUR_CAP, input.nowMs);
   const found = await stores.query(
     `SELECT state, issuer_sub FROM public.invite_offers WHERE id = $1 AND client = $2`,
     [input.invitationId, input.clientId]);
