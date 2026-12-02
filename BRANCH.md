@@ -71,7 +71,7 @@
   - [ ] `neutral-handle.ts`: dual-backend generalization (`backend: 'sqlite' | 'postgres'`).
   - [ ] `sqlite.ts`: SQLite neutral assembly over the row-18 `SqliteKernel`, track-control witness validation (witness plus causal predecessor against the incumbent), `SqliteMemoryWorkflowStoreV1`.
   - [ ] `postgres.ts`: track-control witness validation in `validateMemoryEffects` (reached through `validateMemoryPgEffects`), `PostgresMemoryWorkflowStoreV1`.
-  - [ ] `003-metamodel-records.sql` + registry entry: the additive `(scope_key, lineage, template_id, template_version, template_digest_sha256, record_id)` compound index.
+  - [x] `003-metamodel-records.sql` + registry entry: the additive `(scope_key, lineage, template_id, template_version, template_digest_sha256, record_id)` compound index.
 - [ ] **Lot 3 — Version and fixtures**
   - [ ] Bump `cluster-mesh` `0.28.2` → `0.28.3` (`packages/cluster-mesh/package.json` + root `package-lock.json` + `CHANGELOG.md`).
   - [ ] `make lock-api ENV=test-sj-row19b`.
