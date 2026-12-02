@@ -92,7 +92,10 @@ FROM nginx:1.31.5-alpine3.24@sha256:72ba65eb42c10344912a84ff42408db7d34f2feb6422
 # Security: pin libxml2 2.13.9-r5 — fixes HIGH CVE-2026-11979 / CVE-2026-86138 /
 # CVE-2026-86139 / CVE-2026-86140 / CVE-2026-86142 / CVE-2026-86143 / CVE-2026-86144
 # flagged by Trivy on 2.13.9-r2 / 2.13.9-r3 (FixedVersion 2.13.9-r5 in Alpine v3.24).
-RUN apk update && apk upgrade && apk add --no-cache libexpat=2.11.0-r0 libxslt=1.1.43-r4 libxml2=2.13.9-r5 && rm -rf /var/cache/apk/*
+# Security: pin busybox 1.37.0-r32 — fixes HIGH CVE-2026-140044
+# (httpd service without explicit document root/user; backported to Alpine
+# 3.24-stable on 2026-12-01). Explicit pin also busts the apk upgrade cache.
+RUN apk update && apk upgrade && apk add --no-cache libexpat=2.11.0-r0 libxslt=1.1.43-r4 libxml2=2.13.9-r5 busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 && rm -rf /var/cache/apk/*
 COPY --from=build /workspace/ui/build /usr/share/nginx/html
 COPY --from=static-assets /assets/ /usr/share/nginx/html/
 COPY ui/nginx/default.conf /etc/nginx/conf.d/default.conf
