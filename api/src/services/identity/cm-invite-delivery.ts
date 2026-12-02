@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 
 import { INVITE_AUDIT_KIND_DECLINED, INVITE_AUDIT_KIND_FAILED, INVITE_AUDIT_KIND_SENT } from
   './cm-invite-store';
+import { inviteDeliveryDisposition } from './cm-invite-rotation';
 import { assertPlatformInviterEntitled } from './cm-invite-authority';
 import { InviteHttpError } from './cm-invite-validation';
 import { resolveOAuthServiceIssuer } from '../../routes/auth/oauth';
@@ -24,16 +25,9 @@ export const INVITE_CLAIM_LEASE_MS = 60_000;
 export const INVITE_SEND_RETRY_DELAYS_MS = [60_000, 300_000, 1_800_000, 7_200_000];
 export const INVITE_DELIVERY_BATCH = 20;
 
-/** Failure schedule: retries 1-4 wait 1, 5, 30 and 120 minutes; the fifth
- * failure stops, as does any retry at or past expiry. */
-export type InviteRetryDecision = { readonly retryAtMs: number } | { readonly stop: 'failed' };
-export const computeInviteRetry = (nowMs: number, expiresAtMs: number,
-  failures: number): InviteRetryDecision => {
-  if (failures >= 5) return { stop: 'failed' };
-  const next = nowMs + INVITE_SEND_RETRY_DELAYS_MS[failures - 1];
-  if (next >= expiresAtMs) return { stop: 'failed' };
-  return { retryAtMs: next };
-};
+/** The single delivery disposition (Decision 1, r5 N5) decides every failure
+ * row: ordinals 1-4 retry at 1, 5, 30 and 120 minutes, the fifth stops for
+ * max attempts, and any retry at or after expiry stops as expired. */
 
 export interface InviteJobClaim {
   readonly offerId: string; readonly claimOwner: string; readonly claimVersion: number;
@@ -72,6 +66,9 @@ export const claimDueInviteJob = async (input: { readonly workerId: string; read
       String(job.claim_owner), Number(job.claim_version), input.nowMs);
     if (settled) return null;
     const attempts = Number(job.attempts);
+    // A takeover that reaches five failures stops for max attempts, the same
+    // fifth-failure row the disposition returns; expiry was already cancelled
+    // above with the invitation unchanged.
     if (attempts >= 5) {
       await settleInviteJob({ query, appendAudit }, String(job.offer_id), String(invitation.issuer_sub),
         String(invitation.client), input.workerId, Number(job.claim_version), attempts, input.nowMs);
@@ -83,6 +80,23 @@ export const claimDueInviteJob = async (input: { readonly workerId: string; read
       expiresAtMs: new Date(String(invitation.expires_at)).getTime(),
       clientId: String(invitation.client), issuerSub: String(invitation.issuer_sub) };
   }));
+
+/** Fails a job whose next retry would fall at or after expiry: delivery
+ * failed, invitation unchanged (it reads `expired` at the deadline), only
+ * the failure audited. Only applies where the claim still holds. */
+const failInviteJobPastExpiry = async (stores: { readonly query: InviteQuotaQuery; readonly appendAudit:
+  (event: { at: string; kind: string; actorId: string; subjectId: string; detail: string }) => Promise<void> },
+  offerId: string, issuerSub: string, clientId: string, workerId: string, claimVersion: number,
+  attempts: number, nowMs: number): Promise<void> => {
+  const updated = await stores.query(
+    `UPDATE public.invite_outbox SET state = 'failed', attempts = $4, claim_owner = NULL, lease_until = NULL
+     WHERE offer_id = $1 AND claim_owner = $2 AND claim_version = $3 AND state = 'pending'
+     RETURNING offer_id`,
+    [offerId, workerId, claimVersion, attempts]);
+  if (updated.rows.length === 0) return;
+  await stores.appendAudit({ at: new Date(nowMs).toISOString(), kind: INVITE_AUDIT_KIND_FAILED,
+    actorId: issuerSub, subjectId: offerId, detail: JSON.stringify({ client: clientId }) });
+};
 
 /** Stops an exhausted job: delivery failed, invitation declined, both audited.
  * Only applies where the claim still holds and the job is still pending. */
@@ -214,9 +228,15 @@ export const recordInviteSendResult = async (input: { readonly workerId: string;
       return;
     }
     const failures = claim.attempts + 1;
-    const decision = computeInviteRetry(input.nowMs, claim.expiresAtMs, failures);
-    if ('stop' in decision) {
+    const decision = inviteDeliveryDisposition({ failureOrdinal: failures,
+      nowMs: input.nowMs, expiresAtMs: claim.expiresAtMs });
+    if (decision.action === 'stop' && decision.reason === 'fifth-failure') {
       await settleInviteJob({ query, appendAudit }, claim.offerId, claim.issuerSub, claim.clientId,
+        input.workerId, claim.claimVersion, failures, input.nowMs);
+      return;
+    }
+    if (decision.action === 'stop') {
+      await failInviteJobPastExpiry({ query, appendAudit }, claim.offerId, claim.issuerSub, claim.clientId,
         input.workerId, claim.claimVersion, failures, input.nowMs);
       return;
     }
@@ -224,7 +244,7 @@ export const recordInviteSendResult = async (input: { readonly workerId: string;
       `UPDATE public.invite_outbox SET attempts = $4, next_attempt_at = $5, claim_owner = NULL, lease_until = NULL
        WHERE offer_id = $1 AND claim_owner = $2 AND claim_version = $3 AND state = 'pending'
        RETURNING offer_id`,
-      [claim.offerId, input.workerId, claim.claimVersion, failures, new Date(decision.retryAtMs).toISOString()]);
+      [claim.offerId, input.workerId, claim.claimVersion, failures, new Date(decision.nextAttemptAtMs).toISOString()]);
   }));
 
 const tickWorkerId = randomUUID();
