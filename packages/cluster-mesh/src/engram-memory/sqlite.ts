@@ -174,6 +174,18 @@ export interface MemorySqliteStore {
   readonly close: () => void;
 }
 
+/** Session over the engine connection: rewrites `$n` placeholders to `?` for node:sqlite. */
+const sqliteSessionFor = (db: SqliteKernel['engine']['db']): MemoryWorkflowStoreSession => ({
+  execute: async ({ text, values }: { text: string; values: readonly unknown[] }): Promise<{ rows: Record<string, unknown>[] }> => {
+    const sql = text.replace(/\$(\d+)/g, '?');
+    if (/^\s*SELECT/i.test(text)) {
+      return { rows: db.prepare(sql).all(...values) as Record<string, unknown>[] };
+    }
+    db.prepare(sql).run(...values);
+    return { rows: [] };
+  },
+});
+
 export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): MemorySqliteStore => {
   checkMemorySqliteDriver(options?.driver);
   if (typeof options?.path !== 'string' || options.path.length === 0) {
@@ -196,16 +208,7 @@ export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): Memory
     kernel.close();
     throw error;
   }
-  const sessionFor = (db: SqliteKernel['engine']['db']) => ({
-    execute: async ({ text, values }: { text: string; values: readonly unknown[] }): Promise<{ rows: Record<string, unknown>[] }> => {
-      const sql = text.replace(/\$(\d+)/g, '?');
-      if (/^\s*SELECT/i.test(text)) {
-        return { rows: db.prepare(sql).all(...values) as Record<string, unknown>[] };
-      }
-      db.prepare(sql).run(...values);
-      return { rows: [] };
-    },
-  });
+  const sessionFor = (db: SqliteKernel['engine']['db']): MemoryWorkflowStoreSession => sqliteSessionFor(db);
   const readStoredRecord = (key: string): { bytes: EncodedValue; contentHash: string } | null => {
     const row = kernel.engine.db.prepare('SELECT bytes, content_hash FROM memory_records WHERE key = ?').get(key) as
       | { bytes: string; content_hash: string }
@@ -463,6 +466,52 @@ export const createMemoryWorkflowReservationPort = (input: {
       return workflowOk(next);
     }),
   };
+};
+
+export interface MemoryWorkflowStoreHandle {
+  readonly store: MemoryWorkflowReservationPort;
+  readonly close: () => void | Promise<void>;
+}
+
+/** SQLite binding of the durable workflow machine: one kernel per store file, one backend transaction per call. */
+export const createMemorySqliteWorkflowStoreV1 = (input: {
+  readonly path: string;
+  readonly project: MemoryWorkflowProjector;
+}): MemoryWorkflowStoreHandle => {
+  if (typeof input?.path !== 'string' || input.path.length === 0) {
+    throw new MemoryHostDriverRequiredError('memory SQLite workflow store requires a store path');
+  }
+  if (typeof input?.project !== 'function') {
+    throw new StorageInvalidCommandError('memory workflow store requires a projector');
+  }
+  const kernel = createSqliteKernel({ path: input.path, moduleId: 'engram-memory' });
+  try {
+    kernel.engine.db.exec(
+      'CREATE TABLE IF NOT EXISTS memory_workflow_reservations(ref TEXT PRIMARY KEY, lookup_key TEXT UNIQUE NOT NULL, entry TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS memory_workflow_confirmations(confirmation_ref TEXT PRIMARY KEY, reservation_ref TEXT NOT NULL, session_id TEXT NOT NULL);',
+    );
+  } catch (error) {
+    kernel.close();
+    throw error;
+  }
+  const transact = async <T>(operation: (session: MemoryWorkflowStoreSession) => Promise<T>): Promise<T> => {
+    kernel.engine.assertOwnership();
+    const db = kernel.engine.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = await operation(sqliteSessionFor(db));
+      db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+      throw error;
+    }
+  };
+  const store = createMemoryWorkflowReservationPort({
+    transact, project: input.project,
+    reservationsTable: 'memory_workflow_reservations', confirmationsTable: 'memory_workflow_confirmations',
+  });
+  return { store, close: (): void => { kernel.close(); } };
 };
 
 export const createMemorySqliteNeutralAssembly = (
