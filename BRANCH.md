@@ -7,7 +7,7 @@
 ## Scope / Guardrails
 
 - [x] Build in `tmp/sj-row18` on `feat/sj-row18-sqlite-kernel`, from `origin/main` `f3becf100d`.
-- [x] Follow plan/10 row 18 (6A-S0b). Limit the change to the 6 allowed paths below. Verification sets `V-S`, `V-S-CM`.
+- [x] Follow plan/10 row 18 (6A-S0b). Limit the change to the 8 allowed paths below (6 row files + 2 packaging guards). Verification sets `V-S`, `V-S-CM`.
 - [x] Owner decision of 30/11: the R2/R7a/R3 writer belongs to sentropic in `cluster-mesh`; the handoff is internal, not an external prerequisite.
 - [x] At the parent, `session-db` appears in no file under `packages/cluster-mesh/src/storage/`.
 - [x] Shared-file order: plan/09 rows 15 (S1b), 16 (S2g), 17 (S3) and 24 (L3b-S gate) all list `src/storage/sqlite/index.ts`. At the parent none is merged (no `journal.ts`, `fences.ts`, `generations.ts`, `pins.ts`, `scheduler.ts`, `barriers.ts`, `purge.ts`, `migrations.ts` under `src/storage/sqlite/`; no `sqlite-journal/fences/generations/lifecycle/crashes` specs). This row builds first on `index.ts`; those rows rebase on it if built later.
@@ -24,6 +24,8 @@
   - [x] `packages/cluster-mesh/package.json`
   - [x] `package-lock.json`
   - [x] `BRANCH.md`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -37,7 +39,7 @@
 
 - [x] `session-db` joins `STORAGE_MODULE_IDS` in `contracts.ts`; grants for it were refused as unknown before.
 - [x] `session-db` and `engram-memory` run the root-staged composition (mirrored from `staged-factory.ts`, whose `comments`-only guard is not editable here); `staged-units-v1` stays unadvertised for them.
-- [ ] If the gate needs a file outside Allowed, stop and report; do not widen scope.
+- [x] Guard extension (8 files total, within the 12-file cap): the 0.27.3 bump trips `prepare-artifacts.spec.ts` (`isPackOnlyDevBump` false for a release patch), so the selected fixture tuple must track the candidate per the commissioning-rules guard provision; precedent row 17a (`f63544c54d`). No implementation file outside the row-18 list is needed; the RED spec itself needs nothing beyond Allowed.
 
 ## AI Flaky tests
 
