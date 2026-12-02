@@ -155,6 +155,7 @@ async function handlePostInvitation(c: Context): Promise<Response> {
       return issuePlatformInvitation({
         query: (text, values) => tx.hostTransaction.query(text, values),
         appendAudit: (event) => tx.stores.audit.append(event),
+        lockSubject: (subjectId) => tx.lockSubject(subjectId),
         findAccountByEmail: (email) => tx.stores.accounts.findAccountByEmail(email),
         setAccountStatus: (userId, status, at) => tx.stores.accounts.setAccountStatus(userId, status, at),
         setGlobalRole: (userId, role, at) => tx.stores.accounts.setGlobalRole(userId, role, at),
