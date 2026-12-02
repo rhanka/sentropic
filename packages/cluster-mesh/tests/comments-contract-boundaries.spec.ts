@@ -318,7 +318,7 @@ describe('C0 exit proof: Storage compatibility and extension manifest', () => {
     expect(extensions.transport.stagedUnitsProfile).toBe('staged-units-v1');
     expect(extensions.transport.continuationEnvelopeExplicit).toBe(true);
     expect(extensions.transport.overloadFrozenDto).toBe(false);
-    expect(extensions.queryProfiles).toEqual(['by-resource', 'scope-chain-index', 'retained-headers']);
+    expect(extensions.queryProfiles).toEqual(['by-resource', 'by-thread', 'scope-chain-index', 'retained-headers']);
   });
 
   it('transport declares the exact §11.3 limits, admission settings and module operations', () => {

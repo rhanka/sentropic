@@ -168,6 +168,76 @@ export const magicLinkContinuations = pgTable('magic_link_continuations', {
   expiresAtIdx: index('magic_link_continuations_expires_at_idx').on(table.expiresAt),
 }));
 
+// Release A re-cut N7 (BR02-EX1): platform invitation custody. The r5
+// vocabularies, mailbox rule, nullability, grant and expiry checks live in
+// migration 0050. The index declarations below mirror that migration: the
+// email index is partial on queued rows, and the open-offer key is the unique
+// coalesce form over registry, inviter, workspace and address.
+export const inviteOffers = pgTable('invite_offers', {
+  id: text('id').primaryKey(),
+  registry: text('registry').notNull(),
+  email: text('email').notNull(),
+  issuerIss: text('issuer_iss').notNull(),
+  issuerSub: text('issuer_sub').notNull(),
+  client: text('client').notNull(),
+  locale: text('locale').notNull().default('fr'),
+  tenantId: text('tenant_id'),
+  workspaceId: text('workspace_id'),
+  role: text('role'),
+  state: text('state').notNull().default('queued'),
+  consumedBy: text('consumed_by'),
+  enqueuedAt: timestamp('enqueued_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, (table) => ({
+  emailIdx: index('invite_offers_email_idx')
+    .on(table.email)
+    .where(sql`${table.state} = 'queued'`),
+  openOfferIdx: uniqueIndex('invite_offers_open_offer_idx')
+    .on(
+      table.registry,
+      table.issuerSub,
+      sql`COALESCE(${table.workspaceId}, '')`,
+      table.email,
+    )
+    .where(sql`${table.state} = 'queued'`),
+  expiresAtIdx: index('invite_offers_expires_at_idx').on(table.expiresAt),
+}));
+
+// Release A re-cut N2 (BR02-EX1): claims and browser transactions dropped;
+// nothing is held and no pre-cookie exists.
+// Release A re-cut N8 (BR02-EX1): receipts keyed to their invitation; the
+// replay is rebuilt from the invitation row, never stored.
+export const inviteReceipts = pgTable('invite_receipts', {
+  offerId: text('offer_id').primaryKey().references(() => inviteOffers.id, { onDelete: 'cascade' }),
+  issuerIss: text('issuer_iss').notNull(),
+  issuerSub: text('issuer_sub').notNull(),
+  idemKey: text('idem_key').notNull(),
+  bodyHash: text('body_hash').notNull(),
+  decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  // Unique inviter/key pair mirroring migration 0050.
+  inviterKeyIdx: uniqueIndex('invite_receipts_inviter_key_idx').on(table.issuerIss, table.issuerSub, table.idemKey),
+}));
+
+// Release A re-cut N9 (BR02-EX1): one fenced mail job per invitation with
+// claim fencing, plus quota counters with a count floor. States and attempts
+// are database vocabularies in migration 0050.
+export const inviteLimits = pgTable('invite_limits', {
+  scopeKey: text('scope_key').primaryKey(),
+  windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+  count: integer('count').notNull(),
+});
+
+export const inviteOutbox = pgTable('invite_outbox', {
+  offerId: text('offer_id').primaryKey().references(() => inviteOffers.id, { onDelete: 'cascade' }),
+  state: text('state').notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+  claimOwner: text('claim_owner'),
+  claimVersion: integer('claim_version').notNull().default(0),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+});
+
 export const oauthClients = pgTable('oauth_clients', {
   id: text('id').primaryKey(),
   clientId: text('client_id').notNull().unique(),

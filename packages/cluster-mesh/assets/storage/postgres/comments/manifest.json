@@ -84,6 +84,20 @@
       ],
       "schemaRole": "comments",
       "checksum": "a058e7aebee898368d8f385874425596949e73d008283418bdcf63c6f5c815dd"
+    },
+    {
+      "id": "cluster-mesh-pg/comments/007-by-thread@1",
+      "file": "comments/007-by-thread.sql",
+      "order": 7,
+      "dialect": "postgresql",
+      "mode": "transactional",
+      "fromVersion": 6,
+      "toVersion": 7,
+      "requires": [
+        "cluster-mesh-pg/comments/006-review-evidence@1"
+      ],
+      "schemaRole": "comments",
+      "checksum": "c67642ad31cf2235ccc0971ea1e134aa528695617a20656fa305fe5863491ac2"
     }
   ]
 }
