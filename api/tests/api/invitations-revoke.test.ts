@@ -96,6 +96,16 @@ describe('N17 platform invitation revoke', () => {
     expect((await revoke(randomUUID(), token)).status).toBe(404);
     expect((await revoke('not-an-id', token)).status).toBe(404);
   });
+
+  it('RED: foreign and unknown ids still consume the revoke quota', async () => {
+    const invitationId = await issue('counted');
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-revoke:${CLIENT}:%`]);
+    expect((await revoke(invitationId, otherToken)).status).toBe(404);
+    expect((await revoke(randomUUID(), token)).status).toBe(404);
+    const rows = await cmQuery<{ count: number }>(
+      `SELECT count FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-revoke:${CLIENT}:%`]);
+    expect(rows.reduce((sum, row) => sum + Number(row.count), 0)).toBe(2);
+  });
   it('RED: revoking a granted invitation answers 409 and keeps it granted', async () => {
     const invitationId = await issue('c');
     await cmQuery(`UPDATE public.invite_offers SET state = 'granted', consumed_by = $2 WHERE id = $1`,

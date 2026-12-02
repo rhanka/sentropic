@@ -89,6 +89,16 @@ describe('N16 platform invitation status', () => {
     expect((await get(randomUUID(), token)).status).toBe(404);
     expect((await get('not-an-id', token)).status).toBe(404);
   });
+
+  it('RED: foreign and unknown ids still consume the read quota', async () => {
+    const invitationId = await issue();
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-read:${CLIENT}:%`]);
+    expect((await get(invitationId, otherToken)).status).toBe(404);
+    expect((await get(randomUUID(), token)).status).toBe(404);
+    const rows = await cmQuery<{ count: number }>(
+      `SELECT count FROM public.invite_limits WHERE scope_key LIKE $1`, [`client-read:${CLIENT}:%`]);
+    expect(rows.reduce((sum, row) => sum + Number(row.count), 0)).toBe(2);
+  });
   it('RED: a queued invitation past its expiry reads expired', async () => {
     const invitationId = await issue();
     await cmQuery(`UPDATE public.invite_offers SET enqueued_at = now() - make_interval(hours => 73),
