@@ -1,9 +1,8 @@
 // engram-memory fenced neutral-handle factory (E10a): builds the neutral handle
 // Engram consumes from installed bytes only, through injected host ports.
-import { randomUUID } from 'node:crypto';
 import { MEMORY_DESCRIPTOR, MEMORY_PINNED_PROFILES } from './manifest.js';
 import { MemoryHostDriverRequiredError } from './sqlite.js';
-import { isStorageError, StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
+import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import type { EncodedValue, StorageScope, WriterFence } from '../storage/contracts.js';
 import type { ScopeGrant } from '../storage/authority.js';
 import type { MemoryHostBinding } from './binding.js';
@@ -45,7 +44,8 @@ export interface MemoryNeutralHostDriver {
 export interface CreateMemoryNeutralHandleInput {
   readonly kernel: MemoryNeutralKernelPort; readonly binding: MemoryHostBinding;
   readonly driver: MemoryNeutralHostDriver; readonly schemaName: string; readonly scope?: StorageScope;
-  /** Serving backend class (closed G5 set). The pg path is the default and stays byte-identical. */
+  /** Serving backend class (closed G5 set). Default `postgres` is preserved;
+   * `transact` additionally enforces the track-lineage overwrite guard on `apply`. */
   readonly backend?: 'sqlite' | 'postgres';
 }
 export interface MemoryNeutralHandleAssembly {
@@ -56,20 +56,6 @@ const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // R-G3-1 (neutral-contract.ts): refuse a second live holder, never queue.
 // A reservation also excludes concurrent acquisitions before the first await.
 const liveFences = new WeakMap<MemoryNeutralKernelPort, NeutralWriterFence | symbol>();
-
-const cachedRead = <T,>(cache: Map<string, Promise<unknown>>, key: string, load: () => Promise<T>): Promise<T> => {
-  const found = cache.get(key);
-  if (found) return found as Promise<T>;
-  const pending = load();
-  cache.set(key, pending);
-  return pending;
-};
-// The kernel commits nothing for an operation that applied nothing, so a
-// read-only operation is refused at commit with exactly this error. Any
-// apply either counts or fails loudly first, so this refusal proves the
-// refused run performed zero writes.
-const isKernelEmptyTransaction = (error: unknown): boolean =>
-  isStorageError(error) && error.code === 'invalid-command' && error.message === 'empty transaction';
 
 export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput): MemoryNeutralHandleAssembly => {
   if (typeof input?.kernel !== 'object' || input.kernel === null
@@ -165,64 +151,21 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
         // signature verification is row 20 (6A-S1b).
         const guardedTx: NeutralModuleTransaction = {
           ...moduleTx,
-          // Multi-gets return requested order (absent keys omitted); the
-          // backends compact in key order, an implementation detail the
-          // neutral layer does not leak to callers.
-          readRecords: async (kind, keys) => {
-            const rows = await moduleTx.readRecords(kind, keys);
-            const byKey = new Map(rows.map((row) => [row.key, row]));
-            return [...new Set(keys)].flatMap((key) => {
-              const row = byKey.get(key);
-              return row ? [row] : [];
-            });
-          },
           apply: async (unit) => {
             // Kernel records carry `bytes`; the neutral unit carries `value`.
             await assertMemoryTrackOverwrite(unit.records.map((record) => (
               { key: record.key, bytes: record.value, contentHash: record.contentHash })), async (key) => {
               const rows = await moduleTx.readRecords('record', [key]);
-              return rows.find((row) => row.key === key)?.contentHash ?? null;
+              const found = rows.find((row) => row.key === key);
+              return found ? { bytes: found.value, contentHash: found.contentHash } : null;
             });
             await moduleTx.apply(unit);
           },
         };
         return operation(guardedTx);
       };
-      const record = (tx: MemoryKernelTransactionPort, cache: Map<string, Promise<unknown>>): MemoryKernelTransactionPort => ({
-        readAggregate: (key) => cachedRead(cache, `aggregate:${key}`, () => tx.readAggregate(key)),
-        readRecords: (keys, limits) =>
-          cachedRead(cache, `records:${JSON.stringify([keys, limits])}`, () => tx.readRecords(keys, limits)),
-        readChain: (input) => cachedRead(cache, `chain:${JSON.stringify(input)}`, () => tx.readChain(input)),
-        findIdempotency: (selector) =>
-          cachedRead(cache, `idempotency:${JSON.stringify(selector)}`, () => tx.findIdempotency(selector)),
-        apply: (unit) => tx.apply(unit),
-      });
-      const cache = new Map<string, Promise<unknown>>();
-      try {
-        const result = await bound.transact(options, (tx) => run(record(tx, cache)));
-        return { value: result.value, receipt: result.receipt as NeutralCommitReceipt };
-      } catch (error) {
-        // Read-only replay: the refused run applied zero units, so replaying
-        // the operation (pure reads by proof of refusal) against the recorded
-        // reads is safe. A replay that reaches `apply` or reads outside the
-        // recording fails closed with the kernel's own refusal.
-        if (!isKernelEmptyTransaction(error)) throw error;
-        const hit = <T,>(key: string): Promise<T> => {
-          const found = cache.get(key);
-          if (!found) return Promise.reject(new StorageInvalidCommandError('empty transaction'));
-          return found as Promise<T>;
-        };
-        const replay: MemoryKernelTransactionPort = {
-          readAggregate: (key) => hit(`aggregate:${key}`),
-          readRecords: (keys, limits) => hit(`records:${JSON.stringify([keys, limits])}`),
-          readChain: (input) => hit(`chain:${JSON.stringify(input)}`),
-          findIdempotency: (selector) => hit(`idempotency:${JSON.stringify(selector)}`),
-          apply: () => Promise.reject(new StorageInvalidCommandError('empty transaction')),
-        };
-        const value = await run(replay);
-        const receipt: unknown = { commitId: `ro-${randomUUID()}`, moduleId: 'engram-memory' };
-        return { value, receipt: receipt as NeutralCommitReceipt };
-      }
+      const result = await bound.transact(options, (tx) => run(tx));
+      return { value: result.value, receipt: result.receipt as NeutralCommitReceipt };
     }),
     readAggregate: (kind, key, grant) => guarded(async () => {
       const bound = await kernel.bind(castGrant(grant));
