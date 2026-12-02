@@ -238,6 +238,27 @@ describe('N22 invitation settlement at creation', () => {
     owned.push(user.id);
   });
 
+  it('RED: a pending account with an entitled invitation aborts the settlement', async () => {
+    const sub = await inviter(`owner-abort5-${RUN}@example.com`);
+    const email = `abort5-${RUN}@example.com`;
+    const pending = (await createTestUser({ email, role: 'editor', emailVerified: false,
+      withWorkspace: false }));
+    owned.push(pending.id);
+    await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET account_status = 'pending_admin_approval'
+      WHERE user_id = $1`, [pending.id]);
+    const invitationId = await issue(sub, email);
+    expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'pending_admin_approval' });
+    await cmQuery(`UPDATE "cm_identity"."identity_account_profiles" SET email_verified = true WHERE user_id = $1`,
+      [pending.id]);
+    const user = (await findCmUserByEmail(email))!;
+    const before = await kindsFor(invitationId);
+    const error = await runCmIdentityWrite((tx) => afterCmUserCreated(user, tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((error as IdentityCustodyErrorV1).code).toBe('identity_record_conflict');
+    expect(await kindsFor(invitationId)).toEqual(before);
+    expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'pending_admin_approval' });
+  });
+
   it('RED: settlement without a bound write transaction throws instead of reading through the pool', async () => {
     const user = { id: 'ghost-subject', email: `ghost-${RUN}@example.com`, accountStatus: 'active',
       emailVerified: true, role: 'guest', displayName: null, approvalDueAt: null,
