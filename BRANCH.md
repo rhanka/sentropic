@@ -28,6 +28,7 @@ Add two Mistral-API-served models to the llm-mesh catalog and gateway routing: G
   - `api/tests/unit/mistral-provider.test.ts`
   - `api/tests/api/models.test.ts`
   - `scripts/llm-model-equivalences/council.source.json`
+  - `packages/llm-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/tests/fixtures/train.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -108,5 +109,5 @@ Add two Mistral-API-served models to the llm-mesh catalog and gateway routing: G
   - [x] `routing-targets.ts`: dereference effort-suffixed aliases to the wire ids; scoped routing tests green.
   - [x] `routing-targets.test.ts`: DeepSeek `faithful` row assertion.
   - [x] `packages/cluster-mesh/tests/fixtures/train.ts`: `TRAIN_LLM_MESH_VERSION` 0.38.12 -> 0.38.13; cluster-mesh surface specs green (selected packaging fixture syncs at publish time per review).
-  - [ ] `packages/llm-mesh/CHANGELOG.md`: 0.38.13 entry.
+  - [x] `packages/llm-mesh/CHANGELOG.md`: 0.38.13 entry.
   - [ ] Mesh, gateway and cluster-mesh suites green on `ENV=test-llm-mesh-flash`.
