@@ -8,7 +8,7 @@ import { INVITE_READ_MINUTE_CAP, readPlatformInvitation } from '../services/iden
 import { INVITE_REVOKE_HOUR_CAP, revokePlatformInvitation } from '../services/identity/cm-invite-revoke';
 import { reserveInviteQuota } from '../services/identity/cm-invite-quotas';
 import { InviteHttpError, parseIdempotencyKey, parseInviteBody } from '../services/identity/cm-invite-validation';
-import { runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
+import { runCmIdentityRead, runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
 import { getSentropicOAuthPorts, resolveOAuthServiceIssuer, resolveOAuthServiceResource } from './auth/oauth';
 
 /** Product scope a Pages server needs to invite. */
@@ -145,7 +145,9 @@ async function handleGetInvitation(c: Context): Promise<Response> {
       reserveInviteQuota((text, values) => tx.hostTransaction.query(text, values),
         `client-read:${client.clientId}:${minuteStart}`,
         minuteStart, minuteStart + 60_000, INVITE_READ_MINUTE_CAP, nowMs)));
-    const result = await withSerializationRetry(() => runCmIdentityWrite(async (tx) =>
+    // Pure select: a read transaction avoids the writer gate and the
+    // serializable write pressure at the 300/minute read cap.
+    const result = await withSerializationRetry(() => runCmIdentityRead(async (tx) =>
       readPlatformInvitation({
         query: (text, values) => tx.hostTransaction.query(text, values),
       }, { invitationId, clientId: client.clientId, nowMs })));
