@@ -20,7 +20,8 @@
     "body-parser": "^2.4.0",
     "uuid": "^11.1.1",
     "source-map-js": "1.2.2",
-    "fast-copy": "^3.1.0"
+    "fast-copy": "^3.1.0",
+    "ws": "^8.23.0"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
