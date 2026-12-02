@@ -1,8 +1,9 @@
 // engram-memory fenced neutral-handle factory (E10a): builds the neutral handle
 // Engram consumes from installed bytes only, through injected host ports.
+import { randomUUID } from 'node:crypto';
 import { MEMORY_DESCRIPTOR, MEMORY_PINNED_PROFILES } from './manifest.js';
 import { MemoryHostDriverRequiredError } from './sqlite.js';
-import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
+import { isStorageError, StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import type { EncodedValue, StorageScope, WriterFence } from '../storage/contracts.js';
 import type { ScopeGrant } from '../storage/authority.js';
 import type { MemoryHostBinding } from './binding.js';
@@ -55,6 +56,20 @@ const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // R-G3-1 (neutral-contract.ts): refuse a second live holder, never queue.
 // A reservation also excludes concurrent acquisitions before the first await.
 const liveFences = new WeakMap<MemoryNeutralKernelPort, NeutralWriterFence | symbol>();
+
+const cachedRead = <T,>(cache: Map<string, Promise<unknown>>, key: string, load: () => Promise<T>): Promise<T> => {
+  const found = cache.get(key);
+  if (found) return found as Promise<T>;
+  const pending = load();
+  cache.set(key, pending);
+  return pending;
+};
+// The kernel commits nothing for an operation that applied nothing, so a
+// read-only operation is refused at commit with exactly this error. Any
+// apply either counts or fails loudly first, so this refusal proves the
+// refused run performed zero writes.
+const isKernelEmptyTransaction = (error: unknown): boolean =>
+  isStorageError(error) && error.code === 'invalid-command' && error.message === 'empty transaction';
 
 export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput): MemoryNeutralHandleAssembly => {
   if (typeof input?.kernel !== 'object' || input.kernel === null
@@ -141,7 +156,7 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
     }),
     transact: (options, operation) => guarded(async () => {
       const bound = await kernel.bind(castGrant(options.grant));
-      const result = await bound.transact(options, (tx) => {
+      const run = (tx: MemoryKernelTransactionPort): ReturnType<typeof operation> => {
         const moduleTx = createMemoryNeutralTransaction(tx, { units, identity: options.idempotencyKey });
         // Track-lineage guard (§5.3) runs here, pre-kernel: the backends
         // refuse conflicting record rewrites (immutable representation)
@@ -161,8 +176,42 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
           },
         };
         return operation(guardedTx);
+      };
+      const record = (tx: MemoryKernelTransactionPort, cache: Map<string, Promise<unknown>>): MemoryKernelTransactionPort => ({
+        readAggregate: (key) => cachedRead(cache, `aggregate:${key}`, () => tx.readAggregate(key)),
+        readRecords: (keys, limits) =>
+          cachedRead(cache, `records:${JSON.stringify([keys, limits])}`, () => tx.readRecords(keys, limits)),
+        readChain: (input) => cachedRead(cache, `chain:${JSON.stringify(input)}`, () => tx.readChain(input)),
+        findIdempotency: (selector) =>
+          cachedRead(cache, `idempotency:${JSON.stringify(selector)}`, () => tx.findIdempotency(selector)),
+        apply: (unit) => tx.apply(unit),
       });
-      return { value: result.value, receipt: result.receipt as NeutralCommitReceipt };
+      const cache = new Map<string, Promise<unknown>>();
+      try {
+        const result = await bound.transact(options, (tx) => run(record(tx, cache)));
+        return { value: result.value, receipt: result.receipt as NeutralCommitReceipt };
+      } catch (error) {
+        // Read-only replay: the refused run applied zero units, so replaying
+        // the operation (pure reads by proof of refusal) against the recorded
+        // reads is safe. A replay that reaches `apply` or reads outside the
+        // recording fails closed with the kernel's own refusal.
+        if (!isKernelEmptyTransaction(error)) throw error;
+        const hit = <T,>(key: string): Promise<T> => {
+          const found = cache.get(key);
+          if (!found) return Promise.reject(new StorageInvalidCommandError('empty transaction'));
+          return found as Promise<T>;
+        };
+        const replay: MemoryKernelTransactionPort = {
+          readAggregate: (key) => hit(`aggregate:${key}`),
+          readRecords: (keys, limits) => hit(`records:${JSON.stringify([keys, limits])}`),
+          readChain: (input) => hit(`chain:${JSON.stringify(input)}`),
+          findIdempotency: (selector) => hit(`idempotency:${JSON.stringify(selector)}`),
+          apply: () => Promise.reject(new StorageInvalidCommandError('empty transaction')),
+        };
+        const value = await run(replay);
+        const receipt: unknown = { commitId: `ro-${randomUUID()}`, moduleId: 'engram-memory' };
+        return { value, receipt: receipt as NeutralCommitReceipt };
+      }
     }),
     readAggregate: (kind, key, grant) => guarded(async () => {
       const bound = await kernel.bind(castGrant(grant));

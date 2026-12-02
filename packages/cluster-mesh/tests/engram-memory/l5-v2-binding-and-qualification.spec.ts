@@ -363,13 +363,13 @@ describe('memory-binding-v2 declarations and qualification', () => {
         await commit(written, 'l5-pg-write');
         const readBack = await handle.transact({ limits, grant: binding.memoryGrant, fence },
           async (tx) => tx.readRecords('record', keys));
-        expect(readBack.map((row) => [row.key, row.value.data]))
+        expect(readBack.value.map((row) => [row.key, row.value.data]))
           .toEqual(written.map((row) => [row.key, row.value.data]));
         await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true }, hash('track-blind-pg'))],
           'l5-pg-overwrite')).rejects.toMatchObject({ code: 'unauthorized' });
         const incumbent = await handle.transact({ limits, grant: binding.memoryGrant, fence },
           async (tx) => tx.readRecords('record', [trackKey]));
-        expect(incumbent[0]!.value.data).toBe(written[2]!.value.data);
+        expect(incumbent.value[0]!.value.data).toBe(written[2]!.value.data);
         await crashWindow(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
           schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
         await elicitation(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
