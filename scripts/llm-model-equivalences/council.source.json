@@ -3,7 +3,7 @@
   "expiresAt": "2027-03-03T00:00:00.000Z",
   "reason": "No pinned benchmark evidence authorizes automatic substitution.",
   "reviewer": "GPT-6.1 Sol catalog owner directive",
-  "provenance": "feat/llm-mesh-mistral-vibe-glm53 owner task; inherited capabilities unverified; no benchmark evidence",
+  "provenance": "feat/llm-mesh-mistral-flash-models owner task; inherited capabilities unverified; no benchmark evidence",
   "excludedModelKeys": [
     "anthropic:claude-fable-5",
     "anthropic:claude-fable-5-1",
@@ -50,6 +50,8 @@
     "muse:muse-wonder-full-1.0",
     "mistral:mistral-large-4",
     "mistral:mistral-medium-3.5",
-    "mistral:zai-glm-5-3"
+    "mistral:zai-glm-5-3",
+    "mistral:zai-glm-5-3-flash",
+    "mistral:deepseek-v4-1-flash-1017"
   ]
 }
