@@ -206,7 +206,8 @@ export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): Memory
   try {
     kernel.engine.db.exec(
       'CREATE TABLE IF NOT EXISTS memory_records(key TEXT PRIMARY KEY, bytes TEXT NOT NULL, content_hash TEXT NOT NULL);' +
-      'CREATE TABLE IF NOT EXISTS memory_index_entries(key TEXT PRIMARY KEY, digest TEXT NOT NULL, result_hash TEXT);',
+      'CREATE TABLE IF NOT EXISTS memory_index_entries(key TEXT PRIMARY KEY, digest TEXT NOT NULL, result_hash TEXT);' +
+      'CREATE TABLE IF NOT EXISTS memory_commits(cursor INTEGER PRIMARY KEY AUTOINCREMENT, commit_id TEXT NOT NULL UNIQUE);',
     );
   } catch (error) {
     kernel.close();
@@ -237,7 +238,10 @@ export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): Memory
 };
 
 /** Kernel-transaction port over the record store: record/index reads and validate-then-apply writes. */
-export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKernelTransactionPort => {
+export const createMemorySqliteRecordPort = (
+  store: MemorySqliteStore,
+  noteApply?: () => void,
+): MemoryKernelTransactionPort => {
   const { kernel } = store;
   const assertReadBounds = (keys: readonly string[], limits: PageLimits): void => {
     if (
@@ -251,7 +255,9 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
     }
   };
   return Object.freeze({
-    readAggregate: async () => null,
+    readAggregate: async () => {
+      throw new StorageUnavailableError('memory SQLite assembly serves records only until the G1d backend is qualified');
+    },
     readRecords: async (keys: readonly string[], limits: PageLimits) => {
       kernel.engine.assertOwnership();
       assertReadBounds(keys, limits);
@@ -265,7 +271,9 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
       }
       return rows;
     },
-    readChain: async () => ({ records: [], nextCursor: undefined }),
+    readChain: async () => {
+      throw new StorageUnavailableError('memory SQLite assembly serves records only until the G1d backend is qualified');
+    },
     findIdempotency: async ({ key }: { key: string }) => {
       kernel.engine.assertOwnership();
       const row = kernel.engine.db.prepare('SELECT digest, result_hash FROM memory_index_entries WHERE key = ?').get(key) as
@@ -275,6 +283,7 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
     },
     apply: async (unit: U64AtomicUnit) => {
       kernel.engine.assertOwnership();
+      noteApply?.();
       if (unit.guards.length > 0) throw new StorageInvalidCommandError('memory SQLite assembly evaluates no guards');
       if (
         unit.appends.length > 0 || unit.updates.length > 0 || unit.relationships.length > 0 ||
@@ -292,11 +301,10 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
         }
         if (existing.contentHash === record.contentHash
           && JSON.stringify(existing.bytes) === JSON.stringify(record.bytes)) continue;
-        // A conflicting overwrite reaches this port only with a valid track
-        // witness (the neutral handle guards pre-kernel); anything else is a
-        // defect and is refused rather than merged.
-        db.prepare('UPDATE memory_records SET bytes = ?, content_hash = ? WHERE key = ?').run(
-          JSON.stringify(record.bytes), record.contentHash, record.key);
+        // Record representations are immutable: an existing row with a
+        // differing hash or differing serialized bytes is refused, never
+        // rewritten.
+        throw new StorageIdempotencyConflictError('immutable representation conflict');
       }
       for (const write of unit.indexWrites) {
         const row = db.prepare('SELECT digest FROM memory_index_entries WHERE key = ?').get(write.key) as
@@ -542,16 +550,27 @@ export const createMemorySqliteNeutralAssembly = (
         const db = kernel.engine.db;
         db.exec('BEGIN IMMEDIATE');
         try {
-          const value = await operation(createMemorySqliteRecordPort(store));
+          let applied = 0;
+          const value = await operation(createMemorySqliteRecordPort(store, () => { applied += 1; }));
+          if (applied === 0) throw new StorageInvalidCommandError('empty transaction');
+          const commitId = `sqlite-${randomUUID()}`;
+          const commit = db.prepare('INSERT INTO memory_commits(commit_id) VALUES(?)').run(commitId);
           db.exec('COMMIT');
-          return { value, receipt: { commitId: `sqlite-${randomUUID()}`, moduleId: 'engram-memory' } };
+          // Persisted commit sequence: same meaning as the Postgres scope
+          // commit sequence. This assembly exposes no journal read, so the
+          // cursor orders commits and nothing else.
+          return { value, receipt: { commitId, journalCursor: String(commit.lastInsertRowid) } };
         } catch (error) {
           try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
           throw error;
         }
       },
-      readAggregate: async () => null,
-      readCommitResult: async () => null,
+      readAggregate: async () => {
+        throw new StorageUnavailableError('memory SQLite assembly serves records only until the G1d backend is qualified');
+      },
+      readCommitResult: async () => {
+        throw new StorageUnavailableError('memory SQLite assembly serves records only until the G1d backend is qualified');
+      },
       query: async () => {
         throw new StorageUnavailableError('memory query requires the G1d qualified SQLite backend');
       },
