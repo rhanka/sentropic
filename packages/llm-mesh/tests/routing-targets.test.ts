@@ -1085,6 +1085,11 @@ describe('Mistral-hosted flash models (GLM 5.3 Flash, DeepSeek 4.1 Flash)', () =
       providerId: 'mistral', transportProviderId: 'mistral-vibe',
       model: 'zai-glm-5-3-flash', kind: 'faithful',
     }]);
+    expect(routes.filter((route) => route.requestedId === 'deepseek-v4-1-flash-1017')).toEqual([{
+      requestedId: 'deepseek-v4-1-flash-1017',
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'deepseek-v4-1-flash-1017', kind: 'faithful',
+    }]);
   });
 });
 

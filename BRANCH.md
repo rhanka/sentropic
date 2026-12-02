@@ -105,7 +105,7 @@ Add two Mistral-API-served models to the llm-mesh catalog and gateway routing: G
 - [ ] **Lot 5 — Review fixes (PR #1116 round 2)**
   - [x] RED: effort-suffix tests for both flash aliases written and run failing before the fix (`make test-llm-mesh SCOPE=tests/routing-targets.test.ts ENV=test-llm-mesh-flash`, 2 failed / 72 passed).
   - [x] `routing-targets.ts`: dereference effort-suffixed aliases to the wire ids; scoped routing tests green.
-  - [ ] `routing-targets.test.ts`: DeepSeek `faithful` row assertion.
+  - [x] `routing-targets.test.ts`: DeepSeek `faithful` row assertion.
   - [ ] `packages/cluster-mesh/tests/fixtures/train.ts`: `TRAIN_LLM_MESH_VERSION` 0.38.12 -> 0.38.13; cluster-mesh suite green.
   - [ ] `packages/llm-mesh/CHANGELOG.md`: 0.38.13 entry.
   - [ ] Mesh, gateway and cluster-mesh suites green on `ENV=test-llm-mesh-flash`.
