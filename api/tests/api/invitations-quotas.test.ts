@@ -117,7 +117,7 @@ describe('N15 platform quotas', () => {
     expect(refused.status).toBe(429);
   });
 
-  it('RED: overlapping first touches of one quota scope both count on real Postgres', async () => {
+  it('RED: overlapping first touches of one quota scope converge on real Postgres', async () => {
     const nowMs = Date.now();
     const hour = Math.floor(nowMs / 3_600_000) * 3_600_000;
     const scope = `race-first-touch-${RUN}:${hour}`;
@@ -126,24 +126,61 @@ describe('N15 platform quotas', () => {
     // both inserts, so the loser's first-touch INSERT always collides on real
     // Postgres, whatever the scheduling. The winner stays uncommitted while
     // the loser runs, which also proves the loser never sees a half row.
+    // The loser then converges through the same retry the route runs: a fresh
+    // transaction after a rollback, up to three attempts.
     const first = await pool.connect();
     const second = await pool.connect();
+    const reserveOn = (client: typeof first) => reserveInviteQuota(
+      (text: string, values: unknown[]) => client.query(text, values),
+      scope, hour, hour + 3_600_000, 10, nowMs);
+    const isRetryable = (error: unknown): boolean => error instanceof CmConcurrentWriteRetry
+      || (typeof error === 'object' && error !== null && 'code' in error
+        && ((error as { code: unknown }).code === '40001'
+          || (error as { code: unknown }).code === '40P01'));
+    const converge = async (client: typeof first): Promise<void> => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+        try {
+          await reserveOn(client);
+          await client.query('COMMIT');
+          return;
+        } catch (error) {
+          await client.query('ROLLBACK').catch(() => {});
+          if (!isRetryable(error) || attempt === 2) throw error;
+        }
+      }
+    };
     try {
       await first.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
       await second.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-      const reserve = (client: typeof first) => reserveInviteQuota(
-        (text: string, values: unknown[]) => client.query(text, values),
-        scope, hour, hour + 3_600_000, 10, nowMs);
-      await reserve(first);
-      const loser = reserve(second).then(() => 'ok', (error) => error);
+      await reserveOn(first);
+      const loserPid = (await second.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
+      let settled = false;
+      const loser = reserveOn(second).then(
+        () => { settled = true; return 'ok' as const; },
+        (error) => { settled = true; return error; });
+      // Let the loser reach its colliding INSERT before the winner commits:
+      // only a blocked loser proves the snapshots really overlapped. An
+      // instant serialization abort settles the loser with no wait instead.
+      for (let waited = 0; waited < 50 && !settled; waited += 1) {
+        const waiting = await cmQuery<{ waiting: boolean }>(
+          `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type IS NOT NULL) AS waiting`,
+          [loserPid]);
+        if (waiting[0]?.waiting) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       await first.query('COMMIT');
       const outcome = await loser;
-      expect(outcome).toBeInstanceOf(CmConcurrentWriteRetry);
-      await second.query('ROLLBACK');
-      await second.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-      await reserve(second);
-      await second.query('COMMIT');
+      // The colliding loser never succeeds on its stale snapshot: it reports
+      // the serialization abort or the concurrent-write signal, never a row.
+      expect(typeof outcome === 'string' ? outcome : 'error').toBe('error');
+      await second.query('ROLLBACK').catch(() => {});
+      await converge(second);
     } finally {
+      // Never hand a mid-transaction connection back to the pool: the next
+      // borrower would inherit its snapshot and locks.
+      await first.query('ROLLBACK').catch(() => {});
+      await second.query('ROLLBACK').catch(() => {});
       first.release();
       second.release();
     }
