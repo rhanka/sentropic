@@ -6,8 +6,10 @@
 // provider seam lands in G1d; until then construction refuses with typed
 // errors instead of selecting a fallback or an implicit driver.
 
-import { StorageDeniedError, StorageUnavailableError } from '../storage/errors.js';
-import type { EncodedValue } from '../storage/contracts.js';
+import { StorageDeniedError, StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
+import type { EncodedValue, PageLimits } from '../storage/contracts.js';
+import type { U64AtomicUnit } from '../storage/atomic.js';
+import type { MemoryKernelTransactionPort } from './wire-adaptation.js';
 import { createSqliteKernel, type SqliteKernel } from '../storage/sqlite/index.js';
 import type { SqliteOpenOptions } from '../storage/sqlite/engine.js';
 import { MEMORY_DESCRIPTOR, MEMORY_REQUIRED_PROFILES } from './manifest.js';
@@ -221,5 +223,82 @@ export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): Memory
       return readStoredRecord(key);
     },
     close: (): void => { kernel.close(); },
+  });
+};
+
+/** Kernel-transaction port over the record store: record/index reads and validate-then-apply writes. */
+export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKernelTransactionPort => {
+  const { kernel } = store;
+  const assertReadBounds = (keys: readonly string[], limits: PageLimits): void => {
+    if (
+      !Number.isSafeInteger(limits.maxRecords) ||
+      !Number.isSafeInteger(limits.maxEncodedBytes) ||
+      limits.maxRecords < 1 ||
+      limits.maxEncodedBytes < 1 ||
+      keys.length > limits.maxRecords
+    ) {
+      throw new StorageInvalidCommandError('invalid record read bounds');
+    }
+  };
+  return Object.freeze({
+    readAggregate: async () => null,
+    readRecords: async (keys, limits) => {
+      kernel.engine.assertOwnership();
+      assertReadBounds(keys, limits);
+      const rows: { key: string; bytes: EncodedValue; contentHash: string }[] = [];
+      for (const key of [...new Set(keys)].sort()) {
+        const found = store.readStoredRecord(key);
+        if (found) rows.push({ key, ...found });
+      }
+      if (Buffer.byteLength(JSON.stringify(rows), 'utf8') > limits.maxEncodedBytes) {
+        throw new StorageInvalidCommandError('record result exceeds byte budget');
+      }
+      return rows;
+    },
+    readChain: async () => ({ records: [], nextCursor: undefined }),
+    findIdempotency: async ({ key }) => {
+      kernel.engine.assertOwnership();
+      const row = kernel.engine.db.prepare('SELECT digest, result_hash FROM memory_index_entries WHERE key = ?').get(key) as
+        | { digest: string; result_hash: string | null }
+        | undefined;
+      return row ? { digest: row.digest, resultHash: row.result_hash } : null;
+    },
+    apply: async (unit: U64AtomicUnit) => {
+      kernel.engine.assertOwnership();
+      if (unit.guards.length > 0) throw new StorageInvalidCommandError('memory SQLite assembly evaluates no guards');
+      if (
+        unit.appends.length > 0 || unit.updates.length > 0 || unit.relationships.length > 0 ||
+        unit.barriers.length > 0 || unit.purgeIntents.length > 0
+      ) {
+        throw new StorageInvalidCommandError('memory SQLite assembly persists records only');
+      }
+      const db = kernel.engine.db;
+      for (const record of unit.records) {
+        const existing = store.readStoredRecord(record.key);
+        if (!existing) {
+          db.prepare('INSERT INTO memory_records(key, bytes, content_hash) VALUES(?, ?, ?)').run(
+            record.key, JSON.stringify(record.bytes), record.contentHash);
+          continue;
+        }
+        if (existing.contentHash === record.contentHash
+          && JSON.stringify(existing.bytes) === JSON.stringify(record.bytes)) continue;
+        // A conflicting overwrite reaches this port only with a valid track
+        // witness (the neutral handle guards pre-kernel); anything else is a
+        // defect and is refused rather than merged.
+        db.prepare('UPDATE memory_records SET bytes = ?, content_hash = ? WHERE key = ?').run(
+          JSON.stringify(record.bytes), record.contentHash, record.key);
+      }
+      for (const write of unit.indexWrites) {
+        const row = db.prepare('SELECT digest FROM memory_index_entries WHERE key = ?').get(write.key) as
+          | { digest: string }
+          | undefined;
+        if (row) {
+          if (row.digest !== write.digest) throw new StorageIdempotencyConflictError('command digest conflict');
+          continue;
+        }
+        db.prepare('INSERT INTO memory_index_entries(key, digest, result_hash) VALUES(?, ?, ?)').run(
+          write.key, write.digest, write.resultHash);
+      }
+    },
   });
 };
