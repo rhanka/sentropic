@@ -140,11 +140,13 @@
     },
     "queryProfiles": [
       "by-resource",
+      "by-thread",
       "scope-chain-index",
       "retained-headers"
     ],
     "queryProfilesDetails": {
       "by-resource": "Discussions and annotations by complete resource tuple (tenant/workspace/namespace/kind/id), including primary and secondary targets; returns module query DTOs.",
+      "by-thread": "Comment chains of one thread by the header links that carry its threadId; returns module query DTOs.",
       "scope-chain-index": "Bounded enumeration of typed chain keys and heads for resync/export; immutable scope root.",
       "retained-headers": "Authorized identity/link/review/audit inspection without claiming full payload availability; exact head/root plus current availability."
     },
