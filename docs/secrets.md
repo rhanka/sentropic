@@ -251,6 +251,38 @@ zero-downtime dual-secret grace window and an admin UI are deferred to BR-39g/39
 Clients created by the governed provisioning Job rotate through that Job instead
 (see the rotation cycle above), so that their secret is never printed.
 
+### Product clients for invitations (`invitations:issue`, r5 N25)
+
+A product server (e.g. the Pages server) invites on users' behalf with a service
+token scoped `invitations:issue`: `POST`/`GET`/`DELETE /api/v1/invitations`. The
+token carries no user rights — the inviter is asserted as `{iss, sub}` and the
+route checks a live entitlement (active account, verified address, global
+`editor`/`admin_org`/`admin_app`) under the inviter's subject lock.
+
+Provisioning per tier, in order (governed path only — never a manual SQL edit):
+
+1. Run the provisioning Job with `OAUTH_SERVICE_CLIENT_SCOPES=invitations:issue`
+   (a known scope), `OAUTH_SERVICE_CLIENT_RESOURCE_INDICATORS=<product API
+   audience C>` (`https://sentropic.sent-tech.ca` in production,
+   `https://preprod.sentropic.sent-tech.ca` in preprod), plus `_TENANT` for
+   the client's CM tenant. Store the secret in the
+   SealedSecret + GitHub Actions environment secrets and record it in the
+   tenant credential register as usual.
+2. Bind the client in the tier overlay api ConfigMap
+   (`deploy/k8s/overlays/<tier>/patch-api-config.yaml`):
+   `INVITE_PRODUCT_BINDINGS_JSON: [{"clientId":"<id>","entryUrl":"https://<product-host>/invitations/{id}"}]`.
+   Absent or unparseable bindings deny every invitation client (default deny).
+   Tier hosts and client IDs need owner confirmation — they are not invented here.
+
+Abuse ceiling per client: 10 issues per inviter per hour, 100 per client per
+hour (`429` + `Retry-After` past the cap). Rotate on the 90-day Job cycle. The
+kill switch is unbinding: within one sweep tick every `queued` invitation of
+that client is `declined`, so its unsent mail stops and its delivered
+invitations stop approving. Approvals already given stand — disable those
+accounts via the admin disable route. Every `account.approved` event names the
+inviter as actor and carries `{"invitation":"<id>","client":"<client-id>"}`, so
+one audit query lists everything a client produced.
+
 ### Stateless tokens — no revocation in 39d
 
 Service tokens are **stateless** (BR39d-D5): the grant issues a signed Ed25519
