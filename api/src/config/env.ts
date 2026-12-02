@@ -202,6 +202,10 @@ const envSchema = z.object({
   // `artifacts:builder` service client to its content host. Absent or invalid
   // binds nothing (default deny). Deploy-time host registry data, no secret.
   ARTIFACT_BUILDER_HOST_BINDINGS_JSON: z.string().optional(),
+  // Platform invitation product bindings (r5 N10): [{clientId, entryUrl}] mapping
+  // an `invitations:issue` service client to its entry address. Absent or
+  // invalid binds nothing (default deny). Deploy-time data, no secret.
+  INVITE_PRODUCT_BINDINGS_JSON: z.string().optional(),
   // Dev/test self-S2S dogfood client (BR39d-D10)
   OAUTH_SELF_SERVICE_CLIENT_ID: z.string().optional(),
   OAUTH_SELF_SERVICE_CLIENT_SECRET: z.string().optional(),

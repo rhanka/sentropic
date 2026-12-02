@@ -7,6 +7,7 @@ import { createCmAuthRequestRunner } from './cm-auth-binding';
 import { createCmTokenCustodian } from './cm-token-custodian';
 import { loadCmEmailCodePolicy } from './cm-email-policy';
 import { provisionCmAuthWorkspace } from './cm-auth-workspace';
+import { afterCmUserCreated } from './cm-invite-settlement';
 
 /** Load immutable host configuration and keys before entering any CM callback. */
 export async function withAppCmAuth<T>(operation: (runner: ReturnType<typeof createCmAuthRequestRunner>) => Promise<T>): Promise<T> {
@@ -33,7 +34,7 @@ export async function withAppCmAuth<T>(operation: (runner: ReturnType<typeof cre
       magicLinkBaseUrl: env.AUTH_CALLBACK_BASE_URL || 'http://localhost:5173',
       registrationContinuation: createSentropicOAuthStateCodec(),
       business: {
-        afterUserCreated: (user, tx) => provisionCmAuthWorkspace(user.id, tx),
+        afterUserCreated: (user, tx) => afterCmUserCreated(user, tx),
         provisionWorkspace: provisionCmAuthWorkspace,
       },
       sendDeferredMail: sendCmDeferredMail,
