@@ -8,6 +8,20 @@
   `track`-lineage record overwrite without its authority witness, and the
   durable workflow stores hold crash-window recovery and single-use
   `elicitation_ref` replay refusal.
+- Record representations are immutable on both backends: an identical
+  replay commits as a no-op and a differing rewrite is refused —
+  `unauthorized` without the structural witness, `digest-conflict` after
+  it — while the incumbent stays byte-for-byte.
+- `transact` runs the caller's operation exactly once and returns the
+  kernel receipt (`commitId` plus a growing `journalCursor`); zero-apply
+  runs keep the kernel refusal. The memory SQLite port serves records
+  only — unsupported reads answer `store-unavailable` — and persists its
+  commit sequence, so the cursor is monotonic and atomic with the
+  effects.
+- Workflow transitions are guarded on their legal predecessors:
+  confirmations bind the full session tuple, claims require a canonical
+  non-regressing execution generation, reconciliation replays only the
+  recorded receipt ref, and reservations carry audit ids.
 - The track-overwrite guard is structural only (mandate shape,
   `track:control` right, predecessor revision against the incumbent): real
   Ed25519 mandate-signature verification is row 20 (6A-S1b).
