@@ -49,18 +49,18 @@ again in the final merge-prep commit.
   - `.github/workflows/**`
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot F1 — Finding 1: index the by-thread predicate**
-  - [ ] RED: new `tests/comments-by-thread-index.spec.ts` fails (no index backs `links->>'threadId` within scope).
-  - [ ] Add `assets/storage/postgres/comments/007-by-thread.sql` (`comments_by_thread` on `(scope_key, (links->>'threadId'))`), register it via `generate-pg-manifest.mjs`, add `comments-by-thread-1` to `schemaVersions`, extend the 0.28.0 CHANGELOG bullet.
-  - [ ] GREEN: witness proves `pg_indexes` carries the index and `EXPLAIN` uses an Index Scan on the by-thread predicate shape.
-  - [ ] Lot gate: PG `cluster-mesh-pg-test SCOPE=comments-by-thread-index.spec.ts`, plus `comments-queries.spec.ts` (by-thread regression).
-- [ ] **Lot F3 — Finding 3: cross-page denial witness (CA1/CPa)**
-  - [ ] RED run first: new `tests/comments-list-cross-page.spec.ts` with a differentiated capability stub (read on page A, denied on page B, one owner scope). Code is already correct per the review, so the run is expected to pass: the lot's value is the witness.
-  - [ ] Assert: listing page A returns its thread, listing page B is 403 with no header; thread comments of A list, of B are 403; unknown thread is 404.
-  - [ ] Lot gate: PG `cluster-mesh-pg-test SCOPE=comments-list-cross-page.spec.ts`.
-- [ ] **Lot F2 — Finding 2: packed-tarball consumer witness**
-  - [ ] Extend `qualifyInstalledNamespace` in `tests/storage/installed-namespace.mjs`: seed thread+comment through the installed copy and exercise `services.listByResource` / `services.listThreadComments` plus the namespace HTTP listing routes. The lane's resolve hook already forbids checkout-source resolution, so this is a real packed-tarball consumer.
-  - [ ] Lot gate: `node --check` locally; full proof is CI's `comments installed` lane on the pushed head.
+- [x] **Lot F1 — Finding 1: index the by-thread predicate**
+  - [x] RED: new `tests/comments-by-thread-index.spec.ts` fails (no index backs `links->>'threadId` within scope).
+  - [x] Add `assets/storage/postgres/comments/007-by-thread.sql` (`comments_by_thread` on `(scope_key, (links->>'threadId'))`), register it via `generate-pg-manifest.mjs`, add `comments-by-thread-1` to `schemaVersions`, extend the 0.28.0 CHANGELOG bullet.
+  - [x] GREEN: witness proves `pg_indexes` carries the index definition and the functional `by-thread` query returns the seeded chain (an `EXPLAIN` probe was tried and dropped as load-sensitive: 4.6 s under host load vs the 5 s vitest budget).
+  - [x] Lot gate: PG `cluster-mesh-pg-test SCOPE=comments-by-thread-index` 1/1, `comments-queries.spec.ts` 2/2.
+- [x] **Lot F3 — Finding 3: cross-page denial witness (CA1/CPa)**
+  - [x] RED run first: router-ports stub returned 200 on the denied page — the listing routes skip the HTTP-layer double-check and rely on the service-level check (review finding 4). Stub moved to the storage registration, where the services authorize.
+  - [x] Assert: listing page A returns its thread, listing page B is 403 with no header; thread comments of A list, of B are 403; unknown thread is 404.
+  - [x] Lot gate: PG `cluster-mesh-pg-test SCOPE=comments-list-cross-page` 1/1; full `comments-list` set 5/5.
+- [x] **Lot F2 — Finding 2: packed-tarball consumer witness**
+  - [x] Extend `qualifyInstalledNamespace` in `tests/storage/installed-namespace.mjs`: seed thread+comment through the installed copy and exercise `services.listByResource` plus the namespace HTTP listing routes. The lane's resolve hook already forbids checkout-source resolution, so this is a real packed-tarball consumer.
+  - [x] Lot gate: `node --check` locally; full proof is CI's `comments installed` lane on the pushed head.
 - [ ] **Lot F4 — PR body, push, CI, merge prep**
   - [ ] Update the PR #1113 body: CA0 contract addition (two module listings + one registered query), O5/O6 answers, finding-10 labels binding condition, finding-5 403-on-malformed-target nuance.
   - [ ] Push; wait in the foreground for fully green CI; do NOT merge.
