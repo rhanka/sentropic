@@ -11,6 +11,7 @@ import { INVITE_WINDOW_MS } from './cm-invite-rotation';
 import { fingerprintInviteBody } from './cm-invite-idempotency';
 import { reservePlatformQuotas } from './cm-invite-quotas';
 import { InviteHttpError } from './cm-invite-validation';
+import { CmConcurrentWriteRetry } from './cm-transaction';
 
 /** Identity audit vocabulary for the invitation route (r5 Low 1). Every
  * transition carries the inviter as actor and the invitation as subject; the
@@ -112,30 +113,19 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
       tenant_id, workspace_id, role, state, consumed_by, enqueued_at, expires_at)
      VALUES ($1, 'platform', $2, $3, $4, $5, $6, NULL, NULL, NULL, 'queued', NULL, $7, $8)`,
     [invitationId, input.email, input.issuerIss, input.issuerSub, input.clientId, input.locale, now, expiresAt]);
-  let inserted = false;
-  try {
-    await stores.query(
-      `INSERT INTO public.invite_receipts (offer_id, issuer_iss, issuer_sub, idem_key, body_hash)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [invitationId, input.issuerIss, input.issuerSub, input.idemKey, bodyHash]);
-    inserted = true;
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && (error as { code: string }).code === '23505')) throw error;
-    // A concurrent call won the key: our invitation is still unreferenced, so
-    // drop it before replaying the winner or answering the conflict.
-    await stores.query(`DELETE FROM public.invite_offers WHERE id = $1`, [invitationId]);
-  }
-  if (!inserted) {
-    const raced = await stores.query(
-      `SELECT offer_id, body_hash FROM public.invite_receipts
-       WHERE issuer_iss = $1 AND issuer_sub = $2 AND idem_key = $3`,
-      [input.issuerIss, input.issuerSub, input.idemKey]);
-    if (decideReceiptOutcome(raced.rows[0]?.body_hash ?? null, bodyHash) !== 'replay') {
-      throw new InviteHttpError(409, 'idempotency_conflict');
-    }
-    const replayed = await readInvitation(stores, raced.rows[0].offer_id);
-    if (!replayed) throw new InviteHttpError(409, 'idempotency_conflict');
-    return replayed;
+  // The receipt insert cannot abort this transaction: `ON CONFLICT DO NOTHING`
+  // swallows a concurrent winner's key without the 25P02 poisoning that a
+  // caught 23505 leaves behind on this savepoint-less scope.
+  const reservation = await stores.query(
+    `INSERT INTO public.invite_receipts (offer_id, issuer_iss, issuer_sub, idem_key, body_hash)
+     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (issuer_iss, issuer_sub, idem_key) DO NOTHING RETURNING offer_id`,
+    [invitationId, input.issuerIss, input.issuerSub, input.idemKey, bodyHash]);
+  if (reservation.rows.length === 0) {
+    // A concurrent call won the key between our check and our insert. Our
+    // invitation, quota reservations and supersession must all vanish, so the
+    // whole attempt restarts on a fresh snapshot where the winner's receipt
+    // replays at no quota cost.
+    throw new CmConcurrentWriteRetry();
   }
   await stores.query(
     `INSERT INTO public.invite_outbox (offer_id, state, attempts, next_attempt_at)
