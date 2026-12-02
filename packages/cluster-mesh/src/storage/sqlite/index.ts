@@ -203,7 +203,7 @@ export interface SqliteKernel {
 // not editable here; staged-units-v1 stays unadvertised for these modules
 // in sqliteProfileClaims above.
 const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteStateBackend): StagedKernelRoot => {
-  const coordinator = new RootMutationCoordinator(
+  const coordinator: RootMutationCoordinator = new RootMutationCoordinator(
     backend,
     {
       prepare: (...args) => prepareStagedRootNotice(core, ...args),
@@ -213,7 +213,7 @@ const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteS
     options.limits,
   );
   const plain = createKernel({ ...options, backend, coordinator });
-  const core = new StagedCore(plain, backend, coordinator, options);
+  const core: StagedCore = new StagedCore(plain, backend, coordinator, options);
   const bindRoot = (grant: ScopeGrant<unknown>): RootScopedRuntime => new RootScopedRuntime(core, plain.bind(grant));
   const bindNewRoot = (grant: ScopeGrant<unknown>): RootScopedRuntime => new RootScopedRuntime(core, plain.bindNew(grant));
   const adapter = Object.freeze({ moduleId: plain.moduleId, incarnation: plain.incarnation, bind: bindRoot });
