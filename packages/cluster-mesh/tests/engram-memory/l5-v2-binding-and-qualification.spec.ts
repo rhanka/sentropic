@@ -129,6 +129,10 @@ describe('memory-binding-v2 declarations and qualification', () => {
       expect(parseMemoryMetamodelRecordKey(bad)).toBeNull();
     }
     expect(parseMemoryMetamodelRecordKey('not json')).toBeNull();
+    const nonJsonHarness = projectionHarness();
+    await expect(projectMemoryPgEffects(unit([metamodelRecord('not json')]), nonJsonHarness.context))
+      .rejects.toMatchObject({ code: 'invalid-command' });
+    expect(nonJsonHarness.entries).toHaveLength(0);
     const v1Harness = projectionHarness();
     const v1Key = JSON.stringify(['memory-record-v1', 'r1']);
     const outboxKey = JSON.stringify(['memory-outbox-v1', '7', 'sha256:batch']);
