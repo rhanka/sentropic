@@ -67,6 +67,7 @@
   - [x] Admit `session-db` in `contracts.ts`; extend the durable profile set and the staged composition in `sqlite/index.ts`.
   - [ ] Bump `packages/cluster-mesh` patch version with the lock in sync.
   - [x] Scoped suite green.
-- [ ] **Lot 3 — Gate and PR**
-  - [ ] Run the exact row-18 gate.
+- [x] **Lot 3 — Gate and PR**
+  - [x] Run the exact row-18 gate: `scope-check` PASS; scoped `test-cluster-mesh` PASS (1/1, no type errors); `pack-cluster-mesh` PASS (`0.27.3`); `check-no-python` ZERO PYTHON OK. `make typecheck` stops in `prepare-node-workspace` (api image `audit-gate`: live `ws` HIGH `GHSA-37g9-w4hg-h9qr`); the root lock is byte-identical to `origin/main` except the 0.27.3 line, so main rebuilds fail the same way — environmental, needs a `.security` allowlist update outside this row.
+  - [x] `typecheck-cluster-mesh` green; `prepare-artifacts.spec.ts` 20/20 with the refreshed fixture.
   - [ ] Open the PR, reach fully green CI, remove `BRANCH.md` in the final merge-prep commit, do not merge.
