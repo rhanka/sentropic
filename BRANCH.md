@@ -55,20 +55,21 @@ Clear the 19 container findings per image from main CI run 46838139209 (CVE-2026
   - [x] Read CI job logs (api, api-tool, ui, e2e container gates).
   - [x] Confirm worktree `tmp/sec-busybox-tar` on branch `fix/sec-busybox-npm-tar`.
   - [x] Check Alpine backports (busybox r31/r32) and npm tar releases (no 7.x fix, fixed in 8.0.5).
-- [ ] **Lot 1 — Dockerfile busybox pins**
-  - [ ] Pin busybox stack in `api/Dockerfile` production and ci-tools stages (3.23 r31).
-  - [ ] Pin busybox stack in `ui/Dockerfile` production stage (3.24 r32).
-  - [ ] Pin busybox stack in `e2e/Dockerfile` (3.24 r32).
-  - [ ] Lot gate:
-    - [ ] `make test-api-security-container ENV=test-sec-busybox-tar`
-    - [ ] `make test-api-tool-security-container ENV=test-sec-busybox-tar`
-    - [ ] `make test-ui-security-container ENV=test-sec-busybox-tar`
-    - [ ] `make test-e2e-security-container ENV=test-sec-busybox-tar`
-- [ ] **Lot 2 — Register tar exceptions**
-  - [ ] Add 16 api-tool tar entries (140234-140251 except existing 140252).
-  - [ ] Add 16 e2e tar entries (same set).
-  - [ ] Lot gate: same four container scans, 0 not accepted.
+- [x] **Lot 1 — Dockerfile busybox pins**
+  - [x] Pin busybox stack in `api/Dockerfile` production and ci-tools stages (3.23 r31).
+  - [x] Pin busybox stack in `ui/Dockerfile` production stage (3.24 r32).
+  - [x] Pin busybox stack in `e2e/Dockerfile` (3.24 r32) + openssl 3.5.10-r0.
+  - [x] Lot gate:
+    - [x] `make test-api-security-container ENV=test-sec-busybox-tar` PASSED
+    - [x] `make test-api-tool-security-container ENV=test-sec-busybox-tar` PASSED
+    - [x] `make test-ui-security-container ENV=test-sec-busybox-tar` PASSED (0 findings)
+    - [x] `make test-e2e-security-container ENV=test-sec-busybox-tar` PASSED
+- [x] **Lot 2 — Register tar exceptions**
+  - [x] Add 16 api-tool tar entries (140234-140251 except existing 140252).
+  - [x] Add 16 e2e tar entries (same set).
+  - [x] Lot gate: same four container scans, 0 not accepted.
 - [ ] **Lot N — Final validation**
   - [ ] Final gate step 1: create PR using `BRANCH.md` text as PR body.
   - [ ] Final gate step 2: verify branch CI green.
   - [ ] Final gate step 3: commit removal of `BRANCH.md`, push (no merge).
+  - [x] Local verification: all four container gates PASSED (see lot gates).
