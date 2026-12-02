@@ -1,0 +1,120 @@
+# Feature: Invite route platform contract N10-N26 (Pages-callable invitation)
+
+## Objective
+Ship DESIGN r5 Decision 3 frozen platform contract (lots N10-N26) on a fresh branch from `origin/main`: product binding, dispatch rule, validation, inviter authority, idempotent issue, quotas, status, revoke, fenced send, send-time outcomes, retention, admission at creation, settlement, abort rule, approval at issue, overlays entry, journey test. Invitation = approval; account approved at creation. Release B (Pages admission) is NOT in scope.
+
+## Scope / Guardrails
+- Scope limited to r5 lots N10-N26.
+- No migration in this branch: custody tables land via PR #1103 (N1-N9); this branch reads them.
+- Make-only workflow, no direct Docker commands.
+- Root workspace `~/src/sentropic` is reserved for user dev/UAT (`ENV=dev`) and must remain stable.
+- Branch development happens in isolated worktree `tmp/invite-route-b` on `feat/invite-route-platform`.
+- Automated test campaigns run on `ENV=test-invite-route-a`, never on root `dev`.
+- In every `make` command, `ENV=test-invite-route-a` must be passed as the last argument, with `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` every time.
+- All new text in English.
+- Release B and workspace lots W1a-W6 are forbidden in this branch.
+- No Python, no secret, no prod or cluster action. No `make clean-all`. No legacy fallback.
+- Copy only the four pure pieces from the built store (quota reservation, receipt decision, key parsing, status mapping); nothing else from `feat/invite-route-release-a`.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `api/src/db/schema.ts`
+  - `api/src/config/env.ts`
+  - `api/src/services/identity/cm-invite-*.ts`
+  - `api/src/services/identity/cm-users.ts`
+  - `api/src/services/identity/cm-transaction.ts`
+  - `api/src/services/identity/cm-auth-binding.ts`
+  - `api/src/services/identity/cm-host-scope.ts`
+  - `api/src/services/identity/cm-membership.ts`
+  - `api/src/services/identity/cm-auth-runtime.ts`
+  - `api/src/services/identity/cm-auth-workspace.ts`
+  - `api/src/services/scw-tem-client.ts`
+  - `api/src/routes/namespaces/invitations/**`
+  - `api/src/services/auth/service-client-provisioning.ts`
+  - `api/src/app.ts` (mount registration only: import plus one route entry, like the builder route)
+  - `api/tests/unit/invitations-*.test.ts`
+  - `api/tests/api/invitations-*.test.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+  - `deploy/k8s/**` (N25 hands off to the k8s session; no edit here)
+  - `apps/pages/**`
+  - `apps/auth-idp/**`
+  - `packages/**`
+  - `packages/auth-hono/**`, `packages/auth-ui/**`
+  - `e2e/**` (except `e2e/tests/02-invitations.spec.ts`, N26 only)
+  - `ui/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql` (no new migration in this branch)
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop` (or `## Questions / Notes` if not yet migrated).
+
+## Feedback Loop
+- `attention`: r5 Low findings land here: (1) six audit kinds and actors named before N14; (2) revoke/supersession cancel the pending mail job inside the transaction (N14/N17); (3) 20-second TEM deadline with optional AbortSignal inside N18; (5) DPoP accepted or refused explicitly in the dispatch rule (N11).
+- `clarification`: If the design is wrong or ambiguous on a behaviour-changing point, STOP and report with file:line instead of inventing behaviour.
+- `note`: N25 needs scope exceptions for `deploy/k8s` and the Makefile test list, or a hand-off to the k8s session — decided at N25 time; no k8s edit happens before.
+- `note`: second PR from main per Decision 4; copies only quota reservation, receipt decision, key parsing and status mapping from the built store.
+
+## AI Flaky tests
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Non-systematic means at least one success on the same commit and same command.
+  - Never amend tests with additive timeouts.
+  - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
+  - Capture explicit user sign-off before merge.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: N10-N26 is one ordered route on one worktree; one PR carries the whole platform contract (N21-N23 merge unit never split).
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- **Multi-branch**: no UAT on sub-branches; UAT happens only after integration on the main branch.
+- UAT checkpoints must be listed as checkboxes inside each relevant lot (no separate UAT section).
+- Execution flow (mandatory):
+  - Develop and run tests in `tmp/invite-route-b`.
+  - Push branch before UAT.
+  - Run user UAT from root workspace (`~/src/sentropic`, `ENV=dev`).
+  - Switch back to `tmp/invite-route-b` after UAT.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline**
+  - [x] Read `rules/MASTER.md`, design r5 and REVIEW-r5.
+  - [x] Worktree `tmp/invite-route-b` on `feat/invite-route-platform` from `origin/main`.
+  - [x] Ports `API_PORT=9793 UI_PORT=5993 MAILDEV_UI_PORT=1893` with `ENV=test-invite-route-a` last on every make call.
+  - [x] Scope boundaries listed; no exception needed yet (N25 decided at N25 time).
+- [ ] **Lot N10 — Product binding parser and env key**
+  - [ ] RED: binding with extra key, duplicate client, `http` address, missing `{id}`, query, or 17th entry still binds.
+  - [ ] Binding parser plus `INVITE_PRODUCT_BINDINGS_JSON`; at most 16 entries with exactly `clientId` and `entryUrl`; any malformed entry binds nothing.
+  - [ ] Tests: `api/tests/unit/invitations-binding.test.ts` new.
+  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/invitations-binding.test.ts` GREEN, `make typecheck-api lint-api` exit 0.
+- [ ] **Lot N11 — Dispatch rule, scope, guarded router**
+- [ ] **Lot N12 — Body, key, and mailbox validation**
+- [ ] **Lot N13 — Inviter authority under locks**
+- [ ] **Lot N14 — Idempotent issue with supersession (names audit kinds)**
+- [ ] **Lot N15 — Four quota reservations with hashed addresses**
+- [ ] **Lot N16 — Service status with computed expiry**
+- [ ] **Lot N17 — Service revoke with fenced mail job**
+- [ ] **Lot N18 — Claim, fenced send, 20s deadline**
+- [ ] **Lot N19 — Send-time outcomes with inviter and client rechecks**
+- [ ] **Lot N20 — Retention in the same sweep**
+- [ ] **Lot N21 — Admission decision at creation (bound read, no pool)**
+- [ ] **Lot N22 — Settlement in the composed hook (one merge unit)**
+- [ ] **Lot N23 — Abort rule with interleave and single timestamp (one merge unit)**
+- [ ] **Lot N24 — Approval at issue with guest demotion**
+- [ ] **Lot N25 — Binding key in both overlays plus secrets entry (hand-off if needed)**
+- [ ] **Lot N26 — Endpoint journey without product change**
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck and Lint.
+  - [ ] Retest API.
+  - [ ] No package version bump: no `packages/*/src/**` changed in this branch.
+  - [ ] Final gate step 1: open PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
+  - [ ] Final gate step 3: once CI is `OK`, conductor merges; this branch keeps `BRANCH.md` until merge.
