@@ -25,7 +25,7 @@
   - [x] `packages/cluster-mesh/package.json`
   - [x] `package-lock.json`
   - [x] `BRANCH.md`
-- [x] **Version-rule exception (named, declared from the first commit)** — same pattern as PR #1118 (commits `393601cddf`, `ff48068851`, `95b9059b8d`)
+  - [x] **Version-rule exception (named, declared from the first commit)** — same pattern as PR #1118 (commits `393601cddf`, `ff48068851`, `95b9059b8d`)
   - [x] `packages/cluster-mesh/CHANGELOG.md` (0.28.3 entry)
   - [x] `api/package-lock.json` (only through `make lock-api ENV=test-sj-row19b`)
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
@@ -72,10 +72,10 @@
   - [x] `sqlite.ts`: SQLite record store, record port, neutral assembly wiring and `SqliteMemoryWorkflowStoreV1` over the row-18 `SqliteKernel` (track guard runs in the neutral handle).
   - [x] `postgres.ts`: track-control witness validation wrapping `validateMemoryPgEffects` and `PostgresMemoryWorkflowStoreV1`.
   - [x] `003-metamodel-records.sql` + registry entry: the additive `(scope_key, lineage, template_id, template_version, template_digest_sha256, record_id)` compound index.
-- [ ] **Lot 3 — Version and fixtures**
-  - [ ] Bump `cluster-mesh` `0.28.2` → `0.28.3` (`packages/cluster-mesh/package.json` + root `package-lock.json` + `CHANGELOG.md`).
-  - [ ] `make lock-api ENV=test-sj-row19b`.
-  - [ ] `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19b`.
+- [x] **Lot 3 — Version and fixtures**
+  - [x] Bump `cluster-mesh` `0.28.2` → `0.28.3` (`packages/cluster-mesh/package.json` + root `package-lock.json` + `CHANGELOG.md`).
+  - [x] `make lock-api ENV=test-sj-row19b`.
+  - [x] `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19b`.
 - [ ] **Lot 4 — Gate (ENV last)**
   - [ ] `make scope-check ENV=test-cluster-mesh`
   - [ ] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`

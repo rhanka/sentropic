@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.28.3
+
+- Row 19b (6A-S1a-2): `engram-memory` backends serve the generic
+  `memory-binding-v2` metamodel keys: the four generic key families
+  round-trip on SQLite and real Postgres, both backends reject a
+  `track`-lineage record overwrite without its authority witness, and the
+  durable workflow stores hold crash-window recovery and single-use
+  `elicitation_ref` replay refusal.
+- The track-overwrite guard is structural only (mandate shape,
+  `track:control` right, predecessor revision against the incumbent): real
+  Ed25519 mandate-signature verification is row 20 (6A-S1b).
+- PostgreSQL gains the additive `003-metamodel-records` compound index
+  (`scope_key` plus the six `entry_key` positions for `map_kind = 'record'`)
+  with its manifest registry entry.
+- Refresh the selected packaging fixture through the make target for the
+  `0.28.3` candidate (PR #1111 method).
+
 ## 0.28.2
 
 - Row 19 (6A-S1a-1, PR #1118): `engram-memory` declares the
