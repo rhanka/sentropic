@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.27.3
+
+- Row 18 (6A-S0b, PR #1111): `session-db` and `engram-memory` additionally
+  provide `fenced-writers-v1`, `immutable-boundaries-v1` and `scope-outbox-v1`
+  on the durable SQLite backend through the extended root of
+  `src/storage/sqlite/index.ts`. Fences, boundary manifests and journal
+  segments stay owner-session-local and refuse loudly after reopen; committed
+  ordinary state, the owner epoch lane and module identity survive close and
+  reopen, with no sidecar table (`cm_meta`/`cm_ownership`/`cm_scopes` only).
+- The public `SqliteKernel` gains `rotateFence`, `recoverOperation` and
+  `recoveryEvidence` behind ownership asserts, provisions fences under the
+  `fenced-writers-v1` claim, replicates the staged factory's descriptor guard
+  for extended modules, and refuses the withheld staged-units, barrier and
+  purge surfaces; the trio's claim meanings qualify the owner-session scope
+  so their digests diverge from the durable Postgres claims.
+- Refresh the selected packaging fixture through the make target for the
+  `0.27.3` candidate after the `main` merge: fresh resolution inside the
+  committed lock universe, `@sentropic/mcp-platform` resolved from the locally
+  packed candidate with an integrity equal to the published `0.4.3` tarball.
+
 ## 0.27.1
 
 - Widen optional `@sentropic/engram` peer range from `>=0.22.0 <0.23.0` to
