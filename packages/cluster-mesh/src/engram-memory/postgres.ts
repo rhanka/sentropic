@@ -405,7 +405,8 @@ export const createMemoryPostgresWorkflowStoreV1 = async (input: {
   const sessionFor = (session: PgSession): MemoryWorkflowStoreSession => ({
     execute: async (statement) => {
       const result = await session.execute({ text: statement.text, values: statement.values as SqlValue[] });
-      return { rows: result.rows.map((row) => ({ ...row })) };
+      // DDL statements return no row set; only SELECT carries rows.
+      return { rows: (result.rows ?? []).map((row) => ({ ...row })) };
     },
   });
   const transact = <T>(operation: (session: MemoryWorkflowStoreSession) => Promise<T>): Promise<T> =>
