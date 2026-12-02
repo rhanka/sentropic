@@ -1001,6 +1001,73 @@ describe('explicitly selected canonical mapping tables', () => {
   });
 });
 
+describe('Mistral-hosted flash models (GLM 5.3 Flash, DeepSeek 4.1 Flash)', () => {
+  const resolve = createCanonicalTargetResolver({ allowEquivalentModels: true });
+  const strictResolve = createCanonicalTargetResolver();
+  const strictCandidates = createCanonicalTargetCandidatesResolver();
+
+  it('declares both flash catalog profiles on the Mistral provider with unverified specifics', () => {
+    for (const modelId of ['zai-glm-5-3-flash', 'deepseek-v4-1-flash-1017']) {
+      const profile = modelProfiles.find((candidate) => candidate.modelId === modelId);
+      expect(profile, modelId).toMatchObject({
+        providerId: 'mistral',
+        modelId,
+        reasoningTier: 'advanced',
+      });
+      // No documented model card: context window, max output and the effort
+      // ladder stay unknown (omitted), never guessed.
+      expect(profile?.capabilities.contextWindowTokens, modelId).toBeUndefined();
+      expect(profile?.capabilities.maxOutputTokens, modelId).toBeUndefined();
+      expect(profile?.capabilities.reasoning.supportedEfforts, modelId).toBeUndefined();
+    }
+  });
+
+  it('routes both upstream wire ids faithfully on the mistral-vibe transport', () => {
+    for (const modelId of ['zai-glm-5-3-flash', 'deepseek-v4-1-flash-1017']) {
+      const target = {
+        providerId: 'mistral', transportProviderId: 'mistral-vibe', model: modelId,
+      };
+      expect(resolve(modelId), modelId).toEqual(target);
+      expect(strictResolve(modelId), modelId).toEqual(target);
+      expect(strictCandidates(modelId), modelId).toEqual([target]);
+    }
+  });
+
+  it('resolves the stable aliases to the upstream wire ids under the strict resolver', () => {
+    const cases = [
+      ['glm-5.3-flash', 'zai-glm-5-3-flash'],
+      ['deepseek-4.1-flash', 'deepseek-v4-1-flash-1017'],
+    ] as const;
+    for (const [alias, model] of cases) {
+      const target = {
+        providerId: 'mistral', transportProviderId: 'mistral-vibe', model,
+      };
+      expect(strictResolve(alias), alias).toEqual(target);
+      expect(strictCandidates(alias), alias).toEqual([target]);
+      expect(resolve(alias), alias).toEqual(target);
+    }
+  });
+
+  it('describes the alias rows as kind=alias and the wire ids as kind=faithful', () => {
+    const routes = describeCanonicalTargetRoutes();
+    expect(routes.filter((route) => route.requestedId === 'glm-5.3-flash')).toEqual([{
+      requestedId: 'glm-5.3-flash',
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'zai-glm-5-3-flash', kind: 'alias',
+    }]);
+    expect(routes.filter((route) => route.requestedId === 'deepseek-4.1-flash')).toEqual([{
+      requestedId: 'deepseek-4.1-flash',
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'deepseek-v4-1-flash-1017', kind: 'alias',
+    }]);
+    expect(routes.filter((route) => route.requestedId === 'zai-glm-5-3-flash')).toEqual([{
+      requestedId: 'zai-glm-5-3-flash',
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'zai-glm-5-3-flash', kind: 'faithful',
+    }]);
+  });
+});
+
 it('defaults to exact identity without enabling the cross-model table', () => {
   const resolve = createCanonicalTargetCandidatesResolver();
   expect(resolve('claude-opus-5-5')).toEqual([]);
