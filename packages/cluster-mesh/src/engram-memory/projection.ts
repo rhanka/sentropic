@@ -6,6 +6,7 @@ import { pgScopeKey } from '../storage/postgres/roots.js';
 import { chainRecordKey } from '../storage/postgres/effects.js';
 import { StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import { isCanonicalU64 } from './codec.js';
+import { MEMORY_LINEAGES, MEMORY_METAMODEL_KEY_FAMILIES } from './manifest.js';
 import { validateMemoryEffects } from './postgres.js';
 import { validateCommitReplay } from './replay-policy.js';
 
@@ -82,6 +83,37 @@ export const validateMemoryPgEffects: PgRegisteredProjection = async (effects, c
   }
 };
 
+export interface MemoryMetamodelRecordKey {
+  readonly keyFamily: string;
+  readonly lineage: string;
+  readonly templateId: string;
+  readonly templateVersion: string;
+  readonly templateDigestSha256: string;
+  readonly recordId: string;
+}
+
+const TEMPLATE_DIGEST_SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * Parse a memory-binding-v2 metamodel record key (6A-S1a): one of the four
+ * generic key families, a known lineage, non-empty template id, version and
+ * record id, and a lowercase sha256 template digest. Malformed keys return
+ * null so callers refuse them as unknown.
+ */
+export const parseMemoryMetamodelRecordKey = (key: string): MemoryMetamodelRecordKey | null => {
+  let candidate: unknown;
+  try { candidate = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(candidate) || candidate.length !== 6) return null;
+  const [keyFamily, lineage, templateId, templateVersion, templateDigestSha256, recordId] = candidate;
+  if (typeof keyFamily !== 'string' || !(MEMORY_METAMODEL_KEY_FAMILIES as readonly string[]).includes(keyFamily)) return null;
+  if (typeof lineage !== 'string' || !(MEMORY_LINEAGES as readonly string[]).includes(lineage)) return null;
+  if (typeof templateId !== 'string' || templateId.length === 0) return null;
+  if (typeof templateVersion !== 'string' || templateVersion.length === 0) return null;
+  if (typeof templateDigestSha256 !== 'string' || !TEMPLATE_DIGEST_SHA256_RE.test(templateDigestSha256)) return null;
+  if (typeof recordId !== 'string' || recordId.length === 0) return null;
+  return { keyFamily, lineage, templateId, templateVersion, templateDigestSha256, recordId };
+};
+
 export const projectMemoryPgEffects: PgRegisteredProjection = async (effects, context) => {
   const schema = memoryPgSchema(context);
   const save = async (kind: string, key: string, ordinal: string, value: Record<string, unknown>, eventId: string | null = null) => {
@@ -97,9 +129,17 @@ export const projectMemoryPgEffects: PgRegisteredProjection = async (effects, co
     });
   };
   for (const record of effects.records) {
-    const key: unknown = JSON.parse(record.key);
-    if (!Array.isArray(key) || !['memory-record-v1', 'memory-outbox-v1'].includes(String(key[0])))
-      throw new StorageInvalidCommandError('unknown memory record key');
+    let key: unknown;
+    try { key = JSON.parse(record.key); } catch { throw new StorageInvalidCommandError('unknown memory record key'); }
+    if (!Array.isArray(key) || !['memory-record-v1', 'memory-outbox-v1'].includes(String(key[0]))) {
+      // memory-binding-v2: the four generic metamodel key families share the
+      // compound record index at ordinal 0; malformed keys still refuse.
+      if (!parseMemoryMetamodelRecordKey(record.key))
+        throw new StorageInvalidCommandError('unknown memory record key');
+      const metamodelValue = decodeMemoryValue(record.bytes);
+      await save('record', record.key, '0', metamodelValue);
+      continue;
+    }
     const value = decodeMemoryValue(record.bytes);
     await save('record', record.key, key[0] === 'memory-outbox-v1' ? String(key[1]) : '0', value);
   }
