@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 import { app } from '../../src/app';
@@ -10,9 +10,15 @@ import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
 import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
 import { createCmTenant } from '../../src/services/identity/cm-tenancy';
-import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
+import { runCmIdentityRead, runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
 import { cleanupTestUser, createTestUser } from '../utils/auth-helper';
 import { cmQuery } from '../utils/cm-identity-test-store';
+
+vi.mock('../../src/services/identity/cm-transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/services/identity/cm-transaction')>();
+  return { ...actual, runCmIdentityRead: vi.fn(actual.runCmIdentityRead),
+    runCmIdentityWrite: vi.fn(actual.runCmIdentityWrite) };
+});
 
 const ISSUER = 'http://localhost:9197';
 const RESOURCE = ISSUER;
@@ -40,9 +46,9 @@ describe('N16 platform invitation status', () => {
   let token: string;
   let otherToken: string;
   let ownerId: string;
-  const issue = async (): Promise<string> => {
+  const issue = async (email = `status-${RUN}@example.com`): Promise<string> => {
     const response = await app.request(INVITE_URL, { body: JSON.stringify(
-      { email: `status-${RUN}@example.com`, inviter: { iss: ISS, sub: ownerId } }),
+      { email, inviter: { iss: ISS, sub: ownerId } }),
       headers: { authorization: `Bearer ${token}`, 'idempotency-key': randomUUID(),
       'content-type': 'application/json' }, method: 'POST' });
     expect(response.status).toBe(202);
@@ -102,6 +108,19 @@ describe('N16 platform invitation status', () => {
       .reduce((sum, row) => sum + Number(row.count), 0);
     expect(await sumFor(OTHER)).toBe(1);
     expect(await sumFor(CLIENT)).toBe(1);
+  });
+  it('RED: the status read leg runs as a read transaction', async () => {
+    // Own address: the recipient-day quota (5/day) is shared by every other
+    // test in this file through the default address.
+    const invitationId = await issue(`status-read-${RUN}@example.com`);
+    vi.mocked(runCmIdentityWrite).mockClear();
+    vi.mocked(runCmIdentityRead).mockClear();
+    const response = await get(invitationId, token);
+    expect(response.status).toBe(200);
+    // The quota leg is the only serializable write; the pure status read
+    // must not take the writer gate or serialization pressure.
+    expect(runCmIdentityRead).toHaveBeenCalledTimes(1);
+    expect(runCmIdentityWrite).toHaveBeenCalledTimes(1);
   });
   it('RED: a queued invitation past its expiry reads expired', async () => {
     const invitationId = await issue();
