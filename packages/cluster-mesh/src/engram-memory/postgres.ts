@@ -21,9 +21,8 @@ import type { AtomicUnit } from '../storage/atomic.js';
 import { MEMORY_DESCRIPTOR } from './manifest.js';
 import { MEMORY_PG_QUERIES } from './postgres-queries.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
-import { memoryPgMap, parseMemoryMetamodelRecordKey, projectMemoryPgEffects, validateMemoryPgEffects } from './projection.js';
+import { parseMemoryMetamodelRecordKey, projectMemoryPgEffects, validateMemoryPgEffects } from './projection.js';
 import type { PgRegisteredProjection } from '../storage/postgres/protocol.js';
-import type { PgRecordRef } from '../storage/postgres/effects.js';
 import {
   isMemoryAdmissionOutcome,
   isMemoryCaptureProof,
@@ -142,26 +141,45 @@ export const validateMemoryEffects = async (
 };
 
 /**
- * Track-lineage overwrite witness (§5.3): a record whose metamodel key
- * carries the `track` lineage may only be overwritten with its authority
- * witness — a `trackControlled` value embedding the `sentropic.track`
- * mandate that carries the `track:control` right and names the incumbent
- * content hash as its expected revision. Structural check only: mandate
- * signature verification is row 20 (6A-S1b) and is not pre-empted here.
- * Identical replays (same bytes, same hash) bypass the witness.
+ * Track-lineage overwrite witness (§5.3), one rule set for both backends,
+ * applied per record of a unit whose metamodel key carries the `track`
+ * lineage:
+ * 1. no incumbent — creation, no witness required (§5.3 covers overwrites
+ *    only; creation authority is row 20 / 6A-S1c);
+ * 2. incumbent with identical `bytes.format`, identical `bytes.data` and
+ *    identical `contentHash` — identical replay, passes, storage treats it
+ *    as a no-op;
+ * 3. anything else — the structural witness is required: a
+ *    `trackControlled` value embedding the `sentropic.track` mandate that
+ *    carries the `track:control` right and names the incumbent content
+ *    hash as its expected revision (`expectedRevisionDigestSha256`);
+ *    missing, malformed or stale predecessor → StorageDeniedError →
+ *    neutral `unauthorized`;
+ * 4. witness valid and predecessor current — the guard passes and the
+ *    storage layer decides (OD1-A: the differing bytes are refused with the
+ *    frozen immutability error and the incumbent stays byte-for-byte).
+ * Staging the `proposed` conflict candidate from that refusal is engram row 3 (plan/10 row 3, SPEC_ENGRAM_METAMODEL_AND_LINEAGE_REGISTRY.md:867).
+ * Structural check only: mandate signature verification is row 20 (6A-S1b)
+ * and is not pre-empted here.
  */
 export const assertMemoryTrackOverwrite = async (
   records: ReadonlyArray<{
     readonly key: string;
-    readonly bytes: { readonly data: string };
+    readonly bytes: { readonly format: string; readonly data: string };
     readonly contentHash: string;
   }>,
-  resolveIncumbentContentHash: (key: string) => Promise<string | null>,
+  resolveIncumbent: (key: string) => Promise<{
+    readonly bytes: { readonly format: string; readonly data: string };
+    readonly contentHash: string;
+  } | null>,
 ): Promise<void> => {
   for (const record of records) {
     if (parseMemoryMetamodelRecordKey(record.key)?.lineage !== 'track') continue;
-    const incumbent = await resolveIncumbentContentHash(record.key);
-    if (incumbent === null || incumbent === record.contentHash) continue;
+    const incumbent = await resolveIncumbent(record.key);
+    if (incumbent === null) continue;
+    if (incumbent.contentHash === record.contentHash
+      && incumbent.bytes.format === record.bytes.format
+      && incumbent.bytes.data === record.bytes.data) continue;
     let value: unknown = null;
     try { value = JSON.parse(record.bytes.data); } catch { value = null; }
     const candidate = (value ?? {}) as Record<string, unknown>;
@@ -177,34 +195,18 @@ export const assertMemoryTrackOverwrite = async (
       mandate['artifactKind'] !== 'MANDATE' ||
       !Array.isArray(rights) || !rights.includes('track:control') ||
       !Array.isArray(signatures) || signatures.length === 0 ||
-      control['expectedRevisionDigestSha256'] !== incumbent
+      control['expectedRevisionDigestSha256'] !== incumbent.contentHash
     ) {
       throw new StorageDeniedError('track-lineage overwrite requires its authority witness');
     }
   }
 };
 
-/**
- * Registration-time effects validation: the track-overwrite guard reads
- * incumbents through the kernel session (earlier contributions of the unit
- * are visible), then the shared row-19 validator runs. Conflicting rewrites
- * are refused earlier by the kernel's immutable-record check, so the neutral
- * handle enforces this same guard pre-kernel (neutral-handle.ts); this
- * wrapper is the registration-layer backstop for direct kernel paths.
- */
-export const validateMemoryPgEffectsWithTrackGuard: PgRegisteredProjection = async (effects, context) => {
-  await assertMemoryTrackOverwrite(effects.records, async (key) => {
-    const incumbent = await memoryPgMap<PgRecordRef>(context, context.root, 'record', key);
-    return incumbent?.contentHash ?? null;
-  });
-  await validateMemoryPgEffects(effects, context);
-};
-
 export const createMemoryPostgresRegistration = async (): Promise<MemoryPostgresRegistration> =>
   Object.freeze({
     assets: await loadPgAssets({ memory: true }),
     descriptor: MEMORY_DESCRIPTOR,
-    validateEffects: validateMemoryPgEffectsWithTrackGuard,
+    validateEffects: validateMemoryPgEffects,
     projection: projectMemoryPgEffects,
     queries: MEMORY_PG_QUERIES,
     limits: MEMORY_STORAGE_LIMITS,
