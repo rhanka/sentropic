@@ -237,7 +237,7 @@ RUN mkdir -p /tmp/glob-update && \
 # Security: Force update tar in npm itself to fix CVE-2026-24842 (pinned for reproducible builds)
 RUN mkdir -p /tmp/tar-update && \
     cd /tmp/tar-update && \
-    npm pack tar@7.5.22 && \
+    npm pack tar@7.5.24 && \
     cd /usr/local/lib/node_modules/npm/node_modules && \
     if [ -d tar ]; then \
       rm -rf tar && \
