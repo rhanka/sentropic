@@ -1,4 +1,4 @@
-import { CanonicalCommandError, isCommandCapability } from '@sentropic/comments';
+import { CanonicalCommandError, isCommandCapability, isResourceRef } from '@sentropic/comments';
 import type {
   CanonicalReadSelection,
   CanonicalStoreScope,
@@ -17,6 +17,7 @@ import { commentsPgValue } from './postgres-records.js';
 import { canonicalRecordKey } from './storage-schema.js';
 import type { CommandCapability, ResourceRef } from '@sentropic/comments';
 import { assertCommentsReadAudience } from './read-audience.js';
+import { commentsPgQuery } from './postgres-queries.js';
 export interface CommentsReadRequest {
   readonly scope: CanonicalStoreScope;
   readonly selection: CanonicalReadSelection;
@@ -49,6 +50,67 @@ export const executeCommentsTargets = async (
   await authorizeComments(options, context, request.capability, targets);
   context.replayed();
   return targets;
+};
+export interface CommentsListByResourceRequest {
+  readonly scope: CanonicalStoreScope;
+  readonly resource: ResourceRef;
+  readonly page?: CanonicalPageRequest;
+}
+export interface CommentsListingPage {
+  readonly records: readonly CanonicalChainRecord[];
+  readonly nextCursor: string | null;
+}
+type ListedHeader = { readonly chainId: string; readonly selection: CanonicalReadSelection };
+const listingBounds = (page: CanonicalPageRequest | undefined) => {
+  const limit = page?.limit ?? 50;
+  const cursor = page?.cursor ?? null;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (cursor !== null && typeof cursor !== 'string'))
+    return invalid('invalid comments listing page bounds');
+  return { limit, cursor };
+};
+const readListedChains = async (
+  options: CommentsServiceOptions,
+  context: PgInstalledContext,
+  headers: readonly ListedHeader[],
+): Promise<CanonicalChainRecord[]> => {
+  const records: CanonicalChainRecord[] = [];
+  for (const header of headers) {
+    const metadata = await context.headMetadata(header.chainId);
+    if (!metadata) continue;
+    const targets = await readCommentsAuthorityTargets(context, header.selection, metadata.head);
+    try {
+      await authorizeComments(options, context, 'read', targets);
+    } catch (error) {
+      if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
+      continue;
+    }
+    const head = await context.head(header.chainId);
+    const record = head ? decodeRecord(head.bytes, head.hash) : null;
+    if (!record) continue;
+    assertCommentsReadAudience(context.grant.principalId, record);
+    records.push(record);
+  }
+  return records;
+};
+export const executeCommentsListByResource = async (
+  options: CommentsServiceOptions,
+  context: PgInstalledContext,
+  supplied: unknown,
+): Promise<CommentsListingPage> => {
+  const request = supplied as CommentsListByResourceRequest;
+  if (!request || !sameScope(request.scope, context.grant.scope))
+    throw new CanonicalCommandError('denied', 'Comments listing scope is unavailable');
+  if (!isResourceRef(request.resource) || !sameScope(request.resource.scope, request.scope))
+    throw new CanonicalCommandError('denied', 'Comments listing target is unavailable');
+  await authorizeComments(options, context, 'read', [request.resource]);
+  const { limit, cursor } = listingBounds(request.page);
+  const result = await commentsPgQuery('by-resource')(
+    { resource: request.resource },
+    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
+  );
+  const records = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  context.replayed();
+  return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
 };
 export const executeCommentsRead = async (
   options: CommentsServiceOptions,

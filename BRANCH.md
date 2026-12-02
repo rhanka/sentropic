@@ -72,18 +72,18 @@ Ship CA0a-CA0d: two authorized module listings over registered queries (by-resou
   - [ ] Confirm test lanes: `cluster-mesh-pg-test SCOPE=comments-` for PG, `test-cluster-mesh SCOPE=` for unit.
   - [ ] Confirm environment mapping: `ENV=test-cluster-mesh`, PG stack `cm-storage-test-cluster-mesh`.
   - [ ] Confirm scope and guardrails.
-- [ ] **Lot 1 — CA0a service and route for threads and annotations of a target**
-  - [ ] RED: new `tests/comments-list-by-resource.spec.ts` fails (no service, no route).
-  - [ ] Add `executeCommentsListByResource` in `src/comments/read-command.ts`: authorize `read` on target, run registered `by-resource` query, one authorized read per chain, return module records.
-  - [ ] Expose `listByResource` in `src/comments/command-services.ts`, register `comments.listByResource` in `src/comments/postgres.ts`.
-  - [ ] Route `GET /threads/by-resource` in `src/hono/comments-router.ts`.
-  - [ ] Witness: two bare threads on target A and one on target B, listing A returns exactly two; principal without `read` gets 403 and no header.
+- [x] **Lot 1 — CA0a service and route for threads and annotations of a target**
+  - [x] RED: new `tests/comments-list-by-resource.spec.ts` fails (no service, no route).
+  - [x] Add `executeCommentsListByResource` in `src/comments/read-command.ts`: authorize `read` on target, run registered `by-resource` query, one authorized read per chain, return module records.
+  - [x] Expose `listByResource` in `src/comments/command-services.ts`, register `comments.listByResource` in `src/comments/postgres.ts`.
+  - [x] Route `GET /threads/by-resource` in `src/hono/comments-router.ts`.
+  - [x] Witness: two bare threads on target A and one on target B, listing A returns exactly two; principal without `read` gets 403 and no header.
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-cluster-mesh`
+    - [x] `make typecheck-cluster-mesh ENV=test-cluster-mesh`
     - [ ] **API tests**: none (package branch, no api/ changes)
     - [ ] **UI tests (TypeScript only)**: none (no ui/ changes)
     - [ ] **E2E tests**: none (no e2e/ changes)
-    - [ ] Package gate: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/comments-list-by-resource.spec.ts ENV=test-cluster-mesh`
+    - [x] Package gate: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/comments-list-by-resource.spec.ts ENV=test-cluster-mesh`
 - [ ] **Lot 2 — CA0b fourth registered query for comment chains of one thread**
   - [ ] RED: extend query spec, `by-thread` unknown.
   - [ ] Add `by-thread` to `src/comments/postgres-queries.ts` (filter on header links `threadId`), register in `src/comments/postgres.ts` queries map and descriptor `queryNames`, document in `docs/comments-annotations/contract/storage-module-v1.json`.

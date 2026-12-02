@@ -15,6 +15,19 @@ export const createCanonicalCommentsRouter: CanonicalRouterFactory<Hono> = (port
     try { binding.context.current(); } catch { return context.json({ code: 'unauthenticated', message: 'Verified comments context is required' }, 401); }
     return next();
   });
+  router.get('/threads/by-resource', async (context) => {
+    const query = context.req.query();
+    assertCommentsHttpKeys(query, ['namespace', 'kind', 'id', 'limit', 'cursor']);
+    if (!query.namespace || !query.kind || !query.id) throw new SyntaxError('Comments listing target is required');
+    const scope = binding.context.current().grant.scope;
+    const limit = query.limit === undefined ? 50 : /^\d+$/.test(query.limit) ? Number(query.limit) : NaN;
+    const result = await binding.services.listByResource({
+      scope,
+      resource: { scope, namespace: query.namespace, kind: query.kind, id: query.id },
+      page: { limit, cursor: query.cursor ?? null },
+    });
+    return commentsHttpResponse(context, result);
+  });
   const families = [{ path: '/annotations', kind: 'annotation' }, { path: '/threads', kind: 'thread' }, { path: '', kind: 'comment' }] as const;
   for (const family of families) {
     const selection = (id: string): CanonicalReadSelection => family.kind === 'annotation' ? { kind: 'annotation-revisions', annotationId: id } : family.kind === 'thread' ? { kind: 'thread-structure-revisions', threadId: id } : { kind: 'comment-revisions', commentId: id };
