@@ -8,18 +8,27 @@
 
 import { createHash } from 'node:crypto';
 import type { ScopeGrant } from '../authority.js';
-import type { StorageScope } from '../contracts.js';
+import type { StorageScope, WriterFence } from '../contracts.js';
 import { StorageInvalidCommandError, UnsupportedProfileError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import { createKernel, type KernelRoot } from '../kernel.js';
+import { RootMutationCoordinator } from '../mutation-coordinator.js';
 import type { ProfileClaim, ProfileId } from '../profiles.js';
-import type { RootScopedRuntime } from '../root-facade.js';
+import { RootScopedRuntime } from '../root-facade.js';
 import { rootCapability } from '../root-profiles.js';
+import { StagedCore } from '../staged-core.js';
+import { prepareStagedRootNotice } from '../staged-effects.js';
 import {
   createRootStagedKernel,
   type StagedKernelOptions,
   type StagedKernelRoot,
 } from '../staged-factory.js';
+import {
+  recoverStagedOperation,
+  readRecoveryEvidence,
+  type OperationRecovery,
+  type RecoveryEvidence,
+} from '../staged-recovery.js';
 import {
   CANONICAL_INSTANCE_OWNERSHIP_CONTRACT,
   CanonicalInstanceRegistry,
@@ -62,6 +71,21 @@ const LOT1_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
   'immutable-chains-v1',
 ]);
 
+// Row 18 (6A-S0b) extension: session-db and engram-memory additionally
+// provide the fenced-writer, boundary-manifest and scope-outbox profiles.
+// Fences, manifests and journal segments stay owner-session-local (no
+// sidecar table is added); only committed ordinary state, the owner epoch
+// lane and the module identity survive close/reopen.
+const EXTENDED_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
+  'atomic-units-v1',
+  'immutable-chains-v1',
+  'fenced-writers-v1',
+  'immutable-boundaries-v1',
+  'scope-outbox-v1',
+]);
+
+const EXTENDED_PROFILE_MODULES: ReadonlySet<string> = new Set(['session-db', 'engram-memory']);
+
 const SQLITE_CLAIMS: readonly ProfileClaim[] = Object.freeze(
   Object.entries(SQLITE_MEANINGS).map(([profile, meaning]) =>
     Object.freeze({
@@ -76,7 +100,9 @@ export const sqliteProfileClaims = (module: string, resync: boolean): readonly P
   Object.freeze(
     SQLITE_CLAIMS.filter(
       (claim) =>
-        LOT1_DURABLE_PROFILES.has(claim.profile as TransactionalProfile) &&
+        (EXTENDED_PROFILE_MODULES.has(module) ? EXTENDED_DURABLE_PROFILES : LOT1_DURABLE_PROFILES).has(
+          claim.profile as TransactionalProfile,
+        ) &&
         (module === 'comments' || claim.profile !== 'staged-units-v1') &&
         (resync || claim.profile !== 'scope-outbox-v1'),
     ),
@@ -171,6 +197,44 @@ export interface SqliteKernel {
   close(): void;
 }
 
+// Row 18 (6A-S0b): the same root-staged composition as
+// createRootStagedKernel, for session-db and engram-memory. The factory's
+// comments-only commitment-policy guard lives in staged-factory.ts and is
+// not editable here; staged-units-v1 stays unadvertised for these modules
+// in sqliteProfileClaims above.
+const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteStateBackend): StagedKernelRoot => {
+  const coordinator = new RootMutationCoordinator(
+    backend,
+    {
+      prepare: (...args) => prepareStagedRootNotice(core, ...args),
+      accessible: (root, _kind, key) => core.accessible(root, key),
+      fence: (grant, fence) => core.assertFence(grant, fence),
+    },
+    options.limits,
+  );
+  const plain = createKernel({ ...options, backend, coordinator });
+  const core = new StagedCore(plain, backend, coordinator, options);
+  const bindRoot = (grant: ScopeGrant<unknown>): RootScopedRuntime => new RootScopedRuntime(core, plain.bind(grant));
+  const bindNewRoot = (grant: ScopeGrant<unknown>): RootScopedRuntime => new RootScopedRuntime(core, plain.bindNew(grant));
+  const adapter = Object.freeze({ moduleId: plain.moduleId, incarnation: plain.incarnation, bind: bindRoot });
+  return Object.freeze({
+    ...adapter,
+    bindNew: bindNewRoot,
+    revoke: (token: string): void => {
+      plain.revoke(token);
+    },
+    adapter: () => adapter,
+    provisionFence: (scope: StorageScope, ownerId: string, fence: WriterFence, expiresAt?: string | null): void =>
+      core.provisionFence(scope, ownerId, fence, expiresAt),
+    rotateFence: (scope: StorageScope, fence: WriterFence, ownerId?: string, expiresAt?: string | null): void =>
+      core.rotateFence(scope, fence, ownerId, expiresAt),
+    recoverOperation: (operator: ScopeGrant<unknown>, request: OperationRecovery): ReturnType<typeof recoverStagedOperation> =>
+      recoverStagedOperation(core, operator, request),
+    recoveryEvidence: (operator: ScopeGrant<unknown>, key: string, after?: number, limit?: number): readonly RecoveryEvidence[] =>
+      readRecoveryEvidence(core, operator, key, after, limit),
+  });
+};
+
 export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel => {
   const { path, moduleId, open, ...neutral } = options;
   if (typeof moduleId !== 'string' || moduleId.length === 0) {
@@ -179,9 +243,15 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   const engine = openSqliteEngine({ ...(open ?? {}), path, moduleId });
   const backend = new SqliteStateBackend(engine);
   const staged = moduleId === 'comments';
-  const inner: StagedKernelRoot | KernelRoot = staged
-    ? createRootStagedKernel({ ...neutral, backend, moduleId })
-    : createKernel({ ...neutral, backend, moduleId });
+  const extended = moduleId === 'session-db' || moduleId === 'engram-memory';
+  let inner: StagedKernelRoot | KernelRoot;
+  if (staged) {
+    inner = createRootStagedKernel({ ...neutral, backend, moduleId });
+  } else if (extended) {
+    inner = createExtendedStagedRoot({ ...neutral, moduleId }, backend);
+  } else {
+    inner = createKernel({ ...neutral, backend, moduleId });
+  }
   const wrapScope = <T extends object>(bound: T, grant: ScopeGrant<unknown>): T =>
     persistAfter(bound, backend, engine, { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId });
   const kernel: SqliteKernel = {
