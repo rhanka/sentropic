@@ -104,8 +104,8 @@ Ship CA0a-CA0d: two authorized module listings over registered queries (by-resou
   - [x] Verify zero `TEMPORARY (CA0)` markers (CAF not built; LLp deletion count stays untouched).
   - [x] Lot gate: same package gate with `SCOPE=tests/comments-listings-installed.spec.ts`
 - [ ] **Lot 5 — Version bump 0.28.0 + final validation + PR**
-  - [ ] Bump `packages/cluster-mesh/package.json` to 0.28.0, `CHANGELOG.md`, root and api lockfiles, packaging fixtures, catalog/registry refs (mirror 0.27.0 release commit).
-  - [ ] Verify new version strictly greater than `npm view @sentropic/cluster-mesh version`.
+  - [x] Bump `packages/cluster-mesh/package.json` to 0.28.0, `CHANGELOG.md`, root and api lockfiles, packaging fixtures, catalog/registry refs (mirror 0.27.0 release commit).
+  - [x] Verify new version strictly greater than `npm view @sentropic/cluster-mesh version` (registry: 0.27.2).
   - [ ] Final gates: `make typecheck-cluster-mesh ENV=test-cluster-mesh`, full `make test-cluster-mesh ENV=test-cluster-mesh`, PG `cluster-mesh-pg-test SCOPE=comments- ENV=test-cluster-mesh`.
   - [ ] Final gate step 1: create PR with `BRANCH.md` text as body (contract addition: two module listings + one registered query, O5/O6 answers).
   - [ ] Final gate step 2: run/verify branch CI green.
