@@ -24,6 +24,18 @@
       "toVersion": 2,
       "requires": ["cluster-mesh-pg/engram-memory/001-projections@1"],
       "checksum": "e4dc0805c266f04e06b9f99f37d0234f0db8d466c422e606838c8af4c0636d9b"
+    },
+    {
+      "schemaRole": "engram-memory",
+      "id": "cluster-mesh-pg/engram-memory/003-metamodel-records@1",
+      "file": "engram-memory/003-metamodel-records.sql",
+      "order": 3,
+      "dialect": "postgresql",
+      "mode": "transactional",
+      "fromVersion": 2,
+      "toVersion": 3,
+      "requires": ["cluster-mesh-pg/engram-memory/002-host-ledger@1"],
+      "checksum": "838dfca4be43cd6ce1b0742be799d9c214352b80b9ffb19a6514fd7c3f4574e4"
     }
   ]
 }
