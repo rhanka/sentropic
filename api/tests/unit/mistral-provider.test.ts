@@ -73,7 +73,7 @@ describe('MistralProviderRuntime', () => {
   describe('listModels', () => {
     it('should return Mistral model catalog entries', () => {
       const models = runtime.listModels();
-      expect(models).toHaveLength(5);
+      expect(models).toHaveLength(7);
 
       const mistralSmall = models.find((m) => m.modelId === 'mistral-small-2603');
       expect(mistralSmall).toBeDefined();
@@ -97,6 +97,16 @@ describe('MistralProviderRuntime', () => {
       const glm = models.find((m) => m.modelId === 'zai-glm-5-3');
       expect(glm).toBeDefined();
       expect(glm!.reasoningTier).toBe('advanced');
+
+      const glmFlash = models.find((m) => m.modelId === 'zai-glm-5-3-flash');
+      expect(glmFlash).toBeDefined();
+      expect(glmFlash!.providerId).toBe('mistral');
+      expect(glmFlash!.reasoningTier).toBe('advanced');
+
+      const deepseekFlash = models.find((m) => m.modelId === 'deepseek-v4-1-flash-1017');
+      expect(deepseekFlash).toBeDefined();
+      expect(deepseekFlash!.providerId).toBe('mistral');
+      expect(deepseekFlash!.reasoningTier).toBe('advanced');
     });
   });
 

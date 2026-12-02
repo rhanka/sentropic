@@ -83,11 +83,13 @@ describe('llm-mesh model projections', () => {
       'claude-sonnet-5',
     ]);
     expect(modelsByProvider('mistral')).toEqual([
+      'deepseek-v4-1-flash-1017',
       'magistral-medium-2509',
       'mistral-large-4',
       'mistral-medium-3.5',
       'mistral-small-2603',
       'zai-glm-5-3',
+      'zai-glm-5-3-flash',
     ]);
     expect(modelsByProvider('cohere')).toEqual(['command-a-03-2025', 'command-a-reasoning-08-2025']);
     expect(modelsByProvider('gcp')).toEqual([
@@ -103,7 +105,7 @@ describe('llm-mesh model projections', () => {
       'muse-wonder-1.0',
       'muse-wonder-full-1.0',
     ]);
-    expect(data.models).toHaveLength(43);
+    expect(data.models).toHaveLength(45);
 
     expect(data.defaults).toBeDefined();
     expect(typeof data.defaults.provider_id).toBe('string');
