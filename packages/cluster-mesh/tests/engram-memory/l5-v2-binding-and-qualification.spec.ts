@@ -18,8 +18,10 @@ import { grantFor } from '../storage/authority-corpus.js';
 import { pgEnabled } from '../storage/pg-driver.js';
 import { memoryHostComposed, memoryPgHost } from './pg-host.js';
 import { assembleMemoryHostBinding } from '../../src/engram-memory/binding.js';
-import { createMemoryNeutralHandle } from '../../src/engram-memory/neutral-handle.js';
+import { createMemoryNeutralHandle, type MemoryNeutralKernelPort } from '../../src/engram-memory/neutral-handle.js';
 import { createPostgresKernel } from '../../src/storage/postgres/index.js';
+import { StorageInvalidCommandError } from '../../src/storage/errors.js';
+import type { MemoryKernelTransactionPort } from '../../src/engram-memory/wire-adaptation.js';
 import { createMemoryPostgresWorkflowStoreV1 } from '../../src/engram-memory/postgres.js';
 import {
   createMemorySqliteNeutralAssembly,
@@ -444,5 +446,145 @@ describe('memory-binding-v2 declarations and qualification', () => {
         await host.close();
       }
     }
+  });
+
+  it('a transact reads back its own apply, refuses a zero-apply run and returns contract receipts on both real backends', async () => {
+    const limits = { maxAppends: 64, maxRecords: 64, maxEncodedBytes: 1048576 };
+    const hash = (seed: string): string => `sha256:${seed.padEnd(64, '0').slice(0, 64)}`;
+    const keyOf = (id: string): string => JSON.stringify(['memory-record-v1', id]);
+    const record = (id: string, contentHash: string) => ({
+      kind: 'record' as const, key: keyOf(id),
+      value: { format: 'utf8' as const, data: JSON.stringify({ id }) }, contentHash,
+    });
+    const unit = (records: ReturnType<typeof record>[]) => ({ intentHash: hash('intent-sem'),
+      guards: [], records, appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [], indexWrites: [] });
+    const dir = mkdtempSync(join(tmpdir(), 'cm-l5-transact-'));
+    let sqlite: ReturnType<typeof createMemorySqliteNeutralAssembly> | undefined;
+    try {
+      const binding = assembleMemoryHostBinding({
+        driver: { identity: { name: 'node-pg-owner', version: '8.16.3', artifactDigest: 'c'.repeat(64) },
+          serverFloor: '17.0.0', pool: { transaction: async () => undefined } },
+        maintainGrant: grantFor({ token: 'memory-maintain-sem', moduleId: 'engram-memory',
+          scope: { tenantId: 'tenant-sem', workspaceId: 'workspace-sem' }, operations: ['read', 'maintain'] }),
+        invocationId: 'inv-l5-sem-sqlite', storeId: 'store-l5-sem-sqlite',
+      });
+      sqlite = createMemorySqliteNeutralAssembly({
+        path: join(dir, 'memory.db'),
+        driver: { identity: { name: 'node-sqlite-owner', version: '1', artifactDigest: 'a'.repeat(64) },
+          engineFloor: '3.51.3' },
+        binding,
+      });
+      const fence = await sqlite.handle.acquireFence(
+        { scope: binding.memoryGrant.scope, store_id: 'store-l5-sem-sqlite', grant: binding.memoryGrant });
+      const options = { limits, grant: binding.memoryGrant, fence };
+      // Read-after-write inside one transact returns the new bytes.
+      const seen = await sqlite.handle.transact({ ...options, idempotencyKey: 'sem-sqlite-write' },
+        async (tx) => {
+          const before = (await tx.readRecords('record', [keyOf('sem-1')]))[0] ?? null;
+          await tx.apply(unit([record('sem-1', hash('sem-1'))]));
+          const after = (await tx.readRecords('record', [keyOf('sem-1')]))[0] ?? null;
+          return { before: before?.value.data ?? null, after: after?.value.data ?? null };
+        });
+      expect(seen.value).toEqual({ before: null, after: JSON.stringify({ id: 'sem-1' }) });
+      // A zero-apply operation keeps the kernel refusal on both backends.
+      await expect(sqlite.handle.transact(options, async () => 'done'))
+        .rejects.toMatchObject({ code: 'invalid-schema' });
+      // The receipt is the contract shape and the cursor grows across commits.
+      const first = await sqlite.handle.transact({ ...options, idempotencyKey: 'sem-sqlite-a' },
+        async (tx) => { await tx.apply(unit([record('sem-a', hash('sem-a'))])); });
+      const second = await sqlite.handle.transact({ ...options, idempotencyKey: 'sem-sqlite-b' },
+        async (tx) => { await tx.apply(unit([record('sem-b', hash('sem-b'))])); });
+      expect(typeof first.receipt.commitId).toBe('string');
+      expect(typeof first.receipt.journalCursor).toBe('string');
+      expect(BigInt(second.receipt.journalCursor)).toBeGreaterThan(BigInt(first.receipt.journalCursor));
+      // Unsupported reads refuse store-unavailable instead of fabricating data.
+      await expect(sqlite.handle.transact(options, async (tx) => tx.readAggregate('aggregate', keyOf('sem-1'))))
+        .rejects.toMatchObject({ code: 'store-unavailable' });
+      await expect(sqlite.handle.transact(options, async (tx) => tx.readChain({ chain: 'memory-journal', limit: 1 })))
+        .rejects.toMatchObject({ code: 'store-unavailable' });
+      await expect(sqlite.handle.readAggregate('aggregate', keyOf('sem-1'), binding.memoryGrant))
+        .rejects.toMatchObject({ code: 'store-unavailable' });
+    } finally {
+      sqlite?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    if (pgEnabled) {
+      const host = await memoryPgHost();
+      let kernel: Awaited<ReturnType<typeof createPostgresKernel>> | undefined;
+      try {
+        const { binding } = memoryHostComposed(host.options.driver, 'inv-l5-sem', 'store-l5-sem');
+        kernel = await createPostgresKernel({ ...host.options, canonicalOwnership: { leaseMs: 30000 } });
+        await kernel.bindNew(binding.maintainGrant);
+        await kernel.bindNew(binding.memoryGrant);
+        const { handle } = createMemoryNeutralHandle({ kernel, binding, driver: host.options.driver,
+          schemaName: host.name, scope: binding.memoryGrant.scope });
+        const fence = await handle.acquireFence(
+          { scope: binding.memoryGrant.scope, store_id: 'store-l5-sem', grant: binding.memoryGrant });
+        const options = { limits, grant: binding.memoryGrant, fence };
+        const seen = await handle.transact({ ...options, idempotencyKey: 'sem-pg-write' },
+          async (tx) => {
+            const before = (await tx.readRecords('record', [keyOf('sem-1')]))[0] ?? null;
+            await tx.apply(unit([record('sem-1', hash('sem-1-pg'))]));
+            const after = (await tx.readRecords('record', [keyOf('sem-1')]))[0] ?? null;
+            return { before: before?.value.data ?? null, after: after?.value.data ?? null };
+          });
+        expect(seen.value).toEqual({ before: null, after: JSON.stringify({ id: 'sem-1' }) });
+        await expect(handle.transact(options, async () => 'done'))
+          .rejects.toMatchObject({ code: 'invalid-schema' });
+        const first = await handle.transact({ ...options, idempotencyKey: 'sem-pg-a' },
+          async (tx) => { await tx.apply(unit([record('sem-a', hash('sem-a-pg'))])); });
+        const second = await handle.transact({ ...options, idempotencyKey: 'sem-pg-b' },
+          async (tx) => { await tx.apply(unit([record('sem-b', hash('sem-b-pg'))])); });
+        expect(typeof first.receipt.commitId).toBe('string');
+        expect(typeof first.receipt.journalCursor).toBe('string');
+        expect(BigInt(second.receipt.journalCursor)).toBeGreaterThan(BigInt(first.receipt.journalCursor));
+      } finally {
+        await kernel?.ownership?.release();
+        await host.close();
+      }
+    }
+  });
+
+  it('a refused zero-apply transact runs the operation exactly once and propagates the kernel refusal', async () => {
+    const binding = assembleMemoryHostBinding({
+      driver: { identity: { name: 'node-pg-owner', version: '8.16.3', artifactDigest: 'c'.repeat(64) },
+        serverFloor: '17.0.0', pool: { transaction: async () => undefined } },
+      maintainGrant: grantFor({ token: 'memory-maintain-stub', moduleId: 'engram-memory',
+        scope: { tenantId: 'tenant-stub', workspaceId: 'workspace-stub' }, operations: ['read', 'maintain'] }),
+      invocationId: 'inv-l5-stub', storeId: 'store-l5-stub',
+    });
+    const stubTx: MemoryKernelTransactionPort = {
+      readAggregate: async () => null,
+      readRecords: async () => [],
+      readChain: async () => ({ records: [], nextCursor: undefined }),
+      findIdempotency: async () => null,
+      apply: async () => undefined,
+    };
+    let invocations = 0;
+    const kernelPort: MemoryNeutralKernelPort = {
+      ownership: { handle: { instanceId: 'instance-stub', storageEpoch: 'epoch-stub' },
+        verify: async (): Promise<void> => undefined, release: async (): Promise<void> => undefined },
+      provisionFence: async (): Promise<void> => undefined,
+      bind: async () => ({
+        transact: async (_options: unknown, operation: (tx: MemoryKernelTransactionPort) => Promise<unknown>) => {
+          await operation(stubTx);
+          throw new StorageInvalidCommandError('empty transaction');
+        },
+        readAggregate: async () => null,
+        readCommitResult: async () => null,
+        query: async () => ({ records: [] }),
+      }),
+    };
+    const { handle } = createMemoryNeutralHandle({
+      kernel: kernelPort, binding,
+      driver: { transaction: async (): Promise<never> => { throw new Error('the stub kernel needs no host driver'); } },
+      schemaName: 'main', scope: binding.memoryGrant.scope,
+    });
+    await expect(handle.transact({ limits: { maxAppends: 64, maxRecords: 64, maxEncodedBytes: 1048576 },
+      grant: binding.memoryGrant, fence: { fenceId: 'fence-stub', epoch: 'epoch-stub' } }, async () => {
+      invocations += 1;
+      return 'done';
+    })).rejects.toMatchObject({ code: 'invalid-schema' });
+    expect(invocations).toBe(1);
   });
 });
