@@ -43,8 +43,9 @@ export const VIBE_CLI_WIRE_MODEL = 'mistral-vibe-cli-latest';
  * Stable public aliases for the Mistral-hosted flash models (owner request
  * 2026-12-01). Each alias dereferences to the serving wire id in
  * `normalizeExactModelId`, so the strict (non-equivalent) resolvers accept it
- * exactly like `VIBE_CLI_WIRE_MODEL`. The wire ids stay independently
- * routable and provider-faithful.
+ * exactly like `VIBE_CLI_WIRE_MODEL`; an effort suffix stays a routing
+ * control (`glm-5.3-flash-high` dereferences like the bare alias). The wire
+ * ids stay independently routable and provider-faithful.
  */
 export const GLM_FLASH_ALIAS = 'glm-5.3-flash';
 export const DEEPSEEK_FLASH_ALIAS = 'deepseek-4.1-flash';
@@ -648,10 +649,12 @@ export const isRetiredRoutingModelId = (model: string): boolean =>
 export const normalizeExactModelId = (model: string): string => {
   if (isRetiredRoutingModelId(model)) return model;
   if (model === VIBE_CLI_WIRE_MODEL) return 'mistral-medium-3.5';
-  if (model === GLM_FLASH_ALIAS) return 'zai-glm-5-3-flash';
-  if (model === DEEPSEEK_FLASH_ALIAS) return 'deepseek-v4-1-flash-1017';
-  if (modelProfiles.some((profile) => profile.modelId === model)) return model;
+  // The flash aliases dereference on the suffix-stripped base, so an effort
+  // suffix is a control exactly like on the wire ids.
   const base = withoutEffortSuffix(model);
+  if (base === GLM_FLASH_ALIAS) return 'zai-glm-5-3-flash';
+  if (base === DEEPSEEK_FLASH_ALIAS) return 'deepseek-v4-1-flash-1017';
+  if (modelProfiles.some((profile) => profile.modelId === model)) return model;
   return modelProfiles.some((profile) => profile.modelId === base)
     || STANDARD_ROUTE_DEFINITIONS.some((definition) => definition.requestedId === base)
     ? base
