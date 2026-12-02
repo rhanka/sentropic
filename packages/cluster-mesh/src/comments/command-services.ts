@@ -1,7 +1,7 @@
 import type { CanonicalChainRecord, CanonicalReadPage, ResourceRef } from '@sentropic/comments';
 import { UnsupportedProfileError } from '../storage/errors.js';
 import type { CommentsContext } from './context.js';
-import type { CommentsListByResourceRequest, CommentsListingPage, CommentsReadRequest, CommentsTargetsRequest } from './read-command.js';
+import type { CommentsListByResourceRequest, CommentsListThreadCommentsRequest, CommentsListingPage, CommentsReadRequest, CommentsTargetsRequest } from './read-command.js';
 import type { CommentsRevisionRequest, CommentsRevisionRecord } from './command-contracts.js';
 import { validateCommentsAdmission } from './admission.js';
 export const createCommentsCommandServices = (context: CommentsContext) => ({
@@ -21,5 +21,9 @@ export const createCommentsCommandServices = (context: CommentsContext) => ({
   listByResource: (input: CommentsListByResourceRequest): Promise<CommentsListingPage> => context.invoke(input.scope, async ({ storage }) => {
     if (!storage.invoke) throw new UnsupportedProfileError('comments-operational-v1');
     return await storage.invoke('comments.listByResource', input) as CommentsListingPage;
+  }),
+  listThreadComments: (input: CommentsListThreadCommentsRequest): Promise<CommentsListingPage | null> => context.invoke(input.scope, async ({ storage }) => {
+    if (!storage.invoke) throw new UnsupportedProfileError('comments-operational-v1');
+    return await storage.invoke('comments.listThreadComments', input) as CommentsListingPage | null;
   }),
 });
