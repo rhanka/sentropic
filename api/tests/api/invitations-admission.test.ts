@@ -2,12 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 
 import { app } from '../../src/app';
 import { db } from '../../src/db/client';
 import { serviceClients } from '../../src/db/schema';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
-import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
+import { createSentropicOAuthOptions, resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
 import { createCmTenant } from '../../src/services/identity/cm-tenancy';
 import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
@@ -118,5 +119,17 @@ describe('N21 invitation approval at creation', () => {
     const user = await findCmUserByEmail(email);
     expect(user).toMatchObject({ accountStatus: 'pending_admin_approval', role: 'editor' });
     owned.push(user!.id);
+  });
+
+  it('RED: the creation policy throws instead of falling back without a bound transaction', async () => {
+    const policy = createSentropicOAuthOptions().accountPolicy;
+    const email = `unbound-${RUN}@example.com`;
+    const roleError = await policy.roleForNewUser({ email, isFirstUser: false }).catch((e) => e);
+    expect(roleError).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((roleError as IdentityCustodyErrorV1).code).toBe('identity_transaction_unbound');
+    const statusError = await policy.statusForNewUser({ email, now: new Date(), isFirstUser: false })
+      .catch((e) => e);
+    expect(statusError).toBeInstanceOf(IdentityCustodyErrorV1);
+    expect((statusError as IdentityCustodyErrorV1).code).toBe('identity_transaction_unbound');
   });
 });
