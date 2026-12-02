@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 
 import { InviteHttpError } from './cm-invite-validation';
+import { CmConcurrentWriteRetry } from './cm-transaction';
 
 export const INVITE_INVITER_HOUR_CAP = 10;
 export const INVITE_PAIR_DAY_CAP = 3;
@@ -45,38 +46,33 @@ export type InviteQuotaQuery = (text: string, values: unknown[]) => Promise<{
 }>;
 
 /** One locked reservation; throws 429 with `Retry-After` when the cap is spent.
- * Parallel first touches race on the insert: the losers re-read the winner's
- * row instead of surfacing the unique violation. */
+ * Parallel first touches race on the insert: `ON CONFLICT DO NOTHING`
+ * swallows the loser's write without aborting its transaction (the scoped
+ * host refuses `SAVEPOINT`, so catching 23505 would poison every later
+ * statement with 25P02). Both then serialize on the locked read below. A
+ * loser whose snapshot predates the winner misses the row and restarts the
+ * whole attempt above via `CmConcurrentWriteRetry` instead of concluding
+ * that no row exists. */
 export const reserveInviteQuota = async (query: InviteQuotaQuery, scopeKey: string,
   bucketStartMs: number, bucketEndMs: number, cap: number, nowMs: number): Promise<void> => {
   const bucketStart = new Date(bucketStartMs).toISOString();
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const found = await query(
-      'SELECT window_start, count FROM public.invite_limits WHERE scope_key = $1 FOR UPDATE', [scopeKey]);
-    const row = found.rows[0];
-    if (!row) {
-      try {
-        await query('INSERT INTO public.invite_limits (scope_key, window_start, count) VALUES ($1, $2, 1)',
-          [scopeKey, bucketStart]);
-        return;
-      } catch (error) {
-        if (error instanceof Error && 'code' in error
-          && (error as { code: string }).code === '23505') continue;
-        throw error;
-      }
-    }
-    if (new Date(String(row.window_start)).getTime() < bucketStartMs) {
-      await query('UPDATE public.invite_limits SET window_start = $2, count = 1 WHERE scope_key = $1',
-        [scopeKey, bucketStart]);
-      return;
-    }
-    if (Number(row.count) >= cap) {
-      throw new InviteHttpError(429, 'rate_limited', Math.max(1, Math.ceil((bucketEndMs - nowMs) / 1000)));
-    }
-    await query('UPDATE public.invite_limits SET count = count + 1 WHERE scope_key = $1', [scopeKey]);
+  const inserted = await query('INSERT INTO public.invite_limits (scope_key, window_start, count) VALUES ($1, $2, 1) ON CONFLICT (scope_key) DO NOTHING RETURNING scope_key',
+    [scopeKey, bucketStart]);
+  // Our own insert reserved count 1: nothing more to do in this attempt.
+  if (inserted.rows.length > 0) return;
+  const found = await query(
+    'SELECT window_start, count FROM public.invite_limits WHERE scope_key = $1 FOR UPDATE', [scopeKey]);
+  const row = found.rows[0];
+  if (!row) throw new CmConcurrentWriteRetry();
+  if (new Date(String(row.window_start)).getTime() < bucketStartMs) {
+    await query('UPDATE public.invite_limits SET window_start = $2, count = 1 WHERE scope_key = $1',
+      [scopeKey, bucketStart]);
     return;
   }
-  throw new InviteHttpError(429, 'rate_limited', Math.max(1, Math.ceil((bucketEndMs - nowMs) / 1000)));
+  if (Number(row.count) >= cap) {
+    throw new InviteHttpError(429, 'rate_limited', Math.max(1, Math.ceil((bucketEndMs - nowMs) / 1000)));
+  }
+  await query('UPDATE public.invite_limits SET count = count + 1 WHERE scope_key = $1', [scopeKey]);
 };
 
 export interface PlatformQuotaInput {
