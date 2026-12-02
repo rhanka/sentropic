@@ -21,7 +21,7 @@ import { readCommentsExportFragments, continueCommentsExport } from './export-pa
 import { COMMENTS_STORAGE_LIMITS, requireCommentsStorageLimits } from './limits.js';
 import { prepareCommentsAuthority } from './authority-projection.js';
 import { executeCommentsRevision } from './revision-command.js';
-import { executeCommentsRead, executeCommentsTargets } from './read-command.js';
+import { executeCommentsListByResource, executeCommentsListThreadComments, executeCommentsRead, executeCommentsTargets } from './read-command.js';
 import { CommentsTransportError } from './transport-contracts.js';
 export { COMMENTS_CONTRACT_DIGEST } from './contract.js';
 export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
@@ -35,6 +35,7 @@ export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
     'comments-authority-1',
     'comments-lifecycle-evidence-1',
     'comments-review-evidence-1',
+    'comments-by-thread-1',
   ]),
   requiredProfiles: Object.freeze([
     'atomic-units-v1',
@@ -47,7 +48,7 @@ export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
   ]),
   optionalProfiles: Object.freeze(['purge-jobs-v1']),
   chainKinds: Object.freeze(Object.keys(COMMENTS_CHAIN_KINDS)),
-  queryNames: Object.freeze(['by-resource', 'scope-chain-index', 'retained-headers']),
+  queryNames: Object.freeze(['by-resource', 'by-thread', 'scope-chain-index', 'retained-headers']),
   boundaries: Object.freeze(['scope-root', 'exact-head']),
   pageLimits: Object.freeze({ maxRecords: 100, maxEncodedBytes: 1048576 }),
 });
@@ -73,6 +74,14 @@ export const createCommentsPostgresRegistration = async (
           'comments.targets': {
             operation: 'read',
             execute: (input, context) => executeCommentsTargets(services, context, input),
+          },
+          'comments.listByResource': {
+            operation: 'read',
+            execute: (input, context) => executeCommentsListByResource(services, context, input),
+          },
+          'comments.listThreadComments': {
+            operation: 'read',
+            execute: (input, context) => executeCommentsListThreadComments(services, context, input),
           },
           'comments.import.prepare': {
             operation: 'write',
@@ -131,6 +140,7 @@ export const createCommentsPostgresRegistration = async (
     },
     queries: Object.freeze({
       'by-resource': commentsPgQuery('by-resource'),
+      'by-thread': commentsPgQuery('by-thread'),
       'scope-chain-index': commentsPgQuery('scope-chain-index'),
       'retained-headers': commentsPgQuery('retained-headers'),
     }),
