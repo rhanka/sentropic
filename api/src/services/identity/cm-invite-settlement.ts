@@ -13,7 +13,7 @@ import { IdentityCustodyErrorV1, type IdentityTransactionV1 } from '@sentropic/c
 import type { PoolClient } from 'pg';
 
 import { env } from '../../config/env';
-import { INVITE_AUDIT_KIND_DECLINED } from './cm-invite-store';
+import { INVITE_AUDIT_KIND_DECLINED, INVITE_AUDIT_KIND_GRANTED } from './cm-invite-store';
 import { isInviteInviterEntitled, listOpenInviteInvitations, lockInviteAddress } from './cm-invite-admission';
 
 import { resolveOAuthServiceIssuer } from '../../routes/auth/oauth';
@@ -77,5 +77,7 @@ const settleInvitationsForNewUser = async (tx: IdentityTransactionV1<PoolClient>
     await tx.hostTransaction.query(
       `UPDATE public.invite_offers SET state = 'granted', consumed_by = $2 WHERE id = $1 AND state = 'queued'`,
       [row.offerId, userId]);
+    await tx.stores.audit.append({ at: now, kind: INVITE_AUDIT_KIND_GRANTED, actorId: row.issuerSub,
+      subjectId: row.offerId, detail: JSON.stringify({ client: row.clientId }) });
   }
 };
