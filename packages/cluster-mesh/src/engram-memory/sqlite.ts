@@ -174,14 +174,18 @@ export interface MemorySqliteStore {
   readonly close: () => void;
 }
 
-/** Session over the engine connection: rewrites `$n` placeholders to `?` for node:sqlite. */
+/** Session over the engine connection: rewrites `$n` placeholders to `?` for node:sqlite. Text-only. */
 const sqliteSessionFor = (db: SqliteKernel['engine']['db']): MemoryWorkflowStoreSession => ({
   execute: async ({ text, values }: { text: string; values: readonly unknown[] }): Promise<{ rows: Record<string, unknown>[] }> => {
     const sql = text.replace(/\$(\d+)/g, '?');
+    const params = values.map((value) => {
+      if (typeof value !== 'string') throw new StorageInvalidCommandError('memory SQLite session carries text only');
+      return value;
+    });
     if (/^\s*SELECT/i.test(text)) {
-      return { rows: db.prepare(sql).all(...values) as Record<string, unknown>[] };
+      return { rows: db.prepare(sql).all(...params) as Record<string, unknown>[] };
     }
-    db.prepare(sql).run(...values);
+    db.prepare(sql).run(...params);
     return { rows: [] };
   },
 });
@@ -208,7 +212,6 @@ export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): Memory
     kernel.close();
     throw error;
   }
-  const sessionFor = (db: SqliteKernel['engine']['db']): MemoryWorkflowStoreSession => sqliteSessionFor(db);
   const readStoredRecord = (key: string): { bytes: EncodedValue; contentHash: string } | null => {
     const row = kernel.engine.db.prepare('SELECT bytes, content_hash FROM memory_records WHERE key = ?').get(key) as
       | { bytes: string; content_hash: string }
@@ -216,14 +219,15 @@ export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): Memory
     if (!row) return null;
     return { bytes: JSON.parse(row.bytes) as EncodedValue, contentHash: row.content_hash };
   };
+  const driver: MemoryNeutralHostDriver = {
+    transaction: async (_txOptions, operation) => {
+      kernel.engine.assertOwnership();
+      return operation(sqliteSessionFor(kernel.engine.db));
+    },
+  };
   return Object.freeze({
     kernel,
-    driver: {
-      transaction: async (_txOptions, operation) => {
-        kernel.engine.assertOwnership();
-        return operation(sessionFor(kernel.engine.db));
-      },
-    },
+    driver,
     readStoredRecord: (key: string) => {
       kernel.engine.assertOwnership();
       return readStoredRecord(key);
@@ -248,7 +252,7 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
   };
   return Object.freeze({
     readAggregate: async () => null,
-    readRecords: async (keys, limits) => {
+    readRecords: async (keys: readonly string[], limits: PageLimits) => {
       kernel.engine.assertOwnership();
       assertReadBounds(keys, limits);
       const rows: { key: string; bytes: EncodedValue; contentHash: string }[] = [];
@@ -262,7 +266,7 @@ export const createMemorySqliteRecordPort = (store: MemorySqliteStore): MemoryKe
       return rows;
     },
     readChain: async () => ({ records: [], nextCursor: undefined }),
-    findIdempotency: async ({ key }) => {
+    findIdempotency: async ({ key }: { key: string }) => {
       kernel.engine.assertOwnership();
       const row = kernel.engine.db.prepare('SELECT digest, result_hash FROM memory_index_entries WHERE key = ?').get(key) as
         | { digest: string; result_hash: string | null }
@@ -528,7 +532,7 @@ export const createMemorySqliteNeutralAssembly = (
     },
     provisionFence: async (_grant, fence): Promise<void> => { provisioned = fence; },
     bind: async () => ({
-      transact: async (txOptions: unknown, operation: (tx: MemoryKernelTransactionPort) => Promise<unknown>) => {
+      transact: async <T,>(txOptions: unknown, operation: (tx: MemoryKernelTransactionPort) => Promise<T>) => {
         kernel.engine.assertOwnership();
         const fence = (txOptions as { fence?: NeutralWriterFence } | null)?.fence;
         if (!provisioned || !fence || fence.fenceId !== provisioned.fenceId || fence.epoch !== provisioned.epoch) {

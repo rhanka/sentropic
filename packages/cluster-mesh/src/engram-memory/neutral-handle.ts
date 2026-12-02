@@ -151,7 +151,9 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
         const guardedTx: NeutralModuleTransaction = {
           ...moduleTx,
           apply: async (unit) => {
-            await assertMemoryTrackOverwrite(unit.records, async (key) => {
+            // Kernel records carry `bytes`; the neutral unit carries `value`.
+            await assertMemoryTrackOverwrite(unit.records.map((record) => (
+              { key: record.key, bytes: record.value, contentHash: record.contentHash })), async (key) => {
               const rows = await moduleTx.readRecords('record', [key]);
               return rows.find((row) => row.key === key)?.contentHash ?? null;
             });
