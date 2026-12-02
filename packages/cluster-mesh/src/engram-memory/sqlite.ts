@@ -18,6 +18,7 @@ import type { SqliteOpenOptions } from '../storage/sqlite/engine.js';
 import { MEMORY_DESCRIPTOR, MEMORY_REQUIRED_PROFILES } from './manifest.js';
 import { MEMORY_SQLITE_QUERIES } from './sqlite-queries.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
+import { isCanonicalU64 } from './codec.js';
 import type { MemoryNeutralHostDriver } from './neutral-handle.js';
 import type { MemoryHostBinding } from './binding.js';
 
@@ -338,6 +339,7 @@ export type MemoryWorkflowSession = Record<string, unknown>;
 export interface MemoryWorkflowReservation {
   readonly lookup_key: unknown;
   readonly preimage: unknown;
+  readonly audit_id: string;
   readonly operation_digest: string;
   readonly policy_versions: unknown;
   readonly execution_generation: string;
@@ -357,7 +359,7 @@ export type MemoryWorkflowReservationResult =
   | { readonly ok: false; readonly error_code: 'NOT_FOUND' | 'INVALID_SCHEMA' | 'MUTATION_OUTCOME_UNKNOWN'; readonly message: string };
 
 export type MemoryWorkflowProjector = (preimage: MemoryWorkflowPreimage) =>
-  | { readonly ok: true; readonly value: { readonly operation_digest: string; readonly policy_versions: unknown } }
+  | { readonly ok: true; readonly value: { readonly operation_digest: string; readonly policy_versions: unknown; readonly audit_id: string } }
   | { readonly ok: false; readonly error_code: string; readonly message?: string };
 
 export interface MemoryWorkflowReservationPort {
@@ -375,6 +377,17 @@ export interface MemoryWorkflowStoreSession {
 const workflowOk = (value: MemoryWorkflowReservation): MemoryWorkflowReservationResult => ({ ok: true, value });
 const workflowFail = (error_code: 'NOT_FOUND' | 'INVALID_SCHEMA' | 'MUTATION_OUTCOME_UNKNOWN', message: string): MemoryWorkflowReservationResult =>
   ({ ok: false, error_code, message });
+
+const workflowDeepEqual = (left: unknown, right: unknown): boolean => {
+  if (left === right) return true;
+  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = Object.keys(leftRecord);
+  if (keys.length !== Object.keys(rightRecord).length) return false;
+  return keys.every((key) => key in rightRecord && workflowDeepEqual(leftRecord[key], rightRecord[key]));
+};
 
 const PENDING_TOOLS = ['engram_memory_withdraw', 'engram_memory_forget'];
 
@@ -397,14 +410,24 @@ export const createMemoryWorkflowReservationPort = (input: {
       if (!projected.ok) return workflowFail('INVALID_SCHEMA', 'workflow projection refused the preimage');
       const reservationRef = String(preimage['reservation_ref'] ?? '');
       if (!reservationRef) return workflowFail('INVALID_SCHEMA', 'workflow preimage requires a reservation ref');
+      const auditId = typeof projected.value.audit_id === 'string' ? projected.value.audit_id : '';
+      if (!auditId) return workflowFail('INVALID_SCHEMA', 'workflow reservation requires an audit id');
       const toolName = String(preimage['tool_name'] ?? '');
       const entry: MemoryWorkflowReservation = {
-        lookup_key: lookupKey, preimage,
+        lookup_key: lookupKey, preimage, audit_id: auditId,
         operation_digest: projected.value.operation_digest, policy_versions: projected.value.policy_versions,
         execution_generation: '0',
         recovery_state: PENDING_TOOLS.includes(toolName) ? 'pending_confirmation' : 'authorized_uncommitted',
       };
       const key = JSON.stringify(lookupKey);
+      // One reservation ref binds one lookup key: a loaded ref under a
+      // different lookup key is a cross-binding attempt, not a replay.
+      const bound = (await session.execute({
+        text: `SELECT lookup_key FROM ${reservationsTable} WHERE ref = $1`, values: [reservationRef],
+      })).rows[0];
+      if (bound && String(bound['lookup_key']) !== key) {
+        return workflowFail('INVALID_SCHEMA', 'reservation ref is bound to another lookup key');
+      }
       await session.execute({
         text: `INSERT INTO ${reservationsTable}(ref, lookup_key, entry) VALUES($1, $2, $3) ON CONFLICT DO NOTHING`,
         values: [reservationRef, key, JSON.stringify(entry)],
@@ -465,8 +488,14 @@ export const createMemoryWorkflowReservationPort = (input: {
     claimFencedExecution: (ref, generation) => transact(async (tx) => {
       const entry = await readEntry(tx, ref);
       if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      if (entry.recovery_state === 'executing_unknown_outcome') {
+        return workflowFail('MUTATION_OUTCOME_UNKNOWN', 'reservation is executing');
+      }
       if (entry.recovery_state !== 'authorized_uncommitted') {
-        return workflowFail('MUTATION_OUTCOME_UNKNOWN', 'reservation is not authorized-uncommitted');
+        return workflowFail('INVALID_SCHEMA', 'reservation is not authorized-uncommitted');
+      }
+      if (!isCanonicalU64(generation) || BigInt(generation) < BigInt(entry.execution_generation)) {
+        return workflowFail('INVALID_SCHEMA', 'execution generation must be a canonical u64 and not regress');
       }
       const next: MemoryWorkflowReservation = { ...entry,
         execution_generation: generation, recovery_state: 'executing_unknown_outcome' };
@@ -478,6 +507,17 @@ export const createMemoryWorkflowReservationPort = (input: {
     reconcileCanonicalOutcome: (ref, replayRef) => transact(async (tx) => {
       const entry = await readEntry(tx, ref);
       if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      if (!replayRef) return workflowFail('INVALID_SCHEMA', 'canonical reconcile requires a replay ref');
+      // Idempotent once a receipt exists: the same replay ref returns the
+      // entry as is, a different one is refused; a completed entry never
+      // regresses to canonical.
+      if (entry.recovery_state === 'canonical_committed_receipt'
+        || entry.recovery_state === 'completed_response') {
+        if (entry.canonical_replay_ref !== replayRef) {
+          return workflowFail('INVALID_SCHEMA', 'canonical replay ref differs from the recorded receipt');
+        }
+        return workflowOk(entry);
+      }
       const next: MemoryWorkflowReservation = { ...entry,
         canonical_replay_ref: replayRef, recovery_state: 'canonical_committed_receipt' };
       await tx.execute({
@@ -488,6 +528,12 @@ export const createMemoryWorkflowReservationPort = (input: {
     recordCompletion: (ref, output) => transact(async (tx) => {
       const entry = await readEntry(tx, ref);
       if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
+      if (entry.recovery_state === 'completed_response') {
+        if (!workflowDeepEqual(entry.stored_output, output)) {
+          return workflowFail('INVALID_SCHEMA', 'completed reservation output differs');
+        }
+        return workflowOk(entry);
+      }
       if (entry.recovery_state !== 'canonical_committed_receipt') {
         return workflowFail('INVALID_SCHEMA', 'reservation has no canonical receipt');
       }
