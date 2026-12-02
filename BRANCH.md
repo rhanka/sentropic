@@ -65,15 +65,16 @@ Bump ws to >=8.23.0 everywhere and qualify tar 8 or time-box exception, unblocki
   - [x] Verified api lock has no ws installed (peerOptional only, no regen needed).
   - [x] Surgical ws 8.21.3 to 8.23.0 in root and ui locks per cross-spawn surgical pattern (npm refuses hoisted moves, integrity from registry).
   - [ ] Lot gate:
-    - [ ] `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-sec-ws-tar`
+    - [x] `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-sec-ws-tar` (44 findings, 0 unregistered)
     - [ ] `make test-api-security-sca ENV=test-sec-ws-tar`
     - [ ] `make test-ui-security-sca ENV=test-sec-ws-tar`
 - [x] **Lot 2 — tar 8 qualification or time-boxed exception**
   - [x] Tried tar ^8.0.0: registry has 8.0.0 (Node >=22, major rewrite), npm 11.21.3 requires tar ^7.5.22, e2e Dockerfile pins tar@7.5.22; major bump incompatible, cannot safely qualify in this task.
   - [x] Added TIME-BOXED register exceptions expiring 2026-12-08 for tar 8 toolchain qualification (ci-catalog and e2e/npm-toolchain, all tar 7.5.22 HIGH advisories).
-  - [ ] Lot gate:
-    - [ ] `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-sec-ws-tar`
-    - [ ] `make test-e2e-security-container ENV=test-sec-ws-tar`
+  - [x] Registered the canonical e2e image container-scan findings (CVE-2026-140252 tar 7.5.22 plus four Alpine openssl 3.5.9-r1 QUIC DoS CVEs), expiring 2026-12-08.
+  - [x] Lot gate:
+    - [x] `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-sec-ws-tar` (44 findings, 0 unregistered)
+    - [x] `make test-e2e-security-container ENV=test-sec-ws-tar` (5 findings accepted)
 - [ ] **Lot N — Final validation**
   - [ ] `make typecheck ENV=test-sec-ws-tar`
   - [ ] `make scope-check ENV=test-sec-ws-tar`
