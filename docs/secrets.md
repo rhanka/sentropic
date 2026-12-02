@@ -262,8 +262,10 @@ route checks a live entitlement (active account, verified address, global
 Provisioning per tier, in order (governed path only — never a manual SQL edit):
 
 1. Run the provisioning Job with `OAUTH_SERVICE_CLIENT_SCOPES=invitations:issue`
-   (a known scope), `OAUTH_SERVICE_CLIENT_RESOURCE_INDICATORS=<tier issuer>`,
-   plus `_TENANT` for the client's CM tenant. Store the secret in the
+   (a known scope), `OAUTH_SERVICE_CLIENT_RESOURCE_INDICATORS=<product API
+   audience C>` (`https://sentropic.sent-tech.ca` in production,
+   `https://preprod.sentropic.sent-tech.ca` in preprod), plus `_TENANT` for
+   the client's CM tenant. Store the secret in the
    SealedSecret + GitHub Actions environment secrets and record it in the
    tenant credential register as usual.
 2. Bind the client in the tier overlay api ConfigMap
