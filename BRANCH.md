@@ -38,6 +38,7 @@ again in the final merge-prep commit.
   - `BRANCH.md`
   - `packages/cluster-mesh/assets/storage/postgres/comments/**` (ROUND 2 amendment: review finding 1 mandates an index asset for the by-thread predicate)
   - `packages/cluster-mesh/tests/storage/generate-pg-manifest.mjs` (ROUND 2 amendment: manifest generator for the new asset)
+  - `packages/cluster-mesh/tests/storage/postgres-module-migrations.spec.ts` (ROUND 2 amendment: hardcoded comments-chain length must grow 6 → 7 with the review-mandated asset)
   - `packages/cluster-mesh/tests/storage/installed-namespace.mjs` (ROUND 2 amendment: review finding 2 mandates the listings witness in the packed-tarball installed lane)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -54,6 +55,7 @@ again in the final merge-prep commit.
   - [x] Add `assets/storage/postgres/comments/007-by-thread.sql` (`comments_by_thread` on `(scope_key, (links->>'threadId'))`), register it via `generate-pg-manifest.mjs`, add `comments-by-thread-1` to `schemaVersions`, extend the 0.28.0 CHANGELOG bullet.
   - [x] GREEN: witness proves `pg_indexes` carries the index definition and the functional `by-thread` query returns the seeded chain (an `EXPLAIN` probe was tried and dropped as load-sensitive: 4.6 s under host load vs the 5 s vitest budget).
   - [x] Lot gate: PG `cluster-mesh-pg-test SCOPE=comments-by-thread-index` 1/1, `comments-queries.spec.ts` 2/2.
+  - [x] Fallout: `postgres-module-migrations.spec.ts` hardcoded the 6-asset chain (CI failure 46827194022); counts updated to 7 assets / 16 receipts. Local re-run times out under sustained host load (11–12, foreign stacks); CI re-run is the arbiter.
 - [x] **Lot F3 — Finding 3: cross-page denial witness (CA1/CPa)**
   - [x] RED run first: router-ports stub returned 200 on the denied page — the listing routes skip the HTTP-layer double-check and rely on the service-level check (review finding 4). Stub moved to the storage registration, where the services authorize.
   - [x] Assert: listing page A returns its thread, listing page B is 403 with no header; thread comments of A list, of B are 403; unknown thread is 404.
