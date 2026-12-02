@@ -43,15 +43,15 @@ const SQLITE_MEANINGS = {
     'owned bounded plans;single-writer sequential transactions;one root CAS;durable complete receipts;immutable flush retries only',
   'immutable-chains-v1': 'canonical byte payloads;per-chain allocation;ordered head CAS;retained identities',
   'immutable-boundaries-v1':
-    'exact head sequence allocation HMAC;owner scope incarnation root manifests;current coverage;no TTL;full page envelopes',
+    'exact head sequence allocation HMAC;owner scope incarnation root manifests;current coverage;no TTL;full page envelopes;owner-session manifests',
   'scope-outbox-v1':
-    'one committed segment in selected log;same-session append replay;contiguous fenced checkpoints;registered snapshot resync;poison retained',
+    'one committed segment in selected log;same-session append replay;contiguous fenced checkpoints;registered snapshot resync;poison retained;owner-session journal segments',
   'visibility-barriers-v1':
     'persistent ancestry;atomic barrier and content publication;current getter/page denial;covered reparenting refused',
   'staged-units-v1':
     'comments framed SHA256 v1;owned ordinals and authenticated owner capabilities;portable bounded preparation;frozen root CAS;terminal recovery',
   'fenced-writers-v1':
-    'durable owner epoch incarnation lanes;host-clock leases;post-wait gate checks;explicit recovery and rotation',
+    'durable owner epoch incarnation lanes;host-clock leases;post-wait gate checks;explicit recovery and rotation;owner-session fence lanes',
   'purge-jobs-v1':
     'durable bounded jobs;holds and shared references;canonical bytes and staged-item erasure;one verified outcome and notification;no archive restore claim',
 } as const;
@@ -75,8 +75,10 @@ const LOT1_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
 // provide the fenced-writer, boundary-manifest and scope-outbox profiles.
 // Fences, manifests and journal segments stay owner-session-local (no
 // sidecar table is added); only committed ordinary state, the owner epoch
-// lane and the module identity survive close/reopen.
-const EXTENDED_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
+// lane and the module identity survive close/reopen. The trio is therefore
+// session-scoped: its meanings qualify the owner-session surfaces so the
+// claim digests never read as the durable postgres promises.
+const EXTENDED_SESSION_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
   'atomic-units-v1',
   'immutable-chains-v1',
   'fenced-writers-v1',
@@ -113,7 +115,7 @@ export const sqliteProfileClaims = (module: string, resync: boolean): readonly P
   Object.freeze(
     SQLITE_CLAIMS.filter(
       (claim) =>
-        (EXTENDED_PROFILE_MODULES.has(module) ? EXTENDED_DURABLE_PROFILES : LOT1_DURABLE_PROFILES).has(
+        (EXTENDED_PROFILE_MODULES.has(module) ? EXTENDED_SESSION_PROFILES : LOT1_DURABLE_PROFILES).has(
           claim.profile as TransactionalProfile,
         ) &&
         (module === 'comments' || claim.profile !== 'staged-units-v1') &&
