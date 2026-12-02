@@ -174,6 +174,15 @@ export const runCmIdentityRead = <T>(operation: (tx: CmIdentityTransaction) => P
     : cmIdentityUnitOfWork.run(cmRequestReadOptions, tx => current.run(tx, () => operation(tx)));
 };
 
+/** Whole-attempt retry signal for insert races the scoped host connection
+ * cannot fence with a savepoint (it refuses `SAVEPOINT`): a concurrent
+ * writer committed first and this snapshot cannot see its row. Retried on a
+ * fresh snapshot exactly like a serialization abort; the attempt rolls back
+ * the same way, so the loser keeps no quota, supersession or orphan row. */
+export class CmConcurrentWriteRetry extends Error {
+  constructor() { super('cm_concurrent_write_retry'); this.name = 'CmConcurrentWriteRetry'; }
+}
+
 /** Serializable transactions abort with 40001/40P01 when a concurrent write
  *  commits first. Postgres requires the caller to retry in a fresh
  *  transaction; the retry then observes the winner and maps the documented
@@ -195,13 +204,14 @@ export const withSerializationRetry = async <T>(operation: () => Promise<T>, att
       return await operation();
     } catch (error) {
       failure = error;
-      if (!isSerializationFailure(error)) throw error;
+      if (!(isSerializationFailure(error) || error instanceof CmConcurrentWriteRetry)) throw error;
       // Jittered backoff between attempts: a serialization loser must wait out
       // the winner's commit instead of re-colliding immediately. Without it the
       // per-request session touch (same login row on every authenticated call)
       // aborts parallel losers faster than immediate retries converge (e2e
       // parallelism, 27 auth 500s on run 42024251267). Attempts stay bounded;
-      // only 40001/40P01 aborts retry, so fail-closed semantics are unchanged.
+      // only serialization aborts and the explicit concurrent-write signal
+      // retry, so fail-closed semantics are unchanged.
       if (attempt + 1 < attempts) {
         const delayMs = 20 * (attempt + 1) + Math.floor(Math.random() * 30);
         await new Promise(resolve => setTimeout(resolve, delayMs));
