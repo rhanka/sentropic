@@ -230,7 +230,8 @@ describe('memory-binding-v2 declarations and qualification', () => {
       guards: [], records, appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [], indexWrites: [] });
     const limits = { maxAppends: 64, maxRecords: 64, maxEncodedBytes: 1048576 };
     const project: MemoryWorkflowProjector = (preimage) => ({ ok: true as const, value: {
-      operation_digest: hash(String(preimage['reservation_ref'])), policy_versions: { memory: 'v1' } } });
+      operation_digest: hash(String(preimage['reservation_ref'])), policy_versions: { memory: 'v1' },
+      audit_id: `reservation-audit:${String(preimage['reservation_ref'])}` } });
     const preimage = (reservationRef: string, toolName: string) => ({
       reservation_ref: reservationRef, tool_name: toolName, idempotency_key: `idem-${reservationRef}`,
       principal_namespace: 'sentropic', principal_id: 'user-l5', tenant_id: 'tenant-l5', store_id: 'store-l5',
@@ -251,13 +252,13 @@ describe('memory-binding-v2 declarations and qualification', () => {
       expect(reserved.ok).toBe(true);
       if (!reserved.ok) return;
       expect(reserved.value.recovery_state).toBe('authorized_uncommitted');
-      const claimed = await first.store.claimFencedExecution('reservation-crash', 'gen-1');
+      const claimed = await first.store.claimFencedExecution('reservation-crash', '1');
       expect(claimed.ok && claimed.value.recovery_state).toBe('executing_unknown_outcome');
       await Promise.resolve(first.close());
       const second = await open();
       const reloaded = await second.store.reserveOrLoad(lookupKey(candidate), candidate);
       expect(reloaded.ok && reloaded.value.recovery_state).toBe('executing_unknown_outcome');
-      const reclaimed = await second.store.claimFencedExecution('reservation-crash', 'gen-2');
+      const reclaimed = await second.store.claimFencedExecution('reservation-crash', '2');
       expect(reclaimed).toMatchObject({ ok: false, error_code: 'MUTATION_OUTCOME_UNKNOWN' });
       const reconciled = await second.store.reconcileCanonicalOutcome('reservation-crash', 'replay-l5');
       expect(reconciled.ok && reconciled.value.recovery_state).toBe('canonical_committed_receipt');
@@ -291,6 +292,82 @@ describe('memory-binding-v2 declarations and qualification', () => {
       const crossSession = await handle.store.attachConfirmation('reservation-withdraw-a', 'elicitation-l5',
         reservedA.value.operation_digest, { ...session, session_id: 'session-other' });
       expect(crossSession).toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      await Promise.resolve(handle.close());
+    };
+    // Round 3 §3.6: every transition is guarded on its legal predecessors,
+    // the confirmation binds the full session tuple, and N1 audit ids ride
+    // every reservation — one helper, both stores.
+    const transitions = async (open: () => (WorkflowStoreHandle | Promise<WorkflowStoreHandle>)): Promise<void> => {
+      const handle = await open();
+      const pending = preimage('reservation-transitions', 'engram_memory_withdraw');
+      const reserved = await handle.store.reserveOrLoad(lookupKey(pending), pending);
+      expect(reserved.ok).toBe(true);
+      if (!reserved.ok) return;
+      expect(reserved.value.recovery_state).toBe('pending_confirmation');
+      expect(reserved.value.audit_id).toBe('reservation-audit:reservation-transitions');
+      expect(reserved.value.execution_generation).toBe('0');
+      const digest = reserved.value.operation_digest;
+      // reserveOrLoad refusals: empty ref, ref bound to another lookup key.
+      const emptyRef = preimage('', 'engram_memory_withdraw');
+      expect(await handle.store.reserveOrLoad(lookupKey(emptyRef), emptyRef))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const otherLookup = { ...lookupKey(pending), idempotency_key: 'idem-other-lookup' };
+      expect(await handle.store.reserveOrLoad(otherLookup, pending))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      // reserveOrLoad idempotent: an existing lookup key returns the stored
+      // entry as is, even for a differing preimage.
+      const differing = { ...pending, effective_input: { reason_ref: 'reason-changed' } };
+      const reloaded = await handle.store.reserveOrLoad(lookupKey(pending), differing);
+      expect(reloaded.ok && reloaded.value.preimage).toEqual(pending);
+      // claimFencedExecution: a pending reservation is not claimable.
+      expect(await handle.store.claimFencedExecution('reservation-transitions', '1'))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      // attachConfirmation refusals: incomplete session tuple, principal
+      // differing from the reservation preimage.
+      expect(await handle.store.attachConfirmation('reservation-transitions', 'elicitation-transitions', digest, {}))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      expect(await handle.store.attachConfirmation('reservation-transitions', 'elicitation-transitions', digest,
+        { ...session, principal_id: 'user-other' })).toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const attached = await handle.store.attachConfirmation('reservation-transitions', 'elicitation-transitions',
+        digest, session);
+      expect(attached.ok && attached.value.recovery_state).toBe('authorized_uncommitted');
+      // OD3(a): a second, different elicitation_ref outside pending is refused.
+      expect(await handle.store.attachConfirmation('reservation-transitions', 'elicitation-second', digest, session))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      // OD3(b): the execution generation must be a canonical u64.
+      expect(await handle.store.claimFencedExecution('reservation-transitions', 'gen-1'))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const claimed = await handle.store.claimFencedExecution('reservation-transitions', '1');
+      expect(claimed.ok && claimed.value.recovery_state).toBe('executing_unknown_outcome');
+      expect(await handle.store.claimFencedExecution('reservation-transitions', '2'))
+        .toMatchObject({ ok: false, error_code: 'MUTATION_OUTCOME_UNKNOWN' });
+      // attachConfirmation idempotent: re-attach after claim, any later state.
+      const reattached = await handle.store.attachConfirmation('reservation-transitions', 'elicitation-transitions',
+        digest, session);
+      expect(reattached.ok && reattached.value.recovery_state).toBe('executing_unknown_outcome');
+      // reconcileCanonicalOutcome: empty replay ref refused, then the legal
+      // transition from executing_unknown_outcome.
+      expect(await handle.store.reconcileCanonicalOutcome('reservation-transitions', ''))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const reconciled = await handle.store.reconcileCanonicalOutcome('reservation-transitions', 'replay-transitions');
+      expect(reconciled.ok && reconciled.value.recovery_state).toBe('canonical_committed_receipt');
+      // A different replay ref once a receipt is recorded is refused.
+      expect(await handle.store.reconcileCanonicalOutcome('reservation-transitions', 'replay-other'))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const rereconciled = await handle.store.reconcileCanonicalOutcome('reservation-transitions', 'replay-transitions');
+      expect(rereconciled.ok && rereconciled.value.recovery_state).toBe('canonical_committed_receipt');
+      const completed = await handle.store.recordCompletion('reservation-transitions', { done: true });
+      expect(completed.ok && completed.value.recovery_state).toBe('completed_response');
+      // recordCompletion: a different output on a completed entry is refused.
+      expect(await handle.store.recordCompletion('reservation-transitions', { done: false }))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const recompleted = await handle.store.recordCompletion('reservation-transitions', { done: true });
+      expect(recompleted.ok && recompleted.value.recovery_state).toBe('completed_response');
+      // A completed entry never regresses to canonical_committed_receipt.
+      expect(await handle.store.reconcileCanonicalOutcome('reservation-transitions', 'replay-other'))
+        .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      expect(await handle.store.reconcileCanonicalOutcome('reservation-transitions', 'replay-transitions'))
+        .toMatchObject({ ok: true });
       await Promise.resolve(handle.close());
     };
     // Round 3 §3.1: the witness matrix, identical on both backends through the
@@ -394,6 +471,7 @@ describe('memory-binding-v2 declarations and qualification', () => {
       }
       await crashWindow(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow.db'), project }));
       await elicitation(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow-elicitation.db'), project }));
+      await transitions(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow-transitions.db'), project }));
     } finally {
       sqlite?.close();
       rmSync(dir, { recursive: true, force: true });
@@ -441,6 +519,11 @@ describe('memory-binding-v2 declarations and qualification', () => {
           schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
         await elicitation(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
           schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
+        await transitions(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
+          schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
+        // N2: the run-time-created workflow tables must not break the next
+        // kernel open on the migrated projection schema.
+        await host.open();
       } finally {
         await kernel?.ownership?.release();
         await host.close();
