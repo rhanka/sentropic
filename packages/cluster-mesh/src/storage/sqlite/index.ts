@@ -86,6 +86,19 @@ const EXTENDED_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
 
 const EXTENDED_PROFILE_MODULES: ReadonlySet<string> = new Set(['session-db', 'engram-memory']);
 
+// The extended modules advertise only the durable base plus the row-18 trio;
+// their staged, barrier and purge facade methods stay refused so the withheld
+// claims are not callable through the advertised ports or directly. Comments
+// keeps its qualified staged codec through createRootStagedKernel.
+const EXTENDED_WITHHELD_METHODS: ReadonlyMap<string, ProfileId> = new Map([
+  ['beginStaged', 'staged-units-v1'], ['stageFragment', 'staged-units-v1'], ['sealStep', 'staged-units-v1'],
+  ['commitStaged', 'staged-units-v1'], ['abortStaged', 'staged-units-v1'], ['inspectStaged', 'staged-units-v1'],
+  ['declareCoverage', 'visibility-barriers-v1'],
+  ['configureLifecycle', 'purge-jobs-v1'], ['completePurge', 'purge-jobs-v1'], ['holdTarget', 'purge-jobs-v1'],
+  ['releaseHold', 'purge-jobs-v1'], ['shareBlob', 'purge-jobs-v1'], ['releaseBlob', 'purge-jobs-v1'],
+  ['purgeProgress', 'purge-jobs-v1'], ['purgeJobIds', 'purge-jobs-v1'], ['purgeEvidence', 'purge-jobs-v1'],
+]);
+
 const SQLITE_CLAIMS: readonly ProfileClaim[] = Object.freeze(
   Object.entries(SQLITE_MEANINGS).map(([profile, meaning]) =>
     Object.freeze({
@@ -133,6 +146,14 @@ const persistAfter = <T extends object>(bound: T, backend: SqliteStateBackend, e
       };
       const value = Reflect.get(target, property, target) as unknown;
       if (typeof value !== 'function') return value;
+      const withheld = EXTENDED_PROFILE_MODULES.has((target as RootScopedRuntime).moduleId)
+        ? EXTENDED_WITHHELD_METHODS.get(String(property))
+        : undefined;
+      if (withheld) {
+        return async (..._args: unknown[]): Promise<never> => {
+          throw new UnsupportedProfileError(withheld);
+        };
+      }
       // Possession is verified before every call, reads included: loss is
       // terminal and revokes dependent readers. Only mutations persist.
       // Sync ports keep their sync contract; async refusals reject.
@@ -193,6 +214,9 @@ export interface SqliteKernel {
   bindNew(grant: ScopeGrant<unknown>): unknown;
   revoke(token: string): void | Promise<void>;
   provisionFence(...args: Parameters<StagedKernelRoot['provisionFence']>): unknown;
+  rotateFence(...args: Parameters<StagedKernelRoot['rotateFence']>): void;
+  recoverOperation(...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']>;
+  recoveryEvidence(...args: Parameters<StagedKernelRoot['recoveryEvidence']>): readonly RecoveryEvidence[];
   profiles(resync: boolean): readonly ProfileClaim[];
   close(): void;
 }
@@ -200,9 +224,11 @@ export interface SqliteKernel {
 // Row 18 (6A-S0b): the same root-staged composition as
 // createRootStagedKernel, for session-db and engram-memory. The factory's
 // comments-only commitment-policy guard lives in staged-factory.ts and is
-// not editable here; staged-units-v1 stays unadvertised for these modules
-// in sqliteProfileClaims above.
+// not editable here; its descriptor guard is replicated below, and
+// staged-units-v1 stays unadvertised for these modules in
+// sqliteProfileClaims above.
 const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteStateBackend): StagedKernelRoot => {
+  if (options.descriptor?.queryNames.some((name) => !options.queries || !Object.hasOwn(options.queries, name))) throw new StorageInvalidCommandError('descriptor query has no registered implementation');
   const coordinator: RootMutationCoordinator = new RootMutationCoordinator(
     backend,
     {
@@ -248,7 +274,14 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   if (staged) {
     inner = createRootStagedKernel({ ...neutral, backend, moduleId });
   } else if (extended) {
-    inner = createExtendedStagedRoot({ ...neutral, moduleId }, backend);
+    try {
+      inner = createExtendedStagedRoot({ ...neutral, moduleId }, backend);
+    } catch (error) {
+      // A refused construction must not leak the engine child, its
+      // exclusive lock or the registry handle.
+      engine.close();
+      throw error;
+    }
   } else {
     inner = createKernel({ ...neutral, backend, moduleId });
   }
@@ -263,9 +296,27 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     bind: (grant) => wrapScope(inner.bind(grant) as object, grant),
     bindNew: (grant) => wrapScope(inner.bindNew(grant) as object, grant),
     revoke: (token) => inner.revoke(token),
+    // The fencing and recovery surfaces check ownership like every bound
+    // call; a plain kernel refuses the fenced-writer claim loudly.
     provisionFence: (...args: Parameters<StagedKernelRoot['provisionFence']>): unknown => {
-      if (!('provisionFence' in inner)) throw new UnsupportedProfileError('staged-units-v1');
+      if (!('provisionFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
       return (inner as StagedKernelRoot).provisionFence(...args);
+    },
+    rotateFence: (...args: Parameters<StagedKernelRoot['rotateFence']>): void => {
+      if (!('rotateFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      (inner as StagedKernelRoot).rotateFence(...args);
+    },
+    recoverOperation: (...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']> => {
+      if (!('recoverOperation' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      return (inner as StagedKernelRoot).recoverOperation(...args);
+    },
+    recoveryEvidence: (...args: Parameters<StagedKernelRoot['recoveryEvidence']>): readonly RecoveryEvidence[] => {
+      if (!('recoveryEvidence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      return (inner as StagedKernelRoot).recoveryEvidence(...args);
     },
     profiles: (resync) => sqliteProfileClaims(moduleId, resync),
     close: (): void => {
