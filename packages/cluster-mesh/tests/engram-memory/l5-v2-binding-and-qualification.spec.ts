@@ -477,8 +477,9 @@ describe('memory-binding-v2 declarations and qualification', () => {
       rmSync(dir, { recursive: true, force: true });
     }
 
-    // Real Postgres backend: the dedicated lane provides CM_PG_URL; the
-    // sub-case always runs there and never skips inside its lane.
+    // Real Postgres backend: this half runs whenever CM_PG_URL is set; the
+    // CI postgres lane guarantees it (tests/storage/postgres-memory-l5.spec.ts
+    // enrols this suite there), so the row-19b case never skips in that lane.
     if (pgEnabled) {
       expect(pgEnabled).toBe(true);
       const host = await memoryPgHost();
