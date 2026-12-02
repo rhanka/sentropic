@@ -2,7 +2,7 @@
 
 ## Objective
 
-- [ ] Declare `memory-binding-v2` for `engram-memory` in `cluster-mesh`: the four generic metamodel key families indexed by scope, lineage, template id, version, digest and record id across the four lineages, with a pinned v2 contract manifest, projection acceptance of the new record keys, and the frozen v1/C6 identities intact.
+- [x] Declare `memory-binding-v2` for `engram-memory` in `cluster-mesh`: the four generic metamodel key families indexed by scope, lineage, template id, version, digest and record id across the four lineages, with a pinned v2 contract manifest, projection acceptance of the new record keys, and the frozen v1/C6 identities intact.
 
 ## Scope / Guardrails
 
@@ -72,9 +72,10 @@
   - [x] Bump `cluster-mesh` `0.28.1` → `0.28.2` (`packages/cluster-mesh/package.json` + root `package-lock.json`).
   - [x] Refresh the selected packaging fixture through `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19`.
   - [x] Fixture recovery (row 18 precedent): the first refresh hit the known `mcp-platform` EINTEGRITY (`X+N15z` vs `0ZNXR`); rebuilt the sibling fresh with `make build-mcp-platform ENV=test-cluster-mesh` and re-ran the refresh — no hand-edited hashes.
-- [ ] **Lot 4 — Gate**
-  - [ ] `make scope-check ENV=test-cluster-mesh`
-  - [ ] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`
-  - [ ] `make typecheck-cluster-mesh ENV=test-cluster-mesh`
-  - [ ] `make pack-cluster-mesh ENV=test-cluster-mesh`
-  - [ ] `make check-no-python ENV=test-cluster-mesh`
+- [x] **Lot 4 — Gate**
+  - [x] `make scope-check ENV=test-cluster-mesh` — PASS C2 (sentropic)
+  - [x] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh` — PASS, 3 tests / 0 skips
+  - [x] `make typecheck-cluster-mesh ENV=test-cluster-mesh` — PASS (both tsconfigs)
+  - [x] `make pack-cluster-mesh ENV=test-cluster-mesh` — PASS `@sentropic/cluster-mesh@0.28.2` sha256=9e32980f9127ca605e9f53867ef93bd7729a81b49b9dd3c305ee837997074401 (C6 guard green, declaration bytes unchanged)
+  - [x] `make check-no-python ENV=test-cluster-mesh` — PASS (0 unexcused)
+  - [x] Frozen v1 suites stay green: `contract-vectors.spec.ts` 17 passed, `registration.spec.ts` 9 passed, `binding-compatibility.spec.ts` 13 passed.
