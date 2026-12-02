@@ -68,7 +68,7 @@
 - [x] **Lot 1 — RED**
   - [x] Add the exact RED case «the four generic keys round-trip on SQLite and real Postgres; both backends reject a track-lineage overwrite without its authority witness; crash-window recovery and single-use elicitation_ref replay refusal hold» to `l5-v2-binding-and-qualification.spec.ts`; capture RED evidence; commit. RED evidence (scoped `make test-cluster-mesh`, SQLite lane): `TypeError: createMemorySqliteNeutralAssembly is not a function`, 1 failed / 3 passed — the row-19 cases stay green.
 - [ ] **Lot 2 — GREEN backends**
-  - [ ] `neutral-handle.ts`: dual-backend generalization (`backend: 'sqlite' | 'postgres'`).
+  - [x] `neutral-handle.ts`: dual-backend generalization (`backend: 'sqlite' | 'postgres'`, default `postgres`) with the pre-kernel track-overwrite guard on `apply`.
   - [ ] `sqlite.ts`: SQLite neutral assembly over the row-18 `SqliteKernel`, track-control witness validation (witness plus causal predecessor against the incumbent), `SqliteMemoryWorkflowStoreV1`.
   - [ ] `postgres.ts`: track-control witness validation wrapping `validateMemoryPgEffects` (done), `PostgresMemoryWorkflowStoreV1` (next).
   - [x] `003-metamodel-records.sql` + registry entry: the additive `(scope_key, lineage, template_id, template_version, template_digest_sha256, record_id)` compound index.

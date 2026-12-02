@@ -10,8 +10,10 @@ import {
   createMemoryNeutralTransaction, memoryNeutralFailure, neutralQueryResult,
   requireMemoryUtf8, translateMemoryAggregateRead, type MemoryKernelTransactionPort,
 } from './wire-adaptation.js';
+import { assertMemoryTrackOverwrite } from './postgres.js';
 import type {
-  NeutralAtomicUnit, NeutralCommitReceipt, NeutralMemoryHandle, NeutralScopeGrant, NeutralWriterFence,
+  NeutralAtomicUnit, NeutralCommitReceipt, NeutralMemoryHandle, NeutralModuleTransaction,
+  NeutralScopeGrant, NeutralWriterFence,
 } from './neutral-contract.js';
 
 export interface MemoryNeutralBoundPort {
@@ -42,6 +44,8 @@ export interface MemoryNeutralHostDriver {
 export interface CreateMemoryNeutralHandleInput {
   readonly kernel: MemoryNeutralKernelPort; readonly binding: MemoryHostBinding;
   readonly driver: MemoryNeutralHostDriver; readonly schemaName: string; readonly scope?: StorageScope;
+  /** Serving backend class (closed G5 set). The pg path is the default and stays byte-identical. */
+  readonly backend?: 'sqlite' | 'postgres';
 }
 export interface MemoryNeutralHandleAssembly {
   readonly handle: NeutralMemoryHandle;
@@ -82,7 +86,7 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
     try { return await run(); } catch (error) { return memoryNeutralFailure(error); }
   };
   const handle: NeutralMemoryHandle = {
-    moduleId: 'engram-memory', backend: 'postgres' as const, descriptor: MEMORY_DESCRIPTOR,
+    moduleId: 'engram-memory', backend: input.backend ?? 'postgres', descriptor: MEMORY_DESCRIPTOR,
     profiles: MEMORY_PINNED_PROFILES.filter((claim) =>
       (MEMORY_DESCRIPTOR.requiredProfiles as readonly string[]).includes(claim.name)),
     acquireFence: (acquire) => {
@@ -137,8 +141,25 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
     }),
     transact: (options, operation) => guarded(async () => {
       const bound = await kernel.bind(castGrant(options.grant));
-      const result = await bound.transact(options, (tx) =>
-        operation(createMemoryNeutralTransaction(tx, { units, identity: options.idempotencyKey })));
+      const result = await bound.transact(options, (tx) => {
+        const moduleTx = createMemoryNeutralTransaction(tx, { units, identity: options.idempotencyKey });
+        // Track-lineage guard (§5.3) runs here, pre-kernel: the backends
+        // refuse conflicting record rewrites (immutable representation)
+        // before validateEffects, so a blind track overwrite must be denied
+        // denial-coded before delegation. Structural witness only; mandate
+        // signature verification is row 20 (6A-S1b).
+        const guardedTx: NeutralModuleTransaction = {
+          ...moduleTx,
+          apply: async (unit) => {
+            await assertMemoryTrackOverwrite(unit.records, async (key) => {
+              const rows = await moduleTx.readRecords('record', [key]);
+              return rows.find((row) => row.key === key)?.contentHash ?? null;
+            });
+            await moduleTx.apply(unit);
+          },
+        };
+        return operation(guardedTx);
+      });
       return { value: result.value, receipt: result.receipt as NeutralCommitReceipt };
     }),
     readAggregate: (kind, key, grant) => guarded(async () => {
