@@ -6,7 +6,13 @@ import { createTestUser, cleanupTestUser } from '../utils/auth-helper';
 import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { cmQuery, cmTable } from '../utils/cm-identity-test-store';
 import { claimDueInviteJob, declineUnboundClientInvitations, recordInviteSendResult, runInviteDeliveryTick,
-  runInviteRetentionSweep } from '../../src/services/identity/cm-invite-delivery';
+  runInviteRetentionSweep, type InviteJobClaim,
+  type InviteJobClaimOutcome } from '../../src/services/identity/cm-invite-delivery';
+
+// Narrows a claim outcome to a live job: every witness below sends mail, so a
+// settled-at-claim outcome would fail the test that observed it.
+const liveClaim = (outcome: InviteJobClaimOutcome): InviteJobClaim | null =>
+  !outcome || 'settled' in outcome ? null : outcome;
 
 const CLIENT = 'test-invite-delivery';
 const GHOST = 'test-invite-ghost';
@@ -68,9 +74,9 @@ describe('N18 fenced invitation mail delivery', () => {
 
   it('RED: two replicas never claim the same job', async () => {
     const id = await enqueue('race', ANCIENT);
-    const [first, second] = await Promise.all([
+    const [first, second] = (await Promise.all([
       claimDueInviteJob({ workerId: 'replica-a', nowMs: Date.now() }),
-      claimDueInviteJob({ workerId: 'replica-b', nowMs: Date.now() })]);
+      claimDueInviteJob({ workerId: 'replica-b', nowMs: Date.now() })])).map(liveClaim);
     expect((first?.offerId === id) !== (second?.offerId === id)).toBe(true);
     const claimed = [first, second].filter((c) => c !== null);
     expect(new Set(claimed.map((c) => c!.offerId)).size).toBe(claimed.length);
@@ -85,11 +91,11 @@ describe('N18 fenced invitation mail delivery', () => {
 
   it('RED: a taken-over lease blocks the stale result', async () => {
     const id = await enqueue('takeover', ANCIENT);
-    const first = (await claimDueInviteJob({ workerId: 'stale-worker', nowMs: Date.now() }))!;
+    const first = liveClaim(await claimDueInviteJob({ workerId: 'stale-worker', nowMs: Date.now() }))!;
     expect(first).not.toBeNull();
     await cmQuery(`UPDATE public.invite_outbox SET lease_until = $2 WHERE offer_id = $1`,
       [id, new Date(Date.now() - 1000).toISOString()]);
-    const second = (await claimDueInviteJob({ workerId: 'new-worker', nowMs: Date.now() }))!;
+    const second = liveClaim(await claimDueInviteJob({ workerId: 'new-worker', nowMs: Date.now() }))!;
     expect(second.claimVersion).toBe(first.claimVersion + 1);
     expect(second.attempts).toBe(first.attempts + 1);
     await recordInviteSendResult({ workerId: 'stale-worker', claim: first, ok: true, nowMs: Date.now() });
@@ -122,7 +128,7 @@ describe('N18 fenced invitation mail delivery', () => {
   it('RED: a revoked invitation is not mailed', async () => {
     const id = await enqueue('revoked', ANCIENT);
     await cmQuery(`UPDATE public.invite_offers SET state = 'revoked' WHERE id = $1`, [id]);
-    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toBeNull();
+    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toEqual({ settled: true });
     expect(await outboxOf(id)).toMatchObject({ state: 'cancelled' });
     expect(await kindsFor(id)).toEqual([]);
   });
@@ -131,7 +137,7 @@ describe('N18 fenced invitation mail delivery', () => {
     const id = await enqueue('expired', ANCIENT);
     await cmQuery(`UPDATE public.invite_offers SET enqueued_at = now() - make_interval(hours => 73),
       expires_at = now() - make_interval(hours => 1) WHERE id = $1`, [id]);
-    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toBeNull();
+    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toEqual({ settled: true });
     expect(await outboxOf(id)).toMatchObject({ state: 'cancelled' });
     expect((await cmQuery<{ state: string }>(
       `SELECT state FROM public.invite_offers WHERE id = $1`, [id]))[0]?.state).toBe('queued');
@@ -141,7 +147,7 @@ describe('N18 fenced invitation mail delivery', () => {
     const id = await enqueue('granted', ANCIENT);
     await cmQuery(`UPDATE public.invite_offers SET state = 'granted', consumed_by = $2 WHERE id = $1`,
       [id, ownerId]);
-    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toBeNull();
+    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toEqual({ settled: true });
     expect(await outboxOf(id)).toMatchObject({ state: 'cancelled' });
   });
 
@@ -149,7 +155,7 @@ describe('N18 fenced invitation mail delivery', () => {
     const id = await enqueue('demoted', ANCIENT);
     await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET global_role = 'guest' WHERE user_id = $1`,
       [ownerId]);
-    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toBeNull();
+    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toEqual({ settled: true });
     expect(await outboxOf(id)).toMatchObject({ state: 'cancelled' });
     expect((await cmQuery<{ state: string }>(
       `SELECT state FROM public.invite_offers WHERE id = $1`, [id]))[0]?.state).toBe('declined');
@@ -158,7 +164,7 @@ describe('N18 fenced invitation mail delivery', () => {
 
   it('RED: an unbound client declines without mail', async () => {
     const id = await enqueue('unbound', ANCIENT, GHOST);
-    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toBeNull();
+    expect(await claimDueInviteJob({ workerId: 'recheck', nowMs: Date.now() })).toEqual({ settled: true });
     expect(await outboxOf(id)).toMatchObject({ state: 'cancelled' });
     expect((await cmQuery<{ state: string }>(
       `SELECT state FROM public.invite_offers WHERE id = $1`, [id]))[0]?.state).toBe('declined');
@@ -179,7 +185,7 @@ describe('N18 fenced invitation mail delivery', () => {
 
   it('RED: an unrecorded claim costs no attempt', async () => {
     const id = await enqueue('unrecorded', ANCIENT);
-    const claim = (await claimDueInviteJob({ workerId: 'crashed', nowMs: Date.now() }))!;
+    const claim = liveClaim(await claimDueInviteJob({ workerId: 'crashed', nowMs: Date.now() }))!;
     expect(claim).not.toBeNull();
     await cmQuery(`UPDATE public.invite_offers SET state = 'revoked' WHERE id = $1`, [id]);
     await cmQuery(`UPDATE public.invite_outbox SET state = 'cancelled' WHERE offer_id = $1`, [id]);
@@ -233,7 +239,7 @@ describe('N18 fenced invitation mail delivery', () => {
   it('RED: the fifth failure stops the job and declines the invitation', async () => {
     const id = await enqueue('fifth', ANCIENT);
     await cmQuery(`UPDATE public.invite_outbox SET attempts = 4 WHERE offer_id = $1`, [id]);
-    const claim = (await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
+    const claim = liveClaim(await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
     expect(claim).not.toBeNull();
     await recordInviteSendResult({ workerId: 'retrying', claim, ok: false, nowMs: Date.now() });
     expect(await outboxOf(id)).toMatchObject({ state: 'failed', attempts: 5 });
@@ -251,7 +257,7 @@ describe('N18 fenced invitation mail delivery', () => {
     await cmQuery(`UPDATE public.invite_offers SET enqueued_at = $2::timestamptz,
       expires_at = $2::timestamptz + make_interval(hours => 72) WHERE id = $1`,
       [id, new Date(Date.now() - 72 * 3_600_000 + 45_000).toISOString()]);
-    const claim = (await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
+    const claim = liveClaim(await claimDueInviteJob({ workerId: 'retrying', nowMs: Date.now() }))!;
     expect(claim).not.toBeNull();
     await recordInviteSendResult({ workerId: 'retrying', claim, ok: false, nowMs: Date.now() });
     expect(await outboxOf(id)).toMatchObject({ state: 'failed' });
