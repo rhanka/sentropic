@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.28.2
+
+- Row 19 (6A-S1a-1, PR #1118): `engram-memory` declares the
+  `memory-binding-v2` metamodel keys: the four generic key families
+  (`memory-metamodel-node-v1`, `memory-metamodel-edge-v1`,
+  `memory-ontology-template-v1`, `memory-control-verdict-v1`) indexed by
+  scope, lineage, template id, version, digest and record id across the
+  four lineages (`archi`, `h2a`, `track`, `engram`).
+- The semantic manifest gains the pinned `metamodelContract` section (JCS
+  canonical manifest, sha256, digest pinned from compiler output), and the
+  metamodel digest is checked at import so a section edit without a digest
+  update fails loudly.
+- The PostgreSQL memory projection accepts the metamodel record keys at
+  ordinal 0 and refuses malformed ones with `invalid-command` and zero
+  writes; the v1 binding, its descriptor and the C6 declaration bytes stay
+  frozen.
+- Refresh the selected packaging fixture through the make target for the
+  `0.28.2` candidate (PR #1111 method).
+
 ## 0.28.1
 
 - Row 18 (6A-S0b, PR #1111): `session-db` and `engram-memory` additionally

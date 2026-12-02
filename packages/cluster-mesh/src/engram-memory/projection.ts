@@ -129,7 +129,8 @@ export const projectMemoryPgEffects: PgRegisteredProjection = async (effects, co
     });
   };
   for (const record of effects.records) {
-    const key: unknown = JSON.parse(record.key);
+    let key: unknown;
+    try { key = JSON.parse(record.key); } catch { throw new StorageInvalidCommandError('unknown memory record key'); }
     if (!Array.isArray(key) || !['memory-record-v1', 'memory-outbox-v1'].includes(String(key[0]))) {
       // memory-binding-v2: the four generic metamodel key families share the
       // compound record index at ordinal 0; malformed keys still refuse.

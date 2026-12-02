@@ -30,6 +30,7 @@
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (guard extension, see Feedback Loop)
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (guard extension, see Feedback Loop)
   - [x] `api/package-lock.json` (review finding 1, follows the cluster-mesh pin)
+  - [x] `packages/cluster-mesh/CHANGELOG.md` (review finding 2, 0.28.2 release entry)
 - [x] **Forbidden Paths (must not change in this branch)**
   - `Makefile`
   - `docker-compose*.yml`
@@ -78,8 +79,11 @@
   - [x] `make scope-check ENV=test-cluster-mesh` — PASS C2 (sentropic)
   - [x] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh` — PASS, 3 tests / 0 skips
   - [x] `make typecheck-cluster-mesh ENV=test-cluster-mesh` — PASS (both tsconfigs)
-  - [x] `make pack-cluster-mesh ENV=test-cluster-mesh` — PASS `@sentropic/cluster-mesh@0.28.2` sha256=9e32980f9127ca605e9f53867ef93bd7729a81b49b9dd3c305ee837997074401 (C6 guard green, declaration bytes unchanged)
+  - [x] `make pack-cluster-mesh ENV=test-cluster-mesh` — PASS `@sentropic/cluster-mesh@0.28.2` sha256=cf235d0fbfe113e5ac816199e1a15c4915be9761f2e233e8f45cad5adf7549eb (C6 guard green, declaration bytes unchanged; re-run after findings 2-4)
   - [x] `make check-no-python ENV=test-cluster-mesh` — PASS (0 unexcused)
   - [x] Frozen v1 suites stay green: `contract-vectors.spec.ts` 17 passed, `registration.spec.ts` 9 passed, `binding-compatibility.spec.ts` 13 passed.
 - [x] **Lot 5 — Review round 2 (PR #1118, `pr1118-wonder`)**
   - [x] Finding 1: `api/package-lock.json` follows the `0.28.2` pin through `make lock-api ENV=test-sj-row19` (PR #1111 precedent `09224adee6`); the target's own header sync is recorded in Feedback Loop.
+  - [x] Finding 2: `packages/cluster-mesh/CHANGELOG.md` gains the `## 0.28.2` entry (four metamodel key families, pinned `metamodelContract` section, projection acceptance with v1 frozen, fixture refresh through the make target), following the `0.28.1` entry style.
+  - [x] Finding 3: `manifest.ts` runs `checkMemoryMetamodelContractDigest()` at import so a digest drift fails fast; existing spec plus frozen v1 suites stay green.
+  - [x] Finding 4: `projection.ts` wraps the record-key parse so non-JSON keys refuse with `unknown memory record key` and zero writes; one spec case covers it.

@@ -283,3 +283,5 @@ export const checkMemoryMetamodelContractDigest = (
     throw new Error(`Memory metamodel contract digest mismatch: expected ${MEMORY_METAMODEL_CONTRACT_DIGEST}, computed ${recomputed}`);
   }
 };
+
+checkMemoryMetamodelContractDigest();
