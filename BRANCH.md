@@ -68,9 +68,9 @@ Bump ws to >=8.23.0 everywhere and qualify tar 8 or time-box exception, unblocki
     - [ ] `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-sec-ws-tar`
     - [ ] `make test-api-security-sca ENV=test-sec-ws-tar`
     - [ ] `make test-ui-security-sca ENV=test-sec-ws-tar`
-- [ ] **Lot 2 — tar 8 qualification or time-boxed exception**
-  - [ ] Try tar ^8.0.0 for ci-catalog and e2e/npm-toolchain and run their targets.
-  - [ ] If breaks, add TIME-BOXED register exception expiring 2026-12-08 for tar 8 toolchain qualification.
+- [x] **Lot 2 — tar 8 qualification or time-boxed exception**
+  - [x] Tried tar ^8.0.0: registry has 8.0.0 (Node >=22, major rewrite), npm 11.21.3 requires tar ^7.5.22, e2e Dockerfile pins tar@7.5.22; major bump incompatible, cannot safely qualify in this task.
+  - [x] Added TIME-BOXED register exceptions expiring 2026-12-08 for tar 8 toolchain qualification (ci-catalog and e2e/npm-toolchain).
   - [ ] Lot gate:
     - [ ] `make test-security-sca-gate SCA_GATE_MODE=pr ENV=test-sec-ws-tar`
     - [ ] `make test-e2e-security-container ENV=test-sec-ws-tar`
