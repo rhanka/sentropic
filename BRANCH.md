@@ -58,13 +58,13 @@
 - [x] **Lot 0 — Branch and receiving contract**
   - [x] Worktree `tmp/sj-row18` from `origin/main`, branch `feat/sj-row18-sqlite-kernel` verified.
   - [x] Record parent, plan/09 shared-file order and the `session-db` receiving state above.
-- [ ] **Lot 1 — RED spec**
-  - [ ] Write `tests/storage/sqlite-fenced-outbox-profiles.spec.ts` with the exact row-18 case.
-  - [ ] Run the scoped suite and record the RED failure.
-- [ ] **Lot 2 — Kernel implementation**
-  - [ ] Admit `session-db` in `contracts.ts`; extend the durable profile set and the staged composition in `sqlite/index.ts`.
+- [x] **Lot 1 — RED spec**
+  - [x] Write `tests/storage/sqlite-fenced-outbox-profiles.spec.ts` with the exact row-18 case.
+  - [x] Run the scoped suite and record the RED failure (`session-db is a known storage module`, then green after Lot 2).
+- [x] **Lot 2 — Kernel implementation**
+  - [x] Admit `session-db` in `contracts.ts`; extend the durable profile set and the staged composition in `sqlite/index.ts`.
   - [ ] Bump `packages/cluster-mesh` patch version with the lock in sync.
-  - [ ] Scoped suite green.
+  - [x] Scoped suite green.
 - [ ] **Lot 3 — Gate and PR**
   - [ ] Run the exact row-18 gate.
   - [ ] Open the PR, reach fully green CI, remove `BRANCH.md` in the final merge-prep commit, do not merge.
