@@ -6,11 +6,15 @@
 // provider seam lands in G1d; until then construction refuses with typed
 // errors instead of selecting a fallback or an implicit driver.
 
-import { StorageUnavailableError } from '../storage/errors.js';
+import { StorageDeniedError, StorageUnavailableError } from '../storage/errors.js';
+import type { EncodedValue } from '../storage/contracts.js';
+import { createSqliteKernel, type SqliteKernel } from '../storage/sqlite/index.js';
 import type { SqliteOpenOptions } from '../storage/sqlite/engine.js';
 import { MEMORY_DESCRIPTOR, MEMORY_REQUIRED_PROFILES } from './manifest.js';
 import { MEMORY_SQLITE_QUERIES } from './sqlite-queries.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
+import type { MemoryNeutralHostDriver } from './neutral-handle.js';
+import type { MemoryHostBinding } from './binding.js';
 
 /** Typed refusal when no host driver is injected. Mirrors Engram's host-driver guard. */
 export class MemoryHostDriverRequiredError extends Error {
@@ -142,4 +146,80 @@ export const createMemorySqliteStorage = async (options: MemorySqliteStorageOpti
   throw new StorageUnavailableError(
     'memory SQLite composition requires the G1d provider seam and qualified durable profiles',
   );
+};
+
+/**
+ * Row 19b (6A-S1a-2): SQLite record store. The row-18 `SqliteKernel` owns
+ * the file (exclusive owner process, WAL/FULL/EXCLUSIVE durability, module
+ * identity gating); the memory record tables live beside the kernel tables
+ * on the engine connection, and the host driver session runs the handle's
+ * fence SQL on that same single-owner connection.
+ */
+export interface MemorySqliteStoreOptions {
+  readonly path: string;
+  readonly open?: Omit<SqliteOpenOptions, 'path'>;
+  readonly driver: MemorySqliteDriverProvider;
+  readonly binding: MemoryHostBinding;
+}
+
+export interface MemorySqliteStore {
+  readonly kernel: SqliteKernel;
+  readonly driver: MemoryNeutralHostDriver;
+  readonly readStoredRecord: (key: string) => { readonly bytes: EncodedValue; readonly contentHash: string } | null;
+  readonly close: () => void;
+}
+
+export const openMemorySqliteStore = (options: MemorySqliteStoreOptions): MemorySqliteStore => {
+  checkMemorySqliteDriver(options?.driver);
+  if (typeof options?.path !== 'string' || options.path.length === 0) {
+    throw new MemoryHostDriverRequiredError('memory SQLite record store requires a store path');
+  }
+  if (typeof options?.binding !== 'object' || options.binding === null || !options.binding.memoryGrant) {
+    throw new StorageDeniedError('memory SQLite record store requires the assembled host binding');
+  }
+  const kernel: SqliteKernel = createSqliteKernel({
+    ...(options?.open ?? {}),
+    path: options.path,
+    moduleId: 'engram-memory',
+  });
+  try {
+    kernel.engine.db.exec(
+      'CREATE TABLE IF NOT EXISTS memory_records(key TEXT PRIMARY KEY, bytes TEXT NOT NULL, content_hash TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS memory_index_entries(key TEXT PRIMARY KEY, digest TEXT NOT NULL, result_hash TEXT);',
+    );
+  } catch (error) {
+    kernel.close();
+    throw error;
+  }
+  const sessionFor = (db: SqliteKernel['engine']['db']) => ({
+    execute: async ({ text, values }: { text: string; values: readonly unknown[] }): Promise<{ rows: Record<string, unknown>[] }> => {
+      const sql = text.replace(/\$(\d+)/g, '?');
+      if (/^\s*SELECT/i.test(text)) {
+        return { rows: db.prepare(sql).all(...values) as Record<string, unknown>[] };
+      }
+      db.prepare(sql).run(...values);
+      return { rows: [] };
+    },
+  });
+  const readStoredRecord = (key: string): { bytes: EncodedValue; contentHash: string } | null => {
+    const row = kernel.engine.db.prepare('SELECT bytes, content_hash FROM memory_records WHERE key = ?').get(key) as
+      | { bytes: string; content_hash: string }
+      | undefined;
+    if (!row) return null;
+    return { bytes: JSON.parse(row.bytes) as EncodedValue, contentHash: row.content_hash };
+  };
+  return Object.freeze({
+    kernel,
+    driver: {
+      transaction: async (_txOptions, operation) => {
+        kernel.engine.assertOwnership();
+        return operation(sessionFor(kernel.engine.db));
+      },
+    },
+    readStoredRecord: (key: string) => {
+      kernel.engine.assertOwnership();
+      return readStoredRecord(key);
+    },
+    close: (): void => { kernel.close(); },
+  });
 };
