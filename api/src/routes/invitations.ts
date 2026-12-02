@@ -18,20 +18,27 @@ export const INVITATIONS_BASE_PATH = '/api/v1/invitations';
 const deny = (c: Context, code: 'invalid_token' | 'invalid_request' | 'forbidden',
   status: 400 | 401 | 403) => c.json({ error: { code } }, status, { 'Cache-Control': 'no-store' });
 
+/** Dispatch 401s carry the guard envelope: code, message and a Bearer
+ * `WWW-Authenticate` challenge, with the guard's own wording. */
+const denyAuth = (c: Context, message: string): Response => c.json(
+  { error: { code: 'invalid_token', message } }, 401,
+  { 'Cache-Control': 'no-store',
+    'WWW-Authenticate': `Bearer error="invalid_token", error_description="${message}"` });
+
 /** Dispatch rule (Decision 3, frozen order). An `Authorization` header takes the
  * platform branch; without one the path answers 401 (no session branch until
- * W1b). Bearer and DPoP schemes reach the guard, which owns DPoP proofs (r5
- * Low 5: DPoP-bound tokens are accepted as the guard behaves); anything else is
- * refused here. `Cookie`/`Origin` beside a bearer is refused before any token
- * work. Every response sets `Cache-Control: no-store`. */
+ * W1b). `Cookie`/`Origin` are refused before the scheme is even read, then
+ * Bearer and DPoP schemes reach the guard, which owns DPoP proofs (r5 Low 5:
+ * DPoP-bound tokens are accepted as the guard behaves); anything else is
+ * refused here. Every response sets `Cache-Control: no-store`. */
 const dispatchPlatform = async (c: Context, next: Next): Promise<Response | void> => {
   const authorization = c.req.header('authorization');
-  if (!authorization) return deny(c, 'invalid_token', 401);
-  const scheme = authorization.split(/\s+/, 1)[0];
-  if (scheme !== 'Bearer' && scheme !== 'DPoP') return deny(c, 'invalid_token', 401);
+  if (!authorization) return denyAuth(c, 'Authorization header is required.');
   if (c.req.header('cookie') !== undefined || c.req.header('origin') !== undefined) {
     return deny(c, 'invalid_request', 400);
   }
+  const scheme = authorization.split(/\s+/, 1)[0];
+  if (scheme !== 'Bearer' && scheme !== 'DPoP') return denyAuth(c, 'Unsupported authorization scheme.');
   c.header('Cache-Control', 'no-store');
   await next();
 };
