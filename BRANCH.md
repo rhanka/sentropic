@@ -76,13 +76,13 @@
   - [x] Bump `cluster-mesh` `0.28.2` → `0.28.3` (`packages/cluster-mesh/package.json` + root `package-lock.json` + `CHANGELOG.md`).
   - [x] `make lock-api ENV=test-sj-row19b`.
   - [x] `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19b`.
-- [ ] **Lot 4 — Gate (ENV last)**
-  - [ ] `make scope-check ENV=test-cluster-mesh`
-  - [ ] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`
-  - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`
-  - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-cluster-mesh`
-  - [ ] `make typecheck-cluster-mesh ENV=test-cluster-mesh`
-  - [ ] `make memory-mcp-qualify E2_LOCK=/tmp/sentropic-docker.lock ENV=test-memory-mcp`
-  - [ ] `make pack-cluster-mesh ENV=test-cluster-mesh`
-  - [ ] `make check-no-python ENV=test-cluster-mesh`
-  - [ ] Frozen v1 suites: `contract-vectors`, `registration`, `binding-compatibility`.
+- [x] **Lot 4 — Gate (ENV last)**
+  - [x] `make scope-check ENV=test-cluster-mesh` — PASS C2.
+  - [x] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh` — 4/4 (SQLite lane).
+  - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh` — 4/4 (SQLite + real Postgres).
+  - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-cluster-mesh` — after every pg run.
+  - [x] `make typecheck-cluster-mesh ENV=test-cluster-mesh` — clean (both tsconfigs).
+  - [x] `make memory-mcp-qualify E2_LOCK=/tmp/sentropic-docker.lock ENV=test-memory-mcp` — exit 0, compose down.
+  - [x] `make pack-cluster-mesh ENV=test-cluster-mesh` — PASS 0.28.3.
+  - [x] `make check-no-python ENV=test-cluster-mesh` — ZERO PYTHON OK.
+  - [x] Frozen v1 suites: `contract-vectors` 17/17, `registration` 2/2 (real pg), `binding-compatibility` 13/13. Full package: 219 files, 2098 passed, 0 failed.
