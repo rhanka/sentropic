@@ -65,8 +65,8 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify branch `feat/sj-row19b-binding-v2-backends` and clean tree; read plan10 row 19b, `S6A:747`, the commissioning rules and PR #1118.
   - [x] Confirm the next free migration number (`003`) and the version decision (`0.28.2` → `0.28.3`).
-- [ ] **Lot 1 — RED**
-  - [ ] Add the exact RED case «the four generic keys round-trip on SQLite and real Postgres; both backends reject a track-lineage overwrite without its authority witness; crash-window recovery and single-use elicitation_ref replay refusal hold» to `l5-v2-binding-and-qualification.spec.ts`; capture RED evidence; commit.
+- [x] **Lot 1 — RED**
+  - [x] Add the exact RED case «the four generic keys round-trip on SQLite and real Postgres; both backends reject a track-lineage overwrite without its authority witness; crash-window recovery and single-use elicitation_ref replay refusal hold» to `l5-v2-binding-and-qualification.spec.ts`; capture RED evidence; commit. RED evidence (scoped `make test-cluster-mesh`, SQLite lane): `TypeError: createMemorySqliteNeutralAssembly is not a function`, 1 failed / 3 passed — the row-19 cases stay green.
 - [ ] **Lot 2 — GREEN backends**
   - [ ] `neutral-handle.ts`: dual-backend generalization (`backend: 'sqlite' | 'postgres'`).
   - [ ] `sqlite.ts`: SQLite neutral assembly over the row-18 `SqliteKernel`, track-control witness validation (witness plus causal predecessor against the incumbent), `SqliteMemoryWorkflowStoreV1`.

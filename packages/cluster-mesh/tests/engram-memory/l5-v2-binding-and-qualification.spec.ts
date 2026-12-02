@@ -204,4 +204,180 @@ describe('memory-binding-v2 declarations and qualification', () => {
     version.contractVersion = 'memory-binding-v3';
     expect(memoryDescriptorDigest(version)).not.toBe(MEMORY_METAMODEL_CONTRACT_DIGEST);
   });
+
+  it('the four generic keys round-trip on SQLite and real Postgres; both backends reject a track-lineage overwrite without its authority witness; crash-window recovery and single-use elicitation_ref replay refusal hold', async () => {
+    const keys = FAMILIES.map((family, index) => metamodelKey(family, LINEAGES[index]!));
+    const trackKey = keys[2]!;
+    const hash = (seed: string): string => `sha256:${seed.padEnd(64, '0').slice(0, 64)}`;
+    const witness = (expectedRevision: string) => ({
+      trackControlled: true,
+      trackControl: {
+        mandate: { protocol: 'sentropic.h2a', version: '1', artifactKind: 'MANDATE',
+          body: { rights: ['track:control'] }, signatures: [`sig-${expectedRevision}`] },
+        expectedRevisionDigestSha256: expectedRevision,
+      },
+    });
+    const neutralRecord = (key: string, value: unknown, contentHash: string) => ({
+      kind: 'record', key, value: { format: 'utf8' as const, data: JSON.stringify(value) }, contentHash,
+    });
+    const neutralUnit = (records: ReturnType<typeof neutralRecord>[]) => ({ intentHash: hash('intent-l5'),
+      guards: [], records, appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [], indexWrites: [] });
+    const limits = { maxAppends: 64, maxRecords: 64, maxEncodedBytes: 1048576 };
+    const project: MemoryWorkflowProjector = (preimage) => ({ ok: true as const, value: {
+      operation_digest: hash(String(preimage['reservation_ref'])), policy_versions: { memory: 'v1' } } });
+    const preimage = (reservationRef: string, toolName: string) => ({
+      reservation_ref: reservationRef, tool_name: toolName, idempotency_key: `idem-${reservationRef}`,
+      principal_namespace: 'sentropic', principal_id: 'user-l5', tenant_id: 'tenant-l5', store_id: 'store-l5',
+      provider_id: 'sentropic.engram.memory', connector_id: 'engram-memory',
+      connector_instance_ref: 'instance-l5', scope_ref: 'scope-l5', effective_input: { reason_ref: 'reason-l5' },
+    });
+    const lookupKey = (candidate: ReturnType<typeof preimage>) => ({
+      principal_namespace: candidate.principal_namespace, principal_id: candidate.principal_id,
+      tenant_id: candidate.tenant_id, store_id: candidate.store_id, provider_id: candidate.provider_id,
+      connector_id: candidate.connector_id, connector_instance_ref: candidate.connector_instance_ref,
+      scope_ref: candidate.scope_ref, idempotency_key: candidate.idempotency_key,
+    });
+    interface WorkflowStoreHandle { readonly store: MemoryWorkflowReservationPort; close(): unknown }
+    const crashWindow = async (open: () => (WorkflowStoreHandle | Promise<WorkflowStoreHandle>)): Promise<void> => {
+      const candidate = preimage('reservation-crash', 'engram_memory_capture');
+      const first = await open();
+      const reserved = await first.store.reserveOrLoad(lookupKey(candidate), candidate);
+      expect(reserved.ok).toBe(true);
+      if (!reserved.ok) return;
+      expect(reserved.value.recovery_state).toBe('authorized_uncommitted');
+      const claimed = await first.store.claimFencedExecution('reservation-crash', 'gen-1');
+      expect(claimed.ok && claimed.value.recovery_state).toBe('executing_unknown_outcome');
+      await Promise.resolve(first.close());
+      const second = await open();
+      const reloaded = await second.store.reserveOrLoad(lookupKey(candidate), candidate);
+      expect(reloaded.ok && reloaded.value.recovery_state).toBe('executing_unknown_outcome');
+      const reclaimed = await second.store.claimFencedExecution('reservation-crash', 'gen-2');
+      expect(reclaimed).toMatchObject({ ok: false, error_code: 'MUTATION_OUTCOME_UNKNOWN' });
+      const reconciled = await second.store.reconcileCanonicalOutcome('reservation-crash', 'replay-l5');
+      expect(reconciled.ok && reconciled.value.recovery_state).toBe('canonical_committed_receipt');
+      const completed = await second.store.recordCompletion('reservation-crash', { done: true });
+      expect(completed.ok && completed.value.recovery_state).toBe('completed_response');
+      const replayed = await second.store.reserveOrLoad(lookupKey(candidate), candidate);
+      expect(replayed.ok && replayed.value.recovery_state).toBe('completed_response');
+      expect(replayed.ok && replayed.value.stored_output).toEqual({ done: true });
+      await Promise.resolve(second.close());
+    };
+    const session = { principal_namespace: 'sentropic', principal_id: 'user-l5', tenant_id: 'tenant-l5', session_id: 'session-l5' };
+    const elicitation = async (open: () => (WorkflowStoreHandle | Promise<WorkflowStoreHandle>)): Promise<void> => {
+      const handle = await open();
+      const candidateA = preimage('reservation-withdraw-a', 'engram_memory_withdraw');
+      const candidateB = preimage('reservation-withdraw-b', 'engram_memory_withdraw');
+      const reservedA = await handle.store.reserveOrLoad(lookupKey(candidateA), candidateA);
+      const reservedB = await handle.store.reserveOrLoad(lookupKey(candidateB), candidateB);
+      expect(reservedA.ok && reservedA.value.recovery_state).toBe('pending_confirmation');
+      expect(reservedB.ok && reservedB.value.recovery_state).toBe('pending_confirmation');
+      if (!reservedA.ok || !reservedB.ok) return;
+      const attached = await handle.store.attachConfirmation('reservation-withdraw-a', 'elicitation-l5',
+        reservedA.value.operation_digest, session);
+      expect(attached.ok && attached.value.recovery_state).toBe('authorized_uncommitted');
+      expect(attached.ok && attached.value.confirmation_ref).toBe('elicitation-l5');
+      const crossReservation = await handle.store.attachConfirmation('reservation-withdraw-b', 'elicitation-l5',
+        reservedB.value.operation_digest, session);
+      expect(crossReservation).toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      const replayed = await handle.store.attachConfirmation('reservation-withdraw-a', 'elicitation-l5',
+        reservedA.value.operation_digest, session);
+      expect(replayed.ok && replayed.value.confirmation_ref).toBe('elicitation-l5');
+      const crossSession = await handle.store.attachConfirmation('reservation-withdraw-a', 'elicitation-l5',
+        reservedA.value.operation_digest, { ...session, session_id: 'session-other' });
+      expect(crossSession).toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+      await Promise.resolve(handle.close());
+    };
+
+    // SQLite backend: the row-18 generic kernel composes the neutral handle
+    // through the new assembly; the isolated owner engine keeps the store.
+    const dir = mkdtempSync(join(tmpdir(), 'cm-l5-sqlite-'));
+    let sqlite: ReturnType<typeof createMemorySqliteNeutralAssembly> | undefined;
+    try {
+      const binding = assembleMemoryHostBinding({
+        driver: { identity: { name: 'node-pg-owner', version: '8.16.3', artifactDigest: 'c'.repeat(64) },
+          serverFloor: '17.0.0', pool: { transaction: async () => undefined } },
+        maintainGrant: grantFor({ token: 'memory-maintain-l5', moduleId: 'engram-memory',
+          scope: { tenantId: 'tenant-l5', workspaceId: 'workspace-l5' }, operations: ['read', 'maintain'] }),
+        invocationId: 'inv-l5-sqlite', storeId: 'store-l5-sqlite',
+      });
+      sqlite = createMemorySqliteNeutralAssembly({
+        path: join(dir, 'memory.db'),
+        driver: { identity: { name: 'node-sqlite-owner', version: '1', artifactDigest: 'a'.repeat(64) },
+          engineFloor: '3.51.3' },
+        binding,
+      });
+      const fence = await sqlite.handle.acquireFence(
+        { scope: binding.memoryGrant.scope, store_id: 'store-l5-sqlite', grant: binding.memoryGrant });
+      const commit = (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) =>
+        sqlite!.handle.transact({ limits, idempotencyKey, grant: binding.memoryGrant, fence },
+          async (tx) => { await tx.apply(neutralUnit(records)); });
+      const firstTrack = hash('track-first');
+      const written = keys.map((key, index) => index === 2
+        ? neutralRecord(key, { record_key: key, ...witness(firstTrack) }, firstTrack)
+        : neutralRecord(key, { record_key: key }, hash(`record-${index}`)));
+      await commit(written, 'l5-sqlite-write');
+      for (const [index, key] of keys.entries()) {
+        const row = await sqlite.readRecord(key);
+        expect(row?.bytes.data).toBe(written[index]!.value.data);
+        expect(row?.contentHash).toBe(written[index]!.contentHash);
+      }
+      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true }, hash('track-blind'))],
+        'l5-sqlite-overwrite')).rejects.toMatchObject({ code: 'unauthorized' });
+      expect((await sqlite.readRecord(trackKey))?.bytes.data).toBe(written[2]!.value.data);
+      const secondTrack = hash('track-second');
+      await commit([neutralRecord(trackKey, { record_key: trackKey, ...witness(firstTrack) }, secondTrack)],
+        'l5-sqlite-track-v2');
+      expect((await sqlite.readRecord(trackKey))?.contentHash).toBe(secondTrack);
+      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, ...witness(hash('track-stale')) }, hash('track-third'))],
+        'l5-sqlite-track-v3')).rejects.toMatchObject({ code: 'unauthorized' });
+      expect((await sqlite.readRecord(trackKey))?.contentHash).toBe(secondTrack);
+      await crashWindow(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow.db'), project }));
+      await elicitation(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow-elicitation.db'), project }));
+    } finally {
+      sqlite?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Real Postgres backend: the dedicated lane provides CM_PG_URL; the
+    // sub-case always runs there and never skips inside its lane.
+    if (pgEnabled) {
+      expect(pgEnabled).toBe(true);
+      const host = await memoryPgHost();
+      let kernel: Awaited<ReturnType<typeof createPostgresKernel>> | undefined;
+      try {
+        const { binding } = memoryHostComposed(host.options.driver, 'inv-l5', 'store-l5');
+        kernel = await createPostgresKernel({ ...host.options, canonicalOwnership: { leaseMs: 30000 } });
+        await kernel.bindNew(binding.maintainGrant);
+        await kernel.bindNew(binding.memoryGrant);
+        const { handle } = createMemoryNeutralHandle({ kernel, binding, driver: host.options.driver,
+          schemaName: host.name, scope: binding.memoryGrant.scope });
+        const fence = await handle.acquireFence(
+          { scope: binding.memoryGrant.scope, store_id: 'store-l5', grant: binding.memoryGrant });
+        const commit = (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) =>
+          handle.transact({ limits, idempotencyKey, grant: binding.memoryGrant, fence },
+            async (tx) => { await tx.apply(neutralUnit(records)); });
+        const firstTrack = hash('track-first-pg');
+        const written = keys.map((key, index) => index === 2
+          ? neutralRecord(key, { record_key: key, ...witness(firstTrack) }, firstTrack)
+          : neutralRecord(key, { record_key: key }, hash(`record-pg-${index}`)));
+        await commit(written, 'l5-pg-write');
+        const readBack = await handle.transact({ limits, grant: binding.memoryGrant, fence },
+          async (tx) => tx.readRecords('record', keys));
+        expect(readBack.map((row) => [row.key, row.value.data]))
+          .toEqual(written.map((row) => [row.key, row.value.data]));
+        await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true }, hash('track-blind-pg'))],
+          'l5-pg-overwrite')).rejects.toMatchObject({ code: 'unauthorized' });
+        const incumbent = await handle.transact({ limits, grant: binding.memoryGrant, fence },
+          async (tx) => tx.readRecords('record', [trackKey]));
+        expect(incumbent[0]!.value.data).toBe(written[2]!.value.data);
+        await crashWindow(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
+          schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
+        await elicitation(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
+          schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
+      } finally {
+        await kernel?.ownership?.release();
+        await host.close();
+      }
+    }
+  });
 });
