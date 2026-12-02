@@ -2,9 +2,11 @@
 // the four generic metamodel key families, their compound index, projection
 // acceptance of the new record keys, and the frozen v1/C6 identities — plus
 // the backend half: the generic keys round-trip on the real SQLite and
-// Postgres backends, both reject a track-lineage overwrite without its
-// authority witness, and the durable workflow stores hold crash-window
-// recovery and single-use elicitation_ref replay refusal.
+// Postgres backends, record representations are immutable on both (a
+// conflicting rewrite of an existing record is refused and the incumbent
+// bytes stay), and the durable workflow stores hold crash-window recovery,
+// single-use elicitation_ref replay refusal and legal-predecessor
+// transition guards.
 
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -21,7 +23,9 @@ import { createPostgresKernel } from '../../src/storage/postgres/index.js';
 import { createMemoryPostgresWorkflowStoreV1 } from '../../src/engram-memory/postgres.js';
 import {
   createMemorySqliteNeutralAssembly,
+  createMemorySqliteRecordPort,
   createMemorySqliteWorkflowStoreV1,
+  openMemorySqliteStore,
   type MemoryWorkflowProjector,
   type MemoryWorkflowReservationPort,
 } from '../../src/engram-memory/sqlite.js';
@@ -287,6 +291,53 @@ describe('memory-binding-v2 declarations and qualification', () => {
       expect(crossSession).toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
       await Promise.resolve(handle.close());
     };
+    // Round 3 §3.1: the witness matrix, identical on both backends through the
+    // neutral handle. Five incoming writes on the existing track record —
+    // identical replay, no witness, stale witness, new bytes under the
+    // incumbent hash, valid witness with the current predecessor — each
+    // followed by a byte comparison of the incumbent, plus the non-track
+    // conflicting rewrite (review finding 5).
+    const trackRule = async (
+      commit: (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) => Promise<unknown>,
+      read: (key: string) => Promise<{ readonly bytes: { readonly format: string; readonly data: string };
+        readonly contentHash: string } | null>,
+    ): Promise<void> => {
+      const incumbent = await read(trackKey);
+      expect(incumbent?.contentHash).toBeTruthy();
+      const incumbentHash = incumbent!.contentHash;
+      const incumbentData = incumbent!.bytes.data;
+      const incumbentValue = JSON.parse(incumbentData) as Record<string, unknown>;
+      await commit([neutralRecord(trackKey, incumbentValue, incumbentHash)], 'l5-track-replay');
+      expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
+      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true },
+        hash('track-rule-blind'))], 'l5-track-blind')).rejects.toMatchObject({ code: 'unauthorized' });
+      expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
+      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, ...witness(hash('track-rule-stale')) },
+        hash('track-rule-stale'))], 'l5-track-stale')).rejects.toMatchObject({ code: 'unauthorized' });
+      expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
+      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true },
+        incumbentHash)], 'l5-track-hash-bypass')).rejects.toMatchObject({ code: 'unauthorized' });
+      expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
+      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, ...witness(incumbentHash) },
+        hash('track-rule-current'))], 'l5-track-witnessed')).rejects.toMatchObject({ code: 'digest-conflict' });
+      expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
+      expect((await read(trackKey))?.contentHash).toBe(incumbentHash);
+      const plainKey = keys[0]!;
+      const plain = await read(plainKey);
+      expect(plain?.contentHash).toBeTruthy();
+      await expect(commit([neutralRecord(plainKey, { record_key: plainKey, rewritten: true },
+        hash('track-rule-non-track'))], 'l5-track-non-track'))
+        .rejects.toMatchObject({ code: 'digest-conflict' });
+      expect((await read(plainKey))?.bytes.data).toBe(plain!.bytes.data);
+      expect((await read(plainKey))?.contentHash).toBe(plain!.contentHash);
+    };
+    // Round 3 §3.1 direct storage path fixtures: a fresh record rewritten with
+    // different bytes must be refused by the storage layer itself.
+    const directKey = JSON.stringify(['memory-record-v1', 'l5-direct']);
+    const directCreate = { key: directKey, contentHash: hash('direct-create'),
+      bytes: { format: 'utf8' as const, data: JSON.stringify({ record_key: directKey }) } };
+    const directConflict = { key: directKey, contentHash: hash('direct-conflict'),
+      bytes: { format: 'utf8' as const, data: JSON.stringify({ record_key: directKey, rewritten: true }) } };
 
     // SQLite backend: the row-18 generic kernel composes the neutral handle
     // through the new assembly; the isolated owner engine keeps the store.
@@ -321,16 +372,24 @@ describe('memory-binding-v2 declarations and qualification', () => {
         expect(row?.bytes.data).toBe(written[index]!.value.data);
         expect(row?.contentHash).toBe(written[index]!.contentHash);
       }
-      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true }, hash('track-blind'))],
-        'l5-sqlite-overwrite')).rejects.toMatchObject({ code: 'unauthorized' });
-      expect((await sqlite.readRecord(trackKey))?.bytes.data).toBe(written[2]!.value.data);
-      const secondTrack = hash('track-second');
-      await commit([neutralRecord(trackKey, { record_key: trackKey, ...witness(firstTrack) }, secondTrack)],
-        'l5-sqlite-track-v2');
-      expect((await sqlite.readRecord(trackKey))?.contentHash).toBe(secondTrack);
-      await expect(commit([neutralRecord(trackKey, { record_key: trackKey, ...witness(hash('track-stale')) }, hash('track-third'))],
-        'l5-sqlite-track-v3')).rejects.toMatchObject({ code: 'unauthorized' });
-      expect((await sqlite.readRecord(trackKey))?.contentHash).toBe(secondTrack);
+      await trackRule(commit, (key) => sqlite!.readRecord(key));
+      // Direct storage path: the record port itself refuses the conflicting
+      // rewrite of an existing record — idempotency-conflict, no update.
+      const direct = openMemorySqliteStore({
+        path: join(dir, 'memory-direct.db'),
+        driver: { identity: { name: 'node-sqlite-owner', version: '1', artifactDigest: 'a'.repeat(64) },
+          engineFloor: '3.51.3' },
+        binding,
+      });
+      try {
+        const port = createMemorySqliteRecordPort(direct);
+        await port.apply(unit([directCreate]));
+        await expect(port.apply(unit([directConflict])))
+          .rejects.toMatchObject({ code: 'idempotency-conflict' });
+        expect(direct.readStoredRecord(directKey)?.contentHash).toBe(directCreate.contentHash);
+      } finally {
+        direct.close();
+      }
       await crashWindow(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow.db'), project }));
       await elicitation(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow-elicitation.db'), project }));
     } finally {
@@ -361,15 +420,21 @@ describe('memory-binding-v2 declarations and qualification', () => {
           ? neutralRecord(key, { record_key: key, ...witness(firstTrack) }, firstTrack)
           : neutralRecord(key, { record_key: key }, hash(`record-pg-${index}`)));
         await commit(written, 'l5-pg-write');
-        const readBack = await handle.transact({ limits, grant: binding.memoryGrant, fence },
-          async (tx) => tx.readRecords('record', keys));
-        expect(readBack.value.map((row) => [row.key, row.value.data]))
-          .toEqual(written.map((row) => [row.key, row.value.data]));
-        await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true }, hash('track-blind-pg'))],
-          'l5-pg-overwrite')).rejects.toMatchObject({ code: 'unauthorized' });
-        const incumbent = await handle.transact({ limits, grant: binding.memoryGrant, fence },
-          async (tx) => tx.readRecords('record', [trackKey]));
-        expect(incumbent.value[0]!.value.data).toBe(written[2]!.value.data);
+        // Kernel snapshot read-backs (round 3 §3.4): one read per key, no
+        // ordering assumption, no read-only transact.
+        const bound = await kernel.bind(binding.memoryGrant);
+        for (const [index, key] of keys.entries()) {
+          const row = await bound.readRecord(key);
+          expect(row?.bytes.data).toBe(written[index]!.value.data);
+          expect(row?.contentHash).toBe(written[index]!.contentHash);
+        }
+        await trackRule(commit, (key) => bound.readRecord(key));
+        // Direct storage path: the kernel record loop refuses the conflicting
+        // rewrite of an existing record — idempotency-conflict.
+        await bound.transact({ fence }, async (tx) => { await tx.apply(unit([directCreate])); });
+        await expect(bound.transact({ fence }, async (tx) => tx.apply(unit([directConflict]))))
+          .rejects.toMatchObject({ code: 'idempotency-conflict' });
+        expect((await bound.readRecord(directKey))?.contentHash).toBe(directCreate.contentHash);
         await crashWindow(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
           schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
         await elicitation(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
