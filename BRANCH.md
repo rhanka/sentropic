@@ -30,6 +30,9 @@ Add two Mistral-API-served models to the llm-mesh catalog and gateway routing: G
   - `scripts/llm-model-equivalences/council.source.json`
   - `packages/llm-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (round 3: llm-mesh pin 0.38.13)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (round 3: llm-mesh entry only)
+  - `api/tests/unit/llm-runtime-stream.test.ts` (round 3: stream fixtures for the two models)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -108,6 +111,11 @@ Add two Mistral-API-served models to the llm-mesh catalog and gateway routing: G
   - [x] RED: effort-suffix tests for both flash aliases written and run failing before the fix (`make test-llm-mesh SCOPE=tests/routing-targets.test.ts ENV=test-llm-mesh-flash`, 2 failed / 72 passed).
   - [x] `routing-targets.ts`: dereference effort-suffixed aliases to the wire ids; scoped routing tests green.
   - [x] `routing-targets.test.ts`: DeepSeek `faithful` row assertion.
-  - [x] `packages/cluster-mesh/tests/fixtures/train.ts`: `TRAIN_LLM_MESH_VERSION` 0.38.12 -> 0.38.13; cluster-mesh surface specs green (selected packaging fixture syncs at publish time per review).
+  - [x] `packages/cluster-mesh/tests/fixtures/train.ts`: `TRAIN_LLM_MESH_VERSION` 0.38.12 -> 0.38.13; cluster-mesh surface specs green.
   - [x] `packages/llm-mesh/CHANGELOG.md`: 0.38.13 entry.
   - [x] Mesh, gateway and cluster-mesh suites green on `ENV=test-llm-mesh-flash` (cluster-mesh: surface specs green, 2087 passed / 275 skipped, 1 known publish-time packaging alignment failure).
+
+- [x] **Lot 6 — CI fixes (PR #1116 round 3)**
+  - [x] Merge `origin/main` (cluster-mesh 0.28.0) into the branch.
+  - [x] Selected packaging fixture synced to llm-mesh 0.38.13 with the registry URL and the sibling integrity the lazy qualification computes, same pattern as the 0.38.12 sync (`18420f8c0d`); `mcp-platform` stays at main's registry URL. After the 0.38.13 publish, the registry integrity is re-verified against this lock.
+  - [x] `api/tests/unit/llm-runtime-stream.test.ts`: stream fixtures for both flash models; scoped api test green (193 passed).
