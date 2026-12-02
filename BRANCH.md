@@ -1,0 +1,86 @@
+# SJ Row 19b — 6A-S1a-2 backend migration and durable qualification
+
+## Objective
+
+- [ ] Deliver the backend half of `6A-S1a`: the four generic metamodel keys round-trip on the SQLite and real Postgres backends of `engram-memory`, both backends reject a `lineage = 'track'` record overwrite without its `sentropic.track` authority witness, and crash-window recovery plus single-use `elicitation_ref` replay refusal hold on the durable workflow stores (`SqliteMemoryWorkflowStoreV1`, `PostgresMemoryWorkflowStoreV1`), with the frozen v1/C6 identities intact.
+
+## Scope / Guardrails
+
+- [x] Build in `tmp/sj-row19b` on `feat/sj-row19b-binding-v2-backends`, from `origin/main` right after PR #1118 (row 19).
+- [x] Follow plan10 row 19b (6A-S1a-2, backend half of `S6A:747` t1). Limit the change to the allowed paths below. Verification sets `V-S`, `V-S-CM`.
+- [x] Depends on row 19: reuse its exports (`MEMORY_METAMODEL_KEY_FAMILIES`, key formats, `parseMemoryMetamodelRecordKey`); the pinned metamodel digest and the frozen C6 declaration are not modified.
+- [x] The migration number is `003` (the next free number at branch start: `001-projections.sql`, `002-host-ledger.sql`).
+- [x] No Python, no secret, no legacy fallback, no push, no PR; commits stay at ~150 lines or below.
+
+## Branch Scope Boundaries (MANDATORY)
+
+- [x] **Allowed Paths (implementation scope)**
+  - [x] `packages/cluster-mesh/assets/storage/postgres/engram-memory/003-metamodel-records.sql` (new)
+  - [x] `packages/cluster-mesh/assets/storage/postgres/engram-memory/manifest.json` (migration registry entry for 003; required inventory companion of the new asset — `loadPgAssets` reads it)
+  - [x] `packages/cluster-mesh/src/engram-memory/neutral-handle.ts`
+  - [x] `packages/cluster-mesh/src/engram-memory/sqlite.ts`
+  - [x] `packages/cluster-mesh/src/engram-memory/postgres.ts`
+  - [x] `packages/cluster-mesh/tests/engram-memory/l5-v2-binding-and-qualification.spec.ts`
+  - [x] `packages/cluster-mesh/package.json`
+  - [x] `package-lock.json`
+  - [x] `BRANCH.md`
+- [x] **Version-rule exception (named, declared from the first commit)** — same pattern as PR #1118 (commits `393601cddf`, `ff48068851`, `95b9059b8d`)
+  - [x] `packages/cluster-mesh/CHANGELOG.md` (0.28.3 entry)
+  - [x] `api/package-lock.json` (only through `make lock-api ENV=test-sj-row19b`)
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (only through `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19b`)
+- [x] **Forbidden Paths (must not change in this branch)**
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+- [x] **Conditional Paths (allowed only with explicit exception)**
+  - `api/drizzle/*.sql` (max 1 file)
+  - `.github/workflows/**`
+  - None expected this row.
+- [x] **Exception process**: declared in `## Feedback Loop` before touching any conditional/forbidden path.
+
+## Feedback Loop
+
+- [x] Version rule exception (`0.28.3`): this row changes `packages/cluster-mesh/src/**`, so the published-package version check requires a bump from `0.28.2`. The plan row lists only the eight implementation files; the changelog, API lock and packaging fixture are the version companions, authorized by the commissioning message as the PR #1118 pattern (a named exception of the version rule, declared from the first commit). Reason: keep the hosted check, the API lock and the frozen-registry fixture install consistent with the candidate. Impact: version bytes only, no sources. Rollback: `git checkout origin/main -- packages/cluster-mesh/CHANGELOG.md api/package-lock.json packages/cluster-mesh/tests/packaging/fixtures/selected/*` together with the version commit.
+- [x] Migration registry (`assets/storage/postgres/engram-memory/manifest.json`): the plan row names the new asset `003-metamodel-records.sql`; `loadPgAssets({ memory: true })` loads memory migrations only through this registry, so the required persistent companion of the new asset is its registry entry (order 3, checksum from the file bytes). Impact: 13 registry lines. Rollback: revert with the migration commit.
+
+## AI Flaky tests
+
+- [x] None expected: deterministic kernels, real SQLite lanes, one real Postgres lane (`CM_PG_URL`), no network, no model calls. The Postgres sub-case runs in the dedicated `cluster-mesh-pg-test` lane which always provides `CM_PG_URL`; no backend case is skipped inside the lane that owns it.
+
+## Orchestration Mode (AI-selected)
+
+- [x] **Mono-branch + cherry-pick**
+- [x] Rationale: single-package backend row, one spec file, one CI cycle; shares the cluster-mesh serial queue.
+
+## UAT Management (in orchestration context)
+
+- [x] No UI surface; no UAT.
+
+## Plan / Todo (lot-based)
+
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Verify branch `feat/sj-row19b-binding-v2-backends` and clean tree; read plan10 row 19b, `S6A:747`, the commissioning rules and PR #1118.
+  - [x] Confirm the next free migration number (`003`) and the version decision (`0.28.2` → `0.28.3`).
+- [ ] **Lot 1 — RED**
+  - [ ] Add the exact RED case «the four generic keys round-trip on SQLite and real Postgres; both backends reject a track-lineage overwrite without its authority witness; crash-window recovery and single-use elicitation_ref replay refusal hold» to `l5-v2-binding-and-qualification.spec.ts`; capture RED evidence; commit.
+- [ ] **Lot 2 — GREEN backends**
+  - [ ] `neutral-handle.ts`: dual-backend generalization (`backend: 'sqlite' | 'postgres'`).
+  - [ ] `sqlite.ts`: SQLite neutral assembly over the row-18 `SqliteKernel`, track-control witness validation (witness plus causal predecessor against the incumbent), `SqliteMemoryWorkflowStoreV1`.
+  - [ ] `postgres.ts`: track-control witness validation in `validateMemoryEffects` (reached through `validateMemoryPgEffects`), `PostgresMemoryWorkflowStoreV1`.
+  - [ ] `003-metamodel-records.sql` + registry entry: the additive `(scope_key, lineage, template_id, template_version, template_digest_sha256, record_id)` compound index.
+- [ ] **Lot 3 — Version and fixtures**
+  - [ ] Bump `cluster-mesh` `0.28.2` → `0.28.3` (`packages/cluster-mesh/package.json` + root `package-lock.json` + `CHANGELOG.md`).
+  - [ ] `make lock-api ENV=test-sj-row19b`.
+  - [ ] `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19b`.
+- [ ] **Lot 4 — Gate (ENV last)**
+  - [ ] `make scope-check ENV=test-cluster-mesh`
+  - [ ] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`
+  - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`
+  - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-cluster-mesh`
+  - [ ] `make typecheck-cluster-mesh ENV=test-cluster-mesh`
+  - [ ] `make memory-mcp-qualify E2_LOCK=/tmp/sentropic-docker.lock ENV=test-memory-mcp`
+  - [ ] `make pack-cluster-mesh ENV=test-cluster-mesh`
+  - [ ] `make check-no-python ENV=test-cluster-mesh`
+  - [ ] Frozen v1 suites: `contract-vectors`, `registration`, `binding-compatibility`.
