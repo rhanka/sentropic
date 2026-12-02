@@ -84,11 +84,11 @@ Ship CA0a-CA0d: two authorized module listings over registered queries (by-resou
     - [ ] **UI tests (TypeScript only)**: none (no ui/ changes)
     - [ ] **E2E tests**: none (no e2e/ changes)
     - [x] Package gate: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/comments-list-by-resource.spec.ts ENV=test-cluster-mesh`
-- [ ] **Lot 2 — CA0b fourth registered query for comment chains of one thread**
-  - [ ] RED: extend query spec, `by-thread` unknown.
-  - [ ] Add `by-thread` to `src/comments/postgres-queries.ts` (filter on header links `threadId`), register in `src/comments/postgres.ts` queries map and descriptor `queryNames`, document in `docs/comments-annotations/contract/storage-module-v1.json`.
-  - [ ] Witness: thread A with three comments returns three headers, thread B none; queries check nothing (headers without capability).
-  - [ ] Lot gate: same package gate with `SCOPE=tests/comments-queries.spec.ts`
+- [x] **Lot 2 — CA0b fourth registered query for comment chains of one thread**
+  - [x] RED: extend query spec, `by-thread` unknown.
+  - [x] Add `by-thread` to `src/comments/postgres-queries.ts` (filter on header links `threadId`), register in `src/comments/postgres.ts` queries map and descriptor `queryNames`, document in `docs/comments-annotations/contract/storage-module-v1.json`.
+  - [x] Witness: thread A with three comments returns three headers, thread B none; queries check nothing (headers without capability).
+  - [x] Lot gate: same package gate with `SCOPE=tests/comments-queries.spec.ts`
 - [ ] **Lot 3 — CA0c service and route for comment chains of one thread**
   - [ ] RED: new `tests/comments-list-thread-comments.spec.ts` fails.
   - [ ] Add `executeCommentsListThreadComments` in `src/comments/read-command.ts`, expose in `command-services.ts`, register `comments.listThreadComments` in `postgres.ts`.

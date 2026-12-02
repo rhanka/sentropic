@@ -47,7 +47,7 @@ export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
   ]),
   optionalProfiles: Object.freeze(['purge-jobs-v1']),
   chainKinds: Object.freeze(Object.keys(COMMENTS_CHAIN_KINDS)),
-  queryNames: Object.freeze(['by-resource', 'scope-chain-index', 'retained-headers']),
+  queryNames: Object.freeze(['by-resource', 'by-thread', 'scope-chain-index', 'retained-headers']),
   boundaries: Object.freeze(['scope-root', 'exact-head']),
   pageLimits: Object.freeze({ maxRecords: 100, maxEncodedBytes: 1048576 }),
 });
@@ -135,6 +135,7 @@ export const createCommentsPostgresRegistration = async (
     },
     queries: Object.freeze({
       'by-resource': commentsPgQuery('by-resource'),
+      'by-thread': commentsPgQuery('by-thread'),
       'scope-chain-index': commentsPgQuery('scope-chain-index'),
       'retained-headers': commentsPgQuery('retained-headers'),
     }),
