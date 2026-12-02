@@ -112,6 +112,35 @@ export const executeCommentsListByResource = async (
   context.replayed();
   return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
 };
+export interface CommentsListThreadCommentsRequest {
+  readonly scope: CanonicalStoreScope;
+  readonly threadId: string;
+  readonly page?: CanonicalPageRequest;
+}
+export const executeCommentsListThreadComments = async (
+  options: CommentsServiceOptions,
+  context: PgInstalledContext,
+  supplied: unknown,
+): Promise<CommentsListingPage | null> => {
+  const request = supplied as CommentsListThreadCommentsRequest;
+  if (!request || typeof request.threadId !== 'string' || !request.threadId || !sameScope(request.scope, context.grant.scope))
+    throw new CanonicalCommandError('denied', 'Comments listing scope is unavailable');
+  const selection: CanonicalReadSelection = { kind: 'thread-structure-revisions', threadId: request.threadId };
+  const metadata = await context.headMetadata(chainIdentity(selection).key);
+  if (!metadata) {
+    context.replayed();
+    return null;
+  }
+  await authorizeComments(options, context, 'read', await readCommentsAuthorityTargets(context, selection, metadata.head));
+  const { limit, cursor } = listingBounds(request.page);
+  const result = await commentsPgQuery('by-thread')(
+    { threadId: request.threadId },
+    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
+  );
+  const records = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  context.replayed();
+  return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
+};
 export const executeCommentsRead = async (
   options: CommentsServiceOptions,
   context: PgInstalledContext,

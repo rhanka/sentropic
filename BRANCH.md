@@ -89,12 +89,12 @@ Ship CA0a-CA0d: two authorized module listings over registered queries (by-resou
   - [x] Add `by-thread` to `src/comments/postgres-queries.ts` (filter on header links `threadId`), register in `src/comments/postgres.ts` queries map and descriptor `queryNames`, document in `docs/comments-annotations/contract/storage-module-v1.json`.
   - [x] Witness: thread A with three comments returns three headers, thread B none; queries check nothing (headers without capability).
   - [x] Lot gate: same package gate with `SCOPE=tests/comments-queries.spec.ts`
-- [ ] **Lot 3 — CA0c service and route for comment chains of one thread**
-  - [ ] RED: new `tests/comments-list-thread-comments.spec.ts` fails.
-  - [ ] Add `executeCommentsListThreadComments` in `src/comments/read-command.ts`, expose in `command-services.ts`, register `comments.listThreadComments` in `postgres.ts`.
-  - [ ] Route `GET /threads/:id/comments` in `src/hono/comments-router.ts`.
-  - [ ] Witness: three comments of thread A listed, none of B; 403 without `read`; 404 on unknown thread.
-  - [ ] Lot gate: same package gate with `SCOPE=tests/comments-list-thread-comments.spec.ts`
+- [x] **Lot 3 — CA0c service and route for comment chains of one thread**
+  - [x] RED: new `tests/comments-list-thread-comments.spec.ts` fails.
+  - [x] Add `executeCommentsListThreadComments` in `src/comments/read-command.ts`, expose in `command-services.ts`, register `comments.listThreadComments` in `postgres.ts`.
+  - [x] Route `GET /threads/:id/comments` in `src/hono/comments-router.ts`.
+  - [x] Witness: three comments of thread A listed, none of B; 403 without `read`; 404 on unknown thread.
+  - [x] Lot gate: same package gate with `SCOPE=tests/comments-list-thread-comments.spec.ts`
 - [ ] **Lot 4 — CA0d installed-host qualification**
   - [ ] RED: new `tests/comments-listings-installed.spec.ts` fails outside the composed path.
   - [ ] Qualify both listings through the namespace composition (`createCanonicalCommentsNamespaceModule` + plugin) and through the bare router inside `withContext` (Pages mount pattern).

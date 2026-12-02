@@ -28,6 +28,15 @@ export const createCanonicalCommentsRouter: CanonicalRouterFactory<Hono> = (port
     });
     return commentsHttpResponse(context, result);
   });
+  router.get('/threads/:id/comments', async (context) => {
+    const id = commentsHttpId(context.req.param('id'));
+    const query = context.req.query();
+    assertCommentsHttpKeys(query, ['limit', 'cursor']);
+    const scope = binding.context.current().grant.scope;
+    const limit = query.limit === undefined ? 50 : /^\d+$/.test(query.limit) ? Number(query.limit) : NaN;
+    const result = await binding.services.listThreadComments({ scope, threadId: id, page: { limit, cursor: query.cursor ?? null } });
+    return commentsHttpResponse(context, result);
+  });
   const families = [{ path: '/annotations', kind: 'annotation' }, { path: '/threads', kind: 'thread' }, { path: '', kind: 'comment' }] as const;
   for (const family of families) {
     const selection = (id: string): CanonicalReadSelection => family.kind === 'annotation' ? { kind: 'annotation-revisions', annotationId: id } : family.kind === 'thread' ? { kind: 'thread-structure-revisions', threadId: id } : { kind: 'comment-revisions', commentId: id };
