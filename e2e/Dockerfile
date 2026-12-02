@@ -11,7 +11,7 @@ RUN npm ci --prefix /tmp/locked-npm --ignore-scripts --no-audit --no-fund && \
     cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm && \
     mkdir -p /tmp/npm-patches && \
     for dependency in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 \
-      glob@11.1.0 tar@7.5.22 minimatch@10.2.4 ip-address@10.3.1 pacote@21.5.1 picomatch@4.0.4; do \
+      glob@11.1.0 tar@7.5.24 minimatch@10.2.4 ip-address@10.3.1 pacote@21.5.1 picomatch@4.0.4; do \
       package="${dependency%@*}"; version="${dependency##*@}"; \
       destination="/usr/local/lib/node_modules/npm/node_modules/$package"; \
       if [ "$package" = picomatch ]; then \
