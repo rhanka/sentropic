@@ -419,23 +419,44 @@ export const createMemoryWorkflowReservationPort = (input: {
       const entry = await readEntry(tx, ref);
       if (!entry) return workflowFail('NOT_FOUND', `unknown workflow reservation '${ref}'`);
       if (entry.operation_digest !== digest) return workflowFail('INVALID_SCHEMA', 'confirmation digest differs');
+      const preimage = (entry.preimage ?? {}) as Record<string, unknown>;
+      const principalNamespace = String(session['principal_namespace'] ?? '');
+      const principalId = String(session['principal_id'] ?? '');
+      const tenantId = String(session['tenant_id'] ?? '');
       const sessionId = String(session['session_id'] ?? '');
+      if (!principalNamespace || !principalId || !tenantId || !sessionId) {
+        return workflowFail('INVALID_SCHEMA', 'confirmation session tuple is incomplete');
+      }
+      if (String(preimage['principal_namespace'] ?? '') !== principalNamespace
+        || String(preimage['principal_id'] ?? '') !== principalId
+        || String(preimage['tenant_id'] ?? '') !== tenantId) {
+        return workflowFail('INVALID_SCHEMA', 'confirmation session differs from the reservation principal');
+      }
+      const sessionBinding = JSON.stringify([principalNamespace, principalId, tenantId, sessionId]);
       const consumed = (await tx.execute({
-        text: `SELECT reservation_ref, session_id FROM ${confirmationsTable} WHERE confirmation_ref = $1`,
+        text: `SELECT reservation_ref, session_binding FROM ${confirmationsTable} WHERE confirmation_ref = $1`,
         values: [confirmationRef],
       })).rows[0];
       if (consumed) {
-        if (consumed['reservation_ref'] !== ref || consumed['session_id'] !== sessionId) {
+        if (consumed['reservation_ref'] !== ref || consumed['session_binding'] !== sessionBinding) {
           return workflowFail('INVALID_SCHEMA', 'confirmation ref is single-use');
         }
-      } else {
-        await tx.execute({
-          text: `INSERT INTO ${confirmationsTable}(confirmation_ref, reservation_ref, session_id) VALUES($1, $2, $3)`,
-          values: [confirmationRef, ref, sessionId],
-        });
+        if (entry.confirmation_ref !== confirmationRef) {
+          return workflowFail('INVALID_SCHEMA', 'confirmation ref is not attached to this reservation');
+        }
+        return workflowOk(entry);
       }
+      // OD3a: only a pending reservation accepts a fresh elicitation ref;
+      // a different ref after the first attachment is refused.
+      if (entry.recovery_state !== 'pending_confirmation' || entry.confirmation_ref !== undefined) {
+        return workflowFail('INVALID_SCHEMA', 'reservation is no longer pending confirmation');
+      }
+      await tx.execute({
+        text: `INSERT INTO ${confirmationsTable}(confirmation_ref, reservation_ref, session_binding) VALUES($1, $2, $3)`,
+        values: [confirmationRef, ref, sessionBinding],
+      });
       const next: MemoryWorkflowReservation = { ...entry, confirmation_ref: confirmationRef,
-        recovery_state: entry.recovery_state === 'pending_confirmation' ? 'authorized_uncommitted' : entry.recovery_state, };
+        recovery_state: 'authorized_uncommitted' };
       await tx.execute({
         text: `UPDATE ${reservationsTable} SET entry = $1 WHERE ref = $2`, values: [JSON.stringify(next), ref],
       });
@@ -500,7 +521,7 @@ export const createMemorySqliteWorkflowStoreV1 = (input: {
   try {
     kernel.engine.db.exec(
       'CREATE TABLE IF NOT EXISTS memory_workflow_reservations(ref TEXT PRIMARY KEY, lookup_key TEXT UNIQUE NOT NULL, entry TEXT NOT NULL);' +
-      'CREATE TABLE IF NOT EXISTS memory_workflow_confirmations(confirmation_ref TEXT PRIMARY KEY, reservation_ref TEXT NOT NULL, session_id TEXT NOT NULL);',
+      'CREATE TABLE IF NOT EXISTS memory_workflow_confirmations(confirmation_ref TEXT PRIMARY KEY, reservation_ref TEXT NOT NULL, session_binding TEXT NOT NULL);',
     );
   } catch (error) {
     kernel.close();
