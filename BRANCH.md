@@ -28,6 +28,7 @@ Ship CA0a-CA0d: two authorized module listings over registered queries (by-resou
   - `package-lock.json`
   - `api/package-lock.json`
   - `docs/comments-annotations/contract/storage-module-v1.json`
+  - `docs/comments-annotations/contract/storage-compatibility.md`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -95,11 +96,13 @@ Ship CA0a-CA0d: two authorized module listings over registered queries (by-resou
   - [x] Route `GET /threads/:id/comments` in `src/hono/comments-router.ts`.
   - [x] Witness: three comments of thread A listed, none of B; 403 without `read`; 404 on unknown thread.
   - [x] Lot gate: same package gate with `SCOPE=tests/comments-list-thread-comments.spec.ts`
-- [ ] **Lot 4 — CA0d installed-host qualification**
-  - [ ] RED: new `tests/comments-listings-installed.spec.ts` fails outside the composed path.
-  - [ ] Qualify both listings through the namespace composition (`createCanonicalCommentsNamespaceModule` + plugin) and through the bare router inside `withContext` (Pages mount pattern).
-  - [ ] Verify zero `TEMPORARY (CA0)` markers (CAF not built; LLp deletion count stays untouched).
-  - [ ] Lot gate: same package gate with `SCOPE=tests/comments-listings-installed.spec.ts`
+- [x] **Lot 4 — CA0d installed-host qualification**
+  - [x] RED: new `tests/comments-listings-installed.spec.ts` fails outside the composed path.
+  - [x] Qualify both listings through the namespace composition (`createCanonicalCommentsNamespaceModule` + plugin) and through the module context (Pages mount pattern: bare router `withContext` covered by Lots 1/3, services-direct here).
+  - [x] Harden per-chain skip: availability pre-check, assert without revalidate, manual revalidation of included chains; barrier test proves tombstoned chains are skipped, not leaked.
+  - [x] Fold in CA0b pin fallout found by qualification: boundary spec query list, `storage-compatibility.md` §4.2–§4.3.
+  - [x] Verify zero `TEMPORARY (CA0)` markers (CAF not built; LLp deletion count stays untouched).
+  - [x] Lot gate: same package gate with `SCOPE=tests/comments-listings-installed.spec.ts`
 - [ ] **Lot 5 — Version bump 0.28.0 + final validation + PR**
   - [ ] Bump `packages/cluster-mesh/package.json` to 0.28.0, `CHANGELOG.md`, root and api lockfiles, packaging fixtures, catalog/registry refs (mirror 0.27.0 release commit).
   - [ ] Verify new version strictly greater than `npm view @sentropic/cluster-mesh version`.
