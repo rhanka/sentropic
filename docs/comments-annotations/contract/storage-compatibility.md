@@ -75,12 +75,14 @@ As defined in `packages/cluster-mesh/src/storage/profiles.ts`, comments declares
 - **Module Admission Settings** (§11.3): 64 segments/body, 64 mentions/body, profile depth 8, 32 targets/annotation, 128 shapes/annotation. These declarations add no fields to frozen M1.
 - **Incompatibility Rule**: A smaller deployment limit must be advertised as incompatibility with this profile, not silently redefine it.
 - **Module Extension Operations** (§11.2, delivered on `module.services`): `prepareImportFragment`, `inspectPreparedImport`, `commitPreparedImport`, `prepareExportBoundary`, `continueExport`, `readExportFragments`, `recoverBatchReceipts`. The 24-method `CanonicalCommandStore` remains unchanged.
+- **Comments Listings** (CA0, `0.28.0`, delivered on `module.services`): `listByResource` over `by-resource`, `listThreadComments` over `by-thread`. Each authorizes `read` on the target before the query, then makes one authorized read per returned chain and returns module records.
 
 ### 4.3 Named Query Profiles (L3a §9.5)
-Three named projection queries are registered for module access:
+Four named projection queries are registered for module access:
 1. `by-resource`: Discussions and annotations filtered by complete resource tuple (`tenantId`, `workspaceId`, `namespace`, `kind`, `id`).
-2. `scope-chain-index`: Bounded enumeration of typed chain keys and current heads.
-3. `retained-headers`: Identity, revision link, and review/audit inspection without loading full payload bytes.
+2. `by-thread`: Comment chains of one thread filtered by the header links that carry its `threadId` (CA0, `0.28.0`).
+3. `scope-chain-index`: Bounded enumeration of typed chain keys and current heads.
+4. `retained-headers`: Identity, revision link, and review/audit inspection without loading full payload bytes.
 
 These queries return module query DTOs and do not substitute for frozen full-record DTOs.
 
