@@ -34,6 +34,7 @@ export const decideReceiptOutcome = (
 export interface PlatformIssueStores {
   readonly query: (text: string, values: unknown[]) => Promise<{ rows: Array<Record<string, string>> }>;
   readonly appendAudit: (event: { at: string; kind: string; actorId: string; subjectId: string; detail: string }) => Promise<void>;
+  readonly lockSubject: (subjectId: string) => Promise<void>;
   readonly findAccountByEmail: (email: string) => Promise<{ readonly userId: string; readonly accountStatus: string;
     readonly globalRole: string } | null>;
   readonly setAccountStatus: (userId: string, status: 'active', at: string) => Promise<unknown>;
@@ -147,17 +148,23 @@ export async function issuePlatformInvitation(stores: PlatformIssueStores,
   return { invitationId, status: 'queued', expiresAt };
 }
 
-/** Release A re-cut N24: approval at issue with guest demotion. A pending
- * verified address is approved as guest on the spot: status, role, approver
- * and subject revision advance together, one account.approved audit names
- * inviter, invitation and client, and the invitation records the account as
- * its consumer. Anything else — no account, unverified, disabled, already
- * active — is left untouched, and the 202 answer is identical either way. */
+/** Release A re-cut N24: approval at issue with guest demotion. In every row
+ * with an account, the invitation records it in `consumed_by` and keeps
+ * reading `queued`. A pending verified address is approved as guest on the
+ * spot: status, role, approver and subject revision advance together, with
+ * one account.approved audit naming inviter, invitation and client. Anything
+ * else — no account, unverified, disabled, already active — keeps its status
+ * and role, and the 202 answer is identical either way. The invitee is locked
+ * under its subject lock next to the inviter's. */
 export const approveInviteeAtIssue = async (stores: PlatformIssueStores, input: {
   readonly invitationId: string; readonly issuerSub: string; readonly clientId: string;
   readonly email: string; readonly nowMs: number }): Promise<void> => {
   const account = await stores.findAccountByEmail(input.email);
-  if (!account || account.accountStatus !== 'pending_admin_approval') return;
+  if (!account) return;
+  await stores.lockSubject(account.userId);
+  await stores.query(`UPDATE public.invite_offers SET consumed_by = $2 WHERE id = $1 AND state = 'queued'`,
+    [input.invitationId, account.userId]);
+  if (account.accountStatus !== 'pending_admin_approval') return;
   const profile = await stores.findProfile(account.userId);
   if (!profile || profile.emailVerified !== true) return;
   const now = new Date(input.nowMs).toISOString();
@@ -167,6 +174,4 @@ export const approveInviteeAtIssue = async (stores: PlatformIssueStores, input: 
   await stores.advanceRevision(account.userId, now);
   await stores.appendAudit({ at: now, kind: 'account.approved', actorId: input.issuerSub,
     subjectId: account.userId, detail: JSON.stringify({ invitation: input.invitationId, client: input.clientId }) });
-  await stores.query(`UPDATE public.invite_offers SET consumed_by = $2 WHERE id = $1 AND state = 'queued'`,
-    [input.invitationId, account.userId]);
 };
