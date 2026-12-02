@@ -98,6 +98,28 @@ describe('N11 platform dispatch', () => {
     expect(await codeOf(response)).toEqual({ status: 401, code: 'invalid_token' });
   });
 
+  it('RED: Cookie and Origin are refused before the scheme is read', async () => {
+    const response = await app.request(INVITE_URL,
+      { headers: { authorization: 'Token abc', cookie: 'session=abc' }, method: 'POST' });
+    expect(await codeOf(response)).toEqual({ status: 400, code: 'invalid_request' });
+  });
+
+  it('RED: dispatch 401s carry the guard message and WWW-Authenticate envelope', async () => {
+    const missing = await app.request(INVITE_URL, { method: 'POST' });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: { code: 'invalid_token',
+      message: 'Authorization header is required.' } });
+    expect(missing.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", error_description="Authorization header is required."');
+    const scheme = await app.request(INVITE_URL,
+      { headers: { authorization: 'Token abc' }, method: 'POST' });
+    expect(scheme.status).toBe(401);
+    expect(await scheme.json()).toEqual({ error: { code: 'invalid_token',
+      message: 'Unsupported authorization scheme.' } });
+    expect(scheme.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", error_description="Unsupported authorization scheme."');
+  });
+
   it('RED: garbage bearer and wrong audience are invalid tokens', async () => {
     const garbage = await app.request(INVITE_URL,
       { headers: { authorization: 'Bearer garbage' }, method: 'POST' });
