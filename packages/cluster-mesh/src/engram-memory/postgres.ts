@@ -386,7 +386,13 @@ export const createMemoryPostgresWorkflowStoreV1 = async (input: {
   readonly schemaName: string;
   readonly project: MemoryWorkflowProjector;
 }): Promise<MemoryWorkflowStoreHandle> => {
-  const provider = checkMemoryPostgresDriver(input?.driver);
+  // The live host pool itself, not the named provider: the store runs inside
+  // an already-qualified host composition, and the first CREATE TABLE proves
+  // the pool live. No fallback pool is ever selected.
+  const pool = input?.driver as { readonly transaction?: unknown } | null | undefined;
+  if (typeof pool !== 'object' || pool === null || typeof pool.transaction !== 'function') {
+    throw new MemoryHostDriverRequiredError('memory Postgres workflow store requires the live host pool');
+  }
   const schemaName = input?.schemaName;
   if (typeof schemaName !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(schemaName)) {
     throw new StorageInvalidCommandError('memory Postgres workflow store requires a valid schema name');
@@ -403,7 +409,7 @@ export const createMemoryPostgresWorkflowStoreV1 = async (input: {
     },
   });
   const transact = <T>(operation: (session: MemoryWorkflowStoreSession) => Promise<T>): Promise<T> =>
-    provider.pool.transaction({ isolation: 'serializable', readOnly: false, deadlineMs: 5000 }, (session) =>
+    (pool as InjectedPgDriver).transaction({ isolation: 'serializable', readOnly: false, deadlineMs: 5000 }, (session) =>
       operation(sessionFor(session)));
   await transact(async (session): Promise<void> => {
     await session.execute({
