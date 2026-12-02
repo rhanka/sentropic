@@ -66,7 +66,7 @@
   - [x] Add `l5-v2-binding-and-qualification.spec.ts` with the exact RED case «the four generic metamodel keys index by scope, lineage, template id, version, digest and record id across the four lineages»; capture RED evidence; commit.
 - [x] **Lot 2 — GREEN declarations**
   - [x] `manifest.ts`: `memory-binding-v2` contract version, key families, lineages, key formats, index, `memoryMetamodelContractManifest()`, pinned digest + check.
-  - [ ] `projection.ts`: `parseMemoryMetamodelRecordKey()` plus record acceptance with malformed-key refusal; v1 keys unchanged.
+  - [x] `projection.ts`: `parseMemoryMetamodelRecordKey()` plus record acceptance with malformed-key refusal; v1 keys unchanged.
   - [ ] Pin the v2 digest from compiler output; add the `metamodelContract` section to `contract-manifest.json`; add the GUARD cases to the spec.
 - [ ] **Lot 3 — Version and fixture**
   - [ ] Bump `cluster-mesh` `0.28.1` → `0.28.2` (`packages/cluster-mesh/package.json` + root `package-lock.json`).
