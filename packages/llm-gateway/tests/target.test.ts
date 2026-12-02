@@ -128,6 +128,39 @@ describe('launch-alias target-map', () => {
       model: 'mistral-medium-3.5',
     }]);
   });
+
+  it('routes the Mistral flash aliases to the Mistral provider with the right upstream ids', () => {
+    // Same no-table contract as the Vibe wire name: both flash aliases must
+    // resolve through the mesh re-export under the default (strict) resolver,
+    // never surface as unknown-model 404s.
+    const canonical = createCanonicalTargetResolver();
+    const candidates = createCanonicalTargetCandidatesResolver();
+    expect(canonical('glm-5.3-flash')).toEqual({
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'zai-glm-5-3-flash',
+    });
+    expect(canonical('deepseek-4.1-flash')).toEqual({
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'deepseek-v4-1-flash-1017',
+    });
+    expect(candidates('glm-5.3-flash')).toEqual([{
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'zai-glm-5-3-flash',
+    }]);
+    expect(candidates('deepseek-4.1-flash')).toEqual([{
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'deepseek-v4-1-flash-1017',
+    }]);
+    // The upstream wire ids stay provider-faithful targets.
+    expect(canonical('zai-glm-5-3-flash')).toEqual({
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'zai-glm-5-3-flash',
+    });
+    expect(canonical('deepseek-v4-1-flash-1017')).toEqual({
+      providerId: 'mistral', transportProviderId: 'mistral-vibe',
+      model: 'deepseek-v4-1-flash-1017',
+    });
+  });
 });
 
 describe('defineLaunchAliases', () => {
