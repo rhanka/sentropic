@@ -8,7 +8,7 @@ import { app } from '../../src/app';
 import { db } from '../../src/db/client';
 import { serviceClients } from '../../src/db/schema';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
-import { createSentropicOAuthOptions, resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
+import { getSentropicOAuthPorts, resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
 import { createCmTenant } from '../../src/services/identity/cm-tenancy';
 import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
@@ -122,7 +122,7 @@ describe('N21 invitation approval at creation', () => {
   });
 
   it('RED: the creation policy throws instead of falling back without a bound transaction', async () => {
-    const policy = createSentropicOAuthOptions().accountPolicy;
+    const policy = getSentropicOAuthPorts().accountPolicy;
     const email = `unbound-${RUN}@example.com`;
     const roleError = await policy.roleForNewUser({ email, isFirstUser: false }).catch((e) => e);
     expect(roleError).toBeInstanceOf(IdentityCustodyErrorV1);

@@ -8,7 +8,6 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { env, requiresOAuthProductionSecrets } from '../../config/env';
 import { DEVELOPMENT_SECRET_SEED, isProvisionedDeploymentSecret, resolveDeploymentSecret } from '../../config/deployment-secrets';
-import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 import { decideInviteAdmission } from '../../services/identity/cm-invite-admission';
 import { db } from '../../db/client';
 import { bindCmAppDatabase, withAppDatabaseMethods, type CmIdentityTransaction } from '../../services/identity/cm-transaction';
@@ -130,13 +129,9 @@ const createSentropicOAuthPorts = (source: NodePgDatabase = rootDb, boundPorts?:
       }
       // Release A re-cut N21: an open invitation from an entitled inviter
       // approves as guest. Without a bound creation transaction the decision
-      // cannot read, so the account stays ordinary (fail closed, never pool).
-      try {
-        if (await decideInviteAdmission({ email })) return 'guest';
-      } catch (error) {
-        if (!(error instanceof IdentityCustodyErrorV1)
-          || error.code !== 'identity_transaction_unbound') throw error;
-      }
+      // cannot read: the unbound error propagates and the creation rolls back
+      // (fail closed, never pool).
+      if (await decideInviteAdmission({ email })) return 'guest';
       return 'editor';
     },
     statusForNewUser: async ({ email, now }) => {
@@ -144,13 +139,8 @@ const createSentropicOAuthPorts = (source: NodePgDatabase = rootDb, boundPorts?:
       if (env.ADMIN_EMAIL && normalizedEmail === env.ADMIN_EMAIL.toLowerCase()) {
         return { accountStatus: 'active', approvalDueAt: null };
       }
-      try {
-        const admission = await decideInviteAdmission({ email });
-        if (admission) return { accountStatus: admission.accountStatus, approvalDueAt: admission.approvalDueAt };
-      } catch (error) {
-        if (!(error instanceof IdentityCustodyErrorV1)
-          || error.code !== 'identity_transaction_unbound') throw error;
-      }
+      const admission = await decideInviteAdmission({ email });
+      if (admission) return { accountStatus: admission.accountStatus, approvalDueAt: admission.approvalDueAt };
       return {
         accountStatus: 'pending_admin_approval',
         approvalDueAt: new Date(now.getTime() + 48 * 60 * 60 * 1000),

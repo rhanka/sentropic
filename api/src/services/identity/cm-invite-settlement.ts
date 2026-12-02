@@ -60,7 +60,12 @@ const settleInvitationsForNewUser = async (tx: IdentityTransactionV1<PoolClient>
     await tx.stores.audit.append({ at: now, kind: INVITE_AUDIT_KIND_DECLINED, actorId: row.issuerSub,
       subjectId: row.offerId, detail: JSON.stringify({ client: row.clientId }) });
   }
-  if (user.accountStatus !== 'active') return;
+  // Opposite disagreement: a pending account with an entitled invitation
+  // remaining means the policy did not come from the locked rows either.
+  if (user.accountStatus !== 'active') {
+    if (remaining.length > 0) throw new IdentityCustodyErrorV1('identity_record_conflict');
+    return;
+  }
   const earliest = [...remaining].sort((a, b) => a.enqueuedAtMs - b.enqueuedAtMs)[0];
   if (!earliest) return;
   const profile = await tx.custody.profiles.find(userId);
