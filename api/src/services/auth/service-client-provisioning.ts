@@ -12,6 +12,7 @@ export const KNOWN_SERVICE_CLIENT_SCOPES: readonly string[] = Object.freeze([
   'remote.sessions.revoke', // remote session revocation
   'github-app:broker', // GitHub App broker mount
   'artifacts:builder', // artifact builder mount
+  'invitations:issue', // platform invitation issue (Pages server)
   'service:ops-job-failure-ingest', // ops job-failure ingest route (notify L1)
 ]);
 

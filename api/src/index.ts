@@ -7,6 +7,7 @@ import { db, pool } from './db/client';
 import { objectLocks } from './db/schema';
 import { purgeExpiredAuthData } from './services/challenge-purge';
 import { drainCmRevocations } from './services/identity/cm-revocation-worker';
+import { runInviteDeliveryTick } from './services/identity/cm-invite-delivery';
 import { runChatTracePurge } from './services/chat-trace-sweep';
 import { runQueueReaperSweep } from './services/queue-reaper-sweep';
 import { loadReservationReaperConfig, runReservationReaperSweep, startReservationReaper } from './services/llm-metering/reservation-reaper';
@@ -223,6 +224,15 @@ if (process.env.NODE_ENV !== 'test') {
       logger.error({ err: error }, 'Identity revocation delivery failed');
     });
   }, 15 * 60 * 1000)); // every 15 minutes
+
+  // Invitation mail delivery (N18): up to 20 due jobs per tick, every 30 seconds.
+  trackSweep(setInterval(() => {
+    runInviteDeliveryTick().then(({ claimed, sent }) => {
+      if (claimed > 0) logger.info({ claimed, sent }, 'Invitation mail delivery tick');
+    }).catch((error) => {
+      logger.error({ err: error }, 'Invitation mail delivery failed');
+    });
+  }, 30 * 1000));
 
   // Chat trace purge (retention > 7 days). Run once at boot, then daily.
   try {

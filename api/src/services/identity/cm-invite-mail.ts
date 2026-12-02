@@ -14,6 +14,7 @@ export interface InviteMailInput {
   readonly entryUrl: string;
   readonly expiresAtMs: number;
   readonly locale?: InviteMailLocale;
+  readonly signal?: AbortSignal;
 }
 
 const escapeHtml = (value: string): string =>
@@ -26,7 +27,7 @@ export const formatInviteExpiry = (expiresAtMs: number): string => {
 };
 
 export async function sendInviteMail(input: InviteMailInput): Promise<void> {
-  const { to, inviterAddress, entryUrl, expiresAtMs, locale = 'fr' } = input;
+  const { to, inviterAddress, entryUrl, expiresAtMs, locale = 'fr', signal } = input;
   if (locale !== 'fr' && locale !== 'en') throw new Error('invalid_locale');
   if (to.length === 0 || inviterAddress.length === 0 || entryUrl.length === 0) {
     throw new Error('invalid_invite_mail');
@@ -46,6 +47,6 @@ export async function sendInviteMail(input: InviteMailInput): Promise<void> {
       html: `<p>Bonjour,</p><p><strong>${inviterHtml}</strong> vous invite sur Sentropic.</p><p>Ouvrir l'invitation : <a href="${urlHtml}">${urlHtml}</a></p><p>Créez votre compte, ou connectez-vous, avec cette adresse e-mail. Tant que l'invitation est valable, un compte créé avec cette adresse est approuvé dès sa création.</p><p>L'invitation expire le ${until}. La personne qui vous invite peut la retirer avant.</p><p>L'équipe Sentropic</p>`,
     };
   try {
-    await sendTransactionalEmail({ to, subject, text, html });
+    await sendTransactionalEmail({ to, subject, text, html, ...(signal ? { signal } : {}) });
   } catch { throw new Error('identity_mail_delivery_failed'); }
 }
