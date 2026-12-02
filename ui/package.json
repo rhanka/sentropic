@@ -64,7 +64,8 @@
     "dompurify": "$dompurify",
     "devalue": "^5.9.4",
     "katex": "^0.16.44",
-    "postcss-selector-parser": "^7.1.7"
+    "postcss-selector-parser": "^7.1.7",
+    "ws": "^8.23.0"
   },
   "dependencies": {
     "@lucide/svelte": "^0.562.0",
