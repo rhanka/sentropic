@@ -25,5 +25,5 @@ export { commentsImportBindingDigest, commentsAdmissibleManifestDigest } from '.
 export { COMMENTS_STORAGE_LIMITS } from './limits.js';
 export { COMMENTS_ADMISSION } from './admission.js';
 export type { CommentsRevisionRequest, CommentsRevisionRecord } from './command-contracts.js';
-export type { CommentsReadRequest } from './read-command.js';
+export type { CommentsListByResourceRequest, CommentsListThreadCommentsRequest, CommentsListingPage, CommentsReadRequest } from './read-command.js';
 export { createCanonicalCommentsRouter } from '../hono/comments-router.js';

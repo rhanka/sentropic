@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createClusterMeshModules, createClusterMeshRuntime, createClusterMeshPlugin } from '@sentropic/cluster-mesh';
 import { createCanonicalCommentsNamespaceModule } from '@sentropic/cluster-mesh/compose/comments';
-import { commandIdempotencyKey } from '@sentropic/comments';
+import { commandIdempotencyKey, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
+import { conformanceBody, conformanceProvenance, conformanceResource, conformanceTarget } from './installed-oracle.mjs';
 
 export const qualifyInstalledNamespace = async (host) => {
   const { module, scope, grant, capacity, root, bound } = host; let mismatch = false;
@@ -35,7 +36,32 @@ export const qualifyInstalledNamespace = async (host) => {
     assert.equal((await module.services.completePurge(result.intentId)).state, 'complete');
     await assert.rejects(module.store.getAnnotationHead(scope, 'http'), (error) => error.code === 'denied');
   });
+  // CA0 listings through the packed candidate: the module, the namespace
+  // composition and every import above resolve to the installed tarball (the
+  // qualify resolve hook rejects checkout-source resolution), never to the
+  // checkout. Seeds one thread plus one comment per page, then exercises both
+  // listings through the installed services and the namespace HTTP routes.
+  const listingTargetA = conformanceResource(scope, 'page-a');
+  const listingTargetB = conformanceResource(scope, 'page-b');
+  await module.withContext(grant, async () => {
+    const seed = (id, resource) => createThreadStructureRevision(null, { scope, threadId: id, trigger: 'initial-registration', primary: conformanceTarget(resource), annotationId: null, provenance: conformanceProvenance() }, capacity);
+    const seedA = seed('installed-t1', listingTargetA); const seedB = seed('installed-t2', listingTargetB);
+    await module.store.appendThreadStructureRevision(scope, 'installed-t1', seedA, { kind: 'creation', aggregateVersion: 0 });
+    await module.store.appendThreadStructureRevision(scope, 'installed-t2', seedB, { kind: 'creation', aggregateVersion: 0 });
+    const comment = (commentId, threadId, hash) => createCommentRevision(null, { scope, threadId, commentId, parentCommentId: null, structureRevision: { id: threadId, hash }, annotationPin: null, body: conformanceBody('installed reply'), provenance: conformanceProvenance() }, capacity);
+    await module.store.appendCommentRevision(scope, 'installed-c1', comment('installed-c1', 'installed-t1', seedA.hash), { kind: 'creation', aggregateVersion: 0 });
+    await module.store.appendCommentRevision(scope, 'installed-c2', comment('installed-c2', 'installed-t2', seedB.hash), { kind: 'creation', aggregateVersion: 0 });
+  });
+  const listedInstalled = await module.withContext(grant, () => module.services.listByResource({ scope, resource: listingTargetA }));
+  assert.equal(listedInstalled.records.length, 1);
+  assert.equal(listedInstalled.records[0].kind, 'thread-structure-revision');
+  const byResource = await app.request('/comments/threads/by-resource?namespace=conformance&kind=document&id=page-a');
+  assert.equal(byResource.status, 200);
+  assert.equal((await byResource.json()).records.length, 1);
+  const threadComments = await app.request('/comments/threads/installed-t2/comments');
+  assert.equal(threadComments.status, 200);
+  assert.equal((await threadComments.json()).records.length, 1);
   const retained = await host.retainedBytes();
   assert.ok(!retained.some((bytes) => bytes.includes('installed content')));
-  return { installedDiscovery: 'pass', fullRuntimeMount: 'pass', serverRegistration: 'pass', originalReplay: 'pass', forgedScopeAndLifecycle: 'pass', physicalErasure: 'pass' };
+  return { installedDiscovery: 'pass', fullRuntimeMount: 'pass', serverRegistration: 'pass', originalReplay: 'pass', forgedScopeAndLifecycle: 'pass', physicalErasure: 'pass', installedListings: 'pass' };
 };
