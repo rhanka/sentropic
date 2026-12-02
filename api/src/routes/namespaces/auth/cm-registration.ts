@@ -3,7 +3,6 @@ import { IdentityCustodyErrorV1 } from '@sentropic/cluster-mesh';
 import type { IdentityAuthHonoTransactionBindingV1 } from '@sentropic/cluster-mesh/identity/auth-hono';
 import { Hono, type Context } from 'hono';
 import type { CmIdentityTransaction } from '../../../services/identity/cm-transaction';
-import { provisionCmAuthWorkspace } from '../../../services/identity/cm-auth-workspace';
 import { refuseCmRegistration, runCmAuthHttp } from './cm-http';
 
 const required = () => ({ error: { code: 'email_verification_required',
@@ -48,7 +47,8 @@ function handlersFor(binding: IdentityAuthHonoTransactionBindingV1, tx: CmIdenti
           displayName: ports.accountPolicy.deriveDisplayName(email), ...status });
       }
       if (!user) return refuseCmRegistration();
-      await provisionCmAuthWorkspace(user.id, tx);
+      // Provisioning runs in the composed afterUserCreated hook (settle, then
+      // provision) inside users.create, so no second call happens here.
       return { userId: user.id };
     },
     resolveBeforePersist(input) {
