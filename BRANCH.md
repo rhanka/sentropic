@@ -100,4 +100,4 @@ Add two Mistral-API-served models to the llm-mesh catalog and gateway routing: G
   - [x] Full `make test-llm-mesh ENV=test-llm-mesh-flash` PASS (125 files / 2042 tests).
   - [x] Full `make test-llm-gateway ENV=test-llm-mesh-flash` PASS (89 files / 1474 tests).
   - [x] `make scope-check` PASS before each commit.
-  - [ ] Write `.tmp/llm-mesh-flash/REPORT.md` + `DONE` marker.
+  - [x] Write `.tmp/llm-mesh-flash/REPORT.md` + `DONE` marker.
