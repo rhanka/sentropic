@@ -7,6 +7,8 @@ import {
   STANDARD_ROUTE_DEFINITIONS,
   CANONICAL_TARGET_MAPPINGS,
   describeCanonicalTargetRoutes,
+  isExactModelTarget,
+  normalizeExactModelId,
   LAUNCH_ALIAS_TARGET_MAPPINGS,
   LAUNCH_ALIAS_ROUTE_MAPPINGS,
   resolveTargetCapabilitySource,
@@ -1045,6 +1047,24 @@ describe('Mistral-hosted flash models (GLM 5.3 Flash, DeepSeek 4.1 Flash)', () =
       expect(strictResolve(alias), alias).toEqual(target);
       expect(strictCandidates(alias), alias).toEqual([target]);
       expect(resolve(alias), alias).toEqual(target);
+    }
+  });
+
+  it('accepts effort suffixes on the glm flash alias exactly like the wire id', () => {
+    const target = { providerId: 'mistral', model: 'zai-glm-5-3-flash' };
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      expect(normalizeExactModelId(`glm-5.3-flash-${effort}`), effort).toBe('zai-glm-5-3-flash');
+      expect(normalizeExactModelId(`zai-glm-5-3-flash-${effort}`), effort).toBe('zai-glm-5-3-flash');
+      expect(isExactModelTarget(`glm-5.3-flash-${effort}`, target), effort).toBe(true);
+    }
+  });
+
+  it('accepts effort suffixes on the deepseek flash alias exactly like the wire id', () => {
+    const target = { providerId: 'mistral', model: 'deepseek-v4-1-flash-1017' };
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      expect(normalizeExactModelId(`deepseek-4.1-flash-${effort}`), effort).toBe('deepseek-v4-1-flash-1017');
+      expect(normalizeExactModelId(`deepseek-v4-1-flash-1017-${effort}`), effort).toBe('deepseek-v4-1-flash-1017');
+      expect(isExactModelTarget(`deepseek-4.1-flash-${effort}`, target), effort).toBe(true);
     }
   });
 
