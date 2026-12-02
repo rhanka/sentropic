@@ -21,7 +21,7 @@ import { readCommentsExportFragments, continueCommentsExport } from './export-pa
 import { COMMENTS_STORAGE_LIMITS, requireCommentsStorageLimits } from './limits.js';
 import { prepareCommentsAuthority } from './authority-projection.js';
 import { executeCommentsRevision } from './revision-command.js';
-import { executeCommentsRead, executeCommentsTargets } from './read-command.js';
+import { executeCommentsListByResource, executeCommentsRead, executeCommentsTargets } from './read-command.js';
 import { CommentsTransportError } from './transport-contracts.js';
 export { COMMENTS_CONTRACT_DIGEST } from './contract.js';
 export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
@@ -73,6 +73,10 @@ export const createCommentsPostgresRegistration = async (
           'comments.targets': {
             operation: 'read',
             execute: (input, context) => executeCommentsTargets(services, context, input),
+          },
+          'comments.listByResource': {
+            operation: 'read',
+            execute: (input, context) => executeCommentsListByResource(services, context, input),
           },
           'comments.import.prepare': {
             operation: 'write',
