@@ -165,6 +165,17 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
         // signature verification is row 20 (6A-S1b).
         const guardedTx: NeutralModuleTransaction = {
           ...moduleTx,
+          // Multi-gets return requested order (absent keys omitted); the
+          // backends compact in key order, an implementation detail the
+          // neutral layer does not leak to callers.
+          readRecords: async (kind, keys) => {
+            const rows = await moduleTx.readRecords(kind, keys);
+            const byKey = new Map(rows.map((row) => [row.key, row]));
+            return [...new Set(keys)].flatMap((key) => {
+              const row = byKey.get(key);
+              return row ? [row] : [];
+            });
+          },
           apply: async (unit) => {
             // Kernel records carry `bytes`; the neutral unit carries `value`.
             await assertMemoryTrackOverwrite(unit.records.map((record) => (
