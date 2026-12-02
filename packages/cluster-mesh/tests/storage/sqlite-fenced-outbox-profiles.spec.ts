@@ -11,6 +11,8 @@ import { describe, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
 import { isStorageModuleId } from '../../src/storage/contracts.js';
 import { CanonicalOwnershipError } from '../../src/storage/instance-ownership.js';
+import { StorageInvalidCommandError, UnsupportedProfileError } from '../../src/storage/errors.js';
+import type { ModuleDescriptor } from '../../src/storage/descriptor.js';
 import { grantFor } from './authority-corpus.js';
 
 const MODULES = ['session-db', 'engram-memory'] as const;
@@ -31,14 +33,21 @@ interface Row18Bound {
   journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number; eventId: string }[]; watermark: number }>;
   journalCheckpoint(consumer: string, expected: number, next: number, fence: unknown): Promise<void>;
   journalInspect(consumer: string): Promise<{ cursor: number; status: string; failedEvent: null; failedReason: null; lag: number }>;
+  journalMarkPoison(consumer: string, eventId: string, reason: string): Promise<void>;
   journalPause(consumer: string, fence: unknown): Promise<void>;
   journalRetry(consumer: string, expected: string | null, fence: unknown): Promise<void>;
   journalResync(consumer: string, fence: unknown): Promise<{ snapshotRoot: string; journalSeq: number }>;
   snapshotRead(token: string, after: number, limit: number): Promise<{ rows: readonly { kind: string; key: string }[]; watermark: number; next: number | null }>;
+  capability(profile: string): { profile: string; port: Record<string, (...args: unknown[]) => Promise<unknown>> };
+  beginStaged(input: unknown): Promise<unknown>;
+  commitStaged(input: unknown): Promise<unknown>;
+  declareCoverage(parent: string, child: string): Promise<unknown>;
+  configureLifecycle(policy: unknown): Promise<unknown>;
+  completePurge(intentId: string): Promise<unknown>;
 }
 
-const grant = (moduleId: string, token = `row18-${moduleId}`, scope = { tenantId: 'tenant-a', workspaceId: 'workspace-a' }) =>
-  grantFor({ moduleId, token, scope, operations: ['read', 'write', 'maintain'] });
+const grant = (moduleId: string, token = `row18-${moduleId}`, scope = { tenantId: 'tenant-a', workspaceId: 'workspace-a' }, principalId = 'user-1') =>
+  grantFor({ moduleId, token, scope, principalId, operations: ['read', 'write', 'maintain'] });
 
 // Raw node:sqlite child: no repo imports, so only OS-level SQLite exclusion
 // can let it in. Prints one JSON line; exit 0 claimed, 3 busy, 4 other error.
@@ -177,4 +186,105 @@ describe('SqliteKernel fenced writers, boundaries and outbox', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it('SqliteKernel refuses an extended module descriptor that names unregistered queries at construction', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-sqlite-row18-guard-'));
+    const kernels = new Map<string, SqliteKernel>();
+    const descriptor: ModuleDescriptor = {
+      contractVersion: 'row18-guard', contractDigest: 'row18-guard', schemaVersions: ['1'],
+      requiredProfiles: [], optionalProfiles: [], chainKinds: ['row18'], boundaries: [],
+      queryNames: ['row18-unregistered'], pageLimits: { maxRecords: 10, maxEncodedBytes: 4096 },
+    };
+    try {
+      for (const moduleId of MODULES) {
+        assert.throws(() => {
+          kernels.set(moduleId, createSqliteKernel({
+            path: join(dir, `${moduleId}.db`), moduleId, cursorSecret: 'row18-secret',
+            incarnation: `row18-${moduleId}`, descriptor,
+          }));
+        }, StorageInvalidCommandError, `${moduleId} refuses an unregistered descriptor query at construction`);
+      }
+    } finally {
+      for (const kernel of kernels.values()) {
+        try { kernel.close(); } catch { /* already closed */ }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('SqliteKernel rotates its fence lanes under ownership and rejects stale, foreign and undelivered checkpoints', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-sqlite-row18-fence-'));
+    const kernels = new Map<string, SqliteKernel>();
+    const scope = { tenantId: 'tenant-a', workspaceId: 'workspace-a' };
+    try {
+      for (const moduleId of MODULES) {
+        const kernel = createSqliteKernel({
+          path: join(dir, `${moduleId}.db`), moduleId, cursorSecret: 'row18-secret', incarnation: `row18-${moduleId}`,
+        });
+        kernels.set(moduleId, kernel);
+        assert.equal(typeof kernel.rotateFence, 'function', `${moduleId} exposes fence rotation`);
+        assert.equal(typeof kernel.recoverOperation, 'function', `${moduleId} exposes operation recovery`);
+        assert.equal(typeof kernel.recoveryEvidence, 'function', `${moduleId} exposes recovery evidence`);
+        const bound = kernel.bindNew(grant(moduleId)) as unknown as Row18Bound;
+        const fence = await bound.journalFence();
+        await bound.appendChain('b1', { id: 'e1', bytes: '{"n":1}', hash: 'hash-e-1' }, { kind: 'absent', allocation: '0' });
+        assert.equal((await bound.journalRead('c1', 0, 10)).watermark, 1);
+        kernel.rotateFence(scope, { fenceId: fence.fenceId, epoch: '2' });
+        await assert.rejects(bound.journalCheckpoint('c1', 0, 1, fence), /writer fence is not current for this owner/, `${moduleId} rejects the pre-rotation fence`);
+        const rotated = await bound.journalFence();
+        assert.equal(rotated.epoch, '2', 'rotation advances the journal lane epoch');
+        await bound.journalCheckpoint('c1', 0, 1, rotated);
+        const foreign = kernel.bindNew(grant(moduleId, `row18-${moduleId}-b`, scope, 'user-2')) as unknown as Row18Bound;
+        await assert.rejects(foreign.journalCheckpoint('c2', 0, 1, rotated), /journal fence binding mismatch/, `${moduleId} rejects a fence owned by another principal`);
+        await assert.rejects(bound.journalCheckpoint('c3', 0, 1, rotated), /checkpoint exceeds delivered running progress/, `${moduleId} rejects an undelivered checkpoint`);
+        await assert.rejects(bound.journalCheckpoint('c3', 7, 7, rotated), /checkpoint expectation changed/, `${moduleId} rejects a moved cursor expectation`);
+      }
+      const plain = createSqliteKernel({ path: join(dir, 'plain.db'), moduleId: 'engram-live', cursorSecret: 'row18-secret', incarnation: 'row18-plain' });
+      kernels.set('engram-live', plain);
+      const refusals = [
+        () => plain.provisionFence(scope, 'user-1', { fenceId: 'lane-explicit', epoch: '1' }),
+        () => plain.rotateFence(scope, { fenceId: 'lane-explicit', epoch: '2' }),
+      ];
+      for (const refusal of refusals) {
+        assert.throws(refusal, (error: unknown) => error instanceof UnsupportedProfileError && error.profile === 'fenced-writers-v1', 'a plain kernel refuses the fenced-writer surface');
+      }
+    } finally {
+      for (const kernel of kernels.values()) {
+        try { kernel.close(); } catch { /* already closed */ }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('SqliteKernel refuses the withheld staged, barrier and purge surfaces for extended modules', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-sqlite-row18-ports-'));
+    const kernels = new Map<string, SqliteKernel>();
+    const refused = (profile: string) => (error: unknown): boolean => {
+      assert.ok(error instanceof UnsupportedProfileError, `refusal is an UnsupportedProfileError: ${String(error)}`);
+      assert.equal((error as UnsupportedProfileError).profile, profile);
+      return true;
+    };
+    try {
+      for (const moduleId of MODULES) {
+        const kernel = createSqliteKernel({
+          path: join(dir, `${moduleId}.db`), moduleId, cursorSecret: 'row18-secret', incarnation: `row18-${moduleId}`,
+        });
+        kernels.set(moduleId, kernel);
+        const bound = kernel.bindNew(grant(moduleId)) as unknown as Row18Bound;
+        assert.throws(() => bound.capability('staged-units-v1'), refused('staged-units-v1'), `${moduleId} withholds the staged claim`);
+        const port = bound.capability('fenced-writers-v1').port;
+        await assert.rejects(port.commitStaged(undefined), refused('staged-units-v1'), `${moduleId} refuses staged commits through the fenced port`);
+        await assert.rejects(bound.beginStaged(undefined), refused('staged-units-v1'), `${moduleId} refuses staged attachment`);
+        await assert.rejects(bound.commitStaged(undefined), refused('staged-units-v1'), `${moduleId} refuses staged commits`);
+        await assert.rejects(bound.declareCoverage('row18-parent', 'row18-child'), refused('visibility-barriers-v1'), `${moduleId} refuses barrier coverage`);
+        await assert.rejects(bound.configureLifecycle(undefined), refused('purge-jobs-v1'), `${moduleId} refuses purge lifecycle configuration`);
+        await assert.rejects(bound.completePurge('row18-intent'), refused('purge-jobs-v1'), `${moduleId} refuses purge completion`);
+      }
+    } finally {
+      for (const kernel of kernels.values()) {
+        try { kernel.close(); } catch { /* already closed */ }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
