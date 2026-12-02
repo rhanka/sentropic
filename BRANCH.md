@@ -70,7 +70,7 @@
 - [ ] **Lot 2 — GREEN backends**
   - [x] `neutral-handle.ts`: dual-backend generalization (`backend: 'sqlite' | 'postgres'`, default `postgres`) with the pre-kernel track-overwrite guard on `apply`.
   - [x] `sqlite.ts`: SQLite record store, record port, neutral assembly wiring and `SqliteMemoryWorkflowStoreV1` over the row-18 `SqliteKernel` (track guard runs in the neutral handle).
-  - [ ] `postgres.ts`: track-control witness validation wrapping `validateMemoryPgEffects` (done), `PostgresMemoryWorkflowStoreV1` (next).
+  - [x] `postgres.ts`: track-control witness validation wrapping `validateMemoryPgEffects` and `PostgresMemoryWorkflowStoreV1`.
   - [x] `003-metamodel-records.sql` + registry entry: the additive `(scope_key, lineage, template_id, template_version, template_digest_sha256, record_id)` compound index.
 - [ ] **Lot 3 — Version and fixtures**
   - [ ] Bump `cluster-mesh` `0.28.2` → `0.28.3` (`packages/cluster-mesh/package.json` + root `package-lock.json` + `CHANGELOG.md`).
