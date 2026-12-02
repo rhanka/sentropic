@@ -29,6 +29,7 @@
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (guard extension, see Feedback Loop)
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (guard extension, see Feedback Loop)
+  - [x] `api/package-lock.json` (review finding 1, follows the cluster-mesh pin)
 - [x] **Forbidden Paths (must not change in this branch)**
   - `Makefile`
   - `docker-compose*.yml`
@@ -43,6 +44,7 @@
 ## Feedback Loop
 
 - [x] Guard extension (12 files at cap, conductor-authorized): the `0.28.2` version bump trips the selected packaging fixture tuple (`prepare-artifacts.spec.ts` rejects a pack-only bump for a release patch, row 18 precedent `BR90-EX10`/`5bdb019373`). The commissioning message authorizes refreshing it only through `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19` (PR #1111 method). Reason: keep the frozen-registry install consistent with the candidate. Impact: fixture lock bytes only. Rollback: `git checkout origin/main -- …/fixtures/selected/*`. No implementation file outside the row-19 list is needed; the RED spec itself needs nothing beyond Allowed.
+- [x] Review round 2, api lock sync: `make lock-api` follows the cluster-mesh `0.28.2` pin and also synced two workspace-link version headers that `origin/main`'s `api/package-lock.json` already drifts from its manifests (`../packages/llm-gateway` `0.26.0` → `0.26.1`, `../packages/llm-mesh` `0.38.11` → `0.38.13`; both manifests read the new values on `origin/main`). Reason: hand-reverting the two lines would be a hand-edited lock, which the commissioning message forbids; the target's own convergence wins (PR #1093 precedent: same sync for `auth-hono`/`mcp-platform` headers, CI green). Impact: three version lines in one allowed file; no `resolved`/`integrity` bytes touched. Rollback: `git checkout origin/main -- api/package-lock.json`.
 
 ## AI Flaky tests
 
@@ -79,3 +81,5 @@
   - [x] `make pack-cluster-mesh ENV=test-cluster-mesh` — PASS `@sentropic/cluster-mesh@0.28.2` sha256=9e32980f9127ca605e9f53867ef93bd7729a81b49b9dd3c305ee837997074401 (C6 guard green, declaration bytes unchanged)
   - [x] `make check-no-python ENV=test-cluster-mesh` — PASS (0 unexcused)
   - [x] Frozen v1 suites stay green: `contract-vectors.spec.ts` 17 passed, `registration.spec.ts` 9 passed, `binding-compatibility.spec.ts` 13 passed.
+- [x] **Lot 5 — Review round 2 (PR #1118, `pr1118-wonder`)**
+  - [x] Finding 1: `api/package-lock.json` follows the `0.28.2` pin through `make lock-api ENV=test-sj-row19` (PR #1111 precedent `09224adee6`); the target's own header sync is recorded in Feedback Loop.
