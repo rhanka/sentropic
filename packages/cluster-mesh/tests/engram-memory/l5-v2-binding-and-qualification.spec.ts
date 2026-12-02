@@ -4,13 +4,21 @@
 // (SQLite/Postgres round-trips, track-lineage overwrite refusal, crash
 // recovery) join this file in row 19b.
 
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
+  MEMORY_CONTRACT_DIGEST,
   MEMORY_LINEAGES,
   MEMORY_METAMODEL_CONTRACT_DIGEST,
   MEMORY_METAMODEL_KEY_FAMILIES,
+  checkMemoryMetamodelContractDigest,
+  memoryContractManifest,
+  memoryDescriptorDigest,
   memoryMetamodelContractManifest,
 } from '../../src/engram-memory/manifest.js';
+import { MEMORY_NEUTRAL_CONTRACT } from '../../src/engram-memory/neutral-contract.js';
+import { canonicalizeMemoryJcs } from '../../src/engram-memory/codec.js';
 import { parseMemoryMetamodelRecordKey, projectMemoryPgEffects } from '../../src/engram-memory/projection.js';
 import type { AtomicUnit, RecordWrite } from '../../src/storage/atomic.js';
 import type { PgProjectionContext, SqlStatement, SqlResult } from '../../src/storage/postgres/protocol.js';
@@ -77,9 +85,9 @@ describe('memory-binding-v2 declarations and qualification', () => {
     const keyFormats = manifest.keyFormats as readonly string[];
     expect(keyFormats).toHaveLength(4);
     for (const [index, format] of keyFormats.entries()) {
-      expect(JSON.parse(format.replaceAll('<', '"').replaceAll('>', '"')))
-        .toEqual([FAMILIES[index], '<lineage>', '<template_id>', '<template_version>',
-          '<template_digest_sha256>', '<record_id>']);
+      expect(JSON.parse(format.replaceAll('<', '').replaceAll('>', '')))
+        .toEqual([FAMILIES[index], 'lineage', 'template_id', 'template_version',
+          'template_digest_sha256', 'record_id']);
     }
     for (const family of FAMILIES) for (const lineage of LINEAGES) {
       const key = metamodelKey(family, lineage);
@@ -128,5 +136,50 @@ describe('memory-binding-v2 declarations and qualification', () => {
     expect(v1Harness.entries.map((entry) => [entry.entryKey, entry.scopeKey, entry.ordinal]))
       .toEqual([[v1Key, SCOPE_KEY, '0'], [outboxKey, SCOPE_KEY, '7']]);
     expect(MEMORY_METAMODEL_CONTRACT_DIGEST).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it('the emitted neutral declaration has no import closure, its digest equals neutral-asset-inventory.json, and the v1 semantic manifest agrees with the source descriptor', async () => {
+    const inventory = JSON.parse(await readFile(new URL('../../assets/storage/engram-memory/neutral-asset-inventory.json', import.meta.url), 'utf8')) as { asset: { declarationSha256: string }; declarationDesign: { closure: string } };
+    const source = await readFile(new URL('../../src/engram-memory/neutral-contract.ts', import.meta.url), 'utf8');
+    expect(!/^\s*(?:import|export\s+\*|export\s*\{.*\}\s*from)\b/m.test(source)).toBe(true);
+    expect(inventory.declarationDesign.closure).toContain('no imports');
+    expect(MEMORY_NEUTRAL_CONTRACT).toMatchObject({
+      declaration: 'contracts/engram-memory-neutral-contract-v1.d.ts',
+      contractVersion: 'memory-binding-v1', contractDigest: MEMORY_CONTRACT_DIGEST,
+    });
+    expect(inventory.asset.declarationSha256)
+      .toBe('5a8c13c51eb00b350fae0b271d5357f54bdb01c930d607f679372bebff773229');
+    const manifest = JSON.parse(await readFile(new URL('../../assets/storage/engram-memory/contract-manifest.json', import.meta.url), 'utf8')) as {
+      contractDigest: string; canonicalManifest: string; canonicalManifestSha256: string;
+      manifest: Record<string, unknown>;
+    };
+    expect(manifest.contractDigest).toBe(MEMORY_CONTRACT_DIGEST);
+    expect(manifest.canonicalManifest).toBe(canonicalizeMemoryJcs(memoryContractManifest()));
+    expect(manifest.manifest).toEqual(memoryContractManifest());
+    expect(createHash('sha256').update(manifest.canonicalManifest).digest('hex')).toBe(manifest.canonicalManifestSha256);
+  });
+
+  it('the metamodel semantic manifest agrees with contract-manifest.json and every section mutation changes the pinned digest', async () => {
+    const file = JSON.parse(await readFile(new URL('../../assets/storage/engram-memory/contract-manifest.json', import.meta.url), 'utf8')) as {
+      metamodelContract: { contractVersion: string; domain: string; contractDigest: string;
+        canonicalManifest: string; canonicalManifestSha256: string; manifest: Record<string, unknown> };
+    };
+    expect(file.metamodelContract.contractVersion).toBe('memory-binding-v2');
+    expect(file.metamodelContract.domain).toBe('graphify-memory/l3a-module-descriptor/v1');
+    expect(file.metamodelContract.manifest).toEqual(memoryMetamodelContractManifest());
+    expect(file.metamodelContract.canonicalManifest).toBe(canonicalizeMemoryJcs(memoryMetamodelContractManifest()));
+    expect(createHash('sha256').update(file.metamodelContract.canonicalManifest).digest('hex'))
+      .toBe(file.metamodelContract.canonicalManifestSha256);
+    expect(file.metamodelContract.contractDigest).toBe(MEMORY_METAMODEL_CONTRACT_DIGEST);
+    expect(memoryDescriptorDigest(memoryMetamodelContractManifest())).toBe(MEMORY_METAMODEL_CONTRACT_DIGEST);
+    expect(() => checkMemoryMetamodelContractDigest()).not.toThrow();
+    for (const section of ['lineages', 'keyFamilies', 'keyFormats', 'index'] as const) {
+      const mutated = memoryMetamodelContractManifest();
+      (mutated[section] as unknown[]).push(`mutated-${section}`);
+      expect(memoryDescriptorDigest(mutated)).not.toBe(MEMORY_METAMODEL_CONTRACT_DIGEST);
+    }
+    const version = memoryMetamodelContractManifest();
+    version.contractVersion = 'memory-binding-v3';
+    expect(memoryDescriptorDigest(version)).not.toBe(MEMORY_METAMODEL_CONTRACT_DIGEST);
   });
 });
