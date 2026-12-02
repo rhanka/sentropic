@@ -228,3 +228,58 @@ export const MEMORY_DESCRIPTOR: ModuleDescriptor = (() => {
     pageLimits: Object.freeze({ maxRecords: 2000, maxEncodedBytes: 1048576 }),
   });
 })();
+
+// memory-binding-v2 metamodel declarations (6A-S1a-1): the four generic key
+// families indexed by scope, lineage, template id, version, digest and record
+// id across the four lineages. Purely additive: the v1 binding above and the
+// C6 bytes stay frozen. The digest rule is the descriptor rule.
+export const MEMORY_METAMODEL_CONTRACT_VERSION = 'memory-binding-v2' as const;
+
+/** Pinned metamodel contract digest, from compiler output. Never recomputed silently. */
+export const MEMORY_METAMODEL_CONTRACT_DIGEST = 'sha256:e74735e994770c3c1ffa90ad41be594a1b2417ba63c50c005e476ea78587f9fb' as const;
+
+export const MEMORY_METAMODEL_KEY_FAMILIES = Object.freeze([
+  'memory-metamodel-node-v1',
+  'memory-metamodel-edge-v1',
+  'memory-ontology-template-v1',
+  'memory-control-verdict-v1',
+]);
+
+export const MEMORY_LINEAGES = Object.freeze(['archi', 'h2a', 'track', 'engram']);
+
+export const MEMORY_METAMODEL_KEY_FORMATS: readonly string[] = Object.freeze([
+  '["memory-metamodel-node-v1","<lineage>","<template_id>","<template_version>","<template_digest_sha256>","<record_id>"]',
+  '["memory-metamodel-edge-v1","<lineage>","<template_id>","<template_version>","<template_digest_sha256>","<record_id>"]',
+  '["memory-ontology-template-v1","<lineage>","<template_id>","<template_version>","<template_digest_sha256>","<record_id>"]',
+  '["memory-control-verdict-v1","<lineage>","<template_id>","<template_version>","<template_digest_sha256>","<record_id>"]',
+]);
+
+export const MEMORY_METAMODEL_INDEX = Object.freeze([
+  'scope_key', 'lineage', 'template_id', 'template_version', 'template_digest_sha256', 'record_id',
+]);
+
+/**
+ * The metamodel key manifest covered by the v2 contract digest. Exported so
+ * every section gets its own digest-mutation test, mirroring the v1 pattern.
+ */
+export const memoryMetamodelContractManifest = (): Record<string, unknown> => ({
+  contractVersion: MEMORY_METAMODEL_CONTRACT_VERSION,
+  lineages: [...MEMORY_LINEAGES],
+  keyFamilies: [...MEMORY_METAMODEL_KEY_FAMILIES],
+  keyFormats: [...MEMORY_METAMODEL_KEY_FORMATS],
+  index: [...MEMORY_METAMODEL_INDEX],
+});
+
+/**
+ * Deterministic generator/check: recompute the pinned literal from the
+ * manifest. Production never silently accepts changed bytes by recomputing
+ * a new identity on import.
+ */
+export const checkMemoryMetamodelContractDigest = (
+  manifest: Record<string, unknown> = memoryMetamodelContractManifest(),
+): void => {
+  const recomputed = descriptorDigest(manifest);
+  if (recomputed !== MEMORY_METAMODEL_CONTRACT_DIGEST) {
+    throw new Error(`Memory metamodel contract digest mismatch: expected ${MEMORY_METAMODEL_CONTRACT_DIGEST}, computed ${recomputed}`);
+  }
+};
