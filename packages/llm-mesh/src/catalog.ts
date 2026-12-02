@@ -760,6 +760,36 @@ export const modelProfiles = [
       },
     },
   },
+  // Z.ai GLM 5.3 Flash hosted by Mistral (owner request 2026-12-01): fast
+  // tier of the GLM 5.3 family on the same Mistral API wire. No model card
+  // verified at declaration time: context window, max output and the effort
+  // ladder stay unknown (omitted), so requested efforts pass through
+  // unclamped. Structured Outputs + Function Calling per the Mistral API;
+  // same `mistral-vibe` account transport as the native fleet or a direct
+  // MISTRAL_API_KEY. Stable alias `glm-5.3-flash` (routing-targets.ts).
+  {
+    providerId: 'mistral',
+    modelId: 'zai-glm-5-3-flash',
+    label: 'GLM 5.3 Flash (Mistral)',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured'],
+    capabilities: modelCapabilities('mistral', 'advanced'),
+  },
+  // DeepSeek 4.1 Flash hosted by Mistral (owner request 2026-12-01): fast
+  // reasoning model served on the Mistral API wire under
+  // `deepseek-v4-1-flash-1017`. No model card verified at declaration
+  // time: context window, max output and the effort ladder stay unknown
+  // (omitted). Structured Outputs + Function Calling per the Mistral API;
+  // same `mistral-vibe` account transport as the native fleet or a direct
+  // MISTRAL_API_KEY. Stable alias `deepseek-4.1-flash` (routing-targets.ts).
+  {
+    providerId: 'mistral',
+    modelId: 'deepseek-v4-1-flash-1017',
+    label: 'DeepSeek 4.1 Flash (Mistral)',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured'],
+    capabilities: modelCapabilities('mistral', 'advanced'),
+  },
   {
     providerId: 'cohere',
     modelId: 'command-a-03-2025',

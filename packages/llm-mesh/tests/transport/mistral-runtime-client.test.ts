@@ -476,4 +476,92 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
       model: modelId, reasoning_effort: expected,
     });
   });
+
+  // GLM 5.3 Flash and DeepSeek 4.1 Flash (Mistral-hosted): no documented
+  // effort ladder, so a declared supportedEfforts stays absent and the
+  // requested effort passes through unclamped.
+  it.each([
+    ['zai-glm-5-3-flash', 'medium'],
+    ['zai-glm-5-3-flash', 'xhigh'],
+    ['deepseek-v4-1-flash-1017', 'medium'],
+    ['deepseek-v4-1-flash-1017', 'xhigh'],
+  ] as const)('passes the %s effort %s through verbatim (unknown ladder)', async (modelId, effort) => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({
+      id: 'resp-flash-eff', choices: [{ message: { content: 'ok' } }],
+    }), { status: 200 }));
+    await new MistralRuntimeClient({ fetch: fetchFn }).generate({
+      ...request, modelId, reasoning: { effort },
+    }, auth);
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1].body))).toMatchObject({
+      model: modelId, reasoning_effort: effort,
+    });
+  });
+
+  it.each([
+    'zai-glm-5-3-flash',
+    'deepseek-v4-1-flash-1017',
+  ] as const)('shapes %s generate requests with verbatim model, OpenAI tools and reasoning_effort', async (modelId) => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({
+      id: 'resp-flash', choices: [{ message: { content: 'hi' }, finish_reason: 'stop' }],
+    }), { status: 200 }));
+    const client = new MistralRuntimeClient({ fetch: fetchFn });
+
+    await client.generate({
+      ...request,
+      modelId,
+      tools: [{ type: 'function', name: 'get_time', description: 'Get time', inputSchema: { type: 'object' } }],
+      toolChoice: { type: 'tool', name: 'get_time' },
+      reasoning: { effort: 'high' },
+    }, auth);
+
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe('https://api.mistral.ai/v1/chat/completions');
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({
+      model: modelId,
+      reasoning_effort: 'high',
+      tools: [{
+        type: 'function',
+        function: { name: 'get_time', description: 'Get time', parameters: { type: 'object' } },
+      }],
+      tool_choice: { type: 'function', function: { name: 'get_time' } },
+    });
+    expect(body).not.toHaveProperty('stream');
+  });
+
+  it.each([
+    'zai-glm-5-3-flash',
+    'deepseek-v4-1-flash-1017',
+  ] as const)('sets stream:true on the wire when streaming %s', async (modelId) => {
+    const chunks = [
+      { choices: [{ delta: { content: 'he' }, finish_reason: null, index: 0 }], object: 'chat.completion.chunk' },
+      { choices: [{ delta: {}, finish_reason: 'stop', index: 0 }], object: 'chat.completion.chunk',
+        usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } },
+    ];
+    const fetchFn = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        const encoder = new TextEncoder();
+        for (const chunk of chunks) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+        }
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const client = new MistralRuntimeClient({ fetch: fetchFn });
+
+    const events: unknown[] = [];
+    for await (const event of await client.stream({ ...request, modelId }, auth)) {
+      events.push(event);
+    }
+
+    const [, init] = fetchFn.mock.calls[0]!;
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ model: modelId, stream: true });
+    expect(events.filter((event) => (event as { type: string }).type === 'content_delta'))
+      .toEqual([{ type: 'content_delta', data: { delta: 'he' } }]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'done',
+      data: { usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } },
+    });
+  });
 });
