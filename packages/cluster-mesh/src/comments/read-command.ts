@@ -8,7 +8,7 @@ import type {
 } from '@sentropic/comments';
 import type { PgInstalledContext } from '../storage/postgres/installed-contracts.js';
 import type { CommentsServiceOptions } from './lifecycle-contracts.js';
-import { authorizeComments } from './authority.js';
+import { assertCommentsAuthority, authorizeComments } from './authority.js';
 import { chainIdentity, decodeRecord, invalid, sameScope } from './storage-schema.js';
 import { readCommentsAuthorityTargets } from './authority-projection.js';
 import { commentsRecordResources } from './export-readers.js';
@@ -60,7 +60,7 @@ export interface CommentsListingPage {
   readonly records: readonly CanonicalChainRecord[];
   readonly nextCursor: string | null;
 }
-type ListedHeader = { readonly chainId: string; readonly selection: CanonicalReadSelection };
+type ListedHeader = { readonly chainId: string; readonly selection: CanonicalReadSelection; readonly availability: string };
 const listingBounds = (page: CanonicalPageRequest | undefined) => {
   const limit = page?.limit ?? 50;
   const cursor = page?.cursor ?? null;
@@ -75,19 +75,27 @@ const readListedChains = async (
 ): Promise<CanonicalChainRecord[]> => {
   const records: CanonicalChainRecord[] = [];
   for (const header of headers) {
+    if (header.availability !== 'available') continue;
     const metadata = await context.headMetadata(header.chainId);
     if (!metadata) continue;
     const targets = await readCommentsAuthorityTargets(context, header.selection, metadata.head);
     try {
-      await authorizeComments(options, context, 'read', targets);
+      await assertCommentsAuthority(options, context.grant, 'read', targets);
     } catch (error) {
       if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
       continue;
     }
-    const head = await context.head(header.chainId);
-    const record = head ? decodeRecord(head.bytes, head.hash) : null;
+    let record: CanonicalChainRecord | null;
+    try {
+      const head = await context.head(header.chainId);
+      record = head ? decodeRecord(head.bytes, head.hash) : null;
+      if (record) assertCommentsReadAudience(context.grant.principalId, record);
+    } catch (error) {
+      if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
+      continue;
+    }
     if (!record) continue;
-    assertCommentsReadAudience(context.grant.principalId, record);
+    context.revalidate(() => assertCommentsAuthority(options, context.grant, 'read', targets));
     records.push(record);
   }
   return records;
