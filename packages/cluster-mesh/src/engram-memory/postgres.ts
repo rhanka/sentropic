@@ -417,7 +417,7 @@ export const createMemoryPostgresWorkflowStoreV1 = async (input: {
   await transact(async (session): Promise<void> => {
     await session.execute({
       text: `CREATE TABLE IF NOT EXISTS ${reservationsTable}(ref text PRIMARY KEY, lookup_key text UNIQUE NOT NULL, entry text NOT NULL);` +
-        `CREATE TABLE IF NOT EXISTS ${confirmationsTable}(confirmation_ref text PRIMARY KEY, reservation_ref text NOT NULL, session_id text NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS ${confirmationsTable}(confirmation_ref text PRIMARY KEY, reservation_ref text NOT NULL, session_binding text NOT NULL)`,
       values: [],
     });
   });
