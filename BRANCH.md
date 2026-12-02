@@ -62,10 +62,10 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify branch `feat/sj-row19-binding-v2-declarations` and clean tree; read plan row 19, `S6A:747`, commissioning rules, row 18 precedent.
   - [x] Confirm the 10 allowed paths, the 2-file fixture guard extension, and the version rule (npm `0.28.1` → `0.28.2`).
-- [ ] **Lot 1 — RED**
-  - [ ] Add `l5-v2-binding-and-qualification.spec.ts` with the exact RED case «the four generic metamodel keys index by scope, lineage, template id, version, digest and record id across the four lineages»; capture RED evidence; commit.
-- [ ] **Lot 2 — GREEN declarations**
-  - [ ] `manifest.ts`: `memory-binding-v2` contract version, key families, lineages, key formats, index, `memoryMetamodelContractManifest()`, pinned digest + check.
+- [x] **Lot 1 — RED**
+  - [x] Add `l5-v2-binding-and-qualification.spec.ts` with the exact RED case «the four generic metamodel keys index by scope, lineage, template id, version, digest and record id across the four lineages»; capture RED evidence; commit.
+- [x] **Lot 2 — GREEN declarations**
+  - [x] `manifest.ts`: `memory-binding-v2` contract version, key families, lineages, key formats, index, `memoryMetamodelContractManifest()`, pinned digest + check.
   - [ ] `projection.ts`: `parseMemoryMetamodelRecordKey()` plus record acceptance with malformed-key refusal; v1 keys unchanged.
   - [ ] Pin the v2 digest from compiler output; add the `metamodelContract` section to `contract-manifest.json`; add the GUARD cases to the spec.
 - [ ] **Lot 3 — Version and fixture**
