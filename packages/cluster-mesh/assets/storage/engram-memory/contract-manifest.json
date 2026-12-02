@@ -153,5 +153,41 @@
       ]
     }
   },
-  "canonicalManifestSha256": "55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759"
+  "canonicalManifestSha256": "55f8d4572db7100e4dba0a135331cdeb1186458711f0c7202e5f0cd93a6dc759",
+  "metamodelContract": {
+    "contractVersion": "memory-binding-v2",
+    "domain": "graphify-memory/l3a-module-descriptor/v1",
+    "contractDigest": "sha256:e74735e994770c3c1ffa90ad41be594a1b2417ba63c50c005e476ea78587f9fb",
+    "canonicalManifest": "{\"contractVersion\":\"memory-binding-v2\",\"index\":[\"scope_key\",\"lineage\",\"template_id\",\"template_version\",\"template_digest_sha256\",\"record_id\"],\"keyFamilies\":[\"memory-metamodel-node-v1\",\"memory-metamodel-edge-v1\",\"memory-ontology-template-v1\",\"memory-control-verdict-v1\"],\"keyFormats\":[\"[\\\"memory-metamodel-node-v1\\\",\\\"<lineage>\\\",\\\"<template_id>\\\",\\\"<template_version>\\\",\\\"<template_digest_sha256>\\\",\\\"<record_id>\\\"]\",\"[\\\"memory-metamodel-edge-v1\\\",\\\"<lineage>\\\",\\\"<template_id>\\\",\\\"<template_version>\\\",\\\"<template_digest_sha256>\\\",\\\"<record_id>\\\"]\",\"[\\\"memory-ontology-template-v1\\\",\\\"<lineage>\\\",\\\"<template_id>\\\",\\\"<template_version>\\\",\\\"<template_digest_sha256>\\\",\\\"<record_id>\\\"]\",\"[\\\"memory-control-verdict-v1\\\",\\\"<lineage>\\\",\\\"<template_id>\\\",\\\"<template_version>\\\",\\\"<template_digest_sha256>\\\",\\\"<record_id>\\\"]\"],\"lineages\":[\"archi\",\"h2a\",\"track\",\"engram\"]}",
+    "canonicalManifestSha256": "519af19e61c93fd6d95ade37d3b7b231560e37212d265316b804ad3b9c45a9ae",
+    "manifest": {
+      "contractVersion": "memory-binding-v2",
+      "lineages": [
+        "archi",
+        "h2a",
+        "track",
+        "engram"
+      ],
+      "keyFamilies": [
+        "memory-metamodel-node-v1",
+        "memory-metamodel-edge-v1",
+        "memory-ontology-template-v1",
+        "memory-control-verdict-v1"
+      ],
+      "keyFormats": [
+        "[\"memory-metamodel-node-v1\",\"<lineage>\",\"<template_id>\",\"<template_version>\",\"<template_digest_sha256>\",\"<record_id>\"]",
+        "[\"memory-metamodel-edge-v1\",\"<lineage>\",\"<template_id>\",\"<template_version>\",\"<template_digest_sha256>\",\"<record_id>\"]",
+        "[\"memory-ontology-template-v1\",\"<lineage>\",\"<template_id>\",\"<template_version>\",\"<template_digest_sha256>\",\"<record_id>\"]",
+        "[\"memory-control-verdict-v1\",\"<lineage>\",\"<template_id>\",\"<template_version>\",\"<template_digest_sha256>\",\"<record_id>\"]"
+      ],
+      "index": [
+        "scope_key",
+        "lineage",
+        "template_id",
+        "template_version",
+        "template_digest_sha256",
+        "record_id"
+      ]
+    }
+  }
 }

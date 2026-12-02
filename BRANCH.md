@@ -67,7 +67,7 @@
 - [x] **Lot 2 — GREEN declarations**
   - [x] `manifest.ts`: `memory-binding-v2` contract version, key families, lineages, key formats, index, `memoryMetamodelContractManifest()`, pinned digest + check.
   - [x] `projection.ts`: `parseMemoryMetamodelRecordKey()` plus record acceptance with malformed-key refusal; v1 keys unchanged.
-  - [ ] Pin the v2 digest from compiler output; add the `metamodelContract` section to `contract-manifest.json`; add the GUARD cases to the spec.
+  - [x] Pin the v2 digest from compiler output; add the `metamodelContract` section to `contract-manifest.json`; add the GUARD cases to the spec.
 - [ ] **Lot 3 — Version and fixture**
   - [ ] Bump `cluster-mesh` `0.28.1` → `0.28.2` (`packages/cluster-mesh/package.json` + root `package-lock.json`).
   - [ ] Refresh the selected packaging fixture through `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19`.
