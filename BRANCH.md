@@ -16,11 +16,12 @@
 
 - [x] **Allowed Paths (implementation scope)**
   - [x] `packages/cluster-mesh/assets/storage/postgres/engram-memory/003-metamodel-records.sql` (new)
-  - [x] `packages/cluster-mesh/assets/storage/postgres/engram-memory/manifest.json` (migration registry entry for 003; required inventory companion of the new asset — `loadPgAssets` reads it)
+  - [x] `packages/cluster-mesh/assets/storage/postgres/engram-memory/manifest.json` (BR19b-EX1: one additive registry entry for 003; required inventory companion of the new asset — `loadPgAssets` reads it)
   - [x] `packages/cluster-mesh/src/engram-memory/neutral-handle.ts`
   - [x] `packages/cluster-mesh/src/engram-memory/sqlite.ts`
   - [x] `packages/cluster-mesh/src/engram-memory/postgres.ts`
   - [x] `packages/cluster-mesh/tests/engram-memory/l5-v2-binding-and-qualification.spec.ts`
+  - [x] `packages/cluster-mesh/tests/engram-memory/postgres-registration.spec.ts` (BR19b-EX2: only the two tail lines 12 and 18 move to 003)
   - [x] `packages/cluster-mesh/package.json`
   - [x] `package-lock.json`
   - [x] `BRANCH.md`
@@ -43,7 +44,8 @@
 ## Feedback Loop
 
 - [x] Version rule exception (`0.28.3`): this row changes `packages/cluster-mesh/src/**`, so the published-package version check requires a bump from `0.28.2`. The plan row lists only the eight implementation files; the changelog, API lock and packaging fixture are the version companions, authorized by the commissioning message as the PR #1118 pattern (a named exception of the version rule, declared from the first commit). Reason: keep the hosted check, the API lock and the frozen-registry fixture install consistent with the candidate. Impact: version bytes only, no sources. Rollback: `git checkout origin/main -- packages/cluster-mesh/CHANGELOG.md api/package-lock.json packages/cluster-mesh/tests/packaging/fixtures/selected/*` together with the version commit.
-- [x] Migration registry (`assets/storage/postgres/engram-memory/manifest.json`): the plan row names the new asset `003-metamodel-records.sql`; `loadPgAssets({ memory: true })` loads memory migrations only through this registry, so the required persistent companion of the new asset is its registry entry (order 3, checksum from the file bytes). Impact: 13 registry lines. Rollback: revert with the migration commit.
+- [x] BR19b-EX1 — Migration registry (`assets/storage/postgres/engram-memory/manifest.json`): the plan row names the new asset `003-metamodel-records.sql`; `loadPgAssets({ memory: true })` loads memory migrations only through this registry, so the required persistent companion of the new asset is its registry entry. Rationale: without the entry the pg lane never applies 003. Impact: one additive entry (order 3, `fromVersion` 2 to `toVersion` 3, `requires` 002, checksum computed from the file by the repo tooling or a make target, never typed by hand); no other file. Rollback: revert with the migration commit.
+- [x] BR19b-EX2 — Frozen registration tail (`packages/cluster-mesh/tests/engram-memory/postgres-registration.spec.ts`): the frozen registration suite pins the 002 tail and breaks the moment 003 lands. Rationale: any new migration moves `assets.at(-1)`, no design alternative avoids it. Impact: only the two tail lines (12 and 18) move to 003; no other line. Rollback: revert with the migration commit.
 
 ## AI Flaky tests
 
