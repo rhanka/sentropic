@@ -70,7 +70,8 @@
   - [x] Pin the v2 digest from compiler output; add the `metamodelContract` section to `contract-manifest.json`; add the GUARD cases to the spec.
 - [x] **Lot 3 — Version and fixture**
   - [x] Bump `cluster-mesh` `0.28.1` → `0.28.2` (`packages/cluster-mesh/package.json` + root `package-lock.json`).
-  - [ ] Refresh the selected packaging fixture through `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19`.
+  - [x] Refresh the selected packaging fixture through `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-sj-row19`.
+  - [x] Fixture recovery (row 18 precedent): the first refresh hit the known `mcp-platform` EINTEGRITY (`X+N15z` vs `0ZNXR`); rebuilt the sibling fresh with `make build-mcp-platform ENV=test-cluster-mesh` and re-ran the refresh — no hand-edited hashes.
 - [ ] **Lot 4 — Gate**
   - [ ] `make scope-check ENV=test-cluster-mesh`
   - [ ] `make test-cluster-mesh SCOPE="tests/engram-memory/l5-v2-binding-and-qualification.spec.ts" ENV=test-cluster-mesh`
