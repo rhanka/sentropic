@@ -10,7 +10,9 @@ import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
 import { resolveOAuthServiceIssuer } from '../../src/routes/auth/oauth';
 import { bindCmServiceClientTenant } from '../../src/services/identity/cm-service-clients';
 import { createCmTenant } from '../../src/services/identity/cm-tenancy';
-import { runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
+import { pool } from '../../src/db/client';
+import { CmConcurrentWriteRetry, runCmIdentityWrite } from '../../src/services/identity/cm-transaction';
+import { reserveInviteQuota } from '../../src/services/identity/cm-invite-quotas';
 import { cleanupTestUser, createTestUser } from '../utils/auth-helper';
 import { cmQuery, cmTable } from '../utils/cm-identity-test-store';
 
@@ -113,6 +115,40 @@ describe('N15 platform quotas', () => {
     }
     const refused = await post(token, bodyFor(second, addr('shared-target')), randomUUID());
     expect(refused.status).toBe(429);
+  });
+
+  it('RED: overlapping first touches of one quota scope both count on real Postgres', async () => {
+    const nowMs = Date.now();
+    const hour = Math.floor(nowMs / 3_600_000) * 3_600_000;
+    const scope = `race-first-touch-${RUN}:${hour}`;
+    await cmQuery(`DELETE FROM public.invite_limits WHERE scope_key = $1`, [scope]);
+    // Two serializable transactions opened up front: both snapshots predate
+    // both inserts, so the loser's first-touch INSERT always collides on real
+    // Postgres, whatever the scheduling. The winner stays uncommitted while
+    // the loser runs, which also proves the loser never sees a half row.
+    const first = await pool.connect();
+    const second = await pool.connect();
+    try {
+      await first.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+      await second.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+      const reserve = (client: typeof first) => reserveInviteQuota(
+        (text: string, values: unknown[]) => client.query(text, values),
+        scope, hour, hour + 3_600_000, 10, nowMs);
+      await reserve(first);
+      const loser = reserve(second).then(() => 'ok', (error) => error);
+      await first.query('COMMIT');
+      const outcome = await loser;
+      expect(outcome).toBeInstanceOf(CmConcurrentWriteRetry);
+      await second.query('ROLLBACK');
+      await second.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+      await reserve(second);
+      await second.query('COMMIT');
+    } finally {
+      first.release();
+      second.release();
+    }
+    expect((await cmQuery<{ count: number }>(
+      `SELECT count FROM public.invite_limits WHERE scope_key = $1`, [scope]))[0]?.count).toBe(2);
   });
 
   it('RED: parallel issues do not overspend the inviter quota', async () => {
