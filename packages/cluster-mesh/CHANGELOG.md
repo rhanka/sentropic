@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.3
+## 0.28.1
 
 - Row 18 (6A-S0b, PR #1111): `session-db` and `engram-memory` additionally
   provide `fenced-writers-v1`, `immutable-boundaries-v1` and `scope-outbox-v1`
@@ -16,9 +16,20 @@
   purge surfaces; the trio's claim meanings qualify the owner-session scope
   so their digests diverge from the durable Postgres claims.
 - Refresh the selected packaging fixture through the make target for the
-  `0.27.3` candidate after the `main` merge: fresh resolution inside the
+  `0.28.1` candidate after the `main` merge: fresh resolution inside the
   committed lock universe, `@sentropic/mcp-platform` resolved from the locally
   packed candidate with an integrity equal to the published `0.4.3` tarball.
+
+## 0.28.0
+
+- Comments listings CA0 (comments track review pending): `listByResource` and
+  `listThreadComments` module services with `GET /threads/by-resource` and
+  `GET /threads/:id/comments` canonical routes; new `by-thread` registered query
+  over the comment header links, backed by the `comments_by_thread` index on
+  `(scope_key, (links->>'threadId'))` (new `007-by-thread` storage asset);
+  each listing authorizes `read` on the target
+  before the query and returns authorized module records.
+- Module catalogue admits the 0.28.x comments leaf (`>=0.21.0 <0.29.0`).
 
 ## 0.27.1
 
