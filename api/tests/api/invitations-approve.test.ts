@@ -118,8 +118,9 @@ describe('N24 approval at issue', () => {
     expect(status).toBe(202);
     expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'pending_admin_approval', role: 'editor' });
     expect(await kindsFor(pending.id)).toEqual([]);
-    expect((await cmQuery<{ consumed_by: string | null }>(
-      `SELECT consumed_by FROM public.invite_offers WHERE id = $1`, [invitationId]))[0]?.consumed_by).toBeNull();
+    expect((await cmQuery<{ state: string; consumed_by: string | null }>(
+      `SELECT state, consumed_by FROM public.invite_offers WHERE id = $1`, [invitationId]))[0])
+      .toMatchObject({ state: 'queued', consumed_by: pending.id });
     const revoked = await app.request(`${INVITE_URL}/${invitationId}`,
       { headers: { authorization: `Bearer ${token}` }, method: 'DELETE' });
     expect(revoked.status).toBe(204);
@@ -132,11 +133,14 @@ describe('N24 approval at issue', () => {
     owned.push(pending.id);
     await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET account_status = 'disabled' WHERE user_id = $1`,
       [pending.id]);
-    const { status } = await issue(sub, email);
+    const { invitationId, status } = await issue(sub, email);
     expect(status).toBe(202);
     expect((await cmQuery<{ account_status: string; global_role: string }>(
       `SELECT account_status, global_role FROM "cm_identity"."identity_user_accounts" WHERE user_id = $1`,
       [pending.id]))[0]).toMatchObject({ account_status: 'disabled', global_role: 'editor' });
+    expect((await cmQuery<{ state: string; consumed_by: string | null }>(
+      `SELECT state, consumed_by FROM public.invite_offers WHERE id = $1`, [invitationId]))[0])
+      .toMatchObject({ state: 'queued', consumed_by: pending.id });
     expect(await kindsFor(pending.id)).toEqual([]);
   });
 
@@ -147,9 +151,12 @@ describe('N24 approval at issue', () => {
     owned.push(active.id);
     await cmQuery(`UPDATE "cm_identity"."identity_user_accounts" SET account_status = 'active' WHERE user_id = $1`,
       [active.id]);
-    const { status } = await issue(sub, email);
+    const { invitationId, status } = await issue(sub, email);
     expect(status).toBe(202);
     expect(await findCmUserByEmail(email)).toMatchObject({ accountStatus: 'active', role: 'editor' });
+    expect((await cmQuery<{ state: string; consumed_by: string | null }>(
+      `SELECT state, consumed_by FROM public.invite_offers WHERE id = $1`, [invitationId]))[0])
+      .toMatchObject({ state: 'queued', consumed_by: active.id });
     expect(await kindsFor(active.id)).toEqual([]);
   });
 });
