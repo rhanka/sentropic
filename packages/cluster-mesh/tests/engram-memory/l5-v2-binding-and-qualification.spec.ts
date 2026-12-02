@@ -1,12 +1,30 @@
-// Row 19 (6A-S1a-1): memory-binding-v2 declarations — the four generic
-// metamodel key families, their compound index, projection acceptance of the
-// new record keys, and the frozen v1/C6 identities. The backend cases
-// (SQLite/Postgres round-trips, track-lineage overwrite refusal, crash
-// recovery) join this file in row 19b.
+// Row 19 (6A-S1a-1) + row 19b (6A-S1a-2): memory-binding-v2 declarations —
+// the four generic metamodel key families, their compound index, projection
+// acceptance of the new record keys, and the frozen v1/C6 identities — plus
+// the backend half: the generic keys round-trip on the real SQLite and
+// Postgres backends, both reject a track-lineage overwrite without its
+// authority witness, and the durable workflow stores hold crash-window
+// recovery and single-use elicitation_ref replay refusal.
 
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { grantFor } from '../storage/authority-corpus.js';
+import { pgEnabled } from '../storage/pg-driver.js';
+import { memoryHostComposed, memoryPgHost } from './pg-host.js';
+import { assembleMemoryHostBinding } from '../../src/engram-memory/binding.js';
+import { createMemoryNeutralHandle } from '../../src/engram-memory/neutral-handle.js';
+import { createPostgresKernel } from '../../src/storage/postgres/index.js';
+import { createMemoryPostgresWorkflowStoreV1 } from '../../src/engram-memory/postgres.js';
+import {
+  createMemorySqliteNeutralAssembly,
+  createMemorySqliteWorkflowStoreV1,
+  type MemoryWorkflowProjector,
+  type MemoryWorkflowReservationPort,
+} from '../../src/engram-memory/sqlite.js';
 import {
   MEMORY_CONTRACT_DIGEST,
   MEMORY_LINEAGES,
