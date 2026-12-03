@@ -95,7 +95,7 @@
   - [x] Frozen v1 suites: `contract-vectors` 17/17, `registration` 2/2 (real pg), `binding-compatibility` 13/13. Full package: 219 files, 2098 passed, 0 failed.
 - [ ] **Lot 5 — Round 3 (PR #1119 review, `DESIGN-r3.md`)**
   - [x] RED: shared `trackRule` witness matrix, direct storage path, kernel snapshot read-backs (commit 2).
-  - [ ] RED: transact semantics cases and SQLite record-port refusals (commit 3).
+  - [x] RED: transact semantics cases and SQLite record-port refusals (commit 3). Round 4 isolates the three unsupported-read assertions and confirms each fails against the pre-fix SQLite port.
   - [ ] RED: workflow transition refusals, N1 audit ids, N2 re-open check (commit 4).
   - [x] Fix: single-run neutral `transact` with only the track guard (commit 5).
   - [x] Fix: track incumbents compared by bytes; dead registration backstop removed (commit 6).
