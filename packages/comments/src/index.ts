@@ -89,6 +89,7 @@ export {
 
 export { CanonicalizationError, canonicalJson } from './canonical-json.js';
 export { sha256Hex } from './sha256.js';
+export { AUTHENTICATED_HUMAN_ATTRIBUTION, PLAIN_BODY_CODEC_V1 } from './plain.js';
 
 export type { ChainLink, HashEnvelope, RecordKind } from './revision-hash.js';
 export {
