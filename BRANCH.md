@@ -14,6 +14,10 @@
   - `packages/artifacts/**`
   - `package-lock.json`
   - `BRANCH.md`
+  - `api/src/services/mcp/cluster-registry.ts`
+  - `api/tests/api/app-mcp-installed.test.ts`
+  - `api/tests/api/app-mcp-registry.test.ts`
+  - `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -28,6 +32,7 @@
 ## Feedback Loop
 
 - [x] `clarification` Review pr1122-astra: align `ARTIFACTS_PROVIDER_VERSION` in `packages/artifacts/src/mcp-core.ts` with 0.2.29 (installed-consumer probe compares both).
+- [x] BR-EX1: Repin the APP-P1 digest as required for each artifacts release (precedent: `4a333a656c`). Impact: four API files, digest values and one comment only. Rollback: revert the repin commit.
 
 ## AI Flaky tests
 
@@ -49,6 +54,7 @@
   - [x] Verify the published version, bump the workspace versions and document host compatibility.
   - [x] UAT: verify exchange, PUT, commit and list in Chromium with mocked endpoints.
   - [x] Align the MCP provider version constant with 0.2.29.
+  - [x] Repin the APP-P1 manifest digest for 0.2.29.
 - [ ] **Lot 2 — Final validation**
   - [ ] Run scope, artifacts tests, typecheck, lint and pack (CI `validate-artifacts` green).
   - [x] Push the branch and open the PR.
