@@ -41,7 +41,7 @@ Renew the live tar 7.x exceptions through 2027-01-13 with a one-month fix goal. 
 - [x] Confirm branch and audit each inherited register change against the brief.
 - [x] Remove the two stale container entries for CVE-2026-140252 on tar 7.5.22.
 - [x] Renew 16 e2e container exceptions.
-- [ ] Renew 16 api-tool container exceptions.
+- [x] Renew 16 api-tool container exceptions.
 - [ ] Renew 17 e2e npm-toolchain exceptions.
 - [ ] Renew 17 CI catalog exceptions.
 - [ ] Register the two new advisories where reported.
