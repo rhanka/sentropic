@@ -41,9 +41,9 @@
 - [x] **Lot 1 — Package exports**
   - [x] Witness RED in `tests/plain.spec.ts` and verify the digest, values, and runtime freezing.
   - [x] Check the registry and bump comments, then update the changelog and workspace lock.
-- [ ] **Lot 2 — Test builder adoption**
-  - [ ] Update `tests/conformance/comments-conformance.ts` and `tests/annotation-revisions.spec.ts`.
-  - [ ] Run the comments suite with `tests/revision-hash.spec.ts` and verify the installed pack.
+- [x] **Lot 2 — Test builder adoption**
+  - [x] Update `tests/conformance/comments-conformance.ts` and `tests/annotation-revisions.spec.ts`.
+  - [x] Run the comments suite with `tests/revision-hash.spec.ts` and verify the installed pack.
 - [ ] **Lot 3 — Peer compatibility**
   - [ ] Check the registry, widen the peer range, and bump cluster-mesh with its changelog and workspace lock.
   - [ ] Qualify both comments minors against the installed comments storage path.
