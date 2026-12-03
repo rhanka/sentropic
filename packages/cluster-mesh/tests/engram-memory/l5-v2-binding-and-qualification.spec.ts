@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { grantFor } from '../storage/authority-corpus.js';
 import { pgEnabled } from '../storage/pg-driver.js';
@@ -314,7 +315,10 @@ describe('memory-binding-v2 declarations and qualification', () => {
     // Round 3 §3.6: every transition is guarded on its legal predecessors,
     // the confirmation binds the full session tuple, and N1 audit ids ride
     // every reservation — one helper, both stores.
-    const transitions = async (open: () => (WorkflowStoreHandle | Promise<WorkflowStoreHandle>)): Promise<void> => {
+    const transitions = async (
+      open: () => WorkflowStoreHandle | Promise<WorkflowStoreHandle>,
+      seedEntry: (ref: string, serializedEntry: string) => void | Promise<void>,
+    ): Promise<void> => {
       const handle = await open();
       const pending = preimage('reservation-transitions', 'engram_memory_withdraw');
       const reserved = await handle.store.reserveOrLoad(lookupKey(pending), pending);
@@ -385,7 +389,29 @@ describe('memory-binding-v2 declarations and qualification', () => {
         .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
       expect(await handle.store.reconcileCanonicalOutcome('reservation-transitions', 'replay-transitions'))
         .toMatchObject({ ok: true });
+
+      // Seed an eligible reservation since a normal claim leaves the authorized state.
+      const ref = 'reservation-generation';
+      const candidate = preimage(ref, 'engram_memory_capture');
+      const lookup = lookupKey(candidate);
+      const authorized = await handle.store.reserveOrLoad(lookup, candidate);
       await Promise.resolve(handle.close());
+      expect(authorized.ok && authorized.value.recovery_state).toBe('authorized_uncommitted');
+      if (!authorized.ok) return;
+      const generation = '9007199254740993';
+      const entry = { ...authorized.value, execution_generation: generation };
+      await seedEntry(ref, JSON.stringify(entry));
+      const seeded = await open();
+      try {
+        expect.soft(await seeded.store.claimFencedExecution(ref, '9007199254740992'))
+          .toMatchObject({ ok: false, error_code: 'INVALID_SCHEMA' });
+        expect.soft(await seeded.store.reserveOrLoad(lookup, candidate)).toEqual({ ok: true, value: entry });
+        expect.soft(await seeded.store.claimFencedExecution(ref, generation)).toMatchObject({
+          ok: true, value: { execution_generation: generation, recovery_state: 'executing_unknown_outcome' },
+        });
+      } finally {
+        await Promise.resolve(seeded.close());
+      }
     };
     // Round 3 §3.1: the witness matrix, identical on both backends through the
     // neutral handle. Five incoming writes on the existing track record —
@@ -507,7 +533,15 @@ describe('memory-binding-v2 declarations and qualification', () => {
       }
       await crashWindow(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow.db'), project }));
       await elicitation(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow-elicitation.db'), project }));
-      await transitions(() => createMemorySqliteWorkflowStoreV1({ path: join(dir, 'workflow-transitions.db'), project }));
+      const workflowPath = join(dir, 'workflow-transitions.db');
+      await transitions(() => createMemorySqliteWorkflowStoreV1({ path: workflowPath, project }), (ref, entry) => {
+        const db = new DatabaseSync(workflowPath);
+        try {
+          db.prepare('UPDATE memory_workflow_reservations SET entry = ? WHERE ref = ?').run(entry, ref);
+        } finally {
+          db.close();
+        }
+      });
     } finally {
       sqlite?.close();
       rmSync(dir, { recursive: true, force: true });
@@ -555,8 +589,14 @@ describe('memory-binding-v2 declarations and qualification', () => {
           schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
         await elicitation(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
           schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
-        await transitions(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver,
-          schemaName: host.layout.projectionSchemas['engram-memory']!, project }));
+        const schemaName = host.layout.projectionSchemas['engram-memory']!;
+        await transitions(() => createMemoryPostgresWorkflowStoreV1({ driver: host.options.driver, schemaName, project }),
+          async (ref, entry) => {
+            await host.tx.run(false, (session) => session.execute({
+              text: `UPDATE "${schemaName}".memory_workflow_reservations SET entry = $1 WHERE ref = $2`,
+              values: [entry, ref],
+            }));
+          });
         // N2: the run-time-created workflow tables must not break the next
         // kernel open on the migrated projection schema.
         await host.open();
