@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { PLAIN_BODY_CODEC_V1 } from '../src/index.js';
+
 import {
   conformanceBody,
   conformanceCapacity,
@@ -136,7 +138,7 @@ describe('annotation revisions', () => {
 describe('revision content validation', () => {
   const body = (overrides: Record<string, unknown>) => ({
     text: 'hello world',
-    codec: { format: 'plain', codecId: 'plain-v1', specDigest: 'spec-1', extensions: [] },
+    codec: PLAIN_BODY_CODEC_V1,
     ...overrides,
   });
 
