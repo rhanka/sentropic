@@ -29,7 +29,7 @@
 
 ## Feedback Loop
 - [x] Verify the four O3 live-byte pins and all other frozen M1 checks in the PostgreSQL comments suite.
-- [ ] Resolve PostgreSQL test timeouts seen in both the broad and focused source lanes.
+- [x] Rerun the broad and focused PostgreSQL checks on the isolated in-memory database volume.
 
 ## AI Flaky tests
 - [x] No AI tests in scope.
@@ -52,6 +52,7 @@
 - [ ] **Lot 3 — Peer compatibility**
   - [x] Check the registry, widen the peer range, and bump cluster-mesh with its changelog and workspace lock.
   - [x] Align runtime comments discovery with the optional peer range.
+  - [x] Align the selected packaging tuple and regenerate its lock with the verified comments sibling archive.
   - [ ] Qualify both comments minors against the installed comments storage path.
 - [ ] **Lot 4 — Final validation**
   - [x] Run scoped type checks and mesh lint.
