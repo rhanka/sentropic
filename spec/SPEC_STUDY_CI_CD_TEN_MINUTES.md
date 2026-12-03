@@ -418,7 +418,7 @@ attempt 1, fails with 57 OS findings lacking a Debian FixedVersion (scan
 87/89/424/343/171s; ci-gate 122701111297 fails in 18s. No exception was added.
 
 The replacement uses pinned Node 24/Alpine 3.24, native Chromium and headless
-shell `155.0.8059.84-r0`, and FFmpeg `8.1.3-r0`. It omits unused engines/Xvfb,
+shell `155.0.8059.84-r0`, and FFmpeg `8.1.4-r0`. It omits unused engines/Xvfb,
 flattens the prepared filesystem while retaining apk scanner metadata, and
 registers the native executables through the locked Playwright registry.
 Build probes assert both engines' DOM title, screenshot and nonempty video.
