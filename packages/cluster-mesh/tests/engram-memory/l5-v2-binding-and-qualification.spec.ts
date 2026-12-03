@@ -96,6 +96,23 @@ const projectionHarness = () => {
 const unit = (records: readonly RecordWrite[]): AtomicUnit => ({ guards: [], records, appends: [],
   updates: [], relationships: [], barriers: [], purgeIntents: [], indexWrites: [] });
 
+const openSemanticsSqlite = (path: string) => {
+  const binding = assembleMemoryHostBinding({
+    driver: { identity: { name: 'node-pg-owner', version: '8.16.3', artifactDigest: 'c'.repeat(64) },
+      serverFloor: '17.0.0', pool: { transaction: async () => undefined } },
+    maintainGrant: grantFor({ token: 'memory-maintain-sem', moduleId: 'engram-memory',
+      scope: { tenantId: 'tenant-sem', workspaceId: 'workspace-sem' }, operations: ['read', 'maintain'] }),
+    invocationId: 'inv-l5-sem-sqlite', storeId: 'store-l5-sem-sqlite',
+  });
+  const sqlite = createMemorySqliteNeutralAssembly({
+    path,
+    driver: { identity: { name: 'node-sqlite-owner', version: '1', artifactDigest: 'a'.repeat(64) },
+      engineFloor: '3.51.3' },
+    binding,
+  });
+  return { sqlite, binding };
+};
+
 describe('memory-binding-v2 declarations and qualification', () => {
   it('the four generic metamodel keys index by scope, lineage, template id, version, digest and record id across the four lineages', async () => {
     expect([...MEMORY_METAMODEL_KEY_FAMILIES]).toEqual(FAMILIES);
@@ -566,19 +583,9 @@ describe('memory-binding-v2 declarations and qualification', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-l5-transact-'));
     let sqlite: ReturnType<typeof createMemorySqliteNeutralAssembly> | undefined;
     try {
-      const binding = assembleMemoryHostBinding({
-        driver: { identity: { name: 'node-pg-owner', version: '8.16.3', artifactDigest: 'c'.repeat(64) },
-          serverFloor: '17.0.0', pool: { transaction: async () => undefined } },
-        maintainGrant: grantFor({ token: 'memory-maintain-sem', moduleId: 'engram-memory',
-          scope: { tenantId: 'tenant-sem', workspaceId: 'workspace-sem' }, operations: ['read', 'maintain'] }),
-        invocationId: 'inv-l5-sem-sqlite', storeId: 'store-l5-sem-sqlite',
-      });
-      sqlite = createMemorySqliteNeutralAssembly({
-        path: join(dir, 'memory.db'),
-        driver: { identity: { name: 'node-sqlite-owner', version: '1', artifactDigest: 'a'.repeat(64) },
-          engineFloor: '3.51.3' },
-        binding,
-      });
+      const fixture = openSemanticsSqlite(join(dir, 'memory.db'));
+      const { binding } = fixture;
+      sqlite = fixture.sqlite;
       const fence = await sqlite.handle.acquireFence(
         { scope: binding.memoryGrant.scope, store_id: 'store-l5-sem-sqlite', grant: binding.memoryGrant });
       const options = { limits, grant: binding.memoryGrant, fence };
@@ -602,13 +609,6 @@ describe('memory-binding-v2 declarations and qualification', () => {
       expect(typeof first.receipt.commitId).toBe('string');
       expect(typeof first.receipt.journalCursor).toBe('string');
       expect(BigInt(second.receipt.journalCursor)).toBeGreaterThan(BigInt(first.receipt.journalCursor));
-      // Unsupported reads refuse store-unavailable instead of fabricating data.
-      await expect(sqlite.handle.transact(options, async (tx) => tx.readAggregate('aggregate', keyOf('sem-1'))))
-        .rejects.toMatchObject({ code: 'store-unavailable' });
-      await expect(sqlite.handle.transact(options, async (tx) => tx.readChain({ chain: 'memory-journal', limit: 1 })))
-        .rejects.toMatchObject({ code: 'store-unavailable' });
-      await expect(sqlite.handle.readAggregate('aggregate', keyOf('sem-1'), binding.memoryGrant))
-        .rejects.toMatchObject({ code: 'store-unavailable' });
     } finally {
       sqlite?.close();
       rmSync(dir, { recursive: true, force: true });
@@ -647,6 +647,37 @@ describe('memory-binding-v2 declarations and qualification', () => {
         await kernel?.ownership?.release();
         await host.close();
       }
+    }
+  });
+
+  it('the record-only SQLite port refuses unsupported aggregate and chain reads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-l5-unsupported-reads-'));
+    let close: (() => void) | undefined;
+    try {
+      const { sqlite, binding } = openSemanticsSqlite(join(dir, 'memory.db'));
+      close = sqlite.close;
+      const { handle } = sqlite;
+      const grant = binding.memoryGrant;
+      const fence = await handle.acquireFence({ scope: grant.scope, store_id: 'store-l5-sem-sqlite', grant });
+      const options = { limits: { maxAppends: 64, maxRecords: 64, maxEncodedBytes: 1048576 }, grant, fence };
+      const key = JSON.stringify(['memory-record-v1', 'unsupported-read']);
+      const readInTransaction = <T,>(read: (tx: NeutralModuleTransaction) => Promise<T>) =>
+        handle.transact(options, async (tx) => {
+          const result = await read(tx);
+          // A successful read must reach the assertion even on kernels that refuse zero-apply transactions.
+          await tx.apply({ intentHash: DIGEST, guards: [], records: [], appends: [], updates: [],
+            relationships: [], barriers: [], purgeIntents: [], indexWrites: [] });
+          return result;
+        });
+      await expect.soft(readInTransaction((tx) => tx.readAggregate('aggregate', key)))
+        .rejects.toMatchObject({ code: 'store-unavailable' });
+      await expect.soft(readInTransaction((tx) => tx.readChain({ chain: 'memory-journal', limit: 1 })))
+        .rejects.toMatchObject({ code: 'store-unavailable' });
+      await expect.soft(handle.readAggregate('aggregate', key, grant))
+        .rejects.toMatchObject({ code: 'store-unavailable' });
+    } finally {
+      close?.();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
