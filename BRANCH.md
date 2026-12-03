@@ -52,6 +52,7 @@
 - [x] Round-3 waiver (review finding 8): Commit `1aa0e4c5e6` (178+/2-) exceeds the 150-line guide; conductor waiver: history is not rewritten, to keep the RED chain.
 - [x] N1 (round 3, in scope): reservations carry `audit_id` (OpaqueRef, `reservation-audit:${reservation_ref}`) and `execution_generation` `'0'`; the projector supplies the audit id and the store refuses an empty one.
 - [x] N2 (round 3, builder check): after the Postgres workflow stores create their tables at run time, `host.open()` must still resolve; a refusal stops the row and the tables move to a migration asset (new scope question).
+- [x] Round-3 gate finding (full-package lane): the row-19b qualification case drives two real engines, the witness matrix and both workflow stores in one `it`; its quiet runtime (~2.2s scoped) sits within 2.3x of vitest's 5s default, which the sequential full-package lane exceeded on the loaded shared host (two gate runs timed out at 5000ms; an untouched identity test timed out in one of them, confirming host-load noise). Fix: explicit `60_000` per-test budget, the established heavy-storage pattern (`postgres-instance-multiprocess.spec.ts`, `sqlite-fenced-outbox-profiles.spec.ts`). No assertion changed.
 
 ## AI Flaky tests
 

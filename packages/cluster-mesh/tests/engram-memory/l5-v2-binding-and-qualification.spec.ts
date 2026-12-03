@@ -530,7 +530,10 @@ describe('memory-binding-v2 declarations and qualification', () => {
         await host.close();
       }
     }
-  });
+    // The case drives two real engines, the witness matrix and both workflow
+    // stores; a loaded shared host in the sequential full-package lane exceeds
+    // the vitest 5s default, so the budget is explicit (heavy-storage pattern).
+  }, 60_000);
 
   it('a transact reads back its own apply, refuses a zero-apply run and returns contract receipts on both real backends', async () => {
     const limits = { maxAppends: 64, maxRecords: 64, maxEncodedBytes: 1048576 };
