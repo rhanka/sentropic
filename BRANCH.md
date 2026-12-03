@@ -25,6 +25,8 @@
   - [ ] Declare any exception with rationale, impact and rollback before editing.
 
 ## Feedback Loop
+- [ ] Resolve the frozen M1 byte checks before merge. O3 updates four pinned comments files, and the required contract test change sits outside the builder scope.
+- [ ] Resolve PostgreSQL test timeouts seen in both the broad and focused source lanes.
 
 ## AI Flaky tests
 - [x] No AI tests in scope.
@@ -45,8 +47,9 @@
   - [x] Update `tests/conformance/comments-conformance.ts` and `tests/annotation-revisions.spec.ts`.
   - [x] Run the comments suite with `tests/revision-hash.spec.ts` and verify the installed pack.
 - [ ] **Lot 3 — Peer compatibility**
-  - [ ] Check the registry, widen the peer range, and bump cluster-mesh with its changelog and workspace lock.
+  - [x] Check the registry, widen the peer range, and bump cluster-mesh with its changelog and workspace lock.
   - [ ] Qualify both comments minors against the installed comments storage path.
 - [ ] **Lot 4 — Final validation**
-  - [ ] Run scope, scoped type checks and mesh lint.
+  - [x] Run scoped type checks and mesh lint.
+  - [x] Run scope check on the peer compatibility commit..
   - [ ] Push and open the PR with gate results and CI release tags.

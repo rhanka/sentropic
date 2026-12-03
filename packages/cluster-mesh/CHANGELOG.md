@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.3
+
+- Accept `@sentropic/comments` 0.4 alongside 0.3 as an optional peer for comments storage.
+
 ## 0.28.2
 
 - Row 19 (6A-S1a-1, PR #1118): `engram-memory` declares the
