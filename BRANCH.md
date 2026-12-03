@@ -20,12 +20,15 @@
   - `.github/**`
   - `.track/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None.
+  - `packages/cluster-mesh/src/modules/catalog.ts` (BR03-EX1)
+  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (BR03-EX1)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BR03-EX1)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BR03-EX1)
 - **Exception process**:
-  - [ ] Declare any exception with rationale, impact and rollback before editing.
+  - [x] BR03-EX1 — The conductor approved aligning runtime peer discovery, the four O3 live-byte pins, and the selected packaging tuple with comments 0.4.0. The fixture manifest has no generator. Following `ff48068851`, edit only its two dependency version strings by hand, then generate the lock exclusively with `make refresh-lazy-package-lock`. Rollback by reverting the corresponding Round 2 commits to restore the previous range, pins and fixture pair.
 
 ## Feedback Loop
-- [ ] Resolve the frozen M1 byte checks before merge. O3 updates four pinned comments files, and the required contract test change sits outside the builder scope.
+- [x] Verify the four O3 live-byte pins and all other frozen M1 checks in the PostgreSQL comments suite.
 - [ ] Resolve PostgreSQL test timeouts seen in both the broad and focused source lanes.
 
 ## AI Flaky tests
@@ -48,6 +51,7 @@
   - [x] Run the comments suite with `tests/revision-hash.spec.ts` and verify the installed pack.
 - [ ] **Lot 3 — Peer compatibility**
   - [x] Check the registry, widen the peer range, and bump cluster-mesh with its changelog and workspace lock.
+  - [x] Align runtime comments discovery with the optional peer range.
   - [ ] Qualify both comments minors against the installed comments storage path.
 - [ ] **Lot 4 — Final validation**
   - [x] Run scoped type checks and mesh lint.

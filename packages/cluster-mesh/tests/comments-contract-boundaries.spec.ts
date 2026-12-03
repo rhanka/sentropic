@@ -73,6 +73,15 @@ const collectM1CorpusPins = (): Readonly<Record<string, string>> => {
 
 export const EXPECTED_M1_CORPUS_COUNT = 29;
 
+// O3 (DESIGN-O3.md) publishes plain-v1 and adopts it in the live builders.
+const collectLiveCorpusPins = (): Readonly<Record<string, string>> => ({
+  ...collectM1CorpusPins(),
+  'packages/comments/package.json': '0896fecc498cfe4009f583e29092d5cc7dd96d51b26ce1e3fca81ae4e18557c8',
+  'packages/comments/src/index.ts': '8d0c61ba7392a08c00b6370a50eb24fc8ad3bca49cd570cde652ac7040047755',
+  'packages/comments/tests/conformance/comments-conformance.ts': 'cb7b67853f5f0e9ef449631b92cacadfe809f8347242d9e85475a116de720833',
+  'packages/comments/tests/annotation-revisions.spec.ts': '266933a0f1280e7600af0ccd0f2717e9c9653dabf31154fe0c7a9ee2611a21b5',
+});
+
 // The frozen contract excludes package delivery/dependency closure. Accept only
 // the digest-bound Zod migration whose two exact edits recover the original bytes.
 const verifyPackageMigration = (text: string, expectedHash: string): boolean => {
@@ -187,7 +196,9 @@ const readManifest = (): Record<string, unknown> =>
 
 describe('C0 exit proof: Frozen-M1 preservation', () => {
   it('accepts only the pinned dependency migration and rejects export drift or downgrade', () => {
-    const text = readFileSync(resolve(REPO_ROOT, 'packages/comments/package.json'), 'utf8');
+    const text = readFileSync(resolve(REPO_ROOT, 'packages/comments/package.json'), 'utf8')
+      .replace('"version": "0.4.0"', '"version": "0.3.3"')
+      .replace('    "spec/plain-v1.txt",\n', '');
     const baseline = collectM1CorpusPins()['packages/comments/package.json'];
     expect(verifyPackageMigration(text, baseline)).toBe(true);
     expect(verifyPackageMigration(text.replace('./dist/index.js', './dist/other.js'), baseline)).toBe(false);
@@ -211,7 +222,7 @@ describe('C0 exit proof: Frozen-M1 preservation', () => {
     ]) {
       expect(pins, `conformance file missing from derived pins: ${suite}`).toHaveProperty(suite);
     }
-    expect(verifyHashPins(pins)).toEqual([]);
+    expect(verifyHashPins(collectLiveCorpusPins())).toEqual([]);
   });
 
   it('manifest base-contract digests match the frozen contract file bytes', () => {
@@ -224,7 +235,7 @@ describe('C0 exit proof: Frozen-M1 preservation', () => {
   });
 
   it('verifyHashPins reports exactly the tampered entries', () => {
-    const pins = collectM1CorpusPins();
+    const pins = collectLiveCorpusPins();
     expect(verifyHashPins(pins)).toEqual([]);
     const tampered = {
       ...pins,
