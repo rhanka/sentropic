@@ -20,8 +20,14 @@
   - `.github/**`
   - `.track/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - None for this branch.
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+
+- [x] `clarification` Review pr1122-astra: align `ARTIFACTS_PROVIDER_VERSION` in `packages/artifacts/src/mcp-core.ts` with 0.2.29 (installed-consumer probe compares both).
 
 ## AI Flaky tests
 
@@ -31,7 +37,7 @@
 
 ## UAT Management (in orchestration context)
 
-- [x] Verify exchange, PUT, commit and list in Chromium with mocked endpoints.
+- UAT checkpoints are listed inside Lot 1 and Lot 2.
 
 ## Plan / Todo (lot-based)
 
@@ -41,7 +47,10 @@
   - [x] Reproduce both defects in `packages/artifacts/tests/upload-page-render.test.ts`.
   - [x] Repair the syntax and match the inline scripts and style to the CSP.
   - [x] Verify the published version, bump the workspace versions and document host compatibility.
+  - [x] UAT: verify exchange, PUT, commit and list in Chromium with mocked endpoints.
+  - [x] Align the MCP provider version constant with 0.2.29.
 - [ ] **Lot 2 — Final validation**
-  - [ ] Run scope, artifacts tests, typecheck, lint and pack.
-  - [ ] Push the branch and open the PR.
+  - [ ] Run scope, artifacts tests, typecheck, lint and pack (CI `validate-artifacts` green).
+  - [x] Push the branch and open the PR.
+  - [ ] UAT: upload page served by a real host (Pages preprod) with the HTTP CSP header.
   - [ ] Remove BRANCH.md at merge-prep after CI and UAT.
