@@ -41,7 +41,7 @@ import {
   memoryDescriptorDigest,
   memoryMetamodelContractManifest,
 } from '../../src/engram-memory/manifest.js';
-import { MEMORY_NEUTRAL_CONTRACT } from '../../src/engram-memory/neutral-contract.js';
+import { MEMORY_NEUTRAL_CONTRACT, type NeutralCommitReceipt, type NeutralModuleTransaction } from '../../src/engram-memory/neutral-contract.js';
 import { canonicalizeMemoryJcs } from '../../src/engram-memory/codec.js';
 import { parseMemoryMetamodelRecordKey, projectMemoryPgEffects } from '../../src/engram-memory/projection.js';
 import type { AtomicUnit, RecordWrite } from '../../src/storage/atomic.js';
@@ -377,17 +377,37 @@ describe('memory-binding-v2 declarations and qualification', () => {
     // followed by a byte comparison of the incumbent, plus the non-track
     // conflicting rewrite (review finding 5).
     const trackRule = async (
-      commit: (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) => Promise<unknown>,
+      transact: (idempotencyKey: string, operation: (tx: NeutralModuleTransaction) => Promise<void>) =>
+        Promise<{ readonly receipt: NeutralCommitReceipt }>,
       read: (key: string) => Promise<{ readonly bytes: { readonly format: string; readonly data: string };
         readonly contentHash: string } | null>,
     ): Promise<void> => {
+      const commit = (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) =>
+        transact(idempotencyKey, async (tx) => { await tx.apply(neutralUnit(records)); });
       const incumbent = await read(trackKey);
       expect(incumbent?.contentHash).toBeTruthy();
       const incumbentHash = incumbent!.contentHash;
       const incumbentData = incumbent!.bytes.data;
       const incumbentValue = JSON.parse(incumbentData) as Record<string, unknown>;
-      await commit([neutralRecord(trackKey, incumbentValue, incumbentHash)], 'l5-track-replay');
+      const replay = neutralRecord(trackKey, incumbentValue, incumbentHash);
+      const before = await commit([replay], 'l5-track-replay');
       expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
+
+      const insertedKey = JSON.stringify(['memory-record-v1', 'l5-before-track-conflict']);
+      const insertion = neutralRecord(insertedKey, { id: 'before-track-conflict' }, hash('before-track-conflict'));
+      const conflict = neutralRecord(trackKey, { record_key: trackKey, ...witness(incumbentHash) }, hash('caught-conflict'));
+      await expect.soft(transact('l5-track-caught-conflict', async (tx) => {
+        await expect(tx.apply(neutralUnit([insertion, conflict])))
+          .rejects.toMatchObject({ code: 'idempotency-conflict' });
+      })).rejects.toMatchObject({ code: 'digest-conflict' });
+      expect.soft(await read(insertedKey)).toBeNull();
+      expect(await read(trackKey)).toMatchObject({ bytes: incumbent!.bytes, contentHash: incumbentHash });
+      const after = await commit([replay], 'l5-track-after-conflict');
+      expect.soft(BigInt(after.receipt.journalCursor)).toBe(BigInt(before.receipt.journalCursor) + 1n);
+
+      const reversed = { ...replay, value: { data: incumbentData, format: 'utf8' as const } };
+      await expect.soft(commit([reversed], 'l5-track-replay-reversed')).resolves.toHaveProperty('receipt.commitId');
+      expect(await read(trackKey)).toMatchObject({ bytes: incumbent!.bytes, contentHash: incumbentHash });
       await expect(commit([neutralRecord(trackKey, { record_key: trackKey, trackControlled: true },
         hash('track-rule-blind'))], 'l5-track-blind')).rejects.toMatchObject({ code: 'unauthorized' });
       expect((await read(trackKey))?.bytes.data).toBe(incumbentData);
@@ -438,20 +458,19 @@ describe('memory-binding-v2 declarations and qualification', () => {
       });
       const fence = await sqlite.handle.acquireFence(
         { scope: binding.memoryGrant.scope, store_id: 'store-l5-sqlite', grant: binding.memoryGrant });
-      const commit = (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) =>
-        sqlite!.handle.transact({ limits, idempotencyKey, grant: binding.memoryGrant, fence },
-          async (tx) => { await tx.apply(neutralUnit(records)); });
+      const transact = (idempotencyKey: string, operation: (tx: NeutralModuleTransaction) => Promise<void>) =>
+        sqlite!.handle.transact({ limits, idempotencyKey, grant: binding.memoryGrant, fence }, operation);
       const firstTrack = hash('track-first');
       const written = keys.map((key, index) => index === 2
         ? neutralRecord(key, { record_key: key, ...witness(firstTrack) }, firstTrack)
         : neutralRecord(key, { record_key: key }, hash(`record-${index}`)));
-      await commit(written, 'l5-sqlite-write');
+      await transact('l5-sqlite-write', async (tx) => { await tx.apply(neutralUnit(written)); });
       for (const [index, key] of keys.entries()) {
         const row = await sqlite.readRecord(key);
         expect(row?.bytes.data).toBe(written[index]!.value.data);
         expect(row?.contentHash).toBe(written[index]!.contentHash);
       }
-      await trackRule(commit, (key) => sqlite!.readRecord(key));
+      await trackRule(transact, (key) => sqlite!.readRecord(key));
       // Direct storage path: the record port itself refuses the conflicting
       // rewrite of an existing record — idempotency-conflict, no update.
       const direct = openMemorySqliteStore({
@@ -493,14 +512,13 @@ describe('memory-binding-v2 declarations and qualification', () => {
           schemaName: host.name, scope: binding.memoryGrant.scope });
         const fence = await handle.acquireFence(
           { scope: binding.memoryGrant.scope, store_id: 'store-l5', grant: binding.memoryGrant });
-        const commit = (records: ReturnType<typeof neutralRecord>[], idempotencyKey: string) =>
-          handle.transact({ limits, idempotencyKey, grant: binding.memoryGrant, fence },
-            async (tx) => { await tx.apply(neutralUnit(records)); });
+        const transact = (idempotencyKey: string, operation: (tx: NeutralModuleTransaction) => Promise<void>) =>
+          handle.transact({ limits, idempotencyKey, grant: binding.memoryGrant, fence }, operation);
         const firstTrack = hash('track-first-pg');
         const written = keys.map((key, index) => index === 2
           ? neutralRecord(key, { record_key: key, ...witness(firstTrack) }, firstTrack)
           : neutralRecord(key, { record_key: key }, hash(`record-pg-${index}`)));
-        await commit(written, 'l5-pg-write');
+        await transact('l5-pg-write', async (tx) => { await tx.apply(neutralUnit(written)); });
         // Kernel snapshot read-backs (round 3 §3.4): one read per key, no
         // ordering assumption, no read-only transact.
         const bound = await kernel.bind(binding.memoryGrant);
@@ -509,7 +527,7 @@ describe('memory-binding-v2 declarations and qualification', () => {
           expect(row?.bytes.data).toBe(written[index]!.value.data);
           expect(row?.contentHash).toBe(written[index]!.contentHash);
         }
-        await trackRule(commit, (key) => bound.readRecord(key));
+        await trackRule(transact, (key) => bound.readRecord(key));
         // Direct storage path: the kernel record loop refuses the conflicting
         // rewrite of an existing record — idempotency-conflict.
         await bound.transact({ fence }, async (tx) => { await tx.apply(unit([directCreate])); });

@@ -94,12 +94,13 @@
   - [x] `make check-no-python ENV=test-cluster-mesh` — ZERO PYTHON OK.
   - [x] Frozen v1 suites: `contract-vectors` 17/17, `registration` 2/2 (real pg), `binding-compatibility` 13/13. Full package: 219 files, 2098 passed, 0 failed.
 - [ ] **Lot 5 — Round 3 (PR #1119 review, `DESIGN-r3.md`)**
-  - [ ] RED: shared `trackRule` witness matrix, direct storage path, kernel snapshot read-backs (commit 2).
+  - [x] RED: shared `trackRule` witness matrix, direct storage path, kernel snapshot read-backs (commit 2).
   - [ ] RED: transact semantics cases and SQLite record-port refusals (commit 3).
   - [ ] RED: workflow transition refusals, N1 audit ids, N2 re-open check (commit 4).
-  - [ ] Fix: single-run neutral `transact` with only the track guard (commit 5).
-  - [ ] Fix: track incumbents compared by bytes; dead registration backstop removed (commit 6).
-  - [ ] Fix: SQLite record-only port — refusals, immutability, persisted commit sequence (commit 7).
+  - [x] Fix: single-run neutral `transact` with only the track guard (commit 5).
+  - [x] Fix: track incumbents compared by bytes; dead registration backstop removed (commit 6).
+  - [x] Fix: SQLite record-only port — refusals, immutability, persisted commit sequence (commit 7).
+  - [x] Round 4: roll back SQLite on a caught storage refusal and compare replay bytes by field. Exercise both cases on SQLite and Postgres.
   - [ ] Fix: workflow transitions on legal predecessors, full session binding, N1 (commits 8a/8b).
-  - [ ] Enrol the l5 suite in the CI postgres lane (BR19b-EX3, commit 9); changelog alignment (commit 10).
+  - [x] Enrol the l5 suite in the CI postgres lane (BR19b-EX3, commit 9); changelog alignment (commit 10).
   - [ ] Full gate re-run, both backends, no skip; `BRANCH.md` removal after green head CI (commit 11).
