@@ -44,7 +44,7 @@ Renew the live tar 7.x exceptions through 2027-01-13 with a one-month fix goal. 
 - [x] Renew 16 api-tool container exceptions.
 - [x] Renew 17 e2e npm-toolchain exceptions.
 - [x] Renew 17 CI catalog exceptions.
-- [ ] Register the two new advisories where reported.
+- [x] Register the two new advisories where reported.
 - [ ] Pass `make scope-check`.
 - [ ] Pass `make test-e2e-security-container ENV=test-sec-tar-renew`.
 - [ ] Pass `make test-api-tool-security-container ENV=test-sec-tar-renew`.
