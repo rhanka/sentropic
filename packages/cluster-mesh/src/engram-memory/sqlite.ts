@@ -301,10 +301,10 @@ export const createMemorySqliteRecordPort = (
           continue;
         }
         if (existing.contentHash === record.contentHash
-          && JSON.stringify(existing.bytes) === JSON.stringify(record.bytes)) continue;
+          && existing.bytes.format === record.bytes.format
+          && existing.bytes.data === record.bytes.data) continue;
         // Record representations are immutable: an existing row with a
-        // differing hash or differing serialized bytes is refused, never
-        // rewritten.
+        // differing hash, encoding or data is refused.
         throw new StorageIdempotencyConflictError('immutable representation conflict');
       }
       for (const write of unit.indexWrites) {
@@ -618,7 +618,22 @@ export const createMemorySqliteNeutralAssembly = (
         db.exec('BEGIN IMMEDIATE');
         try {
           let applied = 0;
-          const value = await operation(createMemorySqliteRecordPort(store, () => { applied += 1; }));
+          let failed: { error: unknown } | undefined;
+          const port = createMemorySqliteRecordPort(store, () => { applied += 1; });
+          const value = await operation({
+            ...port,
+            apply: async (unit) => {
+              if (failed) throw failed.error;
+              try {
+                await port.apply(unit);
+              } catch (error) {
+                failed = { error };
+                throw error;
+              }
+            },
+          });
+          // A caught apply error can leave partial effects inside the transaction.
+          if (failed) throw failed.error;
           if (applied === 0) throw new StorageInvalidCommandError('empty transaction');
           const commitId = `sqlite-${randomUUID()}`;
           const commit = db.prepare('INSERT INTO memory_commits(commit_id) VALUES(?)').run(commitId);
