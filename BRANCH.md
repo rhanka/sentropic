@@ -16,6 +16,8 @@ Renew the live tar 7.x exceptions through 2027-01-13 with a one-month fix goal. 
 - **Allowed Paths (implementation scope)**:
   - `.security/vulnerability-register.yaml`
   - `BRANCH.md`
+  - `.github/workflows/ci.yml`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -31,6 +33,7 @@ Renew the live tar 7.x exceptions through 2027-01-13 with a one-month fix goal. 
 ## Feedback Loop
 
 - [x] Owner approved the renewal, stale entry removal, and new advisory registration on 2026-12-03.
+- [x] BR-EX1 — Add the exact vulnerability register path to the global CI filter and cover it in the workflow test. Reason: the previous filter omitted the full integration and container scan jobs for register-only changes. Impact: these changes run the existing global CI jobs. Rollback: revert the filter entry and its regression test together.
 
 ## Orchestration Mode (AI-selected)
 
@@ -45,6 +48,7 @@ Renew the live tar 7.x exceptions through 2027-01-13 with a one-month fix goal. 
 - [x] Renew 17 e2e npm-toolchain exceptions.
 - [x] Renew 17 CI catalog exceptions.
 - [x] Register the two new advisories where reported.
+- [x] Verify register-only CI dispatch with `make test-publishable-manifests SCOPE=scripts/ci/publishable-ci-wiring.test.mjs ENV=test-sec-tar-renew`.
 - [ ] Pass `make scope-check`.
 - [ ] Pass `make test-e2e-security-container ENV=test-sec-tar-renew`.
 - [ ] Pass `make test-api-tool-security-container ENV=test-sec-tar-renew`.
