@@ -43,6 +43,6 @@
   - [x] RED → GREEN: replay durable reservations and fence takeover/detach in `tests/workspace-store.spec.ts` and the installed consumer.
   - [x] RED 3 → GREEN: recover interrupted trash purge without changing shared inodes in `tests/workspace-store-gc.spec.ts`.
   - [x] Compare the full cluster-mesh runs on the branch and `origin/main` below load 16.
-- [ ] **Lot S3 — Attach and materialize npm dependencies**
+- [x] **Lot S3 — Attach and materialize npm dependencies**
   - [x] RED → GREEN: resolve workspace peers and reverse dependents by lockfile path, and name missing rebuilds in `tests/workspace-store-view.spec.ts`.
-  - [ ] RED → GREEN: qualify an installed attached view and private npm install, ci and rebuild, verify the sibling and drain the detached lease.
+  - [x] RED → GREEN: qualify an installed attached view and private npm install, ci and rebuild, verify the sibling and drain the detached lease.

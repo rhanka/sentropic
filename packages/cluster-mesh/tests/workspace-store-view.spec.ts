@@ -8,6 +8,7 @@ it('should resolve a workspace peer and its reverse dependents by installed path
     'packages/peer': { name: '@test/peer', version: '1' },
     'node_modules/consumer': { version: '2', peerDependencies: { '@test/peer': '*' } },
     'node_modules/parent': { version: '3', dependencies: { consumer: '*' } },
+    'node_modules/tarball': { version: '1', resolved: 'file:tarball.tgz' },
     'node_modules/other': { version: '4', dependencies: { consumer: '*' } },
     'node_modules/other/node_modules/consumer': { version: '1' },
   });
@@ -15,6 +16,7 @@ it('should resolve a workspace peer and its reverse dependents by installed path
   expect(result.workspaceClosure).toEqual([
     { name: 'consumer', path: 'consumer', version: '2' },
     { name: 'parent', path: 'parent', version: '3' },
+    { name: 'tarball', path: 'tarball', version: '1' },
   ]);
 });
 
