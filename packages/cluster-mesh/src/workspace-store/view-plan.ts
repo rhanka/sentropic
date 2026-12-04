@@ -46,6 +46,7 @@ export function planWorkspaceStoreViewV1(packages: Readonly<Record<string, NpmLo
     }
   }
   const local = new Set(Object.keys(workspaceLinks));
+  for (const [path, pkg] of roots) if (pkg.resolved?.startsWith('file:')) local.add(packageGroup(path.slice(modules.length)));
   for (const group of local) for (const consumer of reverse.get(group) ?? []) local.add(consumer);
   const workspaceClosure = roots.flatMap(([path, pkg]) => {
     const relative = path.slice(modules.length);
