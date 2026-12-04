@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { WORKSPACE_STORE_VERSION as version, workspaceStoreKeyV1, type WorkspaceStoreRecipeV1 } from './identity.js';
+import { collectTree, type LocalTree } from './local-gc.js';
 import { publishTree, syncPath, verifyTree, type LocalNpmBuilder, type TreeIdentity } from './local-tree.js';
 import type { WorkspaceStoreHandleV1, WorkspaceStoreLaneOwnerV1, WorkspaceStoreOutcomeV1, WorkspaceStorePortsV1 } from './ports.js';
 type Reservation = WorkspaceStoreHandleV1 & { request: string; consumed?: boolean };
 type Lease = { version: typeof version; id: string; tree: string; owner: WorkspaceStoreLaneOwnerV1;
   generations: number[]; expiresAtMs: number; released?: boolean };
-type Journal = { version: typeof version; trees: TreeIdentity[]; reservations: Reservation[]; leases: Lease[] };
+type Journal = { version: typeof version; trees: LocalTree[]; reservations: Reservation[]; leases: Lease[] };
 type Failure = Extract<WorkspaceStoreOutcomeV1<never>, { ok: false }>;
 const fail = (code: Failure['error']['code'], message: string): Failure => ({ ok: false, error: { code, message } });
 const ok = <T>(value: T) => ({ ok: true as const, value });
@@ -55,13 +56,14 @@ export function openLocalWorkspaceStoreV1(path: string, host: LocalWorkspaceStor
       }
       const prior = state.reservations.find(item => item.request === request && matchesScope(item.scope, scope));
       if (prior && prior.storeKey !== storeKey) return fail('incompatible', 'Request already names another recipe');
-      const tree = state.trees.find(item => item.storeKey === storeKey) ?? { scope, storeKey, treeGeneration: randomUUID() };
+      const tree = state.trees.find(item => !item.purge && item.storeKey === storeKey) ?? { scope, storeKey, treeGeneration: randomUUID() };
       if (!state.trees.includes(tree)) {
         state.trees.push(tree);
         save(state);
       }
       try {
-        await publishTree(trees, tree, recipe, (...args) => host.build({ ...tree, lockHash, recipe }, ...args));
+        const siblings = state.trees.filter(item => item !== tree && !item.purge && matchesScope(item.scope, scope));
+        await publishTree(trees, tree, recipe, (...args) => host.build({ ...tree, lockHash, recipe }, ...args), false, siblings);
       } catch { return fail('integrity', 'Build or generation verification failed'); }
       if (prior?.treeGeneration === tree.treeGeneration && prior.expiresAtMs > now()) return ok(prior);
       const reservation = { ...tree, version, request, reservationId: randomUUID(), expiresAtMs: now() + 60_000 };
@@ -70,7 +72,7 @@ export function openLocalWorkspaceStoreV1(path: string, host: LocalWorkspaceStor
       return ok(reservation);
     }),
     lease: (handle, owner, generation) => run(async (state) => {
-      const tree = state.trees.find(item => item.treeGeneration === handle.treeGeneration
+      const tree = state.trees.find(item => !item.purge && item.treeGeneration === handle.treeGeneration
         && item.storeKey === handle.storeKey && matchesScope(item.scope, handle.scope));
       const reservation = state.reservations.find(item => item.reservationId === handle.reservationId);
       if (handle.version !== version || !tree || reservation?.treeGeneration !== tree.treeGeneration) {
@@ -114,6 +116,26 @@ export function openLocalWorkspaceStoreV1(path: string, host: LocalWorkspaceStor
       save(state);
       return ok(undefined);
     }),
-    gc: async () => fail('unavailable', 'Workspace store collection is unavailable'),
+    gc: (scope, budget, dry) => run(async (state) => {
+      const report = { reclaimed: 0, pending: 0, protected: 0, blocked: 0, bytes: 0 };
+      for (const tree of state.trees.filter(entry => matchesScope(entry.scope, scope))) {
+        const generation = tree.treeGeneration;
+        try {
+          if (state.leases.some(lease => lease.tree === generation && !lease.released)
+            || state.reservations.some(item => item.treeGeneration === generation && !item.consumed && item.expiresAtMs > now())
+            || await host.collectable(tree) !== true) { report.protected++; continue; }
+          const bytes = collectTree(trees, tree, budget - report.bytes, dry, () => save(state));
+          if (bytes === null) { report.pending++; continue; }
+          report.bytes += bytes;
+          report.reclaimed++;
+          if (!dry) {
+            state.trees = state.trees.filter(item => item !== tree);
+            state.reservations = state.reservations.filter(item => item.treeGeneration !== generation);
+            save(state);
+          }
+        } catch { report.blocked++; }
+      }
+      return ok(report);
+    }),
   };
 }

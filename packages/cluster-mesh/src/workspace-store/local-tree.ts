@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, renameSync, writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -24,7 +24,7 @@ function inside(root: string, path: string): boolean {
   return offset !== '..' && !offset.startsWith('../') && !isAbsolute(offset);
 }
 
-function scan(root: string, seal: boolean): WorkspaceStoreFileV1[] {
+function scan(root: string, seal: boolean, reuse = new Map<string, string>()): WorkspaceStoreFileV1[] {
   const owner = lstatSync(dirname(root), { bigint: true });
   const files: WorkspaceStoreFileV1[] = [];
   function visit(path: string, name: string): void {
@@ -47,7 +47,15 @@ function scan(root: string, seal: boolean): WorkspaceStoreFileV1[] {
       for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
     } else {
       if (seal && entry.nlink !== 1n) throw new Error(`Unverified hardlink: ${name}`);
-      files.push({ kind: 'file', path: name, mode, sha256: workspaceStoreLockHashV1(readFileSync(path)) });
+      const sha256 = workspaceStoreLockHashV1(readFileSync(path));
+      files.push({ kind: 'file', path: name, mode, sha256 });
+      const source = reuse.get(`${mode}:${sha256}`);
+      if (source) {
+        const link = `${path}.link-${randomUUID()}`;
+        try { linkSync(source, link); renameSync(link, path); return; } catch (error) {
+          if (!['EMLINK', 'EXDEV'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        }
+      }
     }
     if (seal) {
       chmodSync(path, mode);
@@ -81,6 +89,7 @@ export function verifyTree(tree: string, identity: TreeIdentity): WorkspaceStore
 /** Caller holds the store writer lock and a durable pin on this generation. */
 export async function publishTree(
   parent: string, identity: TreeIdentity, selection: Selection, build: LocalNpmBuilder, offline = false,
+  siblings: readonly TreeIdentity[] = [],
 ): Promise<string> {
   const tree = join(parent, identity.treeGeneration);
   if (lstatSync(tree, { throwIfNoEntry: false })) {
@@ -96,7 +105,15 @@ export async function publishTree(
   else for (const workspace of selection.workspaces) args.push(`--workspace=${workspace}`);
   if (selection.includeWorkspaceRoot) args.push('--include-workspace-root');
   const evidence = await build(dependencies, args);
-  const files = scan(dependencies, true);
+  const reuse = new Map<string, string>();
+  for (const sibling of siblings) {
+    const source = join(parent, sibling.treeGeneration);
+    if (!lstatSync(source, { throwIfNoEntry: false })) continue;
+    for (const entry of verifyTree(source, sibling).files) {
+      if (entry.kind === 'file') reuse.set(`${entry.mode}:${entry.sha256}`, join(source, 'node_modules', entry.path));
+    }
+  }
+  const files = scan(dependencies, true, reuse);
   const path = join(staging, 'receipt.json');
   writeFileSync(path, JSON.stringify({ ...evidence, ...identity, version: WORKSPACE_STORE_VERSION, files }), { mode: 0o444, flag: 'wx' });
   syncPath(path);
