@@ -4,6 +4,9 @@ import type { ClusterMeshRuntime } from '../runtime/generation.js';
 import type { CommandInstructionPort } from '../runtime/registration.js';
 import type { SessionTurnAddress, SessionTurnAuthority, SessionTurnEvent, SessionTurnReceipt, SessionTurnResume, SessionTurnSubmit } from '../sessions/turn.js';
 
+export { sessionTurnPayloadDigest, verifySessionTurnAuthority, type SessionTurnAuthority, type SessionTurnReceipt, type SessionTurnSubmit } from '../sessions/turn.js';
+export { sessionTurnJobId } from '../sessions/turn-claim.js';
+
 export interface SessionTurnRoutePorts {
   authorize(request: Request, turn: SessionTurnAddress): Promise<SessionTurnAuthority | null>;
   submit(turn: SessionTurnSubmit, authority: SessionTurnAuthority): Promise<SessionTurnReceipt | null>;
