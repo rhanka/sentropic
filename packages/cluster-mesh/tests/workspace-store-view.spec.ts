@@ -1,15 +1,20 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { planWorkspaceStoreViewV1 as plan, verifyWorkspaceStoreRebuildsV1 as verify } from '../src/workspace-store/index.js';
-import { publishTree } from '../src/workspace-store/local-tree.js';
+import { directoryIdentity, publishTree } from '../src/workspace-store/local-tree.js';
 import { attachWorkspaceStoreViewV1 as attach, materializeWorkspaceStoreViewV1 as materialize } from '../src/workspace-store/local-view.js';
 import type { WorkspaceStoreReceiptV1 } from '../src/workspace-store/receipt.js';
 
 vi.mock(import('node:fs'), async importOriginal => {
   const fs = await importOriginal();
   return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
+
+vi.mock(import('../src/workspace-store/local-tree.js'), async importOriginal => {
+  const tree = await importOriginal();
+  return { ...tree, directoryIdentity: vi.fn(tree.directoryIdentity) };
 });
 
 it.each(['a lost marker', 'an unowned backup'])('should refuse private conversion with %s', async (scenario) => {
@@ -42,6 +47,30 @@ it('should replay the journal after moving the attached view aside', async () =>
   materialize(lane, mount, identity);
   expect(lstatSync(join(target, 'dep')).isFile()).toBe(true);
   expect(readFileSync(join(target, 'dep'), 'utf8')).toBe('payload');
+});
+
+it('should preserve a later backup with the completed switch’s former inode', async () => {
+  const { lane, mount, identity } = await attachedView();
+  const backup = join(lane, '.workspace-store-previous');
+  const original = directoryIdentity(join(lane, 'node_modules'));
+  materialize(lane, mount, identity);
+  expect(existsSync(backup)).toBe(false);
+  mkdirSync(backup);
+  writeFileSync(join(backup, 'unrelated'), 'keep');
+  const identify = vi.mocked(directoryIdentity), realIdentity = identify.getMockImplementation()!;
+  // Inode reuse timing varies by filesystem. Replay sees the former inode for the new backup.
+  identify.mockImplementation(path => path === backup ? original : realIdentity(path));
+  try { materialize(lane, mount, identity); } finally { identify.mockReset(); }
+  expect(existsSync(join(backup, 'unrelated'))).toBe(true);
+});
+
+it('should materialize a fresh attachment after a completed switch', async () => {
+  const { lane, mount, identity } = await attachedView();
+  materialize(lane, mount, identity);
+  rmSync(join(lane, 'node_modules'), { recursive: true });
+  attach(lane, mount, identity, []);
+  expect(() => materialize(lane, mount, identity)).not.toThrow();
+  expect(lstatSync(join(lane, 'node_modules/dep')).isFile()).toBe(true);
 });
 
 async function attachedView() {

@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { directoryIdentity, syncPath, verifyTree, type TreeIdentity } from './local-tree.js';
@@ -116,7 +117,29 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     }
     return id;
   };
-  if (!entry(journal)) {
+  const readSwitch = () => {
+    if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
+    const saved = JSON.parse(readFileSync(journal, 'utf8')) as {
+      path: string; stageName: string; attached: string; privateId: string; completed?: true;
+    };
+    if (typeof saved.path !== 'string' || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
+      || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
+      || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
+    return saved;
+  };
+  let saved = entry(journal) && readSwitch();
+  if (saved?.completed === true) {
+    if (saved.path === path && directoryIdentity(target) === saved.privateId && !entry(join(target, marker))) {
+      syncPath(lane);
+      return;
+    }
+    // A verified new attachment can start a new transaction in the same lane.
+    validate(target);
+    unlinkSync(journal);
+    syncPath(lane);
+    saved = undefined;
+  }
+  if (!saved) {
     if (entry(previous)) throw new Error('Unowned workspace store backup');
     const attached = validate(target);
     const stage = mkdtempSync(join(lane, '.workspace-store-stage-'));
@@ -137,12 +160,9 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
       if (!entry(journal)) rmSync(stage, { recursive: true });
       throw error;
     }
+    saved = readSwitch();
   }
-  if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
-  const saved = JSON.parse(readFileSync(journal, 'utf8'));
-  if (saved.path !== path || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
-    || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
-    || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
+  if (saved.path !== path) throw new Error('Invalid workspace store switch journal');
   const stage = join(lane, saved.stageName);
   if (entry(previous) && directoryIdentity(previous) !== saved.attached) throw new Error('Unowned workspace store backup');
   syncPath(lane);
@@ -158,8 +178,26 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     renameSync(stage, target);
   } else if (entry(stage) || entry(join(target, marker))) throw new Error('Conflicting private workspace store view');
   syncPath(lane);
+  const retired = `${stage}.previous`;
   if (entry(previous)) {
-    rmSync(previous, { recursive: true });
+    if (entry(retired) || validate(previous) !== saved.attached) throw new Error('Unowned workspace store backup');
+    renameSync(previous, retired);
+    syncPath(lane);
+  }
+  const hasBackup = !!entry(retired);
+  if (hasBackup) {
+    if (directoryIdentity(retired) !== saved.attached) throw new Error('Unowned workspace store backup');
+    for (const child of readdirSync(retired)) rmSync(join(retired, child), { recursive: true });
+    syncPath(retired);
+  }
+  // Keep the backup inode allocated until replay has durably lost deletion authority.
+  const completed = `${journal}-${randomUUID()}`;
+  writeFileSync(completed, JSON.stringify({ ...saved, completed: true }), { flag: 'wx', mode: 0o600 });
+  syncPath(completed);
+  renameSync(completed, journal);
+  syncPath(lane);
+  if (hasBackup) {
+    rmdirSync(retired);
     syncPath(lane);
   }
 }
