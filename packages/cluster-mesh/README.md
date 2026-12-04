@@ -175,6 +175,19 @@ pass `modules` to `createDegenerateClusterMesh` to expose `capabilities.modules`
 Other catalogued capabilities are listed as `source_unavailable` until a
 later minor delivers them.
 
+### Workspace store
+
+`@sentropic/cluster-mesh/workspace-store` exposes the V1 key, receipt and broker
+ports for h2a. Probe `workspace-store` through `modules.probe()` before selecting
+a backend, then call `loadWorkspaceStore(modules)` from
+`@sentropic/cluster-mesh/loaders/workspace-store`. The normal typed module
+refusal applies. The host supplies the `WorkspaceStorePortsV1` implementation.
+
+`ensure` returns a scoped reservation for an immutable tree. `lease` binds it
+to a lane generation and returns a read-only mount. Release follows confirmed
+detach. GC can collect after the last lane's PR merges once no pin, lease or
+resumable lane protects the generation.
+
 **Startup preflight (fail closed before bind).** llm-gateway imports its auth peers
 only at verification time, so importing an auth leaf proves nothing. Await
 `loadGatewayAuth(modules)` (service) or `loadGatewayAuthHono(modules)` (session)
