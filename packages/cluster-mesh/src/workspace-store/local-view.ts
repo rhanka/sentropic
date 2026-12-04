@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
-  chmodSync, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  chmodSync, closeSync, constants, copyFileSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { directoryIdentity, syncPath, verifyTree, type TreeIdentity } from './local-tree.js';
@@ -24,6 +24,27 @@ function verifiedMount(mount: WorkspaceStoreMountV1, identity: TreeIdentity) {
   return { path, receipt: verifyTree(dirname(path), identity) };
 }
 
+/** The caller holds the view lock from creation through disposal. */
+function createViewStage(lane: string) {
+  const path = mkdtempSync(join(lane, '.workspace-store-stage-'));
+  // Keep the inode pinned until cleanup so a replacement cannot reuse its identity.
+  const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  return {
+    path,
+    close(remove: boolean) {
+      try {
+        if (!remove) return;
+        const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        if (!current?.isDirectory()) return;
+        const created = fstatSync(fd, { bigint: true });
+        if (current.dev === created.dev && current.ino === created.ino) rmSync(path, { recursive: true });
+      } finally {
+        closeSync(fd);
+      }
+    },
+  };
+}
+
 /** The lane owner serializes view operations and grants access only after attach succeeds. */
 export function attachWorkspaceStoreViewV1(
   lane: string, mount: WorkspaceStoreMountV1, identity: TreeIdentity, requiredRebuilds: readonly string[],
@@ -43,7 +64,8 @@ export function attachWorkspaceStoreViewV1(
   }
   const local = new Set(receipt.workspaceClosure.map(pkg => packageGroup(pkg.path)));
   local.add('.bin');
-  const stage = mkdtempSync(join(lane, '.workspace-store-stage-'));
+  const staging = createViewStage(lane);
+  const stage = staging.path;
   try {
     for (const item of receipt.files) {
       if (['.', marker, '.package-lock.json'].includes(item.path)) continue;
@@ -82,7 +104,7 @@ export function attachWorkspaceStoreViewV1(
     writeFileSync(join(stage, marker), path, { flag: 'wx' });
     renameSync(stage, target);
   } finally {
-    rmSync(stage, { recursive: true, force: true });
+    staging.close(true);
   }
 }
 
@@ -142,8 +164,10 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
   if (!saved) {
     if (entry(previous)) throw new Error('Unowned workspace store backup');
     const attached = validate(target);
-    const stage = mkdtempSync(join(lane, '.workspace-store-stage-'));
+    const staging = createViewStage(lane);
+    const stage = staging.path;
     const pending = `${stage}.json`;
+    let journaled = false;
     try {
       for (const child of readdirSync(target)) {
         if (child !== marker) copyPrivate(join(target, child), join(stage, child), join(path, child));
@@ -155,10 +179,10 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
       try {
         syncPath(pending);
         linkSync(pending, journal);
+        journaled = true;
       } finally { unlinkSync(pending); }
-    } catch (error) {
-      if (!entry(journal)) rmSync(stage, { recursive: true });
-      throw error;
+    } finally {
+      staging.close(!journaled);
     }
     saved = readSwitch();
   }

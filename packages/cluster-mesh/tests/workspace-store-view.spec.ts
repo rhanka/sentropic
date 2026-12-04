@@ -9,7 +9,7 @@ import type { WorkspaceStoreReceiptV1 } from '../src/workspace-store/receipt.js'
 
 vi.mock(import('node:fs'), async importOriginal => {
   const fs = await importOriginal();
-  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, renameSync: vi.fn(fs.renameSync), writeFileSync: vi.fn(fs.writeFileSync) };
 });
 
 vi.mock(import('../src/workspace-store/local-tree.js'), async importOriginal => {
@@ -71,6 +71,44 @@ it('should materialize a fresh attachment after a completed switch', async () =>
   attach(lane, mount, identity, []);
   expect(() => materialize(lane, mount, identity)).not.toThrow();
   expect(lstatSync(join(lane, 'node_modules/dep')).isFile()).toBe(true);
+});
+
+it('should keep an unrelated stage created at the old path after attach publishes', async () => {
+  const { lane, mount, identity } = await attachedView();
+  const target = join(lane, 'node_modules');
+  rmSync(target, { recursive: true });
+  const rename = vi.mocked(renameSync), realRename = rename.getMockImplementation()!;
+  let unrelated = '';
+  rename.mockImplementation((from, to) => {
+    realRename(from, to);
+    if (to === target) {
+      mkdirSync(from);
+      unrelated = join(String(from), 'keep');
+      writeFileSync(unrelated, 'unrelated stage');
+    }
+  });
+  try { attach(lane, mount, identity, []); } finally { rename.mockReset(); }
+  expect(existsSync(unrelated)).toBe(true);
+});
+
+it('should keep a replacement stage when materialization fails before journaling', async () => {
+  const { lane, mount, identity } = await attachedView();
+  const write = vi.mocked(writeFileSync), realWrite = write.getMockImplementation()!;
+  let unrelated = '';
+  write.mockImplementation((file, data, options) => {
+    const path = String(file);
+    if (!path.endsWith('.json')) return realWrite(file, data, options);
+    const stage = path.slice(0, -'.json'.length);
+    renameSync(stage, `${stage}.displaced`);
+    mkdirSync(stage);
+    unrelated = join(stage, 'keep');
+    realWrite(unrelated, 'unrelated stage');
+    throw new Error('Interrupted before journaling the stage');
+  });
+  try {
+    expect(() => materialize(lane, mount, identity)).toThrow('Interrupted before journaling the stage');
+  } finally { write.mockReset(); }
+  expect(existsSync(unrelated)).toBe(true);
 });
 
 async function attachedView() {
