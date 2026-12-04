@@ -12,6 +12,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./code-mode/approval": {
+      "types": "./dist/code-mode/approval.d.ts",
+      "import": "./dist/code-mode/approval.js"
+    },
     "./compile/contract": {
       "types": "./dist/compile/contract/index.d.ts",
       "import": "./dist/compile/contract/index.js"
