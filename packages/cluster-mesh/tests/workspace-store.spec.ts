@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -103,4 +103,25 @@ it.each(['attach', 'materialize'])('should fence a predecessor attempting to %s 
     expect(result).toMatchObject({ error: { code: 'stale_generation' } });
     expect((await reopened.materializeView(lane, id, 2)).ok).toBe(true);
   }
+});
+
+it('should collect the recorded stage of a failed build after reopening and retrying', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-stage-replay-'));
+  let interrupted = true;
+  const host = {
+    lock: async <T>(callback: () => Promise<T>) => callback(),
+    build: async (_input: unknown, directory: string) => {
+      writeFileSync(join(directory, 'dep'), 'payload');
+      if (interrupted) throw new Error('Interrupted build');
+      return { tarballs: [], installScripts: [], workspaceClosure: [] };
+    },
+    detached: () => false, collectable: () => true,
+  };
+  expect((await openLocalWorkspaceStoreV1(root, host).ensure(hash, recipe, scope, 'request')).ok).toBe(false);
+  interrupted = false;
+  const reopened = openLocalWorkspaceStoreV1(root, host);
+  const winner = await reopened.ensure(hash, recipe, scope, 'request');
+  if (!winner.ok) throw new Error(winner.error.message);
+  expect(await reopened.gc(scope, Number.MAX_SAFE_INTEGER, false)).toMatchObject({ value: { reclaimed: 1, protected: 1 } });
+  expect(readdirSync(join(root, 'trees'))).toEqual([winner.value.treeGeneration]);
 });

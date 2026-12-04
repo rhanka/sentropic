@@ -8,6 +8,7 @@ import { WORKSPACE_STORE_VERSION, workspaceStoreLockHashV1, type WorkspaceStoreR
 import type { WorkspaceStoreFileV1, WorkspaceStoreReceiptV1 } from './receipt.js';
 
 export type TreeIdentity = Pick<WorkspaceStoreReceiptV1, 'scope' | 'storeKey' | 'treeGeneration'>;
+export type StageIdentity = { name: string; id: string };
 type BuildEvidence = Pick<WorkspaceStoreReceiptV1, 'tarballs' | 'installScripts' | 'workspaceClosure' | 'workspaceLinks' | 'workspaceLocal'>;
 type Selection = Pick<WorkspaceStoreRecipeV1, 'workspaces' | 'includeWorkspaceRoot'>;
 
@@ -105,7 +106,7 @@ export function verifyTree(tree: string, identity: TreeIdentity): WorkspaceStore
 /** Caller holds the store writer lock and a durable pin on this generation. */
 export async function publishTree(
   parent: string, identity: TreeIdentity, selection: Selection, build: LocalNpmBuilder, offline = false,
-  siblings: readonly TreeIdentity[] = [],
+  siblings: readonly TreeIdentity[] = [], recordStage?: (stage: StageIdentity) => void,
 ): Promise<string> {
   const tree = join(parent, identity.treeGeneration);
   if (lstatSync(tree, { throwIfNoEntry: false })) {
@@ -115,7 +116,12 @@ export async function publishTree(
   }
   const staging = join(parent, `.stage-${identity.treeGeneration}-${randomUUID()}`);
   const dependencies = join(staging, 'node_modules');
-  mkdirSync(dependencies, { recursive: true, mode: 0o700 });
+  mkdirSync(staging, { mode: 0o700 });
+  if (recordStage) {
+    syncPath(parent);
+    recordStage({ name: basename(staging), id: directoryIdentity(staging)! });
+  }
+  mkdirSync(dependencies, { mode: 0o700 });
   const args = ['ci', '--ignore-scripts', '--no-audit', '--no-fund'];
   if (offline) args.push('--offline');
   if (selection.workspaces === 'all') args.push('--workspaces');

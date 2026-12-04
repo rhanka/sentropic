@@ -84,17 +84,21 @@ export function openLocalWorkspaceStoreV1(path: string, host: LocalWorkspaceStor
       }
       const prior = state.reservations.find(item => item.request === request && matchesScope(item.scope, scope));
       if (prior && prior.storeKey !== storeKey) return fail('incompatible', 'Request already names another recipe');
-      const tree = state.trees.find(item => !item.purge && item.storeKey === storeKey) ?? { scope, storeKey, treeGeneration: randomUUID() };
+      const tree: LocalTree = state.trees.find(item => !item.purge && item.storeKey === storeKey
+        && (!item.stage || lstatSync(join(trees, item.treeGeneration), { throwIfNoEntry: false })))
+        ?? { scope, storeKey, treeGeneration: randomUUID() };
       if (!state.trees.includes(tree)) {
         state.trees.push(tree);
         save(state);
       }
+      const identity = { scope, storeKey, treeGeneration: tree.treeGeneration };
       try {
         const siblings = state.trees.filter(item => item !== tree && !item.purge && matchesScope(item.scope, scope));
-        await publishTree(trees, tree, recipe, (...args) => host.build({ ...tree, lockHash, recipe }, ...args), false, siblings);
+        await publishTree(trees, identity, recipe, (...args) => host.build({ ...identity, lockHash, recipe }, ...args),
+          false, siblings, stage => { tree.stage = stage; save(state); });
       } catch { return fail('integrity', 'Build or generation verification failed'); }
       if (prior?.treeGeneration === tree.treeGeneration && prior.expiresAtMs > now()) return ok(prior);
-      const reservation = { ...tree, version, request, reservationId: randomUUID(), expiresAtMs: now() + 60_000 };
+      const reservation = { ...identity, version, request, reservationId: randomUUID(), expiresAtMs: now() + 60_000 };
       state.reservations = [reservation, ...state.reservations.filter(item => item !== prior || item.consumed)];
       save(state);
       return ok(reservation);
