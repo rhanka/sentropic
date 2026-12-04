@@ -64,6 +64,10 @@
       "types": "./dist/sessions/relay.d.ts",
       "import": "./dist/sessions/relay.js"
     },
+    "./sessions/turn": {
+      "types": "./dist/sessions/turn.d.ts",
+      "import": "./dist/sessions/turn.js"
+    },
     "./storage": {
       "types": "./dist/storage/index.d.ts",
       "import": "./dist/storage/index.js"
