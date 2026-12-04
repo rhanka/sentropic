@@ -17,7 +17,7 @@
   - `packages/cluster-mesh/src/modules/contracts.ts`
   - `packages/cluster-mesh/src/loaders/workspace-store/**`
   - `packages/cluster-mesh/tests/workspace-store.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/workspace-store.*`
+  - `packages/cluster-mesh/tests/packaging/workspace-store.spec.ts`
   - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/package.json`
 - **Forbidden Paths (must not change in this branch)**:
@@ -31,8 +31,8 @@
 - [x] **Lot S0 — Inventory**
   - [x] RED: seven private installs need cohort accounting and terminal status alone supplies no cleanup authority.
   - [x] Record allocated checkout, dependency, build and scratch bytes, engine totals, timed projections and unknowns in local evidence.
-- [ ] **Lot S1 — Provider contract**
+- [x] **Lot S1 — Provider contract**
   - [x] RED → GREEN: change Node ABI or rebuild policy and obtain distinct keys in `tests/workspace-store.spec.ts`.
-  - [ ] RED → GREEN: packed consumer proves a lazy root, a metadata-only probe and a typed refusal in `tests/packaging/workspace-store.mjs`.
-  - [ ] Publish the receipt and broker port types through the guarded leaf and document the H1 contract.
-  - [ ] Run cluster-mesh source, typecheck, lint and installed-package gates.
+  - [x] RED → GREEN: packed consumer proves a lazy root, a metadata-only probe and a typed refusal in `tests/packaging/workspace-store.spec.ts`.
+  - [x] Expose the receipt and broker port types through the guarded leaf and document the H1 contract.
+  - [x] Run cluster-mesh source, typecheck, lint and installed-package gates.

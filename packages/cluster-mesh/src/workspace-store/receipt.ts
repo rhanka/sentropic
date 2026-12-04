@@ -1,6 +1,7 @@
 import type { WORKSPACE_STORE_VERSION, WorkspaceStoreScopeV1 } from './identity.js';
 
 export interface WorkspaceStorePackageV1 {
+  readonly name: string;
   /** Resolved package path relative to the dependency tree root. */
   readonly path: string;
   readonly version: string;
