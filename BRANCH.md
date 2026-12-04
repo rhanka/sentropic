@@ -1,0 +1,38 @@
+# Feature: Workspace store inventory and provider contract
+
+## Objective
+- [x] Scope S0 and S1 to the read-only baseline and the versioned contract consumed by h2a H1.
+
+## Scope / Guardrails
+- [x] Verify `feat/workspace-store-s0-s1` in `tmp/wstore-s01` at `origin/main`.
+- [x] Verify `API_PORT=9015 UI_PORT=5215 MAILDEV_UI_PORT=1115 ENV=test-wstore`.
+- [ ] Deliver a draft PR with the package version selected later at integration.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `scripts/workspace-store-inventory.mjs`
+  - `packages/cluster-mesh/src/workspace-store/**`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/modules/contracts.ts`
+  - `packages/cluster-mesh/src/loaders/workspace-store/**`
+  - `packages/cluster-mesh/tests/workspace-store.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/workspace-store.*`
+  - `packages/cluster-mesh/README.md`
+  - `packages/cluster-mesh/package.json`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `.github/workflows/**`
+
+## Plan / Todo (lot-based)
+- [x] **Lot S0 — Inventory**
+  - [x] RED: seven private installs need cohort accounting and terminal status alone supplies no cleanup authority.
+  - [x] Record allocated checkout, dependency, build and scratch bytes, engine totals, timed projections and unknowns in local evidence.
+- [ ] **Lot S1 — Provider contract**
+  - [ ] RED → GREEN: change Node ABI or rebuild policy and obtain distinct keys in `tests/workspace-store.spec.ts`.
+  - [ ] RED → GREEN: packed consumer proves a lazy root, a metadata-only probe and a typed refusal in `tests/packaging/workspace-store.mjs`.
+  - [ ] Publish the receipt and broker port types through the guarded leaf and document the H1 contract.
+  - [ ] Run cluster-mesh source, typecheck, lint and installed-package gates.
