@@ -190,14 +190,15 @@ resumable lane protects the generation.
 
 Pass the npm lockfile's package map to `planWorkspaceStoreViewV1`. The trusted
 builder records the plan and exports root dependencies without lane workspace
-links or their bin links. `attachWorkspaceStoreViewV1` verifies the lease's
+links or their bin links. The local broker's `attachView` verifies the lease's
 local generation and required rebuilds, recreates workspace links and bins, and
 copies workspace-dependent and local tarball packages. The lane owner may supply
 the paths of verified lane-local installs. Fall back to private npm for any
 required path the lane cannot supply or for links nested under root dependencies.
 
-Serialize per lane. Call `materializeWorkspaceStoreViewV1` with readers
-quiesced. The lane owner confirms detach and releases the broker lease.
+Both local view methods take the lease ID and lane generation. The broker
+checks them under its exclusive lock before changing the view. Call
+`materializeView` with readers quiesced, then confirm detach and release the lease.
 
 **Startup preflight (fail closed before bind).** llm-gateway imports its auth peers
 only at verification time, so importing an auth leaf proves nothing. Await

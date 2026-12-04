@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -56,8 +56,51 @@ it('should replay a lease and fence takeover until predecessor readers detach', 
   expect(await broker.lease(reservation.value, owner, 1)).toEqual(lease);
   const { leaseId: id } = lease.value;
   expect(await broker.transfer(id, 1, 2)).toEqual({ ok: true, value: undefined });
+  const reopened = openLocalWorkspaceStoreV1(root, host);
+  const second = await reopened.ensure(hash, { ...recipe, nodeModuleAbi: '138' }, scope, 'second');
+  if (!second.ok) throw new Error(second.error.message);
+  expect(await reopened.lease(second.value, owner, 1)).toMatchObject({ error: { code: 'stale_generation' } });
+  const secondLease = await reopened.lease(second.value, owner, 2);
+  if (!secondLease.ok) throw new Error(secondLease.error.message);
+  expect((await reopened.transfer(id, 2, 3)).ok).toBe(true);
+  expect(await broker.renew(secondLease.value.leaseId, 2)).toMatchObject({ error: { code: 'stale_generation' } });
+  expect((await broker.renew(secondLease.value.leaseId, 3)).ok).toBe(true);
   expect(await broker.release(id, 1)).toMatchObject({ error: { code: 'stale_generation' } });
-  expect(await broker.release(id, 2)).toMatchObject({ error: { code: 'detach_required' } });
+  expect(await broker.release(id, 3)).toMatchObject({ error: { code: 'detach_required' } });
   detached = true;
-  for (let attempt = 0; attempt < 2; attempt++) expect((await broker.release(id, 2)).ok).toBe(true);
+  for (let attempt = 0; attempt < 2; attempt++) expect((await broker.release(id, 3)).ok).toBe(true);
+});
+
+it.each(['attach', 'materialize'])('should fence a predecessor attempting to %s a lane view', async operation => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-view-fence-'));
+  const lane = join(root, 'lane');
+  mkdirSync(lane);
+  const host = {
+    lock: async <T>(callback: () => Promise<T>) => callback(),
+    build: async (_input: unknown, directory: string) => {
+      writeFileSync(join(directory, 'dep'), 'payload');
+      return { tarballs: [], installScripts: [], workspaceClosure: [] };
+    },
+    detached: () => false, collectable: () => true,
+  };
+  const broker = openLocalWorkspaceStoreV1(root, host);
+  const reservation = await broker.ensure(hash, recipe, scope, 'request');
+  if (!reservation.ok) throw new Error(reservation.error.message);
+  const lease = await broker.lease(reservation.value, { sessionId: 's', laneId: 'lane' }, 1);
+  if (!lease.ok) throw new Error(lease.error.message);
+  const id = lease.value.leaseId;
+  if (operation === 'materialize') expect((await broker.attachView(lane, id, 1, [])).ok).toBe(true);
+  const reopened = openLocalWorkspaceStoreV1(root, host);
+  expect((await reopened.transfer(id, 1, 2)).ok).toBe(true);
+  if (operation === 'attach') {
+    const result = await broker.attachView(lane, id, 1, []);
+    expect(existsSync(join(lane, 'node_modules'))).toBe(false);
+    expect(result).toMatchObject({ error: { code: 'stale_generation' } });
+    expect((await reopened.attachView(lane, id, 2, [])).ok).toBe(true);
+  } else {
+    const result = await broker.materializeView(lane, id, 1);
+    expect(lstatSync(join(lane, 'node_modules/dep')).isSymbolicLink()).toBe(true);
+    expect(result).toMatchObject({ error: { code: 'stale_generation' } });
+    expect((await reopened.materializeView(lane, id, 2)).ok).toBe(true);
+  }
 });
