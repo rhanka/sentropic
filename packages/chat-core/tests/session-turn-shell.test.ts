@@ -3,7 +3,7 @@ import { runSessionTurn } from '../src/index.js';
 import { executeSessionTurnShell } from '../src/session-turn-shell.js';
 
 const call = { id: 'call-1', command: 'cat src/answer.ts', timeoutMs: 900 };
-const limits = { deadlineAt: 1600, shellTimeoutMs: 700, maxOutputBytes: 5 };
+const limits = { deadlineAt: 1600, shellTimeoutMs: 700, maxOutputBytes: 5, budgetMicros: 1 };
 const shellOutput = { stdout: 'éé', stderr: 'abc', exitCode: 13, truncated: false };
 
 it('continues with the refreshed view and bounded output under the original call ID', async () => {
@@ -19,8 +19,8 @@ it('continues with the refreshed view and bounded output under the original call
     expect(generate).toHaveBeenCalledTimes(2);
     expect(execute).toHaveBeenCalledExactlyOnceWith(call.command, 600, signal);
     const result = { call, stdout: 'éé', stderr: 'a', exitCode: 13, truncated: true };
-    expect(generate).toHaveBeenLastCalledWith(expect.objectContaining({ view: 'after', toolResult: result }), signal);
-    expect(emit).toHaveBeenNthCalledWith(1, { type: 'shell', result });
+    expect(generate).toHaveBeenLastCalledWith(expect.objectContaining({ view: 'after', toolResult: result }), signal, expect.any(Function));
+    expect(emit).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: 'shell', result }));
     expect(answer).toBe('done');
   } finally {
     now.mockRestore();
