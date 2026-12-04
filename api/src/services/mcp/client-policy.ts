@@ -43,6 +43,9 @@ export const isToolPermitted = (clientId: string, tool: string): boolean =>
 export const isConnectorCapabilityPermitted = (clientId: string, capability: string): boolean =>
   !isReadOnlyClient(clientId) || READ_ONLY_CONNECTOR_CAPABILITIES.includes(capability);
 
+export const isCodeModeReadPermitted = (clientId: string, providerId: string, name: string): boolean =>
+  providerId === 'sentropic.artifacts' ? isToolPermitted(clientId, name) : isConnectorCapabilityPermitted(clientId, name);
+
 /** Allowlist members whose definition is not read-only (must be empty; used by the tests). */
 export const nonReadOnlyAllowlistEntries = (): string[] => {
   const mutability = new Map<string, string>(ARTIFACTS_TOOL_SPECS.map(spec => [spec.name, spec.mutability]));
