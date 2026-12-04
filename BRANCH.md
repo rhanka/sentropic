@@ -52,3 +52,5 @@
   - [x] Collect only journaled staging within the combined budget and replay private tombstones.
   - [x] Reject mount boundaries before sealing or reusing dependency files.
   - [x] Sync the trees directory when adopting a verified winner.
+- [ ] **Review S2/S3 fixes round 2**
+  - [x] Persist switch completion before releasing the backup inode and allow a fresh attachment to materialize.
