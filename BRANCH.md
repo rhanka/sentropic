@@ -56,3 +56,5 @@
   - [x] Persist switch completion before releasing the backup inode and allow a fresh attachment to materialize.
   - [x] Fence local view paths to the directory authorized for the recorded lane owner and generation.
   - [x] Clean only the stage created in the same view operation under the exclusive lock.
+- [x] **Review S2/S3 fixes round 3**
+  - [x] Collect the recorded empty retired view after interruption on completed replay and fresh attachment.
