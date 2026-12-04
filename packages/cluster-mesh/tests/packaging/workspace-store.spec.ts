@@ -43,6 +43,8 @@ describe.skipIf(!enabled)('installed workspace store contract', () => {
       const version: typeof receipt.version = (await loadWorkspaceStore(createClusterMeshModules())).WORKSPACE_STORE_VERSION;
       const result = await broker.gc(receipt.scope, 1024, true);
       if (result.ok) { const bytes: number = result.value.bytes; void bytes; }
+      const transfer: WorkspaceStorePortsV1['transfer'] = broker.transfer;
+      void transfer;
       void version;`, { module: 'NodeNext', skipLibCheck: false });
     expect(result.status, result.stdout || result.stderr).toBe(0);
   });
