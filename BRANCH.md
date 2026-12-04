@@ -4,7 +4,7 @@
 - [ ] Publish the canonical plain-v1 codec and authenticated human attribution constants and qualify the cluster-mesh peer.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/comments-plain-v1` with Make targets and `ENV=test-comments-o3` last.
+- [x] Work in `tmp/comments-plain-v1` with Make targets and `ENV=test-comments-plain-v1` last for the main integration.
 - [ ] Push the feature branch and open a PR. Release through CI after merge-prep removes this file.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -24,8 +24,11 @@
   - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (BR03-EX1)
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BR03-EX1)
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BR03-EX1)
+  - `api/package-lock.json` (BR03-EX2)
+  - `ui/package-lock.json` (BR03-EX2)
 - **Exception process**:
   - [x] BR03-EX1 — The conductor approved aligning runtime peer discovery, the four O3 live-byte pins, and the selected packaging tuple with comments 0.4.0. The fixture manifest has no generator. Following `ff48068851`, edit only its two dependency version strings by hand, then generate the lock exclusively with `make refresh-lazy-package-lock`. Rollback by reverting the corresponding Round 2 commits to restore the previous range, pins and fixture pair.
+  - [x] BR03-EX2 — Regenerate the API and UI lockfile entries for the local cluster-mesh workspace package after the 0.28.4 bump. Revert these generated entries with the package version and peer range if rolling back the integration.
 
 ## Feedback Loop
 - [x] Verify the four O3 live-byte pins and all other frozen M1 checks in the PostgreSQL comments suite.
@@ -51,6 +54,7 @@
   - [x] Run the comments suite with `tests/revision-hash.spec.ts` and verify the installed pack.
 - [ ] **Lot 3 — Peer compatibility**
   - [x] Check the registry, widen the peer range, and bump cluster-mesh with its changelog and workspace lock.
+  - [x] Refresh the workspace and app lockfile pins for cluster-mesh 0.28.4 after integrating main.
   - [x] Align runtime comments discovery with the optional peer range.
   - [x] Align the selected packaging tuple and regenerate its lock with the verified comments sibling archive.
   - [ ] Qualify both comments minors against the installed comments storage path.
