@@ -1,5 +1,6 @@
 import { db, pool } from '../db/client';
 import { getPublicJobStreamId } from './public-job-stream';
+import type { SessionTurnWeb } from './chat/session-turn-host';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { outboxWriter } from './outbox/outbox-writer';
 import {
@@ -501,7 +502,7 @@ export class QueueManager {
   // The constructor never touches the database: the first settings load runs
   // after runMigrations (see api/src/index.ts), so boot on a fresh database
   // does not query the not-yet-created settings table.
-  constructor() { /* settings load after migrations, never here */ }
+  constructor(private readonly sessionTurnPilot?: SessionTurnWeb) { /* settings load after migrations, never here */ }
 
   /**
    * Returns the ids of all jobs currently in-flight in this process.
@@ -3698,7 +3699,7 @@ export class QueueManager {
       resumeFrom,
       locale,
     } = data;
-    await chatService.runAssistantGeneration({
+    await chatService.runQueuedAssistantGeneration({
       userId,
       sessionId,
       assistantMessageId,
@@ -3712,7 +3713,7 @@ export class QueueManager {
       resumeFrom,
       locale,
       signal
-    });
+    }, this.sessionTurnPilot);
   }
 
   /**
