@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.4
+
+- Accept `@sentropic/comments` 0.4 alongside 0.3 as an optional peer for comments storage.
+
 ## 0.28.3
 
 - Row 19b (6A-S1a-2): `engram-memory` backends serve the generic
