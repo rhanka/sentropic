@@ -8,7 +8,7 @@ import { WORKSPACE_STORE_VERSION, workspaceStoreLockHashV1, type WorkspaceStoreR
 import type { WorkspaceStoreFileV1, WorkspaceStoreReceiptV1 } from './receipt.js';
 
 export type TreeIdentity = Pick<WorkspaceStoreReceiptV1, 'scope' | 'storeKey' | 'treeGeneration'>;
-type BuildEvidence = Pick<WorkspaceStoreReceiptV1, 'tarballs' | 'installScripts' | 'workspaceClosure'>;
+type BuildEvidence = Pick<WorkspaceStoreReceiptV1, 'tarballs' | 'installScripts' | 'workspaceClosure' | 'workspaceLinks' | 'workspaceLocal'>;
 type Selection = Pick<WorkspaceStoreRecipeV1, 'workspaces' | 'includeWorkspaceRoot'>;
 
 /** Run the supplied npm command in a disposable, recipe-verified builder, then export its dependency tree. */

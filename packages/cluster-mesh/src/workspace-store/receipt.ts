@@ -28,4 +28,6 @@ export interface WorkspaceStoreReceiptV1 {
   readonly files: readonly WorkspaceStoreFileV1[];
   readonly installScripts: readonly WorkspaceStoreScriptV1[];
   readonly workspaceClosure: readonly WorkspaceStorePackageV1[];
+  readonly workspaceLinks?: Readonly<Record<string, string>>;
+  readonly workspaceLocal?: readonly string[];
 }
