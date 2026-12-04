@@ -9,6 +9,7 @@ import type { WorkspaceStoreMountV1 } from './ports.js';
 import { packageGroup, verifyWorkspaceStoreRebuildsV1 } from './view-plan.js';
 
 const marker = '.workspace-store-view';
+const switchJournal = '.workspace-store-switch';
 const entry = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 const packageName = /^(?:@[\w.-]+\/)?[\w][\w.-]*$/;
 function contained(root: string, path: string): boolean {
@@ -45,6 +46,36 @@ function createViewStage(lane: string) {
   };
 }
 
+type ViewSwitch = {
+  path: string; stageName: string; attached: string; privateId: string;
+  completed?: true; retiredChangeTime?: string | null;
+};
+
+function readSwitch(journal: string): ViewSwitch {
+  if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
+  const saved = JSON.parse(readFileSync(journal, 'utf8')) as ViewSwitch;
+  if (typeof saved.path !== 'string' || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
+    || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
+    || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
+  return saved;
+}
+
+/** The caller holds the view lock. Completion never authorizes recursive removal. */
+function collectRetiredView(lane: string, journal: string, saved: ViewSwitch): void {
+  const retired = join(lane, `${saved.stageName}.previous`);
+  const stat = lstatSync(retired, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isDirectory() || `${stat.dev}:${stat.ino}` !== saved.attached) return;
+  // Earlier completion records only identify the inode. Reject a directory changed after completion.
+  if (saved.retiredChangeTime === undefined
+    ? stat.ctimeNs > lstatSync(journal, { bigint: true }).mtimeNs
+    : String(stat.ctimeNs) !== saved.retiredChangeTime) return;
+  if (readdirSync(retired).length !== 0) return;
+  // The completion rename may be visible from a failed fsync. Make it durable before freeing the inode.
+  syncPath(lane);
+  rmdirSync(retired);
+  syncPath(lane);
+}
+
 /** The lane owner serializes view operations and grants access only after attach succeeds. */
 export function attachWorkspaceStoreViewV1(
   lane: string, mount: WorkspaceStoreMountV1, identity: TreeIdentity, requiredRebuilds: readonly string[],
@@ -62,6 +93,9 @@ export function attachWorkspaceStoreViewV1(
       throw new Error(`Private npm install required for ${location}`);
     }
   }
+  const journal = join(lane, switchJournal);
+  const saved = entry(journal) && readSwitch(journal);
+  if (saved?.completed === true) collectRetiredView(lane, journal, saved);
   const local = new Set(receipt.workspaceClosure.map(pkg => packageGroup(pkg.path)));
   local.add('.bin');
   const staging = createViewStage(lane);
@@ -131,7 +165,7 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
   const { path } = verifiedMount(mount, identity);
   const target = join(lane, 'node_modules');
   const previous = join(lane, '.workspace-store-previous');
-  const journal = join(lane, '.workspace-store-switch');
+  const journal = join(lane, switchJournal);
   const validate = (view: string) => {
     const id = directoryIdentity(view);
     if (!id || !entry(join(view, marker))?.isFile() || readFileSync(join(view, marker), 'utf8') !== path) {
@@ -139,18 +173,9 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     }
     return id;
   };
-  const readSwitch = () => {
-    if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
-    const saved = JSON.parse(readFileSync(journal, 'utf8')) as {
-      path: string; stageName: string; attached: string; privateId: string; completed?: true;
-    };
-    if (typeof saved.path !== 'string' || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
-      || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
-      || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
-    return saved;
-  };
-  let saved = entry(journal) && readSwitch();
+  let saved = entry(journal) && readSwitch(journal);
   if (saved?.completed === true) {
+    collectRetiredView(lane, journal, saved);
     if (saved.path === path && directoryIdentity(target) === saved.privateId && !entry(join(target, marker))) {
       syncPath(lane);
       return;
@@ -184,7 +209,7 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     } finally {
       staging.close(!journaled);
     }
-    saved = readSwitch();
+    saved = readSwitch(journal);
   }
   if (saved.path !== path) throw new Error('Invalid workspace store switch journal');
   const stage = join(lane, saved.stageName);
@@ -208,19 +233,20 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     renameSync(previous, retired);
     syncPath(lane);
   }
-  const hasBackup = !!entry(retired);
-  if (hasBackup) {
+  let retiredChangeTime: string | null = null;
+  if (entry(retired)) {
     if (directoryIdentity(retired) !== saved.attached) throw new Error('Unowned workspace store backup');
     for (const child of readdirSync(retired)) rmSync(join(retired, child), { recursive: true });
     syncPath(retired);
+    retiredChangeTime = String(lstatSync(retired, { bigint: true }).ctimeNs);
   }
   // Keep the backup inode allocated until replay has durably lost deletion authority.
   const completed = `${journal}-${randomUUID()}`;
-  writeFileSync(completed, JSON.stringify({ ...saved, completed: true }), { flag: 'wx', mode: 0o600 });
+  writeFileSync(completed, JSON.stringify({ ...saved, completed: true, retiredChangeTime }), { flag: 'wx', mode: 0o600 });
   syncPath(completed);
   renameSync(completed, journal);
   syncPath(lane);
-  if (hasBackup) {
+  if (retiredChangeTime !== null) {
     rmdirSync(retired);
     syncPath(lane);
   }

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -9,7 +9,7 @@ import type { WorkspaceStoreReceiptV1 } from '../src/workspace-store/receipt.js'
 
 vi.mock(import('node:fs'), async importOriginal => {
   const fs = await importOriginal();
-  return { ...fs, renameSync: vi.fn(fs.renameSync), writeFileSync: vi.fn(fs.writeFileSync) };
+  return { ...fs, renameSync: vi.fn(fs.renameSync), rmdirSync: vi.fn(fs.rmdirSync), writeFileSync: vi.fn(fs.writeFileSync) };
 });
 
 vi.mock(import('../src/workspace-store/local-tree.js'), async importOriginal => {
@@ -71,6 +71,57 @@ it('should materialize a fresh attachment after a completed switch', async () =>
   attach(lane, mount, identity, []);
   expect(() => materialize(lane, mount, identity)).not.toThrow();
   expect(lstatSync(join(lane, 'node_modules/dep')).isFile()).toBe(true);
+});
+
+async function interruptedRetirement() {
+  const view = await attachedView();
+  const { lane, mount, identity } = view;
+  const remove = vi.mocked(rmdirSync);
+  remove.mockImplementationOnce(() => { throw new Error('Interrupted before removing the retired view'); });
+  try {
+    expect(() => materialize(lane, mount, identity)).toThrow('Interrupted before removing the retired view');
+  } finally { remove.mockReset(); }
+  const retired = join(lane, readdirSync(lane).find(name => name.endsWith('.previous'))!);
+  expect(readdirSync(retired)).toEqual([]);
+  const journal = join(lane, '.workspace-store-switch');
+  const saved = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(saved.completed).toBe(true);
+  return { ...view, retired, journal, saved };
+}
+
+it.each(['replay', 'fresh attachment'])('should collect an interrupted retired view on %s', async (operation) => {
+  const { lane, mount, identity, retired } = await interruptedRetirement();
+  const unrelated = join(lane, '.workspace-store-stage-unrelated.previous');
+  mkdirSync(unrelated);
+  if (operation === 'replay') materialize(lane, mount, identity);
+  else {
+    rmSync(join(lane, 'node_modules'), { recursive: true });
+    attach(lane, mount, identity, []);
+  }
+  expect(existsSync(retired)).toBe(false);
+  expect(existsSync(unrelated)).toBe(true);
+});
+
+it('should collect an empty retired view recorded by an earlier completion journal', async () => {
+  const { lane, mount, identity, retired, journal, saved } = await interruptedRetirement();
+  delete saved.retiredChangeTime;
+  writeFileSync(journal, JSON.stringify(saved));
+  materialize(lane, mount, identity);
+  expect(existsSync(retired)).toBe(false);
+});
+
+it.each(['non-empty', 'replacement'])('should preserve a %s retired directory on replay and attach', async (scenario) => {
+  const { lane, mount, identity, retired } = await interruptedRetirement();
+  if (scenario === 'non-empty') writeFileSync(join(retired, 'keep'), 'unrelated payload');
+  else {
+    renameSync(retired, `${retired}.displaced`);
+    mkdirSync(retired);
+  }
+  materialize(lane, mount, identity);
+  expect(existsSync(retired)).toBe(true);
+  rmSync(join(lane, 'node_modules'), { recursive: true });
+  attach(lane, mount, identity, []);
+  expect(readdirSync(retired)).toEqual(scenario === 'non-empty' ? ['keep'] : []);
 });
 
 it('should keep an unrelated stage created at the old path after attach publishes', async () => {
