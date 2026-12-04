@@ -6,7 +6,7 @@
 ## Scope / Guardrails
 - [x] Verify `feat/workspace-store-s0-s1` in `tmp/wstore-s01` at `origin/main`.
 - [x] Verify `API_PORT=9015 UI_PORT=5215 MAILDEV_UI_PORT=1115 ENV=test-wstore`.
-- [ ] Deliver a draft PR with the package version selected later at integration.
+- [x] Open a draft PR with the package version selected later at integration.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -32,7 +32,7 @@
   - [x] RED: seven private installs need cohort accounting and terminal status alone supplies no cleanup authority.
   - [x] Record allocated checkout, dependency, build and scratch bytes, engine totals, timed projections and unknowns in local evidence.
 - [ ] **Lot S1 — Provider contract**
-  - [ ] RED → GREEN: change Node ABI or rebuild policy and obtain distinct keys in `tests/workspace-store.spec.ts`.
+  - [x] RED → GREEN: change Node ABI or rebuild policy and obtain distinct keys in `tests/workspace-store.spec.ts`.
   - [ ] RED → GREEN: packed consumer proves a lazy root, a metadata-only probe and a typed refusal in `tests/packaging/workspace-store.mjs`.
   - [ ] Publish the receipt and broker port types through the guarded leaf and document the H1 contract.
   - [ ] Run cluster-mesh source, typecheck, lint and installed-package gates.
