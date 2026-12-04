@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -82,6 +82,7 @@ it.each(['attach', 'materialize'])('should fence a predecessor attempting to %s 
       return { tarballs: [], installScripts: [], workspaceClosure: [] };
     },
     detached: () => false, collectable: () => true,
+    laneDirectory: () => lane,
   };
   const broker = openLocalWorkspaceStoreV1(root, host);
   const reservation = await broker.ensure(hash, recipe, scope, 'request');
@@ -103,6 +104,55 @@ it.each(['attach', 'materialize'])('should fence a predecessor attempting to %s 
     expect(result).toMatchObject({ error: { code: 'stale_generation' } });
     expect((await reopened.materializeView(lane, id, 2)).ok).toBe(true);
   }
+});
+
+it.each([
+  ['attach', false], ['attach', true], ['materialize', false], ['materialize', true],
+])('should fence cross-lane %s (after takeover: %s)', async (operation, takeover) => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-view-owner-'));
+  const a = join(root, 'a'), b = join(root, 'b'), alias = join(root, 'alias');
+  mkdirSync(a);
+  mkdirSync(b);
+  symlinkSync(a, alias);
+  const host = {
+    lock: async <T>(callback: () => Promise<T>) => callback(),
+    build: async (_input: unknown, directory: string) => {
+      writeFileSync(join(directory, 'dep'), 'payload');
+      return { tarballs: [], installScripts: [], workspaceClosure: [] };
+    },
+    detached: () => false, collectable: () => true,
+    laneDirectory: ({ laneId, sessionId }: { laneId: string; sessionId: string }, generation: number) => {
+      if (sessionId !== 's') return;
+      if (laneId === 'a' && generation === (takeover ? 2 : 1)) return a;
+      if (laneId === 'b' && generation === 1) return b;
+    },
+  };
+  const broker = openLocalWorkspaceStoreV1(root, host);
+  async function lease(laneId: string) {
+    const handle = await broker.ensure(hash, recipe, scope, laneId);
+    if (!handle.ok) throw new Error(handle.error.message);
+    const result = await broker.lease(handle.value, { sessionId: 's', laneId }, 1);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  }
+  const first = await lease('a'), second = await lease('b');
+  expect(first.mount).toEqual(second.mount);
+  if (takeover) expect((await broker.transfer(first.leaseId, 1, 2)).ok).toBe(true);
+  const reopened = openLocalWorkspaceStoreV1(root, host);
+  const generation = takeover ? 2 : 1;
+  if (operation === 'attach') {
+    const attached = await reopened.attachView(alias, second.leaseId, 1, []);
+    expect(existsSync(join(a, 'node_modules'))).toBe(false);
+    expect(attached).toMatchObject({ error: { code: 'stale_generation' } });
+  }
+  expect((await reopened.attachView(alias, first.leaseId, generation, [])).ok).toBe(true);
+  if (operation === 'materialize') {
+    const materialized = await reopened.materializeView(alias, second.leaseId, 1);
+    expect(lstatSync(join(a, 'node_modules/dep')).isSymbolicLink()).toBe(true);
+    expect(materialized).toMatchObject({ error: { code: 'stale_generation' } });
+  }
+  expect((await reopened.materializeView(a, first.leaseId, generation)).ok).toBe(true);
+  expect((await reopened.attachView(b, second.leaseId, 1, [])).ok).toBe(true);
 });
 
 it('should collect the recorded stage of a failed build after reopening and retrying', async () => {

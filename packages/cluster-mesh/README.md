@@ -196,8 +196,10 @@ copies workspace-dependent and local tarball packages. The lane owner may supply
 the paths of verified lane-local installs. Fall back to private npm for any
 required path the lane cannot supply or for links nested under root dependencies.
 
-Both local view methods take the lease ID and lane generation. The broker
-checks them under its exclusive lock before changing the view. Call
+Both local view methods take the lease ID and lane generation. Supply
+`LocalWorkspaceStoreHostV1.laneDirectory` to resolve the recorded owner and
+generation to a directory. Under its exclusive lock, the broker checks the lease
+and verifies that the requested directory resolves to the authorized one. Call
 `materializeView` with readers quiesced, then confirm detach and release the lease.
 
 **Startup preflight (fail closed before bind).** llm-gateway imports its auth peers

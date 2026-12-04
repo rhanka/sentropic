@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { WORKSPACE_STORE_VERSION as version, workspaceStoreKeyV1, type WorkspaceStoreRecipeV1 } from './identity.js';
 import { collectTree, type LocalTree } from './local-gc.js';
@@ -30,6 +30,8 @@ export interface LocalWorkspaceStoreV1 extends WorkspaceStorePortsV1 {
 export interface LocalWorkspaceStoreHostV1 {
   /** Exclusive across broker processes, including lane view changes, until the operation settles. */
   lock<T>(operation: () => Promise<T>): Promise<T>;
+  /** Resolve the lease owner's authorized directory for view operations under the broker lock. */
+  laneDirectory?(owner: WorkspaceStoreLaneOwnerV1, generation: number): string | undefined | Promise<string | undefined>;
   build(input: TreeIdentity & { lockHash: string; recipe: WorkspaceStoreRecipeV1 }, ...args: Parameters<LocalNpmBuilder>): ReturnType<LocalNpmBuilder>;
   /** Positive authority for every controller that could still have a mount. */
   detached(lease: Readonly<Lease>): boolean | Promise<boolean>;
@@ -61,22 +63,28 @@ export function openLocalWorkspaceStoreV1(path: string, host: LocalWorkspaceStor
   const mount = (lease: Lease) => ok({ leaseId: lease.id, mount: {
     kind: 'local' as const, readOnly: true as const, path: join(trees, lease.tree, 'node_modules'),
   } });
-  const changeView = (id: string, generation: number, change: (mount: WorkspaceStoreMountV1, tree: TreeIdentity) => void) =>
+  const changeView = (requested: string, id: string, generation: number,
+    change: (lane: string, mount: WorkspaceStoreMountV1, tree: TreeIdentity) => void) =>
     run(async (state) => {
       const lease = state.leases.find(item => item.id === id && !item.released);
       if (!lease || !current(state, lease, generation)) return stale();
       const tree = state.trees.find(item => item.treeGeneration === lease.tree && !item.purge);
       if (!tree) return fail('integrity', 'Leased generation is missing');
-      try { change(mount(lease).value.mount, tree); } catch (error) {
+      const directory = await host.laneDirectory?.(lease.owner, generation);
+      if (!directory) return fail('unavailable', 'The host has no directory for this lease owner and generation');
+      try {
+        const lane = realpathSync(directory);
+        if (realpathSync(requested) !== lane) return fail('stale_generation', 'The lease does not authorize this lane directory');
+        change(lane, mount(lease).value.mount, tree);
+      } catch (error) {
         return fail('integrity', error instanceof Error ? error.message : 'Workspace store view update failed');
       }
       return ok(undefined);
     });
   return {
-    attachView: (lane, id, generation, rebuilds, local) => changeView(id, generation, (mount, tree) =>
-      attachWorkspaceStoreViewV1(lane, mount, tree, rebuilds, local)),
-    materializeView: (lane, id, generation) => changeView(id, generation, (mount, tree) =>
-      materializeWorkspaceStoreViewV1(lane, mount, tree)),
+    attachView: (lane, id, generation, rebuilds, local) => changeView(lane, id, generation, (directory, mount, tree) =>
+      attachWorkspaceStoreViewV1(directory, mount, tree, rebuilds, local)),
+    materializeView: (lane, id, generation) => changeView(lane, id, generation, materializeWorkspaceStoreViewV1),
     ensure: (lockHash, recipe, scope, request) => run(async (state) => {
       let storeKey: string;
       try { storeKey = workspaceStoreKeyV1(lockHash, recipe, scope); } catch {
