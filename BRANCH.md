@@ -17,6 +17,7 @@
   - `packages/cluster-mesh/src/modules/contracts.ts`
   - `packages/cluster-mesh/src/loaders/workspace-store/**`
   - `packages/cluster-mesh/tests/workspace-store.spec.ts`
+  - `packages/cluster-mesh/tests/workspace-store-*.spec.ts`
   - `packages/cluster-mesh/tests/packaging/workspace-store.spec.ts`
   - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/package.json`
@@ -36,3 +37,9 @@
   - [x] RED → GREEN: packed consumer proves a lazy root, a metadata-only probe and a typed refusal in `tests/packaging/workspace-store.spec.ts`.
   - [x] Expose the receipt and broker port types through the guarded leaf and document the H1 contract.
   - [x] Run cluster-mesh source, typecheck, lint and installed-package gates.
+- [ ] **Lot S2 — Local builder, broker and collection**
+  - [x] Fold PR #1127 review into inventory sizing and the V1 lease contract.
+  - [ ] RED → GREEN: run npm without lifecycle scripts and verify same-parent publication in `tests/workspace-store-publication.spec.ts`.
+  - [ ] RED → GREEN: replay durable reservations and fence takeover/detach in `tests/workspace-store-broker.spec.ts` and the installed consumer.
+  - [ ] RED 3 → GREEN: recover interrupted trash purge without changing shared inodes in `tests/workspace-store-gc.spec.ts`.
+  - [ ] Compare the full cluster-mesh runs on the branch and `origin/main` below load 16.

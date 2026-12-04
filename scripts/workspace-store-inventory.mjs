@@ -7,19 +7,21 @@ const seen = new Set();
 const viewBytesPerLane = 5 * 1024 ** 2;
 const cli = (file, args) => execFileSync(file, args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 ** 2 });
 const hostTemporary = path => /^\/(?:var\/)?tmp(?:\/|$)/.test(path);
-function measure(path, device, bytes, unknowns, category) {
+function measure(path, device, bytes, dependencies, unknowns, category) {
   try {
     const file = lstatSync(path, { bigint: true });
     if (file.dev !== device) {
       unknowns.crossDevice++;
       return;
     }
-    if (!file.isDirectory() && file.nlink > 1) {
-      const key = `${file.dev}:${file.ino}`;
-      if (seen.has(key)) return;
-      seen.add(key);
+    const key = `${file.dev}:${file.ino}`;
+    const allocated = Number(file.blocks) * 512;
+    if (category === 'dependencies' && !dependencies.links.has(key)) {
+      if (file.nlink > 1 && !file.isDirectory()) dependencies.links.add(key);
+      dependencies.bytes += allocated;
     }
-    bytes[category] += Number(file.blocks) * 512;
+    if (file.isDirectory() || file.nlink === 1n || !seen.has(key)) bytes[category] += allocated;
+    if (!file.isDirectory() && file.nlink > 1n) seen.add(key);
     if (!file.isDirectory()) return;
     for (const name of readdirSync(path)) {
       let child = category;
@@ -28,7 +30,7 @@ function measure(path, device, bytes, unknowns, category) {
         else if (/^(dist|build|coverage|test-results|playwright-report|\.svelte-kit|\.vite)$/.test(name)) child = 'build';
         else if (/^(tmp|\.tmp|\.cache|\.h2a)$/.test(name)) child = 'scratch';
       }
-      measure(join(path, name), device, bytes, unknowns, child);
+      measure(join(path, name), device, bytes, dependencies, unknowns, child);
     }
   } catch (error) {
     if (error.code === 'ENOENT') unknowns.vanished++;
@@ -43,19 +45,20 @@ function digest(path) {
 
 function inspectLane(repo, path) {
   const bytes = { checkout: 0, dependencies: 0, build: 0, scratch: 0 };
+  const dependencies = { bytes: 0, links: new Set() };
   const unknowns = { unreadable: 0, vanished: 0, crossDevice: 0, identity: false };
   let hashes = [];
   try {
     const dir = lstatSync(path, { bigint: true });
     if (!dir.isDirectory() || realpathSync(path) !== path) return { path, protection: 'unknown', bytes, unknowns: { path: 'alias' } };
-    measure(path, dir.dev, bytes, unknowns, 'checkout');
+    measure(path, dir.dev, bytes, dependencies, unknowns, 'checkout');
     hashes = ['package-lock.json', 'package.json'].map(name => digest(join(path, name)));
   } catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
     unknowns.identity = true;
   }
   const candidateKey = hashes.length && hashes.every(Boolean) ? JSON.stringify([repo, ...hashes]) : null;
-  return { path, candidateKey, protection: 'unknown', bytes, unknowns };
+  return { path, candidateKey, protection: 'unknown', bytes, completeDependencyBytes: dependencies.bytes, unknowns };
 }
 
 function inspectEngines() {
@@ -94,11 +97,11 @@ for (const root of process.argv.slice(2)) {
 }
 const groups = new Map();
 for (const lane of lanes) {
-  if (!lane.candidateKey || !lane.bytes.dependencies || Object.values(lane.unknowns).some(Boolean)) continue;
+  if (!lane.candidateKey || !lane.completeDependencyBytes || Object.values(lane.unknowns).some(Boolean)) continue;
   const group = groups.get(lane.candidateKey) ?? { candidateKey: lane.candidateKey, paths: [], privateBytes: 0, grossStoreBytes: 0 };
   group.paths.push(lane.path);
-  group.privateBytes += lane.bytes.dependencies;
-  group.grossStoreBytes = Math.max(group.grossStoreBytes, lane.bytes.dependencies);
+  group.privateBytes += lane.completeDependencyBytes;
+  group.grossStoreBytes = Math.max(group.grossStoreBytes, lane.completeDependencyBytes);
   groups.set(lane.candidateKey, group);
 }
 const cohorts = Array.from(groups.values(), group => {

@@ -40,11 +40,13 @@ export interface WorkspaceStoreGcV1 {
 export interface WorkspaceStorePortsV1 {
   /** Reserve a verified generation. Retries with the same scoped request ID reuse the reservation. */
   ensure(lockHash: string, recipe: WorkspaceStoreRecipeV1, scope: WorkspaceStoreScopeV1, requestId: string): Promise<WorkspaceStoreOutcomeV1<WorkspaceStoreHandleV1>>;
-  /** Convert the reservation under the GC lock. Pending attachments hold a durable reference. */
+  /** Convert under the GC lock. Replay for the same lane, generation and tree returns the original lease and mount. */
   lease(handle: WorkspaceStoreHandleV1, owner: WorkspaceStoreLaneOwnerV1, generation: number): Promise<WorkspaceStoreOutcomeV1<{ readonly leaseId: string; readonly mount: WorkspaceStoreMountV1 }>>;
+  /** Replayable CAS to the next lane generation. Keep the tree and all predecessor readers pinned. */
+  transfer(leaseId: string, expectedGeneration: number, nextGeneration: number): Promise<WorkspaceStoreOutcomeV1<void>>;
   /** The lane generation fences renewals and releases. Expiry requests reconciliation. */
   renew(leaseId: string, generation: number): Promise<WorkspaceStoreOutcomeV1<{ readonly expiresAtMs: number }>>;
-  /** Release after the current owner confirms detach. Replay returns the recorded outcome. */
+  /** Release only after broker authority confirms every reader detached, including predecessors. Replay returns the recorded outcome. */
   release(leaseId: string, generation: number): Promise<WorkspaceStoreOutcomeV1<void>>;
   /** Protect reservations, build and teardown pins, active leases and resumable lanes. Dry runs are read-only. */
   gc(scope: WorkspaceStoreScopeV1, budgetBytes: number, dryRun: boolean): Promise<WorkspaceStoreOutcomeV1<WorkspaceStoreGcV1>>;
