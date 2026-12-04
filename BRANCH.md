@@ -20,6 +20,7 @@
   - `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -36,6 +37,7 @@
 - [x] `clarification` Review pr1122-astra: align `ARTIFACTS_PROVIDER_VERSION` in `packages/artifacts/src/mcp-core.ts` with 0.2.29 (installed-consumer probe compares both).
 - [x] BR-EX1: Repin the APP-P1 digest as required for each artifacts release (precedent: `4a333a656c`). Impact: four API files, digest values and one comment only. Rollback: revert the repin commit.
 - [x] BR-EX2: The cluster-mesh selected fixture pins the artifacts release tuple. Impact: fixture manifest version strings and its generated lock. Rollback: revert the fixture commit.
+- [x] BR-EX3: Match the tuple assertion to the verified artifacts 0.2.29 archive. Impact: one expected integrity string in the packaging test. Rollback: revert the assertion commit.
 
 ## AI Flaky tests
 
@@ -59,6 +61,7 @@
   - [x] Align the MCP provider version constant with 0.2.29.
   - [x] Repin the APP-P1 manifest digest for 0.2.29.
   - [x] Align the cluster-mesh selected packaging fixture with artifacts 0.2.29.
+  - [x] Update the cluster-mesh tuple assertion to the verified artifacts 0.2.29 integrity.
 - [ ] **Lot 2 — Final validation**
   - [ ] Run scope, artifacts tests, typecheck, lint and pack (CI `validate-artifacts` green).
   - [x] Push the branch and open the PR.
