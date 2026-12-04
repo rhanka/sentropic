@@ -54,3 +54,4 @@
   - [x] Sync the trees directory when adopting a verified winner.
 - [ ] **Review S2/S3 fixes round 2**
   - [x] Persist switch completion before releasing the backup inode and allow a fresh attachment to materialize.
+  - [x] Fence local view paths to the directory authorized for the recorded lane owner and generation.
