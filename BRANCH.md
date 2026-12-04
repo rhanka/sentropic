@@ -39,7 +39,7 @@
   - [x] Run cluster-mesh source, typecheck, lint and installed-package gates.
 - [ ] **Lot S2 — Local builder, broker and collection**
   - [x] Fold PR #1127 review into inventory sizing and the V1 lease contract.
-  - [ ] RED → GREEN: run npm without lifecycle scripts and verify same-parent publication in `tests/workspace-store-publication.spec.ts`.
+  - [x] RED → GREEN: run npm without lifecycle scripts and verify same-parent publication in `tests/workspace-store-publication.spec.ts`.
   - [ ] RED → GREEN: replay durable reservations and fence takeover/detach in `tests/workspace-store-broker.spec.ts` and the installed consumer.
   - [ ] RED 3 → GREEN: recover interrupted trash purge without changing shared inodes in `tests/workspace-store-gc.spec.ts`.
   - [ ] Compare the full cluster-mesh runs on the branch and `origin/main` below load 16.
