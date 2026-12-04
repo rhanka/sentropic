@@ -5,7 +5,13 @@
 // migration execution in registration. A host cannot override mandatory
 // validation, recovery or ownership through the storage factory.
 
-import type { InjectedPgDriver, PostgresStorageOptions } from '../storage/postgres/protocol.js';
+import type { InjectedPgDriver, PgSession, PostgresStorageOptions, SqlValue } from '../storage/postgres/protocol.js';
+import {
+  createMemoryWorkflowReservationPort,
+  type MemoryWorkflowProjector,
+  type MemoryWorkflowStoreHandle,
+  type MemoryWorkflowStoreSession,
+} from './sqlite.js';
 import { createPostgresKernel } from '../storage/postgres/index.js';
 import { loadPgAssets } from '../storage/postgres/migrations.js';
 import { decodePgText } from '../storage/postgres/codec.js';
@@ -15,7 +21,7 @@ import type { AtomicUnit } from '../storage/atomic.js';
 import { MEMORY_DESCRIPTOR } from './manifest.js';
 import { MEMORY_PG_QUERIES } from './postgres-queries.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
-import { projectMemoryPgEffects, validateMemoryPgEffects } from './projection.js';
+import { parseMemoryMetamodelRecordKey, projectMemoryPgEffects, validateMemoryPgEffects } from './projection.js';
 import type { PgRegisteredProjection } from '../storage/postgres/protocol.js';
 import {
   isMemoryAdmissionOutcome,
@@ -131,6 +137,68 @@ export const validateMemoryEffects = async (
   }
   if (completesCapture && effects.appends.length !== 0) {
     throw new StorageInvalidCommandError('memory capture completion carries strictly zero appends');
+  }
+};
+
+/**
+ * Track-lineage overwrite witness (§5.3), one rule set for both backends,
+ * applied per record of a unit whose metamodel key carries the `track`
+ * lineage:
+ * 1. no incumbent — creation, no witness required (§5.3 covers overwrites
+ *    only; creation authority is row 20 / 6A-S1c);
+ * 2. incumbent with identical `bytes.format`, identical `bytes.data` and
+ *    identical `contentHash` — identical replay, passes, storage treats it
+ *    as a no-op;
+ * 3. anything else — the structural witness is required: a
+ *    `trackControlled` value embedding the `sentropic.track` mandate that
+ *    carries the `track:control` right and names the incumbent content
+ *    hash as its expected revision (`expectedRevisionDigestSha256`);
+ *    missing, malformed or stale predecessor → StorageDeniedError →
+ *    neutral `unauthorized`;
+ * 4. witness valid and predecessor current — the guard passes and the
+ *    storage layer decides (OD1-A: the differing bytes are refused with the
+ *    frozen immutability error and the incumbent stays byte-for-byte).
+ * Staging the `proposed` conflict candidate from that refusal is engram row 3 (plan/10 row 3, SPEC_ENGRAM_METAMODEL_AND_LINEAGE_REGISTRY.md:867).
+ * Structural check only: mandate signature verification is row 20 (6A-S1b)
+ * and is not pre-empted here.
+ */
+export const assertMemoryTrackOverwrite = async (
+  records: ReadonlyArray<{
+    readonly key: string;
+    readonly bytes: { readonly format: string; readonly data: string };
+    readonly contentHash: string;
+  }>,
+  resolveIncumbent: (key: string) => Promise<{
+    readonly bytes: { readonly format: string; readonly data: string };
+    readonly contentHash: string;
+  } | null>,
+): Promise<void> => {
+  for (const record of records) {
+    if (parseMemoryMetamodelRecordKey(record.key)?.lineage !== 'track') continue;
+    const incumbent = await resolveIncumbent(record.key);
+    if (incumbent === null) continue;
+    if (incumbent.contentHash === record.contentHash
+      && incumbent.bytes.format === record.bytes.format
+      && incumbent.bytes.data === record.bytes.data) continue;
+    let value: unknown = null;
+    try { value = JSON.parse(record.bytes.data); } catch { value = null; }
+    const candidate = (value ?? {}) as Record<string, unknown>;
+    const control = candidate['trackControl'] as Record<string, unknown> | undefined;
+    const mandate = control?.['mandate'] as Record<string, unknown> | undefined;
+    const rights = (mandate?.['body'] as Record<string, unknown> | undefined)?.['rights'];
+    const signatures = mandate?.['signatures'];
+    if (
+      candidate['trackControlled'] !== true ||
+      typeof control !== 'object' || control === null ||
+      typeof mandate !== 'object' || mandate === null ||
+      mandate['protocol'] !== 'sentropic.h2a' ||
+      mandate['artifactKind'] !== 'MANDATE' ||
+      !Array.isArray(rights) || !rights.includes('track:control') ||
+      !Array.isArray(signatures) || signatures.length === 0 ||
+      control['expectedRevisionDigestSha256'] !== incumbent.contentHash
+    ) {
+      throw new StorageDeniedError('track-lineage overwrite requires its authority witness');
+    }
   }
 };
 
@@ -312,4 +380,50 @@ export const createMemoryPostgresStorage = async (
     history,
     cursorSecret,
   });
+};
+
+/** Postgres binding of the durable workflow machine (shared port core in `sqlite.ts`). */
+export const createMemoryPostgresWorkflowStoreV1 = async (input: {
+  readonly driver: unknown;
+  readonly schemaName: string;
+  readonly project: MemoryWorkflowProjector;
+}): Promise<MemoryWorkflowStoreHandle> => {
+  // The live host pool itself, not the named provider: the store runs inside
+  // an already-qualified host composition, and the first CREATE TABLE proves
+  // the pool live. No fallback pool is ever selected.
+  const pool = input?.driver as { readonly transaction?: unknown } | null | undefined;
+  if (typeof pool !== 'object' || pool === null || typeof pool.transaction !== 'function') {
+    throw new MemoryHostDriverRequiredError('memory Postgres workflow store requires the live host pool');
+  }
+  const schemaName = input?.schemaName;
+  if (typeof schemaName !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(schemaName)) {
+    throw new StorageInvalidCommandError('memory Postgres workflow store requires a valid schema name');
+  }
+  if (typeof input?.project !== 'function') {
+    throw new StorageInvalidCommandError('memory workflow store requires a projector');
+  }
+  const reservationsTable = `"${schemaName}".memory_workflow_reservations`;
+  const confirmationsTable = `"${schemaName}".memory_workflow_confirmations`;
+  const sessionFor = (session: PgSession): MemoryWorkflowStoreSession => ({
+    execute: async (statement) => {
+      const result = await session.execute({ text: statement.text, values: statement.values as SqlValue[] });
+      // DDL statements return no row set; only SELECT carries rows.
+      return { rows: (result.rows ?? []).map((row) => ({ ...row })) };
+    },
+  });
+  const transact = <T>(operation: (session: MemoryWorkflowStoreSession) => Promise<T>): Promise<T> =>
+    (pool as InjectedPgDriver).transaction({ isolation: 'serializable', readOnly: false, deadlineMs: 5000 }, (session) =>
+      operation(sessionFor(session)));
+  await transact(async (session): Promise<void> => {
+    await session.execute({
+      text: `CREATE TABLE IF NOT EXISTS ${reservationsTable}(ref text PRIMARY KEY, lookup_key text UNIQUE NOT NULL, entry text NOT NULL);` +
+        `CREATE TABLE IF NOT EXISTS ${confirmationsTable}(confirmation_ref text PRIMARY KEY, reservation_ref text NOT NULL, session_binding text NOT NULL)`,
+      values: [],
+    });
+  });
+  const store = createMemoryWorkflowReservationPort({
+    transact, project: input.project, reservationsTable, confirmationsTable,
+  });
+  // The pool stays host-owned: closing the store releases nothing.
+  return { store, close: async (): Promise<void> => undefined };
 };

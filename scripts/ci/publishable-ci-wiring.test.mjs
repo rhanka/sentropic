@@ -895,6 +895,23 @@ test('consumer contracts: API runtime changes select the complete integration se
   assert.equal(result.ok, true, result.problems.join('; '));
 });
 
+test('consumer contracts: vulnerability register updates select integration and container scans', () => {
+  const files = ['.security/vulnerability-register.yaml', 'BRANCH.md'];
+  const filters = YAML.parse(jobs.changes.steps.find(step => step.id === 'filter').with.filters);
+  const changes = Object.fromEntries(Object.entries(filters).map(([name, patterns]) =>
+    [name, String(files.some(file => patterns.some(pattern => path.matchesGlob(file, pattern))))]));
+  const { kind } = classifyCompatibility({ files });
+  assert.equal(kind, 'runtime-security');
+  const result = verifyDispatch({ kind, changes,
+    boundaries: loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json')),
+    workflow: ci, workflowText: fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'),
+    event: 'pull_request', ref: 'refs/pull/1/merge' });
+  assert.equal(result.ok, true, result.problems.join('; '));
+  for (const job of ['api', 'api-tool', 'ui', 'e2e'].map(app => `security-container-${app}`)) {
+    assert.ok(evaluateSelection(jobs[job].if, key => changes[key.replace('needs.changes.outputs.', '')]), job);
+  }
+});
+
 test('consumer contracts: mcp-broker changes verify against memory-l5-qualification in real ci.yml', () => {
   const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
   const workflowText = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
