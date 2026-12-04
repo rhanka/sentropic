@@ -19,6 +19,11 @@ export function syncPath(path: string): void {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
+export function directoryIdentity(path: string): string | undefined {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (stat?.isDirectory()) return `${stat.dev}:${stat.ino}`;
+}
+
 function inside(root: string, path: string): boolean {
   const offset = relative(root, path);
   return offset !== '..' && !offset.startsWith('../') && !isAbsolute(offset);

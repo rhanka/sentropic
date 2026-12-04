@@ -1,6 +1,61 @@
-import { expect, it } from 'vitest';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
 import { planWorkspaceStoreViewV1 as plan, verifyWorkspaceStoreRebuildsV1 as verify } from '../src/workspace-store/index.js';
+import { publishTree } from '../src/workspace-store/local-tree.js';
+import { attachWorkspaceStoreViewV1 as attach, materializeWorkspaceStoreViewV1 as materialize } from '../src/workspace-store/local-view.js';
 import type { WorkspaceStoreReceiptV1 } from '../src/workspace-store/receipt.js';
+
+vi.mock(import('node:fs'), async importOriginal => {
+  const fs = await importOriginal();
+  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
+
+it.each(['a lost marker', 'an unowned backup'])('should refuse private conversion with %s', async (scenario) => {
+  const { lane, mount, identity } = await attachedView();
+  unlinkSync(join(lane, 'node_modules/.workspace-store-view'));
+  const backup = join(lane, '.workspace-store-previous');
+  if (scenario === 'an unowned backup') mkdirSync(backup);
+  let refused = false;
+  try { materialize(lane, mount, identity); } catch { refused = true; }
+  expect(existsSync(backup)).toBe(scenario === 'an unowned backup');
+  expect(refused).toBe(true);
+  expect(lstatSync(join(lane, 'node_modules/dep')).isSymbolicLink()).toBe(true);
+});
+
+it('should replay the journal after moving the attached view aside', async () => {
+  const { lane, mount, identity } = await attachedView();
+  const rename = vi.mocked(renameSync), target = join(lane, 'node_modules');
+  const realRename = rename.getMockImplementation()!;
+  rename.mockImplementation((from, to) => {
+    if (to === target && String(from).startsWith(join(lane, '.workspace-store-stage-'))) {
+      throw new Error('Interrupted before the private rename');
+    }
+    realRename(from, to);
+  });
+  try {
+    expect(() => materialize(lane, mount, identity)).toThrow('Interrupted before the private rename');
+  } finally { rename.mockReset(); }
+  expect(existsSync(target)).toBe(false);
+  materialize(lane, mount, identity);
+  materialize(lane, mount, identity);
+  expect(lstatSync(join(target, 'dep')).isFile()).toBe(true);
+  expect(readFileSync(join(target, 'dep'), 'utf8')).toBe('payload');
+});
+
+async function attachedView() {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-view-')), lane = join(root, 'lane');
+  mkdirSync(lane);
+  const identity = { scope: { tenant: 't', repo: 'r' }, storeKey: 'key', treeGeneration: 'generation' };
+  const tree = await publishTree(root, identity, { workspaces: [], includeWorkspaceRoot: false }, async directory => {
+    writeFileSync(join(directory, 'dep'), 'payload');
+    return { tarballs: [], installScripts: [], workspaceClosure: [] };
+  });
+  const mount = { kind: 'local', path: join(tree, 'node_modules'), readOnly: true } as const;
+  attach(lane, mount, identity, []);
+  return { lane, mount, identity };
+}
 
 it('should resolve a workspace peer and its reverse dependents by installed path', () => {
   const result = plan({
