@@ -3,7 +3,7 @@ import {
   chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, renameSync, writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { WORKSPACE_STORE_VERSION, workspaceStoreLockHashV1, type WorkspaceStoreRecipeV1 } from './identity.js';
 import type { WorkspaceStoreFileV1, WorkspaceStoreReceiptV1 } from './receipt.js';
 
@@ -27,6 +27,16 @@ export function directoryIdentity(path: string): string | undefined {
 function inside(root: string, path: string): boolean {
   const offset = relative(root, path);
   return offset !== '..' && !offset.startsWith('../') && !isAbsolute(offset);
+}
+
+export function mountPoints(): string[] {
+  return readFileSync('/proc/self/mountinfo', 'utf8').trimEnd().split('\n').map(line =>
+    line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
+}
+
+function verifyNoMounts(tree: string): void {
+  const path = join(realpathSync(dirname(tree)), basename(tree));
+  if (mountPoints().some(mount => inside(path, mount))) throw new Error(`Mounted store entry in ${path}`);
 }
 
 function scan(root: string, seal: boolean, reuse = new Map<string, string>()): WorkspaceStoreFileV1[] {
@@ -73,6 +83,7 @@ function scan(root: string, seal: boolean, reuse = new Map<string, string>()): W
 }
 
 export function verifyTree(tree: string, identity: TreeIdentity): WorkspaceStoreReceiptV1 {
+  verifyNoMounts(tree);
   const owner = lstatSync(dirname(tree));
   const root = lstatSync(tree);
   const receiptPath = join(tree, 'receipt.json');
@@ -111,6 +122,7 @@ export async function publishTree(
   else for (const workspace of selection.workspaces) args.push(`--workspace=${workspace}`);
   if (selection.includeWorkspaceRoot) args.push('--include-workspace-root');
   const evidence = await build(dependencies, args);
+  verifyNoMounts(staging);
   const reuse = new Map<string, string>();
   for (const sibling of siblings) {
     const source = join(parent, sibling.treeGeneration);

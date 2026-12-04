@@ -6,7 +6,33 @@ import { publishTree, verifyTree } from '../src/workspace-store/local-tree.js';
 
 vi.mock(import('node:fs'), async importOriginal => {
   const fs = await importOriginal();
-  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync), readFileSync: vi.fn(fs.readFileSync) };
+});
+
+it.each(['stage', 'sibling'])('should reject a same-device mount in a %s before sealing or reuse', async kind => {
+  const parent = mkdtempSync(join(tmpdir(), 'workspace-mount-'));
+  const sibling = { scope: { tenant: 't', repo: 'r' }, storeKey: 'key', treeGeneration: 'sibling' };
+  const selection = { workspaces: [], includeWorkspaceRoot: false };
+  let mounted = '';
+  const build = async (path: string) => {
+    const file = join(path, 'package.js');
+    writeFileSync(file, 'installed');
+    if (kind === 'stage') mounted = file;
+    return { tarballs: [], installScripts: [], workspaceClosure: [] };
+  };
+  if (kind === 'sibling') {
+    const path = await publishTree(parent, sibling, selection, build);
+    mounted = join(path, 'node_modules/package.js');
+  }
+  const read = vi.mocked(readFileSync), actual = read.getMockImplementation()!;
+  read.mockImplementation((path, options) => path === '/proc/self/mountinfo'
+    ? actual(path, options) + `200 100 8:1 /external ${mounted} rw - ext4 /dev/test rw\n`
+    : actual(path, options));
+  try {
+    const next = { ...sibling, treeGeneration: 'next' };
+    await expect(publishTree(parent, next, selection, build, false, [sibling])).rejects.toThrow(/mounted/i);
+    expect(statSync(mounted).mode & 0o777).toBe(kind === 'stage' ? 0o644 : 0o444);
+  } finally { read.mockReset(); }
 });
 
 it('should sync the trees directory when adopting a winner after an interrupted rename', async () => {

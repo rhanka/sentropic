@@ -50,5 +50,5 @@
   - [x] Journal materialization and require positive ownership before replay.
   - [x] Fence every lease admission and view operation with the durable lane generation.
   - [ ] Collect only journaled staging within the combined budget and replay private tombstones.
-  - [ ] Reject mount boundaries before sealing or reusing dependency files.
+  - [x] Reject mount boundaries before sealing or reusing dependency files.
   - [x] Sync the trees directory when adopting a verified winner.
