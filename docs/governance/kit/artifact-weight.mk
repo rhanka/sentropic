@@ -18,7 +18,9 @@ prepare-artifact-main: ## Extract the immutable main renderer for direct figure/
 	@mkdir -p docs/governance/kit/.cache/artifact-weight/main-source
 	@git archive "$(ARTIFACT_MAIN_REF)" docs/governance/kit | tar -x -C docs/governance/kit/.cache/artifact-weight/main-source
 	@git rev-parse "$(ARTIFACT_MAIN_REF)^{commit}" > docs/governance/kit/.cache/artifact-weight/main-source/commit.txt
-	@cmp docs/governance/kit/package-lock.json docs/governance/kit/.cache/artifact-weight/main-source/docs/governance/kit/package-lock.json
+	# Both renderers share the current install. Permit the DOMPurify security update while checking the rest of the graph.
+	@jq -es 'map(del(.packages["node_modules/dompurify"] | .version, .resolved, .integrity)) | .[0] == .[1]' \
+		docs/governance/kit/package-lock.json docs/governance/kit/.cache/artifact-weight/main-source/docs/governance/kit/package-lock.json >/dev/null
 
 probe-artifact-budget: ## Verify offline interactions and include cold startup requests in size accounting
 	@$(ARTIFACT_RUN) $(ARTIFACT_PROBE_IMAGE) sh -ec 'npm install --prefix /tmp/artifact-probe --no-audit --no-fund playwright@1.63.0 >/dev/null; node scripts/check-artifact-browser.mjs; node scripts/check-artifact-startup.mjs; node scripts/check-governance-input-browser.mjs'
