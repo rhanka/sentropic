@@ -1,9 +1,9 @@
 import {
-  chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
+  readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { verifyTree, type TreeIdentity } from './local-tree.js';
+import { directoryIdentity, syncPath, verifyTree, type TreeIdentity } from './local-tree.js';
 import type { WorkspaceStoreMountV1 } from './ports.js';
 import { packageGroup, verifyWorkspaceStoreRebuildsV1 } from './view-plan.js';
 
@@ -94,9 +94,11 @@ function copyPrivate(source: string, destination: string, shared: string): void 
   } else if (stat.isDirectory()) {
     mkdirSync(destination);
     for (const child of readdirSync(source)) copyPrivate(join(source, child), join(destination, child), shared && join(shared, child));
+    syncPath(destination);
   } else if (stat.isFile()) {
     copyFileSync(source, destination);
     chmodSync(destination, (stat.mode & 0o777) | 0o200);
+    syncPath(destination);
   } else throw new Error(`Unsupported lane dependency entry: ${source}`);
 }
 
@@ -106,26 +108,58 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
   const { path } = verifiedMount(mount, identity);
   const target = join(lane, 'node_modules');
   const previous = join(lane, '.workspace-store-previous');
+  const journal = join(lane, '.workspace-store-switch');
   const validate = (view: string) => {
-    if (!entry(view)?.isDirectory() || !entry(join(view, marker))?.isFile() || readFileSync(join(view, marker), 'utf8') !== path) {
+    const id = directoryIdentity(view);
+    if (!id || !entry(join(view, marker))?.isFile() || readFileSync(join(view, marker), 'utf8') !== path) {
       throw new Error('Attached view does not match the leased mount');
     }
+    return id;
   };
-  if (entry(previous)) {
-    if (entry(target)?.isDirectory() && !entry(join(target, marker))) rmSync(previous, { recursive: true });
-    else { validate(previous); renameSync(previous, target); }
-  }
-  if (entry(target)?.isDirectory() && !entry(join(target, marker))) return;
-  validate(target);
-  const stage = mkdtempSync(join(lane, '.workspace-store-stage-'));
-  try {
-    for (const child of readdirSync(target)) {
-      if (child !== marker) copyPrivate(join(target, child), join(stage, child), join(path, child));
+  if (!entry(journal)) {
+    if (entry(previous)) throw new Error('Unowned workspace store backup');
+    const attached = validate(target);
+    const stage = mkdtempSync(join(lane, '.workspace-store-stage-'));
+    const pending = `${stage}.json`;
+    try {
+      for (const child of readdirSync(target)) {
+        if (child !== marker) copyPrivate(join(target, child), join(stage, child), join(path, child));
+      }
+      syncPath(stage);
+      writeFileSync(pending, JSON.stringify({
+        path, attached, privateId: directoryIdentity(stage), stageName: basename(stage),
+      }), { flag: 'wx', mode: 0o600 });
+      try {
+        syncPath(pending);
+        linkSync(pending, journal);
+      } finally { unlinkSync(pending); }
+    } catch (error) {
+      if (!entry(journal)) rmSync(stage, { recursive: true });
+      throw error;
     }
-    renameSync(target, previous);
-    try { renameSync(stage, target); } catch (error) { renameSync(previous, target); throw error; }
+  }
+  if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
+  const saved = JSON.parse(readFileSync(journal, 'utf8'));
+  if (saved.path !== path || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
+    || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
+    || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
+  const stage = join(lane, saved.stageName);
+  if (entry(previous) && directoryIdentity(previous) !== saved.attached) throw new Error('Unowned workspace store backup');
+  syncPath(lane);
+  if (directoryIdentity(target) !== saved.privateId) {
+    if (directoryIdentity(stage) !== saved.privateId || entry(join(stage, marker))) throw new Error('Missing private workspace store stage');
+    if (entry(previous)) {
+      if (entry(target) || validate(previous) !== saved.attached) throw new Error('Conflicting workspace store switch');
+    } else {
+      if (validate(target) !== saved.attached) throw new Error('Conflicting workspace store switch');
+      renameSync(target, previous);
+      syncPath(lane);
+    }
+    renameSync(stage, target);
+  } else if (entry(stage) || entry(join(target, marker))) throw new Error('Conflicting private workspace store view');
+  syncPath(lane);
+  if (entry(previous)) {
     rmSync(previous, { recursive: true });
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
+    syncPath(lane);
   }
 }
