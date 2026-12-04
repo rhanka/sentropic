@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4
+
+- Add strict code-mode registry compilation with egress classification and reviewed description pins.
+
 ## 0.4.2
 
 - Guarantee a terminal JSON-RPC response for every request id on the HTTP surface: a throw
