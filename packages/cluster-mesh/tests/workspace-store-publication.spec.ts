@@ -1,8 +1,37 @@
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, fsyncSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { publishTree, verifyTree } from '../src/workspace-store/local-tree.js';
+
+vi.mock(import('node:fs'), async importOriginal => {
+  const fs = await importOriginal();
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+});
+
+it('should sync the trees directory when adopting a winner after an interrupted rename', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'workspace-replay-'));
+  const identity = { scope: { tenant: 't', repo: 'r' }, storeKey: 'key', treeGeneration: 'generation' };
+  const selection = { workspaces: [], includeWorkspaceRoot: false };
+  const build = vi.fn(async () => ({ tarballs: [], installScripts: [], workspaceClosure: [] }));
+  const sync = vi.mocked(fsyncSync);
+  const synced: string[] = [];
+  const realSync = sync.getMockImplementation()!;
+  let interrupt = true;
+  sync.mockImplementation(fd => {
+    const path = readlinkSync(`/proc/self/fd/${fd}`);
+    if (interrupt && path === parent) throw new Error('Interrupted before directory fsync');
+    realSync(fd);
+    synced.push(path);
+  });
+  try {
+    await expect(publishTree(parent, identity, selection, build)).rejects.toThrow('Interrupted before directory fsync');
+    interrupt = false;
+    await expect(publishTree(parent, identity, selection, build)).resolves.toBe(join(parent, 'generation'));
+    expect(synced).toContain(parent);
+    expect(build).toHaveBeenCalledTimes(1);
+  } finally { sync.mockReset(); }
+});
 
 it('should stage an npm install, verify the winner, and reject corrupted content', async () => {
   const parent = mkdtempSync(join(tmpdir(), 'workspace-store-'));

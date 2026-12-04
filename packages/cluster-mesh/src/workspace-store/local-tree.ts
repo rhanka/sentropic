@@ -94,6 +94,7 @@ export async function publishTree(
   const tree = join(parent, identity.treeGeneration);
   if (lstatSync(tree, { throwIfNoEntry: false })) {
     verifyTree(tree, identity);
+    syncPath(parent);
     return tree;
   }
   const staging = join(parent, `.stage-${identity.treeGeneration}-${randomUUID()}`);

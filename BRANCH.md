@@ -46,3 +46,9 @@
 - [x] **Lot S3 — Attach and materialize npm dependencies**
   - [x] RED → GREEN: resolve workspace peers and reverse dependents by lockfile path, and name missing rebuilds in `tests/workspace-store-view.spec.ts`.
   - [x] RED → GREEN: qualify an installed attached view and private npm install, ci and rebuild, verify the sibling and drain the detached lease.
+- [ ] **Review S2/S3**
+  - [ ] Journal materialization and require positive ownership before replay.
+  - [ ] Fence every lease admission and view operation with the durable lane generation.
+  - [ ] Collect only journaled staging within the combined budget and replay private tombstones.
+  - [ ] Reject mount boundaries before sealing or reusing dependency files.
+  - [x] Sync the trees directory when adopting a verified winner.
