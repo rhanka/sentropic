@@ -1390,4 +1390,20 @@ describe('K5 kernel generation protocol (shared generation corpus)', () => {
   it('a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer', async () => {
     await leasedPinCase(generationFixture());
   });
+
+  it('a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly', async () => {
+    const plain = bindKernel();
+    for (const profile of ['generations-v1', 'leased-snapshots-v1'] as const) {
+      await expectCode(() => plain.capability(profile), 'unsupported-profile', `${profile} is refused without a generation store`);
+    }
+    expect(plain.profiles.map((claim) => claim.profile)).toEqual(['atomic-units-v1', 'immutable-chains-v1', 'immutable-boundaries-v1']);
+    await expectCode(() => plain.generations(), 'unsupported-profile', 'the protocol is refused without a generation store');
+    const unqualified = generationFixture([]);
+    await expectCode(() => unqualified.open(), 'unsupported-profile', 'a store that declares nothing qualifies nothing');
+    await expectCode(() => unqualified.capability('leased-snapshots-v1'), 'unsupported-profile', 'no lease without qualification');
+    const partial = generationFixture(['generations-v1']);
+    expect(partial.capability('generations-v1')).toMatchObject({ profile: 'generations-v1', version: '1' });
+    await expectCode(() => partial.capability('leased-snapshots-v1'), 'unsupported-profile', 'generations alone do not advertise leases');
+    await expectCode(() => partial.open().pin(['view-x'], 1_000), 'unsupported-profile', 'pins are refused without leased-snapshots-v1');
+  });
 });
