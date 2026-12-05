@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { afterAll, expect, it, vi } from 'vitest';
 import { ADMIN_WORKSPACE_ID } from '../../src/db/schema';
 import { createSessionTurnClaimer } from '../../src/services/chat/session-turn-claim';
+import { createSessionTurnHost } from '../../src/services/chat/session-turn-host';
 
 const pools = Array.from({ length: 2 }, () => new Pool({ connectionString: process.env.DATABASE_URL, max: 1 }));
 const scope = { sessionId: randomUUID(), workspaceId: ADMIN_WORKSPACE_ID, generationId: 'generation-1' };
@@ -51,4 +52,32 @@ it.each(['accepted', 'retryable'] as const)('reconciles an uncertain dispatch as
   expect(dispatch.reconcile).toHaveBeenCalledTimes(1);
   expect(dispatch.launch).toHaveBeenCalledTimes(evidence === 'accepted' ? 1 : 2);
   if (evidence === 'retryable') expect(dispatch.launch.mock.calls[1]?.[2]).toBe(2);
+});
+
+it('refuses submit, stream and cancel after a generation cutover', async () => {
+  const turn = request('generation-owned', 'read the fixture');
+  const host = createSessionTurnHost(pools[0]!, async () => authority, () => ({
+    limits: { deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    ports: { model: { generate: async () => ({ answer: 'answer' }) }, memory: { read: async () => 'view' },
+      shell: { execute: vi.fn() } },
+  }));
+  expect(await host.submit(turn, authority)).toMatchObject({ turnId: turn.turnId });
+  for await (const event of host.stream({ ...turn, afterSequence: 0 }, authority, new AbortController().signal)) {
+    if (event.type === 'terminal') break;
+  }
+  const generationId = 'generation-2';
+  const current = { ...authority, context: { ...authority.context, generationId },
+    generation: { ...authority.generation, generationId }, lease: { ...authority.lease, generationId } };
+  const cutover = { ...turn, generationId };
+  const first = async (candidate: typeof authority) => {
+    for await (const event of host.stream({ ...cutover, afterSequence: 0 }, candidate, new AbortController().signal)) {
+      return event;
+    }
+  };
+  // The new generation is live, yet the turn stays owned by the generation that launched it.
+  await expect.soft(host.submit(cutover, current)).resolves.toBeNull();
+  await expect.soft(first(current)).rejects.toThrow('session_turn_authority_refused');
+  await expect.soft(host.cancel(cutover, current)).resolves.toBe(false);
+  // The owning generation keeps the claim: resubmitting it is idempotent, not a conflict.
+  await expect.soft(host.submit(turn, authority)).resolves.toMatchObject({ turnId: turn.turnId });
 });

@@ -17,6 +17,10 @@ export function createSessionTurnHost(
     { ports: Omit<SessionTurnPorts, 'events'>; limits: SessionTurnRunLimits },
 ): SessionTurnRoutePorts {
   const turns = new Map<string, { stream: ReturnType<typeof createSessionTurnStream>; abort: AbortController }>();
+  const readClaim = async (id: string) => (await db.query<{ result: string | null; generation_id: string | null }>(
+    `SELECT result, data::jsonb->>'generationId' AS generation_id
+     FROM job_queue WHERE id = $1 AND type = 'session_turn'`, [id],
+  )).rows[0];
   const claim = createSessionTurnClaimer(db, {
     reconcile: async ({ streamRef }) => turns.has(streamRef) ? 'accepted' : 'unknown',
     async launch(turn, { streamRef }, attempt, authority) {
@@ -51,15 +55,18 @@ export function createSessionTurnHost(
   }, async *stream(turn, authority, signal) {
     if (!verifySessionTurnAuthority(turn, authority)) throw new Error('session_turn_authority_refused');
     const id = sessionTurnJobId(authority.tenantId, turn);
+    const row = await readClaim(id);
+    if (row && row.generation_id !== turn.generationId) throw new Error('session_turn_authority_refused');
     const active = turns.get(id);
     if (active) return yield* active.stream.read(turn.afterSequence, signal);
-    const { rows: [row] } = await db.query('SELECT result FROM job_queue WHERE id = $1 AND type = $2', [id, 'session_turn']);
     if (!row?.result) throw new Error('session_turn_stream_unavailable');
     const terminal = JSON.parse(row.result) as SessionTurnEvent;
     if (!signal.aborted && terminal.sequence > turn.afterSequence) yield terminal;
   }, async cancel(turn, authority) {
     if (!verifySessionTurnAuthority(turn, authority)) return false;
-    const active = turns.get(sessionTurnJobId(authority.tenantId, turn));
+    const id = sessionTurnJobId(authority.tenantId, turn);
+    if ((await readClaim(id))?.generation_id !== turn.generationId) return false;
+    const active = turns.get(id);
     active?.abort.abort();
     return Boolean(active);
   } };
