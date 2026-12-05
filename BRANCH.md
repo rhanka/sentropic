@@ -33,8 +33,10 @@
   - `packages/cluster-mesh/src/storage/kernel.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/cluster-mesh/CHANGELOG.md` (not used: outside the plan's 10-file list)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BR-K5-EX1)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BR-K5-EX1)
 - **Exception process**:
-  - [x] No exception declared.
+  - [x] BR-K5-EX1 — The 0.28.5 bump must keep the selected packaging fixture aligned with the candidate tuple (`tests/packaging/prepare-artifacts.spec.ts`, `tests/packaging/artifacts-tuple.spec.ts` failed in CI run 47495101762). Edit only the cluster-mesh version and `file:` archive strings, exactly as the 0.28.4 alignment `e54c20bc9c` did; the cluster-mesh dependency set is unchanged. Impact: 12 files, the plan limit. Rollback: revert the two fixture lines with the version bump.
 
 ## Feedback Loop
 - [x] `clarification`: the conductor recorded the Disk-rule reclaim before row 14 (`.tmp/live-k5/DISK-RECLAIM.md`).
