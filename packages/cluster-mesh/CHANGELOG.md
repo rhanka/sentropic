@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.29.0
+
+- CA3b: comments services accept an optional `authorship` port, pinned with
+  the other service ports. On `archive`, `restore` and `tombstone` the
+  service passes it the acting principal, the principal who registered the
+  object's first revision, the action, the archive kind and the targets; a
+  refusal is `denied` (403 at the route). Without the port nothing changes.
+  A personal archive reaches the port too, with `archiveKind: 'personal'`:
+  whether any holder may archive for themselves is host policy.
+  An idempotent replay of a committed lifecycle command returns its stored
+  result before the authorship check, so retrying a tombstone never reads
+  covered content; the replay changes nothing.
+- Thread and annotation listings (`by-resource`, thread comments) return
+  `states`, aligned with `records`, each carrying the shared archive state.
+  Personal archives never show there. `@sentropic/comments` is unchanged.
+- The self-qualified comments leaf range moves to `>=0.21.0 <0.30.0`.
+
+## 0.28.4
+
+- Accept `@sentropic/comments` 0.4 alongside 0.3 as an optional peer for comments storage.
+
+## 0.28.3
+
+- Row 19b (6A-S1a-2): `engram-memory` backends serve the generic
+  `memory-binding-v2` metamodel keys: the four generic key families
+  round-trip on SQLite and real Postgres, both backends reject a
+  `track`-lineage record overwrite without its authority witness, and the
+  durable workflow stores hold crash-window recovery and single-use
+  `elicitation_ref` replay refusal.
+- Record representations are immutable on both backends: an identical
+  replay commits as a no-op and a differing rewrite is refused —
+  `unauthorized` without the structural witness, `digest-conflict` after
+  it — while the incumbent stays byte-for-byte.
+- `transact` runs the caller's operation exactly once and returns the
+  kernel receipt (`commitId` plus a growing `journalCursor`); zero-apply
+  runs keep the kernel refusal. The memory SQLite port serves records
+  only — unsupported reads answer `store-unavailable` — and persists its
+  commit sequence, so the cursor is monotonic and atomic with the
+  effects.
+- Workflow transitions are guarded on their legal predecessors:
+  confirmations bind the full session tuple, claims require a canonical
+  non-regressing execution generation, reconciliation replays only the
+  recorded receipt ref, and reservations carry audit ids.
+- The track-overwrite guard is structural only (mandate shape,
+  `track:control` right, predecessor revision against the incumbent): real
+  Ed25519 mandate-signature verification is row 20 (6A-S1b).
+- PostgreSQL gains the additive `003-metamodel-records` compound index
+  (`scope_key` plus the six `entry_key` positions for `map_kind = 'record'`)
+  with its manifest registry entry.
+- Refresh the selected packaging fixture through the make target for the
+  `0.28.3` candidate (PR #1111 method).
+
 ## 0.28.2
 
 - Row 19 (6A-S1a-1, PR #1118): `engram-memory` declares the

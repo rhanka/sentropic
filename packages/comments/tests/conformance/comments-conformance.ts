@@ -9,6 +9,7 @@
  * corpus against real drivers.
  */
 
+import { AUTHENTICATED_HUMAN_ATTRIBUTION, PLAIN_BODY_CODEC_V1 } from '../../src/index.js';
 import type { CanonicalStoreScope } from '../../src/command-store.js';
 import type { ResourceRef, SourceVersionIndicator, CanonicalScope } from '../../src/anchors.js';
 import type { CapacityDescriptor, RevisionBody, RevisionProvenance, RevisionTargetBinding } from '../../src/revisions.js';
@@ -76,7 +77,7 @@ export const conformanceTarget = (
 /** Plain-text body with the pinned codec descriptor; no segments or mentions. */
 export const conformanceBody = (text: string): RevisionBody => ({
   text,
-  codec: { format: 'plain', codecId: 'plain-v1', specDigest: 'plain-spec-digest-v1', extensions: [] },
+  codec: PLAIN_BODY_CODEC_V1,
 });
 
 /** Human self-attributed provenance with integer registration time. */
@@ -85,7 +86,7 @@ export const conformanceProvenance = (
   registeredAt = 1_717_000_000_000,
 ): RevisionProvenance => ({
   registration: { principal, registeredAt },
-  attribution: { variant: 'human', assertionClass: 'self-declared', evidence: 'user-account' },
+  attribution: AUTHENTICATED_HUMAN_ATTRIBUTION,
 });
 
 /**

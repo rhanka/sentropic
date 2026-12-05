@@ -5,6 +5,8 @@ import type {
   CanonicalPageRequest,
   CanonicalReadPage,
   CanonicalChainRecord,
+  LifecycleEventRecord,
+  LifecycleObjectKind,
 } from '@sentropic/comments';
 import type { PgInstalledContext } from '../storage/postgres/installed-contracts.js';
 import type { CommentsServiceOptions } from './lifecycle-contracts.js';
@@ -18,6 +20,7 @@ import { canonicalRecordKey } from './storage-schema.js';
 import type { CommandCapability, ResourceRef } from '@sentropic/comments';
 import { assertCommentsReadAudience } from './read-audience.js';
 import { commentsPgQuery } from './postgres-queries.js';
+import { retainedHead } from './lifecycle-io.js';
 export interface CommentsReadRequest {
   readonly scope: CanonicalStoreScope;
   readonly selection: CanonicalReadSelection;
@@ -56,8 +59,14 @@ export interface CommentsListByResourceRequest {
   readonly resource: ResourceRef;
   readonly page?: CanonicalPageRequest;
 }
+/** Shared archive state of one listed object; personal archives never show here. */
+export interface CommentsListedState {
+  readonly archived: boolean;
+}
 export interface CommentsListingPage {
   readonly records: readonly CanonicalChainRecord[];
+  /** Aligned with `records`, one entry per listed object. */
+  readonly states: readonly CommentsListedState[];
   readonly nextCursor: string | null;
 }
 type ListedHeader = { readonly chainId: string; readonly selection: CanonicalReadSelection; readonly availability: string };
@@ -68,12 +77,23 @@ const listingBounds = (page: CanonicalPageRequest | undefined) => {
     return invalid('invalid comments listing page bounds');
   return { limit, cursor };
 };
+const listedState = async (context: PgInstalledContext, record: CanonicalChainRecord): Promise<CommentsListedState> => {
+  const objectKind: LifecycleObjectKind | null = record.kind === 'annotation-revision' ? 'annotation' : record.kind === 'thread-structure-revision' ? 'thread' : record.kind === 'comment-revision' ? 'comment' : null;
+  if (!objectKind) return { archived: false };
+  const objectId = record.kind === 'annotation-revision' ? record.annotationId : record.kind === 'thread-structure-revision' ? record.threadId : (record as { commentId: string }).commentId;
+  const selection = { kind: 'lifecycle-events' as const, objectKind, objectId };
+  let event = await retainedHead<LifecycleEventRecord>(context, selection);
+  while (event?.action === 'archive' && event.archiveKind === 'personal' && event.link.previousHash)
+    event = (await readCommentsPgRecord(context, selection, event.link.previousHash)) as LifecycleEventRecord | null;
+  return { archived: event?.action === 'archive' && event.archiveKind === 'shared' };
+};
 const readListedChains = async (
   options: CommentsServiceOptions,
   context: PgInstalledContext,
   headers: readonly ListedHeader[],
-): Promise<CanonicalChainRecord[]> => {
+): Promise<Pick<CommentsListingPage, 'records' | 'states'>> => {
   const records: CanonicalChainRecord[] = [];
+  const states: CommentsListedState[] = [];
   for (const header of headers) {
     if (header.availability !== 'available') continue;
     const metadata = await context.headMetadata(header.chainId);
@@ -97,8 +117,9 @@ const readListedChains = async (
     if (!record) continue;
     context.revalidate(() => assertCommentsAuthority(options, context.grant, 'read', targets));
     records.push(record);
+    states.push(await listedState(context, record));
   }
-  return records;
+  return { records, states };
 };
 export const executeCommentsListByResource = async (
   options: CommentsServiceOptions,
@@ -116,9 +137,9 @@ export const executeCommentsListByResource = async (
     { resource: request.resource },
     { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
   );
-  const records = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  const listed = await readListedChains(options, context, result.records as readonly ListedHeader[]);
   context.replayed();
-  return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
+  return { ...listed, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
 };
 export interface CommentsListThreadCommentsRequest {
   readonly scope: CanonicalStoreScope;
@@ -145,9 +166,9 @@ export const executeCommentsListThreadComments = async (
     { threadId: request.threadId },
     { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
   );
-  const records = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  const listed = await readListedChains(options, context, result.records as readonly ListedHeader[]);
   context.replayed();
-  return { records, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
+  return { ...listed, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
 };
 export const executeCommentsRead = async (
   options: CommentsServiceOptions,
