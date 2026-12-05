@@ -30,6 +30,7 @@
   - `plan/NN-BRANCH_*.md` (except this branch file)
   - `api/drizzle/*.sql`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `deploy/ci/idp-identity-sync/**` (the selftest that pins the pgbackup job shape)
   - `.github/workflows/**`
 - **Exception process**:
   - Declare exception ID `BRx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
@@ -38,6 +39,10 @@
 ## Feedback Loop
 - [x] `attention`: making the backup layout `<db>/<ts>.sql.gz` now also for `app` changes the restore target, which pins `^pg/<ts>.sql.gz` in the Makefile guard and the isolation selftest.
   - [x] `clarification`: `make k8s-pgbackup-restore` also counts as touching the cluster, so the brief's Job/backup change lands without it; the restore ACL SQL and the pinned guard are pooled for that change (see `REPORT.md`).
+- [x] `BR0-EX1` (`deploy/ci/idp-identity-sync/idp-sync.selftest.mjs`, conditional path):
+  - Reason: the brief requires updating the CI selftest that pins the old pgbackup shape.
+  - Impact: one additive `check()` in an existing file, rendered-overlay assertions only; no Makefile, workflow or runner change.
+  - Rollback: revert the commit; the assertion is additive and nothing imports it.
 
 ## AI Flaky tests
 - [x] No AI test in scope: the gates below render manifests and run local selftests only.
@@ -71,10 +76,10 @@
   - [x] Name the Secret keys in `deploy/k8s/README.md` for the operator.
   - [x] Commit the Job lot.
 
-- [ ] **Lot 3 — Backup**
-  - [ ] Dump `app`, `pages` and `remote` into `<db>/<ts>.sql.gz`; `pages_rehearsal` excluded; any dump failure fails the Job.
-  - [ ] Keep `k8s-pgbackup-restore` and its pinned guard on the `app` layout (out of scope: cluster-touching).
-  - [ ] Commit the backup lot.
+- [x] **Lot 3 — Backup**
+  - [x] Dump `app`, `pages` and `remote` into `<db>/<ts>.sql.gz`; `pages_rehearsal` excluded; any dump failure fails the Job.
+  - [x] Keep `k8s-pgbackup-restore` and its pinned guard on the `app` layout (out of scope: cluster-touching).
+  - [x] Commit the backup lot.
 
 - [ ] **Lot 4 — Gates**
   - [ ] `make test-artifact-content-manifests ENV=test-pg-shared`

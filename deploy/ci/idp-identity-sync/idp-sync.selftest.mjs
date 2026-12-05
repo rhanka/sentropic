@@ -63,6 +63,23 @@ for (const tier of ['prod', 'preprod']) {
     assert.deepEqual(pod.initContainers.map(c => [c.name, c.image]), [['dump', postgresImage]]);
     assert.deepEqual(pod.containers.map(c => [c.name, c.image]), [['upload', s5cmdImage]]);
   });
+  check(`${tier} parent overlay pgbackup dumps app, pages and remote into per-database objects`, () => {
+    const pod = load(`/rendered/${tier}-parent.yaml`)
+      .find(o => o.kind === 'CronJob' && o.metadata.name === 'pgbackup').spec.jobTemplate.spec.template.spec;
+    const script = pod.initContainers[0].command.join('\n');
+    // Explicit set, never every database: pages_rehearsal is disposable by design.
+    assert.match(script, /for db in app pages remote; do/);
+    assert.doesNotMatch(script, /pages_rehearsal/);
+    assert.match(script, /s3:\/\/%s\/%s\/%s\.sql\.gz/);
+    // One timestamp for the whole run, so a restore can pair the three objects.
+    assert.match(script, /echo "\$ts" > \/work\/ts/);
+    // A dump failure must stop the run before anything is uploaded.
+    assert.match(script, /set -eu/);
+    assert.match(script, /pg_dump --no-owner --no-privileges "\$db"/);
+    // The dump client no longer pins a single database.
+    assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGDATABASE'), undefined);
+    assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGUSER').value, 'app');
+  });
 }
 check('pipeline Node and shell sources pass syntax checks', () => {
   for (const file of filesUnder('deploy/ci/idp-identity-sync').filter(file => /\.(mjs|sh)$/.test(file))) {
