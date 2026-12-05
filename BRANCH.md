@@ -40,6 +40,8 @@
 ## Feedback Loop
 
 - [x] `acknowledge` No migration: `artifacts.uploads.page_session_id` (0009) already persists the page, and `artifacts.staged_files.upload_id` cascades from `artifacts.uploads.id`; the adapter maps the staged file page through that join.
+- [x] BR-EX1: Bump the `packages/artifacts` workspace version in the root `package-lock.json` (precedent PR #1122). Impact: one version line. Rollback: revert the release commit.
+- [x] BR-EX2: Repin the APP-P1 manifest digest for 0.2.30 (`9ce4558f…`, computed from the RADAR profile; 0.2.29 value re-verified), as required for each artifacts release (precedent PR #1122). Impact: four API files, digest values, one version assertion and one comment. Rollback: revert the repin commit.
 
 ## AI Flaky tests
 
@@ -66,7 +68,7 @@
     - [ ] `make test-artifacts ENV=test-artifacts-pg-session`
     - [ ] `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`
 - [ ] **Lot 2 — Release 0.2.30 and final validation**
-  - [ ] Bump `packages/artifacts/package.json` and `ARTIFACTS_PROVIDER_VERSION` to 0.2.30 with a CHANGELOG entry.
+  - [x] Bump `packages/artifacts/package.json` and `ARTIFACTS_PROVIDER_VERSION` to 0.2.30 with a CHANGELOG entry.
   - [ ] Align the cluster-mesh selected packaging fixture with artifacts 0.2.30.
   - [ ] Push the branch and open the PR.
   - [ ] CI `validate-artifacts` green.
