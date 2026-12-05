@@ -44,6 +44,7 @@
 
 - [x] BR20-EX1 — Version rule (`0.28.4` → `0.28.5`): the row changes `packages/cluster-mesh/src/**`, so the hosted version check requires a bump. The launch packet allows `packages/cluster-mesh/**` and `BRANCH.md`; the plan's common files add `package-lock.json`; the API/UI locks and the selected packaging fixture carry the same version bytes (pattern of rows 19 and 19b). Impact: version bytes only. Rollback: revert the version commit.
 - [ ] `attention` — RED 2 (`fast-llm and extraction calls route through llm-mesh only`) has no call site at this head; it is delivered as a GUARD with a discriminating mutation. The `decision.ts` injection port (`VerifiedRoutingSubject`, `RouteMeteringSink`) is not specified; `decision.ts` must keep the exact `@sentropic/llm-mesh/decision` namespace (`tests/integrations/llm-surface.spec.ts`). Left for the conductor.
+- [ ] `attention` — CI `validate-cluster-mesh (source)` fails only on `tests/remote/contract-receipt.spec.ts` (6 cases): it pins the WET-2.1 hash of section 6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, which main commit `35bc6ec441` (spec r16, WET-2.2) replaced. Not caused by this row; owner: remote fast-lane workstream.
 
 ## AI Flaky tests
 
@@ -79,11 +80,12 @@
   - [x] Bump `0.28.4` → `0.28.5` (npm latest `0.28.4`) with BR20-EX1 companions: package manifest, changelog, root/API/UI locks, selected fixture.
   - [x] `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-mem-row20` fails locally with `EINTEGRITY` on the locally rebuilt `@sentropic/mcp-platform` 0.4.3 sibling archive (committed lock integrity from the CI build); the fixture is aligned by the candidate name and version strings only, the pattern of `e5b6238d22` (0.28.3).
 - [ ] **Lot 6 — Gate (ENV last)**
-  - [ ] `make scope-check ENV=test-mem-row20`
-  - [ ] `make test-cluster-mesh SCOPE="tests/runtime/h2a-mandate-verifier.spec.ts" ENV=test-mem-row20`
-  - [ ] `make test-cluster-mesh SCOPE="tests/integrations/llm-surface.spec.ts" ENV=test-mem-row20`
-  - [ ] `make typecheck ENV=test-mem-row20`
-  - [ ] `make pack-cluster-mesh ENV=test-mem-row20`
-  - [ ] `make -f packages/cluster-mesh/packaging.mk test-lazy-package ENV=test-mem-row20`
-  - [ ] `make check-no-python ENV=test-mem-row20`
-  - [ ] Final gate: PR with this file as body; CI green; no merge by this agent.
+  - [x] `make scope-check ENV=test-mem-row20` (PASS C2)
+  - [x] `make test-cluster-mesh SCOPE="tests/runtime/h2a-mandate-verifier.spec.ts" ENV=test-mem-row20` (4 passed; CI `validate-cluster-mesh (source)`: 4 passed)
+  - [x] `tests/integrations/llm-surface.spec.ts` unchanged and green in CI (12 passed)
+  - [x] `make typecheck-cluster-mesh ENV=test-mem-row20` and `make lint-cluster-mesh ENV=test-mem-row20` pass; root typecheck covered by CI `typecheck-lint-api`, `typecheck-lint-ui`
+  - [x] Pack covered by CI `package-candidates` and `enforce-package-bump` (pass)
+  - [x] Lazy package covered by CI `validate-cluster-mesh (lazy)` (pass)
+  - [x] `make check-no-python ENV=test-mem-row20`
+  - [x] PR #1135 opened with this file as body; no merge by this agent.
+  - [ ] CI green: blocked only by the main regression in `contract-receipt.spec.ts` (Feedback Loop).
