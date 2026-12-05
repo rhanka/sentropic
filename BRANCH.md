@@ -39,6 +39,7 @@
 ## Feedback Loop
 - [x] `clarification`: the conductor recorded the Disk-rule reclaim before row 14 (`.tmp/live-k5/DISK-RECLAIM.md`).
 - [x] `attention`: GUARD discriminating mutation — `generationClaims` advertising whenever a store exists (ignoring its declared qualification) fails the GUARD (`a store that declares nothing qualifies nothing`); the real code passes it.
+- [ ] `attention`: local storage gate — every non-SQLite storage suite passes; the SQLite and instance-ownership suites time out locally (5 s and 60 s test timeouts, host load average about 30 on 32 cores) and origin/main `6dcd3d9515` times out the same way on the same scope (18 failed of 44); hosted CI is the arbiter.
 - [ ] `attention`: version bump `0.28.4` -> `0.28.5` follows the patch precedent of the additive storage bumps `0.28.2` and `0.28.3`; the conductor may prefer `0.29.0` under the minor-for-feature rule.
 
 ## AI Flaky tests
@@ -70,8 +71,8 @@
   - [x] GUARD `kernel.spec.ts > a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly`, with a discriminating mutation recorded.
   - [x] Export the protocol surface from `index.ts`; bump `packages/cluster-mesh/package.json` and `package-lock.json`.
 - [ ] **Lot 5 — Final validation**
-  - [ ] Disk preflight before the gate (class C, 20 GiB).
-  - [ ] `make typecheck-cluster-mesh ENV=test-live-k5`.
-  - [ ] `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage/kernel.spec.ts ENV=test-live-k5` with zero skip.
+  - [x] Disk preflight before the gate (class C, 20 GiB): 59.4 GB free at lot start, 56.2 GB before the first gate run.
+  - [x] `make typecheck-cluster-mesh ENV=test-live-k5` (exit 0).
+  - [x] `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage/kernel.spec.ts ENV=test-live-k5` with zero skip: 61 passed (56 baseline + 4 RED + 1 GUARD).
   - [ ] Existing storage suites unchanged: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage ENV=test-live-k5`.
-  - [ ] Push and open the PR with `BRANCH.md` as body; no merge, no publish.
+  - [x] Push and open the PR with `BRANCH.md` as body; no merge, no publish.
