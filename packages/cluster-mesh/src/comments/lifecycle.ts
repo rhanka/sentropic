@@ -15,6 +15,7 @@ import type {
 } from './lifecycle-contracts.js';
 import { lifecycleControlKey, purgeControlKey } from './lifecycle-contracts.js';
 import { authorizeComments } from './authority.js';
+import { authorizeCommentsLifecycleAuthorship } from './authorship.js';
 import { installedLifecycleStore } from './installed-store.js';
 import {
   appendLifecycleAudit,
@@ -74,6 +75,7 @@ export const executeCommentsLifecycle = async (
     throw new CanonicalCommandError('denied', 'Lifecycle object is covered');
   if (control.value?.tombstoned && request.action !== 'purge-intent')
     throw new CanonicalCommandError('denied', 'A tombstone cannot be reversed');
+  await authorizeCommentsLifecycleAuthorship(options, context, request, targets);
   const selection = { kind: 'lifecycle-events' as const, objectKind: request.objectKind, objectId: request.objectId };
   const previous = await retainedHead<LifecycleEventRecord>(context, selection);
   const basis = await retainedCommentsLifecycleBasis(context, selection, previous);
