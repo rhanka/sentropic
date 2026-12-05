@@ -2,15 +2,15 @@ import { runSessionTurn, type SessionTurnMeter, type SessionTurnPorts, type Sess
 import { createSessionTurnStream, sessionTurnJobId, sessionTurnPayloadDigest, verifySessionTurnAuthority,
   type SessionTurnAuthority, type SessionTurnRoutePorts, type SessionTurnSubmit } from '@sentropic/cluster-mesh';
 import type { SessionTurnEvent } from '@sentropic/cluster-mesh/sessions/turn';
+import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { pool } from '../../db/client';
 import { postgresChatMessageStore } from './postgres-chat-message-store';
-import { postgresStreamBuffer } from './postgres-stream-buffer';
 import { createSessionTurnClaimer } from './session-turn-claim';
 
 type WebJob = { userId: string; sessionId: string; assistantMessageId: string; signal?: AbortSignal };
 export type SessionTurnWeb = (job: WebJob) => Promise<boolean>;
 type ResolveWeb = (job: WebJob) => Promise<{ authority: SessionTurnAuthority; task: string } | null>;
-type WebBuffer = Pick<typeof postgresStreamBuffer, 'appendWithSequenceRetry'> & { read(id: string): Promise<readonly { data: unknown }[]> };
 export function createSessionTurnHost(
   db: Pick<Pool, 'query'>, authorize: SessionTurnRoutePorts['authorize'],
   configure: (turn: SessionTurnSubmit, authority: SessionTurnAuthority) =>
@@ -71,8 +71,19 @@ export function createSessionTurnHost(
     return Boolean(active);
   } };
 }
+// The web stream reuses the mesh sequence, so a replayed append is a no-op that returns the stored event.
+async function appendOnce(db: Pick<Pool, 'query'>, streamId: string, sequence: number, eventType: string, data: object) {
+  const inserted = await db.query(
+    `INSERT INTO chat_stream_events (id, message_id, stream_id, event_type, data, sequence)
+     SELECT $1, (SELECT id FROM chat_messages WHERE id = $2), $2, $3, $4::jsonb, $5
+     ON CONFLICT (stream_id, sequence) DO NOTHING`, [randomUUID(), streamId, eventType, JSON.stringify(data), sequence]);
+  if (inserted.rowCount === 1) await db.query('SELECT pg_notify($1, $2)',
+    ['stream_events', JSON.stringify({ stream_id: streamId, sequence, event_type: eventType })]);
+  return (await db.query<{ data: { delta?: string } }>(
+    'SELECT data FROM chat_stream_events WHERE stream_id = $1 AND sequence = $2', [streamId, sequence])).rows[0]!;
+}
 export function createWebSessionTurn(
-  mesh: SessionTurnRoutePorts, resolve: ResolveWeb, buffer: WebBuffer = postgresStreamBuffer,
+  mesh: SessionTurnRoutePorts, resolve: ResolveWeb, db: Pick<Pool, 'query'> = pool,
 ): SessionTurnWeb {
   return async job => {
     const bound = await resolve(job);
@@ -82,18 +93,21 @@ export function createWebSessionTurn(
     const turn = { sessionId: job.sessionId, turnId: id, workspaceId: authority.binding.workspaceId,
       generationId: authority.generation.generationId, task, payloadDigest: sessionTurnPayloadDigest(task) };
     if (!await mesh.submit(turn, authority)) throw new Error('session_turn_conflict');
-    const last = (await buffer.read(id)).at(-1)?.data as { meshSequence?: number } | undefined;
+    const { rows: [cursor] } = await db.query<{ last: number }>(
+      'SELECT COALESCE(MAX(sequence), 0)::int AS last FROM chat_stream_events WHERE stream_id = $1', [id]);
     const reader = new AbortController();
     const cancel = () => { void mesh.cancel(turn, authority).catch(error => reader.abort(error)); };
     job.signal?.addEventListener('abort', cancel, { once: true });
     if (job.signal?.aborted) cancel();
     try {
-      for await (const event of mesh.stream({ ...turn, afterSequence: last?.meshSequence ?? 0 }, authority, reader.signal)) {
+      for await (const event of mesh.stream({ ...turn, afterSequence: cursor?.last ?? 0 }, authority, reader.signal)) {
         const data = event.type === 'terminal' ? { reason: event.reason } : event.data as { delta?: string };
         const delta = 'delta' in data ? data.delta : undefined;
-        if (delta !== undefined) await postgresChatMessageStore.updateAssistantContent(id, { content: delta, reasoning: null });
         const type = event.type === 'terminal' ? 'done' : delta !== undefined ? 'content_delta' : 'tool_call_result';
-        await buffer.appendWithSequenceRetry(id, type, { ...data, meshSequence: event.sequence, meter: event.meter }, { messageId: id });
+        const stored = await appendOnce(db, id, event.sequence, type, { ...data, meshSequence: event.sequence, meter: event.meter });
+        if (stored.data.delta !== undefined) {
+          await postgresChatMessageStore.updateAssistantContent(id, { content: stored.data.delta, reasoning: null });
+        }
         if (event.type === 'terminal') break;
       }
     } finally {
