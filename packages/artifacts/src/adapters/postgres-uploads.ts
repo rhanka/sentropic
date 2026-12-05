@@ -49,7 +49,16 @@ interface StagedRow {
   digest: string;
   size: number;
   created_at: Date;
+  page_session_id: string | null;
 }
+
+/**
+ * A staged file's page is the page of its upload session: `uploads.page_session_id`
+ * (0009) is the persisted source, and `staged_files.upload_id` cascades from it.
+ */
+const STAGED_SELECT = `SELECT s.upload_id, s.artifact_id, s.path, s.mime_type, s.digest, s.size,
+  s.created_at, u.page_session_id
+  FROM artifacts.staged_files s JOIN artifacts.uploads u ON u.id = s.upload_id`;
 
 const toSession = (row: UploadRow): UploadSession => ({
   uploadId: row.id,
@@ -72,6 +81,7 @@ const toStaged = (row: StagedRow): StagedFileRecord => ({
   digest: row.digest,
   size: row.size,
   createdAt: row.created_at.toISOString(),
+  ...(row.page_session_id === null ? {} : { pageSessionId: row.page_session_id }),
 });
 
 function using(pool: Pool, db: Db, inTx: boolean): UploadSessionStore {
@@ -127,12 +137,12 @@ function using(pool: Pool, db: Db, inTx: boolean): UploadSessionStore {
     },
     async getStagedFile(uploadId) {
       const { rows } = await db.query<StagedRow>(
-        'SELECT * FROM artifacts.staged_files WHERE upload_id = $1', [uploadId]);
+        `${STAGED_SELECT} WHERE s.upload_id = $1`, [uploadId]);
       return rows[0] === undefined ? undefined : toStaged(rows[0]);
     },
     async listStagedFiles(artifactId) {
       const { rows } = await db.query<StagedRow>(
-        'SELECT * FROM artifacts.staged_files WHERE artifact_id = $1 ORDER BY path', [artifactId]);
+        `${STAGED_SELECT} WHERE s.artifact_id = $1 ORDER BY s.path`, [artifactId]);
       return rows.map(toStaged);
     },
     async sumOpenMaxSize(storageScopeId) {
@@ -168,7 +178,7 @@ function using(pool: Pool, db: Db, inTx: boolean): UploadSessionStore {
     async listExpiredStaged(at, ttlMs) {
       const cutoff = new Date(at.getTime() - ttlMs).toISOString();
       const { rows } = await db.query<StagedRow>(
-        'SELECT * FROM artifacts.staged_files WHERE created_at <= $1 ORDER BY created_at',
+        `${STAGED_SELECT} WHERE s.created_at <= $1 ORDER BY s.created_at`,
         [cutoff]);
       return rows.map(toStaged);
     },
