@@ -81,11 +81,13 @@
   - [x] Keep `k8s-pgbackup-restore` and its pinned guard on the `app` layout (out of scope: cluster-touching).
   - [x] Commit the backup lot.
 
-- [ ] **Lot 4 — Gates**
-  - [ ] `make test-artifact-content-manifests ENV=test-pg-shared`
-  - [ ] `make test-t3-template-diff ENV=test-pg-shared`
-  - [ ] `make check-image-registry ENV=test-pg-shared` and an explicit `kustomize` render of both overlays.
-  - [ ] `make scope-check ENV=test-pg-shared` before each commit.
+- [x] **Lot 4 — Gates**
+  - [x] `make test-artifact-content-manifests ENV=test-pg-shared` — exit 0, 327 tests pass, 226 PASS lines.
+  - [x] `make test-t3-template-diff ENV=test-pg-shared` — exit 0.
+  - [x] `make test-idp-sync-selftest ENV=test-pg-shared` — exit 0, the two new pgbackup assertions pass in both tiers.
+  - [x] `make test-artifact-data-guard ENV=test-pg-shared` — exit 0, no artifact finding on the new SQL.
+  - [x] `make check-image-registry ENV=test-pg-shared` — exit 0, and an explicit `kustomize` render of both overlays.
+  - [x] `make scope-check ENV=test-pg-shared` before each commit.
 
 - [ ] **Lot N — Final validation**
   - [ ] Open the pull request with this file as the body; do not merge.
