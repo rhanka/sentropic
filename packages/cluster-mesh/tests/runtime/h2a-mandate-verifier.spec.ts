@@ -166,6 +166,15 @@ describe('h2a mandate verifier refusals', () => {
   });
 });
 
+describe('h2a mandate carrier bytes', () => {
+  it('refuses a header that is not valid UTF-8 instead of decoding it with replacement characters', () => {
+    const invalid = Buffer.concat([Buffer.from('{"a":"', 'utf8'), Buffer.from([0xff, 0xfe]), Buffer.from('"}', 'utf8')]);
+    expect(readH2AMandateCarrier({ header: invalid.toString('base64url') })).toEqual({
+      ok: false, code: 'INVALID_CARRIER', reason: 'header is not the base64url of JCS bytes',
+    });
+  });
+});
+
 // GUARD (row 20, RED 2 relabelled): no fast-llm or extraction call site exists yet; the invariant
 // holds statically: cluster-mesh source imports no model-provider SDK, and the decision leaf
 // is exactly the @sentropic/llm-mesh/decision namespace.
