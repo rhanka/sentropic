@@ -238,6 +238,7 @@ export class ScopedRuntime {
     return new GenerationRuntime(this.#deps.backend.generationStore!, {
       scope: this.boundScope,
       clock: this.#deps.clock,
+      leases: this.profiles.some((claim) => claim.profile === 'leased-snapshots-v1'),
       require: (operation) => this.requireOperation(operation),
     });
   }

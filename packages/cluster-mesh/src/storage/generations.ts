@@ -7,7 +7,7 @@
 // section per scope (GenerationStore) and advertises only what it qualified.
 
 import { createHash, randomBytes } from 'node:crypto';
-import { StorageCasConflictError, StorageInvalidCommandError, StorageNotFoundError } from './errors.js';
+import { StorageCasConflictError, StorageDeniedError, StorageInvalidCommandError, StorageNotFoundError, UnsupportedProfileError } from './errors.js';
 import type { ProfileClaim } from './profiles.js';
 import type { StorageScope } from './contracts.js';
 
@@ -26,15 +26,19 @@ export interface GenerationBase { readonly generation: string | null; readonly p
 export interface GenerationHandle { readonly view: string; readonly generation: string; readonly base: GenerationBase }
 export interface GenerationInput { readonly records?: Readonly<Values>; readonly projections?: Readonly<Values> }
 export interface GenerationReceipt { readonly receipt: string; readonly view: string; readonly generation: string; readonly pointerVersion: number }
+export interface GenerationPin { readonly pin: string; readonly generations: Readonly<Record<string, string | null>>; readonly expiresAt: string }
 export interface GenerationAccess {
   readonly scope: StorageScope;
   readonly clock: () => string;
+  /** True when the store qualified leased-snapshots-v1. */
+  readonly leases: boolean;
   require(operation: 'read' | 'write' | 'publish' | 'maintain'): void;
 }
 
 interface GenerationRow { view: string; state: GenerationState; base: GenerationBase; records: Values; projections: Values; frozen: string[] | null; sealed: number; content?: Values; contentProjections?: Values }
 interface ViewRow { generation: string | null; version: number; metadata: string | null; journal: { generation: string; pointerVersion: number; receipt: string }[]; receipts: Record<string, GenerationReceipt> }
-interface State { views: Record<string, ViewRow>; generations: Record<string, GenerationRow> }
+interface PinRow { generations: Record<string, string | null>; expiresAt: string; released: boolean }
+interface State { views: Record<string, ViewRow>; generations: Record<string, GenerationRow>; pins: Record<string, PinRow> }
 
 const MEANINGS: Readonly<Record<GenerationProfile, string>> = {
   'generations-v1': 'kernel-issued ids;begin captures generation and pointer version;caller cannot refresh base;bounded seal freezes input;atomic pointer metadata projections receipt journal publication;stale base cas-conflict;rebase keeps newer observations',
@@ -66,6 +70,7 @@ const handleOf = (view: string, generation: string, base: GenerationBase): Gener
 const normalize = (raw: Record<string, unknown>): State => {
   raw['views'] ??= {};
   raw['generations'] ??= {};
+  raw['pins'] ??= {};
   return raw as unknown as State;
 };
 const viewOf = (state: State, view: string): ViewRow => {
@@ -228,6 +233,72 @@ export class GenerationRuntime {
 
   journal(view: string): Promise<readonly { readonly generation: string; readonly pointerVersion: number; readonly receipt: string }[]> {
     return this.#run('read', (state) => Object.freeze(viewOf(state, view).journal.map((entry) => Object.freeze({ ...entry }))));
+  }
+
+  /** Leases the published generation of each view until release or expiry by
+   * the kernel clock. Read-only and never renewed: it keeps a retained
+   * generation readable and never re-admits a superseded writer. */
+  pin(views: readonly string[], ttlMs: number): Promise<GenerationPin> {
+    this.#leased();
+    if (!Array.isArray(views) || views.length === 0 || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
+      return Promise.reject(new StorageInvalidCommandError('a pin requires views and a positive lifetime'));
+    }
+    return this.#run('read', (state) => {
+      const generations: Record<string, string | null> = {};
+      for (const view of views) generations[name(view, 'view')] = viewOf(state, view).generation;
+      const id = issue('pin');
+      const expiresAt = new Date(Date.parse(this.#access.clock()) + ttlMs).toISOString();
+      state.pins[id] = { generations, expiresAt, released: false };
+      return Object.freeze({ pin: id, generations: Object.freeze({ ...generations }), expiresAt });
+    });
+  }
+
+  readPinned(pin: GenerationPin, view: string, key: string): Promise<string | null> {
+    this.#leased();
+    return this.#run('read', (state) => {
+      const row = this.#pin(state, pin);
+      if (!this.#live(row)) throw new StorageDeniedError(row.released ? 'pin released' : 'pin expired');
+      if (!Object.hasOwn(row.generations, view)) throw new StorageInvalidCommandError('view is not pinned');
+      const generation = row.generations[view];
+      if (generation === null || generation === undefined) return null;
+      const content = own(state.generations, generation)?.content;
+      if (!content) throw new StorageDeniedError('pinned generation is not retained');
+      return own(content, key) ?? null;
+    });
+  }
+
+  release(pin: GenerationPin): Promise<void> {
+    this.#leased();
+    return this.#run('read', (state) => {
+      this.#pin(state, pin).released = true;
+    });
+  }
+
+  /** Disposes the superseded and aborted generations no live pin retains. */
+  dispose(view: string): Promise<readonly string[]> {
+    return this.#run('maintain', (state) => {
+      const retained = new Set(Object.values(state.pins).filter((row) => this.#live(row)).flatMap((row) => Object.values(row.generations)));
+      const disposed = Object.entries(state.generations)
+        .filter(([id, row]) => row.view === view && (row.state === 'superseded' || row.state === 'aborted') && !retained.has(id))
+        .map(([id]) => id)
+        .sort();
+      for (const id of disposed) delete state.generations[id];
+      return Object.freeze(disposed);
+    });
+  }
+
+  #leased(): void {
+    if (!this.#access.leases) throw new UnsupportedProfileError('leased-snapshots-v1');
+  }
+
+  #live(row: PinRow): boolean {
+    return !row.released && Date.parse(this.#access.clock()) < Date.parse(row.expiresAt);
+  }
+
+  #pin(state: State, pin: GenerationPin): PinRow {
+    const row = own(state.pins, name(pin?.pin, 'pin'));
+    if (!row) throw new StorageNotFoundError('unknown pin');
+    return row;
   }
 
   #published(view: string, key: string, kind: 'content' | 'contentProjections'): Promise<string | null> {
