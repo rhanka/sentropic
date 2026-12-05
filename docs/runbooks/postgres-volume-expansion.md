@@ -44,20 +44,31 @@ steps and do not merge the pull request before step 3 is done on preprod.
    the three keys into the live object instead, which leaves every existing key
    byte-for-byte intact:
    ```sh
-   # KUBECONFIG and K8S_NAMESPACE as for the other commands in this file.
-   # Read the live keys back as a client-side env file, add the three new ones,
-   # and re-apply the whole set: existing keys are re-sent unchanged.
+   set -euo pipefail
+   # No default kubeconfig: point at the tier you mean to change.
+   KUBECONFIG=${KUBECONFIG:?set KUBECONFIG to the tier kubeconfig}
+   K8S_NAMESPACE=${K8S_NAMESPACE:?set K8S_NAMESPACE to sentropic-preprod or sentropic}
+   export KUBECONFIG
+
+   # Read the live keys back, refuse to continue if the bootstrap superuser
+   # password is not among them, and add only the keys that are missing, so a
+   # rerun never duplicates a key and never rotates a password by accident.
    umask 077
    env=$(mktemp) && trap 'rm -f "$env"' EXIT
    kubectl -n "$K8S_NAMESPACE" get secret sentropic-postgres -o json \
      | jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"' > "$env"
-   printf 'PAGES_APP_PASSWORD=%s\n'       "$(openssl rand -base64 32)" >> "$env"
-   printf 'PAGES_REHEARSAL_PASSWORD=%s\n' "$(openssl rand -base64 32)" >> "$env"
-   printf 'REMOTE_APP_PASSWORD=%s\n'      "$(openssl rand -base64 32)" >> "$env"
+   grep -q '^POSTGRES_PASSWORD=..' "$env" \
+     || { echo 'refusing: POSTGRES_PASSWORD missing or empty in the live Secret' >&2; exit 1; }
+   for key in PAGES_APP_PASSWORD PAGES_REHEARSAL_PASSWORD REMOTE_APP_PASSWORD; do
+     grep -q "^${key}=.." "$env" || printf '%s=%s\n' "$key" "$(openssl rand -base64 32)" >> "$env"
+   done
    kubectl -n "$K8S_NAMESPACE" create secret generic sentropic-postgres \
      --from-env-file="$env" \
      --dry-run=client -o yaml | kubectl apply -f -
    ```
+   `set -euo pipefail` matters: without it a failing `kubectl get` or `jq`
+   leaves `$env` truncated and the `apply` then overwrites the Secret without
+   `POSTGRES_PASSWORD`, which breaks `pgbackup` and any Postgres restart.
    Then confirm the four keys are present and nothing else disappeared:
    ```sh
    kubectl -n "$K8S_NAMESPACE" get secret sentropic-postgres \
