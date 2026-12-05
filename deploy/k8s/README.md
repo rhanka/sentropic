@@ -344,9 +344,12 @@ the manifests reference them by name only:
 | `PAGES_REHEARSAL_PASSWORD` | role `pages_rehearsal`       |
 | `REMOTE_APP_PASSWORD`      | role `remote_app`            |
 
-Add the three application keys to the operator env file that
-`make k8s-bundle-secret K8S_ENV_FILE=<file>` consumes, with generated passwords
-(`openssl rand -base64 32`), before running the Job. The three roles are created
+Add the three application keys to the live `sentropic-postgres` Secret before
+running the Job, with generated passwords (`openssl rand -base64 32`). Do not
+regenerate the Secret with `make k8s-bundle-secret`: that target is frozen after
+T3 and exits 1, and regenerating would also replace `POSTGRES_PASSWORD`. Merge
+the three keys into the existing object instead — the exact commands are step 2
+of `docs/runbooks/postgres-volume-expansion.md`. The three roles are created
 without a password and then set with `ALTER ROLE … PASSWORD`, so a missing key
 fails the Job at start-up instead of leaving a passwordless `LOGIN` role behind.
 
