@@ -35,7 +35,9 @@ export function createSessionTurnClaimer(db: Pick<Pool, 'query'>, dispatch: Sess
     const inserted = await db.query(
       `INSERT INTO job_queue (id, type, workspace_id, status, data, attempts)
        VALUES ($1, 'session_turn', $2, 'turn_dispatching', $3, 1) ON CONFLICT (id) DO NOTHING`,
-      [id, turn.workspaceId, JSON.stringify({ sessionId: turn.sessionId, payloadDigest: turn.payloadDigest, streamRef: id })],
+      [id, turn.workspaceId, JSON.stringify({
+        sessionId: turn.sessionId, payloadDigest: turn.payloadDigest, streamRef: id, generationId: turn.generationId,
+      })],
     );
     if (inserted.rowCount === 1) {
       await launch(1);
@@ -43,12 +45,14 @@ export function createSessionTurnClaimer(db: Pick<Pool, 'query'>, dispatch: Sess
     }
 
     const { rows: [existing] } = await db.query<{
-      status: string; attempts: number; payload_digest: string; stream_ref: string;
+      status: string; attempts: number; payload_digest: string; stream_ref: string; generation_id: string | null;
     }>(
-      `SELECT status, attempts, data::jsonb->>'payloadDigest' AS payload_digest, data::jsonb->>'streamRef' AS stream_ref
+      `SELECT status, attempts, data::jsonb->>'payloadDigest' AS payload_digest, data::jsonb->>'streamRef' AS stream_ref,
+              data::jsonb->>'generationId' AS generation_id
        FROM job_queue WHERE id = $1 AND type = 'session_turn' AND workspace_id = $2`, [id, turn.workspaceId],
     );
-    if (!existing || existing.payload_digest !== turn.payloadDigest || existing.stream_ref !== receipt.streamRef) {
+    if (!existing || existing.generation_id !== turn.generationId
+      || existing.payload_digest !== turn.payloadDigest || existing.stream_ref !== receipt.streamRef) {
       return { status: 'conflict' };
     }
     if (existing.status === 'turn_dispatching') {

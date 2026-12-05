@@ -86,6 +86,15 @@
   - [x] **Increment 10 · 1 lane-hour · web generation.** Adapt the pilot path in `api/src/services/queue-manager.ts`, `chat-service.ts` and `chat/session-turn-host.ts` under `api/src/services/`. Map the stable assistant/turn ID and cursor to the mesh entry. Compose the shared turn and inject adapters there. Relay the existing chat stream and cancellation to web clients.
     - [x] RED `api/tests/unit/session-turn-web.test.ts` — a retried web generation job attaches to the CLI turn, emits a single final event, and never enters a second model loop. Exercise the existing generation path with the pilot disabled. Run `make test-api-unit SCOPE=tests/unit/session-turn-web.test.ts API_PORT=9005 UI_PORT=5205 MAILDEV_UI_PORT=1105 ENV=test-simple-loop`.
 
+- [ ] **Review increments 0–10**
+  - [x] Persist and enforce generation ownership on submit, stream and cancel.
+  - [ ] Replay persisted events and propagate cancellation across hosts.
+  - [ ] Deduplicate concurrent web stream appends by stream and mesh sequence.
+  - [ ] Enforce the turn allowance before each provider attempt.
+  - [ ] Refuse unbound pilot jobs before dispatch.
+  - [ ] Filter discovery by grantability and live authority.
+  - [ ] Exercise real host transport and capacity release.
+
 - [ ] **Lot 3 — Engram working view and reconnect**
   - [ ] **Increment 11 · 1 lane-hour · journal and view.** Implement `packages/cluster-mesh/src/engram-memory/session-front.ts` and inject it through `api/src/services/chat/session-turn-host.ts`. Note prompts, tool results and final answers with stable event keys and verified session binding. Retain receipt watermarks. Materialize one authorized view for the model and virtual `/memory/transcript.json`.
     - [ ] RED `packages/cluster-mesh/tests/engram-memory/session-front-journal.spec.ts` — duplicate delivery returns one event, a held watermark returns a diff, and restart requests the full authorized view from Engram. Run `make test-cluster-mesh SCOPE=tests/engram-memory/session-front-journal.spec.ts ENV=test-simple-loop`.
