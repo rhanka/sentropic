@@ -67,8 +67,8 @@
       - [ ] New `packages/cluster-mesh/tests/comments-authorship.spec.ts` GREEN.
       - [ ] Existing comments suite: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test API_PORT=9071 UI_PORT=5271 MAILDEV_UI_PORT=1171 ENV=test-ca3b`.
 - [ ] **Lot 3 — Release 0.29.0**
-  - [ ] Check `git log origin/main -- packages/cluster-mesh/package.json` before the bump.
-  - [ ] Bump `@sentropic/cluster-mesh` to 0.29.0 with a CHANGELOG entry and the BR-CA3B-EX1 version lines.
+  - [x] Check `git log origin/main -- packages/cluster-mesh/package.json` before the bump: main at 0.28.4, npm latest 0.28.4, 0.29.0 free.
+  - [x] Bump `@sentropic/cluster-mesh` to 0.29.0 with a CHANGELOG entry and the BR-CA3B-EX1 version lines.
   - [ ] Run `packages/cluster-mesh/tests/modules/registry.spec.ts` through `make test-cluster-mesh SCOPE=tests/modules/registry.spec.ts ENV=test-ca3b`.
 - [ ] **Lot 4 — Final validation**
   - [ ] Typecheck & lint.

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.29.0
+
+- CA3b: comments services accept an optional `authorship` port, pinned with
+  the other service ports. On `archive`, `restore` and `tombstone` the
+  service passes it the acting principal, the principal who registered the
+  object's first revision, the action, the archive kind and the targets; a
+  refusal is `denied` (403 at the route). Without the port nothing changes.
+  An idempotent replay of a committed lifecycle command returns its stored
+  result before the authorship check.
+- Thread and annotation listings (`by-resource`, thread comments) return
+  `states`, aligned with `records`, each carrying the shared archive state.
+  Personal archives never show there. `@sentropic/comments` is unchanged.
+- The self-qualified comments leaf range moves to `>=0.21.0 <0.30.0`.
+
 ## 0.28.4
 
 - Accept `@sentropic/comments` 0.4 alongside 0.3 as an optional peer for comments storage.
