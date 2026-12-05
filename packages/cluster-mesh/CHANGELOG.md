@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.29.4
+
+- SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
+  `_meta` carrier paths. Verification canonicalizes with NFC, but the
+  `_meta`-only path returned the raw body as the carrier, so an NFD `_meta`
+  carrying a valid NFC signature verified and authorization and audit saw bytes
+  nobody signed. A `_meta` whose unnormalized JCS differs from
+  `canonicalizeMemoryJcs(meta)` is now refused `INVALID_CARRIER` on the
+  `_meta`-only and the header + `_meta` paths (the header path already
+  refused it), and the verified mandate is built from the parsed canonical
+  bytes, so verification, authorization, execution and audit see one text.
+  NFC canonicalization, the refusal-code order, the authority checks, the
+  GUARD and the golden vector are unchanged. No runtime caller exists on
+  main, so current exposure is nil.
+- Q1: `readH2AMandateCarrier` decodes the header with a fatal `TextDecoder`
+  instead of `bytes.toString('utf8')`: invalid UTF-8 is refused
+  `INVALID_CARRIER` rather than decoded with U+FFFD replacement characters.
+- B3 option B: `StorageDeniedError` carries an optional typed
+  `reason?: 'expired' | 'released' | 'not-retained'`, set at the three pin
+  refusals of the generation runtime. The field is additive: no message and no
+  other call site changes.
+- PIN-E1: the Engram memory peer floor moves to 0.29.1
+  (`>=0.29.1 <0.30.0`, catalog and peer range; dev pin 0.29.1). Engram 0.29.1
+  adds `parse5` 7.3.0 as a runtime dependency.
+
 ## 0.29.3
 
 - Workspace store V1: `@sentropic/cluster-mesh/workspace-store` exposes the
