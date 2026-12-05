@@ -89,6 +89,10 @@ export const executeCommentsLifecycle = async (
     throw new CanonicalCommandError('denied', 'A tombstone cannot be reversed');
   const selection = { kind: 'lifecycle-events' as const, objectKind: request.objectKind, objectId: request.objectId };
   const previous = await retainedHead<LifecycleEventRecord>(context, selection);
+  // Archive is a state, not a stack: repeating the same kind adds nothing a
+  // listing could read and would only deepen the walk it traverses.
+  if (request.action === 'archive' && previous?.action === 'archive' && previous.archiveKind === request.archiveKind)
+    throw new CanonicalCommandError('denied', `Lifecycle object is already archived as ${request.archiveKind}`);
   await authorizeCommentsLifecycleAuthorship(options, context, request, targets, previous);
   const basis = await retainedCommentsLifecycleBasis(context, selection, previous);
   const tombstoned = Boolean(control.value?.tombstoned || basis.some((event) => event.action === 'tombstone'));

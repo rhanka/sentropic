@@ -77,14 +77,22 @@ const listingBounds = (page: CanonicalPageRequest | undefined) => {
     return invalid('invalid comments listing page bounds');
   return { limit, cursor };
 };
+// A personal archive never hides a shared one, but the chain of them is
+// history a caller could lengthen: the walk is bounded and a longer chain
+// reads as archived, so no listing pays one read per past archive.
+const PERSONAL_ARCHIVE_WALK_LIMIT = 8;
 const listedState = async (context: PgInstalledContext, record: CanonicalChainRecord): Promise<CommentsListedState> => {
   const objectKind: LifecycleObjectKind | null = record.kind === 'annotation-revision' ? 'annotation' : record.kind === 'thread-structure-revision' ? 'thread' : record.kind === 'comment-revision' ? 'comment' : null;
   if (!objectKind) return { archived: false };
   const objectId = record.kind === 'annotation-revision' ? record.annotationId : record.kind === 'thread-structure-revision' ? record.threadId : (record as { commentId: string }).commentId;
   const selection = { kind: 'lifecycle-events' as const, objectKind, objectId };
   let event = await retainedHead<LifecycleEventRecord>(context, selection);
-  while (event?.action === 'archive' && event.archiveKind === 'personal' && event.link.previousHash)
+  let walked = 0;
+  while (event?.action === 'archive' && event.archiveKind === 'personal' && event.link.previousHash) {
+    if (walked >= PERSONAL_ARCHIVE_WALK_LIMIT) return { archived: true };
+    walked += 1;
     event = (await readCommentsPgRecord(context, selection, event.link.previousHash)) as LifecycleEventRecord | null;
+  }
   return { archived: event?.action === 'archive' && event.archiveKind === 'shared' };
 };
 const readListedChains = async (
