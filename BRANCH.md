@@ -62,8 +62,9 @@
 
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify branch and clean tree; read row 20, the V-mandate row, `S6A:748`, `S6A:759`, `S6A` §2.3, delta `S6A-c`, and h2a `origin/main` `canonical.ts`, `envelope.ts`, `signature.ts`, `authority.ts`, `types.ts`, `nhi-export.ts`, `nhi.ts`.
-- [ ] **Lot 1 — V-mandate vector**
-  - [ ] Spec builder: deterministic test keys from documented seeds, h2a-style canonical bytes, signed cases; the committed file must equal the rebuilt bytes.
+- [x] **Lot 1 — V-mandate vector**
+  - [x] Spec builder: deterministic test keys from documented seeds, h2a-style canonical bytes, signed cases; the committed file must equal the rebuilt bytes.
+  - [x] `tests/fixtures/h2a-mandate.vector.json` written from the builder output (11587 bytes, SHA-256 `e220d7e09a1f60362a4718e4b37f262fcd9c9099942b5bdbacb311e94f00e498`, pinned in the spec); scoped run: vector case passes.
 - [ ] **Lot 2 — RED verifier**
   - [ ] Verifier stub and RED `tests/runtime/h2a-mandate-verifier.spec.ts > the shared golden vector passes for the instance and quorum authorities and fails closed on AGENTS or MANDATAIRE self-signing, on a revoked kid, and on a header that differs from _meta`.
 - [ ] **Lot 3 — GREEN verifier**
