@@ -156,7 +156,7 @@ function checkObjectStore(objects, tier) {
   }
   assert.deepEqual(store.ports, [{ name: 's3', containerPort: 9000 }]);
   assert.deepEqual([store.readinessProbe.httpGet, store.livenessProbe.httpGet], [{ path: '/health/ready', port: 's3' }, { path: '/health', port: 's3' }]);
-  assert.deepEqual(store.resources, { requests: { cpu: '50m', memory: '128Mi' }, limits: { cpu: '500m', memory: '512Mi' } });
+  assert.deepEqual(store.resources, { requests: { cpu: '15m', memory: '128Mi' }, limits: { cpu: '500m', memory: '512Mi' } });
   assert.deepEqual(store.volumeMounts, [{ name: 'data', mountPath: '/data' }, { name: 'logs', mountPath: '/logs' }, { name: 'tmp', mountPath: '/tmp' }]);
   assert.deepEqual(pod.volumes.map(v => [v.name, Object.keys(v).sort()]), [['logs', ['emptyDir', 'name']], ['tmp', ['emptyDir', 'name']]]);
   assert.deepEqual(sts.volumeClaimTemplates.map(t => [t.metadata.name, t.spec]), [['data',
