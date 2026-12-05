@@ -14,7 +14,7 @@ import { runAtomicCorpus, expectCode } from './atomic-corpus.js';
 import { grantFor } from './authority-corpus.js';
 import { runChainCorpus } from './chain-corpus.js';
 import { runReadCorpus, runReadCursorBudgetCorpus } from './read-corpus.js';
-import { beginCapturesBaseCase, staleBaseRaceCase, type GenerationFixture } from './generation-corpus.js';
+import { beginCapturesBaseCase, sealPublishAtomicCase, staleBaseRaceCase, type GenerationFixture } from './generation-corpus.js';
 import { TestGenerationStore } from './reference-store.js';
 
 const writeGrant = (token: string) => grantFor({ token, operations: ['read', 'write', 'maintain'] });
@@ -1381,5 +1381,9 @@ describe('K5 kernel generation protocol (shared generation corpus)', () => {
 
   it('hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations', async () => {
     await staleBaseRaceCase(generationFixture());
+  });
+
+  it('sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically', async () => {
+    await sealPublishAtomicCase(generationFixture());
   });
 });

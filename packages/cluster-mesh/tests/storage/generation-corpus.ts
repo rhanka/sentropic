@@ -20,6 +20,9 @@ export interface GenerationTarget {
   state(view: string, generation: string): Awaitable<string | null>;
   pointer(view: string): Awaitable<{ readonly generation: string | null; readonly version: number; readonly metadata: string | null }>;
   readRecord(view: string, key: string): Awaitable<string | null>;
+  readProjection(view: string, key: string): Awaitable<string | null>;
+  receipt(view: string, generation: string): Awaitable<GenerationReceiptShape | null>;
+  journal(view: string): Awaitable<readonly { readonly generation: string; readonly pointerVersion: number; readonly receipt: string }[]>;
 }
 
 export interface GenerationFixture {
@@ -92,4 +95,43 @@ export const staleBaseRaceCase = async (f: GenerationFixture): Promise<void> => 
   assert.equal(await g.readRecord('view-r', 'commit:c-1'), 'history', 'historical input survives the rebase');
   assert.equal(await g.readRecord('view-r', 'commit:c0'), 'old-revalidated', 'historical input still updates keys G1 did not observe');
   assert.equal(await g.state('view-r', hot.generation), 'superseded');
+};
+
+const visible = async (g: GenerationTarget, view: string, generation: string): Promise<unknown> => {
+  const receipt = await g.receipt(view, generation);
+  return {
+    pointer: { ...(await g.pointer(view)) },
+    record: await g.readRecord(view, 'ref:main'),
+    projection: await g.readProjection(view, 'summary'),
+    receipt: receipt && { ...receipt },
+    journal: (await g.journal(view)).map((entry) => `${entry.pointerVersion}:${entry.generation}:${entry.receipt}`),
+  };
+};
+
+export const sealPublishAtomicCase = async (f: GenerationFixture): Promise<void> => {
+  f.capability('generations-v1');
+  const g = f.open();
+  const g0 = await publishNew(g, 'view-s', { 'ref:main': 'c0' }, 'meta-0');
+  const g0Receipt = await g.receipt('view-s', g0.generation);
+  const next = await g.begin('view-s');
+  await g.stage(next, { records: { 'ref:main': 'c1', 'commit:c1': 'x' }, projections: { summary: 'two' } });
+  assert.deepEqual({ ...(await g.sealStep(next, 1)) }, { state: 'sealing', remaining: 2 }, 'sealing validates through bounded steps');
+  await expectCode(() => g.stage(next, { records: { late: 'y' } }), 'invalid-command', 'sealing freezes input');
+  await expectCode(() => g.publish(next, { metadata: 'early' }), 'invalid-command', 'an unsealed generation does not publish');
+  assert.equal(await sealAll(g, next), 2, 'the remaining entries seal in bounded steps');
+  const before = await visible(g, 'view-s', next.generation);
+  assert.deepEqual(before, {
+    pointer: { generation: g0.generation, version: 1, metadata: 'meta-0' }, record: 'c0', projection: null, receipt: null,
+    journal: [`1:${g0.generation}:${g0Receipt?.receipt}`],
+  }, 'nothing staged or sealed is visible before publication');
+  f.failNextCommit();
+  await expectCode(() => g.publish(next, { metadata: 'meta-1' }), 'unavailable', 'the interrupted publication fails');
+  assert.deepEqual(await visible(g, 'view-s', next.generation), before, 'an interrupted publication changes nothing');
+  assert.equal(await g.state('view-s', next.generation), 'sealed');
+  const receipt = await g.publish(next, { metadata: 'meta-1' });
+  assert.deepEqual(await visible(g, 'view-s', next.generation), {
+    pointer: { generation: next.generation, version: 2, metadata: 'meta-1' }, record: 'c1', projection: 'two', receipt: { ...receipt },
+    journal: [`1:${g0.generation}:${g0Receipt?.receipt}`, `2:${next.generation}:${receipt.receipt}`],
+  }, 'publication changes pointer, metadata, projections, receipt and journal together');
+  assert.equal(await g.state('view-s', g0.generation), 'superseded');
 };
