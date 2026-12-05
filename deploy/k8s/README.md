@@ -353,17 +353,24 @@ fails the Job at start-up instead of leaving a passwordless `LOGIN` role behind.
 ### Running it
 
 ```bash
-kubectl -n <ns> delete job postgres-app-dbs --ignore-not-found
 kubectl -n <ns> apply -f deploy/k8s/base/45-postgres-app-dbs-job.yaml
-kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs --timeout=180s
-kubectl -n <ns> logs job/postgres-app-dbs
+kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v1 --timeout=180s
+kubectl -n <ns> logs job/postgres-app-dbs-v1
 ```
 
 `<ns>` is `sentropic-preprod` or `sentropic`. The Job is namespace-agnostic, so
 the same file serves both tiers. It is idempotent (catalog-guarded `CREATE`, and
 `ALTER ROLE` for the passwords) and never drops or revokes an existing database.
-A `Job`'s pod template is immutable: delete the finished Job before applying a
-changed manifest, which is why the first line is there.
+The name ends in a content version (`-v1`) because a Job's pod template is
+immutable: bump the suffix in the same commit as any change to the file's pod
+spec or SQL, and an updated manifest creates a new Job instead of failing the
+apply. A release that leaves the file untouched keeps the name, so its apply
+stays a no-op. Old versions are listed and deleted explicitly:
+
+```bash
+kubectl -n <ns> get jobs -l app.kubernetes.io/component=postgres-app-dbs
+kubectl -n <ns> delete job postgres-app-dbs-v1 --ignore-not-found
+```
 
 This is the transitional arrangement. The target is a database namespace per
 environment administered through the platform package; when that lands, this Job

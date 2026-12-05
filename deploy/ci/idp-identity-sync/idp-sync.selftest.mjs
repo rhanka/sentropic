@@ -93,6 +93,9 @@ for (const tier of ['prod', 'preprod']) {
     const job = load(`/rendered/${tier}-parent.yaml`)
       .find(o => o.kind === 'Job' && o.metadata.name.startsWith('postgres-app-dbs'));
     assert.ok(job, 'the app-database Job must be in the overlay');
+    // A Job's pod template is immutable, so the name carries a content version:
+    // an updated manifest then creates a new Job instead of failing the apply.
+    assert.match(job.metadata.name, /^postgres-app-dbs-v[0-9]+$/);
     const script = job.spec.template.spec.containers[0].command.join('\n');
     // A quote or a backslash in a generated password must not break the
     // statement, so the value travels in a psql variable and :'name' does the

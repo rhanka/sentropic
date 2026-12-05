@@ -8,13 +8,22 @@
 #
 # The conductor applies it right after a tier's overlay is applied:
 #   kubectl -n <ns> apply -f deploy/k8s/base/45-postgres-app-dbs-job.yaml
-#   kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs --timeout=180s
-#   kubectl -n <ns> logs job/postgres-app-dbs
-# Re-applying an unchanged Job is a no-op, but a Job's pod template is immutable:
-# delete the finished Job before applying a changed manifest
-#   kubectl -n <ns> delete job postgres-app-dbs --ignore-not-found
-# and note that `kubectl apply -k deploy/k8s/overlays/<tier>` does NOT recreate it
-# once the Job has a completion (the apply is a no-op on an unchanged object).
+#   kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v1 --timeout=180s
+#   kubectl -n <ns> logs job/postgres-app-dbs-v1
+#
+# The name carries a content version suffix (`-v1`) for one reason: a Job's pod
+# template is immutable, so an unchanged name makes an updated manifest fail the
+# apply with "field is immutable". Renaming creates a new Job instead.
+#
+# BUMP RULE: increment the suffix (`-v1` -> `-v2`, ...) in the same commit as any
+# change to this file's pod spec or SQL. Bump on content, not on time: a release
+# that leaves this file untouched keeps the name, so the apply stays a no-op.
+# Never edit a version already applied to a tier. `kubectl apply -k
+# deploy/k8s/overlays/<tier>` is a no-op on a completed Job, so a bump is only
+# effective once a tier's apply runs again; the superseded Job and its finished
+# pod stay until the operator deletes them.
+#   kubectl -n <ns> get jobs -l app.kubernetes.io/component=postgres-app-dbs
+#   kubectl -n <ns> delete job postgres-app-dbs-v1 --ignore-not-found
 #
 # The application schemas are out of scope: this Job creates empty databases and
 # their ACLs only. It never drops, renames or revokes an existing database, so a
@@ -32,7 +41,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: postgres-app-dbs
+  name: postgres-app-dbs-v1
   labels:
     app.kubernetes.io/name: sentropic
     app.kubernetes.io/component: postgres-app-dbs
@@ -119,7 +128,7 @@ spec:
                WHERE d.datname IN ('pages', 'pages_rehearsal', 'remote')
                ORDER BY 1;
               SQL
-              echo "postgres-app-dbs: pages, pages_rehearsal and remote are present"
+              echo "postgres-app-dbs-v1: pages, pages_rehearsal and remote are present"
           env:
             - name: PGHOST
               value: postgres
