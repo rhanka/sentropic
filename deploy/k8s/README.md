@@ -399,16 +399,26 @@ while `app` is already safe in the bucket. `pages_rehearsal` is not backed up.
 The `allow-pgbackup-to-postgres` NetworkPolicy lets the job reach postgres.
 
 The per-object layout is `<db>/<ts>.sql.gz`, so a restore names both the database
-and the timestamp. `make k8s-pgbackup-restore` still pins the legacy single
-`pg/<ts>.sql.gz` layout and therefore only serves pre-change objects; restoring a
-`pages` or `remote` dump is a manual download into the isolated
-`sentropic-restore-*` namespace until that target is repointed.
+and the timestamp. `make k8s-pgbackup-restore` accepts `PG_BACKUP_KEY=<db>/<ts>.sql.gz`
+for `app`, `pages` and `remote`, and defaults to `app` (pass `PG_BACKUP_TS=<ts>`
+when you do not want to spell out the key). Objects written before this layout
+changed live under the legacy `pg/<ts>.sql.gz` prefix and are no longer accepted
+by that target: restoring one is a manual download into the isolated
+`sentropic-restore-*` namespace. A live in-place restore after a volume recreate
+is a different procedure: see "Restoring after Path B" in
+`docs/runbooks/postgres-volume-expansion.md`, which also documents the ownership
+caveat (`--no-owner` dumps restored as `app` make `app` own the `pages` and
+`remote` tables).
 
 ```bash
 # Trigger an immediate backup Job and wait for completion:
 make k8s-pgbackup-now KUBECONFIG=$HOME/.kube/poc.yaml ENV=test-feat-deploy-poc-k8s-37c
-# Restore a chosen dump into the ISOLATED restore namespace (never the live DB):
-make k8s-pgbackup-restore PG_BACKUP_KEY=pg/<ts>.sql.gz \
+# Restore a chosen dump into the ISOLATED restore namespace (never the live DB).
+# `app` is the default database; name another with PG_BACKUP_KEY=<db>/<ts>.sql.gz.
+make k8s-pgbackup-restore PG_BACKUP_KEY=app/<ts>.sql.gz \
+  PG_BACKUP_SHA256=<64-hex-digest-of-the-object> \
+  RESTORE_KUBECONFIG=<path-to-restore-namespace-kubeconfig> ENV=test-feat-deploy-poc-k8s-37c
+make k8s-pgbackup-restore PG_BACKUP_KEY=pages/<ts>.sql.gz \
   PG_BACKUP_SHA256=<64-hex-digest-of-the-object> \
   RESTORE_KUBECONFIG=<path-to-restore-namespace-kubeconfig> ENV=test-feat-deploy-poc-k8s-37c
 ```
