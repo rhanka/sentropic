@@ -8,6 +8,7 @@ import type { Pool } from 'pg';
 import { pool } from '../../db/client';
 import { postgresChatMessageStore } from './postgres-chat-message-store';
 import { createSessionTurnClaimer } from './session-turn-claim';
+import { SessionTurnRefusal } from './session-turn-model';
 
 type WebJob = { userId: string; sessionId: string; assistantMessageId: string; signal?: AbortSignal };
 export type SessionTurnWeb = (job: WebJob) => Promise<boolean>;
@@ -55,7 +56,8 @@ export function createSessionTurnHost(
         if (event.type === 'shell' || event.answer !== undefined) await emit({ turnId: turn.turnId, type: 'output', meter,
           data: event.type === 'shell' ? { result: event.result, name: 'bash', tool_call_id: event.result.call.id } : { delta: event.answer } });
         if (event.type === 'terminal') await emit({ turnId: turn.turnId, type: 'terminal', reason: event.reason, meter });
-      } } }, abort.signal, limits).catch(() => emit({ turnId: turn.turnId, type: 'terminal', reason: 'failed', meter }))
+      } } }, abort.signal, limits).catch(error => emit({ turnId: turn.turnId, type: 'terminal', meter,
+        reason: error instanceof SessionTurnRefusal ? 'exhausted' : 'failed' }))
         .catch(() => {}).finally(() => turns.delete(streamRef));
     },
   });

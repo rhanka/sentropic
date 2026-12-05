@@ -90,7 +90,7 @@
   - [x] Persist and enforce generation ownership on submit, stream and cancel.
   - [x] Replay persisted events and propagate cancellation across hosts.
   - [x] Deduplicate concurrent web stream appends by stream and mesh sequence.
-  - [ ] Enforce the turn allowance before each provider attempt.
+  - [x] Enforce the turn allowance before each provider attempt.
   - [ ] Refuse unbound pilot jobs before dispatch.
   - [ ] Filter discovery by grantability and live authority.
   - [ ] Exercise real host transport and capacity release.
