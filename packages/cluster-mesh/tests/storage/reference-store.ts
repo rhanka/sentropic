@@ -462,6 +462,14 @@ export class TestGenerationStore {
     this.pendingFailures += 1;
   }
 
+  /** Test seam: drop a generation row so a live pin names a generation the store no longer retains. */
+  dropGeneration(generation: string): void {
+    for (const state of this.scopes.values()) {
+      const generations = state.generations as Record<string, unknown> | undefined;
+      if (generations && Object.hasOwn(generations, generation)) delete generations[generation];
+    }
+  }
+
   async atomically<T>(scope: { readonly tenantId: string; readonly workspaceId: string }, operation: (state: Record<string, unknown>) => T): Promise<T> {
     const key = JSON.stringify([scope.tenantId, scope.workspaceId]);
     const working = structuredClone(this.scopes.get(key) ?? {});

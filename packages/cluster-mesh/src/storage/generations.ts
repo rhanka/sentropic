@@ -257,12 +257,12 @@ export class GenerationRuntime {
     this.#leased();
     return this.#run('read', (state) => {
       const row = this.#pin(state, pin);
-      if (!this.#live(row)) throw new StorageDeniedError(row.released ? 'pin released' : 'pin expired');
+      if (!this.#live(row)) throw new StorageDeniedError(row.released ? 'pin released' : 'pin expired', row.released ? 'released' : 'expired');
       if (!Object.hasOwn(row.generations, view)) throw new StorageInvalidCommandError('view is not pinned');
       const generation = row.generations[view];
       if (generation === null || generation === undefined) return null;
       const content = own(state.generations, generation)?.content;
-      if (!content) throw new StorageDeniedError('pinned generation is not retained');
+      if (!content) throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
       return own(content, key) ?? null;
     });
   }

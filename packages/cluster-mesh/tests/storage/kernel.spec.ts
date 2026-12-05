@@ -1371,6 +1371,7 @@ const generationFixture = (qualified?: readonly string[]): GenerationFixture & {
     open: () => bound.generations(),
     advance: (ms) => { now += ms; },
     failNextCommit: () => store.failNextCommit(),
+    dropGeneration: (generation) => store.dropGeneration(generation),
   };
 };
 
