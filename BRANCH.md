@@ -88,7 +88,7 @@
 
 - [ ] **Review increments 0–10**
   - [x] Persist and enforce generation ownership on submit, stream and cancel.
-  - [ ] Replay persisted events and propagate cancellation across hosts.
+  - [x] Replay persisted events and propagate cancellation across hosts.
   - [x] Deduplicate concurrent web stream appends by stream and mesh sequence.
   - [ ] Enforce the turn allowance before each provider attempt.
   - [ ] Refuse unbound pilot jobs before dispatch.

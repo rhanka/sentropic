@@ -19,6 +19,8 @@ const request = (turnId: string, task: string) => ({
 });
 
 afterAll(async () => {
+  await pools[0]!.query(`DELETE FROM chat_stream_events WHERE stream_id IN (SELECT id FROM job_queue
+    WHERE type = 'session_turn' AND data::jsonb->>'sessionId' = $1)`, [scope.sessionId]);
   await pools[0]!.query("DELETE FROM job_queue WHERE type = 'session_turn' AND data::jsonb->>'sessionId' = $1", [scope.sessionId]);
   await Promise.all(pools.map(pool => pool.end()));
 });
@@ -80,4 +82,48 @@ it('refuses submit, stream and cancel after a generation cutover', async () => {
   await expect.soft(host.cancel(cutover, current)).resolves.toBe(false);
   // The owning generation keeps the claim: resubmitting it is idempotent, not a conflict.
   await expect.soft(host.submit(turn, authority)).resolves.toMatchObject({ turnId: turn.turnId });
+});
+
+const host = (index: number, generate: (request: { task: string }, signal: AbortSignal) => Promise<unknown>) =>
+  createSessionTurnHost(pools[index]!, async () => authority, () => ({
+    limits: { deadlineAt: Date.now() + 30_000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    ports: { model: { generate: generate as never }, memory: { read: async () => 'view' },
+      shell: { execute: async () => ({ stdout: '/repo', stderr: '', exitCode: 0, truncated: false }) } },
+  }));
+const deferred = () => { let resolve = () => {}; return { promise: new Promise<void>(done => { resolve = done; }), resolve: () => resolve() }; };
+const replay = async (ports: ReturnType<typeof host>, turn: ReturnType<typeof request>) => {
+  const events = [];
+  for await (const event of ports.stream({ ...turn, afterSequence: 0 }, authority, new AbortController().signal)) events.push(event);
+  return events;
+};
+
+it('streams and cancels a live turn from another host sharing PostgreSQL', async () => {
+  const [inFlight, stopped] = [deferred(), deferred()];
+  const generate = vi.fn().mockResolvedValueOnce({ call: { id: 'call-1', command: 'pwd', timeoutMs: 100 } })
+    .mockImplementationOnce((_request, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      inFlight.resolve();
+      signal.addEventListener('abort', () => { stopped.resolve(); reject(signal.reason); }, { once: true });
+    }));
+  const [owner, other] = [host(0, generate), host(1, vi.fn())];
+  const turn = request('live-turn', 'read the fixture');
+  await owner.submit(turn, authority);
+  await inFlight.promise;
+  const reader = other.stream({ ...turn, afterSequence: 0 }, authority, new AbortController().signal)[Symbol.asyncIterator]();
+  expect((await reader.next()).value).toMatchObject({ sequence: 1, type: 'output', data: { tool_call_id: 'call-1' } });
+  expect(await other.cancel(turn, authority)).toBe(true);
+  expect((await reader.next()).value).toMatchObject({ sequence: 2, type: 'terminal', reason: 'cancelled' });
+  await stopped.promise;
+  expect(await replay(owner, turn)).toMatchObject([{ sequence: 1 }, { sequence: 2, reason: 'cancelled' }]);
+});
+
+it('replays the answer and a persisted failure on another host after completion', async () => {
+  const owner = host(0, async ({ task }) => task === 'fail' ? Promise.reject(new Error('provider down')) : { answer: 'src/answer.ts:4' });
+  const [answered, failing] = [request('answered-turn', 'answer'), request('failing-turn', 'fail')];
+  await owner.submit(answered, authority);
+  const { streamRef } = (await owner.submit(failing, authority))!;
+  await replay(owner, answered);
+  expect(await replay(host(1, vi.fn()), answered)).toMatchObject([
+    { sequence: 1, type: 'output', data: { delta: 'src/answer.ts:4' } }, { sequence: 2, type: 'terminal', reason: 'final' }]);
+  expect(await replay(host(1, vi.fn()), failing)).toMatchObject([{ sequence: 1, type: 'terminal', reason: 'failed' }]);
+  expect((await pools[1]!.query('SELECT status FROM job_queue WHERE id = $1', [streamRef])).rows).toEqual([{ status: 'turn_failed' }]);
 });
