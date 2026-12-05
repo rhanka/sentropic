@@ -8,12 +8,14 @@ import { HmacExactHeadBoundaryProvider, type ChainBoundaryProvider, type ChainBo
 import type { StorageScope } from '../../src/storage/contracts.js';
 import type { AtomicUnit, CommitReceipt } from '../../src/storage/atomic.js';
 import { appendChainToScope, disposeChainInScope } from '../../src/storage/record-runtime.js';
-import { createBackendScopeState } from '../../src/storage/backend.js';
+import { MemoryBackend, createBackendScopeState } from '../../src/storage/backend.js';
 import { validateReadPage } from '../../src/storage/readers.js';
 import { runAtomicCorpus, expectCode } from './atomic-corpus.js';
 import { grantFor } from './authority-corpus.js';
 import { runChainCorpus } from './chain-corpus.js';
 import { runReadCorpus, runReadCursorBudgetCorpus } from './read-corpus.js';
+import { beginCapturesBaseCase, leasedPinCase, sealPublishAtomicCase, staleBaseRaceCase, type GenerationFixture } from './generation-corpus.js';
+import { TestGenerationStore } from './reference-store.js';
 
 const writeGrant = (token: string) => grantFor({ token, operations: ['read', 'write', 'maintain'] });
 
@@ -1355,5 +1357,53 @@ describe('K3 runtime: storage-boundary isolation', () => {
       { maxRecords: 10, maxEncodedBytes: 1 },
     );
     expect(validity.ok).toBe(true);
+  });
+});
+
+const generationFixture = (qualified?: readonly string[]): GenerationFixture & { readonly bound: ScopedRuntime } => {
+  let now = Date.parse('2026-12-01T00:00:00.000Z');
+  const store = new TestGenerationStore(qualified);
+  const kernel = createKernel({ moduleId: 'engram-live', backend: new MemoryBackend(undefined, store), now: () => new Date(now).toISOString() });
+  const bound = kernel.bindNew(grantFor({ token: `token-k5-${Math.random().toString(36).slice(2)}`, moduleId: 'engram-live', operations: ['read', 'write', 'publish', 'maintain'] }));
+  return {
+    bound,
+    capability: (profile) => bound.capability(profile),
+    open: () => bound.generations(),
+    advance: (ms) => { now += ms; },
+    failNextCommit: () => store.failNextCommit(),
+  };
+};
+
+describe('K5 kernel generation protocol (shared generation corpus)', () => {
+  it('begin captures generation and pointer version and the caller cannot refresh the base', async () => {
+    await beginCapturesBaseCase(generationFixture());
+  });
+
+  it('hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations', async () => {
+    await staleBaseRaceCase(generationFixture());
+  });
+
+  it('sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically', async () => {
+    await sealPublishAtomicCase(generationFixture());
+  });
+
+  it('a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer', async () => {
+    await leasedPinCase(generationFixture());
+  });
+
+  it('a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly', async () => {
+    const plain = bindKernel();
+    for (const profile of ['generations-v1', 'leased-snapshots-v1'] as const) {
+      await expectCode(() => plain.capability(profile), 'unsupported-profile', `${profile} is refused without a generation store`);
+    }
+    expect(plain.profiles.map((claim) => claim.profile)).toEqual(['atomic-units-v1', 'immutable-chains-v1', 'immutable-boundaries-v1']);
+    await expectCode(() => plain.generations(), 'unsupported-profile', 'the protocol is refused without a generation store');
+    const unqualified = generationFixture([]);
+    await expectCode(() => unqualified.open(), 'unsupported-profile', 'a store that declares nothing qualifies nothing');
+    await expectCode(() => unqualified.capability('leased-snapshots-v1'), 'unsupported-profile', 'no lease without qualification');
+    const partial = generationFixture(['generations-v1']);
+    expect(partial.capability('generations-v1')).toMatchObject({ profile: 'generations-v1', version: '1' });
+    await expectCode(() => partial.capability('leased-snapshots-v1'), 'unsupported-profile', 'generations alone do not advertise leases');
+    await expectCode(() => partial.open().pin(['view-x'], 1_000), 'unsupported-profile', 'pins are refused without leased-snapshots-v1');
   });
 });
