@@ -175,6 +175,33 @@ pass `modules` to `createDegenerateClusterMesh` to expose `capabilities.modules`
 Other catalogued capabilities are listed as `source_unavailable` until a
 later minor delivers them.
 
+### Workspace store
+
+`@sentropic/cluster-mesh/workspace-store` exposes the V1 key, receipt and broker
+ports for h2a. Probe `workspace-store` through `modules.probe()` before selecting
+a backend, then call `loadWorkspaceStore(modules)` from
+`@sentropic/cluster-mesh/loaders/workspace-store`. The normal typed module
+refusal applies. The host supplies the `WorkspaceStorePortsV1` implementation.
+
+`ensure` returns a scoped reservation for an immutable tree. `lease` binds it
+to a lane generation and returns a read-only mount. Release follows confirmed
+detach. GC can collect after the last lane's PR merges once no pin, lease or
+resumable lane protects the generation.
+
+Pass the npm lockfile's package map to `planWorkspaceStoreViewV1`. The trusted
+builder records the plan and exports root dependencies without lane workspace
+links or their bin links. The local broker's `attachView` verifies the lease's
+local generation and required rebuilds, recreates workspace links and bins, and
+copies workspace-dependent and local tarball packages. The lane owner may supply
+the paths of verified lane-local installs. Fall back to private npm for any
+required path the lane cannot supply or for links nested under root dependencies.
+
+Both local view methods take the lease ID and lane generation. Supply
+`LocalWorkspaceStoreHostV1.laneDirectory` to resolve the recorded owner and
+generation to a directory. Under its exclusive lock, the broker checks the lease
+and verifies that the requested directory resolves to the authorized one. Call
+`materializeView` with readers quiesced, then confirm detach and release the lease.
+
 **Startup preflight (fail closed before bind).** llm-gateway imports its auth peers
 only at verification time, so importing an auth leaf proves nothing. Await
 `loadGatewayAuth(modules)` (service) or `loadGatewayAuthHono(modules)` (session)

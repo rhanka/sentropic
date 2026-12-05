@@ -1676,7 +1676,7 @@ verify-llm-mesh-cloud-code-oauth: build-llm-mesh ## Verify source and dist again
 # Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> [NAMESPACE=sentropic] ENV=<env>
 OAUTH_REGISTER_JOB_NAMESPACE ?= sentropic
 .PHONY: oauth-register-client-job
-oauth-register-client-job: ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
+oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
 	@set -eu; NS="$(OAUTH_REGISTER_JOB_NAMESPACE)"; \
 	trap 'kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; kubectl -n "$$NS" delete secret/oauth-client-registration >/dev/null 2>&1 || true' EXIT; \
 	test -s "$(SECRET_FILE)" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
@@ -1695,7 +1695,7 @@ oauth-register-client-job: ## Register one oauth_clients row via the versioned J
 OAUTH_SERVICE_CLIENT_JOB_NAMESPACE ?= sentropic
 OAUTH_SERVICE_CLIENT_JOB_IMAGE ?=
 .PHONY: oauth-register-service-client-job
-oauth-register-service-client-job: ## Provision one client_credentials service_clients row via the versioned Job (SECRET_FILE required)
+oauth-register-service-client-job: require-kubeconfig ## Provision one client_credentials service_clients row via the versioned Job (SECRET_FILE required)
 	@set -eu; NS="$(OAUTH_SERVICE_CLIENT_JOB_NAMESPACE)"; FILE="$(SECRET_FILE)"; export KUBECONFIG="$(KUBECONFIG)"; \
 	test -s "$$FILE" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_SERVICE_CLIENT_* vars)"; exit 1; }; \
 	case "$$(stat -c %a "$$FILE")" in 600|400) ;; *) echo "ERROR: SECRET_FILE must be mode 0600 or 0400"; exit 1 ;; esac; \
@@ -1727,7 +1727,7 @@ oauth-register-service-client-job: ## Provision one client_credentials service_c
 CM_ACCOUNT_APPROVE_JOB_NAMESPACE ?= sentropic
 CM_ACCOUNT_APPROVE_JOB_IMAGE ?=
 .PHONY: cm-account-approve-job
-cm-account-approve-job: ## Approve one cm_identity account role via the versioned Job (SECRET_FILE required)
+cm-account-approve-job: require-kubeconfig ## Approve one cm_identity account role via the versioned Job (SECRET_FILE required)
 	@set -eu; NS="$(CM_ACCOUNT_APPROVE_JOB_NAMESPACE)"; FILE="$(SECRET_FILE)"; export KUBECONFIG="$(KUBECONFIG)"; \
 	test -s "$$FILE" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with CM_ACCOUNT_APPROVE_* vars)"; exit 1; }; \
 	case "$$(stat -c %a "$$FILE")" in 600|400) ;; *) echo "ERROR: SECRET_FILE must be mode 0600 or 0400"; exit 1 ;; esac; \
@@ -3798,12 +3798,8 @@ db-backup: backup-dir up ## Backup local database to file
 	echo "✅ Backup created: $${BACKUP_FILE}"
 
 .PHONY: db-backup-prod
-db-backup-prod: backup-dir ## Backup the k8s production database to a local dump (uses KUBECONFIG; feeds the pre-merge migration test)
+db-backup-prod: require-kubeconfig backup-dir ## Backup the k8s production database to a local dump (uses KUBECONFIG; feeds the pre-merge migration test)
 	@echo "💾 Creating backup from the k8s production database (namespace $(K8S_NAMESPACE))..."
-	@if [ -z "$(KUBECONFIG)" ]; then \
-		echo "❌ Error: KUBECONFIG must be set (path to the poc cluster kubeconfig)"; \
-		exit 1; \
-	fi
 	@set -eu ; TIMESTAMP=$$(date +%Y-%m-%dT%H-%M-%S); \
 	BACKUP_FILE="data/backup/prod-$${TIMESTAMP}.dump"; \
 	echo "▶ Backing up to $${BACKUP_FILE}..."; \
@@ -4246,11 +4242,15 @@ down-maildev: ## Stop MailDev service
 # NetworkPolicy baseline are NOT applied here; they live in
 # https://github.com/rhanka/poc-k8s/tree/main/tenants/sentropic — run
 # `make -C ~/src/poc-k8s apply-sentropic` first.
-# All targets honour KUBECONFIG (default ~/.kube/poc.yaml).
+# Every kubectl-bearing target REQUIRES KUBECONFIG: there is deliberately no
+# default. The former `?= $(HOME)/.kube/poc.yaml` pointed at the retired
+# Scaleway Kapsule cluster, which still holds a stale `sentropic` namespace, so
+# a bare `make k8s-deploy` could apply prod manifests to the wrong cluster.
+# Real prod is OVH (hlhedx.c1.bhs5.k8s.ovh.net). `require-kubeconfig` is the
+# single guard: every target that runs kubectl lists it after its `:`.
 K8S_NAMESPACE ?= sentropic
 K8S_PREPROD_NAMESPACE ?= sentropic-preprod
 K8S_ENV_FILE  ?= .env
-KUBECONFIG    ?= $(HOME)/.kube/poc.yaml
 K8S_LOG_SELECTOR ?= app.kubernetes.io/name=sentropic,app.kubernetes.io/component=api
 K8S_LOG_TAIL ?= 200
 K8S_LOG_PREVIOUS ?= 0
@@ -4265,9 +4265,16 @@ GH_REPO ?= rhanka/sentropic
 GH_K8S_SECRET_NAME ?= KUBECONFIG_B64
 GH_DEPLOY_RUN_ID ?=
 
+.PHONY: require-kubeconfig
+require-kubeconfig: ## Fail when KUBECONFIG is empty (dependency of every kubectl-bearing target)
+	@if [ -z "$(KUBECONFIG)" ]; then \
+		echo "❌ Error: KUBECONFIG must be set — pass KUBECONFIG=<path to the target cluster kubeconfig> (there is no default: the retired Scaleway cluster is not a fallback)"; \
+		exit 1; \
+	fi
+
 .PHONY: k8s-deploy k8s-deploy-preprod k8s-db-restore-preprod k8s-undeploy k8s-bundle-secret k8s-status k8s-debug k8s-logs k8s-smoke k8s-api-netcheck k8s-email-smoke gh-k8s-secret gh-k8s-secret-check gh-k8s-rerun-deploy gh-k8s-watch
 
-k8s-deploy: ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingress is part of the overlay
+k8s-deploy: require-kubeconfig ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingress is part of the overlay
 	# BR-55a: one kustomize apply (base + overlays/prod-a4, T3 A4 cutover). The standalone IdP
 	# (auth.sent-tech.ca) runs from the SAME api image; the api owns migrations on the
 	# shared DB and the IdP runs none of its own. The prod overlay sets
@@ -4279,7 +4286,7 @@ k8s-deploy: ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingr
 	KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) rollout status deploy/auth-idp --timeout=300s
 	KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) rollout status deploy/ui       --timeout=300s
 
-k8s-deploy-preprod: ## BR-55c: apply overlays/preprod-a4 (ns sentropic-preprod) with the digests pinned in overlays/preprod. NEVER touches the prod (sentropic) ns.
+k8s-deploy-preprod: require-kubeconfig ## BR-55c: apply overlays/preprod-a4 (ns sentropic-preprod) with the digests pinned in overlays/preprod. NEVER touches the prod (sentropic) ns.
 	# The preprod-scoped KUBECONFIG (poc-k8s, namespace-scoped to sentropic-preprod) can ONLY
 	# write this ns — the prod `sentropic` ns is unreachable. The auth-idp shares the api
 	# image. deploy-preprod runs `make preprod-repin` first (BRREPIN-EX1).
@@ -4288,7 +4295,7 @@ k8s-deploy-preprod: ## BR-55c: apply overlays/preprod-a4 (ns sentropic-preprod) 
 	KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_PREPROD_NAMESPACE) rollout status deploy/auth-idp --timeout=300s
 	KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_PREPROD_NAMESPACE) rollout status deploy/ui       --timeout=300s
 
-k8s-db-restore-preprod: ## Seed the preprod DB from a prod dump [BACKUP_FILE=prod-*.dump] ⚠ approval [SKIP_CONFIRM=true to skip prompt]
+k8s-db-restore-preprod: require-kubeconfig ## Seed the preprod DB from a prod dump [BACKUP_FILE=prod-*.dump] ⚠ approval [SKIP_CONFIRM=true to skip prompt]
 	# MANUAL ONLY — never wire this into a push-triggered job. It copies real
 	# production data into the less-protected preprod namespace (owner-requested,
 	# 2026-07-29). Produce the dump with `make db-backup-prod KUBECONFIG=<prod>`,
@@ -4322,12 +4329,12 @@ k8s-db-restore-preprod: ## Seed the preprod DB from a prod dump [BACKUP_FILE=pro
 		psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U app -d app -c 'SELECT public.oauth_refresh_invalidate_restore();'; \
 	echo "✅ Preprod database restored from data/backup/$(BACKUP_FILE)"
 
-k8s-undeploy: ## Delete the tenant workload (namespace + quotas owned by poc-k8s stay)
+k8s-undeploy: require-kubeconfig ## Delete the tenant workload (namespace + quotas owned by poc-k8s stay)
 	-KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) delete deployment/maildev service/maildev networkpolicy/allow-api-to-maildev --ignore-not-found
 	-KUBECONFIG=$(KUBECONFIG) kubectl delete -k deploy/k8s/overlays/prod --ignore-not-found
 	-KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) delete secret sentropic-postgres sentropic-api --ignore-not-found
 
-k8s-bundle-secret: ## Create/update the namespace Secrets from $(K8S_ENV_FILE) (.env)
+k8s-bundle-secret: require-kubeconfig ## Create/update the namespace Secrets from $(K8S_ENV_FILE) (.env)
 	@echo 'ERROR: generic secret regeneration is frozen after T3; use the reviewed tenant key custody procedure.' >&2; exit 1
 	@test -f $(K8S_ENV_FILE) || { echo "missing $(K8S_ENV_FILE)" >&2; exit 1; }
 	@set -eu ; \
@@ -4450,11 +4457,11 @@ k8s-bundle-secret: ## Create/update the namespace Secrets from $(K8S_ENV_FILE) (
 	@echo "==> Secrets sentropic-postgres + sentropic-api + sentropic-pgbackup ready in $(K8S_NAMESPACE)."
 
 
-k8s-status: ## Snapshot of the sentropic tenant on the poc cluster
+k8s-status: require-kubeconfig ## Snapshot of the sentropic tenant on the poc cluster
 	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) get deploy,statefulset,svc,ingress 2>/dev/null || true
 	@echo "" ; KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) get pods -o wide 2>/dev/null || true
 
-k8s-debug: ## Show pod descriptions and recent events for the sentropic tenant
+k8s-debug: require-kubeconfig ## Show pod descriptions and recent events for the sentropic tenant
 	@echo "==> Pods"
 	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) get pods -o wide
 	@echo ""
@@ -4467,14 +4474,14 @@ k8s-debug: ## Show pod descriptions and recent events for the sentropic tenant
 	@echo "==> Recent events"
 	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) get events --sort-by=.lastTimestamp
 
-k8s-logs: ## Show recent logs for a tenant pod selector (K8S_LOG_SELECTOR=..., K8S_LOG_TAIL=...)
+k8s-logs: require-kubeconfig ## Show recent logs for a tenant pod selector (K8S_LOG_SELECTOR=..., K8S_LOG_TAIL=...)
 	@if [ "$(K8S_LOG_PREVIOUS)" = "1" ]; then \
 	  KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) logs -l "$(K8S_LOG_SELECTOR)" --tail="$(K8S_LOG_TAIL)" --all-containers=true --prefix=true --previous; \
 	else \
 	  KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) logs -l "$(K8S_LOG_SELECTOR)" --tail="$(K8S_LOG_TAIL)" --all-containers=true --prefix=true; \
 	fi
 
-k8s-smoke: ## Smoke-test api and ui through temporary port-forwards
+k8s-smoke: require-kubeconfig ## Smoke-test api and ui through temporary port-forwards
 	@set -eu ; \
 	smoke() { \
 	  name="$$1"; local_port="$$2"; remote_port="$$3"; path="$$4"; log="$$(mktemp)"; \
@@ -4492,14 +4499,14 @@ k8s-smoke: ## Smoke-test api and ui through temporary port-forwards
 	smoke api "$(K8S_API_SMOKE_PORT)" 8787 /api/v1/health; \
 	smoke ui "$(K8S_UI_SMOKE_PORT)" 5173 /
 
-k8s-api-netcheck: ## Check TCP connectivity from the k8s api pod (K8S_NETCHECK_HOST=..., K8S_NETCHECK_PORT=...)
+k8s-api-netcheck: require-kubeconfig ## Check TCP connectivity from the k8s api pod (K8S_NETCHECK_HOST=..., K8S_NETCHECK_PORT=...)
 	@KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) exec deploy/api -- env \
 	  K8S_NETCHECK_HOST="$(K8S_NETCHECK_HOST)" \
 	  K8S_NETCHECK_PORT="$(K8S_NETCHECK_PORT)" \
 	  K8S_NETCHECK_TIMEOUT="$(K8S_NETCHECK_TIMEOUT)" \
 	  node -e 'const net = require("node:net"); const host = process.env.K8S_NETCHECK_HOST; const port = Number(process.env.K8S_NETCHECK_PORT); const timeout = Number(process.env.K8S_NETCHECK_TIMEOUT); const started = Date.now(); const socket = net.createConnection({ host, port }); let finished = false; function finish(code, msg) { if (finished) return; finished = true; console.log(msg + " elapsed_ms=" + (Date.now() - started)); socket.destroy(); process.exit(code); } socket.setTimeout(timeout); socket.once("connect", () => finish(0, "OK: " + host + ":" + port + " reachable")); socket.once("timeout", () => finish(2, "ERROR: " + host + ":" + port + " timed out after " + timeout + "ms")); socket.once("error", (err) => finish(1, "ERROR: " + host + ":" + port + " " + (err.code || err.message)));'
 
-k8s-email-smoke: ## Send a live email verification smoke via the k8s api (K8S_EMAIL_SMOKE_TO=...)
+k8s-email-smoke: require-kubeconfig ## Send a live email verification smoke via the k8s api (K8S_EMAIL_SMOKE_TO=...)
 	@test -n "$(K8S_EMAIL_SMOKE_TO)" || { echo "ERROR: set K8S_EMAIL_SMOKE_TO=<recipient email>" >&2; exit 1; }
 	@set -eu ; \
 	log="$$(mktemp)" ; body="$$(mktemp)" ; pid="" ; \
@@ -4611,7 +4618,7 @@ test-email-code-hmac-selftest: ## Offline selftests (K2/K3) of the custody tool 
 # PostgreSQL verifies the scratch DB. These targets never hardcode a secret value.
 .PHONY: k8s-pgbackup-now k8s-pgbackup-restore
 
-k8s-pgbackup-now: ## Trigger an immediate Postgres backup Job from the CronJob and wait for completion
+k8s-pgbackup-now: require-kubeconfig ## Trigger an immediate Postgres backup Job from the CronJob and wait for completion
 	@set -eu ; job="pgbackup-manual-$$(date -u +%Y%m%d%H%M%S)" ; \
 	echo "==> Creating Job $$job from cronjob/pgbackup" ; \
 	KUBECONFIG=$(KUBECONFIG) kubectl -n $(K8S_NAMESPACE) create job "$$job" --from=cronjob/pgbackup ; \
