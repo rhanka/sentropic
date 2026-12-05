@@ -54,15 +54,15 @@
   - [x] Verify branch `feat/comments-ca3b-lifecycle-authorship` on `origin/main` 6dcd3d9515.
   - [x] Read CP-ACCEL rows CA3a/CA3b, H10 and CP5.
   - [x] Scoped run: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=comments-authorship API_PORT=9071 UI_PORT=5271 MAILDEV_UI_PORT=1171 ENV=test-ca3b`.
-- [ ] **Lot 1 — RED at the route**
+- [x] **Lot 1 — RED at the route**
   - [x] Add `packages/cluster-mesh/tests/comments-authorship.spec.ts`: B archives A's thread 403 with the port and 200 without; A and the moderator archive 200; archive then restore toggles the listed state.
-  - [ ] Witness RED in the CI lane `comments installed` on the test-only commit.
+  - [x] Witness RED in the CI lane `comments installed` on `ec1164d428` (run 47484545976): B archives A thread `expected 200 to be 403`; no listed state `expected undefined`; 118 other comments tests pass.
 - [ ] **Lot 2 — GREEN authorship port and listed state**
-  - [ ] Pin an optional `authorship` port with the other services ports.
-  - [ ] Pass the first revision's registrant to the port on archive, restore and tombstone; a refusal is `denied`.
-  - [ ] Return `states` aligned with listed records, each carrying the shared archive state.
+  - [x] Pin an optional `authorship` port with the other services ports.
+  - [x] Pass the first revision's registrant to the port on archive, restore and tombstone; a refusal is `denied`.
+  - [x] Return `states` aligned with listed records, each carrying the shared archive state.
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-ca3b` + `make lint-cluster-mesh ENV=test-ca3b`
+    - [x] `make typecheck-cluster-mesh ENV=test-ca3b` + `make lint-cluster-mesh ENV=test-ca3b`
     - [ ] **API tests**
       - [ ] New `packages/cluster-mesh/tests/comments-authorship.spec.ts` GREEN.
       - [ ] Existing comments suite: `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test API_PORT=9071 UI_PORT=5271 MAILDEV_UI_PORT=1171 ENV=test-ca3b`.
