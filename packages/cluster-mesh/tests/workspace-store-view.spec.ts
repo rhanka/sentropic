@@ -9,7 +9,7 @@ import type { WorkspaceStoreReceiptV1 } from '../src/workspace-store/receipt.js'
 
 vi.mock(import('node:fs'), async importOriginal => {
   const fs = await importOriginal();
-  return { ...fs, renameSync: vi.fn(fs.renameSync), rmdirSync: vi.fn(fs.rmdirSync), writeFileSync: vi.fn(fs.writeFileSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), renameSync: vi.fn(fs.renameSync), rmdirSync: vi.fn(fs.rmdirSync), writeFileSync: vi.fn(fs.writeFileSync) };
 });
 
 vi.mock(import('../src/workspace-store/local-tree.js'), async importOriginal => {
@@ -81,11 +81,11 @@ async function interruptedRetirement() {
   try {
     expect(() => materialize(lane, mount, identity)).toThrow('Interrupted before removing the retired view');
   } finally { remove.mockReset(); }
-  const retired = join(lane, readdirSync(lane).find(name => name.endsWith('.previous'))!);
-  expect(readdirSync(retired)).toEqual([]);
   const journal = join(lane, '.workspace-store-switch');
   const saved = JSON.parse(readFileSync(journal, 'utf8'));
   expect(saved.completed).toBe(true);
+  const retired = join(lane, readdirSync(lane).find(name => name.endsWith('.previous'))!);
+  expect(readdirSync(retired)).toEqual([]);
   return { ...view, retired, journal, saved };
 }
 
@@ -102,12 +102,26 @@ it.each(['replay', 'fresh attachment'])('should collect an interrupted retired v
   expect(existsSync(unrelated)).toBe(true);
 });
 
-it('should collect an empty retired view recorded by an earlier completion journal', async () => {
+it.each(['recorded ctime', 'legacy journal mtime'])('should preserve an empty replacement at the old retired path with matching %s', async (timestamp) => {
   const { lane, mount, identity, retired, journal, saved } = await interruptedRetirement();
-  delete saved.retiredChangeTime;
-  writeFileSync(journal, JSON.stringify(saved));
+  const original = lstatSync(retired, { bigint: true });
   materialize(lane, mount, identity);
-  expect(existsSync(retired)).toBe(false);
+  const replacement = join(lane, `${saved.stageName}.previous`);
+  mkdirSync(replacement);
+  if (timestamp === 'legacy journal mtime') {
+    delete saved.retiredName;
+    delete saved.retiredChangeTime;
+    writeFileSync(journal, JSON.stringify(saved));
+  }
+  const tick = timestamp === 'recorded ctime' ? original.ctimeNs : lstatSync(journal, { bigint: true }).mtimeNs;
+  const stat = vi.mocked(lstatSync), realStat = stat.getMockImplementation()!;
+  stat.mockImplementation((...args) => {
+    const result = realStat(...args);
+    return args[0] === replacement && result
+      ? Object.assign(result, { dev: original.dev, ino: original.ino, ctimeNs: tick }) : result;
+  });
+  try { materialize(lane, mount, identity); } finally { stat.mockReset(); }
+  expect(existsSync(replacement)).toBe(true);
 });
 
 it.each(['non-empty', 'replacement'])('should preserve a %s retired directory on replay and attach', async (scenario) => {

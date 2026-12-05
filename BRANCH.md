@@ -58,3 +58,5 @@
   - [x] Clean only the stage created in the same view operation under the exclusive lock.
 - [x] **Review S2/S3 fixes round 3**
   - [x] Collect the recorded empty retired view after interruption on completed replay and fresh attachment.
+- [x] **Review S2/S3 fixes round 4**
+  - [x] Journal a random retirement name before the switch and preserve empty replacements outside that name on recovery.

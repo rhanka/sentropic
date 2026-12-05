@@ -10,6 +10,7 @@ import { packageGroup, verifyWorkspaceStoreRebuildsV1 } from './view-plan.js';
 
 const marker = '.workspace-store-view';
 const switchJournal = '.workspace-store-switch';
+const newRetiredName = () => `.workspace-store-retired-${randomUUID()}.previous`;
 const entry = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 const packageName = /^(?:@[\w.-]+\/)?[\w][\w.-]*$/;
 function contained(root: string, path: string): boolean {
@@ -48,28 +49,33 @@ function createViewStage(lane: string) {
 
 type ViewSwitch = {
   path: string; stageName: string; attached: string; privateId: string;
-  completed?: true; retiredChangeTime?: string | null;
+  completed?: true; retiredName?: string;
 };
 
 function readSwitch(journal: string): ViewSwitch {
   if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
   const saved = JSON.parse(readFileSync(journal, 'utf8')) as ViewSwitch;
   if (typeof saved.path !== 'string' || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
+    || (saved.retiredName !== undefined && (typeof saved.retiredName !== 'string'
+      || !/^\.workspace-store-retired-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.previous$/.test(saved.retiredName)))
     || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
     || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
   return saved;
 }
 
+function replaceSwitch(journal: string, saved: ViewSwitch): void {
+  const pending = `${journal}-${randomUUID()}`;
+  writeFileSync(pending, JSON.stringify(saved), { flag: 'wx', mode: 0o600 });
+  syncPath(pending);
+  renameSync(pending, journal);
+  syncPath(dirname(journal));
+}
+
 /** The caller holds the view lock. Completion never authorizes recursive removal. */
-function collectRetiredView(lane: string, journal: string, saved: ViewSwitch): void {
-  const retired = join(lane, `${saved.stageName}.previous`);
-  const stat = lstatSync(retired, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isDirectory() || `${stat.dev}:${stat.ino}` !== saved.attached) return;
-  // Earlier completion records only identify the inode. Reject a directory changed after completion.
-  if (saved.retiredChangeTime === undefined
-    ? stat.ctimeNs > lstatSync(journal, { bigint: true }).mtimeNs
-    : String(stat.ctimeNs) !== saved.retiredChangeTime) return;
-  if (readdirSync(retired).length !== 0) return;
+function collectRetiredView(lane: string, saved: ViewSwitch): void {
+  if (!saved.retiredName) return;
+  const retired = join(lane, saved.retiredName);
+  if (directoryIdentity(retired) !== saved.attached || readdirSync(retired).length !== 0) return;
   // The completion rename may be visible from a failed fsync. Make it durable before freeing the inode.
   syncPath(lane);
   rmdirSync(retired);
@@ -95,7 +101,7 @@ export function attachWorkspaceStoreViewV1(
   }
   const journal = join(lane, switchJournal);
   const saved = entry(journal) && readSwitch(journal);
-  if (saved?.completed === true) collectRetiredView(lane, journal, saved);
+  if (saved?.completed === true) collectRetiredView(lane, saved);
   const local = new Set(receipt.workspaceClosure.map(pkg => packageGroup(pkg.path)));
   local.add('.bin');
   const staging = createViewStage(lane);
@@ -175,7 +181,7 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
   };
   let saved = entry(journal) && readSwitch(journal);
   if (saved?.completed === true) {
-    collectRetiredView(lane, journal, saved);
+    collectRetiredView(lane, saved);
     if (saved.path === path && directoryIdentity(target) === saved.privateId && !entry(join(target, marker))) {
       syncPath(lane);
       return;
@@ -200,6 +206,7 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
       syncPath(stage);
       writeFileSync(pending, JSON.stringify({
         path, attached, privateId: directoryIdentity(stage), stageName: basename(stage),
+        retiredName: newRetiredName(),
       }), { flag: 'wx', mode: 0o600 });
       try {
         syncPath(pending);
@@ -212,6 +219,11 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     saved = readSwitch(journal);
   }
   if (saved.path !== path) throw new Error('Invalid workspace store switch journal');
+  if (!saved.retiredName) {
+    // An older pending switch can finish using a new name. Its old retirement path stays untouched.
+    saved.retiredName = newRetiredName();
+    replaceSwitch(journal, saved);
+  }
   const stage = join(lane, saved.stageName);
   if (entry(previous) && directoryIdentity(previous) !== saved.attached) throw new Error('Unowned workspace store backup');
   syncPath(lane);
@@ -227,26 +239,21 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     renameSync(stage, target);
   } else if (entry(stage) || entry(join(target, marker))) throw new Error('Conflicting private workspace store view');
   syncPath(lane);
-  const retired = `${stage}.previous`;
+  const retired = join(lane, saved.retiredName);
   if (entry(previous)) {
     if (entry(retired) || validate(previous) !== saved.attached) throw new Error('Unowned workspace store backup');
     renameSync(previous, retired);
     syncPath(lane);
   }
-  let retiredChangeTime: string | null = null;
-  if (entry(retired)) {
+  const retiredExists = entry(retired);
+  if (retiredExists) {
     if (directoryIdentity(retired) !== saved.attached) throw new Error('Unowned workspace store backup');
     for (const child of readdirSync(retired)) rmSync(join(retired, child), { recursive: true });
     syncPath(retired);
-    retiredChangeTime = String(lstatSync(retired, { bigint: true }).ctimeNs);
   }
-  // Keep the backup inode allocated until replay has durably lost deletion authority.
-  const completed = `${journal}-${randomUUID()}`;
-  writeFileSync(completed, JSON.stringify({ ...saved, completed: true, retiredChangeTime }), { flag: 'wx', mode: 0o600 });
-  syncPath(completed);
-  renameSync(completed, journal);
-  syncPath(lane);
-  if (retiredChangeTime !== null) {
+  // Persist completion before removing the empty retired directory.
+  replaceSwitch(journal, { ...saved, completed: true });
+  if (retiredExists) {
     rmdirSync(retired);
     syncPath(lane);
   }
