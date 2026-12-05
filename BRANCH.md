@@ -1,59 +1,87 @@
-# Feature: Patch cross-spawn GHSA-w3gc-668g-rf8f and register tar GHSA-9239-v992-p74f
+# Feature: host the Pages v1 and remote databases on the tenant PostgreSQL instance
 
 ## Objective
-- [ ] Resolve every active cross-spawn 7.x entry to 7.1.2 or later so `security-sca-gate` no longer reports GHSA-w3gc-668g-rf8f.
-- [ ] Register the tooling-only tar 7.5.22 GHSA-9239-v992-p74f findings like the other tar 7.x exceptions so the gate has zero unregistered findings.
+- [ ] Raise the postgres volume to 5Gi in preprod then prod, with the operator runbook for an immutable claim template.
+- [ ] Add a one-shot, idempotent Job that creates the `pages`, `pages_rehearsal` and `remote` databases with their owner roles and locked-down ACLs.
+- [ ] Dump `app`, `pages` and `remote` in the nightly backup, each into its own `<db>/<ts>.sql.gz` object.
 
 ## Scope / Guardrails
-- [x] Use the isolated worktree `tmp/sec-cross-spawn` and `ENV=test-sec-cross-spawn` as the last Make argument.
-- [x] Regenerate lockfiles only through Make targets that run the repository lock-authoring module in a Node container.
-- [x] Change no dependency other than cross-spawn.
-- [x] Register tar GHSA-9239-v992-p74f only through `.security/vulnerability-register.yaml` (BRCS-EX1).
+- [ ] Work only in the `tmp/pg-shared` worktree on `feat/preprod-pg-shared-app-dbs`; pass `ENV=test-pg-shared` as the last Make argument.
+- [ ] Never deploy, never touch the cluster, never `kubectl` against a cluster; render and gate only.
+- [ ] Never commit credential material: the Job reads every password from a Secret by name.
+- [ ] Keep the change minimal and replaceable: the target is a database namespace per environment, administered by the platform package.
+- [ ] No migration in `api/drizzle/*.sql`; the application schemas are out of scope.
+- [ ] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `package.json`
-  - `package-lock.json`
-  - `api/package.json`
-  - `api/package-lock.json`
-  - `ui/package.json`
-  - `ui/package-lock.json`
-  - `scripts/ci/tool-locks.json`
-- **Forbidden Paths (must not change in this branch)**:
+  - `deploy/k8s/base/**`
+  - `deploy/k8s/overlays/preprod/**`
+  - `deploy/k8s/overlays/prod/**`
+  - `deploy/k8s/README.md`
+  - `docs/runbooks/**`
+  - `deploy/ci/artifact-content/**`
+  - `deploy/ci/preprod-a4/**`
   - `Makefile`
+- **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
+  - `api/drizzle/*.sql`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
-  - `api/drizzle/*.sql`
-  - `.security/vulnerability-register.yaml`
+- **Exception process**:
+  - Declare exception ID `BRx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [x] `attention`: the gate still reports `tar@7.5.22` GHSA-9239-v992-p74f in `e2e/npm-toolchain` and `ci-catalog`; out of the initial cross-spawn scope.
-  - [x] `clarification`: the conductor adds it to this PR, following merged PR #1123.
-- [x] BRCS-EX1 `.security/vulnerability-register.yaml`: the advisory covers tar < 8.0.0, fixed only in 8.0.0; tar 7.5.22 is bundled inside npm (`node_modules/npm/node_modules/tar`), so no lock override can bump it. Impact: two tooling-only `accepted_temporary` entries with `review_due: 2027-01-13`, like the other tar 7.x exceptions. Rollback: remove the two `GHSA-9239-v992-p74f_sca_gate_tar_*` entries.
+- [x] `attention`: making the backup layout `<db>/<ts>.sql.gz` now also for `app` changes the restore target, which pins `^pg/<ts>.sql.gz` in the Makefile guard and the isolation selftest.
+  - [x] `clarification`: `make k8s-pgbackup-restore` also counts as touching the cluster, so the brief's Job/backup change lands without it; the restore ACL SQL and the pinned guard are pooled for that change (see `REPORT.md`).
 
 ## AI Flaky tests
-- [x] Keep existing test timeouts.
+- [x] No AI test in scope: the gates below render manifests and run local selftests only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch.
+- [x] **Mono-branch** (one overlay change, corrected before review; single final gate cycle)
+- Rationale: the preprod and prod overlay decision is orthogonal to nothing, and the Job is shared by both tiers.
 
 ## UAT Management (in orchestration context)
-- [x] Qualify the dependency update through automated checks.
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- No UI surface in this branch: qualification is the rendered manifest plus the local gates.
+- [x] UAT is the conductor's post-deploy check of preprod, then prod (out of this branch: no deploy here).
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline**
-  - [x] Create the worktree from `origin/main` and verify its branch.
-  - [x] Capture the cross-spawn findings with `make test-security-sca-gate ENV=test-sec-cross-spawn`.
-- [x] **Lot 1 — Patch and verify**
-  - [x] Add `cross-spawn@>=7 <7.1.2` overrides to 7.1.2 in the root, API and UI manifests.
-  - [x] Regenerate the API and UI locks through `make lock-api` and `make chat-migration-lockfiles`.
-  - [x] Apply the npm-authored API cross-spawn 7.1.2 entry to the root lock and confirm `make lock-root` and `make chat-migration-lockfiles` leave it unchanged.
-  - [x] Verify `make test-security-sca-gate ENV=test-sec-cross-spawn` reports no cross-spawn finding.
-  - [x] Register GHSA-9239-v992-p74f for `ci-catalog` and `e2e/npm-toolchain` in `.security/vulnerability-register.yaml`.
-  - [x] Verify `make test-security-sca-gate ENV=test-sec-cross-spawn` reports zero unregistered findings.
-- [ ] **Lot 2 — CI**
-  - [ ] Open the pull request and verify CI.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Verify the worktree branch `feat/preprod-pg-shared-app-dbs`.
+  - [x] Read `deploy/k8s/base/20-postgres.yaml`, `70-pgbackup-cronjob.yaml`, both overlay patches, `deploy/k8s/README.md`.
+  - [x] Confirm the cluster's storage class allows volume expansion: not verifiable without cluster access, so the runbook documents both paths.
+  - [x] Inventory the gates that render the overlays and pin the job shape.
+  - [x] Confirm command style: `make ... ENV=test-pg-shared` with `ENV` last.
+
+- [ ] **Lot 1 — Volume (preprod, then prod)**
+  - [x] Patch `overlays/preprod/patch-postgres-storageclass.yaml` to 5Gi.
+  - [x] Commit the preprod overlay with the operator runbook `docs/runbooks/postgres-volume-expansion.md`.
+  - [ ] Patch `overlays/prod/patch-postgres-storageclass.yaml` to 5Gi.
+  - [ ] Commit the prod overlay.
+
+- [ ] **Lot 2 — Databases and roles**
+  - [ ] Add `deploy/k8s/base/45-postgres-app-dbs-job.yaml`: one-shot idempotent SQL, owners `pages_app` / `pages_rehearsal` / `remote_app`, `REVOKE ALL ... FROM PUBLIC`, `GRANT CONNECT` to the owner only.
+  - [ ] Add `allow-postgres-app-dbs-to-postgres` to `15-networkpolicy.yaml` and the resource to `base/kustomization.yaml`.
+  - [ ] Name the Secret keys in `deploy/k8s/README.md` for the operator.
+  - [ ] Commit the Job lot.
+
+- [ ] **Lot 3 — Backup**
+  - [ ] Dump `app`, `pages` and `remote` into `<db>/<ts>.sql.gz`; `pages_rehearsal` excluded; any dump failure fails the Job.
+  - [ ] Keep `k8s-pgbackup-restore` and its pinned guard on the `app` layout (out of scope: cluster-touching).
+  - [ ] Commit the backup lot.
+
+- [ ] **Lot 4 — Gates**
+  - [ ] `make test-artifact-content-manifests ENV=test-pg-shared`
+  - [ ] `make test-t3-template-diff ENV=test-pg-shared`
+  - [ ] `make check-image-registry ENV=test-pg-shared` and an explicit `kustomize` render of both overlays.
+  - [ ] `make scope-check ENV=test-pg-shared` before each commit.
+
+- [ ] **Lot N — Final validation**
+  - [ ] Open the pull request with this file as the body; do not merge.
+  - [ ] Commit the removal of `BRANCH.md` before review, as the merge checklist requires.
