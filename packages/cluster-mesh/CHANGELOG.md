@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.29.3
+
+- Workspace store V1: `@sentropic/cluster-mesh/workspace-store` exposes the
+  key, receipt and broker ports for h2a, and the `workspace-store` provider
+  loads through `loadWorkspaceStore(modules)` from
+  `@sentropic/cluster-mesh/loaders/workspace-store` (range `>=0.29.1`).
+- The local broker builds immutable trees without lifecycle scripts, fences
+  leases and views with the durable lane generation, attaches and materializes
+  lane `node_modules` views under a journaled switch, and collects only
+  journaled staging and retired directories.
+- `scripts/workspace-store-inventory.mjs` sizes the lane dependency inventory.
+
+## 0.29.2
+
+- Git-live row 14 (K5): `storage/generations` adds the kernel generation
+  protocol (`generations-v1`): kernel-issued generation ids, `begin` captures
+  the published pointer and its version, bounded sealing freezes input, and
+  publication atomically switches pointer, metadata, projections, receipt and
+  journal visibility (a stale base is `cas-conflict`; `rebase` keeps newer
+  observations). Leased pins (`leased-snapshots-v1`) keep a retained
+  generation readable until release or kernel-clock expiry, never renew, and
+  refuse with `denied` once expired or released. `MemoryBackend.generationStore`
+  is an optional port; SQLite and Postgres declare neither profile.
+
+## 0.29.1
+
+- Row 20 (6A-S1b): `runtime/h2a-mandate-verifier` adds the
+  `H2AMandateTrustRootPort`, an embedded-local trust root hydrated from
+  `h2a nhi export` bundles with immediate key revocation, and the fail-closed
+  verifier of the signed `H2AEnvelope<H2AMandate>` (JCS + NFC digest, issuer
+  role matrix, Ed25519 `instance` and `quorum` authorities, expiry, header vs
+  `_meta` equality). `nhi` exports the trust bundle parser and SPIFFE id
+  mapping. The shared golden vector V-mandate is
+  `tests/fixtures/h2a-mandate.vector.json`.
+
+## 0.29.0
+
+- CA3b: comments services accept an optional `authorship` port, pinned with
+  the other service ports. On `archive`, `restore` and `tombstone` the
+  service passes it the acting principal, the principal who registered the
+  object's first revision, the action, the archive kind and the targets; a
+  refusal is `denied` (403 at the route). Without the port nothing changes.
+  A personal archive reaches the port too, with `archiveKind: 'personal'`:
+  whether any holder may archive for themselves is host policy.
+  An idempotent replay of a committed lifecycle command returns its stored
+  result before the authorship check, so retrying a tombstone never reads
+  covered content; the replay changes nothing.
+- Thread and annotation listings (`by-resource`, thread comments) return
+  `states`, aligned with `records`, each carrying the shared archive state.
+  Personal archives never show there. `@sentropic/comments` is unchanged.
+- The self-qualified comments leaf range moves to `>=0.21.0 <0.30.0`.
+
 ## 0.28.4
 
 - Accept `@sentropic/comments` 0.4 alongside 0.3 as an optional peer for comments storage.
