@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createInMemoryH2AMandateTrustRoot, readH2AMandateCarrier, verifyH2AMandateCarrier, type H2AMandateTrustRootPort,
 } from '../../src/runtime/h2a-mandate-verifier.js';
+import { canonicalizeMemoryJcs } from '../../src/engram-memory/codec.js';
 
 const VECTOR_URL = new URL('../fixtures/h2a-mandate.vector.json', import.meta.url);
 /** Recorded SHA-256 of V-mandate (plan10 vector rule): a change is a new file name, never an edit in place. */
@@ -58,7 +59,33 @@ const carrier = (name: string, issuer: Issuer, signers: readonly string[], autho
   return { wireEnvelope, envelopeDigest: `sha256:${sha256Hex(view)}` };
 };
 const header = (value: unknown): string => Buffer.from(canonical(value), 'utf8').toString('base64url');
-
+/** U+00E9: one code point in NFC, "e" + U+0301 in NFD. */
+const E_ACUTE = '\u00e9';
+/** `ws:café`, signed in NFC. */
+const SIGNED_SCOPE = `ws:caf${E_ACUTE}`;
+/** The same scope respelled in NFD: identical characters to a reader, different bytes on the wire. */
+const NFD_SCOPE = SIGNED_SCOPE.normalize('NFD');
+/** Re-sign an envelope view with the documented test seeds; the digest covers the same view. */
+const resign = (view: Record<string, unknown>, signatures: { by: string; alg: string }[]) => {
+  const bytes = canonical(view);
+  return {
+    wireEnvelope: { ...view, signatures: signatures.map(({ by, alg }) => ({ by, alg, value: sign(null, Buffer.from(bytes, 'utf8'), key(by).privateKey).toString('base64') })) },
+    envelopeDigest: `sha256:${sha256Hex(bytes)}` as const,
+  };
+};
+/** A carrier over `ws:café` in NFC, so its JCS bytes depend on the spelling of the scope. */
+const signedCarrier = (name: string) => {
+  const { wireEnvelope } = carrier(name, { instance: 'vector:principal', role: 'PRINCIPAL' }, ['vector:principal'], 'authority:v-mandate-instance');
+  const { signatures, ...view } = wireEnvelope as Record<string, unknown> & { signatures: { by: string; alg: string }[] };
+  return resign({ ...view, actor: { ...(view.actor as Record<string, unknown>), scope: SIGNED_SCOPE }, body: { ...(view.body as Record<string, unknown>), scope: SIGNED_SCOPE } }, signatures);
+};
+/** Substitute the NFD spelling into a signed carrier: the digest and the signatures stay untouched. */
+const nfdScope = (signed: ReturnType<typeof signedCarrier>) => {
+  const copy = structuredClone(signed) as { wireEnvelope: { actor: Record<string, unknown>; body: Record<string, unknown> } };
+  copy.wireEnvelope.actor.scope = NFD_SCOPE;
+  copy.wireEnvelope.body.scope = NFD_SCOPE;
+  return copy;
+};
 const QUORUM = ['vector:executif-a', 'vector:executif-b', 'vector:executif-c'];
 const SIGNING_INSTANCES = ['vector:principal', ...QUORUM, 'vector:agent', 'vector:mandataire', 'vector:principal-revoked'];
 
@@ -163,6 +190,41 @@ describe('h2a mandate verifier refusals', () => {
     } });
     trustRoot.revoke(spiffeId('vector:principal'), key('vector:principal').kid, 2);
     expect(await outcome({ name: 'revoked-now', meta: instance }, trustRoot, now)).toEqual({ ok: false, code: 'KEY_REVOKED' });
+  });
+});
+
+describe('h2a mandate _meta carrier holds the signed bytes', () => {
+  it('refuses an NFD _meta whose signature covers the NFC bytes, on the _meta-only and the header + _meta paths', async () => {
+    const vector = await loadVector();
+    const trustRoot = vectorTrustRoot(vector);
+    const now = vector.verifiedAt;
+    const nfc = signedCarrier('nfc-nfd');
+    const nfd = nfdScope(nfc);
+    // The substitution: same characters to a reader, different bytes, same digest and signatures.
+    expect(NFD_SCOPE).not.toBe(SIGNED_SCOPE);
+    expect(JSON.stringify(nfd)).not.toBe(JSON.stringify(nfc));
+    expect(canonicalizeMemoryJcs(nfd)).toBe(canonicalizeMemoryJcs(nfc));
+    expect(nfd.envelopeDigest).toBe(nfc.envelopeDigest);
+    expect(await outcome({ name: 'nfc-meta', meta: nfc }, trustRoot, now)).toEqual({ ok: true, signers: ['vector:principal'] });
+    // Control: the header path already refused the substitution before the fix.
+    expect(await outcome({ name: 'nfd-header-meta', meta: nfd, header: header(nfc) }, trustRoot, now))
+      .toEqual({ ok: false, code: 'INVALID_CARRIER' });
+    // Fixed paths: `_meta`-only and header + `_meta` both fail closed.
+    expect(await outcome({ name: 'nfd-meta', meta: nfd }, trustRoot, now)).toEqual({ ok: false, code: 'INVALID_CARRIER' });
+    expect(await outcome({ name: 'nfc-header', meta: nfc, header: header(nfc) }, trustRoot, now))
+      .toEqual({ ok: true, signers: ['vector:principal'] });
+  });
+
+  it('builds the verified mandate from the canonical bytes, so authorization and audit never see unverified text', async () => {
+    const vector = await loadVector();
+    const trustRoot = vectorTrustRoot(vector);
+    // A raw body whose strings are spelled NFD: the digest and the signatures cover the NFC bytes.
+    const nfd = nfdScope(signedCarrier('canonical-strings'));
+    const delivered = nfd as unknown as { wireEnvelope: { actor: Record<string, unknown>; body: Record<string, unknown> } };
+    const verified = await verifyH2AMandateCarrier(delivered, trustRoot, { now: vector.verifiedAt });
+    // Fix (b): the mandate names the signed NFC strings, never the NFD spelling of the raw body.
+    expect(verified).toMatchObject({ ok: true, mandate: { scope: SIGNED_SCOPE } });
+    expect(JSON.stringify(verified)).not.toContain(NFD_SCOPE);
   });
 });
 
