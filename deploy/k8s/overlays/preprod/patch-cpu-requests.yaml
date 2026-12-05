@@ -1,0 +1,54 @@
+# Owner order (2026-12-03): right-size CPU requests to measured usage (preprod reserves far more
+# than it uses). Only requests change; CPU limits and memory stay as in base. The ui request (10m)
+# already comes from base.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests:
+              cpu: 20m
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-idp
+spec:
+  template:
+    spec:
+      containers:
+        - name: auth-idp
+          resources:
+            requests:
+              cpu: 15m
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: artifact-content
+spec:
+  template:
+    spec:
+      containers:
+        - name: artifact-content
+          resources:
+            requests:
+              cpu: 10m
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          resources:
+            requests:
+              cpu: 20m

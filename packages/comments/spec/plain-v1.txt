@@ -1,0 +1,6 @@
+plain-v1
+The body text is a non-empty Unicode string encoded as UTF-8.
+Preserve the text exactly, including whitespace, line endings and Unicode composition.
+Interpret markup and HTML as literal text. The codec has no extensions.
+Segment and mention offsets count Unicode code points from zero with an exclusive end.
+Only explicit mention metadata identifies a mention.
