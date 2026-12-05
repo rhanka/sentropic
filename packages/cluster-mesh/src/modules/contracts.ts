@@ -27,6 +27,7 @@ export const CLUSTER_MESH_PROVIDER_MODULE_IDS = [
   'engram-memory/substrate',
   'comments',
   'notifications',
+  'workspace-store',
 ] as const;
 
 /** Catalogued capabilities not delivered by this release; always gated `source_unavailable`. */

@@ -8,6 +8,7 @@ import {
   StorageDeniedError,
   StorageIdempotencyConflictError,
   StorageInvalidCommandError,
+  StorageUnavailableError,
   UnsupportedProfileError,
 } from '../../src/storage/errors.js';
 import type { AtomicUnit, ChainExpectation, CommitOptions, CommitReceipt } from '../../src/storage/atomic.js';
@@ -444,5 +445,32 @@ export class TestReferenceStore {
     if (!issued) throw new StorageDeniedError('unknown grant token');
     if (issued !== JSON.stringify(grant)) throw new StorageDeniedError('grant tampered');
     return new TestBoundStore(grant, this.moduleId, this.state, this.revoked, this.clock);
+  }
+}
+
+// K5 test-only reference generation store: each atomic section runs on a structured clone
+// committed whole or discarded; failNextCommit proves publication atomicity. No durability.
+export class TestGenerationStore {
+  private readonly scopes = new Map<string, Record<string, unknown>>();
+  private pendingFailures = 0;
+
+  constructor(readonly qualified: readonly string[] = ['generations-v1', 'leased-snapshots-v1']) {
+    Object.freeze(this.qualified);
+  }
+
+  failNextCommit(): void {
+    this.pendingFailures += 1;
+  }
+
+  async atomically<T>(scope: { readonly tenantId: string; readonly workspaceId: string }, operation: (state: Record<string, unknown>) => T): Promise<T> {
+    const key = JSON.stringify([scope.tenantId, scope.workspaceId]);
+    const working = structuredClone(this.scopes.get(key) ?? {});
+    const result = operation(working);
+    if (this.pendingFailures > 0) {
+      this.pendingFailures -= 1;
+      throw new StorageUnavailableError('injected commit failure');
+    }
+    this.scopes.set(key, working);
+    return result;
   }
 }
