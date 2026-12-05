@@ -19,6 +19,9 @@ export const pinCommentsServices = (supplied: CommentsServiceOptions): CommentsS
     decisions: supplied.decisions
       ? Object.freeze({ resolve: supplied.decisions.resolve.bind(supplied.decisions) })
       : undefined,
+    authorship: supplied.authorship
+      ? Object.freeze({ check: supplied.authorship.check.bind(supplied.authorship) })
+      : undefined,
     clock: Object.freeze({ now: supplied.clock.now.bind(supplied.clock) }),
   });
 };
