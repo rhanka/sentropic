@@ -65,11 +65,11 @@
   - [x] Patch `overlays/prod/patch-postgres-storageclass.yaml` to 5Gi.
   - [x] Commit the prod overlay.
 
-- [ ] **Lot 2 — Databases and roles**
-  - [ ] Add `deploy/k8s/base/45-postgres-app-dbs-job.yaml`: one-shot idempotent SQL, owners `pages_app` / `pages_rehearsal` / `remote_app`, `REVOKE ALL ... FROM PUBLIC`, `GRANT CONNECT` to the owner only.
-  - [ ] Add `allow-postgres-app-dbs-to-postgres` to `15-networkpolicy.yaml` and the resource to `base/kustomization.yaml`.
-  - [ ] Name the Secret keys in `deploy/k8s/README.md` for the operator.
-  - [ ] Commit the Job lot.
+- [x] **Lot 2 — Databases and roles**
+  - [x] Add `deploy/k8s/base/45-postgres-app-dbs-job.yaml`: one-shot idempotent SQL, owners `pages_app` / `pages_rehearsal` / `remote_app`, `REVOKE ALL ... FROM PUBLIC`, `GRANT CONNECT` to the owner only.
+  - [x] Add `allow-postgres-app-dbs-to-postgres` to `15-networkpolicy.yaml` and the resource to `base/kustomization.yaml`.
+  - [x] Name the Secret keys in `deploy/k8s/README.md` for the operator.
+  - [x] Commit the Job lot.
 
 - [ ] **Lot 3 — Backup**
   - [ ] Dump `app`, `pages` and `remote` into `<db>/<ts>.sql.gz`; `pages_rehearsal` excluded; any dump failure fails the Job.
