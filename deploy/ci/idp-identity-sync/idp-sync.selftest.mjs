@@ -193,6 +193,9 @@ for (const tier of ['prod', 'preprod']) {
     const job = load(`/rendered/${tier}-parent.yaml`)
       .find(o => o.kind === 'Job' && o.metadata.name.startsWith('postgres-app-dbs'));
     assert.ok(job, 'the app-database Job must be in the overlay');
+    // No TTL: a completed Job that expires is recreated by the next `apply -k`,
+    // which re-runs the SQL. Without it, the apply is a genuine no-op.
+    assert.equal(job.spec.ttlSecondsAfterFinished, undefined, 'the Job must not expire');
     // A Job's pod template is immutable, so the name carries a content version:
     // an updated manifest then creates a new Job instead of failing the apply.
     assert.match(job.metadata.name, /^postgres-app-dbs-v[0-9]+$/);

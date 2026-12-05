@@ -6,7 +6,9 @@
 # only the owner gets `CONNECT`. Re-running it is safe: every statement is
 # conditional on the catalog.
 #
-# The conductor applies it right after a tier's overlay is applied:
+# The conductor applies it right after a tier's overlay is applied (it is part
+# of base/kustomization.yaml, so `apply -k` already carries it; applying the file
+# on its own is the same object and stays idempotent):
 #   kubectl -n <ns> apply -f deploy/k8s/base/45-postgres-app-dbs-job.yaml
 #   kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v1 --timeout=180s
 #   kubectl -n <ns> logs job/postgres-app-dbs-v1
@@ -19,9 +21,10 @@
 # change to this file's pod spec or SQL. Bump on content, not on time: a release
 # that leaves this file untouched keeps the name, so the apply stays a no-op.
 # Never edit a version already applied to a tier. `kubectl apply -k
-# deploy/k8s/overlays/<tier>` is a no-op on a completed Job, so a bump is only
-# effective once a tier's apply runs again; the superseded Job and its finished
-# pod stay until the operator deletes them.
+# deploy/k8s/overlays/<tier>-a4` is a no-op on a completed Job (there is no
+# `ttlSecondsAfterFinished`, so the Job is never garbage-collected back into
+# existence), so a bump is only effective once a tier's apply runs again; the
+# superseded Job and its finished pod stay until the operator deletes them.
 #   kubectl -n <ns> get jobs -l app.kubernetes.io/component=postgres-app-dbs
 #   kubectl -n <ns> delete job postgres-app-dbs-v1 --ignore-not-found
 #
@@ -47,7 +50,11 @@ metadata:
     app.kubernetes.io/component: postgres-app-dbs
 spec:
   backoffLimit: 1
-  ttlSecondsAfterFinished: 86400
+  # No ttlSecondsAfterFinished on purpose. A TTL deletes the finished Job after
+  # a day, and the next `kubectl apply -k` of the overlay then RECREATES it and
+  # re-runs the SQL: the apply stops being a no-op and every CD run churns a
+  # pod. The completed Job is what makes the overlay apply idempotent, so it
+  # stays until an operator deletes it explicitly (see the bump rule above).
   template:
     metadata:
       labels:
