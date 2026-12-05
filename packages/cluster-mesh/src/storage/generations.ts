@@ -211,9 +211,29 @@ export class GenerationRuntime {
   }
 
   readRecord(view: string, key: string): Promise<string | null> {
+    return this.#published(view, key, 'content');
+  }
+
+  readProjection(view: string, key: string): Promise<string | null> {
+    return this.#published(view, key, 'contentProjections');
+  }
+
+  /** Visible only once its publication committed. */
+  receipt(view: string, generation: string): Promise<GenerationReceipt | null> {
+    return this.#run('read', (state) => {
+      const receipt = own(viewOf(state, view).receipts, name(generation, 'generation'));
+      return receipt ? Object.freeze({ ...receipt }) : null;
+    });
+  }
+
+  journal(view: string): Promise<readonly { readonly generation: string; readonly pointerVersion: number; readonly receipt: string }[]> {
+    return this.#run('read', (state) => Object.freeze(viewOf(state, view).journal.map((entry) => Object.freeze({ ...entry }))));
+  }
+
+  #published(view: string, key: string, kind: 'content' | 'contentProjections'): Promise<string | null> {
     return this.#run('read', (state) => {
       const current = viewOf(state, view);
-      const content = current.generation === null ? undefined : own(state.generations, current.generation)?.content;
+      const content = current.generation === null ? undefined : own(state.generations, current.generation)?.[kind];
       return (content && own(content, key)) ?? null;
     });
   }

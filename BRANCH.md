@@ -58,9 +58,9 @@
   - [x] RED `kernel.spec.ts > begin captures generation and pointer version and the caller cannot refresh the base`.
   - [x] RED `kernel.spec.ts > hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations`.
   - [x] GREEN: `generations.ts` protocol states and kernel-issued identities, the generation store port on `backend.ts`, the runtime entry in `scope-runtime.ts`, the reference generation store in `reference-store.ts`.
-- [ ] **Lot 2 — Sealing and atomic publication**
-  - [ ] RED `kernel.spec.ts > sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically`.
-  - [ ] GREEN: bounded seal steps, frozen input, one atomic publication of pointer, metadata, projections, receipt and journal.
+- [x] **Lot 2 — Sealing and atomic publication**
+  - [x] RED `kernel.spec.ts > sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically`.
+  - [x] GREEN: bounded seal steps, frozen input, one atomic publication of pointer, metadata, projections, receipt and journal.
 - [ ] **Lot 3 — Leased pins**
   - [ ] RED `kernel.spec.ts > a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer`.
   - [ ] GREEN: pin contract over generation vectors, release, clock expiry, disposal of unpinned superseded generations.
