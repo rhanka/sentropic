@@ -7,11 +7,11 @@ import { pgEnabled } from './storage/pg-driver.js';
 import { createPgFixture } from './storage/pg-fixture.js';
 import { grantFor } from './storage/authority-corpus.js';
 import { conformanceCapacity, conformanceProvenance, conformanceResource, conformanceScope, conformanceTarget } from '../assets/storage/comments/oracle/conformance.mjs';
-const host = async (authorship?: CommentsAuthorshipPort) => {
+const host = async (authorship?: CommentsAuthorshipPort, capabilities: { check: (principal: string) => Promise<boolean> } = { check: async () => true }) => {
   const scope = conformanceScope(); const capacity = conformanceCapacity();
-  const allow = { capabilities: { check: async () => true }, resolver: { resolve: async () => 'exact' as const } };
+  const allow = { capabilities: { check: async (principal: string) => capabilities.check(principal) }, resolver: { resolve: async () => 'exact' as const } };
   const services = { capacity, ...allow, clock: { now: () => 1717000000123 }, ...(authorship ? { authorship } : {}) };
-  const fixture = await createPgFixture(await createCommentsPostgresRegistration({ services })); const root = await fixture.open();
+  const fixture = await createPgFixture({ ...(await createCommentsPostgresRegistration({ services })), budgets: { flushMs: 60000, statementMs: 20000, idleMs: 20000 } }); const root = await fixture.open();
   const principals = { a: 'author-a', b: 'reader-b', m: 'moderator-m' } as const;
   const grants = Object.fromEntries(Object.entries(principals).map(([key, principalId]) => [key, grantFor({ scope, token: `token-${key}`, principalId, operations: ['read', 'write'] })])) as Record<keyof typeof principals, ReturnType<typeof grantFor>>;
   for (const grant of Object.values(grants)) await root.bindNew(grant);
@@ -22,13 +22,16 @@ const host = async (authorship?: CommentsAuthorshipPort) => {
   const created = await call('a', '/threads', { scope, content: { threadId: 't1', trigger: 'initial-registration', primary: conformanceTarget(conformanceResource(scope, 'page-a')), annotationId: null, provenance }, expected: { kind: 'creation', aggregateVersion: 0 }, idempotencyKey: commandIdempotencyKey('create-t1'), decisionRef: '' });
   expect(created.status).toBe(200);
   let head: string | null = null; let step = 0;
-  const lifecycle = async (who: keyof typeof principals, action: 'archive' | 'restore') => {
-    const response = await call(who, '/threads/t1/lifecycle', { scope, objectKind: 'thread', objectId: 't1', action, archiveKind: action === 'archive' ? 'shared' : null, reason: null, decisionRef: '', idempotencyKey: commandIdempotencyKey(`${who}-${action}-${step++}`), expected: head ? { kind: 'revision', revisionHash: head } : { kind: 'creation', aggregateVersion: 0 } });
+  const lifecycleBody = (action: 'archive' | 'restore' | 'tombstone', archiveKind: 'shared' | 'personal' | null, idempotencyKey: string) => ({ scope, objectKind: 'thread', objectId: 't1', action, archiveKind, reason: null, decisionRef: '', idempotencyKey, expected: head ? { kind: 'revision', revisionHash: head } : { kind: 'creation', aggregateVersion: 0 } });
+  const lifecycleAs = async (who: keyof typeof principals, body: Record<string, unknown>) => {
+    const response = await call(who, '/threads/t1/lifecycle', body);
     if (response.status === 200) head = (await response.clone().json()).hash;
     return response.status;
   };
+  const lifecycle = async (who: keyof typeof principals, action: 'archive' | 'restore', archiveKind: 'shared' | 'personal' = 'shared') =>
+    lifecycleAs(who, lifecycleBody(action, action === 'archive' ? archiveKind : null, commandIdempotencyKey(`${who}-${action}-${step++}`)));
   const listed = async () => (await (await call('a', '/threads/by-resource?namespace=conformance&kind=document&id=page-a')).json()) as { records: { threadId: string }[]; states: { archived: boolean }[] };
-  return { fixture, lifecycle, listed };
+  return { fixture, call, lifecycle, lifecycleBody, lifecycleAs, listed };
 };
 describe.skipIf(!pgEnabled)('comments lifecycle authorship (CA3b)', () => {
   it('lets the author and the page moderator close and reopen a thread, never another holder', async () => {
@@ -54,6 +57,32 @@ describe.skipIf(!pgEnabled)('comments lifecycle authorship (CA3b)', () => {
     try {
       expect(await h.lifecycle('b', 'archive')).toBe(200);
       expect((await h.listed()).states).toEqual([{ archived: true }]);
+    } finally { await h.fixture.close(); }
+  });
+});
+describe.skipIf(!pgEnabled)('comments lifecycle authorship follow-ups (CA3c)', () => {
+  it('refuses a cross-actor replay of a committed lifecycle body', async () => {
+    const h = await host({ check: async (request) => request.principal === request.author });
+    try {
+      const body = h.lifecycleBody('archive', 'shared', commandIdempotencyKey('ca3c-replay-archive'));
+      expect(await h.lifecycleAs('a', body)).toBe(200);
+      expect(await h.lifecycleAs('b', body)).toBe(403);
+    } finally { await h.fixture.close(); }
+  });
+  it('passes the head archive kind and its actor to restore', async () => {
+    const seen: CommentsAuthorshipRequest[] = [];
+    const h = await host({ check: async (request) => { seen.push(request); return request.principal === 'author-a' || (request.action === 'restore' && request.archiveKind === 'personal'); } });
+    try {
+      expect(await h.lifecycle('a', 'archive', 'shared')).toBe(200);
+      expect(await h.lifecycle('b', 'archive', 'personal')).toBe(403);
+      expect(await h.lifecycle('b', 'restore')).toBe(403);
+    } finally { await h.fixture.close(); }
+  });
+  it('bounds the listed state walk by refusing a repeated same-kind archive', async () => {
+    const h = await host({ check: async () => true });
+    try {
+      for (let index = 0; index < 12; index += 1) expect(await h.lifecycle('a', 'archive', 'personal')).toBe(200);
+      expect((await h.listed()).states).toEqual([{ archived: false }]);
     } finally { await h.fixture.close(); }
   });
 });
