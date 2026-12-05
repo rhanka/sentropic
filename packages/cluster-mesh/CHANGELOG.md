@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.29.4
+
+- CA3c follow-ups to 0.29.0. An idempotent replay of a committed lifecycle
+  command is only replayed to the principal who committed it: another holder
+  presenting the same body is `denied` (403 at the route), as a fresh command
+  of theirs would be, instead of receiving a result it never authored.
+- `restore` passes the authorship port the kind of the archive it would undo
+  and the principal who set it (`archivedBy`); before, both were empty, so a
+  host could not tell a personal archive from a shared one.
+- Archiving an object already archived with the same kind is `denied`: an
+  archive is a state, not a stack. The shared-archive walk behind `states` is
+  bounded as well, and a chain longer than the bound reads as archived rather
+  than costing one read per past personal archive.
+- The tombstone-derived purge intent is never a caller-supplied lifecycle
+  request: it is created inside the tombstone command, so authorship is never
+  asked about it, and the replay actor check does not treat it as a caller
+  action. `@sentropic/comments` is unchanged.
+
 ## 0.29.3
 
 - Workspace store V1: `@sentropic/cluster-mesh/workspace-store` exposes the
