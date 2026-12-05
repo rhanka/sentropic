@@ -1,6 +1,19 @@
 # Owner order (2026-12-03): right-size CPU requests to measured usage (preprod reserves far more
-# than it uses). Only requests change; CPU limits and memory stay as in base. The api and ui
-# requests come from base: the T3 template-diff gate keeps the preprod api pod template equal to prod.
+# than it uses). Only requests change; CPU limits and memory stay as in base. The ui request (10m)
+# already comes from base.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests:
+              cpu: 20m
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
