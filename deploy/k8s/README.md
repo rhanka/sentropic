@@ -190,7 +190,7 @@ Review the rendered overlay and its exact image digests before that GO; applying
 this overlay also includes any other pending main manifest changes. Merely
 merging the train or pushing a GHCR tag does not change running prod Pods.
 
-`make k8s-bundle-secret`
+`make k8s-bundle-secret KUBECONFIG=<target-cluster-kubeconfig>`
 reads `~/src/sentropic/.env` and creates both Secrets in-cluster,
 replacing the previous version. Re-run after rotating a key or updating a
 download URL. Secret changes (including federation credentials) are picked
@@ -220,6 +220,14 @@ The target base64-encodes `KUBECONFIG` in memory and pipes it to
 `gh secret set`; it does not print the secret value or write it to disk.
 
 ## Deploy
+
+`KUBECONFIG` is **mandatory** for every target that runs `kubectl`: there is no
+default. A bare `make k8s-deploy` now fails with `KUBECONFIG must be set`
+instead of silently falling back to the retired Scaleway Kapsule cluster
+(`~/.kube/poc.yaml`), which still holds a stale `sentropic` namespace. Real prod
+is OVH (`hlhedx.c1.bhs5.k8s.ovh.net`) — pass the kubeconfig of the cluster you
+actually intend to change. `k8s-pgbackup-restore` is the one exception: it
+reads its own `RESTORE_KUBECONFIG` (a deliberately limited credential).
 
 ```bash
 make k8s-bundle-secret KUBECONFIG=$HOME/.kube/poc.yaml K8S_ENV_FILE=$HOME/src/sentropic/.env ENV=test-feat-deploy-poc-k8s
