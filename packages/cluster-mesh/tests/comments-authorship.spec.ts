@@ -94,8 +94,14 @@ describe.skipIf(!pgEnabled)('comments lifecycle authorship follow-ups (CA3c)', (
   it('bounds the listed state walk by refusing a repeated same-kind archive', async () => {
     const h = await host({ check: async () => true });
     try {
-      for (let index = 0; index < 12; index += 1) expect(await h.lifecycle('a', 'archive', 'personal')).toBe(200);
+      expect(await h.lifecycle('a', 'archive', 'personal')).toBe(200);
+      // A second identical archive adds nothing a listing could read: the stack
+      // is refused so the walk keeps one event per real transition.
+      expect(await h.lifecycle('a', 'archive', 'personal')).toBe(403);
       expect((await h.listed()).states).toEqual([{ archived: false }]);
+      // Another kind is a real transition and a shared archive still shows.
+      expect(await h.lifecycle('a', 'archive', 'shared')).toBe(200);
+      expect((await h.listed()).states).toEqual([{ archived: true }]);
     } finally { await h.fixture.close(); }
   });
 });
