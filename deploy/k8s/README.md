@@ -376,8 +376,16 @@ CronJob (`15 2 * * *`). S3 creds + bucket come from the `sentropic-pgbackup`
 SealedSecret (`07-*`); each dump is written to a file, `test -s`-checked (no
 empty-dump masking), gzipped, then uploaded to
 `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for `db` in `app`, `pages`, `remote`. The
-uploads share one `s5cmd run` batch, and a failed dump or a missing object
-fails the Job. `pages_rehearsal` is not backed up.
+uploads share one `s5cmd run` batch.
+
+Each database is a failure domain of its own, because `app` is production data:
+a `pages` or `remote` problem must never cost the `app` backup. A `pages` or
+`remote` database that the bootstrap Job has not created yet is skipped with a
+`database does not exist yet, skipping its backup` log line; every dump that
+succeeded is still uploaded. The backup is then red, not quietly partial: the
+upload container exits non-zero when a planned database has no object at that
+timestamp, so the CronJob shows `Failed` and the missing backup stays visible
+while `app` is already safe in the bucket. `pages_rehearsal` is not backed up.
 The `allow-pgbackup-to-postgres` NetworkPolicy lets the job reach postgres.
 
 The per-object layout is `<db>/<ts>.sql.gz`, so a restore names both the database
