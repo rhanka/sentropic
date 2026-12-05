@@ -95,7 +95,7 @@ export function attachWorkspaceStoreViewV1(
     const installed = resolve(lane, location);
     if (location.startsWith('node_modules/') || !verifiedWorkspaceLocal.has(location)
       || !entry(installed) || !contained(lane, realpathSync(installed))) {
-      throw new Error(`Private npm install required for ${location}`);
+      throw new Error(`Private package install required for ${location}`);
     }
   }
   const journal = join(lane, switchJournal);
@@ -112,7 +112,7 @@ export function attachWorkspaceStoreViewV1(
       const destination = join(stage, item.path);
       const copy = local.has(group) || (/^@[^/]+$/.test(item.path) && item.kind === 'directory');
       if (item.kind === 'symlink' && !copy && local.has(packageGroup(join(dirname(item.path), item.target)))) {
-        throw new Error(`Private npm install required for cross-package link ${item.path}`);
+        throw new Error(`Private package install required for cross-package link ${item.path}`);
       }
       if (copy) {
         if (item.kind === 'directory') mkdirSync(destination);
