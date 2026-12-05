@@ -130,3 +130,38 @@ describe('h2a mandate verifier', () => {
     ]);
   });
 });
+
+describe('h2a mandate verifier refusals', () => {
+  it('fails closed on a forged digest or signature, an unknown authority, an unmet or duplicated quorum, expiry and a fresh revocation', async () => {
+    const vector = await loadVector();
+    const trustRoot = vectorTrustRoot(vector);
+    const now = vector.verifiedAt;
+    const exec = { instance: 'vector:executif-a', role: 'EXECUTIF' };
+    const instance = vector.cases[0].meta as ReturnType<typeof carrier>;
+    const forgedSignature = structuredClone(instance);
+    (forgedSignature.wireEnvelope.signatures as { value: string }[])[0].value = vector.cases[1].meta
+      ? ((vector.cases[1].meta as ReturnType<typeof carrier>).wireEnvelope.signatures as { value: string }[])[0].value : '';
+    const cases = {
+      forgedDigest: { ...instance, envelopeDigest: `sha256:${'0'.repeat(64)}` },
+      forgedSignature,
+      unknownAuthority: carrier('unknown', exec, ['vector:executif-a'], 'authority:missing'),
+      oneOfTwo: carrier('one', exec, ['vector:executif-a'], 'authority:v-mandate-quorum'),
+      duplicated: carrier('dup', exec, ['vector:executif-a', 'vector:executif-a'], 'authority:v-mandate-quorum'),
+      outsider: carrier('outsider', exec, ['vector:executif-a', 'vector:principal'], 'authority:v-mandate-quorum'),
+    };
+    const codes = Object.fromEntries(await Promise.all(Object.entries(cases).map(async ([name, meta]) =>
+      [name, await outcome({ name, meta }, trustRoot, now)] as const)));
+    expect(codes).toEqual({
+      forgedDigest: { ok: false, code: 'INVALID_DIGEST' }, forgedSignature: { ok: false, code: 'SIGNATURE_INVALID' },
+      unknownAuthority: { ok: false, code: 'AUTHORITY_UNRESOLVED' }, oneOfTwo: { ok: false, code: 'QUORUM_NOT_MET' },
+      duplicated: { ok: false, code: 'QUORUM_NOT_MET' }, outsider: { ok: false, code: 'SIGNATURE_INVALID' },
+    });
+    expect(await outcome({ name: 'expired', meta: instance }, trustRoot, '2099-01-01T00:00:00.000Z')).toEqual({ ok: false, code: 'MANDATE_EXPIRED' });
+    const verified = await verifyH2AMandateCarrier(instance, trustRoot, { now });
+    expect(verified).toMatchObject({ ok: true, authorityKind: 'instance', mandate: {
+      mandateId: 'mandate:instance', instance: 'vector:worker', role: 'AGENTS', scope: SCOPE, envelopeDigest: instance.envelopeDigest,
+    } });
+    trustRoot.revoke(spiffeId('vector:principal'), key('vector:principal').kid, 2);
+    expect(await outcome({ name: 'revoked-now', meta: instance }, trustRoot, now)).toEqual({ ok: false, code: 'KEY_REVOKED' });
+  });
+});
