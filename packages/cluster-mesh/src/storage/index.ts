@@ -9,6 +9,9 @@ export { createKernel, createStaticAuthorityPort, type KernelHandle, type Kernel
 // package, so adapter code cannot mint handles or reach issuance state.
 export { ORDINARY_PROFILES, type ChainReadRequest, type KernelTransaction, type RecordPage, type RecordRead, type ScopedRuntime } from './scope-runtime.js';
 export { HmacExactHeadBoundaryProvider, createOpaqueIssuer, isUnknownCursorBoundary, type ChainBoundaryProvider, type ChainBoundaryRecord, type ChainCursor, type CursorVerification, type UnknownCursorBoundary } from './tokens.js';
+// K5 generation protocol: the runtime is reached through ScopedRuntime.generations() only;
+// a backend supplies a GenerationStore and advertises only the profiles it qualified.
+export type { GenerationAccess, GenerationBase, GenerationHandle, GenerationInput, GenerationPin, GenerationProfile, GenerationReceipt, GenerationRuntime, GenerationState, GenerationStore } from './generations.js';
 export { MemoryBackend, backendScopeKey, createBackendScopeState, incrementBackendAllocation } from './backend.js';
 export type { BackendAggregate, BackendAtomicRecord, BackendChainRecord, BackendChainState, BackendGenesisState, BackendIdempotencyEntry, BackendIndexEntry, BackendScopeState } from './backend.js';
 export { appendChainToScope, commitAtomicToScope, commitUnitsToScope, disposeChainInScope, genesisToScope, mergeAtomicUnits, readPageFromScope } from './record-runtime.js';
