@@ -3184,7 +3184,8 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
   }
 
   async runQueuedAssistantGeneration(options: Parameters<ChatService['runAssistantGeneration']>[0], pilot?: SessionTurnWeb) {
-    if (!await pilot?.(options)) await this.runAssistantGeneration(options);
+    const outcome = pilot ? await pilot(options) : 'session_turn_pilot_disabled';
+    if (outcome === 'session_turn_pilot_disabled') await this.runAssistantGeneration(options);
   }
 
   /**

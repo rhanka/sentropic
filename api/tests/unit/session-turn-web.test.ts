@@ -43,3 +43,21 @@ it('reattaches concurrent web retries to the CLI turn and stores one final event
     await cleanupTestUser(user.id);
   }
 });
+
+it('refuses an unbound pilot job before dispatch and keeps a disabled pilot on the legacy path', async () => {
+  const [generate, execute] = [vi.fn(), vi.fn()];
+  const mesh = createSessionTurnHost(pool, async () => null, () => ({
+    limits: { deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    ports: { model: { generate }, memory: { read: async () => 'view' }, shell: { execute } },
+  }));
+  const service = new ChatService();
+  const legacy = vi.spyOn(service, 'runAssistantGeneration').mockResolvedValue(undefined);
+  const job = { userId: 'actor', sessionId: crypto.randomUUID(), assistantMessageId: crypto.randomUUID() };
+  await expect(service.runQueuedAssistantGeneration(job, createWebSessionTurn(mesh, async () => null)))
+    .rejects.toThrow('session_turn_binding_refused');
+  expect(legacy).not.toHaveBeenCalled();
+  await service.runQueuedAssistantGeneration(job, createWebSessionTurn(mesh, async () => 'session_turn_pilot_disabled'));
+  expect(legacy).toHaveBeenCalledTimes(1);
+  expect(generate).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+});
