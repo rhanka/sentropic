@@ -38,6 +38,8 @@
 
 ## Feedback Loop
 - [x] `clarification`: the conductor recorded the Disk-rule reclaim before row 14 (`.tmp/live-k5/DISK-RECLAIM.md`).
+- [x] `attention`: GUARD discriminating mutation — `generationClaims` advertising whenever a store exists (ignoring its declared qualification) fails the GUARD (`a store that declares nothing qualifies nothing`); the real code passes it.
+- [ ] `attention`: version bump `0.28.4` -> `0.28.5` follows the patch precedent of the additive storage bumps `0.28.2` and `0.28.3`; the conductor may prefer `0.29.0` under the minor-for-feature rule.
 
 ## AI Flaky tests
 - [x] No AI tests in scope.
@@ -64,9 +66,9 @@
 - [x] **Lot 3 — Leased pins**
   - [x] RED `kernel.spec.ts > a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer`.
   - [x] GREEN: pin contract over generation vectors, release, clock expiry, disposal of unpinned superseded generations.
-- [ ] **Lot 4 — Refusal guard and exports**
-  - [ ] GUARD `kernel.spec.ts > a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly`, with a discriminating mutation recorded.
-  - [ ] Export the protocol surface from `index.ts`; bump `packages/cluster-mesh/package.json` and `package-lock.json`.
+- [x] **Lot 4 — Refusal guard and exports**
+  - [x] GUARD `kernel.spec.ts > a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly`, with a discriminating mutation recorded.
+  - [x] Export the protocol surface from `index.ts`; bump `packages/cluster-mesh/package.json` and `package-lock.json`.
 - [ ] **Lot 5 — Final validation**
   - [ ] Disk preflight before the gate (class C, 20 GiB).
   - [ ] `make typecheck-cluster-mesh ENV=test-live-k5`.
