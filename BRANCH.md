@@ -92,7 +92,7 @@
   - [x] Deduplicate concurrent web stream appends by stream and mesh sequence.
   - [x] Enforce the turn allowance before each provider attempt.
   - [x] Split quota and turn-budget exhaustion into additive v1.1 refusal codes.
-  - [ ] Refuse unbound pilot jobs before dispatch.
+  - [x] Refuse unbound pilot jobs before dispatch.
   - [ ] Filter discovery by grantability and live authority.
   - [ ] Exercise real host transport and capacity release.
 

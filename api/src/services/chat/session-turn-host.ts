@@ -11,8 +11,9 @@ import { createSessionTurnClaimer } from './session-turn-claim';
 import { SessionTurnRefusal } from './session-turn-model';
 
 type WebJob = { userId: string; sessionId: string; assistantMessageId: string; signal?: AbortSignal };
-export type SessionTurnWeb = (job: WebJob) => Promise<boolean>;
-type ResolveWeb = (job: WebJob) => Promise<{ authority: SessionTurnAuthority; task: string } | null>;
+// A disabled pilot keeps the legacy generation; a pilot without a binding refuses the job before any dispatch.
+export type SessionTurnWeb = (job: WebJob) => Promise<'handled' | 'session_turn_pilot_disabled'>;
+type ResolveWeb = (job: WebJob) => Promise<{ authority: SessionTurnAuthority; task: string } | 'session_turn_pilot_disabled' | null>;
 type TurnEvent = SessionTurnEvent extends infer E ? E extends unknown ? Omit<E, 'sequence'> : never : never;
 const TERMINAL = 'session_turn_terminal';
 export function createSessionTurnHost(
@@ -114,7 +115,8 @@ export function createWebSessionTurn(
 ): SessionTurnWeb {
   return async job => {
     const bound = await resolve(job);
-    if (!bound) return false;
+    if (bound === 'session_turn_pilot_disabled') return bound;
+    if (!bound) throw new Error('session_turn_binding_refused');
     const { authority, task } = bound;
     const id = job.assistantMessageId;
     const turn = { sessionId: job.sessionId, turnId: id, workspaceId: authority.binding.workspaceId,
@@ -140,6 +142,6 @@ export function createWebSessionTurn(
     } finally {
       job.signal?.removeEventListener('abort', cancel);
     }
-    return true;
+    return 'handled';
   };
 }
