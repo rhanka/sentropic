@@ -34,10 +34,11 @@ export function createSessionTurnModel(
   return { async generate(request, signal, record) {
     // Every provider attempt, fallbacks included, is admitted against the remaining turn allowance first.
     const port = gateway.budget.port, quotes = new Map<string, RouteQuote>();
-    let committed = 0n, refused = false;
+    let committed = 0n, refused = false, allowanceRefused = false;
     const budget = { ...gateway.budget, port: Object.assign(Object.create(port) as typeof port, {
       async admit(input: Parameters<typeof port.admit>[0]) {
         const decision = await port.admit(input);
+        if (decision.kind === 'over-budget') allowanceRefused = true;
         if (decision.kind === 'admitted') quotes.set(decision.holdRef, input.quote);
         return decision;
       },
@@ -73,6 +74,9 @@ export function createSessionTurnModel(
     if (usage) record({ contextTokens: Number(usage.input_tokens), inputTokens: Number(usage.input_tokens),
       outputTokens: Number(usage.output_tokens), estimatedSpendMicros: Number(usage.cost_micro_usd) });
     if (refused) throw new SessionTurnRefusal('session_turn_budget_exhausted');
+    // An allowance refusal that left no ledger row never reached a provider: the caller's
+    // account/provider quota refused the attempt, so the turn never spent its own allowance.
+    if (allowanceRefused && !usage) throw new SessionTurnRefusal('session_turn_quota_exhausted');
     if ('error' in outcome) {
       if (outcome.error instanceof GatewayError && outcome.error.kind === 'over-budget') {
         throw new SessionTurnRefusal('session_turn_quota_exhausted');

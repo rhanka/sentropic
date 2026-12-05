@@ -11,14 +11,35 @@ import { createSessionTurnModel } from '../../src/services/chat/session-turn-mod
 
 const modelId = `session-turn-${randomUUID()}`;
 const scope = { sessionId: randomUUID(), workspaceId: ADMIN_WORKSPACE_ID, generationId: 'generation-1' };
+// The turn deadline is measured on the host's injected clock, so it never depends on how loaded the runner is.
+const TURN_DEADLINE_MS = 30_000;
 afterAll(async () => {
   await pool.query('DELETE FROM control.model_pricing WHERE id = $1', [modelId]);
   await pool.query(`DELETE FROM chat_stream_events WHERE stream_id IN (SELECT id FROM job_queue WHERE data::jsonb->>'sessionId' = $1)`, [scope.sessionId]);
   await pool.query("DELETE FROM job_queue WHERE type = 'session_turn' AND data::jsonb->>'sessionId' = $1", [scope.sessionId]);
 });
 
-it('refuses a chargeable fallback attempt that would exceed the turn allowance', async () => {
-  // Each attempt is liable for the minimum charge: the first fits the allowance, the fallback does not.
+it('reports an allowance refusal at attempt admission as quota exhaustion, not turn-budget exhaustion', async () => {
+  // The account/provider allowance refuses the attempt at admission: no hold, no ledger row, no provider
+  // call. That is the caller's quota, never the turn's own budget. The API resolves the gateway port from
+  // its installed package while the fixture port and the route flow come from the workspace source, so the
+  // refusal arrives as an over-budget error the `instanceof` branch does not claim.
+  const attempt = vi.fn(textResponse({ inputTokens: 3, outputTokens: 2 }));
+  const { planner } = quotingPlanner([jsonAttempt(attempt)]);
+  const recorder = recordingBudget();
+  const port = recorder.options.port;
+  const model = createSessionTurnModel(MODEL, { config: budgetConfig, routePlanner: planner, metering: recorder.metering,
+    budget: { ...recorder.options, port: { ...port, admit: async request => {
+      await port.admit(request);
+      return { kind: 'over-budget', resetAtMs: 0 } as const;
+    } }, defaultOutputTokens: 64 } },
+  { tenantId: 'tenant-1', principalId: 'user-1', source: 'test', correlationId: 'turn-3' }, { budgetMicros: 10 });
+  await expect(model.generate({ instructions: 'answer', task: 'task', view: 'view', tools: [] }, new AbortController().signal, vi.fn()))
+    .rejects.toMatchObject({ code: 'session_turn_quota_exhausted' });
+  expect(attempt).not.toHaveBeenCalled();
+});
+
+it('refuses a chargeable fallback attempt that would exceed the turn allowance', async () => {  // Each attempt is liable for the minimum charge: the first fits the allowance, the fallback does not.
   await pool.query(`INSERT INTO control.model_pricing (id, provider_id, model_id, input_micro_usd_per_mtok,
     output_micro_usd_per_mtok, min_charge_micro_usd, effective_from) VALUES ($1, 'openai', $1, 0, 0, 6, now() - interval '1 day')`,
   [modelId]);
@@ -49,7 +70,7 @@ it('distinguishes quota exhaustion from turn-budget exhaustion in the terminal e
     return { call: { id: 'call-1', command: 'pwd', timeoutMs: 100 } };
   });
   const host = createSessionTurnHost(pool, async () => authority, turn => ({
-    limits: { deadlineAt: Date.now() + 30_000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    limits: { deadlineAt: TURN_DEADLINE_MS, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
     ports: { model: turn.task === 'quota' ? quota : { generate: spend as never }, memory: { read: async () => 'view' },
       shell: { execute: async () => ({ stdout: '/repo', stderr: '', exitCode: 0, truncated: false }) } },
   }));
