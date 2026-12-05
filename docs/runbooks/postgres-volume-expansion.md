@@ -3,28 +3,38 @@
 ## Preflight: the ordered checklist (read this first)
 
 The branch that carries these manifests breaks a tier's CD if it is merged or
-applied before the tier is prepared. A single `deploy-preprod` run applies
-`overlays/preprod`, which contains two things the live cluster does not accept
-yet:
+applied before the tier is prepared. Applying a tier's overlay contains one
+thing the live cluster does not accept yet:
 
-- the 5Gi `volumeClaimTemplates` entry, which fails the whole `StatefulSet`
-  update when the live claim was not resized first (elsewhere in this file);
 - the `postgres-app-dbs-v1` Job, which needs `PAGES_APP_PASSWORD`,
   `PAGES_REHEARSAL_PASSWORD` and `REMOTE_APP_PASSWORD` in Secret
   `sentropic-postgres` and cannot start without them.
+
+The storage request is **not** on that list, and that is deliberate: both
+`patch-postgres-storageclass.yaml` files keep asserting `1Gi`, the value the live
+`StatefulSet` was CREATED with, so the `volumeClaimTemplates` half of the apply is
+always a no-op. The live claim `pvc/data-postgres-0` is expanded in place to 5Gi
+by this runbook, and **the live claim may therefore be larger than the template —
+that is expected and correct.** Raising the number in either patch is what stalls
+CD: `volumeClaimTemplates` is immutable, so every `kubectl apply -k` would fail
+with `updates to statefulset spec ... are forbidden` until the `StatefulSet` is
+deleted and recreated with `--cascade=orphan` (section 3).
 
 Do this, in this order, per tier — preprod first, then prod. Do not compress the
 steps and do not merge the pull request before step 3 is done on preprod.
 
 1. **Dump.** Take a fresh backup of every database and confirm the objects are
-   in the bucket:
+   in the bucket. Until the new CronJob is applied the tier still writes the
+   legacy single-object layout `pg/<ts>.sql.gz`; after it, one object per
+   database at `s3://$S3_BUCKET/<db>/<ts>.sql.gz` with a single shared timestamp:
    ```sh
    make k8s-pgbackup-now KUBECONFIG=<tier-kubeconfig> \
      K8S_NAMESPACE=<ns> ENV=test-pg-shared-preflight
    ```
-   Then list `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for `app`, `pages` and `remote`.
-   A tier that has not run the Job yet has only `app`; that is expected here and
-   is the dump to rely on if a later step goes wrong.
+   Then list the bucket: `pg/<ts>.sql.gz` before the apply, or `app/<ts>.sql.gz`
+   (plus `pages/` and `remote/` once the Job has run) after it. A tier that has
+   not run the Job yet has only `app`; that is expected here and is the dump to
+   rely on if a later step goes wrong.
 2. **Secret keys.** Add `PAGES_APP_PASSWORD`, `PAGES_REHEARSAL_PASSWORD` and
    `REMOTE_APP_PASSWORD` to the `sentropic-postgres` Secret of the tier's
    namespace. `make k8s-bundle-secret` is frozen after T3 (it exits 1 on
@@ -59,15 +69,18 @@ steps and do not merge the pull request before step 3 is done on preprod.
    only when
    `kubectl -n <ns> get pvc data-postgres-0 -o jsonpath='{.status.capacity.storage}'`
    prints `5Gi`. This is the step that must be complete on preprod before the
-   pull request is merged.
+   pull request is merged. Nothing in the repository changes: the claim grows, the
+   immutable template keeps saying `1Gi`.
 4. **Only then merge or apply the overlay.** On preprod the merge triggers CD;
-   on prod the conductor applies the overlay manually, and never from the merge.
+   on prod the conductor applies the overlay manually through `make k8s-deploy`,
+   and never from the merge.
 5. **Verify the Job and the next backup.** Wait for `job/postgres-app-dbs-v1` to
    complete, read its log, then run a backup and confirm that `app`, `pages` and
    `remote` all have an object stamped at the same timestamp.
 
-A tier whose step 3 is not done must not receive the overlay: the `StatefulSet`
-apply fails and stalls the rest of that tier's CD.
+A tier whose step 3 is not done must not receive the overlay: nothing in the
+`StatefulSet` will be rejected, but the tier would then run with a 1Gi claim and
+the application databases of step 5 have no WAL headroom.
 
 ## The claim template
 
@@ -76,19 +89,33 @@ The tenant Postgres `StatefulSet` publishes one volume claim template `data`
 OVH class `block-standard` in
 `deploy/k8s/overlays/{preprod,prod}/patch-postgres-storageclass.yaml`.
 
-Both tiers move from a 1Gi request to 5Gi. 5Gi is WAL headroom, not data: each
-database stays under 100 MB for a year, and `max_wal_size` alone is 1 GB.
+The template asserts a **1Gi** request, and both overlays keep it at 1Gi. The
+capacity move to 5Gi happens on the CLAIM, in place, never in the manifest: 5Gi
+is WAL headroom, not data (each database stays under 100 MB for a year, and
+`max_wal_size` alone is 1 GB), and `volumeClaimTemplates` is immutable on a live
+`StatefulSet`, so a template change is not something an `apply` can express.
 
-`volumeClaimTemplates` is immutable on a live `StatefulSet`, and a strategic
-merge patch has no merge key for it, so the overlay's list REPLACES the live
-list. The apply is rejected unless every value in that list already matches the
-live object, storage request included. The order below is therefore mandatory:
-resize the claim first, apply the overlay second. Applying the overlay first
-fails the whole `StatefulSet` update with `updates to statefulset spec ... are
-forbidden`, which stalls the rest of that tier's CD.
+A strategic merge patch has no merge key for `volumeClaimTemplates`, so the
+overlay's list replaces the live one. Keeping it at `1Gi` is what makes it
+converge against the live object and stay a no-op forever after, whatever the
+claim has grown to. The two values legitimately diverge: **the live claim is
+larger than the template, and that is the intended end state.**
+
+Changing the template anyway — the one thing that would need it is a new
+`storageClassName` — requires deleting the `StatefulSet` while orphaning its pod
+and claim, so nothing is destroyed:
+
+```sh
+kubectl -n <ns> delete sts postgres --cascade=orphan
+kubectl apply -k deploy/k8s/overlays/<tier>
+```
+
+`--cascade=orphan` leaves `pod/postgres-0` and `pvc/data-postgres-0` in place;
+the recreated `StatefulSet` adopts them. Without `--cascade=orphan` the pod and
+the claim are garbage-collected, which is data loss.
 
 This runbook changes a live cluster. It is operator-executed; the branch that
-introduced 5Gi deploys nothing.
+introduced this procedure deploys nothing.
 
 ## 0. Measure before you assume
 
@@ -103,11 +130,15 @@ kubectl get storageclass block-standard \
 
 `<ns>` is `sentropic-preprod` for preprod and `sentropic` for prod.
 
-- Both storage values already `5Gi` and `allowVolumeExpansion: true`: the live
-  claim was recreated larger at some point. Skip to section 3.
-- Both storage values `1Gi`: continue with section 1.
-- Template `5Gi` but claim capacity `1Gi`: the template drifted ahead of the
-  claim. Continue with section 1 and do not apply the overlay until it is done.
+- Template `1Gi`, claim capacity `5Gi`, `allowVolumeExpansion: true`: **the
+  expected state** once the expansion is done. Skip to section 3; nothing else
+  to do, and the template must stay at 1Gi.
+- Template `1Gi`, claim capacity `1Gi`: continue with section 1.
+- Template already `5Gi`: someone edited a patch. Revert the patch to `1Gi`
+  before applying anything; a `5Gi` template only converges after the
+  `--cascade=orphan` delete above, and this runbook does not need that.
+- Claim capacity larger than 5Gi: still fine, and still not a template change.
+  Leave it; the extra capacity is inert.
 
 `allowVolumeExpansion` printed above is read from the cluster, not from this
 repository: the class is cluster-owned and this branch cannot pin its value.
@@ -140,24 +171,33 @@ prerequisite, not an optional step.
 
 1. Take a dump and confirm the object exists in the bucket:
    `make k8s-pgbackup-now ENV=test-pg-shared` (preprod/prod kubeconfig as
-   usual), then list `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for every database.
+   usual), then list the bucket: `pg/<ts>.sql.gz` on a tier still carrying the
+   legacy CronJob, `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for every database on a
+   tier that already has the per-database one. `pages_rehearsal` is never
+   backed up: rebuild it from `pages` after the restore, or accept it empty.
 2. Note the live class and access modes from section 0.
-3. Scale the workload down and delete the claim together with the template:
-   - point both overlay patches at the SAME `storageClassName` the cluster
-     prints, and at `5Gi`;
+3. Scale the workload down and delete the claim:
+   - check that both overlay patches still print the SAME `storageClassName` the
+     cluster prints; the storage request stays `1Gi` in both, and is not part of
+     this procedure;
    - `kubectl -n <ns> scale sts postgres --replicas=0`;
    - `kubectl -n <ns> delete pvc data-postgres-0` (the `StatefulSet` stays;
      deleting the `StatefulSet` is not needed and would orphan the
      `Service`/`ConfigMap` wiring beyond the volume);
-   - `kubectl apply -k deploy/k8s/overlays/<tier>` — an in-place
-     `volumeClaimTemplates` change that still fails means the template never
-     converged; with the claim deleted, `kubectl apply` recreates it at 5Gi;
-   - restore every database from step 1.
+   - `kubectl apply -k deploy/k8s/overlays/<tier>` — this only re-creates the
+     objects already in the overlay; it does not create the claim, which is why
+     the pod is scaled back up next;
+   - `kubectl -n <ns> scale sts postgres --replicas=1`: the recreated pod binds a
+     NEW claim from the template, at `1Gi`;
+   - expand that fresh claim in place with section 1 (Path A), then restore every
+     database from step 1. The exact restore commands are below.
 4. Verify with section 3.
 
 The explicit `delete pvc` is what makes the data loss auditable instead of
 accidental: it is the one destructive command in this runbook, and it runs
 after the dump in step 1, never before.
+
+<!-- FINDING-6-RESTORE -->
 
 ## 3. Apply the overlay, preprod before prod
 
@@ -168,19 +208,23 @@ kubectl diff -k deploy/k8s/overlays/preprod   # volumeClaimTemplates must be abs
 kubectl apply -k deploy/k8s/overlays/preprod
 ```
 
-Then, for prod, repeat sections 0 to 3 in `sentropic`. The two tiers are
-measured and resized independently: preprod is the dress rehearsal for the
-procedure, not a prerequisite for prod's capacity.
+Then, for prod, repeat sections 0 to 3 in `sentropic`.
+The two tiers are measured and resized independently: preprod is the dress
+rehearsal for the procedure, not a prerequisite for prod's capacity.
 
 A `volumeClaimTemplates` entry still present in `kubectl diff` output means the
-live claim has not converged. Do not apply; re-read section 0.
+live template differs from the patch. Do not apply: re-read section 0. The patch
+asserts `1Gi` and `block-standard`, and a live template that says anything else
+only converges after the `--cascade=orphan` delete described under "The claim
+template".
 
 ## 4. Rollback
 
-There is no rollback to 1Gi: Kubernetes does not shrink a bound claim. If the
-overlay must be reverted for another reason, revert the storage request to the
-live claim's capacity — `kubectl` prints the rejection otherwise — and leave the
-volume at 5Gi. The extra capacity is inert and costs the block storage delta.
+There is no rollback to 1Gi for the CLAIM: Kubernetes does not shrink a bound
+claim, so leave the volume at 5Gi. The extra capacity is inert and costs the
+block storage delta. The TEMPLATE needs no rollback at all: it was never raised,
+which is the point of keeping it at 1Gi, and `kubectl apply -k` stays a no-op
+whatever the claim's capacity is.
 
 ## Related
 
