@@ -89,6 +89,26 @@ for (const tier of ['prod', 'preprod']) {
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGDATABASE'), undefined);
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGUSER').value, 'app');
   });
+  check(`${tier} app-database Job passes passwords as psql variables, never as SQL text`, () => {
+    const job = load(`/rendered/${tier}-parent.yaml`)
+      .find(o => o.kind === 'Job' && o.metadata.name.startsWith('postgres-app-dbs'));
+    assert.ok(job, 'the app-database Job must be in the overlay');
+    const script = job.spec.template.spec.containers[0].command.join('\n');
+    // A quote or a backslash in a generated password must not break the
+    // statement, so the value travels in a psql variable and :'name' does the
+    // literal quoting. Shell interpolation into a literal is the bug.
+    assert.doesNotMatch(script, /PASSWORD '\$\{/);
+    assert.match(script, /PASSWORD :'pages_pw'/);
+    assert.match(script, /PASSWORD :'pages_rehearsal_pw'/);
+    assert.match(script, /PASSWORD :'remote_pw'/);
+    for (const key of ['PAGES_APP_PASSWORD', 'PAGES_REHEARSAL_PASSWORD', 'REMOTE_APP_PASSWORD']) {
+      assert.match(script, new RegExp(`-v [a-z_]+="\\$${key}"`), `${key} must be passed with -v`);
+    }
+    // psql does not expand variables inside DO $$, so the ALTERs stay outside it.
+    assert.ok(script.indexOf("PASSWORD :'pages_pw'") > script.indexOf('$$;'));
+    // No shell interpolation remains, so the heredoc is quoted.
+    assert.match(script, /<<'SQL'/);
+  });
 }
 check('pipeline Node and shell sources pass syntax checks', () => {
   for (const file of filesUnder('deploy/ci/idp-identity-sync').filter(file => /\.(mjs|sh)$/.test(file))) {

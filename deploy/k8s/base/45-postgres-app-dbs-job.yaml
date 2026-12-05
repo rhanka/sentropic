@@ -68,11 +68,17 @@ spec:
             - -c
             - |
               set -eu
-              # Values are interpolated by the shell, never by psql, so a
-              # password cannot be re-read from a script file or psql history.
-              psql -v ON_ERROR_STOP=1 -d postgres <<SQL
+              # Passwords never reach the SQL text, so a quote or a backslash in
+              # one cannot break the statement or inject. psql reads each value
+              # from a variable and :'name' emits a correctly quoted literal.
+              # Variables are not expanded inside DO $$, which is why the ALTER
+              # statements stay outside the block, as one psql invocation.
+              psql -v ON_ERROR_STOP=1 -d postgres \
+                -v pages_pw="$PAGES_APP_PASSWORD" \
+                -v pages_rehearsal_pw="$PAGES_REHEARSAL_PASSWORD" \
+                -v remote_pw="$REMOTE_APP_PASSWORD" <<'SQL'
               -- Owners: LOGIN only. No CREATEROLE, no CREATEDB, no SUPERUSER.
-              DO \$\$
+              DO $$
               DECLARE
                 owners text[] := ARRAY['pages_app', 'pages_rehearsal', 'remote_app'];
                 owner text;
@@ -85,10 +91,10 @@ spec:
                   END IF;
                 END LOOP;
               END
-              \$\$;
-              ALTER ROLE pages_app PASSWORD '${PAGES_APP_PASSWORD}';
-              ALTER ROLE pages_rehearsal PASSWORD '${PAGES_REHEARSAL_PASSWORD}';
-              ALTER ROLE remote_app PASSWORD '${REMOTE_APP_PASSWORD}';
+              $$;
+              ALTER ROLE pages_app PASSWORD :'pages_pw';
+              ALTER ROLE pages_rehearsal PASSWORD :'pages_rehearsal_pw';
+              ALTER ROLE remote_app PASSWORD :'remote_pw';
               -- Databases: created by the bootstrap superuser, then handed to
               -- their owner. No CREATE DATABASE if it already exists, so a rerun
               -- never touches live data.
