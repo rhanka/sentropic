@@ -72,8 +72,9 @@
   - [x] `nhi.ts`: H2A NHI trust bundle parser and SPIFFE id mapping (h2a `nhi-export.ts` contract). In-memory trust root hydrated from parsed bundles, with immediate revocation.
   - [x] `h2a-mandate-verifier.ts`: trust root port, in-memory trust root with revocation, carrier reader, checks 1-4 of `S6A` §2.3.
   - [x] GREEN evidence (`make test-cluster-mesh SCOPE="tests/runtime/h2a-mandate-verifier.spec.ts" ENV=test-mem-row20`): 3 passed, no type errors (vector, golden-vector RED, refusals: forged digest or signature, unknown authority, unmet or duplicated quorum, non-member signer, expiry, fresh revocation).
-- [ ] **Lot 4 — GUARD llm-mesh invariant**
-  - [ ] `… > fast-llm and extraction calls route through llm-mesh only` with a discriminating mutation.
+- [x] **Lot 4 — GUARD llm-mesh invariant**
+  - [x] `… > fast-llm and extraction calls route through llm-mesh only` with a discriminating mutation.
+  - [x] Evidence: scoped run 4 passed; the scanner flags a synthetic `openai` / `@google/genai` import (mutation), finds no provider SDK import in `src/**` and the decision leaf re-exports only `@sentropic/llm-mesh/decision`.
 - [ ] **Lot 5 — Version**
   - [ ] Bump `0.28.4` → `0.28.5` with BR20-EX1 companions; `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-mem-row20`.
 - [ ] **Lot 6 — Gate (ENV last)**

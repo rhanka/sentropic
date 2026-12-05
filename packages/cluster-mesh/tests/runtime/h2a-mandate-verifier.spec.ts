@@ -3,7 +3,7 @@
 // `canonical.ts` (sorted-key JSON, the RFC 8785 bytes for this ASCII-only
 // vector) and signs with node:crypto Ed25519 from documented test seeds.
 import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
   createInMemoryH2AMandateTrustRoot, readH2AMandateCarrier, verifyH2AMandateCarrier, type H2AMandateTrustRootPort,
@@ -163,5 +163,28 @@ describe('h2a mandate verifier refusals', () => {
     } });
     trustRoot.revoke(spiffeId('vector:principal'), key('vector:principal').kid, 2);
     expect(await outcome({ name: 'revoked-now', meta: instance }, trustRoot, now)).toEqual({ ok: false, code: 'KEY_REVOKED' });
+  });
+});
+
+// GUARD (row 20, RED 2 relabelled): no fast-llm or extraction call site exists yet; the invariant
+// holds statically: cluster-mesh source imports no model-provider SDK, and the decision leaf
+// is exactly the @sentropic/llm-mesh/decision namespace.
+const PROVIDER_SDK = /^(openai|@anthropic-ai\/|@google\/genai|@google\/generative-ai|@mistralai\/|cohere-ai|groq-sdk|ollama)(\/|$)/;
+const providerSdkImports = (source: string): string[] =>
+  [...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)].map((m) => m[1]).filter((s) => PROVIDER_SDK.test(s));
+const sourceFiles = async (dir: URL): Promise<URL[]> => (await Promise.all((await readdir(dir, { withFileTypes: true }))
+  .map((entry) => entry.isDirectory() ? sourceFiles(new URL(`${entry.name}/`, dir))
+    : Promise.resolve(entry.name.endsWith('.ts') ? [new URL(entry.name, dir)] : [])))).flat();
+
+describe('llm-mesh port invariant', () => {
+  it('fast-llm and extraction calls route through llm-mesh only', async () => {
+    expect(providerSdkImports("import OpenAI from 'openai';\nconst g = await import('@google/genai');")).toEqual(['openai', '@google/genai']);
+    const files = await sourceFiles(new URL('../../src/', import.meta.url));
+    expect(files.length).toBeGreaterThan(100);
+    const offenders = [];
+    for (const file of files) offenders.push(...providerSdkImports(await readFile(file, 'utf8')).map((s) => `${file.pathname}: ${s}`));
+    expect(offenders).toEqual([]);
+    const leaf = await readFile(new URL('../../src/integrations/llm-mesh/decision.ts', import.meta.url), 'utf8');
+    expect([...leaf.matchAll(/^export .* from '([^']+)';$/gm)].map((m) => m[1])).toEqual(['@sentropic/llm-mesh/decision']);
   });
 });
