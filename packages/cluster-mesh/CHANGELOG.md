@@ -7,8 +7,11 @@
   service passes it the acting principal, the principal who registered the
   object's first revision, the action, the archive kind and the targets; a
   refusal is `denied` (403 at the route). Without the port nothing changes.
+  A personal archive reaches the port too, with `archiveKind: 'personal'`:
+  whether any holder may archive for themselves is host policy.
   An idempotent replay of a committed lifecycle command returns its stored
-  result before the authorship check.
+  result before the authorship check, so retrying a tombstone never reads
+  covered content; the replay changes nothing.
 - Thread and annotation listings (`by-resource`, thread comments) return
   `states`, aligned with `records`, each carrying the shared archive state.
   Personal archives never show there. `@sentropic/comments` is unchanged.
