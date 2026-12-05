@@ -8,12 +8,14 @@ import { HmacExactHeadBoundaryProvider, type ChainBoundaryProvider, type ChainBo
 import type { StorageScope } from '../../src/storage/contracts.js';
 import type { AtomicUnit, CommitReceipt } from '../../src/storage/atomic.js';
 import { appendChainToScope, disposeChainInScope } from '../../src/storage/record-runtime.js';
-import { createBackendScopeState } from '../../src/storage/backend.js';
+import { MemoryBackend, createBackendScopeState } from '../../src/storage/backend.js';
 import { validateReadPage } from '../../src/storage/readers.js';
 import { runAtomicCorpus, expectCode } from './atomic-corpus.js';
 import { grantFor } from './authority-corpus.js';
 import { runChainCorpus } from './chain-corpus.js';
 import { runReadCorpus, runReadCursorBudgetCorpus } from './read-corpus.js';
+import { beginCapturesBaseCase, staleBaseRaceCase, type GenerationFixture } from './generation-corpus.js';
+import { TestGenerationStore } from './reference-store.js';
 
 const writeGrant = (token: string) => grantFor({ token, operations: ['read', 'write', 'maintain'] });
 
@@ -1355,5 +1357,29 @@ describe('K3 runtime: storage-boundary isolation', () => {
       { maxRecords: 10, maxEncodedBytes: 1 },
     );
     expect(validity.ok).toBe(true);
+  });
+});
+
+const generationFixture = (qualified?: readonly string[]): GenerationFixture & { readonly bound: ScopedRuntime } => {
+  let now = Date.parse('2026-12-01T00:00:00.000Z');
+  const store = new TestGenerationStore(qualified);
+  const kernel = createKernel({ moduleId: 'engram-live', backend: new MemoryBackend(undefined, store), now: () => new Date(now).toISOString() });
+  const bound = kernel.bindNew(grantFor({ token: `token-k5-${Math.random().toString(36).slice(2)}`, moduleId: 'engram-live', operations: ['read', 'write', 'publish', 'maintain'] }));
+  return {
+    bound,
+    capability: (profile) => bound.capability(profile),
+    open: () => bound.generations(),
+    advance: (ms) => { now += ms; },
+    failNextCommit: () => store.failNextCommit(),
+  };
+};
+
+describe('K5 kernel generation protocol (shared generation corpus)', () => {
+  it('begin captures generation and pointer version and the caller cannot refresh the base', async () => {
+    await beginCapturesBaseCase(generationFixture());
+  });
+
+  it('hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations', async () => {
+    await staleBaseRaceCase(generationFixture());
   });
 });
