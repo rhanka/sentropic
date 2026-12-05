@@ -24,6 +24,7 @@ resources:
 # operator-authored per ns (D6), not here.
 patches:
   - path: patch-artifact-content-config.yaml
+  - path: patch-cpu-requests.yaml
   - path: patch-artifact-content-deployment.yaml
   - path: patch-api-config.yaml
   - path: patch-auth-idp-config.yaml

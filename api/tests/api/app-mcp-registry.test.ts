@@ -18,7 +18,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: '83dd0a2c6381363e87e53e556a462dd3e65256dd488fca277d313d9843259ef7' },
+      'sentropic.artifacts': { manifestDigest: '9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7' },
     } };
 }
 
@@ -81,6 +81,8 @@ describe('app MCP registry compilation', () => {
       .toBe('b7d6d576986acc1256b6b23c988f70d5496eb9e93b7cb697cc37649b8bea5262');
     expect(computeManifestDigest({ ...manifest, version: '0.2.29' }))
       .toBe('83dd0a2c6381363e87e53e556a462dd3e65256dd488fca277d313d9843259ef7');
+    expect(computeManifestDigest({ ...manifest, version: '0.2.30' }))
+      .toBe('9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7');
     const result = await compileAppMcpRegistry(input);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
