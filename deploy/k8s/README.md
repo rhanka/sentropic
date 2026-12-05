@@ -357,7 +357,41 @@ T3 and exits 1, and regenerating would also replace `POSTGRES_PASSWORD`. Merge
 the three keys into the existing object instead — the exact commands are step 2
 of `docs/runbooks/postgres-volume-expansion.md`. The three roles are created
 without a password and then set with `ALTER ROLE … PASSWORD`, so a missing key
-fails the Job at start-up instead of leaving a passwordless `LOGIN` role behind.
+fails the Job at start-up instead of leaving a passwordless `LOGIN` role behind,
+and an empty value is refused the same way (the script reads each password with
+`\getenv` and aborts if it is empty).
+
+### Consumer DSN Secrets (`DATABASE_URL`)
+
+A consuming application never mounts `sentropic-postgres`: that Secret is
+server-side bootstrap only. Each consumer gets its OWN Secret, holding a full DSN
+under the single key `DATABASE_URL`:
+
+| Secret                | Database          | Role              |
+| --------------------- | ----------------- | ----------------- |
+| `pages-pg-rehearsal`  | `pages_rehearsal` | `pages_rehearsal` |
+| `pages-pg-app`        | `pages`           | `pages_app`       |
+
+```text
+postgres://<role>:<password>@postgres.<ns>.svc:5432/<database>
+```
+
+No `sslmode`: traffic stays inside the cluster on the pod network and never
+leaves it (the public edge terminates TLS at Traefik).
+
+`remote-pg-app` is deliberately NOT minted yet. Remote needs the role split from
+its host design first — a non-owner runtime role, a migration role, a separate
+audit owner and a writer — and its DSN must never be the owner role's for good,
+so `remote` has an owner role and no consumer DSN until that split lands.
+
+Minting and rotation are two halves of one operation, done in the same window by
+the operator: update the password in `sentropic-postgres`, re-run the role
+password step (the Job, or `ALTER ROLE` by hand), then update the consumer
+Secret's `DATABASE_URL`. Between the halves the consumer still presents the old
+password and fails once the role has the new one. The exact idempotent commands
+(no password ever printed) are step 3 of
+`docs/runbooks/postgres-volume-expansion.md`; the documented copy of each
+password lives in the sentropic `.env`, by name only.
 
 ### Running it
 

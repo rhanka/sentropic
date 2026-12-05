@@ -4,12 +4,16 @@
 
 The branch that carries these manifests breaks a tier's CD if it is merged or
 applied before the tier is prepared. A single `deploy-preprod` run applies
-`overlays/preprod-a4`, which contains one thing the live cluster does not accept
-yet:
+`overlays/preprod-a4`, which carries two things the live cluster is not prepared
+for:
 
 - the `postgres-app-dbs-v1` Job, which needs `PAGES_APP_PASSWORD`,
   `PAGES_REHEARSAL_PASSWORD` and `REMOTE_APP_PASSWORD` in Secret
   `sentropic-postgres` and cannot start without them.
+- the per-consumer DSN Secrets of step 3 (`pages-pg-rehearsal`, `pages-pg-app`),
+  which consuming deployments mount as `DATABASE_URL`. They are new objects, so
+  nothing is rejected: the consuming deployments simply cannot connect until
+  step 3 has run.
 
 The storage request is **not** on that list, and that is deliberate: both
 `patch-postgres-storageclass.yaml` files keep asserting `1Gi`, the value the live
@@ -77,23 +81,77 @@ steps and do not merge the pull request before step 3 is done on preprod.
    The Job reads the three keys by name; no value belongs in git. A missing key
    fails the Job at start-up, which is the intended behaviour — a role is never
    left passwordless.
-3. **Resize the live claim to 5Gi and verify.** Sections 0 to 2 below, ending
+3. **Application-database DSNs.** After the Secret merge (before step 4, and
+   remembering that `pages_app` does not exist yet at that point) mint ONE Secret
+   per consuming application, each holding a full DSN under the key
+   `DATABASE_URL`. The role names only become REAL when the Job of step 5 runs:
+   the DSNs are minted early because the consuming deployments are wired to them,
+   and the passwords MUST be the same values already merged into
+   `sentropic-postgres` in step 2.
+
+   # sslmode: no TLS between pods, and the platform bounce via Traefik gets
+   # encrypted at the edge.
+   ```sh
+   set -euo pipefail
+   KUBECONFIG=${KUBECONFIG:?set KUBECONFIG to the tier kubeconfig}
+   K8S_NAMESPACE=${K8S_NAMESPACE:?set K8S_NAMESPACE to sentropic-preprod or sentropic}
+   export KUBECONFIG
+
+   # The DSN for one consumer: minted from the value already in
+   # sentropic-postgres, never typed by hand and never regenerated here.
+   mint() {   # mint <secret-name> <database> <role> <password-key>
+     local name=$1 db=$2 role=$3 key=$4 pw
+     pw=$(kubectl -n "$K8S_NAMESPACE" get secret sentropic-postgres \
+            -o jsonpath="{.data.${key}}" | base64 -d)
+     [ -n "$pw" ] || { echo "refusing: ${key} missing or empty in sentropic-postgres" >&2; return 1; }
+     # create secret generic is idempotent through --dry-run | apply, and the
+     # DSN never goes to stdout, to a file, or to the shell history.
+     kubectl -n "$K8S_NAMESPACE" create secret generic "$name" \
+       --from-file=DATABASE_URL=<(printf 'postgres://%s:%s@postgres.%s.svc:5432/%s\n' \
+         "$role" "$pw" "$K8S_NAMESPACE" "$db") \
+       --dry-run=client -o yaml | kubectl apply -f -
+     # Prove the key exists without printing its value.
+     test -n "$(kubectl -n "$K8S_NAMESPACE" get secret "$name" -o jsonpath='{.data.DATABASE_URL}')" \
+       && echo "$name: DATABASE_URL present"
+   }
+
+   mint pages-pg-rehearsal pages_rehearsal pages_rehearsal PAGES_REHEARSAL_PASSWORD
+   mint pages-pg-app       pages           pages_app       PAGES_APP_PASSWORD
+   ```
+   Both DSNs point at the shared tenant instance
+   (`postgres.<ns>.svc:5432`), NOT at a `sentropic-postgres`-named host: consumers
+   never reference `sentropic-postgres`, which stays server-side bootstrap only.
+
+   **`remote-pg-app` is deliberately NOT minted.** Remote needs the role split
+   from its host design first — a non-owner runtime role, a migration role, a
+   separate audit owner and a writer — and its DSN must never be the owner
+   role's for good. Until that split lands, `remote` has an owner role
+   (`remote_app`) and no consumer DSN.
+
+   **Rotation happens in ONE window, in one place.** The operator updates the
+   value in `sentropic-postgres`, re-runs the role password step (the
+   `postgres-app-dbs` Job, or `ALTER ROLE` by hand on the running instance), and
+   updates the consumer Secret `DATABASE_URL` in the same window: between the two
+   halves, the consumer authenticates with the old value and fails once the role
+   has the new one. The documented copy of each password lives in the sentropic
+   `.env`, referenced by name only — never in git, never in this runbook.
+4. **Resize the live claim to 5Gi and verify.** Sections 0 to 2 below, ending
    only when
    `kubectl -n <ns> get pvc data-postgres-0 -o jsonpath='{.status.capacity.storage}'`
    prints `5Gi`. This is the step that must be complete on preprod before the
    pull request is merged. Nothing in the repository changes: the claim grows, the
    immutable template keeps saying `1Gi`.
-4. **Only then merge or apply the overlay.** On preprod the merge triggers CD
+5. **Only then merge or apply the overlay.** On preprod the merge triggers CD
    (`make k8s-deploy-preprod`, which applies `overlays/preprod-a4`); on prod the
    conductor applies `overlays/prod-a4` manually through `make k8s-deploy`, and
    never from the merge.
-5. **Verify the Job and the next backup.** Wait for `job/postgres-app-dbs-v1` to
+6. **Verify the Job and the next backup.** Wait for `job/postgres-app-dbs-v1` to
    complete, read its log, then run a backup and confirm that `app`, `pages` and
    `remote` all have an object stamped at the same timestamp.
 
-A tier whose step 3 is not done must not receive the overlay: nothing in the
+A tier whose step 4 is not done must not receive the overlay: nothing in the
 `StatefulSet` will be rejected, but the tier would then run with a 1Gi claim and
-the application databases of step 5 have no WAL headroom.
+the application databases of step 6 have no WAL headroom.
 
 ## The claim template
 
