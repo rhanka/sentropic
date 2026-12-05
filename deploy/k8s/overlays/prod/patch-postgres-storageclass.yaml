@@ -26,19 +26,24 @@
 # RESIDUAL RISK -- the server-side dry-run in Lot 2 is MANDATORY, not a formality.
 # `volumeClaimTemplates` has no patch merge key, so this strategic merge REPLACES
 # the whole list. It therefore asserts three values at once: storageClassName,
-# accessModes and the 5Gi request. If the LIVE prod template differs on ANY of the
+# accessModes and the 1Gi request. If the LIVE prod template differs on ANY of the
 # three -- e.g. the volume was recreated larger during the OVH move -- the apply is
 # still rejected with the same "forbidden" error and this patch is a no-op. Confirm
 # the live template with `get sts postgres -o jsonpath='{.spec.volumeClaimTemplates}'`
 # BEFORE relying on it.
 #
-# 5Gi request (BR pg-shared), as in preprod: the request must match the live
-# claim's capacity, so the operator resizes `data-postgres-0` FIRST
-# (docs/runbooks/postgres-volume-expansion.md, sections 0 to 2) and only then is
-# this overlay applied; its 5Gi diff is then a no-op. Nothing was measured on
-# the live prod cluster while writing this patch, so section 0 decides between
-# the in-place expansion and the documented recreate -- and it decides it for
-# prod separately from preprod.
+# Storage request (BR pg-shared): 1Gi, the value the StatefulSet was CREATED with,
+# not the capacity the claim has since grown to. The operator expands the live
+# claim `pvc/data-postgres-0` IN PLACE to 5Gi
+# (docs/runbooks/postgres-volume-expansion.md, section 1); Kubernetes then forbids
+# any change to the template, so this overlay deliberately keeps asserting 1Gi and
+# stays a no-op. THE LIVE CLAIM MAY BE LARGER THAN THIS TEMPLATE, which is expected
+# and correct. Raising the number here makes every `kubectl apply -k` fail with
+# "updates to statefulset spec ... are forbidden", stalling the prod apply; changing
+# the template on a live cluster needs
+#   kubectl -n sentropic delete sts postgres --cascade=orphan
+# first, so pod/postgres-0 and pvc/data-postgres-0 survive the delete. Section 0 of
+# the runbook measures the live pair, one tier at a time.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -51,5 +56,5 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
-            storage: 5Gi
+            storage: 1Gi
         storageClassName: block-standard
