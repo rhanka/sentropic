@@ -64,13 +64,19 @@ rollback and credential rotation are documented in
 - `70-pgbackup-cronjob.yaml` — nightly `pg_dump` CronJob uploading one gzip per
   database to `s3://$S3_BUCKET/<db>/<ts>.sql.gz` (see "Postgres backup" below).
 - `20-postgres.yaml` — Postgres 17 StatefulSet + headless Service + one volume
-  claim template (`data`, 5Gi in both tiers, `block-standard` pinned by each
-  overlay) + ConfigMap (`POSTGRES_DB`, `POSTGRES_USER`). The resize procedure is
+  claim template (`data`, 1Gi in the base, `block-standard` pinned by each
+  overlay) + ConfigMap (`POSTGRES_DB`, `POSTGRES_USER`). The template stays at
+  1Gi because it is immutable: the operator expands the LIVE claim in place
+  (`pvc/data-postgres-0`), so the live claim may be larger than the template.
+  The resize procedure is
   [the volume expansion runbook](../../../docs/runbooks/postgres-volume-expansion.md).
 - `45-postgres-app-dbs-job.yaml` — one-shot, idempotent Job creating the `pages`,
   `pages_rehearsal` and `remote` databases and their owner roles (see
-  "Application databases" below). Not applied by the overlay: the conductor
-  applies it explicitly and waits for completion.
+  "Application databases" below). It IS part of the base kustomization, so every
+  `kubectl apply -k deploy/k8s/overlays/<tier>-a4` carries it. It has no
+  `ttlSecondsAfterFinished`: a completed Job stays, so the next apply is a no-op
+  instead of re-running the SQL. It can also be applied on its own and waited on
+  explicitly (same file, same effect).
 - `30-api.yaml` — `sentropic-api` public GHCR image + ClusterIP
   Service (port 8787) + non-secret ConfigMap. The ConfigMap sets
   `NODE_OPTIONS=--dns-result-order=ipv4first` so Node prefers IPv4 where its
