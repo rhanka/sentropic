@@ -1,17 +1,17 @@
 # Feature: host the Pages v1 and remote databases on the tenant PostgreSQL instance
 
 ## Objective
-- [ ] Raise the postgres volume to 5Gi in preprod then prod, with the operator runbook for an immutable claim template.
-- [ ] Add a one-shot, idempotent Job that creates the `pages`, `pages_rehearsal` and `remote` databases with their owner roles and locked-down ACLs.
-- [ ] Dump `app`, `pages` and `remote` in the nightly backup, each into its own `<db>/<ts>.sql.gz` object.
+- [x] Raise the postgres volume to 5Gi in preprod then prod, with the operator runbook for an immutable claim template.
+- [x] Add a one-shot, idempotent Job that creates the `pages`, `pages_rehearsal` and `remote` databases with their owner roles and locked-down ACLs.
+- [x] Dump `app`, `pages` and `remote` in the nightly backup, each into its own `<db>/<ts>.sql.gz` object.
 
 ## Scope / Guardrails
-- [ ] Work only in the `tmp/pg-shared` worktree on `feat/preprod-pg-shared-app-dbs`; pass `ENV=test-pg-shared` as the last Make argument.
-- [ ] Never deploy, never touch the cluster, never `kubectl` against a cluster; render and gate only.
-- [ ] Never commit credential material: the Job reads every password from a Secret by name.
-- [ ] Keep the change minimal and replaceable: the target is a database namespace per environment, administered by the platform package.
-- [ ] No migration in `api/drizzle/*.sql`; the application schemas are out of scope.
-- [ ] All new text in English.
+- [x] Work only in the `tmp/pg-shared` worktree on `feat/preprod-pg-shared-app-dbs`; pass `ENV=test-pg-shared` as the last Make argument.
+- [x] Never deploy, never touch the cluster, never `kubectl` against a cluster; render and gate only.
+- [x] Never commit credential material: the Job reads every password from a Secret by name.
+- [x] Keep the change minimal and replaceable: the target is a database namespace per environment, administered by the platform package.
+- [x] No migration in `api/drizzle/*.sql`; the application schemas are out of scope.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -64,7 +64,7 @@
   - [x] Inventory the gates that render the overlays and pin the job shape.
   - [x] Confirm command style: `make ... ENV=test-pg-shared` with `ENV` last.
 
-- [ ] **Lot 1 — Volume (preprod, then prod)**
+- [x] **Lot 1 — Volume (preprod, then prod)**
   - [x] Patch `overlays/preprod/patch-postgres-storageclass.yaml` to 5Gi.
   - [x] Commit the preprod overlay with the operator runbook `docs/runbooks/postgres-volume-expansion.md`.
   - [x] Patch `overlays/prod/patch-postgres-storageclass.yaml` to 5Gi.
@@ -89,6 +89,6 @@
   - [x] `make check-image-registry ENV=test-pg-shared` — exit 0, and an explicit `kustomize` render of both overlays.
   - [x] `make scope-check ENV=test-pg-shared` before each commit.
 
-- [ ] **Lot N — Final validation**
-  - [ ] Open the pull request with this file as the body; do not merge.
+- [x] **Lot N — Final validation**
+  - [x] Open the pull request with this file as the body; do not merge.
   - [ ] Commit the removal of `BRANCH.md` before review, as the merge checklist requires.
