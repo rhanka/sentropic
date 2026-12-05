@@ -10,7 +10,7 @@ it('offers only bash with the current Engram view and returns a direct answer', 
   const answer = await runSessionTurn('Where is the answer?', {
     model: { generate }, memory: { read: async () => 'Current Engram view' },
     shell: { execute }, events: { emit },
-  }, signal, { deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 1 });
+  }, signal, { deadlineAt: 1000, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 1 });
 
   expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     task: 'Where is the answer?', view: 'Current Engram view',

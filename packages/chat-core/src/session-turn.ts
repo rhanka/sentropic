@@ -39,9 +39,10 @@ const instructions = 'Read the snapshot at /repo and write temporary files under
 export async function runSessionTurn(
   task: string, ports: SessionTurnPorts, signal: AbortSignal, limits: SessionTurnRunLimits,
 ): Promise<string | undefined> {
-  const meter = createSessionTurnMeter(limits.budgetMicros);
+  const now = limits.now ?? Date.now;
+  const meter = createSessionTurnMeter(limits.budgetMicros, now);
   const answer = await generate(task, ports, signal, limits, meter).catch(error => {
-    if (signal.aborted || Date.now() >= limits.deadlineAt) return undefined;
+    if (signal.aborted || now() >= limits.deadlineAt) return undefined;
     throw error;
   });
   const reason = signal.aborted ? 'cancelled' : answer === undefined ? 'exhausted' : 'final';
@@ -51,12 +52,13 @@ export async function runSessionTurn(
 
 async function generate(task: string, ports: SessionTurnPorts, signal: AbortSignal,
   limits: SessionTurnLimits, meter: ReturnType<typeof createSessionTurnMeter>): Promise<string | undefined> {
+  const now = limits.now ?? Date.now;
   let toolResult: SessionTurnToolResult | undefined;
-  while (Date.now() < limits.deadlineAt && meter.read().remainingBudgetMicros > 0) {
+  while (now() < limits.deadlineAt && meter.read().remainingBudgetMicros > 0) {
     signal.throwIfAborted();
     const view = await ports.memory.read(signal);
     signal.throwIfAborted();
-    if (Date.now() >= limits.deadlineAt) return;
+    if (now() >= limits.deadlineAt) return;
     const reply = await ports.model.generate({
       instructions, task, view, toolResult,
       tools: [{ name: 'bash', inputSchema: {
@@ -65,7 +67,7 @@ async function generate(task: string, ports: SessionTurnPorts, signal: AbortSign
       } }],
     }, signal, meter.record);
     signal.throwIfAborted();
-    if ('exhausted' in reply || Date.now() >= limits.deadlineAt) return;
+    if ('exhausted' in reply || now() >= limits.deadlineAt) return;
     if ('answer' in reply) return reply.answer;
     toolResult = await executeSessionTurnShell(reply.call, ports.shell, limits, signal);
     await ports.events.emit({ type: 'shell', result: toolResult, meter: meter.read() });

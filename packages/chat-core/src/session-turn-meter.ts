@@ -7,8 +7,8 @@ export interface SessionTurnUsage {
 
 export type SessionTurnMeter = SessionTurnUsage & { elapsedMs: number; remainingBudgetMicros: number };
 
-export function createSessionTurnMeter(budgetMicros: number) {
-  const started = Date.now();
+export function createSessionTurnMeter(budgetMicros: number, now: () => number = Date.now) {
+  const started = now();
   const usage: SessionTurnUsage = { contextTokens: 0, inputTokens: 0, outputTokens: 0, estimatedSpendMicros: 0 };
   return {
     record(next: SessionTurnUsage) {
@@ -18,7 +18,7 @@ export function createSessionTurnMeter(budgetMicros: number) {
       usage.outputTokens += next.outputTokens;
       usage.estimatedSpendMicros += next.estimatedSpendMicros;
     },
-    read: (): SessionTurnMeter => ({ ...usage, elapsedMs: Math.max(0, Date.now() - started),
+    read: (): SessionTurnMeter => ({ ...usage, elapsedMs: Math.max(0, now() - started),
       remainingBudgetMicros: Math.max(0, budgetMicros - usage.estimatedSpendMicros) }),
   };
 }
