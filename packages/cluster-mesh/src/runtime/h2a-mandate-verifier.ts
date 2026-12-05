@@ -84,6 +84,8 @@ const MANDATE_ISSUER_ROLES = ['PRINCIPAL', 'EXECUTIF'];
 const H2A_ENVELOPE_TYPES = ['register', 'propose', 'accept', 'reject', 'counter', 'withdraw', 'event', 'escalate'];
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
+/** The carrier is transported as UTF-8 bytes: invalid sequences are refused, never decoded with U+FFFD. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -104,9 +106,10 @@ export function readH2AMandateCarrier(input: { readonly meta?: unknown; readonly
     return refuse('INVALID_CARRIER', 'header is not base64url within 8 KiB');
   }
   const bytes = Buffer.from(header, 'base64url');
-  const text = bytes.toString('utf8');
   let parsed: unknown;
+  let text: string;
   try {
+    text = UTF8.decode(bytes);
     if (bytes.toString('base64url') !== header) throw new Error('non-canonical base64url');
     parsed = JSON.parse(text);
     if (canonicalizeMemoryJcs(parsed) !== text) throw new Error('header bytes are not JCS');
