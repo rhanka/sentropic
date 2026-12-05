@@ -14,7 +14,7 @@ import { runAtomicCorpus, expectCode } from './atomic-corpus.js';
 import { grantFor } from './authority-corpus.js';
 import { runChainCorpus } from './chain-corpus.js';
 import { runReadCorpus, runReadCursorBudgetCorpus } from './read-corpus.js';
-import { beginCapturesBaseCase, sealPublishAtomicCase, staleBaseRaceCase, type GenerationFixture } from './generation-corpus.js';
+import { beginCapturesBaseCase, leasedPinCase, sealPublishAtomicCase, staleBaseRaceCase, type GenerationFixture } from './generation-corpus.js';
 import { TestGenerationStore } from './reference-store.js';
 
 const writeGrant = (token: string) => grantFor({ token, operations: ['read', 'write', 'maintain'] });
@@ -1385,5 +1385,9 @@ describe('K5 kernel generation protocol (shared generation corpus)', () => {
 
   it('sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically', async () => {
     await sealPublishAtomicCase(generationFixture());
+  });
+
+  it('a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer', async () => {
+    await leasedPinCase(generationFixture());
   });
 });

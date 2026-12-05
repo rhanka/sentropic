@@ -9,6 +9,7 @@ export interface GenerationBaseShape { readonly generation: string | null; reado
 export interface GenerationHandleShape { readonly view: string; readonly generation: string; readonly base: GenerationBaseShape }
 export interface GenerationInputShape { readonly records?: Readonly<Record<string, string>>; readonly projections?: Readonly<Record<string, string>> }
 export interface GenerationReceiptShape { readonly receipt: string; readonly view: string; readonly generation: string; readonly pointerVersion: number }
+export interface GenerationPinShape { readonly pin: string; readonly generations: Readonly<Record<string, string | null>>; readonly expiresAt: string }
 
 export interface GenerationTarget {
   begin(view: string): Awaitable<GenerationHandleShape>;
@@ -23,6 +24,10 @@ export interface GenerationTarget {
   readProjection(view: string, key: string): Awaitable<string | null>;
   receipt(view: string, generation: string): Awaitable<GenerationReceiptShape | null>;
   journal(view: string): Awaitable<readonly { readonly generation: string; readonly pointerVersion: number; readonly receipt: string }[]>;
+  pin(views: readonly string[], ttlMs: number): Awaitable<GenerationPinShape>;
+  readPinned(pin: GenerationPinShape, view: string, key: string): Awaitable<string | null>;
+  release(pin: GenerationPinShape): Awaitable<void>;
+  dispose(view: string): Awaitable<readonly string[]>;
 }
 
 export interface GenerationFixture {
@@ -134,4 +139,38 @@ export const sealPublishAtomicCase = async (f: GenerationFixture): Promise<void>
     journal: [`1:${g0.generation}:${g0Receipt?.receipt}`, `2:${next.generation}:${receipt.receipt}`],
   }, 'publication changes pointer, metadata, projections, receipt and journal together');
   assert.equal(await g.state('view-s', g0.generation), 'superseded');
+};
+
+export const leasedPinCase = async (f: GenerationFixture): Promise<void> => {
+  f.capability('leased-snapshots-v1');
+  const g = f.open();
+  const g0 = await publishNew(g, 'view-p', { 'ref:main': 'c0' }, 'G0');
+  await publishNew(g, 'view-q', { 'ref:dev': 'd0' }, 'Q0');
+  const historical = await g.begin('view-p');
+  await g.stage(historical, { records: { 'commit:old': 'h' } });
+  await sealAll(g, historical);
+  const pin = await g.pin(['view-p', 'view-q'], 60_000);
+  assert.equal(pin.generations['view-p'], g0.generation, 'the pin captures the generation vector');
+  assert.ok(Object.isFrozen(pin) && Object.isFrozen(pin.generations), 'the pin is immutable');
+  const g1 = await publishNew(g, 'view-p', { 'ref:main': 'c1' }, 'G1');
+  assert.equal(await g.state('view-p', g0.generation), 'superseded');
+  assert.equal(await g.readRecord('view-p', 'ref:main'), 'c1');
+  assert.equal(await g.readPinned(pin, 'view-p', 'ref:main'), 'c0', 'the retained superseded generation stays readable');
+  assert.equal(await g.readPinned(pin, 'view-q', 'ref:dev'), 'd0');
+  assert.deepEqual([...(await g.dispose('view-p'))], [], 'a pinned generation is not disposed');
+  await expectCode(() => g.publish(historical, { metadata: 'H' }), 'cas-conflict', 'a pin never extends a writer based on G0');
+  await expectCode(() => g.stage(g0, { records: { x: 'y' } }), 'invalid-command', 'a pinned superseded generation takes no input');
+  const current = await g.pin(['view-p'], 60_000);
+  assert.equal(current.generations['view-p'], g1.generation, 'a new pin captures the current generation, never the superseded one');
+  f.advance(60_000);
+  await expectCode(() => g.readPinned(pin, 'view-p', 'ref:main'), 'denied', 'an expired pin is neither readable nor renewed');
+  assert.deepEqual([...(await g.dispose('view-p'))], [g0.generation], 'expiry lets the superseded generation be disposed');
+  const held = await g.pin(['view-p'], 60_000);
+  await publishNew(g, 'view-p', { 'ref:main': 'c2' }, 'G2');
+  assert.equal(await g.readPinned(held, 'view-p', 'ref:main'), 'c1', 'the pin holds G1 after G2 publishes');
+  assert.deepEqual([...(await g.dispose('view-p'))], [], 'the held generation is retained');
+  await g.release(held);
+  await expectCode(() => g.readPinned(held, 'view-p', 'ref:main'), 'denied', 'a released pin is not readable');
+  assert.deepEqual([...(await g.dispose('view-p'))], [g1.generation], 'release lets the superseded generation be disposed');
+  assert.equal(await g.readRecord('view-p', 'ref:main'), 'c2');
 };
