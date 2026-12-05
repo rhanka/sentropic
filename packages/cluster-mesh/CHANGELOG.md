@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.3
+
+- Workspace store V1: `@sentropic/cluster-mesh/workspace-store` exposes the
+  key, receipt and broker ports for h2a, and the `workspace-store` provider
+  loads through `loadWorkspaceStore(modules)` from
+  `@sentropic/cluster-mesh/loaders/workspace-store` (range `>=0.29.1`).
+- The local broker builds immutable trees without lifecycle scripts, fences
+  leases and views with the durable lane generation, attaches and materializes
+  lane `node_modules` views under a journaled switch, and collects only
+  journaled staging and retired directories.
+- `scripts/workspace-store-inventory.mjs` sizes the lane dependency inventory.
+
 ## 0.29.2
 
 - Git-live row 14 (K5): `storage/generations` adds the kernel generation
