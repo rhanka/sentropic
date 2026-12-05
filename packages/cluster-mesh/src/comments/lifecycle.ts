@@ -65,8 +65,11 @@ export const executeCommentsLifecycle = async (
       throw new CanonicalCommandError('idempotency-conflict', 'Lifecycle command identity changed');
     // A replay replays one actor's committed command: another holder presenting
     // the same body would otherwise receive a result it could never have authored.
+    // The answer is already committed in the index, so it outlives the command's
+    // own tombstone: reading it must not walk the coverage the tombstone just
+    // sealed, or the replay of a tombstone would be denied by its own barrier.
     const committed = await readCommentsPgRecord(
-      context,
+      { ...context, coverageRoot: null },
       { kind: 'lifecycle-events', objectKind: request.objectKind, objectId: request.objectId },
       previousCommand.resultHash!,
     );
