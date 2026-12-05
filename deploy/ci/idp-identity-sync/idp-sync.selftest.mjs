@@ -222,11 +222,11 @@ for (const tier of ['prod', 'preprod']) {
     assert.doesNotMatch(script, /-v [a-z_]+="\$[A-Z_]+"/, 'a password must never be a psql -v argument');
     for (const [variable, psqlVar] of [['PAGES_APP_PASSWORD', 'pages_pw'],
       ['PAGES_REHEARSAL_PASSWORD', 'pages_rehearsal_pw'], ['REMOTE_APP_PASSWORD', 'remote_pw']]) {
-      assert.match(script, new RegExp(`\\\\set ${psqlVar} ''`), `${variable} needs a \`\\set\` default`);
+      assert.match(script, new RegExp(`\\\\set ${psqlVar} ''`), `${variable} needs a \\set default`);
       assert.match(script, new RegExp(`\\\\getenv ${psqlVar} ${variable}`), `${variable} must be read with \\getenv`);
       // Empty string in the Secret is not absent: without the length guard the
       // Job would run ALTER ROLE ... PASSWORD '' and hand out a blank login.
-      assert.match(script, new RegExp(`length\\\\(:'${psqlVar}'\\\\) > 0`), `${variable} must be refused when empty`);
+      assert.match(script, new RegExp(`length\\(:'${psqlVar}'\\) > 0`), `${variable} must be refused when empty`);
     }
     // Roles and their passwords are one transaction; a half-applied run would
     // leave a LOGIN role behind with the previous password.
