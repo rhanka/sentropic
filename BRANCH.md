@@ -61,3 +61,5 @@
 - [x] **Review S2/S3 fixes round 4**
   - [x] Journal a random retirement name before the switch and preserve empty replacements outside that name on recovery.
   - [x] Refuse a switch journal without a retirement name, with no legacy collection or renaming.
+- [x] **Release**
+  - [x] Merge `origin/main`, bump cluster-mesh to 0.29.1 with the workspace store CHANGELOG entry and selected fixture pin.
