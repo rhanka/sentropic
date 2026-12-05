@@ -7,6 +7,8 @@ import { createSessionTurnHost } from '../../src/services/chat/session-turn-host
 
 const pools = Array.from({ length: 2 }, () => new Pool({ connectionString: process.env.DATABASE_URL, max: 1 }));
 const scope = { sessionId: randomUUID(), workspaceId: ADMIN_WORKSPACE_ID, generationId: 'generation-1' };
+// The turn deadline is measured on the host's injected clock, so it never depends on how loaded the runner is.
+const TURN_DEADLINE_MS = 30_000;
 const authority = {
   tenantId: 'tenant-1',
   context: { generationId: scope.generationId, principal: { principalId: 'actor-1' }, workspace: scope },
@@ -59,7 +61,7 @@ it.each(['accepted', 'retryable'] as const)('reconciles an uncertain dispatch as
 it('refuses submit, stream and cancel after a generation cutover', async () => {
   const turn = request('generation-owned', 'read the fixture');
   const host = createSessionTurnHost(pools[0]!, async () => authority, () => ({
-    limits: { deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    limits: { deadlineAt: TURN_DEADLINE_MS, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
     ports: { model: { generate: async () => ({ answer: 'answer' }) }, memory: { read: async () => 'view' },
       shell: { execute: vi.fn() } },
   }));
@@ -86,7 +88,7 @@ it('refuses submit, stream and cancel after a generation cutover', async () => {
 
 const host = (index: number, generate: (request: { task: string }, signal: AbortSignal) => Promise<unknown>) =>
   createSessionTurnHost(pools[index]!, async () => authority, () => ({
-    limits: { deadlineAt: Date.now() + 30_000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    limits: { deadlineAt: TURN_DEADLINE_MS, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
     ports: { model: { generate: generate as never }, memory: { read: async () => 'view' },
       shell: { execute: async () => ({ stdout: '/repo', stderr: '', exitCode: 0, truncated: false }) } },
   }));

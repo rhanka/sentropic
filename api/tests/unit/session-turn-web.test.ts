@@ -6,6 +6,9 @@ import { ChatService } from '../../src/services/chat-service';
 import { createSessionTurnHost, createWebSessionTurn } from '../../src/services/chat/session-turn-host';
 import { cleanupTestUser, createTestUser } from '../utils/auth-helper';
 
+// The turn deadline is measured on the host's injected clock, so it never depends on how loaded the runner is.
+const TURN_DEADLINE_MS = 30_000;
+
 it('reattaches concurrent web retries to the CLI turn and stores one final event', async () => {
   const scope = { sessionId: crypto.randomUUID(), workspaceId: ADMIN_WORKSPACE_ID, generationId: 'generation' };
   const authority = { tenantId: 'tenant', context: { ...scope, principal: { principalId: 'actor' }, workspace: scope },
@@ -15,7 +18,7 @@ it('reattaches concurrent web retries to the CLI turn and stores one final event
   const turn = { ...scope, turnId: crypto.randomUUID(), task, payloadDigest: sessionTurnPayloadDigest(task) };
   const generate = vi.fn().mockResolvedValue({ answer: 'src/answer.ts:4' });
   const mesh = createSessionTurnHost(pool, async () => authority, () => ({
-    limits: { deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    limits: { deadlineAt: TURN_DEADLINE_MS, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
     ports: { model: { generate }, memory: { read: async () => 'view' }, shell: { execute: vi.fn() } },
   }));
   const user = await createTestUser({ withWorkspace: false });
@@ -47,7 +50,7 @@ it('reattaches concurrent web retries to the CLI turn and stores one final event
 it('refuses an unbound pilot job before dispatch and keeps a disabled pilot on the legacy path', async () => {
   const [generate, execute] = [vi.fn(), vi.fn()];
   const mesh = createSessionTurnHost(pool, async () => null, () => ({
-    limits: { deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    limits: { deadlineAt: TURN_DEADLINE_MS, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
     ports: { model: { generate }, memory: { read: async () => 'view' }, shell: { execute } },
   }));
   const service = new ChatService();

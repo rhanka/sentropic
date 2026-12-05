@@ -11,7 +11,7 @@ it('stops after a tool result when its dispatch uses the budget and replays the 
   const stored: string[] = [];
   await runSessionTurn('task', { model: { generate }, shell: { execute }, memory: { read: async () => 'view' },
     events: { emit: event => { stored.push(JSON.stringify(event)); } } }, new AbortController().signal,
-  { budgetMicros: 5, deadlineAt: Date.now() + 1000, shellTimeoutMs: 500, maxOutputBytes: 100 });
+  { budgetMicros: 5, deadlineAt: 1000, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100 });
 
   expect(generate).toHaveBeenCalledTimes(1);
   expect(execute).toHaveBeenCalledTimes(1);

@@ -7,6 +7,8 @@ import { ADMIN_WORKSPACE_ID } from '../../src/db/schema';
 import { createSessionTurnHost } from '../../src/services/chat/session-turn-host';
 
 const scope = { sessionId: randomUUID(), workspaceId: ADMIN_WORKSPACE_ID, generationId: 'generation-1' };
+// The turn deadline is measured on the host's injected clock, so it never depends on how loaded the runner is.
+const TURN_DEADLINE_MS = 30_000;
 afterAll(async () => {
   await pool.query(`DELETE FROM chat_stream_events WHERE stream_id IN (SELECT id FROM job_queue
     WHERE type = 'session_turn' AND data::jsonb->>'sessionId' = $1)`, [scope.sessionId]);
@@ -31,7 +33,7 @@ it('serves mounted submit, cursor replay and cancel from the real host and relea
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     }));
   const turns = createSessionTurnHost(pool, authorize, () => ({
-    limits: { deadlineAt: Date.now() + 30_000, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
+    limits: { deadlineAt: TURN_DEADLINE_MS, now: () => 0, shellTimeoutMs: 500, maxOutputBytes: 100, budgetMicros: 10 },
     ports: { model: { generate }, memory: { read: async () => 'view' },
       shell: { execute: async () => ({ stdout: '/repo', stderr: '', exitCode: 0, truncated: false }) } },
   }), { capacity: { reserveBeforeSpawn: input => runtime.admission.reserveBeforeSpawn(input), release } });

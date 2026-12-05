@@ -10,6 +10,8 @@ export interface SessionTurnLimits {
   deadlineAt: number;
   shellTimeoutMs: number;
   maxOutputBytes: number;
+  /** Injectable clock; the host passes a fake in tests so the deadline never depends on wall time. */
+  now?: () => number;
 }
 
 export type SessionTurnToolResult = SessionTurnShellResult & { call: SessionTurnCall };
@@ -25,7 +27,7 @@ export async function executeSessionTurnShell(
   call: SessionTurnCall, shell: SessionTurnPorts['shell'], limits: SessionTurnLimits, signal: AbortSignal,
 ): Promise<SessionTurnToolResult> {
   signal.throwIfAborted();
-  const timeoutMs = Math.floor(Math.min(call.timeoutMs, limits.shellTimeoutMs, limits.deadlineAt - Date.now()));
+  const timeoutMs = Math.floor(Math.min(call.timeoutMs, limits.shellTimeoutMs, limits.deadlineAt - (limits.now ?? Date.now)()));
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new DOMException('Shell time limit reached', 'TimeoutError');
   const result = await shell.execute(call.command, timeoutMs, signal);
   signal.throwIfAborted();
