@@ -43,6 +43,7 @@
 - [x] BR-EX1: Bump the `packages/artifacts` workspace version in the root `package-lock.json` (precedent PR #1122). Impact: one version line. Rollback: revert the release commit.
 - [x] BR-EX2: Repin the APP-P1 manifest digest for 0.2.30 (`9ce4558f…`, computed from the RADAR profile; 0.2.29 value re-verified), as required for each artifacts release (precedent PR #1122). Impact: four API files, digest values, one version assertion and one comment. Rollback: revert the repin commit.
 - [x] BR-EX3: Match the cluster-mesh tuple assertion (`packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`) to the verified artifacts 0.2.30 sibling archive integrity (precedent PR #1122). Impact: one expected integrity string. Rollback: revert the fixture commit.
+- [ ] `attention` Local `make test-artifacts`: 1066 passed; only `tests/sqlite-blob-placement.test.ts` and `tests/sqlite-conformance.test.ts` fail with `Test timed out in 5000ms` (host load average 36; a scoped rerun failed a different subset). The SQLite adapter is not changed by this branch; CI `validate-artifacts` is the reference run.
 
 ## AI Flaky tests
 
@@ -65,14 +66,14 @@
   - [x] Parity: the same assertions on the memory store in the same file.
   - [x] GREEN: `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`.
   - [ ] Lot gate:
-    - [ ] `make typecheck-artifacts ENV=test-artifacts-pg-session` + `make lint-artifacts ENV=test-artifacts-pg-session`
+    - [x] `make typecheck-artifacts ENV=test-artifacts-pg-session` + `make lint-artifacts ENV=test-artifacts-pg-session`
     - [ ] `make test-artifacts ENV=test-artifacts-pg-session`
-    - [ ] `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`
+    - [x] `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`
 - [ ] **Lot 2 — Release 0.2.30 and final validation**
   - [x] Bump `packages/artifacts/package.json` and `ARTIFACTS_PROVIDER_VERSION` to 0.2.30 with a CHANGELOG entry.
   - [x] Repin the APP-P1 manifest digest for 0.2.30 in the API (BR-EX2).
   - [x] Align the cluster-mesh selected packaging fixture and tuple assertion with artifacts 0.2.30 (`make pack-candidate-siblings` with a pull_request manifest context, then `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock`).
-  - [ ] Push the branch and open the PR.
+  - [x] Push the branch and open the PR.
   - [ ] CI `validate-artifacts` green.
   - [ ] UAT: on a Postgres host, stage files through the upload page and confirm « Review files » lists them and the page can publish.
   - [ ] Remove BRANCH.md at merge-prep after CI and UAT.
