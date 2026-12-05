@@ -1,0 +1,75 @@
+# Feature: K5 kernel generation and leased-pin protocol with the shared corpus
+
+## Objective
+- [ ] Deliver git-live plan row 14 (K5, graphify `plan/09-BRANCH_LIVE_GIT_INDEXING.md`, section L3b-S): the kernel generation protocol, the G0/G1 stale-base race, leased pins and the shared generation corpus that S2g, P2g and later rows reuse, proven against the test-only reference.
+
+## Scope / Guardrails
+- [x] Worktree `tmp/live-k5`, branch `feat/live-k5-kernel-generation`, base origin/main `6dcd3d9515`.
+- [x] Make-only workflow: `make test-cluster-mesh SCOPE=<file> ENV=test-live-k5` and `make typecheck-cluster-mesh ENV=test-live-k5`, `ENV` last, never `ENV=dev`.
+- [x] Ports reserved for this lane: `API_PORT=9091 UI_PORT=5291 MAILDEV_UI_PORT=1191` (no service is started).
+- [x] Disk class C (20 GiB floor), checked at lot start and before each gate run; the conductor reclaim record for row 14 is `.tmp/live-k5/DISK-RECLAIM.md` (51 GB before, 63 GB after, 2026-12-04).
+- [x] Prerequisites met: K3 merged; row 0b (S0-g, graphify #460) merged; reclaim recorded.
+- [x] No profile is advertised on SQLite or Postgres by this lot: generations-v1 and leased-snapshots-v1 are advertised only over a generation store that declares them (here the test-only reference).
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)** — the exact 10-file list of plan line 367, confirmed against origin/main `6dcd3d9515`:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/package.json`
+  - `package-lock.json`
+  - `packages/cluster-mesh/src/storage/generations.ts` (new)
+  - `packages/cluster-mesh/src/storage/scope-runtime.ts`
+  - `packages/cluster-mesh/src/storage/backend.ts`
+  - `packages/cluster-mesh/src/storage/index.ts`
+  - `packages/cluster-mesh/tests/storage/generation-corpus.ts` (new)
+  - `packages/cluster-mesh/tests/storage/reference-store.ts` (K2 test-only reference, path confirmed at branch start)
+  - `packages/cluster-mesh/tests/storage/kernel.spec.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `.github/**`
+  - `packages/cluster-mesh/src/storage/sqlite/**`
+  - `packages/cluster-mesh/src/storage/postgres/**`
+  - `packages/cluster-mesh/src/storage/kernel.ts`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `packages/cluster-mesh/CHANGELOG.md` (not used: outside the plan's 10-file list)
+- **Exception process**:
+  - [x] No exception declared.
+
+## Feedback Loop
+- [x] `clarification`: the conductor recorded the Disk-rule reclaim before row 14 (`.tmp/live-k5/DISK-RECLAIM.md`).
+
+## AI Flaky tests
+- [x] No AI tests in scope.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch**: one storage-kernel lot, serial RED then GREEN increments.
+- Rationale: a single owner of the shared Allowed files; S2g and P2g rebase on it.
+
+## UAT Management (in orchestration context)
+- [x] No UI surface: no UAT. Acceptance is the named-case gate.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Verify the branch, the base and the prerequisites (K3, row 0b, reclaim record).
+  - [x] Confirm the K2 reference store path `packages/cluster-mesh/tests/storage/reference-store.ts`.
+  - [x] Baseline run: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage/kernel.spec.ts ENV=test-live-k5`.
+- [ ] **Lot 1 — Generation base and stale-base race**
+  - [ ] RED `kernel.spec.ts > begin captures generation and pointer version and the caller cannot refresh the base`.
+  - [ ] RED `kernel.spec.ts > hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations`.
+  - [ ] GREEN: `generations.ts` protocol states and kernel-issued identities, the generation store port on `backend.ts`, the runtime entry in `scope-runtime.ts`, the reference generation store in `reference-store.ts`.
+- [ ] **Lot 2 — Sealing and atomic publication**
+  - [ ] RED `kernel.spec.ts > sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically`.
+  - [ ] GREEN: bounded seal steps, frozen input, one atomic publication of pointer, metadata, projections, receipt and journal.
+- [ ] **Lot 3 — Leased pins**
+  - [ ] RED `kernel.spec.ts > a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer`.
+  - [ ] GREEN: pin contract over generation vectors, release, clock expiry, disposal of unpinned superseded generations.
+- [ ] **Lot 4 — Refusal guard and exports**
+  - [ ] GUARD `kernel.spec.ts > a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly`, with a discriminating mutation recorded.
+  - [ ] Export the protocol surface from `index.ts`; bump `packages/cluster-mesh/package.json` and `package-lock.json`.
+- [ ] **Lot 5 — Final validation**
+  - [ ] Disk preflight before the gate (class C, 20 GiB).
+  - [ ] `make typecheck-cluster-mesh ENV=test-live-k5`.
+  - [ ] `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage/kernel.spec.ts ENV=test-live-k5` with zero skip.
+  - [ ] Existing storage suites unchanged: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage ENV=test-live-k5`.
+  - [ ] Push and open the PR with `BRANCH.md` as body; no merge, no publish.
