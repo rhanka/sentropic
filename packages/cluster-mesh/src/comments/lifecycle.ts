@@ -25,6 +25,7 @@ import {
   writeLifecycleControl,
 } from './lifecycle-io.js';
 import { commandKey, commentsObjectKey, invalid, sameScope } from './storage-schema.js';
+import { readCommentsPgRecord } from './postgres-records.js';
 import { retainedCommentsLifecycleBasis } from './lifecycle-evidence.js';
 export const executeCommentsLifecycle = async (
   options: CommentsServiceOptions,
@@ -62,6 +63,17 @@ export const executeCommentsLifecycle = async (
   if (previousCommand) {
     if (previousCommand.digest !== digest)
       throw new CanonicalCommandError('idempotency-conflict', 'Lifecycle command identity changed');
+    // A replay replays one actor's committed command: another holder presenting
+    // the same body would otherwise receive a result it could never have authored.
+    const committed = await readCommentsPgRecord(
+      context,
+      { kind: 'lifecycle-events', objectKind: request.objectKind, objectId: request.objectId },
+      previousCommand.resultHash!,
+    );
+    if (!committed || committed.kind !== 'lifecycle-event')
+      throw new CanonicalCommandError('denied', 'Lifecycle command replay is unavailable');
+    if (committed.actor.principal !== context.grant.principalId)
+      throw new CanonicalCommandError('denied', 'Lifecycle command replay is not yours');
     context.replayed();
     return {
       hash: previousCommand.resultHash!,
