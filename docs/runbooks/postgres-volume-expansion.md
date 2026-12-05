@@ -3,8 +3,9 @@
 ## Preflight: the ordered checklist (read this first)
 
 The branch that carries these manifests breaks a tier's CD if it is merged or
-applied before the tier is prepared. Applying a tier's overlay contains one
-thing the live cluster does not accept yet:
+applied before the tier is prepared. A single `deploy-preprod` run applies
+`overlays/preprod-a4`, which contains one thing the live cluster does not accept
+yet:
 
 - the `postgres-app-dbs-v1` Job, which needs `PAGES_APP_PASSWORD`,
   `PAGES_REHEARSAL_PASSWORD` and `REMOTE_APP_PASSWORD` in Secret
@@ -71,9 +72,10 @@ steps and do not merge the pull request before step 3 is done on preprod.
    prints `5Gi`. This is the step that must be complete on preprod before the
    pull request is merged. Nothing in the repository changes: the claim grows, the
    immutable template keeps saying `1Gi`.
-4. **Only then merge or apply the overlay.** On preprod the merge triggers CD;
-   on prod the conductor applies the overlay manually through `make k8s-deploy`,
-   and never from the merge.
+4. **Only then merge or apply the overlay.** On preprod the merge triggers CD
+   (`make k8s-deploy-preprod`, which applies `overlays/preprod-a4`); on prod the
+   conductor applies `overlays/prod-a4` manually through `make k8s-deploy`, and
+   never from the merge.
 5. **Verify the Job and the next backup.** Wait for `job/postgres-app-dbs-v1` to
    complete, read its log, then run a backup and confirm that `app`, `pages` and
    `remote` all have an object stamped at the same timestamp.
@@ -107,7 +109,7 @@ and claim, so nothing is destroyed:
 
 ```sh
 kubectl -n <ns> delete sts postgres --cascade=orphan
-kubectl apply -k deploy/k8s/overlays/<tier>
+kubectl apply -k deploy/k8s/overlays/<tier>-a4
 ```
 
 `--cascade=orphan` leaves `pod/postgres-0` and `pvc/data-postgres-0` in place;
@@ -184,7 +186,7 @@ prerequisite, not an optional step.
    - `kubectl -n <ns> delete pvc data-postgres-0` (the `StatefulSet` stays;
      deleting the `StatefulSet` is not needed and would orphan the
      `Service`/`ConfigMap` wiring beyond the volume);
-   - `kubectl apply -k deploy/k8s/overlays/<tier>` — this only re-creates the
+   - `kubectl apply -k deploy/k8s/overlays/<tier>-a4` — this only re-creates the
      objects already in the overlay; it does not create the claim, which is why
      the pod is scaled back up next;
    - `kubectl -n <ns> scale sts postgres --replicas=1`: the recreated pod binds a
@@ -201,14 +203,19 @@ after the dump in step 1, never before.
 
 ## 3. Apply the overlay, preprod before prod
 
-Run **after** the claim reports 5Gi:
+Run **after** the claim reports 5Gi. Both tiers deploy the A4 overlays
+(`make k8s-deploy-preprod` applies `overlays/preprod-a4`; `make k8s-deploy`
+applies `overlays/prod-a4`). Applying `overlays/preprod` or `overlays/prod`
+directly is WRONG: those drop `components/a4-wiring`, `a4-runtime` and, for prod,
+the `sentropic-t3-critical` priorityClassName, and preprod additionally rolls
+back to the stale baseline digests — `api` and `auth-idp` then fail to start.
 
 ```sh
-kubectl diff -k deploy/k8s/overlays/preprod   # volumeClaimTemplates must be absent
-kubectl apply -k deploy/k8s/overlays/preprod
+kubectl diff -k deploy/k8s/overlays/preprod-a4   # volumeClaimTemplates must be absent
+kubectl apply -k deploy/k8s/overlays/preprod-a4
 ```
 
-Then, for prod, repeat sections 0 to 3 in `sentropic`.
+Then, for prod, repeat sections 0 to 3 with `overlays/prod-a4` in `sentropic`.
 The two tiers are measured and resized independently: preprod is the dress
 rehearsal for the procedure, not a prerequisite for prod's capacity.
 
