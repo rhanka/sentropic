@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.1
+## 0.29.3
 
 - Workspace store V1: `@sentropic/cluster-mesh/workspace-store` exposes the
   key, receipt and broker ports for h2a, and the `workspace-store` provider
@@ -11,6 +11,29 @@
   lane `node_modules` views under a journaled switch, and collects only
   journaled staging and retired directories.
 - `scripts/workspace-store-inventory.mjs` sizes the lane dependency inventory.
+
+## 0.29.2
+
+- Git-live row 14 (K5): `storage/generations` adds the kernel generation
+  protocol (`generations-v1`): kernel-issued generation ids, `begin` captures
+  the published pointer and its version, bounded sealing freezes input, and
+  publication atomically switches pointer, metadata, projections, receipt and
+  journal visibility (a stale base is `cas-conflict`; `rebase` keeps newer
+  observations). Leased pins (`leased-snapshots-v1`) keep a retained
+  generation readable until release or kernel-clock expiry, never renew, and
+  refuse with `denied` once expired or released. `MemoryBackend.generationStore`
+  is an optional port; SQLite and Postgres declare neither profile.
+
+## 0.29.1
+
+- Row 20 (6A-S1b): `runtime/h2a-mandate-verifier` adds the
+  `H2AMandateTrustRootPort`, an embedded-local trust root hydrated from
+  `h2a nhi export` bundles with immediate key revocation, and the fail-closed
+  verifier of the signed `H2AEnvelope<H2AMandate>` (JCS + NFC digest, issuer
+  role matrix, Ed25519 `instance` and `quorum` authorities, expiry, header vs
+  `_meta` equality). `nhi` exports the trust bundle parser and SPIFFE id
+  mapping. The shared golden vector V-mandate is
+  `tests/fixtures/h2a-mandate.vector.json`.
 
 ## 0.29.0
 

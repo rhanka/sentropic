@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.29.1",
+  "version": "0.29.3",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -99,14 +99,6 @@
     "./loaders/notifications": {
       "types": "./dist/loaders/notifications/index.d.ts",
       "import": "./dist/loaders/notifications/index.js"
-    },
-    "./workspace-store": {
-      "types": "./dist/workspace-store/index.d.ts",
-      "import": "./dist/workspace-store/index.js"
-    },
-    "./loaders/workspace-store": {
-      "types": "./dist/loaders/workspace-store/index.d.ts",
-      "import": "./dist/loaders/workspace-store/index.js"
     },
     "./llm-mesh": {
       "types": "./dist/integrations/llm-mesh/index.d.ts",
@@ -255,7 +247,6 @@
     "./dist/modules/topology-guard-gateway.js",
     "./dist/modules/topology-guard-llm-mesh.js",
     "./dist/integrations/**",
-    "./dist/workspace-store/index.js",
     "./dist/loaders/**",
     "./dist/compose/**"
   ],
