@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.28.5
+## 0.29.1
 
 - Row 20 (6A-S1b): `runtime/h2a-mandate-verifier` adds the
   `H2AMandateTrustRootPort`, an embedded-local trust root hydrated from
@@ -10,6 +10,23 @@
   `_meta` equality). `nhi` exports the trust bundle parser and SPIFFE id
   mapping. The shared golden vector V-mandate is
   `tests/fixtures/h2a-mandate.vector.json`.
+
+## 0.29.0
+
+- CA3b: comments services accept an optional `authorship` port, pinned with
+  the other service ports. On `archive`, `restore` and `tombstone` the
+  service passes it the acting principal, the principal who registered the
+  object's first revision, the action, the archive kind and the targets; a
+  refusal is `denied` (403 at the route). Without the port nothing changes.
+  A personal archive reaches the port too, with `archiveKind: 'personal'`:
+  whether any holder may archive for themselves is host policy.
+  An idempotent replay of a committed lifecycle command returns its stored
+  result before the authorship check, so retrying a tombstone never reads
+  covered content; the replay changes nothing.
+- Thread and annotation listings (`by-resource`, thread comments) return
+  `states`, aligned with `records`, each carrying the shared archive state.
+  Personal archives never show there. `@sentropic/comments` is unchanged.
+- The self-qualified comments leaf range moves to `>=0.21.0 <0.30.0`.
 
 ## 0.28.4
 
