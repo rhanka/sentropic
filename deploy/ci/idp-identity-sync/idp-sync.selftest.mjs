@@ -73,9 +73,18 @@ for (const tier of ['prod', 'preprod']) {
     assert.match(script, /s3:\/\/%s\/%s\/%s\.sql\.gz/);
     // One timestamp for the whole run, so a restore can pair the three objects.
     assert.match(script, /echo "\$ts" > \/work\/ts/);
-    // A dump failure must stop the run before anything is uploaded.
-    assert.match(script, /set -eu/);
+    // Each database is dumped, uploaded and judged independently: a missing or
+    // failing database must never stop the `app` dump from uploading. `set -e`
+    // here would make one failed database abort the whole backup.
+    assert.doesNotMatch(script, /set -eu/);
     assert.match(script, /pg_dump --no-owner --no-privileges "\$db"/);
+    // A database the bootstrap Job has not created yet is skipped, not fatal.
+    assert.match(script, /does not exist yet/);
+    // The uploader sends every dump that succeeded, then decides red last: an
+    // initContainer exit code cannot be used, since a failing one blocks the
+    // upload container from starting.
+    assert.match(pod.containers[0].command.join('\n'), /if \[ -s \/work\/upload\.cmd \]; then\n\s+s5cmd .* run \/work\/upload\.cmd/);
+    assert.match(pod.containers[0].command.join('\n'), /exit "\$rc"/);
     // The dump client no longer pins a single database.
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGDATABASE'), undefined);
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGUSER').value, 'app');
