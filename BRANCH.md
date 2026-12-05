@@ -57,10 +57,10 @@
   - [x] Verify the worktree branch and read the adapter, the in-memory store and the consumers (`src/http.ts` list_assets filter, `src/server/upload-page.ts`).
   - [x] Check the schema: `page_session_id` exists on `artifacts.uploads`, not on `artifacts.staged_files`.
 - [ ] **Lot 1 — Postgres pageSessionId on staged files**
-  - [ ] RED: add `packages/artifacts/tests/postgres-uploads.integration.test.ts` (stage with a page, list filtered by that page) and capture the failure.
-  - [ ] Map `pageSessionId` in `getStagedFile`, `listStagedFiles` and `listExpiredStaged` of `src/adapters/postgres-uploads.ts`.
-  - [ ] Parity: the same assertions on the memory store in the same file.
-  - [ ] GREEN: `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`.
+  - [x] RED: add `packages/artifacts/tests/postgres-uploads.integration.test.ts` (stage with a page, list filtered by that page) and capture the failure.
+  - [x] Map `pageSessionId` in `getStagedFile`, `listStagedFiles` and `listExpiredStaged` of `src/adapters/postgres-uploads.ts`.
+  - [x] Parity: the same assertions on the memory store in the same file.
+  - [x] GREEN: `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`.
   - [ ] Lot gate:
     - [ ] `make typecheck-artifacts ENV=test-artifacts-pg-session` + `make lint-artifacts ENV=test-artifacts-pg-session`
     - [ ] `make test-artifacts ENV=test-artifacts-pg-session`
