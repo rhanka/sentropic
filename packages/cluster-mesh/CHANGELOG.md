@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.29.4
+
+- Session turns: `sessions/turn` opens a turn whose deadline comes from the
+  injected clock, `sessions/turn-claim` records the owning turn on the claim,
+  and `sessions/turn-stream` streams the turn's messages and terminal state.
+- `hono/session-contracts` and `hono/session-router` expose the mounted session
+  turn routes, so the API host can serve a turn end to end.
+- `code-mode/approval` resolves grantability and live binding before a code
+  mode search hits, and refuses an unbound session turn pilot job instead of
+  falling back to legacy dispatch.
+
 ## 0.29.3
 
 - Workspace store V1: `@sentropic/cluster-mesh/workspace-store` exposes the
