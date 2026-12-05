@@ -16,7 +16,10 @@ export interface CommentsAuthorshipRequest {
   readonly objectKind: LifecycleObjectKind;
   readonly objectId: string;
   readonly action: 'archive' | 'restore' | 'tombstone';
+  /** For restore, the kind of the archive it would undo; for archive, the requested one. */
   readonly archiveKind: ArchiveKind | null;
+  /** For restore only: the principal who set the archive being undone, when there is one. */
+  readonly archivedBy?: string | null;
   readonly targets: readonly ResourceRef[];
 }
 export interface CommentsAuthorshipPort {

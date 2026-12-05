@@ -71,11 +71,24 @@ describe.skipIf(!pgEnabled)('comments lifecycle authorship follow-ups (CA3c)', (
   });
   it('passes the head archive kind and its actor to restore', async () => {
     const seen: CommentsAuthorshipRequest[] = [];
-    const h = await host({ check: async (request) => { seen.push(request); return request.principal === 'author-a' || (request.action === 'restore' && request.archiveKind === 'personal'); } });
+    const h = await host({ check: async (request) => {
+      seen.push(request);
+      if (request.principal === 'author-a') return true;
+      // A host policy allowing personal-only restore: it must refuse to undo a shared archive.
+      return request.archiveKind === 'personal';
+    } });
     try {
-      expect(await h.lifecycle('a', 'archive', 'shared')).toBe(200);
-      expect(await h.lifecycle('b', 'archive', 'personal')).toBe(403);
+      expect(await h.lifecycle('b', 'archive', 'personal')).toBe(200);
+      expect(await h.lifecycle('b', 'restore')).toBe(200);
+      const shared = await h.call('a', '/threads/t1/lifecycle', h.lifecycleBody('archive', 'shared', commandIdempotencyKey('a-shared-ca3c')));
+      expect({ status: shared.status, body: await shared.clone().json() }).toMatchObject({ status: 200 });
       expect(await h.lifecycle('b', 'restore')).toBe(403);
+      // The port is consulted once per check and once per revalidation: compare the distinct sequence.
+      const undos = seen.filter((request) => request.action === 'restore').map(({ action, archiveKind, archivedBy }) => JSON.stringify({ action, archiveKind, archivedBy }));
+      expect([...new Set(undos)]).toEqual([
+        JSON.stringify({ action: 'restore', archiveKind: 'personal', archivedBy: 'reader-b' }),
+        JSON.stringify({ action: 'restore', archiveKind: 'shared', archivedBy: 'author-a' }),
+      ]);
     } finally { await h.fixture.close(); }
   });
   it('bounds the listed state walk by refusing a repeated same-kind archive', async () => {
