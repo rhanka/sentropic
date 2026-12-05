@@ -26,11 +26,19 @@
 # RESIDUAL RISK -- the server-side dry-run in Lot 2 is MANDATORY, not a formality.
 # `volumeClaimTemplates` has no patch merge key, so this strategic merge REPLACES
 # the whole list. It therefore asserts three values at once: storageClassName,
-# accessModes and the 1Gi request. If the LIVE prod template differs on ANY of the
+# accessModes and the 5Gi request. If the LIVE prod template differs on ANY of the
 # three -- e.g. the volume was recreated larger during the OVH move -- the apply is
 # still rejected with the same "forbidden" error and this patch is a no-op. Confirm
 # the live template with `get sts postgres -o jsonpath='{.spec.volumeClaimTemplates}'`
 # BEFORE relying on it.
+#
+# 5Gi request (BR pg-shared), as in preprod: the request must match the live
+# claim's capacity, so the operator resizes `data-postgres-0` FIRST
+# (docs/runbooks/postgres-volume-expansion.md, sections 0 to 2) and only then is
+# this overlay applied; its 5Gi diff is then a no-op. Nothing was measured on
+# the live prod cluster while writing this patch, so section 0 decides between
+# the in-place expansion and the documented recreate -- and it decides it for
+# prod separately from preprod.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -43,5 +51,5 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
-            storage: 1Gi
+            storage: 5Gi
         storageClassName: block-standard

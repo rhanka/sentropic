@@ -62,8 +62,8 @@
 - [ ] **Lot 1 — Volume (preprod, then prod)**
   - [x] Patch `overlays/preprod/patch-postgres-storageclass.yaml` to 5Gi.
   - [x] Commit the preprod overlay with the operator runbook `docs/runbooks/postgres-volume-expansion.md`.
-  - [ ] Patch `overlays/prod/patch-postgres-storageclass.yaml` to 5Gi.
-  - [ ] Commit the prod overlay.
+  - [x] Patch `overlays/prod/patch-postgres-storageclass.yaml` to 5Gi.
+  - [x] Commit the prod overlay.
 
 - [ ] **Lot 2 — Databases and roles**
   - [ ] Add `deploy/k8s/base/45-postgres-app-dbs-job.yaml`: one-shot idempotent SQL, owners `pages_app` / `pages_rehearsal` / `remote_app`, `REVOKE ALL ... FROM PUBLIC`, `GRANT CONNECT` to the owner only.
