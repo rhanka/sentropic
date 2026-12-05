@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.29.1
+
+- Row 20 (6A-S1b): `runtime/h2a-mandate-verifier` adds the
+  `H2AMandateTrustRootPort`, an embedded-local trust root hydrated from
+  `h2a nhi export` bundles with immediate key revocation, and the fail-closed
+  verifier of the signed `H2AEnvelope<H2AMandate>` (JCS + NFC digest, issuer
+  role matrix, Ed25519 `instance` and `quorum` authorities, expiry, header vs
+  `_meta` equality). `nhi` exports the trust bundle parser and SPIFFE id
+  mapping. The shared golden vector V-mandate is
+  `tests/fixtures/h2a-mandate.vector.json`.
+
 ## 0.29.0
 
 - CA3b: comments services accept an optional `authorship` port, pinned with
