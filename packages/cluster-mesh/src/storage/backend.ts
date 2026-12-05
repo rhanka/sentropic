@@ -11,6 +11,7 @@ import { IndexedMap, forkIndexedMap } from './indexed-map.js';
 import type { IndexedHistory } from './indexed-history.js';
 import { StorageInvalidCommandError } from './errors.js';
 import type { StorageScope } from './contracts.js';
+import type { GenerationStore } from './generations.js';
 
 export interface BackendChainRecord {
   readonly id: string;
@@ -114,7 +115,12 @@ export class MemoryBackend {
   private identity: { readonly moduleId: string; readonly incarnation: string } | null = null;
   private readonly controls = new Map<string, unknown>();
 
-  constructor(private readonly createScope: () => BackendScopeState = createBackendScopeState) {}
+  /** K5: an optional generation store; its declared qualification bounds
+   * which generation profiles the kernel advertises over this backend. */
+  constructor(
+    private readonly createScope: () => BackendScopeState = createBackendScopeState,
+    readonly generationStore?: GenerationStore,
+  ) {}
 
   bindIdentity(moduleId: string, incarnation: string | undefined, create: () => string): string {
     // Validate restored state at composition, never during bounded publication.
