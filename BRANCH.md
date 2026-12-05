@@ -75,8 +75,9 @@
 - [x] **Lot 4 — GUARD llm-mesh invariant**
   - [x] `… > fast-llm and extraction calls route through llm-mesh only` with a discriminating mutation.
   - [x] Evidence: scoped run 4 passed; the scanner flags a synthetic `openai` / `@google/genai` import (mutation), finds no provider SDK import in `src/**` and the decision leaf re-exports only `@sentropic/llm-mesh/decision`.
-- [ ] **Lot 5 — Version**
-  - [ ] Bump `0.28.4` → `0.28.5` with BR20-EX1 companions; `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-mem-row20`.
+- [x] **Lot 5 — Version**
+  - [x] Bump `0.28.4` → `0.28.5` (npm latest `0.28.4`) with BR20-EX1 companions: package manifest, changelog, root/API/UI locks, selected fixture.
+  - [x] `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock ENV=test-mem-row20` fails locally with `EINTEGRITY` on the locally rebuilt `@sentropic/mcp-platform` 0.4.3 sibling archive (committed lock integrity from the CI build); the fixture is aligned by the candidate name and version strings only, the pattern of `e5b6238d22` (0.28.3).
 - [ ] **Lot 6 — Gate (ENV last)**
   - [ ] `make scope-check ENV=test-mem-row20`
   - [ ] `make test-cluster-mesh SCOPE="tests/runtime/h2a-mandate-verifier.spec.ts" ENV=test-mem-row20`
