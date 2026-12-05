@@ -55,9 +55,10 @@ export function createSessionTurnHost(
         meter = event.meter;
         if (event.type === 'shell' || event.answer !== undefined) await emit({ turnId: turn.turnId, type: 'output', meter,
           data: event.type === 'shell' ? { result: event.result, name: 'bash', tool_call_id: event.result.call.id } : { delta: event.answer } });
-        if (event.type === 'terminal') await emit({ turnId: turn.turnId, type: 'terminal', reason: event.reason, meter });
+        if (event.type === 'terminal') await emit({ turnId: turn.turnId, type: 'terminal', reason: event.reason, meter,
+          ...(event.reason === 'exhausted' && { code: 'session_turn_budget_exhausted' }) });
       } } }, abort.signal, limits).catch(error => emit({ turnId: turn.turnId, type: 'terminal', meter,
-        reason: error instanceof SessionTurnRefusal ? 'exhausted' : 'failed' }))
+        ...(error instanceof SessionTurnRefusal ? { reason: 'exhausted' as const, code: error.code } : { reason: 'failed' as const }) }))
         .catch(() => {}).finally(() => turns.delete(streamRef));
     },
   });
