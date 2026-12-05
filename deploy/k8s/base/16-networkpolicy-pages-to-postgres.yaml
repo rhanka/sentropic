@@ -1,0 +1,32 @@
+# Pages v1 runs on the shared PostgreSQL 17 (owner decision, 05/12); the default-deny-ingress
+# baseline admits only the listed pods, so Pages needs its own hop to 5432. Rollback: delete this
+# file and its line in kustomization.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-pages-to-postgres
+  labels:
+    app.kubernetes.io/name: sentropic
+    app.kubernetes.io/component: postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentropic
+      app.kubernetes.io/component: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    # No namespaceSelector: same namespace only. The label differs by tier — `pages` in
+    # sentropic-preprod, `pages-static` in sentropic (the live prod Deployment keeps its
+    # immutable selector across the cutover).
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - pages
+                  - pages-static
+      ports:
+        - protocol: TCP
+          port: 5432
