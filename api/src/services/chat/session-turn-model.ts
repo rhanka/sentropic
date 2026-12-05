@@ -1,6 +1,7 @@
 import type { SessionTurnPorts } from '@sentropic/chat-core';
 import { GatewayError, runRouteJsonFlow, type CostContext, type GatewayBudgetOptions, type RouteFlowDeps } from '@sentropic/llm-gateway';
 import { sql } from 'drizzle-orm';
+import type { SessionTurnRefusalCode } from '@sentropic/cluster-mesh/sessions/turn';
 import type { RouteQuote } from '@sentropic/llm-mesh';
 import type OpenAI from 'openai';
 import { z } from 'zod';
@@ -9,7 +10,7 @@ import { attemptLiability, DEFAULT_UNENFORCED_OUTPUT_TOKENS, loadPricing, type L
 
 const argumentsSchema = z.strictObject({ command: z.string(), timeout_ms: z.number().int().positive() });
 export class SessionTurnRefusal extends Error {
-  constructor(readonly code: 'session_turn_budget_exhausted') { super(code); }
+  constructor(readonly code: SessionTurnRefusalCode) { super(code); }
 }
 
 // Worst-case liability of one attempt over the quoted candidates; undefined (refuse) when a price is missing.
@@ -73,7 +74,9 @@ export function createSessionTurnModel(
       outputTokens: Number(usage.output_tokens), estimatedSpendMicros: Number(usage.cost_micro_usd) });
     if (refused) throw new SessionTurnRefusal('session_turn_budget_exhausted');
     if ('error' in outcome) {
-      if (outcome.error instanceof GatewayError && outcome.error.kind === 'over-budget') return { exhausted: true };
+      if (outcome.error instanceof GatewayError && outcome.error.kind === 'over-budget') {
+        throw new SessionTurnRefusal('session_turn_quota_exhausted');
+      }
       throw outcome.error;
     }
     if (!usage) throw new Error('Session turn gateway settlement is unavailable');

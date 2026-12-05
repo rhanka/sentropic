@@ -20,6 +20,9 @@ export type SessionTurnSubmit = SessionTurnAddress & { readonly task: string; re
 export type SessionTurnResume = SessionTurnAddress & { readonly afterSequence: number };
 export type SessionTurnReceipt = { readonly turnId: string; readonly streamRef: string };
 export type SessionTurnTerminal = 'final' | 'cancelled' | 'exhausted' | 'failed';
+/** v1.1: additive refusal codes on an exhausted terminal; a client that does not know a code treats it as a terminal refusal. */
+export const sessionTurnRefusalCodes = ['session_turn_quota_exhausted', 'session_turn_budget_exhausted'] as const;
+export type SessionTurnRefusalCode = (typeof sessionTurnRefusalCodes)[number];
 
 export interface SessionTurnMeter {
   readonly elapsedMs: number;
@@ -35,7 +38,7 @@ export type SessionTurnEvent = {
   readonly sequence: number;
   readonly meter: SessionTurnMeter;
 } & ({ readonly type: 'output'; readonly data: unknown } |
-     { readonly type: 'terminal'; readonly reason: SessionTurnTerminal });
+     { readonly type: 'terminal'; readonly reason: SessionTurnTerminal; readonly code?: SessionTurnRefusalCode });
 
 /** The host resolves all authority from trusted sources for each operation. */
 export interface SessionTurnAuthority {
