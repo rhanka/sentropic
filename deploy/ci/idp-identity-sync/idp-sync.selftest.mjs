@@ -20,8 +20,8 @@ const filesUnder = directory => readdirSync(directory, { withFileTypes: true }).
 });
 // The pgbackup initContainer and upload container are shell, and a shell script
 // that is only pattern-matched can still be wrong at run time. These execute the
-// rendered scripts against stub binaries, so a claim about a failure path is
-// proven by an exit status rather than a regex.
+// rendered scripts against stub `psql`/`pg_dump`/`s5cmd` binaries, so every claim
+// about a failure path is proven by an exit status rather than a regex.
 const shellStubs = (root, stubs) => {
   const bin = join(root, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -35,10 +35,12 @@ const runScript = (script, { root, bin }) => spawnSync('sh', ['-c', script.repla
   encoding: 'utf8',
   env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, S3_BUCKET: 'bkt', S3_ENDPOINT: 'https://s3' },
 });
+const uploadLog = root => {
+  try { return readFileSync(join(root, 's5cmd.log'), 'utf8'); } catch { return ''; }
+};
 // A container `command` is [ sh, -c, <script> ]; joining the whole array would
 // hand `sh -c` the program name as if it were shell source.
 const scriptOf = container => container.command.slice(2).join('\n');
-const readIfAny = file => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
 check('no legacy AWS CLI image or apk installation in Kubernetes sources and Makefile', () => {
   for (const file of [...filesUnder('deploy/k8s'), 'Makefile']) {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /amazon\/aws-cli|\bapk\s+add\b[^;&|]*\baws-cli\b/, file);
@@ -88,7 +90,7 @@ for (const tier of ['prod', 'preprod']) {
   check(`${tier} parent overlay pgbackup dumps app, pages and remote into per-database objects`, () => {
     const pod = load(`/rendered/${tier}-parent.yaml`)
       .find(o => o.kind === 'CronJob' && o.metadata.name === 'pgbackup').spec.jobTemplate.spec.template.spec;
-    const script = pod.initContainers[0].command.join('\n');
+    const script = scriptOf(pod.initContainers[0]);
     // Explicit set, never every database: pages_rehearsal is disposable by design.
     assert.match(script, /for db in app pages remote; do/);
     assert.doesNotMatch(script, /pages_rehearsal/);
@@ -96,9 +98,11 @@ for (const tier of ['prod', 'preprod']) {
     // One timestamp for the whole run, so a restore can pair the three objects.
     assert.match(script, /echo "\$ts" > \/work\/ts/);
     // Each database is dumped, uploaded and judged independently: a missing or
-    // failing database must never stop the `app` dump from uploading. `set -e`
-    // here would make one failed database abort the whole backup.
-    assert.doesNotMatch(script, /set -eu/);
+    // failing database must never stop the `app` dump from uploading. A top-level
+    // `set -e` would abort the whole loop, and a `set -e` INSIDE `if ( ... )` is
+    // void by POSIX, so every failing step is chained with an explicit exit.
+    assert.notEqual(script.split('\n').find(line => line.trim()), 'set -eu', 'set -e must not head the dump script');
+    assert.doesNotMatch(script, /^ *set -e$/m, 'set -e is void inside a tested subshell; chain explicitly instead');
     assert.match(script, /pg_dump --no-owner --no-privileges "\$db"/);
     // A database the bootstrap Job has not created yet is skipped, not fatal.
     assert.match(script, /does not exist yet/);
@@ -111,32 +115,80 @@ for (const tier of ['prod', 'preprod']) {
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGDATABASE'), undefined);
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGUSER').value, 'app');
   });
-  check(`${tier} pgbackup reaches s5cmd at its absolute path, never through $PATH`, () => {
+  check(`${tier} pgbackup upload calls s5cmd by absolute path, never bare`, () => {
     const pod = load(`/rendered/${tier}-parent.yaml`)
       .find(o => o.kind === 'CronJob' && o.metadata.name === 'pgbackup').spec.jobTemplate.spec.template.spec;
-    // peakcom/s5cmd ships the binary at /s5cmd, outside $PATH, and this container
-    // replaces the image entrypoint with `sh -c`: a bare `s5cmd` exits 127 and
-    // every dump is lost. The restore path already calls it absolutely.
+    // peakcom/s5cmd ships the binary at /s5cmd, outside $PATH (the restore path
+    // already calls it that way). A bare `s5cmd` exits 127 and loses every dump.
     const upload = scriptOf(pod.containers[0]);
     assert.doesNotMatch(upload, /(?:^|[\s;&|])s5cmd\b/m);
+    assert.match(upload, /\/s5cmd --endpoint-url/);
     const root = mkdtempSync(join(tmpdir(), 'pgbackup-path-'));
     try {
-      // Prove it, don't just match it: the stub exists only as an absolute
-      // /s5cmd-shaped file, so `sh` resolves nothing on $PATH and a bare token
-      // returns 127 here exactly as in the image. `/work` is unwritable in this
-      // sandbox, so the script's absolute prefix is rewritten to the scratch root.
+      // Prove it, don't just match it: the stub exists ONLY as an absolute
+      // /s5cmd-shaped file outside $PATH, so a bare token returns 127 here
+      // exactly as in the image. `/work` is unwritable in this sandbox, so the
+      // script's absolute prefix is rewritten to the scratch root.
       const bin = shellStubs(root, {});
-      writeFileSync(join(root, 's5cmd'), `#!/bin/sh\nprintf 'argv: %s\\n' "$*" >> ${join(root, 's5cmd.log')}\n`);
-      chmodSync(join(root, 's5cmd'), 0o755);
+      writeFileSync(join(root, 'abs-s5cmd'), `#!/bin/sh\nprintf 'argv: %s\\n' "$*" >> ${join(root, 's5cmd.log')}\n`);
+      chmodSync(join(root, 'abs-s5cmd'), 0o755);
       mkdirSync(join(root, 'work'), { recursive: true });
       writeFileSync(join(root, 'work', 'ts'), '20261022T020015Z');
       writeFileSync(join(root, 'work', 'failures'), '');
       writeFileSync(join(root, 'work', 'upload.cmd'), 'cp /work/app/20261022T020015Z.sql.gz s3://bkt/app/20261022T020015Z.sql.gz\n');
-      const result = runScript(upload.replaceAll('/s5cmd', join(root, 's5cmd')), { root, bin });
+      const result = runScript(upload.replaceAll('/s5cmd', join(root, 'abs-s5cmd')), { root, bin });
       assert.equal(result.status, 0, `upload must succeed with an absolute-only s5cmd: ${result.stderr}`);
-      assert.match(readIfAny(join(root, 's5cmd.log')), /run /, 'the upload must have reached s5cmd run');
+      assert.match(uploadLog(root), /run /, 'the upload must have reached s5cmd run');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  check(`${tier} pgbackup dump fails closed on an empty dump and on a psql connection error`, () => {
+    const pod = load(`/rendered/${tier}-parent.yaml`)
+      .find(o => o.kind === 'CronJob' && o.metadata.name === 'pgbackup').spec.jobTemplate.spec.template.spec;
+    const dump = scriptOf(pod.initContainers[0]);
+    // A 0-byte pg_dump gzips into a NON-empty .sql.gz, so `test -s` on the gzip
+    // proves nothing; the dump file itself must be checked, and the check must
+    // take that database down.
+    assert.match(dump, /test -s "\/work\/\$db\/\$ts\.sql"/);
+    // A psql connection/auth error prints no rows, so an `!= 1` test alone reads
+    // it as "database does not exist" and silently skips a real backup: the exit
+    // status is tested first, and separately from the value.
+    assert.match(dump, /exists="\$\(psql -tAX -d postgres -c "[^"]+"\)" \\\n\s+\|\| \{/);
+    const root = mkdtempSync(join(tmpdir(), 'pgbackup-dump-'));
+    const read = name => { try { return readFileSync(join(root, 'work', name), 'utf8'); } catch { return ''; } };
+    const run = stubs => {
+      rmSync(join(root, 'work'), { recursive: true, force: true });
+      // /work is the mounted emptyDir: it always exists in the pod.
+      mkdirSync(join(root, 'work'), { recursive: true });
+      const bin = shellStubs(root, stubs);
+      const result = runScript(dump, { root, bin });
+      return { ...result, upload: read('upload.cmd'), failures: read('failures') };
+    };
+    // psql answers the catalog probe with 1 (the database exists); pg_dump
+    // writes a plausible dump. `dump-empty` is a pg_dump that succeeds with no
+    // output at all, and `psql-down` is a server that refuses the connection.
+    const psqlOk = 'case "$*" in *"SELECT 1 FROM pg_database"*) echo 1 ;; esac\nexit 0';
+    const dumpOk = 'for a in "$@"; do case "$a" in -*) ;; *) db="$a" ;; esac; done\nprintf "CREATE TABLE t();\\n"';
+    try {
+      // Baseline: every database present and dumped -> three queued uploads.
+      let r = run({ psql: psqlOk, pg_dump: dumpOk });
+      assert.equal(r.status, 0, `baseline dump must succeed: ${r.stderr}`);
+      assert.equal(r.upload.trim().split('\n').length, 3, 'each verified dump is queued for upload');
+      assert.equal(r.failures, '', 'a healthy run records no failure');
+      // A 0-byte dump must fail that database, never be gzipped and uploaded.
+      r = run({ psql: psqlOk, pg_dump: 'exit 0' });
+      assert.match(r.failures, /app:dump failed/, 'a 0-byte dump is a dump failure');
+      assert.doesNotMatch(r.upload, /\/app\//, 'a 0-byte dump must never be queued for upload');
+      // A database that is genuinely absent is skipped, and says so.
+      r = run({ psql: 'exit 0', pg_dump: dumpOk });
+      assert.match(r.failures, /app:missing/);
+      // A psql connection error returns non-zero and no rows: it must not be
+      // reported as a database that does not exist yet.
+      r = run({ psql: 'exit 2', pg_dump: dumpOk });
+      assert.match(r.failures, /app:dump failed/, 'a psql connection error is a dump failure, not a missing database');
+      assert.doesNotMatch(r.upload, /\/app\//, 'a connection error must never be queued for upload');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   check(`${tier} app-database Job passes passwords as psql variables, never as SQL text`, () => {
     const job = load(`/rendered/${tier}-parent.yaml`)
       .find(o => o.kind === 'Job' && o.metadata.name.startsWith('postgres-app-dbs'));

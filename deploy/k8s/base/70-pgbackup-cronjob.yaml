@@ -61,36 +61,51 @@ spec:
                   for db in app pages remote; do
                     # Subshell per database: its exit status is recorded, never
                     # propagated, so one bad database cannot skip the next one.
+                    #
+                    # NO `set -e` HERE, and it would not work if it were added:
+                    # POSIX disables `set -e` inside a compound command that is
+                    # itself tested by `if`/`&&`/`||`, which is exactly what this
+                    # `if ( ... )` is. Every step that can fail is therefore
+                    # chained with `|| exit 1` explicitly. Without that, a 0-byte
+                    # dump is gzipped into a NON-empty .sql.gz and uploaded.
                     if (
+                      # A psql connection or auth error prints no rows and exits
+                      # non-zero. Test the STATUS before the value, or it would be
+                      # read as "database does not exist" and skip a real backup.
+                      exists="$(psql -tAX -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" \
+                        || { echo "$db: cannot query the catalog (connection or auth error)" >&2; exit 1; }
                       # A database the bootstrap Job has not created yet is not a
                       # dump failure, but it is still a missing backup: record it
                       # so the run ends red.
-                      if [ "$(psql -tAX -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" != 1 ]; then
+                      if [ "$exists" != 1 ]; then
                         echo "$db: database does not exist yet, skipping its backup"
                         echo "$db:missing" >> /work/failures
                         exit 0
                       fi
                       echo "dumping $db at $ts"
-                      mkdir -p "/work/$db"
+                      mkdir -p "/work/$db" || exit 1
                       # dump to a file (not piped) so a pg_dump failure fails the
                       # database instead of being masked by a succeeding gzip on
-                      # empty input. The redirect would leave a non-empty file
-                      # behind on failure, so the exit status is checked before
-                      # anything looks at the file.
-                      if pg_dump --no-owner --no-privileges "$db" > "/work/$db/$ts.sql"; then
-                        test -s "/work/$db/$ts.sql"
-                        gzip -9 "/work/$db/$ts.sql"
-                        test -s "/work/$db/$ts.sql.gz"
-                      else
-                        echo "pg_dump failed for $db" >&2
-                        rm -f "/work/$db/$ts.sql" "/work/$db/$ts.sql.gz"
-                        exit 1
-                      fi
+                      # empty input.
+                      pg_dump --no-owner --no-privileges "$db" > "/work/$db/$ts.sql" \
+                        || { echo "pg_dump failed for $db" >&2; exit 1; }
+                      # The dump file is checked BEFORE gzipping: an empty success
+                      # (a truncated pg_dump, a skipped table) must fail here, and
+                      # a 0-byte .sql.gz must never enter the upload batch.
+                      test -s "/work/$db/$ts.sql" \
+                        || { echo "pg_dump produced an empty dump for $db" >&2; exit 1; }
+                      gzip -9 "/work/$db/$ts.sql" \
+                        || { echo "gzip failed for $db" >&2; exit 1; }
+                      test -s "/work/$db/$ts.sql.gz" \
+                        || { echo "gzip produced an empty file for $db" >&2; exit 1; }
                       printf 'cp /work/%s/%s.sql.gz s3://%s/%s/%s.sql.gz\n' "$db" "$ts" "$S3_BUCKET" "$db" "$ts" >> /work/upload.cmd
                     ); then
                       echo "dumped $db"
                     else
-                      echo "$db:dump failed" >> /work/failures
+                      # One entry per database, never two: the subshell may have
+                      # recorded a reason before the step that failed.
+                      grep -qxF "$db:missing" /work/failures 2>/dev/null || echo "$db:dump failed" >> /work/failures
+                      rm -f "/work/$db/$ts.sql" "/work/$db/$ts.sql.gz"
                     fi
                   done
                   ls -lhR /work
@@ -149,7 +164,12 @@ spec:
                     /s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/$db/$ts.sql.gz" > /dev/null 2>&1 \
                       || { echo "$db: no object s3://$S3_BUCKET/$db/$ts.sql.gz"; rc=1; }
                   done
-                  test ! -s /work/failures || cat /work/failures
+                  # An empty dump or a connection error that never reached the
+                  # object check above is still a red run, not a quiet WARNING.
+                  if [ -s /work/failures ]; then
+                    cat /work/failures
+                    rc=1
+                  fi
                   exit "$rc"
               env:
                 - name: AWS_ACCESS_KEY_ID
