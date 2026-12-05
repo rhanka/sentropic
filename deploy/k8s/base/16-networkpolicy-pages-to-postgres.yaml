@@ -18,15 +18,15 @@ spec:
   ingress:
     # No namespaceSelector: same namespace only. The label differs by tier — `pages` in
     # sentropic-preprod, `pages-static` in sentropic (the live prod Deployment keeps its
-    # immutable selector across the cutover).
+    # immutable selector across the cutover) — so each tier is its own peer rather than an
+    # `In`/`Exists` matchExpression, which the network gate does not model.
     - from:
         - podSelector:
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: In
-                values:
-                  - pages
-                  - pages-static
+            matchLabels:
+              app.kubernetes.io/name: pages
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: pages-static
       ports:
         - protocol: TCP
           port: 5432
