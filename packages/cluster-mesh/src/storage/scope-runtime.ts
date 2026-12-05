@@ -40,6 +40,7 @@ import {
 } from './record-runtime.js';
 import type { RootMutationCoordinator, RootMutationKind, RootReadKind } from './mutation-coordinator.js';
 import { forkIndexedMap } from './indexed-map.js';
+import { GenerationRuntime, generationClaims } from './generations.js';
 import { forkIndexedHistory } from './indexed-history.js';
 import type { ChainBoundaryProvider } from './tokens.js';
 import { validatePageLimits, type PageLimits, type StorageScope } from './contracts.js';
@@ -213,17 +214,32 @@ export class ScopedRuntime {
   }
 
   get profiles(): readonly ProfileClaim[] {
-    return ORDINARY_PROFILES;
+    // K5: generation claims come only from a store that declares them; a
+    // backend without one keeps the frozen ordinary advertisement.
+    const generations = generationClaims(this.#deps.backend.generationStore);
+    return generations.length === 0 ? ORDINARY_PROFILES : Object.freeze([...ORDINARY_PROFILES, ...generations]);
   }
 
   capability(profile: ProfileId): ProfileClaim {
+    const advertised = this.profiles;
     requireProfile(
-      ORDINARY_PROFILES.map((entry) => entry.profile),
+      advertised.map((entry) => entry.profile),
       profile,
     );
-    const claim = ORDINARY_PROFILES.find((entry) => entry.profile === profile);
+    const claim = advertised.find((entry) => entry.profile === profile);
     if (!claim) throw new UnsupportedProfileError(String(profile));
     return { profile: claim.profile, version: claim.version, digest: claim.digest };
+  }
+
+  /** K5 generation protocol over the backend's qualified generation store;
+   * refused explicitly when generations-v1 is not advertised. */
+  generations(): GenerationRuntime {
+    this.capability('generations-v1');
+    return new GenerationRuntime(this.#deps.backend.generationStore!, {
+      scope: this.boundScope,
+      clock: this.#deps.clock,
+      require: (operation) => this.requireOperation(operation),
+    });
   }
 
   requireOperation(op: 'read' | 'write' | 'publish' | 'maintain'): void {
