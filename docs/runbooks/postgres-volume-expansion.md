@@ -210,7 +210,43 @@ The explicit `delete pvc` is what makes the data loss auditable instead of
 accidental: it is the one destructive command in this runbook, and it runs
 after the dump in step 1, never before.
 
-<!-- FINDING-6-RESTORE -->
+### Restoring after Path B (per database, ownership caveat)
+
+Restoring is not symmetric between databases, and the difference is ownership,
+not layout:
+
+- `make k8s-pgbackup-restore` restores into the isolated restore namespace and
+  drops/recreates the database it targets. It defaults to `app`, and accepts
+  `PG_BACKUP_KEY=<db>/<ts>.sql.gz` for `app`, `pages` and `remote`. Use it to
+  validate a dump, never as an in-place restore of the live instance.
+- The dumps are taken with `pg_dump --no-owner --no-privileges`, so restoring a
+  `pages` or `remote` object INTO `app` makes `app` (the restoring role) own
+  every restored table. That is the caveat: a Path B restore must target each
+  database with its OWN owner role, or the ACLs this branch installs are silently
+  bypassed and `pages_app`/`remote_app` lose their tables to `app`.
+
+Per database, into the live instance after Path B, as the bootstrap superuser,
+with the role that owns the database doing the load:
+
+```sh
+# <ns>, <db> in {app, pages, remote}; <role> is app, pages_app, remote_app.
+bucket=...                                   # S3_BUCKET from sentropic-pgbackup
+key=<db>/<ts>.sql.gz                         # the object listed in step 1
+pg=(kubectl -n <ns> exec -i sts/postgres -c postgres --)
+
+"${pg[@]}" sh -ec 'psql -d postgres -c "DROP DATABASE IF EXISTS \"$1\"" \
+  -c "CREATE DATABASE \"$1\" OWNER \"$2\""' _ <db> <role>
+"${pg[@]}" sh -ec 'psql -d postgres -tAc "SELECT 1"' >/dev/null   # fail early
+# Download with an absolute /s5cmd (the image ships it outside $PATH), then load
+# into <db> as <role>. The role must be able to log in with its stored password.
+"${pg[@]}" sh -ec 'psql -v ON_ERROR_STOP=1 --single-transaction -d "$1" -f -' _ <db> < <(gunzip -c dump.sql.gz)
+```
+
+`gunzip` and the download happen OUTSIDE the cluster on purpose: the operator
+holds the read-only bucket credential, and no dump is ever written to the live
+pod's filesystem. After the three loads, re-apply the ACLs by re-running the
+Job's SQL (the `REVOKE ALL … FROM PUBLIC` / `GRANT CONNECT … TO <owner>` block of
+`deploy/k8s/base/45-postgres-app-dbs-job.yaml`), which is idempotent.
 
 ## 3. Apply the overlay, preprod before prod
 
