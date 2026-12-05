@@ -69,6 +69,7 @@
     - [ ] `make test-artifacts-integration SCOPE=tests/postgres-uploads.integration.test.ts ENV=test-artifacts-pg-session`
 - [ ] **Lot 2 — Release 0.2.30 and final validation**
   - [x] Bump `packages/artifacts/package.json` and `ARTIFACTS_PROVIDER_VERSION` to 0.2.30 with a CHANGELOG entry.
+  - [x] Repin the APP-P1 manifest digest for 0.2.30 in the API (BR-EX2).
   - [ ] Align the cluster-mesh selected packaging fixture with artifacts 0.2.30.
   - [ ] Push the branch and open the PR.
   - [ ] CI `validate-artifacts` green.
