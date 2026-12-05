@@ -100,8 +100,10 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
       if (search?.success) {
         const projections = (await transport.ready)?.codeMode;
         if (!projections) return refuse(-32001, { error: 'not_found' }, 404);
+        // Resolve the live host binding for this request, as ordinary discovery does; nothing is cached.
+        const live = new Set((await transport.discover(principal.identity, principal.workspaceId, principal.scopes)).map(tool => tool.name));
         return context.json({ jsonrpc: '2.0', id, result: { isError: false, content: [
-          { type: 'text', text: JSON.stringify(searchCodeMode(projections, search.data, principal)) },
+          { type: 'text', text: JSON.stringify(searchCodeMode(projections, search.data, { ...principal, live })) },
         ] } });
       }
       if (discover) return context.json({ jsonrpc: '2.0', id, result: { tools: [

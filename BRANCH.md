@@ -93,7 +93,7 @@
   - [x] Enforce the turn allowance before each provider attempt.
   - [x] Split quota and turn-budget exhaustion into additive v1.1 refusal codes.
   - [x] Refuse unbound pilot jobs before dispatch.
-  - [ ] Filter discovery by grantability and live authority.
+  - [x] Filter discovery by grantability and live authority.
   - [ ] Exercise real host transport and capacity release.
 
 - [ ] **Lot 3 — Engram working view and reconnect**

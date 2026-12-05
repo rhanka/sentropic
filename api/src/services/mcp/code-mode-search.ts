@@ -19,10 +19,14 @@ export function searchCodeMode(projections: NonNullable<CompiledMcpRegistry['cod
   input: z.output<typeof codeModeSearchInput>, caller: {
     identity: { clientId: string }; workspaceId: string; scopes: readonly string[];
     claims?: readonly string[]; grantableScopes?: readonly string[];
+    /** Tool names visible through the live host binding for this request; empty when the binding is refused. */
+    live: ReadonlySet<string>;
   }) {
   const query = input.query.toLowerCase();
-  const scopes = new Set([...caller.scopes, ...(caller.grantableScopes ?? ['mcp:tools:invoke', 'mcp:resources:read'])]);
+  // Only scopes held or grantable to this client count; nothing is assumed grantable.
+  const scopes = new Set([...caller.scopes, ...(caller.grantableScopes ?? [])]);
   const matching = projections.filter(hit => hit.writeClass === 'read'
+    && caller.live.size > 0 && (hit.kind === 'resource' || caller.live.has(hit.publicName))
     && (hit.callableName !== null || (hit.egress !== 'third-party' && input.includeDirectOnly && caller.scopes.includes('mcp:tools:invoke')))
     && isCodeModeReadPermitted(caller.identity.clientId, hit.providerId, hit.publicName)
     && hit.requiredScopes.every(scope => scopes.has(scope))
