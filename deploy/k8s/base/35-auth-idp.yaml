@@ -153,7 +153,7 @@ spec:
             # headroom 400m CPU / 348Mi mem). Thin IdP (auth routes + static screens,
             # no AI/queue). Revisit upward if a quota bump lands or login load grows.
             requests:
-              cpu: 60m
+              cpu: 20m
               memory: 192Mi
             limits:
               cpu: 300m

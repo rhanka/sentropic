@@ -5,12 +5,30 @@ import type {
   DecisionResolutionPort,
   ResourceRef,
   LifecycleEventRecord,
+  LifecycleObjectKind,
+  ArchiveKind,
 } from '@sentropic/comments';
+/** What the host's authorship port decides on: one principal acting on another's object. */
+export interface CommentsAuthorshipRequest {
+  readonly principal: string;
+  /** The principal who registered the object's first revision. */
+  readonly author: string;
+  readonly objectKind: LifecycleObjectKind;
+  readonly objectId: string;
+  readonly action: 'archive' | 'restore' | 'tombstone';
+  readonly archiveKind: ArchiveKind | null;
+  readonly targets: readonly ResourceRef[];
+}
+export interface CommentsAuthorshipPort {
+  check(request: CommentsAuthorshipRequest): Promise<boolean>;
+}
 export interface CommentsServiceOptions {
   readonly capacity: CapacityDescriptor;
   readonly capabilities: CapabilityCheckPort;
   readonly resolver: ResourceResolverPort;
   readonly decisions?: DecisionResolutionPort;
+  /** Optional: without it lifecycle commands keep capability-only authority. */
+  readonly authorship?: CommentsAuthorshipPort;
   readonly clock: { now(): number };
 }
 export interface CommentsLifecycleControl {

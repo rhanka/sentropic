@@ -18,12 +18,12 @@ export const createCommentsModule = (options: CommentsModuleOptions) => {
 };
 export type { CommentsModuleOptions, CommentsStorageBinding, CommentsStorage } from './storage-contracts.js';
 export { createCommentsPostgresRegistration, createCommentsPostgresStorage, COMMENTS_DESCRIPTOR, COMMENTS_CONTRACT_DIGEST } from './postgres.js';
-export type { CommentsServiceOptions, CommentsLifecycleResult } from './lifecycle-contracts.js';
+export type { CommentsServiceOptions, CommentsLifecycleResult, CommentsAuthorshipPort, CommentsAuthorshipRequest } from './lifecycle-contracts.js';
 export * from './transport-contracts.js';
 export { createCommentsFragment, commentsFragmentDigest, commentsUnitPayloadDigest } from './fragment-codec.js';
 export { commentsImportBindingDigest, commentsAdmissibleManifestDigest } from './binding-codec.js';
 export { COMMENTS_STORAGE_LIMITS } from './limits.js';
 export { COMMENTS_ADMISSION } from './admission.js';
 export type { CommentsRevisionRequest, CommentsRevisionRecord } from './command-contracts.js';
-export type { CommentsListByResourceRequest, CommentsListThreadCommentsRequest, CommentsListingPage, CommentsReadRequest } from './read-command.js';
+export type { CommentsListByResourceRequest, CommentsListThreadCommentsRequest, CommentsListingPage, CommentsListedState, CommentsReadRequest } from './read-command.js';
 export { createCanonicalCommentsRouter } from '../hono/comments-router.js';
