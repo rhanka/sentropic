@@ -81,7 +81,8 @@ for (const name of ['api', 'auth-idp']) {
 }
 // Preprod IdP shares the parent RP ID with prod: no registration ceremony there (credentials come from the G7 sync).
 for (const objects of [base, preprod]) assert.equal(object(objects, 'ConfigMap', 'auth-idp').data.WEBAUTHN_REGISTRATION, 'disabled');
-assert.equal(object(preprod, 'ConfigMap', 'api').data.WEBAUTHN_REGISTRATION, undefined);
+// D-R2 (owner, 2026-12-04): the preprod api closes passkey registration too; prod keeps it open.
+assert.equal(object(preprod, 'ConfigMap', 'api').data.WEBAUTHN_REGISTRATION, 'disabled');
 assert.equal(object(prod, 'ConfigMap', 'auth-idp').data.WEBAUTHN_REGISTRATION, undefined);
 assert.equal(object(prodA4, 'ConfigMap', 'auth-idp').data.WEBAUTHN_REGISTRATION, undefined);
 assert.equal(object(prod, 'ConfigMap', 'api').data.CM_IDENTITY_CUTOVER_CHECKPOINT_FILE, undefined);
