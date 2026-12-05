@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { commandIdempotencyKey } from '@sentropic/comments';
+import { commandIdempotencyKey, createCommentRevision } from '@sentropic/comments';
 import { createCanonicalCommentsRouter } from '../src/hono/comments-router.js';
 import { createCommentsModule, createCommentsPostgresRegistration } from '../src/comments/index.js';
 import type { CommentsAuthorshipPort, CommentsAuthorshipRequest } from '../src/comments/index.js';
 import { pgEnabled } from './storage/pg-driver.js';
 import { createPgFixture } from './storage/pg-fixture.js';
 import { grantFor } from './storage/authority-corpus.js';
-import { conformanceCapacity, conformanceProvenance, conformanceResource, conformanceScope, conformanceTarget } from '../assets/storage/comments/oracle/conformance.mjs';
+import { conformanceBody, conformanceCapacity, conformanceProvenance, conformanceResource, conformanceScope, conformanceTarget } from '../assets/storage/comments/oracle/conformance.mjs';
 const host = async (authorship?: CommentsAuthorshipPort, capabilities: { check: (principal: string) => Promise<boolean> } = { check: async () => true }) => {
   const scope = conformanceScope(); const capacity = conformanceCapacity();
   const allow = { capabilities: { check: async (principal: string) => capabilities.check(principal) }, resolver: { resolve: async () => 'exact' as const } };
@@ -31,7 +31,7 @@ const host = async (authorship?: CommentsAuthorshipPort, capabilities: { check: 
   const lifecycle = async (who: keyof typeof principals, action: 'archive' | 'restore', archiveKind: 'shared' | 'personal' = 'shared') =>
     lifecycleAs(who, lifecycleBody(action, action === 'archive' ? archiveKind : null, commandIdempotencyKey(`${who}-${action}-${step++}`)));
   const listed = async () => (await (await call('a', '/threads/by-resource?namespace=conformance&kind=document&id=page-a')).json()) as { records: { threadId: string }[]; states: { archived: boolean }[] };
-  return { fixture, call, lifecycle, lifecycleBody, lifecycleAs, listed };
+  return { fixture, module, grants, call, lifecycle, lifecycleBody, lifecycleAs, listed };
 };
 describe.skipIf(!pgEnabled)('comments lifecycle authorship (CA3b)', () => {
   it('lets the author and the page moderator close and reopen a thread, never another holder', async () => {
@@ -102,6 +102,23 @@ describe.skipIf(!pgEnabled)('comments lifecycle authorship follow-ups (CA3c)', (
       // Another kind is a real transition and a shared archive still shows.
       expect(await h.lifecycle('a', 'archive', 'shared')).toBe(200);
       expect((await h.listed()).states).toEqual([{ archived: true }]);
+    } finally { await h.fixture.close(); }
+  });
+  it('asks authorship for a tombstone and for a comment authored by someone else', async () => {
+    const seen: CommentsAuthorshipRequest[] = [];
+    const h = await host({ check: async (request) => { seen.push(request); return request.principal === 'author-a'; } });
+    try {
+      expect(await h.lifecycle('b', 'tombstone')).toBe(403);
+      expect(seen.at(-1)).toMatchObject({ principal: 'reader-b', author: 'author-a', objectKind: 'thread', objectId: 't1', action: 'tombstone', archiveKind: null });
+      // A comment carries its own chain: its lifecycle is answered by whoever registered it.
+      const thread = (await h.listed()).records[0] as { hash: string };
+      const reply = createCommentRevision(null, { scope: h.grants.a.scope, threadId: 't1', commentId: 'c1', parentCommentId: null, structureRevision: { id: 't1', hash: thread.hash }, annotationPin: null, body: conformanceBody('reply'), provenance: conformanceProvenance() }, conformanceCapacity());
+      await h.module.withContext(h.grants.a, () => h.module.store.appendCommentRevision(h.grants.a.scope, 'c1', reply, { kind: 'creation', aggregateVersion: 0 }));
+      const comment = (who: 'a' | 'b', key: string) => h.call(who, '/c1/lifecycle', { scope: h.grants.a.scope, objectKind: 'comment', objectId: 'c1', action: 'archive', archiveKind: 'shared', reason: null, decisionRef: '', idempotencyKey: commandIdempotencyKey(key), expected: { kind: 'creation', aggregateVersion: 0 } });
+      expect((await comment('b', 'b-comment')).status).toBe(403);
+      // The author is the comment's own registrant, not the thread's.
+      expect(seen.at(-1)).toMatchObject({ principal: 'reader-b', author: 'author-1', objectKind: 'comment', objectId: 'c1', action: 'archive', archiveKind: 'shared' });
+      expect((await comment('a', 'a-comment')).status).toBe(200);
     } finally { await h.fixture.close(); }
   });
 });
