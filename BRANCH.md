@@ -65,8 +65,9 @@
 - [x] **Lot 1 — V-mandate vector**
   - [x] Spec builder: deterministic test keys from documented seeds, h2a-style canonical bytes, signed cases; the committed file must equal the rebuilt bytes.
   - [x] `tests/fixtures/h2a-mandate.vector.json` written from the builder output (11587 bytes, SHA-256 `e220d7e09a1f60362a4718e4b37f262fcd9c9099942b5bdbacb311e94f00e498`, pinned in the spec); scoped run: vector case passes.
-- [ ] **Lot 2 — RED verifier**
-  - [ ] Verifier stub and RED `tests/runtime/h2a-mandate-verifier.spec.ts > the shared golden vector passes for the instance and quorum authorities and fails closed on AGENTS or MANDATAIRE self-signing, on a revoked kid, and on a header that differs from _meta`.
+- [x] **Lot 2 — RED verifier**
+  - [x] Verifier stub and RED `tests/runtime/h2a-mandate-verifier.spec.ts > the shared golden vector passes for the instance and quorum authorities and fails closed on AGENTS or MANDATAIRE self-signing, on a revoked kid, and on a header that differs from _meta`.
+  - [x] RED evidence (`make test-cluster-mesh SCOPE="tests/runtime/h2a-mandate-verifier.spec.ts" ENV=test-mem-row20`): 1 failed / 1 passed, `AssertionError: expected [ { …(3) }, …(6) ] to deeply equal [ { …(3) }, …(6) ]` (the stub refuses every case with `INVALID_CARRIER`); the vector case stays green.
 - [ ] **Lot 3 — GREEN verifier**
   - [ ] `nhi.ts`: H2A NHI trust bundle parser and SPIFFE id mapping (h2a `nhi-export.ts` contract).
   - [ ] `h2a-mandate-verifier.ts`: trust root port, in-memory trust root with revocation, carrier reader, checks 1-4 of `S6A` §2.3.
