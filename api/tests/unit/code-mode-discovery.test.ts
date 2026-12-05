@@ -35,15 +35,19 @@ it('discovers newly registered reads under a workspace grant without granting in
   const identity = { subject: 'actor', tenantId: 'tenant', clientId: 'h2a-cli', credentialId: 'fixture' };
   const scopes = ['mcp:discover'];
   const invoke = vi.fn();
+  // Grantability and the live host binding are read on each request; the product authenticator omits grants.
+  let grants: string[] | undefined = ['mcp:tools:invoke'];
+  let bound = true;
+  const discover = vi.fn(async () => bound ? tools.map(({ name, inputSchema }) => ({ name, inputSchema })) : []);
   const router = createRegistryDispatchRouter({
     enabled: () => true, authorize: async () => ({ allowed: true }), workspaces: async () => null,
-    transport: async () => ({ ready: Promise.resolve(result.registry), invoke }) as unknown as ArtifactTransport,
+    transport: async () => ({ ready: Promise.resolve(result.registry), invoke, discover }) as unknown as ArtifactTransport,
     async authenticate(_context, required, workspace) {
       const member = await resolveMemberWorkspace(identity.subject, workspace, {
         defaultWorkspaceId: async () => null, role: async (_subject, id) => id === 'member' ? 'member' : null,
       });
       if (!member.ok || required.some(scope => !scopes.includes(scope))) return new Response(null, { status: 403 });
-      return { identity, scopes, workspaceId: member.workspaceId };
+      return { identity, scopes, workspaceId: member.workspaceId, ...(grants && { grantableScopes: grants }) };
     },
   });
   const call = (name: string, workspaceRef: string) => router.request('/', {
@@ -57,5 +61,13 @@ it('discovers newly registered reads under a workspace grant without granting in
     hits: [{ publicName: 'new_read', callableName: 'fixture_new_read', inputSchema: schema }] });
   expect((await call('search', 'nonmember')).status).toBe(403);
   expect((await call('new_read', 'member')).status).toBe(403);
+  const hits = async () => JSON.parse((await (await call('search', 'member')).json()).result.content[0].text).hits;
+  grants = undefined;
+  expect(await hits()).toEqual([]);
+  grants = ['mcp:tools:invoke'];
+  bound = false;
+  expect(await hits()).toEqual([]);
+  bound = true;
+  expect(await hits()).toMatchObject([{ publicName: 'new_read' }]);
   expect(invoke).not.toHaveBeenCalled();
 });
