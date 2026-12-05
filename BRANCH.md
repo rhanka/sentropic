@@ -61,9 +61,9 @@
 - [x] **Lot 2 — Sealing and atomic publication**
   - [x] RED `kernel.spec.ts > sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically`.
   - [x] GREEN: bounded seal steps, frozen input, one atomic publication of pointer, metadata, projections, receipt and journal.
-- [ ] **Lot 3 — Leased pins**
-  - [ ] RED `kernel.spec.ts > a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer`.
-  - [ ] GREEN: pin contract over generation vectors, release, clock expiry, disposal of unpinned superseded generations.
+- [x] **Lot 3 — Leased pins**
+  - [x] RED `kernel.spec.ts > a leased pin keeps a retained generation readable until release or expiry and never extends a superseded writer`.
+  - [x] GREEN: pin contract over generation vectors, release, clock expiry, disposal of unpinned superseded generations.
 - [ ] **Lot 4 — Refusal guard and exports**
   - [ ] GUARD `kernel.spec.ts > a backend that has not qualified generations-v1 or leased-snapshots-v1 still refuses them explicitly`, with a discriminating mutation recorded.
   - [ ] Export the protocol surface from `index.ts`; bump `packages/cluster-mesh/package.json` and `package-lock.json`.
