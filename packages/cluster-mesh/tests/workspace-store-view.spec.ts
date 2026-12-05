@@ -102,26 +102,30 @@ it.each(['replay', 'fresh attachment'])('should collect an interrupted retired v
   expect(existsSync(unrelated)).toBe(true);
 });
 
-it.each(['recorded ctime', 'legacy journal mtime'])('should preserve an empty replacement at the old retired path with matching %s', async (timestamp) => {
-  const { lane, mount, identity, retired, journal, saved } = await interruptedRetirement();
+it('should preserve an empty replacement at the old retired path with matching recorded ctime', async () => {
+  const { lane, mount, identity, retired, saved } = await interruptedRetirement();
   const original = lstatSync(retired, { bigint: true });
   materialize(lane, mount, identity);
   const replacement = join(lane, `${saved.stageName}.previous`);
   mkdirSync(replacement);
-  if (timestamp === 'legacy journal mtime') {
-    delete saved.retiredName;
-    delete saved.retiredChangeTime;
-    writeFileSync(journal, JSON.stringify(saved));
-  }
-  const tick = timestamp === 'recorded ctime' ? original.ctimeNs : lstatSync(journal, { bigint: true }).mtimeNs;
   const stat = vi.mocked(lstatSync), realStat = stat.getMockImplementation()!;
   stat.mockImplementation((...args) => {
     const result = realStat(...args);
     return args[0] === replacement && result
-      ? Object.assign(result, { dev: original.dev, ino: original.ino, ctimeNs: tick }) : result;
+      ? Object.assign(result, { dev: original.dev, ino: original.ino, ctimeNs: original.ctimeNs }) : result;
   });
   try { materialize(lane, mount, identity); } finally { stat.mockReset(); }
   expect(existsSync(replacement)).toBe(true);
+});
+
+it.each(['replay', 'fresh attachment'])('should refuse a switch journal without a retired name on %s', async (operation) => {
+  const { lane, mount, identity, retired, journal, saved } = await interruptedRetirement();
+  delete saved.retiredName;
+  writeFileSync(journal, JSON.stringify(saved));
+  if (operation === 'fresh attachment') rmSync(join(lane, 'node_modules'), { recursive: true });
+  expect(() => operation === 'replay' ? materialize(lane, mount, identity) : attach(lane, mount, identity, []))
+    .toThrow('Invalid workspace store switch journal');
+  expect(readdirSync(retired)).toEqual([]);
 });
 
 it.each(['non-empty', 'replacement'])('should preserve a %s retired directory on replay and attach', async (scenario) => {
