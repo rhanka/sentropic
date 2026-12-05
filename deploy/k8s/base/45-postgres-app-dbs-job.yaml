@@ -33,10 +33,12 @@
 # rerun cannot lose data.
 #
 # Passwords NEVER appear here. Every role password is read at run time from the
-# operator-owned Secret `sentropic-postgres` (keys in deploy/k8s/README.md).
-# Roles are created without a password and set with `ALTER ROLE ... PASSWORD`, so
-# a missing Secret key fails the Job before any role exists, instead of creating
-# a passwordless LOGIN role.
+# operator-owned Secret `sentropic-postgres` (keys in deploy/k8s/README.md) and
+# travels through the environment only: `\getenv` feeds `:'name'`, so no value
+# is ever a psql argument. Roles are created without a password and set with
+# `ALTER ROLE ... PASSWORD`, so a missing Secret key fails the Job before any
+# role exists, instead of creating a passwordless LOGIN role; an empty value is
+# refused the same way.
 #
 # Network: the baseline is default-deny-ingress, so
 # `allow-postgres-app-dbs-to-postgres` (15-networkpolicy.yaml) admits this Job's
@@ -84,15 +86,43 @@ spec:
             - -c
             - |
               set -eu
-              # Passwords never reach the SQL text, so a quote or a backslash in
-              # one cannot break the statement or inject. psql reads each value
-              # from a variable and :'name' emits a correctly quoted literal.
-              # Variables are not expanded inside DO $$, which is why the ALTER
-              # statements stay outside the block, as one psql invocation.
-              psql -v ON_ERROR_STOP=1 -d postgres \
-                -v pages_pw="$PAGES_APP_PASSWORD" \
-                -v pages_rehearsal_pw="$PAGES_REHEARSAL_PASSWORD" \
-                -v remote_pw="$REMOTE_APP_PASSWORD" <<'SQL'
+              # Passwords never reach the SQL text and never reach argv, so a
+              # quote or a backslash in one cannot break the statement or inject,
+              # and a `ps` on the node sees no secret. `\getenv` reads the value
+              # from the environment (same pattern as reader-role.sql) and
+              # :'name' emits a correctly quoted literal. Variables are not
+              # expanded inside DO $$, which is why the ALTER statements stay
+              # outside the block, as one psql invocation.
+              psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+              \set pages_pw ''
+              \getenv pages_pw PAGES_APP_PASSWORD
+              \set pages_rehearsal_pw ''
+              \getenv pages_rehearsal_pw PAGES_REHEARSAL_PASSWORD
+              \set remote_pw ''
+              \getenv remote_pw REMOTE_APP_PASSWORD
+              -- An empty value in the Secret is not an absent key: without these
+              -- guards the run would hand out ALTER ROLE ... PASSWORD ''.
+              SELECT length(:'pages_pw') > 0 AS pages_pw_ok,
+                     length(:'pages_rehearsal_pw') > 0 AS pages_rehearsal_pw_ok,
+                     length(:'remote_pw') > 0 AS remote_pw_ok \gset
+              \if :pages_pw_ok
+              \else
+                \warn 'FATAL: PAGES_APP_PASSWORD empty/unset'
+                DO $guard$ BEGIN RAISE EXCEPTION 'PAGES_APP_PASSWORD empty/unset (fail-closed)'; END $guard$;
+              \endif
+              \if :pages_rehearsal_pw_ok
+              \else
+                \warn 'FATAL: PAGES_REHEARSAL_PASSWORD empty/unset'
+                DO $guard$ BEGIN RAISE EXCEPTION 'PAGES_REHEARSAL_PASSWORD empty/unset (fail-closed)'; END $guard$;
+              \endif
+              \if :remote_pw_ok
+              \else
+                \warn 'FATAL: REMOTE_APP_PASSWORD empty/unset'
+                DO $guard$ BEGIN RAISE EXCEPTION 'REMOTE_APP_PASSWORD empty/unset (fail-closed)'; END $guard$;
+              \endif
+              -- Roles and their passwords are one transaction: a half-applied
+              -- run would leave a LOGIN role behind on its previous password.
+              BEGIN;
               -- Owners: LOGIN only. No CREATEROLE, no CREATEDB, no SUPERUSER.
               DO $$
               DECLARE
@@ -111,9 +141,11 @@ spec:
               ALTER ROLE pages_app PASSWORD :'pages_pw';
               ALTER ROLE pages_rehearsal PASSWORD :'pages_rehearsal_pw';
               ALTER ROLE remote_app PASSWORD :'remote_pw';
+              COMMIT;
               -- Databases: created by the bootstrap superuser, then handed to
               -- their owner. No CREATE DATABASE if it already exists, so a rerun
-              -- never touches live data.
+              -- never touches live data. \gexec runs each statement on its own,
+              -- so they stay outside the transaction above.
               SELECT 'CREATE DATABASE pages OWNER pages_app'
                 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'pages')\gexec
               SELECT 'CREATE DATABASE pages_rehearsal OWNER pages_rehearsal'

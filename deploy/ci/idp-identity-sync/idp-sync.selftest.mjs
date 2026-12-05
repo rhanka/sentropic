@@ -207,13 +207,33 @@ for (const tier of ['prod', 'preprod']) {
     assert.match(script, /PASSWORD :'pages_pw'/);
     assert.match(script, /PASSWORD :'pages_rehearsal_pw'/);
     assert.match(script, /PASSWORD :'remote_pw'/);
-    for (const key of ['PAGES_APP_PASSWORD', 'PAGES_REHEARSAL_PASSWORD', 'REMOTE_APP_PASSWORD']) {
-      assert.match(script, new RegExp(`-v [a-z_]+="\\$${key}"`), `${key} must be passed with -v`);
-    }
     // psql does not expand variables inside DO $$, so the ALTERs stay outside it.
     assert.ok(script.indexOf("PASSWORD :'pages_pw'") > script.indexOf('$$;'));
     // No shell interpolation remains, so the heredoc is quoted.
     assert.match(script, /<<'SQL'/);
+  });
+  check(`${tier} app-database Job reads passwords from the environment and refuses an empty one`, () => {
+    const job = load(`/rendered/${tier}-parent.yaml`)
+      .find(o => o.kind === 'Job' && o.metadata.name.startsWith('postgres-app-dbs'));
+    const script = job.spec.template.spec.containers[0].command.join('\n');
+    // A password on the command line is visible in the process list and in the
+    // pod's audit trail. reader-role.sql is the reference: `\getenv` reads the
+    // value from the environment and :'name' quotes it as a SQL literal.
+    assert.doesNotMatch(script, /-v [a-z_]+="\$[A-Z_]+"/, 'a password must never be a psql -v argument');
+    for (const [variable, psqlVar] of [['PAGES_APP_PASSWORD', 'pages_pw'],
+      ['PAGES_REHEARSAL_PASSWORD', 'pages_rehearsal_pw'], ['REMOTE_APP_PASSWORD', 'remote_pw']]) {
+      assert.match(script, new RegExp(`\\\\set ${psqlVar} ''`), `${variable} needs a \`\\set\` default`);
+      assert.match(script, new RegExp(`\\\\getenv ${psqlVar} ${variable}`), `${variable} must be read with \\getenv`);
+      // Empty string in the Secret is not absent: without the length guard the
+      // Job would run ALTER ROLE ... PASSWORD '' and hand out a blank login.
+      assert.match(script, new RegExp(`length\\\\(:'${psqlVar}'\\\\) > 0`), `${variable} must be refused when empty`);
+    }
+    // Roles and their passwords are one transaction; a half-applied run would
+    // leave a LOGIN role behind with the previous password.
+    assert.match(script, /BEGIN;/);
+    assert.match(script, /COMMIT;/);
+    assert.ok(script.indexOf('ALTER ROLE pages_app') > script.indexOf('BEGIN;'), 'ALTER ROLE must be inside the transaction');
+    assert.ok(script.indexOf('COMMIT;') > script.indexOf('ALTER ROLE remote_app'), 'COMMIT must close after the last ALTER');
   });
 }
 check('pipeline Node and shell sources pass syntax checks', () => {
