@@ -1,0 +1,104 @@
+// Row 20 (6A-S1b): V-mandate golden vector and the H2AEnvelope<H2AMandate> verifier.
+// The builder below is independent of the production code: it mirrors h2a
+// `canonical.ts` (sorted-key JSON, the RFC 8785 bytes for this ASCII-only
+// vector) and signs with node:crypto Ed25519 from documented test seeds.
+import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { describe, expect, it } from 'vitest';
+
+const VECTOR_URL = new URL('../fixtures/h2a-mandate.vector.json', import.meta.url);
+/** Recorded SHA-256 of V-mandate (plan10 vector rule): a change is a new file name, never an edit in place. */
+const V_MANDATE_SHA256 = 'e220d7e09a1f60362a4718e4b37f262fcd9c9099942b5bdbacb311e94f00e498';
+const TRUST_DOMAIN = 'v-mandate.test';
+const CREATED_AT = '2026-12-01T00:00:00.000Z';
+const SCOPE = 'workspace:v-mandate';
+const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+
+const canonical = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+const sha256Hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+const spiffeId = (instance: string): string => `spiffe://${TRUST_DOMAIN}/${instance.split(':').join('.').split('~').join('--')}`;
+
+const keys = new Map<string, { privateKey: KeyObject; pem: string; kid: string }>();
+const key = (instance: string) => {
+  const known = keys.get(instance);
+  if (known) return known;
+  const seed = createHash('sha256').update(`sentropic V-mandate test seed/${instance}`, 'utf8').digest();
+  const privateKey = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+  const pem = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString();
+  // h2a nhiKeyFingerprint: computeHash(pem).slice(0, 12).
+  const entry = { privateKey, pem, kid: `sha256:${sha256Hex(JSON.stringify(pem))}`.slice(0, 12) };
+  keys.set(instance, entry);
+  return entry;
+};
+
+type Issuer = { instance: string; role: string };
+const carrier = (name: string, issuer: Issuer, signers: readonly string[], authorityId?: string) => {
+  const wireEnvelope: Record<string, unknown> = {
+    protocol: 'sentropic.h2a', version: '0.1', id: `envelope:${name}`, type: 'event',
+    actor: { instance: issuer.instance, role: issuer.role, scope: SCOPE }, artifactKind: 'MANDATE',
+    body: {
+      kind: 'MANDATE', id: `mandate:${name}`, instance: issuer.role === 'AGENTS' || issuer.role === 'MANDATAIRE' ? issuer.instance : 'vector:worker',
+      role: 'AGENTS', scope: SCOPE, rights: ['memory:read', 'memory:capture', 'memory:context:assemble'],
+      ...(authorityId ? { authorityId } : {}), expiresAt: '2099-01-01T00:00:00.000Z',
+    },
+    createdAt: CREATED_AT,
+  };
+  const view = canonical(wireEnvelope);
+  wireEnvelope.signatures = signers.map((by) => ({ by, alg: 'ed25519', value: sign(null, Buffer.from(view, 'utf8'), key(by).privateKey).toString('base64') }));
+  return { wireEnvelope, envelopeDigest: `sha256:${sha256Hex(view)}` };
+};
+const header = (value: unknown): string => Buffer.from(canonical(value), 'utf8').toString('base64url');
+
+const QUORUM = ['vector:executif-a', 'vector:executif-b', 'vector:executif-c'];
+const SIGNING_INSTANCES = ['vector:principal', ...QUORUM, 'vector:agent', 'vector:mandataire', 'vector:principal-revoked'];
+
+const buildMandateVector = () => {
+  const instance = carrier('instance', { instance: 'vector:principal', role: 'PRINCIPAL' }, ['vector:principal'], 'authority:v-mandate-instance');
+  const quorum = carrier('quorum', { instance: 'vector:executif-a', role: 'EXECUTIF' }, QUORUM.slice(0, 2), 'authority:v-mandate-quorum');
+  return {
+    vector: 'V-mandate', version: 1,
+    profile: {
+      protocol: 'sentropic.h2a', version: '0.1', canonicalization: 'RFC 8785 JCS over NFC strings, UTF-8 bytes',
+      digest: 'sha256:<hex> of the JCS bytes of the envelope without signatures', signature: 'ed25519, standard base64',
+      publicKey: 'SPKI PEM (H2ANhiTrustBundleKey.h2a_public_key_pem)', metaKey: 'sentropic.h2a.mandate',
+      header: 'X-Sentropic-H2A-Mandate = base64url of the JCS bytes of the _meta value',
+      seed: 'sha256(utf8("sentropic V-mandate test seed/" + instance)) is the Ed25519 private seed (test keys only)',
+    },
+    trustDomain: TRUST_DOMAIN, verifiedAt: '2026-12-02T00:00:00.000Z',
+    bundles: SIGNING_INSTANCES.map((name) => ({
+      spiffe_id: spiffeId(name), trust_domain: TRUST_DOMAIN,
+      keys: [{ kid: key(name).kid, kty: 'OKP', h2a_public_key_pem: key(name).pem, h2a_use: 'h2a-envelope-signing' }],
+    })),
+    authorities: [
+      { kind: 'AUTHORITY', id: 'authority:v-mandate-instance', authorityKind: 'instance', members: ['vector:principal'] },
+      { kind: 'AUTHORITY', id: 'authority:v-mandate-quorum', authorityKind: 'quorum', members: QUORUM, threshold: 2 },
+    ],
+    revocations: [{ spiffe_id: spiffeId('vector:principal-revoked'), kid: key('vector:principal-revoked').kid, revocation_epoch: 1 }],
+    cases: [
+      { name: 'instance-authority', meta: instance, expect: { ok: true, signers: ['vector:principal'] } },
+      { name: 'quorum-authority', meta: quorum, expect: { ok: true, signers: QUORUM.slice(0, 2) } },
+      { name: 'header-equals-meta', meta: instance, header: header(instance), expect: { ok: true, signers: ['vector:principal'] } },
+      { name: 'agents-self-signed', meta: carrier('agents', { instance: 'vector:agent', role: 'AGENTS' }, ['vector:agent']), expect: { ok: false, code: 'ISSUER_ROLE_FORBIDDEN' } },
+      { name: 'mandataire-self-signed', meta: carrier('mandataire', { instance: 'vector:mandataire', role: 'MANDATAIRE' }, ['vector:mandataire']), expect: { ok: false, code: 'ISSUER_ROLE_FORBIDDEN' } },
+      { name: 'revoked-kid', meta: carrier('revoked', { instance: 'vector:principal-revoked', role: 'PRINCIPAL' }, ['vector:principal-revoked']), expect: { ok: false, code: 'KEY_REVOKED' } },
+      { name: 'header-differs-from-meta', meta: instance, header: header(quorum), expect: { ok: false, code: 'INVALID_DIGEST' } },
+    ],
+  };
+};
+
+describe('V-mandate golden vector', () => {
+  it('the committed vector is the exact output of node:crypto Ed25519 over RFC 8785 bytes from the test seeds', async () => {
+    const expected = `${JSON.stringify(buildMandateVector())}\n`;
+    const actual = await readFile(VECTOR_URL, 'utf8').catch(() => '');
+    if (actual !== expected) console.log(`V_MANDATE_B64:${Buffer.from(expected, 'utf8').toString('base64')}`);
+    expect(actual).toBe(expected);
+    expect(createHash('sha256').update(actual, 'utf8').digest('hex')).toBe(V_MANDATE_SHA256);
+  });
+});
