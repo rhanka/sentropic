@@ -33,10 +33,13 @@
   - `ui/package-lock.json` (BR-CA3B-EX1)
 - **Exception process**:
   - [x] BR-CA3B-EX1 — `attention`: the 0.29.0 minor bump requested by the brief moves the self-qualified comments leaf range (`<0.29.0` to `<0.30.0`) and its refusal witness (0.29.0 to 0.30.0), the selected packaging fixture tarball pin, and the three workspace lock version lines, as release 0.28.0 did in `3f3dac61f1`. Impact: version strings only, no behavior. Rollback: revert the release commit.
+    - `acknowledge`: conductor confirms BR-CA3B-EX1 (same version-string set as `3f3dac61f1`).
 
 ## Feedback Loop
-- [ ] `attention`: personal archives also reach the authorship port; the port receives `action` and `archiveKind` so the host can allow a personal archive by any holder.
-- [ ] `attention`: an idempotent replay of an already committed lifecycle command returns its stored result before the authorship check, so a tombstone replay never reads covered content.
+- [x] `attention`: personal archives also reach the authorship port; the port receives `action` and `archiveKind` so the host can allow a personal archive by any holder.
+  - `acknowledge`: conductor confirms host policy; recorded in the 0.29.0 CHANGELOG entry.
+- [x] `attention`: an idempotent replay of an already committed lifecycle command returns its stored result before the authorship check, so a tombstone replay never reads covered content.
+  - `acknowledge`: conductor accepts replay before authorship; recorded in the 0.29.0 CHANGELOG entry.
 - [ ] `attention`: local PostgreSQL runs hit storage deadlines (`57014`, 5 s test budget) under host I/O pressure (PSI full about 60%); the unchanged `comments-authority.spec.ts` fails the same way. RED and GREEN are witnessed in the CI lane `comments installed`; no timeout is raised.
 
 ## AI Flaky tests
