@@ -67,6 +67,9 @@ spec:
       # service env injection shadows PG* envs.
       enableServiceLinks: false
       serviceAccountName: sentropic-app
+      # This pod talks to postgres with the superuser Secret only: it never
+      # calls the API server, so it must not carry a service-account token.
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -168,6 +171,12 @@ spec:
                ORDER BY 1;
               SQL
               echo "postgres-app-dbs-v1: pages, pages_rehearsal and remote are present"
+          # Container-level baseline shared by every batch pod in this repo
+          # (deploy/ci/*/bundle-checks.mjs): psql and sh need no privilege.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           env:
             - name: PGHOST
               value: postgres
