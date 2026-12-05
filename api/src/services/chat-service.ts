@@ -7,6 +7,7 @@ import { postgresChatSessionStore } from './chat/postgres-chat-session-store';
 import { postgresStreamBuffer } from './chat/postgres-stream-buffer';
 import { postgresStreamSequencer } from './chat/postgres-stream-sequencer-adapter';
 import { meshDispatchAdapter } from './chat/mesh-dispatch-adapter';
+import type { SessionTurnWeb } from './chat/session-turn-host';
 import {
   ChatRuntime,
   type ChatCheckpointSummary,
@@ -3180,6 +3181,11 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
       todoProgressionFocusMode,
       hasActiveSessionTodo,
     };
+  }
+
+  async runQueuedAssistantGeneration(options: Parameters<ChatService['runAssistantGeneration']>[0], pilot?: SessionTurnWeb) {
+    const outcome = pilot ? await pilot(options) : 'session_turn_pilot_disabled';
+    if (outcome === 'session_turn_pilot_disabled') await this.runAssistantGeneration(options);
   }
 
   /**
