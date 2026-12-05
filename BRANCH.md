@@ -54,10 +54,10 @@
   - [x] Verify the branch, the base and the prerequisites (K3, row 0b, reclaim record).
   - [x] Confirm the K2 reference store path `packages/cluster-mesh/tests/storage/reference-store.ts`.
   - [x] Baseline run: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/storage/kernel.spec.ts ENV=test-live-k5`.
-- [ ] **Lot 1 — Generation base and stale-base race**
-  - [ ] RED `kernel.spec.ts > begin captures generation and pointer version and the caller cannot refresh the base`.
-  - [ ] RED `kernel.spec.ts > hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations`.
-  - [ ] GREEN: `generations.ts` protocol states and kernel-issued identities, the generation store port on `backend.ts`, the runtime entry in `scope-runtime.ts`, the reference generation store in `reference-store.ts`.
+- [x] **Lot 1 — Generation base and stale-base race**
+  - [x] RED `kernel.spec.ts > begin captures generation and pointer version and the caller cannot refresh the base`.
+  - [x] RED `kernel.spec.ts > hot work published as G1 makes a historical publication against G0 fail and a rebase keeps the newer observations`.
+  - [x] GREEN: `generations.ts` protocol states and kernel-issued identities, the generation store port on `backend.ts`, the runtime entry in `scope-runtime.ts`, the reference generation store in `reference-store.ts`.
 - [ ] **Lot 2 — Sealing and atomic publication**
   - [ ] RED `kernel.spec.ts > sealing freezes input and publication changes pointer metadata projections receipt and journal visibility atomically`.
   - [ ] GREEN: bounded seal steps, frozen input, one atomic publication of pointer, metadata, projections, receipt and journal.
