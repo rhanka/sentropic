@@ -1,5 +1,5 @@
 import type { SessionTurnPorts } from '@sentropic/chat-core';
-import { GatewayError, runRouteJsonFlow, type CostContext, type GatewayBudgetOptions, type RouteFlowDeps } from '@sentropic/llm-gateway';
+import { runRouteJsonFlow, type CostContext, type GatewayBudgetOptions, type RouteFlowDeps } from '@sentropic/llm-gateway';
 import { sql } from 'drizzle-orm';
 import type { SessionTurnRefusalCode } from '@sentropic/cluster-mesh/sessions/turn';
 import type { RouteQuote } from '@sentropic/llm-mesh';
@@ -78,7 +78,10 @@ export function createSessionTurnModel(
     // account/provider quota refused the attempt, so the turn never spent its own allowance.
     if (allowanceRefused && !usage) throw new SessionTurnRefusal('session_turn_quota_exhausted');
     if ('error' in outcome) {
-      if (outcome.error instanceof GatewayError && outcome.error.kind === 'over-budget') {
+      // The api resolves @sentropic/llm-gateway from its installed package while the fixtures come
+      // from the workspace source, so an `instanceof` fails across the two copies; the error's own
+      // `kind` survives the package boundary and identifies the refusal either way.
+      if ((outcome.error as { kind?: unknown }).kind === 'over-budget') {
         throw new SessionTurnRefusal('session_turn_quota_exhausted');
       }
       throw outcome.error;
