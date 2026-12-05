@@ -49,15 +49,15 @@ function createViewStage(lane: string) {
 
 type ViewSwitch = {
   path: string; stageName: string; attached: string; privateId: string;
-  completed?: true; retiredName?: string;
+  completed?: true; retiredName: string;
 };
 
 function readSwitch(journal: string): ViewSwitch {
   if (!entry(journal)?.isFile()) throw new Error('Invalid workspace store switch journal');
   const saved = JSON.parse(readFileSync(journal, 'utf8')) as ViewSwitch;
   if (typeof saved.path !== 'string' || !/^\.workspace-store-stage-[a-zA-Z0-9]+$/.test(saved.stageName)
-    || (saved.retiredName !== undefined && (typeof saved.retiredName !== 'string'
-      || !/^\.workspace-store-retired-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.previous$/.test(saved.retiredName)))
+    || typeof saved.retiredName !== 'string'
+    || !/^\.workspace-store-retired-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.previous$/.test(saved.retiredName)
     || !/^\d+:\d+$/.test(saved.attached) || !/^\d+:\d+$/.test(saved.privateId)
     || saved.attached === saved.privateId) throw new Error('Invalid workspace store switch journal');
   return saved;
@@ -73,7 +73,6 @@ function replaceSwitch(journal: string, saved: ViewSwitch): void {
 
 /** The caller holds the view lock. Completion never authorizes recursive removal. */
 function collectRetiredView(lane: string, saved: ViewSwitch): void {
-  if (!saved.retiredName) return;
   const retired = join(lane, saved.retiredName);
   if (directoryIdentity(retired) !== saved.attached || readdirSync(retired).length !== 0) return;
   // The completion rename may be visible from a failed fsync. Make it durable before freeing the inode.
@@ -219,11 +218,6 @@ export function materializeWorkspaceStoreViewV1(lane: string, mount: WorkspaceSt
     saved = readSwitch(journal);
   }
   if (saved.path !== path) throw new Error('Invalid workspace store switch journal');
-  if (!saved.retiredName) {
-    // An older pending switch can finish using a new name. Its old retirement path stays untouched.
-    saved.retiredName = newRetiredName();
-    replaceSwitch(journal, saved);
-  }
   const stage = join(lane, saved.stageName);
   if (entry(previous) && directoryIdentity(previous) !== saved.attached) throw new Error('Unowned workspace store backup');
   syncPath(lane);

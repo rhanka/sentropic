@@ -60,3 +60,4 @@
   - [x] Collect the recorded empty retired view after interruption on completed replay and fresh attachment.
 - [x] **Review S2/S3 fixes round 4**
   - [x] Journal a random retirement name before the switch and preserve empty replacements outside that name on recovery.
+  - [x] Refuse a switch journal without a retirement name, with no legacy collection or renaming.
