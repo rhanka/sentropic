@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.29
+
+- Fix the browser upload script syntax and authorize the inline scripts and style with a fresh
+  CSP nonce on each render. Existing HTML-only hosts can keep calling `renderUploadPage`.
+  Hosts that send a CSP header can use the matching `html` and `csp` from
+  `renderUploadPageDocument`. Browsers enforce `frame-ancestors` only in that header.
+
 ## 0.2.28
 
 - Add DB blob placement: migration `0014_db_blob_placement.sql` (`placement`, `blob_bytes`,

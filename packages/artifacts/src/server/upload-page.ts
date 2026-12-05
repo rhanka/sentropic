@@ -159,11 +159,16 @@ export function parseUploadPageCookie(header: string | undefined): string | unde
 
 /** Page CSP (§A.4): no external assets; S3 origins are host-supplied. */
 export function uploadPageCsp(s3Origins: readonly string[]): string {
+  return buildUploadPageCsp(s3Origins);
+}
+
+function buildUploadPageCsp(s3Origins: readonly string[], nonce?: string): string {
   if (s3Origins.length === 0 || s3Origins.some((origin) =>
     !/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?$/.test(origin))) {
     throw new Error('invalid page S3 origins: the page refuses to render without them');
   }
-  return ['default-src \'none\'', 'script-src \'self\'', 'style-src \'self\'',
+  const inlineSource = nonce === undefined ? '' : ` 'nonce-${nonce}'`;
+  return ["default-src 'none'", `script-src 'self'${inlineSource}`, `style-src 'self'${inlineSource}`,
     'img-src \'self\' blob:', 'font-src \'self\'', `connect-src 'self' ${s3Origins.join(' ')}`,
     'base-uri \'none\'', 'form-action \'none\'', 'frame-ancestors \'none\''].join('; ');
 }
@@ -191,17 +196,27 @@ export const BROWSER_EXTENSION_FALLBACK_MIME: Readonly<Record<string, string>> =
  * PUTs in flight; commit each file before opening further sessions.
  */
 export function renderUploadPage(options: { s3Origins: readonly string[] }): string {
-  const csp = uploadPageCsp(options.s3Origins);
-  const config = JSON.stringify({ s3Origins: [...options.s3Origins] });
-  return `<!doctype html>
+  return renderUploadPageDocument(options).html;
+}
+
+/** Render the document and its matching CSP for hosts that send a CSP header. */
+export function renderUploadPageDocument(options: { s3Origins: readonly string[] }): {
+  html: string; csp: string; nonce: string;
+} {
+  const nonce = randomBytes(16).toString('base64');
+  const csp = buildUploadPageCsp(options.s3Origins, nonce);
+  // Browsers only enforce frame-ancestors in an HTTP header.
+  const metaCsp = csp.replace("; frame-ancestors 'none'", '');
+  const config = JSON.stringify({ s3Origins: [...options.s3Origins] }).replace(/</g, '\\u003c');
+  const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, '&quot;')}">
+<meta http-equiv="Content-Security-Policy" content="${metaCsp.replace(/"/g, '&quot;')}">
 <meta name="color-scheme" content="light dark">
 <title>Upload files</title>
-<style>body{font-family:system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem}
+<style nonce="${nonce}">body{font-family:system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem}
 #drop{border:2px dashed #888;border-radius:.5rem;padding:2rem;text-align:center;margin:1rem 0}
 #drop.over{border-color:#06c;background:#06c1}
 li{margin:.25rem 0;font-size:.9rem}pre{white-space:pre-wrap;word-break:break-all;background:#8882;padding:1rem}</style>
@@ -216,8 +231,8 @@ When every file shows <b>staged</b>, go back to the chat and say <b>done</b>.</p
 <button id="copy" type="button">Copy asset list (chat fallback)</button>
 <pre id="assetJson" hidden></pre>
 <p id="error" role="alert"></p>
-<script>window.__ARTIFACTS_UPLOAD__ = ${config};</script>
-<script>
+<script nonce="${nonce}">window.__ARTIFACTS_UPLOAD__ = ${config};</script>
+<script nonce="${nonce}">
 'use strict';
 const sessionId = location.pathname.split('/').filter(Boolean).pop();
 let token = (location.hash.match(/#t=([^&]+)/) || [])[1] || '';
@@ -237,7 +252,7 @@ const EXT_TYPES = ${JSON.stringify(BROWSER_EXTENSION_FALLBACK_MIME)};
 const chunked = (bytes, f) => {
   const view = new Uint8Array(bytes);
   let out = '';
-  for (let i = 0; i < view.length; i += 0x8000) out += f(view.subarray(i, i + 0x8000)));
+  for (let i = 0; i < view.length; i += 0x8000) out += f(view.subarray(i, i + 0x8000));
   return out;
 };
 const hex = (bytes) => chunked(bytes, (part) => [...part].map((b) => b.toString(16).padStart(2, '0')).join(''));
@@ -320,6 +335,7 @@ api('exchange', { token }).then(() => {
 </script>
 </body>
 </html>`;
+  return { html, csp, nonce };
 }
 
 export interface UploadPageProfileCaps {
