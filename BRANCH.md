@@ -42,6 +42,7 @@
 - [x] `acknowledge` No migration: `artifacts.uploads.page_session_id` (0009) already persists the page, and `artifacts.staged_files.upload_id` cascades from `artifacts.uploads.id`; the adapter maps the staged file page through that join.
 - [x] BR-EX1: Bump the `packages/artifacts` workspace version in the root `package-lock.json` (precedent PR #1122). Impact: one version line. Rollback: revert the release commit.
 - [x] BR-EX2: Repin the APP-P1 manifest digest for 0.2.30 (`9ce4558f…`, computed from the RADAR profile; 0.2.29 value re-verified), as required for each artifacts release (precedent PR #1122). Impact: four API files, digest values, one version assertion and one comment. Rollback: revert the repin commit.
+- [x] BR-EX3: Match the cluster-mesh tuple assertion (`packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`) to the verified artifacts 0.2.30 sibling archive integrity (precedent PR #1122). Impact: one expected integrity string. Rollback: revert the fixture commit.
 
 ## AI Flaky tests
 
@@ -70,7 +71,7 @@
 - [ ] **Lot 2 — Release 0.2.30 and final validation**
   - [x] Bump `packages/artifacts/package.json` and `ARTIFACTS_PROVIDER_VERSION` to 0.2.30 with a CHANGELOG entry.
   - [x] Repin the APP-P1 manifest digest for 0.2.30 in the API (BR-EX2).
-  - [ ] Align the cluster-mesh selected packaging fixture with artifacts 0.2.30.
+  - [x] Align the cluster-mesh selected packaging fixture and tuple assertion with artifacts 0.2.30 (`make pack-candidate-siblings` with a pull_request manifest context, then `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock`).
   - [ ] Push the branch and open the PR.
   - [ ] CI `validate-artifacts` green.
   - [ ] UAT: on a Postgres host, stage files through the upload page and confirm « Review files » lists them and the page can publish.
