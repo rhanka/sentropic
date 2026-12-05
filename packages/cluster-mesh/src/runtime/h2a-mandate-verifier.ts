@@ -2,7 +2,11 @@
 // fail-closed verifier of the signed H2AEnvelope<H2AMandate>. Ed25519 runs over
 // the RFC 8785 + NFC bytes of the envelope without `signatures` (h2a
 // envelope.ts signing view); the custody crypto is never reused for mandates.
-import { InvalidNhiTrustBundleError, parseH2aNhiTrustBundle, type H2ANhiTrustBundleV1 } from '../nhi.js';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { canonicalizeMemoryJcs } from '../engram-memory/codec.js';
+import {
+  InvalidNhiTrustBundleError, h2aNhiSpiffeId, parseH2aNhiTrustBundle, type H2ANhiTrustBundleV1,
+} from '../nhi.js';
 
 /** Canonical JSON-RPC carrier key (`params._meta`). */
 export const H2A_MANDATE_META_KEY = 'sentropic.h2a.mandate';
@@ -74,17 +78,129 @@ export type H2AMandateVerification =
 
 const refuse = (code: H2AMandateRefusalCode, reason: string): H2AMandateRefusal => ({ ok: false, code, reason });
 
+const H2A_ROLES = ['PRINCIPAL', 'EXECUTIF', 'CONDUCTOR', 'AGENTS', 'CONTROL', 'MANDATAIRE'];
+/** h2a `H2A_AUTHORITY_MATRIX.MANDATE.roles` (DEC-021): no other role issues a mandate. */
+const MANDATE_ISSUER_ROLES = ['PRINCIPAL', 'EXECUTIF'];
+const H2A_ENVELOPE_TYPES = ['register', 'propose', 'accept', 'reject', 'counter', 'withdraw', 'event', 'escalate'];
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const BASE64URL = /^[A-Za-z0-9_-]+$/;
+
+type Json = Record<string, unknown>;
+const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const optional = (value: unknown): boolean => value === undefined || isString(value);
+const hasOnly = (value: Json, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
+const isRole = (value: unknown): value is VerifiedH2AMandateV1['role'] => H2A_ROLES.includes(value as string);
+const isSignature = (value: unknown): value is { by: string; alg: string; value: string } =>
+  isRecord(value) && hasOnly(value, ['by', 'alg', 'value']) && isString(value.by) && isString(value.alg) && isString(value.value);
+const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
 /** Read the carrier; when both the header and `_meta` are present their bytes must be equal (`INVALID_DIGEST`). */
-export function readH2AMandateCarrier(_input: { readonly meta?: unknown; readonly header?: string }):
+export function readH2AMandateCarrier(input: { readonly meta?: unknown; readonly header?: string }):
   { readonly ok: true; readonly carrier: unknown } | H2AMandateRefusal {
-  return refuse('INVALID_CARRIER', 'not implemented');
+  const { meta, header } = input;
+  if (header === undefined) return meta === undefined ? refuse('INVALID_CARRIER', 'no mandate carrier') : { ok: true, carrier: meta };
+  if (header.length > H2A_MANDATE_HEADER_MAX_BYTES || !BASE64URL.test(header)) {
+    return refuse('INVALID_CARRIER', 'header is not base64url within 8 KiB');
+  }
+  const bytes = Buffer.from(header, 'base64url');
+  const text = bytes.toString('utf8');
+  let parsed: unknown;
+  try {
+    if (bytes.toString('base64url') !== header) throw new Error('non-canonical base64url');
+    parsed = JSON.parse(text);
+    if (canonicalizeMemoryJcs(parsed) !== text) throw new Error('header bytes are not JCS');
+  } catch {
+    return refuse('INVALID_CARRIER', 'header is not the base64url of JCS bytes');
+  }
+  if (meta === undefined) return { ok: true, carrier: parsed };
+  let metaBytes: string;
+  try {
+    metaBytes = canonicalizeMemoryJcs(meta);
+  } catch {
+    return refuse('INVALID_CARRIER', '_meta carrier is not JSON');
+  }
+  return metaBytes === text ? { ok: true, carrier: meta } : refuse('INVALID_DIGEST', 'X-Sentropic-H2A-Mandate differs from _meta');
 }
+
+const isMandateBody = (body: unknown): body is Json =>
+  isRecord(body) && body.kind === 'MANDATE' && isString(body.id) && isString(body.instance) && isRole(body.role) &&
+  isString(body.scope) && Array.isArray(body.rights) && body.rights.length > 0 && body.rights.every(isString) &&
+  optional(body.authorityId) && optional(body.expiresAt) && (body.conditions === undefined || isRecord(body.conditions));
+
+const isMandateEnvelope = (envelope: unknown): envelope is Json =>
+  isRecord(envelope) && envelope.protocol === 'sentropic.h2a' && envelope.version === '0.1' && isString(envelope.id) &&
+  H2A_ENVELOPE_TYPES.includes(envelope.type as string) && envelope.artifactKind === 'MANDATE' && isString(envelope.createdAt) &&
+  isRecord(envelope.actor) && isString(envelope.actor.instance) && isRole(envelope.actor.role) && isString(envelope.actor.scope) &&
+  optional(envelope.actor.mandate) && isMandateBody(envelope.body) &&
+  Array.isArray(envelope.signatures) && envelope.signatures.length > 0 && envelope.signatures.every(isSignature);
+
+const verifies = (message: Buffer, publicKeyPem: string, value: string): boolean => {
+  try {
+    return verify(null, message, createPublicKey({ key: publicKeyPem, format: 'pem' }), Buffer.from(value, 'base64'));
+  } catch {
+    return false;
+  }
+};
 
 /** Checks 1 to 4 of S6A section 2.3: structure and digest, issuer role, signatures and authority, expiry. */
 export async function verifyH2AMandateCarrier(
-  _carrier: unknown, _trustRoot: H2AMandateTrustRootPort, _options: { readonly now: string },
+  carrier: unknown, trustRoot: H2AMandateTrustRootPort, options: { readonly now: string },
 ): Promise<H2AMandateVerification> {
-  return refuse('INVALID_ENVELOPE', 'not implemented');
+  if (!isRecord(carrier) || !hasOnly(carrier, ['wireEnvelope', 'envelopeDigest']) || !isMandateEnvelope(carrier.wireEnvelope) ||
+    typeof carrier.envelopeDigest !== 'string' || !DIGEST.test(carrier.envelopeDigest)) {
+    return refuse('INVALID_ENVELOPE', 'not a signed H2AEnvelope<H2AMandate> carrier');
+  }
+  const { signatures, ...view } = carrier.wireEnvelope;
+  let bytes: string;
+  try {
+    bytes = canonicalizeMemoryJcs(view);
+  } catch {
+    return refuse('INVALID_ENVELOPE', 'envelope is not canonical JSON');
+  }
+  if (`sha256:${sha256(bytes)}` !== carrier.envelopeDigest) return refuse('INVALID_DIGEST', 'envelopeDigest differs from the JCS digest');
+  const actor = view.actor as Json;
+  const body = view.body as Json;
+  if (!MANDATE_ISSUER_ROLES.includes(actor.role as string)) return refuse('ISSUER_ROLE_FORBIDDEN', `${String(actor.role)} cannot issue a mandate`);
+  const authority: H2AMandateAuthority | undefined = body.authorityId === undefined
+    ? { id: actor.instance as string, authorityKind: 'instance', members: [actor.instance as string] }
+    : await trustRoot.authority(body.authorityId as string);
+  const threshold = authority?.authorityKind === 'quorum' ? authority.threshold : 1;
+  if (!authority || !authority.members.includes(actor.instance as string) || !Number.isInteger(threshold) ||
+    (threshold as number) < 1 || (threshold as number) > authority.members.length) {
+    return refuse('AUTHORITY_UNRESOLVED', 'the authority is unknown or does not include the issuer');
+  }
+  const message = Buffer.from(bytes, 'utf8');
+  const signers = new Set<string>();
+  for (const signature of signatures as { by: string; alg: string; value: string }[]) {
+    if (signature.alg !== 'ed25519' || !authority.members.includes(signature.by)) {
+      return refuse('SIGNATURE_INVALID', `signature by ${signature.by} is not an ed25519 signature of a member`);
+    }
+    let keys: readonly H2AMandateTrustKey[];
+    try {
+      keys = await trustRoot.keys(h2aNhiSpiffeId(trustRoot.trustDomain, signature.by));
+    } catch {
+      return refuse('SIGNATURE_INVALID', `no trust root entry for ${signature.by}`);
+    }
+    const matching = keys.filter((key) => verifies(message, key.publicKeyPem, signature.value));
+    if (matching.some((key) => key.status !== 'active')) return refuse('KEY_REVOKED', `signature by ${signature.by} uses a revoked kid`);
+    if (matching.length === 0) return refuse('SIGNATURE_INVALID', `signature by ${signature.by} does not verify`);
+    signers.add(signature.by);
+  }
+  if (signers.size < (threshold as number)) return refuse('QUORUM_NOT_MET', `${signers.size} of ${String(threshold)} distinct signers`);
+  if (body.expiresAt !== undefined && !(Date.parse(body.expiresAt as string) > Date.parse(options.now))) {
+    return refuse('MANDATE_EXPIRED', 'the mandate has expired');
+  }
+  return {
+    ok: true, authorityKind: authority.authorityKind, signers: [...signers],
+    mandate: {
+      mandateId: body.id as string, instance: body.instance as string, role: body.role as VerifiedH2AMandateV1['role'],
+      scope: body.scope as string, rights: [...(body.rights as string[])],
+      ...(body.expiresAt === undefined ? {} : { expiresAt: body.expiresAt as string }),
+      envelopeDigest: carrier.envelopeDigest as `sha256:${string}`,
+      signatures: (signatures as { by: string; alg: string; value: string }[]).map(({ by, alg, value }) => ({ by, alg, value })),
+    },
+  };
 }
 
 /** Embedded-local trust root hydrated from `h2a nhi export` bundles, with immediate revocation. */
