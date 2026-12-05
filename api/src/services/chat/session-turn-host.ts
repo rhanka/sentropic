@@ -16,10 +16,15 @@ export type SessionTurnWeb = (job: WebJob) => Promise<'handled' | 'session_turn_
 type ResolveWeb = (job: WebJob) => Promise<{ authority: SessionTurnAuthority; task: string } | 'session_turn_pilot_disabled' | null>;
 type TurnEvent = SessionTurnEvent extends infer E ? E extends unknown ? Omit<E, 'sequence'> : never : never;
 const TERMINAL = 'session_turn_terminal';
+// The owning host holds one capacity reservation per running turn and releases it once when the run ends.
+type SessionTurnCapacity = {
+  reserveBeforeSpawn(input: { reservationId: string; subjectRef: string }): { ok: boolean }; release(id: string): boolean;
+};
 export function createSessionTurnHost(
   db: Pick<Pool, 'query'>, authorize: SessionTurnRoutePorts['authorize'],
   configure: (turn: SessionTurnSubmit, authority: SessionTurnAuthority) =>
-    { ports: Omit<SessionTurnPorts, 'events'>; limits: SessionTurnRunLimits }, pollMs = 50,
+    { ports: Omit<SessionTurnPorts, 'events'>; limits: SessionTurnRunLimits },
+  { capacity, pollMs = 50 }: { capacity?: SessionTurnCapacity; pollMs?: number } = {},
 ): SessionTurnRoutePorts {
   const turns = new Map<string, AbortController>();
   const closed = async (id: string) => (await db.query(
@@ -42,6 +47,9 @@ export function createSessionTurnHost(
     reconcile: async ({ streamRef }) => turns.has(streamRef) ? 'accepted' : 'unknown',
     async launch(turn, { streamRef }, attempt, authority) {
       const { ports, limits } = configure(turn, authority);
+      if (capacity && !capacity.reserveBeforeSpawn({ reservationId: streamRef, subjectRef: turn.sessionId }).ok) {
+        throw new Error('session_turn_capacity_exhausted');
+      }
       let meter: SessionTurnMeter = { elapsedMs: 0, contextTokens: 0, inputTokens: 0, outputTokens: 0,
         estimatedSpendMicros: 0, remainingBudgetMicros: limits.budgetMicros };
       const abort = new AbortController();
@@ -60,7 +68,7 @@ export function createSessionTurnHost(
           ...(event.reason === 'exhausted' && { code: 'session_turn_budget_exhausted' }) });
       } } }, abort.signal, limits).catch(error => emit({ turnId: turn.turnId, type: 'terminal', meter,
         ...(error instanceof SessionTurnRefusal ? { reason: 'exhausted' as const, code: error.code } : { reason: 'failed' as const }) }))
-        .catch(() => {}).finally(() => turns.delete(streamRef));
+        .catch(() => {}).finally(() => { turns.delete(streamRef); capacity?.release(streamRef); });
     },
   });
   const owned = async (turn: Parameters<SessionTurnRoutePorts['cancel']>[0], authority: SessionTurnAuthority) => {

@@ -94,7 +94,7 @@
   - [x] Split quota and turn-budget exhaustion into additive v1.1 refusal codes.
   - [x] Refuse unbound pilot jobs before dispatch.
   - [x] Filter discovery by grantability and live authority.
-  - [ ] Exercise real host transport and capacity release.
+  - [x] Exercise real host transport and capacity release.
 
 - [ ] **Lot 3 — Engram working view and reconnect**
   - [ ] **Increment 11 · 1 lane-hour · journal and view.** Implement `packages/cluster-mesh/src/engram-memory/session-front.ts` and inject it through `api/src/services/chat/session-turn-host.ts`. Note prompts, tool results and final answers with stable event keys and verified session binding. Retain receipt watermarks. Materialize one authorized view for the model and virtual `/memory/transcript.json`.
