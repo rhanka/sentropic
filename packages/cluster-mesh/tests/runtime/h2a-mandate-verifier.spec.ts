@@ -5,6 +5,9 @@
 import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import {
+  createInMemoryH2AMandateTrustRoot, readH2AMandateCarrier, verifyH2AMandateCarrier, type H2AMandateTrustRootPort,
+} from '../../src/runtime/h2a-mandate-verifier.js';
 
 const VECTOR_URL = new URL('../fixtures/h2a-mandate.vector.json', import.meta.url);
 /** Recorded SHA-256 of V-mandate (plan10 vector rule): a change is a new file name, never an edit in place. */
@@ -100,5 +103,30 @@ describe('V-mandate golden vector', () => {
     if (actual !== expected) console.log(`V_MANDATE_B64:${Buffer.from(expected, 'utf8').toString('base64')}`);
     expect(actual).toBe(expected);
     expect(createHash('sha256').update(actual, 'utf8').digest('hex')).toBe(V_MANDATE_SHA256);
+  });
+});
+
+type VectorCase = { name: string; meta: unknown; header?: string; expect: Record<string, unknown> };
+const loadVector = async () => JSON.parse(await readFile(VECTOR_URL, 'utf8')) as ReturnType<typeof buildMandateVector> & { cases: VectorCase[] };
+const vectorTrustRoot = (vector: Awaited<ReturnType<typeof loadVector>>) => createInMemoryH2AMandateTrustRoot({
+  trustDomain: vector.trustDomain, bundles: vector.bundles, authorities: vector.authorities, revocations: vector.revocations,
+});
+const outcome = async (c: Omit<VectorCase, 'expect'>, trustRoot: H2AMandateTrustRootPort, now: string) => {
+  const read = readH2AMandateCarrier({ meta: c.meta, header: c.header });
+  const result = read.ok ? await verifyH2AMandateCarrier(read.carrier, trustRoot, { now }) : read;
+  return result.ok ? { ok: true, signers: result.signers } : { ok: false, code: result.code };
+};
+
+describe('h2a mandate verifier', () => {
+  it('the shared golden vector passes for the instance and quorum authorities and fails closed on AGENTS or MANDATAIRE self-signing, on a revoked kid, and on a header that differs from _meta', async () => {
+    const vector = await loadVector();
+    const trustRoot = vectorTrustRoot(vector);
+    const outcomes = [];
+    for (const c of vector.cases) outcomes.push({ name: c.name, ...(await outcome(c, trustRoot, vector.verifiedAt)) });
+    expect(outcomes).toEqual(vector.cases.map((c) => ({ name: c.name, ...c.expect })));
+    expect(vector.cases.map((c) => c.name)).toEqual([
+      'instance-authority', 'quorum-authority', 'header-equals-meta', 'agents-self-signed', 'mandataire-self-signed',
+      'revoked-kid', 'header-differs-from-meta',
+    ]);
   });
 });
