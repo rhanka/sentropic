@@ -2,7 +2,7 @@
 // fail-closed verifier of the signed H2AEnvelope<H2AMandate>. Ed25519 runs over
 // the RFC 8785 + NFC bytes of the envelope without `signatures` (h2a
 // envelope.ts signing view); the custody crypto is never reused for mandates.
-import type { H2ANhiTrustBundleV1 } from '../nhi.js';
+import { InvalidNhiTrustBundleError, parseH2aNhiTrustBundle, type H2ANhiTrustBundleV1 } from '../nhi.js';
 
 /** Canonical JSON-RPC carrier key (`params._meta`). */
 export const H2A_MANDATE_META_KEY = 'sentropic.h2a.mandate';
@@ -94,5 +94,23 @@ export function createInMemoryH2AMandateTrustRoot(input: {
   readonly authorities?: readonly H2AMandateAuthority[];
   readonly revocations?: readonly H2AMandateRevocation[];
 }): H2AMandateTrustRootPort & { revoke(spiffeId: string, kid: string, epoch: number): void } {
-  return { trustDomain: input.trustDomain, keys: () => [], authority: () => undefined, revoke: () => undefined };
+  const keys = new Map<string, H2AMandateTrustKey[]>();
+  for (const raw of input.bundles) {
+    const bundle = parseH2aNhiTrustBundle(raw);
+    if (bundle.trust_domain !== input.trustDomain) throw new InvalidNhiTrustBundleError('bundle is outside the trust domain');
+    const entries = keys.get(bundle.spiffe_id) ?? [];
+    for (const key of bundle.keys) entries.push({ kid: key.kid, publicKeyPem: key.h2a_public_key_pem, status: 'active', revocationEpoch: 0 });
+    keys.set(bundle.spiffe_id, entries);
+  }
+  const authorities = new Map((input.authorities ?? []).map((authority) => [authority.id, authority] as const));
+  const revoke = (spiffeId: string, kid: string, epoch: number): void => {
+    keys.set(spiffeId, (keys.get(spiffeId) ?? []).map((key) => (key.kid === kid ? { ...key, status: 'revoked', revocationEpoch: epoch } : key)));
+  };
+  for (const revocation of input.revocations ?? []) revoke(revocation.spiffe_id, revocation.kid, revocation.revocation_epoch);
+  return {
+    trustDomain: input.trustDomain,
+    keys: (spiffeId) => [...(keys.get(spiffeId) ?? [])],
+    authority: (authorityId) => authorities.get(authorityId),
+    revoke,
+  };
 }

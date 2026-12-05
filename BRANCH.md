@@ -69,7 +69,7 @@
   - [x] Verifier stub and RED `tests/runtime/h2a-mandate-verifier.spec.ts > the shared golden vector passes for the instance and quorum authorities and fails closed on AGENTS or MANDATAIRE self-signing, on a revoked kid, and on a header that differs from _meta`.
   - [x] RED evidence (`make test-cluster-mesh SCOPE="tests/runtime/h2a-mandate-verifier.spec.ts" ENV=test-mem-row20`): 1 failed / 1 passed, `AssertionError: expected [ { …(3) }, …(6) ] to deeply equal [ { …(3) }, …(6) ]` (the stub refuses every case with `INVALID_CARRIER`); the vector case stays green.
 - [ ] **Lot 3 — GREEN verifier**
-  - [ ] `nhi.ts`: H2A NHI trust bundle parser and SPIFFE id mapping (h2a `nhi-export.ts` contract).
+  - [x] `nhi.ts`: H2A NHI trust bundle parser and SPIFFE id mapping (h2a `nhi-export.ts` contract). In-memory trust root hydrated from parsed bundles, with immediate revocation.
   - [ ] `h2a-mandate-verifier.ts`: trust root port, in-memory trust root with revocation, carrier reader, checks 1-4 of `S6A` §2.3.
 - [ ] **Lot 4 — GUARD llm-mesh invariant**
   - [ ] `… > fast-llm and extraction calls route through llm-mesh only` with a discriminating mutation.
