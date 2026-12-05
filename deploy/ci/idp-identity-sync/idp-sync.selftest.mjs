@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +18,27 @@ const filesUnder = directory => readdirSync(directory, { withFileTypes: true }).
   const path = join(directory, entry.name);
   return entry.isDirectory() ? filesUnder(path) : [path];
 });
+// The pgbackup initContainer and upload container are shell, and a shell script
+// that is only pattern-matched can still be wrong at run time. These execute the
+// rendered scripts against stub binaries, so a claim about a failure path is
+// proven by an exit status rather than a regex.
+const shellStubs = (root, stubs) => {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const [name, body] of Object.entries(stubs)) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  return bin;
+};
+const runScript = (script, { root, bin }) => spawnSync('sh', ['-c', script.replaceAll('/work', `${root}/work`)], {
+  encoding: 'utf8',
+  env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, S3_BUCKET: 'bkt', S3_ENDPOINT: 'https://s3' },
+});
+// A container `command` is [ sh, -c, <script> ]; joining the whole array would
+// hand `sh -c` the program name as if it were shell source.
+const scriptOf = container => container.command.slice(2).join('\n');
+const readIfAny = file => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
 check('no legacy AWS CLI image or apk installation in Kubernetes sources and Makefile', () => {
   for (const file of [...filesUnder('deploy/k8s'), 'Makefile']) {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /amazon\/aws-cli|\bapk\s+add\b[^;&|]*\baws-cli\b/, file);
@@ -83,11 +105,37 @@ for (const tier of ['prod', 'preprod']) {
     // The uploader sends every dump that succeeded, then decides red last: an
     // initContainer exit code cannot be used, since a failing one blocks the
     // upload container from starting.
-    assert.match(pod.containers[0].command.join('\n'), /if \[ -s \/work\/upload\.cmd \]; then\n\s+s5cmd .* run \/work\/upload\.cmd/);
-    assert.match(pod.containers[0].command.join('\n'), /exit "\$rc"/);
+    assert.match(scriptOf(pod.containers[0]), /if \[ -s \/work\/upload\.cmd \]; then\n\s+\/s5cmd .* run \/work\/upload\.cmd/);
+    assert.match(scriptOf(pod.containers[0]), /exit "\$rc"/);
     // The dump client no longer pins a single database.
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGDATABASE'), undefined);
     assert.equal(pod.initContainers[0].env.find(e => e.name === 'PGUSER').value, 'app');
+  });
+  check(`${tier} pgbackup reaches s5cmd at its absolute path, never through $PATH`, () => {
+    const pod = load(`/rendered/${tier}-parent.yaml`)
+      .find(o => o.kind === 'CronJob' && o.metadata.name === 'pgbackup').spec.jobTemplate.spec.template.spec;
+    // peakcom/s5cmd ships the binary at /s5cmd, outside $PATH, and this container
+    // replaces the image entrypoint with `sh -c`: a bare `s5cmd` exits 127 and
+    // every dump is lost. The restore path already calls it absolutely.
+    const upload = scriptOf(pod.containers[0]);
+    assert.doesNotMatch(upload, /(?:^|[\s;&|])s5cmd\b/m);
+    const root = mkdtempSync(join(tmpdir(), 'pgbackup-path-'));
+    try {
+      // Prove it, don't just match it: the stub exists only as an absolute
+      // /s5cmd-shaped file, so `sh` resolves nothing on $PATH and a bare token
+      // returns 127 here exactly as in the image. `/work` is unwritable in this
+      // sandbox, so the script's absolute prefix is rewritten to the scratch root.
+      const bin = shellStubs(root, {});
+      writeFileSync(join(root, 's5cmd'), `#!/bin/sh\nprintf 'argv: %s\\n' "$*" >> ${join(root, 's5cmd.log')}\n`);
+      chmodSync(join(root, 's5cmd'), 0o755);
+      mkdirSync(join(root, 'work'), { recursive: true });
+      writeFileSync(join(root, 'work', 'ts'), '20261022T020015Z');
+      writeFileSync(join(root, 'work', 'failures'), '');
+      writeFileSync(join(root, 'work', 'upload.cmd'), 'cp /work/app/20261022T020015Z.sql.gz s3://bkt/app/20261022T020015Z.sql.gz\n');
+      const result = runScript(upload.replaceAll('/s5cmd', join(root, 's5cmd')), { root, bin });
+      assert.equal(result.status, 0, `upload must succeed with an absolute-only s5cmd: ${result.stderr}`);
+      assert.match(readIfAny(join(root, 's5cmd.log')), /run /, 'the upload must have reached s5cmd run');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   check(`${tier} app-database Job passes passwords as psql variables, never as SQL text`, () => {
     const job = load(`/rendered/${tier}-parent.yaml`)

@@ -1,6 +1,9 @@
 # BR-37c Lot 1 — nightly Postgres backup to SCW Object Storage.
 # initContainer dumps with pg_dump (postgres:17-alpine, matches the tenant DB),
 # main container uploads the gzip dumps to s3://$S3_BUCKET/<db>/<ts>.sql.gz via s5cmd.
+# The upload container overrides the image entrypoint with `sh -c`, so `s5cmd` is
+# NOT on $PATH there: the binary is at /s5cmd and every call uses that absolute
+# path. A bare `s5cmd` exits 127 and loses every dump.
 # Bucket name comes from the sentropic-pgbackup SealedSecret (S3_BUCKET), not hardcoded.
 #
 # BR pg-shared Lot 3 — one object per database, all stamped with the same UTC
@@ -133,7 +136,7 @@ spec:
                   # Every dump the initContainer verified is uploaded, whatever
                   # failed elsewhere: `app` is production data.
                   if [ -s /work/upload.cmd ]; then
-                    s5cmd --endpoint-url "$S3_ENDPOINT" run /work/upload.cmd || rc=1
+                    /s5cmd --endpoint-url "$S3_ENDPOINT" run /work/upload.cmd || rc=1
                   else
                     echo "no database was dumped successfully at $ts"
                     rc=1
@@ -143,7 +146,7 @@ spec:
                   for db in app pages remote; do
                     [ -f "/work/$db/$ts.sql.gz" ] && continue
                     echo "MISSING BACKUP: $db has no object at $ts"
-                    s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/$db/$ts.sql.gz" > /dev/null 2>&1 \
+                    /s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/$db/$ts.sql.gz" > /dev/null 2>&1 \
                       || { echo "$db: no object s3://$S3_BUCKET/$db/$ts.sql.gz"; rc=1; }
                   done
                   test ! -s /work/failures || cat /work/failures
