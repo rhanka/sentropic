@@ -108,4 +108,117 @@ export class GenerationRuntime {
       return handleOf(view, id, base);
     });
   }
+
+  stage(handle: GenerationHandle, input: GenerationInput): Promise<void> {
+    return this.#run('write', (state) => {
+      const row = this.#row(state, handle);
+      if (row.state !== 'staging') throw new StorageInvalidCommandError('generation input is frozen');
+      Object.assign(row.records, values(input?.records));
+      Object.assign(row.projections, values(input?.projections));
+    });
+  }
+
+  /** Bounded sealing: the first step freezes the input, each step validates
+   * at most `budget` frozen entries, the last one marks the generation sealed. */
+  sealStep(handle: GenerationHandle, budget: number): Promise<{ readonly state: GenerationState; readonly remaining: number }> {
+    if (!Number.isSafeInteger(budget) || budget <= 0) return Promise.reject(new StorageInvalidCommandError('invalid seal budget'));
+    return this.#run('write', (state) => {
+      const row = this.#row(state, handle);
+      if (row.state === 'staging') {
+        row.state = 'sealing';
+        row.frozen = [...Object.keys(row.records).map((key) => `r:${key}`), ...Object.keys(row.projections).map((key) => `p:${key}`)].sort();
+      }
+      if (row.state !== 'sealing' && row.state !== 'sealed') throw new StorageInvalidCommandError(`cannot seal a ${row.state} generation`);
+      const frozen = row.frozen ?? [];
+      for (const entry of frozen.slice(row.sealed, row.sealed + budget)) {
+        const source = entry.startsWith('r:') ? row.records : row.projections;
+        if (typeof own(source, entry.slice(2)) !== 'string') throw new StorageInvalidCommandError('sealed input changed');
+        row.sealed += 1;
+      }
+      if (row.sealed === frozen.length) row.state = 'sealed';
+      return { state: row.state, remaining: frozen.length - row.sealed };
+    });
+  }
+
+  /** One atomic section changes pointer, metadata, projections, receipt and
+   * journal; a base that is no longer published fails with cas-conflict. */
+  publish(handle: GenerationHandle, input: { readonly metadata: string }): Promise<GenerationReceipt> {
+    return this.#run('publish', (state) => {
+      const row = this.#row(state, handle);
+      if (row.state !== 'sealed') throw new StorageInvalidCommandError('only a sealed generation publishes');
+      if (typeof input?.metadata !== 'string') throw new StorageInvalidCommandError('publication requires metadata');
+      const current = viewOf(state, row.view);
+      if (current.generation !== row.base.generation || current.version !== row.base.pointerVersion) {
+        throw new StorageCasConflictError('stale generation base');
+      }
+      const previous = current.generation === null ? undefined : own(state.generations, current.generation);
+      if (previous) previous.state = 'superseded';
+      row.content = { ...previous?.content, ...row.records };
+      row.contentProjections = { ...previous?.contentProjections, ...row.projections };
+      row.state = 'published';
+      const receipt: GenerationReceipt = { receipt: issue('receipt'), view: row.view, generation: handle.generation, pointerVersion: current.version + 1 };
+      Object.assign(current, { generation: handle.generation, version: receipt.pointerVersion, metadata: input.metadata });
+      current.journal.push({ generation: handle.generation, pointerVersion: receipt.pointerVersion, receipt: receipt.receipt });
+      current.receipts[handle.generation] = receipt;
+      return Object.freeze({ ...receipt });
+    });
+  }
+
+  /** Aborts a stale generation and begins a new one on the published base,
+   * carrying only the input that no newer publication observed. */
+  rebase(handle: GenerationHandle): Promise<GenerationHandle> {
+    return this.#run('write', (state) => {
+      const row = this.#row(state, handle);
+      if (!['staging', 'sealing', 'sealed'].includes(row.state)) throw new StorageInvalidCommandError(`cannot rebase a ${row.state} generation`);
+      const current = viewOf(state, row.view);
+      const newer = new Set<string>();
+      for (let cursor = current.generation; cursor !== row.base.generation;) {
+        const published = cursor === null ? undefined : own(state.generations, cursor);
+        if (!published) throw new StorageInvalidCommandError('rebase lineage is not retained');
+        for (const key of Object.keys(published.records)) newer.add(`r:${key}`);
+        for (const key of Object.keys(published.projections)) newer.add(`p:${key}`);
+        cursor = published.base.generation;
+      }
+      const keep = (source: Values, prefix: string): Values => Object.fromEntries(Object.entries(source).filter(([key]) => !newer.has(`${prefix}${key}`)));
+      row.state = 'aborted';
+      const id = issue('gen');
+      const base = { generation: current.generation, pointerVersion: current.version };
+      state.generations[id] = { view: row.view, state: 'staging', base, records: keep(row.records, 'r:'), projections: keep(row.projections, 'p:'), frozen: null, sealed: 0 };
+      return handleOf(row.view, id, base);
+    });
+  }
+
+  abort(handle: GenerationHandle): Promise<void> {
+    return this.#run('write', (state) => {
+      const row = this.#row(state, handle);
+      if (!['staging', 'sealing', 'sealed'].includes(row.state)) throw new StorageInvalidCommandError(`cannot abort a ${row.state} generation`);
+      row.state = 'aborted';
+    });
+  }
+
+  state(view: string, generation: string): Promise<GenerationState | null> {
+    return this.#run('read', (state) => {
+      const row = own(state.generations, name(generation, 'generation'));
+      return row?.view === view ? row.state : null;
+    });
+  }
+
+  pointer(view: string): Promise<{ readonly generation: string | null; readonly version: number; readonly metadata: string | null }> {
+    return this.#run('read', (state) => {
+      const current = viewOf(state, view);
+      return { generation: current.generation, version: current.version, metadata: current.metadata };
+    });
+  }
+
+  readRecord(view: string, key: string): Promise<string | null> {
+    return this.#run('read', (state) => {
+      const current = viewOf(state, view);
+      const content = current.generation === null ? undefined : own(state.generations, current.generation)?.content;
+      return (content && own(content, key)) ?? null;
+    });
+  }
 }
+
+// Shared prototype frozen: wrapping a method of one runtime cannot
+// redirect the protocol of another handle.
+Object.freeze(GenerationRuntime.prototype);
