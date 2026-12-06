@@ -88,9 +88,9 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
     - [x] `make build-auth-hono ENV=test-monday-site-login`
     - [x] `make pack-auth-hono ENV=test-monday-site-login`
 
-- [ ] **Lot 4 — Final validation**
+- [x] **Lot 4 — Final validation**
   - [x] `make scope-check ENV=test-monday-site-login`
   - [x] `make test-auth-hono ENV=test-monday-site-login` (only the site-login specs, per lane rules)
   - [x] `packages/auth-hono/package.json` version is `0.19.0`, strictly greater than the published npm version
-  - [ ] Push branch and open PR (no merge)
-  - [ ] REPORT.md and DONE written in `.tmp/remote-build/m-sen1/`
+  - [x] Push branch and open PR (no merge) — PR #1148
+  - [x] REPORT.md and DONE written in `.tmp/remote-build/m-sen1`/
