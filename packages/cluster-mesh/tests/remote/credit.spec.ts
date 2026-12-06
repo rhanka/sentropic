@@ -5,6 +5,12 @@ import {
   REMOTE_CATALOGUE_RECORD_MAX_BYTES, REMOTE_CREDIT_MAX_BYTES, REMOTE_CREDIT_MAX_RECORDS,
   REMOTE_TERMINAL_CHUNK_MAX_RAW_BYTES, type RemoteCreditGrant, type RemoteCreditLedgerState,
 } from '../../src/remote/credit-baseline.js';
+import {
+  acceptInboundLinkSequence, advanceInboundLinkSequence, allocateTrunkTerminalChannel, createTrunkChannelTable,
+  createTrunkCreditLedger, createTrunkLinkSequence, nextOutboundLinkSequence, releaseTrunkChannel, routeTrunkRecord,
+  TRUNK_CATALOGUE_CHANNEL, TRUNK_CREDIT_MAX_BYTES, TRUNK_FIRST_TERMINAL_CHANNEL, trunkChannelClass,
+  trunkCreditCeilings, trunkCreditDomain, trunkRecordByteDomain,
+} from '../../src/trunk/channels-and-credit.js';
 
 const makeLedgerState = (overrides: Partial<RemoteCreditLedgerState> = {}): RemoteCreditLedgerState => ({
   hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 1, creditRevision: 1,
@@ -149,5 +155,88 @@ describe('RM-0 (d) credit proof: relay evaluator reuse and Remote two-node windo
       })).toBe('allow');
       expect(window.retainedBoundaryCount()).toBeLessThanOrEqual(REMOTE_CREDIT_MAX_RECORDS + 1);
     }
+  });
+});
+
+describe('Suite 3 — trunk two-domain ledger, cross-node continuity and per-hop sequences', () => {
+  it('exhausts 8 channel-1 records with node A then gives node B catSeq = 9 on advance', () => {
+    let ledger = createTrunkCreditLedger({
+      linkGeneration: 1, ch: TRUNK_CATALOGUE_CHANNEL, direction: 'node-to-app', hopId: 'trunk-node-a', maxRecordBytes: 8192,
+    });
+    for (let seq = 1; seq <= 8; seq += 1) {
+      const sent = ledger.send(seq === 8 ? 'node-B' : 'node-A', 1000);
+      expect(sent.ok).toBe(true);
+      if (sent.ok) expect(sent.record.seq).toBe(seq);
+      ledger = sent.ledger;
+    }
+    expect(ledger.send('node-B', 1000)).toMatchObject({ ok: false, error: 'credit_exhausted' });
+    expect(ledger.applyCredit({
+      hopId: 'trunk-node-a', direction: 'node-to-app', ch: 1, linkGeneration: 1, creditRevision: 2,
+      receivedThroughSeq: 8, receivedThroughBytes: 8000, sendLimitSeq: 16, sendLimitBytes: 8000 + TRUNK_CREDIT_MAX_BYTES,
+    })).toBe('allow');
+    const ninth = ledger.send('node-B', 512);
+    expect(ninth.ok && ninth.record).toEqual({ seq: 9, byteLength: 512, cumulativeBytes: 8512 });
+  });
+
+  it('reconnects at catSeq = 1 on a fresh generation and refuses a stale generation credit', () => {
+    const first = createTrunkCreditLedger({
+      linkGeneration: 1, ch: TRUNK_CATALOGUE_CHANNEL, direction: 'node-to-app', hopId: 'trunk-node-a', maxRecordBytes: 8192,
+    });
+    const sent = first.send('node-A', 100);
+    expect(sent.ok && sent.record.seq).toBe(1);
+    const reconnected = sent.ledger.reset(2);
+    expect(reconnected.nextSeq).toBe(1);
+    expect(reconnected.linkGeneration).toBe(2);
+    expect(reconnected.applyCredit({
+      hopId: 'trunk-node-a', direction: 'node-to-app', ch: 1, linkGeneration: 1, creditRevision: 2,
+      receivedThroughSeq: 1, receivedThroughBytes: 100, sendLimitSeq: 9, sendLimitBytes: 131_172,
+    })).not.toBe('allow');
+    const again = reconnected.send('node-A', 100);
+    expect(again.ok && again.record.seq).toBe(1);
+  });
+
+  it('pins the two sequence domains and the reused relay ceilings', () => {
+    expect(trunkCreditDomain(TRUNK_CATALOGUE_CHANNEL)).toBe('catSeq+encoded-jcs-bytes');
+    expect(trunkCreditDomain(TRUNK_FIRST_TERMINAL_CHANNEL)).toBe('ordinal+raw-utf8-bytes');
+    expect(trunkCreditCeilings()).toEqual({
+      records: REMOTE_CREDIT_MAX_RECORDS, bytes: REMOTE_CREDIT_MAX_BYTES,
+      catalogueRecordBytes: REMOTE_CATALOGUE_RECORD_MAX_BYTES, terminalChunkBytes: REMOTE_TERMINAL_CHUNK_MAX_RAW_BYTES,
+    });
+    expect(trunkChannelClass(0)).toBe('link');
+    expect(trunkChannelClass(1)).toBe('catalogue');
+    expect(trunkChannelClass(7)).toBe('terminal');
+    expect(() => trunkChannelClass(-1)).toThrow(RangeError);
+    expect(trunkRecordByteDomain(1, 7936, 12_345)).toBe(7936);
+    expect(trunkRecordByteDomain(2, 7936, 12_345)).toBe(12_345);
+  });
+
+  it('refuses repeated and skipped per-hop sequences within one generation', () => {
+    const state = createTrunkLinkSequence(3);
+    expect(acceptInboundLinkSequence(state, 1, 3)).toBe('allow');
+    expect(acceptInboundLinkSequence(state, 2, 3)).toBe('link-sequence-mismatch');
+    const advanced = advanceInboundLinkSequence(state, 1, 3);
+    expect(advanced.receiveSeq).toBe(1);
+    expect(acceptInboundLinkSequence(advanced, 1, 3)).toBe('link-sequence-mismatch');
+    expect(acceptInboundLinkSequence(advanced, 2, 4)).toBe('link-generation-mismatch');
+    expect(nextOutboundLinkSequence(advanced)).toEqual({ s: 1, state: expect.objectContaining({ sendSeq: 1 }) });
+  });
+
+  it('rejects unallocated, duplicate and foreign channels and keeps the allocation table bounded', () => {
+    const table = createTrunkChannelTable(1);
+    expect(routeTrunkRecord(table, { ch: TRUNK_CATALOGUE_CHANNEL }, 'node-A')).toBe('allow');
+    expect(routeTrunkRecord(table, { ch: TRUNK_FIRST_TERMINAL_CHANNEL }, 'node-A')).toBe('channel-not-allocated');
+    expect(routeTrunkRecord(table, { ch: 1, nodeId: 'node-B' }, 'node-A')).toBe('record-channel-mismatch');
+
+    const allocated = allocateTrunkTerminalChannel(table, 2, 'requester', 'node-A');
+    expect(allocated.ok).toBe(true);
+    expect(allocated.table.channels.get(2)?.kind).toBe('terminal');
+    expect(routeTrunkRecord(allocated.table, { ch: 2 }, 'node-A')).toBe('allow');
+    expect(routeTrunkRecord(allocated.table, { ch: 2 }, 'node-B')).toBe('record-channel-mismatch');
+    expect(allocateTrunkTerminalChannel(allocated.table, 2, 'requester').error).toBe('channel-already-allocated');
+    expect(allocateTrunkTerminalChannel(table, 1, 'requester').error).toBe('invalid-channel');
+    expect(releaseTrunkChannel(allocated.table, 2).channels.has(2)).toBe(false);
+    expect(releaseTrunkChannel(allocated.table, TRUNK_CATALOGUE_CHANNEL)).toBe(allocated.table);
+    expect(allocated.table.catalogueChannel.ch).toBe(TRUNK_CATALOGUE_CHANNEL);
+    expect(() => createTrunkChannelTable(0)).toThrow(RangeError);
   });
 });
