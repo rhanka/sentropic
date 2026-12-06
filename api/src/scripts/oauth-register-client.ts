@@ -41,10 +41,23 @@
 //                                port-less loopback redirect http://127.0.0.1/callback, MCP + artifact scopes +
 //                                offline_access). Requires OAUTH_CLIENT_RESOURCE_INDICATORS and
 //                                OAUTH_CLIENT_ALLOWED_USER_IDS (the owner sub: no service principal).
+//                                'remote': the Remote Control browser site (SPEC_EVOL_REMOTE_FASTLANE §5.5
+//                                IdP registration matrix). Confidential, authorization code only, exact tier
+//                                callback https://[preprod.]remote.sent-tech.ca/auth/callback, passkey-fresh
+//                                ACR, exactly one allowed subject, magic-link off, tenant `sentropic`.
+//                                Requires OAUTH_CLIENT_REDIRECT_URIS, OAUTH_CLIENT_SECRET and
+//                                OAUTH_CLIENT_ALLOWED_USER_IDS; the preset's policy fields are not overridable
+//                                to weaker values (fail-closed).
 //   OAUTH_CLIENT_REQUIRED_ACR    optional minimum ACR: 'urn:sentropic:loa:passkey-fresh'
 //                                (passkey/2FA enforced at authorize) or empty (no policy, default).
 //   OAUTH_CLIENT_ALLOWED_USER_IDS optional comma-separated user ids (subject allowlist,
 //                                e.g. the owner sub); empty (default) = no restriction.
+//   OAUTH_CLIENT_TENANT_ID       optional tenant binding written to `oauth_clients.tenant_id`
+//                                (a `tenants.id`). Empty (default) = keep the column default on insert and
+//                                PRESERVE the stored value on rotation, like the other policy fields. A
+//                                reserved site/mesh name (WET-2.2 clause 1: `remote`, `pages`,
+//                                `remote-prod`, `remote-preprod`, …) or an unknown tenant (no
+//                                `tenants` row) is refused.
 //
 // Free auth (sub + email): no tenant, no claim set. authorization_code + PKCE,
 // client_secret_basic — matching the dev seed's `design-system` shape.
@@ -77,6 +90,30 @@ const requireEnv = (source: NodeJS.ProcessEnv, name: string): string => {
 export const PASSKEY_FRESH_ACR = 'urn:sentropic:loa:passkey-fresh';
 export const BEARER_ACR = 'urn:sentropic:loa:bearer';
 
+/** The Remote Control browser site (SPEC_EVOL_REMOTE_FASTLANE §5.5: client id = ID-token audience). */
+export const REMOTE_CLIENT_ID = 'remote' as const;
+
+/**
+ * Site (mesh/environment) names that are NEVER a tenant id (WET-2.2 clause 1: the shared tenant of the
+ * Remote and Pages sites is `sentropic`). Mirrors `RESERVED_NON_TENANT_NAMES` of
+ * `@sentropic/cluster-mesh` remote assembly; a client bound to one of them would fail the preprod
+ * client policy (`NOT EXISTS (SELECT FROM tenants WHERE id = …)`).
+ */
+export const RESERVED_NON_TENANT_NAMES: ReadonlySet<string> = new Set([
+  'remote', 'pages', 'remote-prod', 'remote-preprod', 'pages-prod', 'pages-preprod',
+]);
+
+/**
+ * Tenants that exist in the `tenants` table (the seeded platform tenant `sentropic`, migrations
+ * 0031/0038). The preprod client policy (`client-policy.sql`) refuses an `oauth_clients.tenant_id`
+ * with no matching row (`NOT EXISTS (SELECT FROM tenants WHERE id = …)`), so the registration
+ * script refuses unknown tenants here instead of writing a row the sync would reject.
+ */
+const KNOWN_TENANT_IDS: ReadonlySet<string> = new Set(['sentropic']);
+
+/** The only Remote callback accepted per tier (§5.5 registration matrix: one callback, no sibling path). */
+const REMOTE_REDIRECT_URI_PATTERN = /^https:\/\/(?:preprod\.)?remote\.sent-tech\.ca\/auth\/callback$/;
+
 export interface OAuthClientRegistrationValues {
   allowedScopes: string[];
   allowedUserIds: string[];
@@ -94,6 +131,8 @@ export interface OAuthClientRegistrationValues {
   requiredAcr: string | null;
   resourceIndicators: string[];
   responseTypes: string[];
+  /** `oauth_clients.tenant_id`; null = omitted ⇒ keep the column default / the stored value. */
+  tenantId: string | null;
   tokenEndpointAuthMethod: string;
   updatedAt: Date;
 }
@@ -122,10 +161,32 @@ export const H2A_CLI_PRESET: Readonly<Record<string, string>> = Object.freeze({
     'immo:artifacts:read,immo:artifacts:write,offline_access',
 });
 
+/**
+ * SPEC_EVOL_REMOTE_FASTLANE §5.5 registration matrix, tier-independent part: the tier selects only
+ * the redirected host (`OAUTH_CLIENT_REDIRECT_URIS`) and the exactly-one subject
+ * (`OAUTH_CLIENT_ALLOWED_USER_IDS`), both operator-supplied. Clause 1: the tenant is the shared
+ * `sentropic`, never the site name `remote`.
+ */
+export const REMOTE_CLIENT_PRESET: Readonly<Record<string, string>> = Object.freeze({
+  OAUTH_CLIENT_ID: REMOTE_CLIENT_ID,
+  OAUTH_CLIENT_NAME: 'Sentropic Remote Control',
+  OAUTH_CLIENT_TOKEN_AUTH: 'client_secret_basic',
+  OAUTH_CLIENT_GRANT_TYPES: 'authorization_code',
+  OAUTH_CLIENT_SCOPES: 'openid,profile,email',
+  OAUTH_CLIENT_REQUIRED_ACR: PASSKEY_FRESH_ACR,
+  OAUTH_CLIENT_REQUIRE_TENANT: 'true',
+  OAUTH_CLIENT_TENANT_ID: 'sentropic',
+  OAUTH_CLIENT_MAGIC_LINK_SIGN_IN: 'false',
+});
+
 const PRESETS: Readonly<Record<string, { values: Readonly<Record<string, string>>; required: readonly string[] }>> = {
   [SENTROPIC_MCP_CLIENT_ID]: { values: SENTROPIC_MCP_PRESET, required: ['OAUTH_CLIENT_RESOURCE_INDICATORS'] },
   [H2A_CLI_CLIENT_ID]: {
     values: H2A_CLI_PRESET, required: ['OAUTH_CLIENT_RESOURCE_INDICATORS', 'OAUTH_CLIENT_ALLOWED_USER_IDS'],
+  },
+  [REMOTE_CLIENT_ID]: {
+    values: REMOTE_CLIENT_PRESET,
+    required: ['OAUTH_CLIENT_REDIRECT_URIS', 'OAUTH_CLIENT_SECRET', 'OAUTH_CLIENT_ALLOWED_USER_IDS'],
   },
 };
 
@@ -216,8 +277,9 @@ export const buildOAuthClientRegistration = (
     source.OAUTH_CLIENT_MAGIC_LINK_SIGN_IN,
     'OAUTH_CLIENT_MAGIC_LINK_SIGN_IN',
   );
+  const tenantId = parseTenantId(source.OAUTH_CLIENT_TENANT_ID);
 
-  return {
+  const values: OAuthClientRegistrationValues = {
     allowedScopes: scopes,
     allowedUserIds,
     clientId,
@@ -234,9 +296,57 @@ export const buildOAuthClientRegistration = (
     requiredAcr,
     resourceIndicators,
     responseTypes: ['code'],
+    tenantId,
     tokenEndpointAuthMethod,
     updatedAt: now,
   };
+
+  if (isPreset(source, REMOTE_CLIENT_ID)) enforceRemotePresetPolicy(values);
+  return values;
+};
+
+const isPreset = (source: NodeJS.ProcessEnv, name: string): boolean =>
+  (source.OAUTH_CLIENT_PRESET ?? '').trim() === name;
+
+/**
+ * SPEC_EVOL_REMOTE_FASTLANE §5.5 matrix, enforced on the produced values so that no override of a
+ * preset key can weaken the Remote client: one exact tier callback, one subject, passkey-fresh,
+ * confidential + authorization code only, magic-link off, tenant-bound to `sentropic`.
+ */
+const enforceRemotePresetPolicy = (values: OAuthClientRegistrationValues): void => {
+  const refused = (message: string): never => {
+    throw new Error(`OAUTH_CLIENT_PRESET '${REMOTE_CLIENT_ID}' ${message}.`);
+  };
+  if (values.redirectUris.length !== 1 || !REMOTE_REDIRECT_URI_PATTERN.test(values.redirectUris[0] ?? '')) {
+    refused(
+      `requires exactly one redirect URI matching 'https://[preprod.]remote.sent-tech.ca/auth/callback' ` +
+        `(got ${values.redirectUris.join(', ') || '(none)'})`,
+    );
+  }
+  if (values.allowedUserIds.length !== 1) {
+    refused(`requires exactly one subject in OAUTH_CLIENT_ALLOWED_USER_IDS (got ${values.allowedUserIds.length})`);
+  }
+  if (values.requiredAcr !== PASSKEY_FRESH_ACR) {
+    refused(`requires OAUTH_CLIENT_REQUIRED_ACR '${PASSKEY_FRESH_ACR}' (the only accepted value)`);
+  }
+  if (values.tokenEndpointAuthMethod !== 'client_secret_basic') {
+    refused("requires OAUTH_CLIENT_TOKEN_AUTH 'client_secret_basic'");
+  }
+  if (values.grantTypes.length !== 1 || values.grantTypes[0] !== 'authorization_code') {
+    refused('requires OAUTH_CLIENT_GRANT_TYPES to be authorization_code only (no refresh_token)');
+  }
+  if (values.magicLinkSignIn !== false) {
+    refused("requires OAUTH_CLIENT_MAGIC_LINK_SIGN_IN 'false'");
+  }
+  if (values.requireTenant !== true) {
+    refused("requires OAUTH_CLIENT_REQUIRE_TENANT 'true'");
+  }
+  // null = the operator omitted/cleared the variable on an existing row: `main()` then preserves
+  // the stored `tenant_id` (rule 5). Any explicit value other than `sentropic` is refused; reserved
+  // site/mesh names already threw in `parseTenantId`.
+  if (values.tenantId !== null && values.tenantId !== 'sentropic') {
+    refused("requires OAUTH_CLIENT_TENANT_ID 'sentropic' (WET-2.2 clause 1: never the site name)");
+  }
 };
 
 /**
@@ -266,6 +376,36 @@ const parseRequiredAcr = (value: string | undefined): string | null => {
   return normalized;
 };
 
+/**
+ * Tenant binding (WET-2.2 clause 1): an omitted `OAUTH_CLIENT_TENANT_ID` (null) preserves the stored
+ * `oauth_clients.tenant_id` on rotation and keeps the column default on insert. A reserved site/mesh
+ * name is refused: `remote` is the site, `sentropic` is its shared tenant. An unknown tenant (no
+ * `tenants` row) is refused as well: the preprod client policy rejects it.
+ */
+const parseTenantId = (value: string | undefined): string | null => {
+  const normalized = (value ?? '').trim();
+  if (!normalized) return null;
+  if (RESERVED_NON_TENANT_NAMES.has(normalized.toLowerCase())) {
+    throw new Error(
+      `Refusing OAUTH_CLIENT_TENANT_ID '${normalized}': a reserved site/mesh name is not a tenant. ` +
+        "Use 'sentropic' (WET-2.2 clause 1).",
+    );
+  }
+  if (!KNOWN_TENANT_IDS.has(normalized)) {
+    throw new Error(
+      `Refusing OAUTH_CLIENT_TENANT_ID '${normalized}': unknown tenant ` +
+        `(known: ${[...KNOWN_TENANT_IDS].join(', ')}). ` +
+        'The IdP client policy refuses a tenant_id with no row in `tenants`.',
+    );
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(normalized)) {
+    throw new Error(
+      `Unsupported OAUTH_CLIENT_TENANT_ID '${normalized}'. Use lowercase letters, digits, '.', '_' or '-'.`,
+    );
+  }
+  return normalized;
+};
+
 const isAbsoluteHttpsUri = (value: string): boolean => {
   try {
     return new URL(value).protocol === 'https:';
@@ -278,24 +418,30 @@ export interface OAuthClientStoredPolicy {
   grantTypes?: string[];
   allowedUserIds: string[];
   requiredAcr: string | null;
+  /** `oauth_clients.tenant_id`; omitted/null = the incoming value is not a tenant statement. */
+  tenantId?: string | null;
 }
 
 /**
  * F5: rotation must never silently strip a client's 2FA policy. An omitted
  * `OAUTH_CLIENT_REQUIRED_ACR` (null) or an empty `OAUTH_CLIENT_ALLOWED_USER_IDS`
  * preserves the stored values; an explicit non-empty value replaces them. New
- * clients (no stored row) take the incoming values as-is.
+ * clients (no stored row) take the incoming values as-is. The tenant binding
+ * follows the same rule (A1): a rotation that omits `OAUTH_CLIENT_TENANT_ID`
+ * keeps the stored tenant instead of resetting the row to the column default.
  */
 export const resolvePolicyUpdate = (
   existing: OAuthClientStoredPolicy | null,
   incoming: OAuthClientStoredPolicy
 ): OAuthClientStoredPolicy => {
   if (!existing) return incoming;
+  const tenantId = incoming.tenantId ?? existing.tenantId;
   return {
     ...(incoming.grantTypes || existing.grantTypes
       ? { grantTypes: incoming.grantTypes ?? existing.grantTypes } : {}),
     allowedUserIds: incoming.allowedUserIds.length > 0 ? incoming.allowedUserIds : existing.allowedUserIds,
     requiredAcr: incoming.requiredAcr ?? existing.requiredAcr,
+    ...(tenantId ? { tenantId } : {}),
   };
 };
 
@@ -309,6 +455,7 @@ const main = async (): Promise<void> => {
       requiredAcr: oauthClients.requiredAcr,
       requireTenant: oauthClients.requireTenant,
       magicLinkSignIn: oauthClients.magicLinkSignIn,
+      tenantId: oauthClients.tenantId,
     })
     .from(oauthClients)
     .where(eq(oauthClients.clientId, values.clientId))
@@ -317,7 +464,7 @@ const main = async (): Promise<void> => {
   // F5: never wipe policy on rotation when the operator omits the env vars.
   const policy = resolvePolicyUpdate(
     stored ? { ...stored, allowedUserIds: stored.allowedUserIds ?? [], requiredAcr: stored.requiredAcr ?? null } : null,
-    { allowedUserIds: values.allowedUserIds, requiredAcr: values.requiredAcr,
+    { allowedUserIds: values.allowedUserIds, requiredAcr: values.requiredAcr, tenantId: values.tenantId,
       ...(process.env.OAUTH_CLIENT_GRANT_TYPES !== undefined || process.env.OAUTH_CLIENT_PRESET !== undefined ? { grantTypes: values.grantTypes } : {}) }
   );
   // Omission preserves the stored tenant-optionality and magic-link policy; new clients default to tenant-bound and magic-link off.
@@ -326,7 +473,8 @@ const main = async (): Promise<void> => {
 
   await db
     .insert(oauthClients)
-    .values({ ...values, requireTenant, magicLinkSignIn, allowedUserIds: policy.allowedUserIds, requiredAcr: policy.requiredAcr })
+    .values({ ...values, requireTenant, magicLinkSignIn, allowedUserIds: policy.allowedUserIds,
+      requiredAcr: policy.requiredAcr, tenantId: policy.tenantId ?? values.tenantId })
     .onConflictDoUpdate({
       set: {
         allowedScopes: values.allowedScopes,
@@ -342,6 +490,7 @@ const main = async (): Promise<void> => {
         requiredAcr: policy.requiredAcr,
         resourceIndicators: values.resourceIndicators,
         responseTypes: values.responseTypes,
+        tenantId: policy.tenantId ?? values.tenantId,
         tokenEndpointAuthMethod: values.tokenEndpointAuthMethod,
         updatedAt: values.updatedAt,
       },
@@ -366,6 +515,7 @@ const main = async (): Promise<void> => {
   console.log(`  redirect URIs: ${(row?.redirectUris ?? values.redirectUris).join(', ')}`);
   console.log(`  resource indicators: ${(row?.resourceIndicators ?? values.resourceIndicators).join(', ') || '(none)'}`);
   console.log(`  required ACR: ${row?.requiredAcr ?? policy.requiredAcr ?? '(no policy)'}`);
+  console.log(`  tenant: ${policy.tenantId ?? values.tenantId ?? '(column default)'}`);
   console.log(`  allowed user IDs: ${(row?.allowedUserIds ?? policy.allowedUserIds).join(', ') || '(no restriction)'}`);
   console.log(`  magic-link sign-in: ${row?.magicLinkSignIn ?? magicLinkSignIn}`);
   console.log('  client secret was hashed (sha256); plaintext NOT stored.');
