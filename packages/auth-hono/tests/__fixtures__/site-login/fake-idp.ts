@@ -39,8 +39,13 @@ export const createFakeIdp = async (): Promise<FakeIdp> => {
   const idp: FakeIdp = {
     failTokenExchange: false,
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const redirect = init?.redirect ?? 'follow';
+      const request = input instanceof Request ? input : null;
+      const url = request ? request.url : typeof input === 'string' ? input : input.href;
+      const init2 = request && init === undefined ? undefined : init;
+      const redirect = init2?.redirect ?? request?.redirect ?? 'follow';
+      const method = init2?.method ?? request?.method ?? 'GET';
+      const body = init2?.body ?? (request ? await request.clone().text() : undefined);
+      const headers = new Headers(init2?.headers ?? request?.headers);
 
       if (url === `${ISSUER}/.well-known/openid-configuration`) {
         return jsonResponse({
@@ -54,10 +59,9 @@ export const createFakeIdp = async (): Promise<FakeIdp> => {
       if (url === `${ISSUER}/.well-known/jwks.json`) {
         return jsonResponse({ keys: [publicJwk] });
       }
-      if (url === `${ISSUER}/api/v1/auth/oauth/token`) {
-        const body = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')));
-        const headers = new Headers(init?.headers);
-        tokenRequests.push({ authorization: headers.get('authorization'), body, redirect });
+      if (url === `${ISSUER}/api/v1/auth/oauth/token` && method === 'POST') {
+        const parsed = Object.fromEntries(new URLSearchParams(String(body ?? '')));
+        tokenRequests.push({ authorization: headers.get('authorization'), body: parsed, redirect });
         if (idp.failTokenExchange) {
           return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
         }
@@ -72,15 +76,29 @@ export const createFakeIdp = async (): Promise<FakeIdp> => {
     }) as typeof fetch,
     keyPair,
     nextClaims: {},
-    signIdToken: (claims) =>
-      new SignJWT({ acr: ACR, amr: AMR, tenant: 'sentropic', tid: 'sentropic', ...claims })
+    // `sub`/`jti` are seeded from the payload rather than the `setSubject`/
+    // `setJti` setters so a test can override them, and an explicit `undefined`
+    // omits the claim (`jose` setters would silently win over the payload).
+    signIdToken: (claims) => {
+      const merged: Record<string, unknown> = {
+        acr: ACR,
+        amr: AMR,
+        jti: 'login-jti-1',
+        sub: USER_ID,
+        tenant: 'sentropic',
+        tid: 'sentropic',
+        ...claims,
+      };
+      const payload = Object.fromEntries(
+        Object.entries(merged).filter(([, value]) => value !== undefined),
+      );
+      return new SignJWT(payload)
         .setProtectedHeader({ alg: 'EdDSA', kid: 'kid-1' })
         .setIssuedAt()
         .setIssuer(ISSUER)
         .setAudience(CLIENT_ID)
-        .setSubject(USER_ID)
-        .setJti('login-jti-1')
-        .sign(keyPair.privateKey),
+        .sign(keyPair.privateKey);
+    },
     tokenRequests,
   };
 
