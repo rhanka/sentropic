@@ -1,7 +1,28 @@
 # Changelog
 
+## 0.29.5
+
+- Review follow-ups on the 0.29.4 authorship entries: `restore` now passes the authorship port the archive it would really undo — the shared archive beneath any consecutive personal archives on top of the head. One shared helper (`underlyingArchive`, bounded by `PERSONAL_ARCHIVE_WALK_LIMIT`) serves both the authorship check and the listed `states`, so restoring a personal archive stacked on a shared one can no longer reopen the shared listing; a walk truncated by the bound fails closed (listed as archived, restore denied).
+- A lifecycle replay whose committed record a completed purge has erased answers `denied` (`Lifecycle command replay is unavailable`) instead of surfacing a transport `unavailable` (HTTP 503).
+
 ## 0.29.4
 
+- CA3c follow-ups to 0.29.0. An idempotent replay of a committed lifecycle
+  command is only replayed to the principal who committed it: another holder
+  presenting the same body is `denied` (403 at the route), as a fresh command
+  of theirs would be, instead of receiving a result it never authored.
+- `restore` passes the authorship port the kind of the archive it would undo
+  and the principal who set it (`archivedBy`); before, both were empty, so a
+  host could not tell a personal archive from a shared one.
+- Archiving an object already archived with the same kind is `denied`: an
+  archive is a state, not a stack. The shared-archive walk behind `states` is
+  bounded as well, and a chain longer than the bound reads as archived rather
+  than costing one read per past personal archive.
+- The tombstone-derived purge intent is created inside the tombstone command,
+  so authorship is never asked about it and the replay actor check does not
+  treat it as a caller action; a caller-supplied `purge-intent` remains a
+  normal lifecycle request, which the replay actor check does enforce.
+  `@sentropic/comments` is unchanged.
 - Session turns: `sessions/turn` opens a turn whose deadline comes from the
   injected clock, `sessions/turn-claim` records the owning turn on the claim,
   and `sessions/turn-stream` streams the turn's messages and terminal state.

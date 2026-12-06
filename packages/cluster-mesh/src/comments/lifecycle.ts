@@ -25,6 +25,8 @@ import {
   writeLifecycleControl,
 } from './lifecycle-io.js';
 import { commandKey, commentsObjectKey, invalid, sameScope } from './storage-schema.js';
+import { readCommentsPgRecord } from './postgres-records.js';
+import { CommentsTransportError } from './transport-contracts.js';
 import { retainedCommentsLifecycleBasis } from './lifecycle-evidence.js';
 export const executeCommentsLifecycle = async (
   options: CommentsServiceOptions,
@@ -62,6 +64,29 @@ export const executeCommentsLifecycle = async (
   if (previousCommand) {
     if (previousCommand.digest !== digest)
       throw new CanonicalCommandError('idempotency-conflict', 'Lifecycle command identity changed');
+    // A replay replays one actor's committed command: another holder presenting
+    // the same body would otherwise receive a result it could never have authored.
+    // The answer is already committed in the index, so it outlives the command's
+    // own tombstone: reading it must not walk the coverage the tombstone just
+    // sealed, or the replay of a tombstone would be denied by its own barrier.
+    let committed;
+    try {
+      committed = await readCommentsPgRecord(
+        { ...context, coverageRoot: null },
+        { kind: 'lifecycle-events' as const, objectKind: request.objectKind, objectId: request.objectId },
+        previousCommand.resultHash!,
+      );
+    } catch (error) {
+      // A completed purge erases the committed command's own payload: the
+      // replay is then unavailable and answers denied, not a transport 503.
+      if (error instanceof CommentsTransportError && error.code === 'unavailable')
+        throw new CanonicalCommandError('denied', 'Lifecycle command replay is unavailable');
+      throw error;
+    }
+    if (!committed || committed.kind !== 'lifecycle-event')
+      throw new CanonicalCommandError('denied', 'Lifecycle command replay is unavailable');
+    if (committed.actor.principal !== context.grant.principalId)
+      throw new CanonicalCommandError('denied', 'Lifecycle command replay is not yours');
     context.replayed();
     return {
       hash: previousCommand.resultHash!,
@@ -75,9 +100,13 @@ export const executeCommentsLifecycle = async (
     throw new CanonicalCommandError('denied', 'Lifecycle object is covered');
   if (control.value?.tombstoned && request.action !== 'purge-intent')
     throw new CanonicalCommandError('denied', 'A tombstone cannot be reversed');
-  await authorizeCommentsLifecycleAuthorship(options, context, request, targets);
   const selection = { kind: 'lifecycle-events' as const, objectKind: request.objectKind, objectId: request.objectId };
   const previous = await retainedHead<LifecycleEventRecord>(context, selection);
+  // Archive is a state, not a stack: repeating the same kind adds nothing a
+  // listing could read and would only deepen the walk it traverses.
+  if (request.action === 'archive' && previous?.action === 'archive' && previous.archiveKind === request.archiveKind)
+    throw new CanonicalCommandError('denied', `Lifecycle object is already archived as ${request.archiveKind}`);
+  await authorizeCommentsLifecycleAuthorship(options, context, request, targets, previous);
   const basis = await retainedCommentsLifecycleBasis(context, selection, previous);
   const tombstoned = Boolean(control.value?.tombstoned || basis.some((event) => event.action === 'tombstone'));
   if (request.action === 'purge-intent' && (!tombstoned || control.value?.intentId))

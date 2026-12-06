@@ -125,7 +125,7 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     requiredMembers: ['OPS_JOB_FAILURE_CONTRACT_V1', 'validateOpsJobFailureV1', 'applyOpsJobFailureEvent', 'createDeclaredOpsRecipientsPort'],
     meshCoherence: false, authPeers: [] },
   'workspace-store': { id: 'workspace-store', owner: 'workspace-store', packageName: '@sentropic/cluster-mesh',
-    subpath: './workspace-store', range: '>=0.29.4', meshCoherence: false, authPeers: [],
+    subpath: './workspace-store', range: '>=0.29.5', meshCoherence: false, authPeers: [],
     requiredMembers: ['WORKSPACE_STORE_VERSION', 'workspaceStoreKeyV1', 'workspaceStoreLockHashV1'] },
 };
 
