@@ -11,7 +11,7 @@ reach `remote:8080`, without widening any existing Pages, API or UI peer.
 - No migration, no API/UI source change, no dependency change.
 - Make-only workflow, no direct Docker commands.
 - Branch development happens in isolated worktree `tmp/m-sen3` (branch `feat/k8s-remote-netpol`).
-- Automated test campaigns run on `ENV=test-monday-netpol`, never on `ENV=dev`.
+- Automated test campaigns run on `ENV=test-monday-netpol` / `ENV=test-m-sen3-fix` (review-fix pass), never on `ENV=dev`.
 - In every `make` command, `ENV=<env>` is passed as the last argument.
 - All new text in English.
 - Spec authority: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` r17 §5.5 (flow matrix), §8.6 `RX-W11`;
@@ -62,17 +62,19 @@ reach `remote:8080`, without widening any existing Pages, API or UI peer.
         `MAILDEV_UI_PORT=1210`.
   - [x] Confirm scope boundaries (`Allowed/Forbidden/Conditional`), no exception needed.
 
-- [ ] **Lot 1 — Remote NetworkPolicies**
-  - [ ] Add RED contract test `api/tests/unit/k8s-remote-networkpolicy.test.ts`.
-  - [ ] Add `deploy/k8s/base/17-networkpolicy-remote-to-postgres.yaml`
+- [x] **Lot 1 — Remote NetworkPolicies**
+  - [x] Add RED contract test `api/tests/unit/k8s-remote-networkpolicy.test.ts`.
+  - [x] Add `deploy/k8s/base/17-networkpolicy-remote-to-postgres.yaml`
         (`allow-remote-to-postgres` 5432, `allow-traefik-to-remote` 8080).
-  - [ ] Register the file in `deploy/k8s/base/kustomization.yaml` beneath entry `16`.
-  - [ ] Lot gate:
-    - [ ] `make test-api-unit SCOPE=tests/unit/k8s-remote-networkpolicy.test.ts API_PORT=9110 UI_PORT=5310 MAILDEV_UI_PORT=1210 ENV=test-monday-netpol`
-    - [ ] `make test-idp-sync-selftest ENV=test-monday-netpol` (kustomize build, prod + preprod parents)
-    - [ ] `make scope-check ENV=test-monday-netpol`
-    - [ ] Zero diff on `15-networkpolicy.yaml`, `16-networkpolicy-pages-to-postgres.yaml`, port 80.
+  - [x] Register the file in `deploy/k8s/base/kustomization.yaml` beneath entry `16`.
+  - [x] REVIEW-1147 fixes: `namespaceSelector.matchExpressions` negative assertion, plus rendered
+        `preprod-a4`/`prod-a4` overlay evaluation of the remote flow matrix (positive and negative peers).
+  - [x] Lot gate:
+    - [x] `make test-api-unit SCOPE=tests/unit/k8s-remote-networkpolicy.test.ts API_PORT=9110 UI_PORT=5310 MAILDEV_UI_PORT=1210 ENV=test-m-sen3-fix`
+    - [x] `make test-idp-sync-selftest ENV=test-monday-netpol` (kustomize build, prod + preprod parents)
+    - [x] `make scope-check ENV=test-m-sen3-fix`
+    - [x] Zero diff on `15-networkpolicy.yaml`, `16-networkpolicy-pages-to-postgres.yaml`, port 80.
 
-- [ ] **Lot 2 — Close**
-  - [ ] `make down ENV=test-monday-netpol`
-  - [ ] Push branch and open PR (no merge).
+- [x] **Lot 2 — Close**
+  - [x] `make down ENV=test-m-sen3-fix`
+  - [x] Push branch and open PR #1147 (no merge).
