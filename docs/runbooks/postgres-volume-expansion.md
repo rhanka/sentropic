@@ -7,7 +7,7 @@ applied before the tier is prepared. A single `deploy-preprod` run applies
 `overlays/preprod-a4`, which carries two things the live cluster is not prepared
 for:
 
-- the `postgres-app-dbs-v1` Job, which needs `PAGES_APP_PASSWORD`,
+- the `postgres-app-dbs-v2` Job, which needs `PAGES_APP_PASSWORD`,
   `PAGES_REHEARSAL_PASSWORD` and `REMOTE_APP_PASSWORD` in Secret
   `sentropic-postgres` and cannot start without them.
 - the per-consumer DSN Secrets of step 3 (`pages-pg-rehearsal`, `pages-pg-app`),
@@ -154,7 +154,7 @@ steps and do not merge the pull request before step 3 is done on preprod.
    (`make k8s-deploy-preprod`, which applies `overlays/preprod-a4`); on prod the
    conductor applies `overlays/prod-a4` manually through `make k8s-deploy`, and
    never from the merge.
-6. **Verify the Job and the next backup.** Wait for `job/postgres-app-dbs-v1` to
+6. **Verify the Job and the next backup.** Wait for `job/postgres-app-dbs-v2` to
    complete, read its log, then run a backup and confirm that `app`, `pages` and
    `remote` all have an object stamped at the same timestamp.
 
