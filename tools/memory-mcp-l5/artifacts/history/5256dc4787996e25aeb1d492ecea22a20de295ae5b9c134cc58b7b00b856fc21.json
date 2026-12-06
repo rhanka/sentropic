@@ -1,0 +1,94 @@
+{
+  "manifestVersion": 1,
+  "stage": "pre-candidate",
+  "source": {
+    "specSha256": "f90c927964b44fdf6ad712eee9b894762250239384643a3790931c142d3aeeca",
+    "l0Commit": "60a8bfa828b5eabd360232ea5865391c23f99f48",
+    "br3Commit": "d6b9fb24d26504fae574523302a46c4fd05e7fbf",
+    "l5Head": "dc5ac66381acd6d39406750b045f7ae93b98470e",
+    "sdkRange": "^1.31.0",
+    "declaredLockSha256": "5ec470732d82ae8492d5d8cc41f8a600ec0318f4fd31c98f6a1b4a68329911b6",
+    "lockFingerprintVersion": 4,
+    "lockFingerprint": "3740e9c0350c94550ba427512892a5d599519b619f6cb098f8477d7c5414fe8e",
+    "declaredLockSnapshot": {
+      "path": "tools/memory-mcp-l5/artifacts/lock-snapshots/5ec470732d82ae8492d5d8cc41f8a600ec0318f4fd31c98f6a1b4a68329911b6.package-lock.json",
+      "sha256": "5ec470732d82ae8492d5d8cc41f8a600ec0318f4fd31c98f6a1b4a68329911b6"
+    },
+    "toolchainSnapshots": [
+      {
+        "path": "tools/memory-mcp-l5/artifacts/toolchain/toolchain.package-lock.json",
+        "sha256": "e9f607b93cd3499d19b34f9fd48a361b29ee83eddbd610ffa685db6092487c32"
+      },
+      {
+        "path": "tools/memory-mcp-l5/artifacts/toolchain/toolchain.package.json",
+        "sha256": "5d750b7c6e9bc46803e046a55b659f37e41f37a1b3209d55eb74b298ad56fff0"
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "role": "platform",
+      "name": "@sentropic/mcp-platform",
+      "version": "0.4.3",
+      "sha256": "8e49a07a56fa32d12af57030f09140078007c3b55ed0015ca82f60a4145ccd6b",
+      "integrity": "sha512-xZhJgpmvgKN20fRh7Py3x13oa7x44OueOOTGH0QdGKr7G7MgkbUPGVUWclCPjNFQucilN8vt6qkqtE2FlmcSXg==",
+      "sourceHead": "dc5ac66381acd6d39406750b045f7ae93b98470e",
+      "archive": "tools/memory-mcp-l5/artifacts/archives/sentropic-mcp-platform-0.4.3-8e49a07a56fa32d12af57030f09140078007c3b55ed0015ca82f60a4145ccd6b.tgz"
+    },
+    {
+      "role": "broker",
+      "name": "@sentropic/mcp-broker",
+      "version": "0.1.0",
+      "sha256": "a105394d6a5bf71b6a5e01cd51be2c56adcee8d6e619e3cf7e541bf1c470d74e",
+      "integrity": "sha512-pWdwTIgfjWZWn254qROkURMP5Lc9gOsf+bLdrRL/0WhesiBdn8xxracYrk0puOtKgNmILydg0NYQyrPaBR/t/A==",
+      "sourceHead": "dc5ac66381acd6d39406750b045f7ae93b98470e",
+      "archive": "tools/memory-mcp-l5/artifacts/archives/sentropic-mcp-broker-0.1.0-a105394d6a5bf71b6a5e01cd51be2c56adcee8d6e619e3cf7e541bf1c470d74e.tgz"
+    }
+  ],
+  "contractInventory": [
+    {"path":"packages/mcp-broker/dist/memory/compiled-dispatch.d.ts","version":"0.1.0","sha256":"3968be6cb1eb17cf3bd31d68139f4da60b0a329b3985861ae58b5610d8291883"},
+    {"path":"packages/mcp-broker/dist/memory/compiled-dispatch.js","version":"0.1.0","sha256":"ebecf31904eb527d97164172bd4d76432c4238ccdb38de5f50b1a97388f28b47"},
+    {"path":"packages/mcp-broker/dist/memory/context-projection.d.ts","version":"0.1.0","sha256":"7312be9cbe730736fdddd5d929c9d3d98a80933895a5c4d03bef37586eafcd04"},
+    {"path":"packages/mcp-broker/dist/memory/context-projection.js","version":"0.1.0","sha256":"39248edcfd903651ba2ac39839408dbef671ccc94c99aacce7392dddde89ab21"},
+    {"path":"packages/mcp-broker/dist/memory/contracts.d.ts","version":"0.1.0","sha256":"0fa127e3f5f5aa04ef73bd0efe5206d2b3ac8a33820a4c6683d3376b2124240b"},
+    {"path":"packages/mcp-broker/dist/memory/index.d.ts","version":"0.1.0","sha256":"2b60a81da24b28eaf51eee95ed15e7a4ee4f4bc67aac70aef9b536c40e0fcc2b"},
+    {"path":"packages/mcp-broker/dist/memory/index.js","version":"0.1.0","sha256":"8921fd333a7cb8058b7c2844b83e30da42621394233e5f4ad3b3f34d3f111643"},
+    {"path":"packages/mcp-broker/package.json","version":"0.1.0","sha256":"ae9b049c633a65ba355374b759d0846a0e152bd500599bc5cb89ffe007338c40"},
+    {"path":"packages/mcp-platform/dist/manifest.d.ts","version":"0.4.3","sha256":"fe1981763d1bb5f9c9d4a5617bdfe23ca1290bc54da592a63c39f2648a3ca9aa"},
+    {"path":"packages/mcp-platform/dist/memory/canonical-json.js","version":"0.4.3","sha256":"61cde21a8ebe3825793aa6fcc041e71d7d62e6f7c300640d1764d5a765b00b32"},
+    {"path":"packages/mcp-platform/dist/memory/capture-validation.js","version":"0.4.3","sha256":"06795fd6e70c5dc6545f5e1802a10953a3789530172c057a4630a7da6541e5c2"},
+    {"path":"packages/mcp-platform/dist/memory/confirmation-guard.js","version":"0.4.3","sha256":"df91d4c18359b55dbc3689a6636fa2efc0d58fbd7fbbe55ecba8b6f214571ad0"},
+    {"path":"packages/mcp-platform/dist/memory/confirmation.d.ts","version":"0.4.3","sha256":"559d23a923b9c6b214252aa59ee870355d02f6eb311b5f61b17938a649592bef"},
+    {"path":"packages/mcp-platform/dist/memory/confirmation.js","version":"0.4.3","sha256":"f132c6763bdb6a7c67e0f515144035e18b86e1f50c6a39f907bb3d0c78386ec5"},
+    {"path":"packages/mcp-platform/dist/memory/context-projection.js","version":"0.4.3","sha256":"eafe759b726f77d7b6b3c9fc11ce6b639f727c402daf02bb8c74f5ceb013d224"},
+    {"path":"packages/mcp-platform/dist/memory/context-validation.js","version":"0.4.3","sha256":"7bcbdd071dacaa317c9179f24adbca822ac5410aa740e892222c8b702f9a79e3"},
+    {"path":"packages/mcp-platform/dist/memory/contracts.d.ts","version":"0.4.3","sha256":"cc1730167241388bf00221aca0cab456e2974cc987823f8602787623b488ac2d"},
+    {"path":"packages/mcp-platform/dist/memory/contracts.js","version":"0.4.3","sha256":"d93984eaa0a1681fa317a1e84596846685c2c257ce8599ca1b371cf15afd1844"},
+    {"path":"packages/mcp-platform/dist/memory/frozen-confirmation.d.ts","version":"0.4.3","sha256":"81fd8c54c40ec63f6c91b6def667c84be6cdeb62299f38320b3f20b8692483e9"},
+    {"path":"packages/mcp-platform/dist/memory/frozen-context.d.ts","version":"0.4.3","sha256":"16e98770530a15250594b65d8aa75e90912a7dfd3c3936dd556255042fe27146"},
+    {"path":"packages/mcp-platform/dist/memory/identifiers.js","version":"0.4.3","sha256":"aadd2ee71af8bba8dfde90a515bf4f5b380fd9ca7db35613a70d596cd63a2607"},
+    {"path":"packages/mcp-platform/dist/memory/index.d.ts","version":"0.4.3","sha256":"e97723088aeb2dfabf6a983cd1412bc682b8be32eaee975f48e57f7af64a32e0"},
+    {"path":"packages/mcp-platform/dist/memory/index.js","version":"0.4.3","sha256":"218634c2c4b73861bdbd02790b8e01005e5298fc41de3f248935e7c181fd1919"},
+    {"path":"packages/mcp-platform/dist/memory/invocation-context.d.ts","version":"0.4.3","sha256":"fd3a35239d1d3b688d72fedccb62f8648d32a869372594623e1bc302e3c50b94"},
+    {"path":"packages/mcp-platform/dist/memory/invocation-context.js","version":"0.4.3","sha256":"c0d82ded335a3b906501b23036c00c537e8c28643ef552488413dcaca8eb699a"},
+    {"path":"packages/mcp-platform/dist/memory/mutation-guard.d.ts","version":"0.4.3","sha256":"9f8e6328c757eed43e434c2c2d74e7d34533c2b8059a09119de26341201a4ae1"},
+    {"path":"packages/mcp-platform/dist/memory/mutation-guard.js","version":"0.4.3","sha256":"19bb0f7d0795f015a5ff181e3189b32c02f53763287b69ca7406d74f11274e05"},
+    {"path":"packages/mcp-platform/dist/memory/neutral-dtos.d.ts","version":"0.4.3","sha256":"00444a7ebf6ecb47fe77c55d23de6ab29e636c7e861e4cd94928ee21a0e7406b"},
+    {"path":"packages/mcp-platform/dist/memory/schema-validation.js","version":"0.4.3","sha256":"525a24cf78239903fe2ae0d4bebe2c3389be1f8120c5ebb64d25e66f5551114d"},
+    {"path":"packages/mcp-platform/dist/memory/tool-schemas.js","version":"0.4.3","sha256":"82cf55ae7a8b507eea63695401177507004bc18a1c1f73c78dbc6792c8a84954"},
+    {"path":"packages/mcp-platform/dist/runtime.d.ts","version":"0.4.3","sha256":"7217300794b47ae184fecc064481025d1daa71fcead89a9e5339d362c6b32d76"},
+    {"path":"packages/mcp-platform/etc/mcp-platform-memory.api.md","version":"0.4.3","sha256":"15a49ed1019ef8188b0710c9542e59ef52c0bdc3f467846aa8a069d03d417d98"},
+    {"path":"packages/mcp-platform/etc/mcp-platform.api.md","version":"0.4.3","sha256":"2c1c4abbc29b2b64face0f3e721ff7096db83d2125b002cff01893f8d6f7d995"},
+    {"path":"packages/mcp-platform/package.json","version":"0.4.3","sha256":"0265695bfb00874785c66911d566a46cab604e7f28c3e83c744a6e23cc4846ca"},
+    {"path":"spec/evidence/memory-mcp-l5/l0-freeze.json","version":"1.0.0","sha256":"0541b15ba4d5e49ba3b30d92da1c5e3c2fd668e40937e4f942103a678e849bfb"},
+    {"path":"tools/memory-mcp-l5/exports-v1.json","version":"1.0.0","sha256":"229d645da5298c224a175714bd74b7d4ee3a4be53bffa1e5fbad13e67bda7951"},
+    {"path":"tools/memory-mcp-l5/fixtures/l0/60a8bfa828b5eabd360232ea5865391c23f99f48/index.json","version":"1.0.0","sha256":"7b956be8394e9ac9f14770a6a63a7803c8f0dabc89bcd021df9423a13ddc5f39"},
+    {"path":"tools/memory-mcp-l5/fixtures/l0/60a8bfa828b5eabd360232ea5865391c23f99f48/memory-mcp-sol-rules.ts","version":"1.0.0","sha256":"e685748ead67be8da29bb97487176ee8902624657f90f82b209b4fc661275419"},
+    {"path":"tools/memory-mcp-l5/fixtures/l0/60a8bfa828b5eabd360232ea5865391c23f99f48/memory-mcp-spec-rules.ts","version":"1.0.0","sha256":"64b44d834db6d07c10856118824c51422255799558d0ce6b2e96461d6caf7f2a"},
+    {"path":"tools/memory-mcp-l5/fixtures/l0/schema-assets.sha256","version":"1.0.0","sha256":"667646723c163341b42c34612a2d78f3eed1461f17b80d6dec98841ffc7fe9fd"},
+    {"path":"tools/memory-mcp-l5/fixtures/l0/tool-schemas.json","version":"1.0.0","sha256":"584f4aa5d09ba2b8bc6af4737962141863bc89d55a101dafbe2edff8ed822dfa"},
+    {"path":"tools/memory-mcp-l5/proof-catalog-v1.json","version":"1.0.0","sha256":"9bf377b774dda54a3b37189eea57cb845acca7b27b8b55b399f23c20215a1211"},
+    {"path":"tools/memory-mcp-l5/schemas/artifact-manifest-v1.schema.json","version":"1.0.0","sha256":"c0f968512d7b7bea14b0502eed95fae207e3ea09aba6524d77518631e69a6d36"},
+    {"path":"tools/memory-mcp-l5/schemas/checkpoint-v1.schema.json","version":"1.0.0","sha256":"144a428ae5abf99f76c7585d1976b821c2ef207f8685bd5bfa5f2f247084f3e5"}
+  ]
+}
