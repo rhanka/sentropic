@@ -266,3 +266,137 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       location: authorizeUrl.toString(),
       pending,
     };
+  };
+
+  const finishLogin = async (pending: PendingAuthorization, code: string): Promise<Response> => {
+    const idToken = await oidc.exchangeCode({
+      clientId: policy.clientId,
+      clientSecret: policy.clientSecret,
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: policy.redirectUri,
+    });
+    const { payload } = await oidc.verifyIdToken(idToken, { audience: policy.clientId });
+    const refusal = verifyClaims(payload, pending);
+    if (refusal) return refusal;
+
+    const issuedAt = policy.now();
+    const loginJti = String(payload['jti']);
+    const session: SiteLoginSession = {
+      acr: String(payload['acr']),
+      amr: Array.isArray(payload['amr']) ? (payload['amr'] as string[]) : [],
+      authTime: Number(payload['auth_time']),
+      email: typeof payload['email'] === 'string' ? payload['email'] : '',
+      emailVerified: payload['email_verified'] === true,
+      expiresAt: issuedAt + policy.sessionTtlSeconds * 1000,
+      issuedAt,
+      loginJti,
+      meshId: policy.meshId,
+      site: policy.site,
+      siteSessionId: await deriveSiteSessionId(loginJti),
+      tenantId: policy.tenantId,
+      userId: String(payload['sub']),
+    };
+
+    const response = new Response(null, {
+      headers: {
+        'cache-control': 'no-store',
+        location: pending.returnTo,
+        'set-cookie': cookieIssue(
+          policy.cookieName,
+          await sealCookie(session, policy.sessionKey),
+          policy.sessionTtlSeconds,
+        ),
+      },
+      status: 303,
+    });
+    response.headers.append('set-cookie', cookieDeletion(policy.preauthCookieName));
+    sessionExpiryOf.set(session.siteSessionId, session.expiresAt);
+    return response;
+  };
+
+  const finishStepUp = async (
+    request: Request,
+    pending: PendingStepUpAuthorization,
+    code: string,
+  ): Promise<Response> => {
+    // No exact-Origin check here on purpose: the browser lands on this route
+    // through a top-level IdP redirect, which omits `Origin`. CSRF is covered
+    // by the SameSite=Lax `__Host-` pending cookie, `state`, `nonce` and the
+    // live session's `siteSessionId`/`userId` match — like `finishLogin`.
+    // `POST /auth/step-up`, `POST /auth/logout` and `authorizeWebSocket` keep
+    // the strict `verifyExactOrigin` guard.
+    const session = await readSessionOrThrow(request);
+    if (!session) return errorResponse('unauthenticated', 401);
+    if (session.siteSessionId !== pending.siteSessionId || session.userId !== pending.userId) {
+      return errorResponse('state_mismatch', 400);
+    }
+
+    const idToken = await oidc.exchangeCode({
+      clientId: policy.clientId,
+      clientSecret: policy.clientSecret,
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: policy.redirectUri,
+    });
+    const { payload } = await oidc.verifyIdToken(idToken, { audience: policy.clientId });
+    const refusal = verifyClaims(payload, pending);
+    if (refusal) return refusal;
+
+    const jti = String(payload['jti']);
+    const authTime = Number(payload['auth_time']);
+    const nowSec = nowSeconds();
+    const skew = policy.clockSkewSeconds;
+
+    if (authTime < Math.floor(pending.stepUpIssuedAt) - skew) {
+      return errorResponse('auth_time_before_step_up', 401);
+    }
+    if (nowSec - authTime > policy.maxStepUpProofAgeSeconds) return errorResponse('step_up_expired', 401);
+    if (jti === session.loginJti) return errorResponse('step-up-already-consumed', 401);
+
+    const proof: StepUpProof = {
+      authTime,
+      client: policy.clientId,
+      expiresAt: policy.now() + policy.maxStepUpProofAgeSeconds * 1000,
+      jti,
+      purpose: pending.purpose,
+      siteSessionId: session.siteSessionId,
+      targetId: pending.targetId,
+      tenantId: policy.tenantId,
+      userId: session.userId,
+    };
+    proofStore.set(session.siteSessionId, proof);
+
+    const response = new Response(null, {
+      headers: {
+        'cache-control': 'no-store',
+        location: pending.returnTo,
+        'set-cookie': cookieDeletion(stepUpCookieName),
+      },
+      status: 303,
+    });
+    return response;
+  };
+
+  router.get(`${base}/login`, async (c) => {
+    const ceremony = await startCeremony(sanitizeReturnTo(c.req.query('return_to')));
+    return new Response(null, {
+      headers: {
+        'cache-control': 'no-store',
+        location: ceremony.location,
+        'set-cookie': cookieIssue(policy.preauthCookieName, ceremony.cookieValue, policy.preauthTtlSeconds),
+      },
+      status: 302,
+    });
+  });
+
+  router.get(`${base}/callback`, async (c) => {
+    const request = c.req.raw;
+    const query = c.req.query();
+
+    let rawLogin: string | null;
+    let rawStepUp: string | null;
+    try {
+      rawLogin = readSingleCookie(request, policy.preauthCookieName);
+      rawStepUp = readSingleCookie(request, stepUpCookieName);
+    } catch (error) {
