@@ -8,6 +8,7 @@ export {
   sealCookie,
   readSingleCookie,
 } from './crypto.js';
+export type { SealedCookieType } from './crypto.js';
 export { OidcError, createOidcClient } from './oidc-client.js';
 export type { OidcClient, OidcEndpoints } from './oidc-client.js';
 export type {
@@ -17,6 +18,7 @@ export type {
   ConsumedStepUpJtiRecord,
   PendingAuthorization,
   PendingStepUpAuthorization,
+  PublicSiteLoginPolicy,
   ResolvedSiteLoginPolicy,
   SiteLoginErrorBody,
   SiteLoginHandle,
