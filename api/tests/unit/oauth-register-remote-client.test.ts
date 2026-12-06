@@ -15,6 +15,7 @@ import {
   REMOTE_CLIENT_PRESET,
   buildOAuthClientRegistration,
   resolvePolicyUpdate,
+  resolveTenantWrite,
 } from '../../src/scripts/oauth-register-client';
 
 const PREPROD_CALLBACK = 'https://preprod.remote.sent-tech.ca/auth/callback';
@@ -81,12 +82,15 @@ describe('remote preset fail-closed guards', () => {
       'https://remote.sent-tech.ca/auth/callback/x',
       'https://evil.example.com/auth/callback',
       'https://preprod.remote.sent-tech.ca:8443/auth/callback',
-      'http://preprod.remote.sent-tech.ca/auth/callback',
       `${PREPROD_CALLBACK},https://remote.sent-tech.ca/auth/callback`,
     ]) {
       expect(() => buildOAuthClientRegistration({ ...remoteEnv, OAUTH_CLIENT_REDIRECT_URIS: uris }))
-        .toThrow(/remote/);
+        .toThrow(/exactly one redirect URI/);
     }
+    // Plain http is rejected earlier by the generic insecure-URI guard, not by the preset guard.
+    expect(() => buildOAuthClientRegistration({
+      ...remoteEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://preprod.remote.sent-tech.ca/auth/callback',
+    })).toThrow(/insecure/);
   });
 
   it('refuses an empty or multi-subject allowlist on day 1', () => {
@@ -110,12 +114,17 @@ describe('remote preset fail-closed guards', () => {
   });
 
   it('refuses a reserved site/mesh name as the tenant (WET-2.2 clause 1)', () => {
-    // An explicitly empty value is NOT refused here: it means "preserve the stored tenant" on
-    // rotation (covered by the rotation describe below); only named refusals throw.
+    // An explicitly empty value is NOT refused: for the remote preset it falls back to
+    // 'sentropic' (see the next test); only named refusals throw.
     for (const tenant of ['remote', 'remote-prod', 'remote-preprod', 'pages', 'pages-prod']) {
       expect(() => buildOAuthClientRegistration({ ...remoteEnv, OAUTH_CLIENT_TENANT_ID: tenant }))
         .toThrow(/TENANT_ID/);
     }
+  });
+
+  it('never yields a NULL tenant on a new row: an explicitly empty OAUTH_CLIENT_TENANT_ID falls back to the preset sentropic', () => {
+    const values = buildOAuthClientRegistration({ ...remoteEnv, OAUTH_CLIENT_TENANT_ID: '' });
+    expect(values.tenantId).toBe('sentropic');
   });
 });
 
@@ -155,11 +164,44 @@ describe('tenant preservation on rotation (secret rotation omits the variable)',
       OAUTH_CLIENT_ALLOWED_USER_IDS: 'user-owner-1',
       OAUTH_CLIENT_TENANT_ID: '',
     });
-    expect(incoming.tenantId).toBeNull();
+    // The preset binding is non-clearable: the empty value re-asserts 'sentropic' instead of null.
+    expect(incoming.tenantId).toBe('sentropic');
 
     const policy = resolvePolicyUpdate(stored, incoming);
     expect(policy.tenantId ?? stored.tenantId).toBe('sentropic');
     expect(policy.requiredAcr).toBe(PASSKEY_FRESH_ACR);
     expect(policy.allowedUserIds).toEqual(['user-owner-1']);
+  });
+
+  it('preserves the stored tenant of a non-preset client when the variable is omitted', () => {
+    const incoming = buildOAuthClientRegistration({
+      OAUTH_CLIENT_ID: 'immo-mcp',
+      OAUTH_CLIENT_REDIRECT_URIS: 'https://claude.ai/api/mcp/auth_callback',
+      OAUTH_CLIENT_SECRET: 'a-rotated-secret-value-987654321',
+      OAUTH_CLIENT_TENANT_ID: '',
+    });
+    expect(incoming.tenantId).toBeNull();
+
+    const policy = resolvePolicyUpdate(stored, incoming);
+    expect(policy.tenantId).toBe('sentropic');
+  });
+});
+
+describe('resolveTenantWrite (never write an explicit NULL tenant_id)', () => {
+  it('omits the key on a new row with no tenant, so the insert keeps the column default', () => {
+    expect(resolveTenantWrite(null, null)).toEqual({});
+    expect('tenantId' in resolveTenantWrite(undefined, undefined)).toBe(false);
+  });
+
+  it('writes an explicit tenant on a new row', () => {
+    expect(resolveTenantWrite(null, 'sentropic')).toEqual({ tenantId: 'sentropic' });
+  });
+
+  it('keeps the stored tenant on a rotation that omits the variable', () => {
+    expect(resolveTenantWrite('sentropic', null)).toEqual({ tenantId: 'sentropic' });
+  });
+
+  it('lets an explicit rotation value win over the stored one', () => {
+    expect(resolveTenantWrite('old-tenant', 'sentropic')).toEqual({ tenantId: 'sentropic' });
   });
 });
