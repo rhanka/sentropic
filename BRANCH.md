@@ -64,7 +64,7 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
   - [x] Define environment mapping: `ENV=test-monday-site-login`.
   - [x] Confirm scope and guardrails.
 
-- [ ] **Lot 1 — Base site login module**
+- [x] **Lot 1 — Base site login module**
   - [x] Red behavioural tests for login and exact-origin guard (`tests/site-login.spec.ts`).
   - [x] Red behavioural tests for callback, session and logout (`tests/site-login-callback.spec.ts`, `tests/site-login-logout.spec.ts`).
   - [x] Types, AES-256-GCM cookie seal, exact-origin guard.
@@ -81,7 +81,7 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
     - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-step-up.spec.ts ENV=test-monday-site-login`
 
 - [ ] **Lot 3 — Package publication surface**
-  - [ ] `./site-login` export map and version `0.19.0`.
+  - [x] `./site-login` export map and version `0.19.0`.
   - [ ] Package spec test (export map, version, packed dist import).
   - [ ] Lot gate:
     - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-package.spec.ts ENV=test-monday-site-login`
