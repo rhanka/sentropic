@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 
@@ -7,7 +8,7 @@ import { describe, expect, it } from 'vitest';
  * namespaces behind `default-deny-ingress`. It needs (a) an explicit hop to the shared
  * PostgreSQL 17 on 5432 (audit sink + `/readyz`) and (b) a Traefik peer on 8080 only.
  * Static contract over the committed manifests, mirroring `16-networkpolicy-pages-to-postgres.yaml`. */
-const ROOT = join(__dirname, '../../../deploy/k8s/base');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../deploy/k8s/base');
 const REMOTE_FILE = join(ROOT, '17-networkpolicy-remote-to-postgres.yaml');
 const POST = { 'app.kubernetes.io/name': 'sentropic', 'app.kubernetes.io/component': 'postgres' };
 
