@@ -100,6 +100,25 @@ Ces deux choix sont à trancher avant la signature du plan pages et la contresig
 - **Recommandation :** **Option A** dès que la connexion par clé fonctionne en préproduction. Elle ferme l'accès par boîte courriel sur la publication, le partage, le changement d'accès et la suppression. Ne retenez l'Option B que si vous acceptez ce risque tant que le client `h2a-cli` reste autorisé sur le site pages. Le passage sur le tronc à l'étape 2 ne ferme pas ce chemin seul.
 - **Dépendances :** D6 ne touche pas la section 6 du contrat d'enrôlement partagé (`WET-2.2`). Sans réponse à D6, la contresignature `PS-K8` / `RM-0 (g)` reste bloquée, avec les mêmes effets en chaîne que D5. D6 A partage la dépendance de copie des données de production en préproduction avec D5 A et avec la répétition de remote (lot `RM-Q` préprod). D5 A combiné à D6 B ferme le navigateur au lien courriel mais laisse le chemin h2a ouvert par lien courriel.
 
+
+### Réponses du propriétaire — D5 et D6, 6 décembre 2026
+
+[FAIT] Source : `.tmp/pages-r21/OWNER-ANSWERS-r23.md`, second bloc (« Owner answers D5 / D6 (2026-12-06 ~12:20, native question; basis for r24) »). Les deux réponses sont reproduites ci-dessous mot pour mot.
+
+D5 (choix a) — Pages site sign-in: « Clé seule (Recommandé) » = Option A. Only a passkey session opens the Pages site; e-mail-link sessions are refused (preprod and prod).
+D6 (choix b) — h2a authorization: « Exiger la clé (Recommandé) » = Option A. A passkey session (requiredAcr) is required to authorize h2a; the owner accepts the cost (no automatic refresh, 1 h access token, more frequent re-login; also affects other resources the same h2a client reaches, incl. the preprod MCP endpoint).
+
+[JUGEMENT] **D5 et D6 sont tranchées : Option A dans les deux cas.** Ces réponses sont contraignantes en préproduction comme en production.
+
+- **D5 :** une session ouverte avec une clé est obligatoire pour entrer sur le site Pages. Une session ouverte par lien courriel ne suffit pas. Une session par clé existante reste acceptable sans nouvelle cérémonie à chaque ouverture du site.
+- **D6 :** une session ouverte avec une clé est obligatoire pour autoriser `h2a-cli`. Le renouvellement automatique du jeton OAuth est désactivé. Le propriétaire accepte la durée de vie d'une heure du jeton d'accès, les reconnexions plus fréquentes et les conséquences sur les autres ressources accessibles avec ce même client.
+- **Options écartées :** D5 B, D6 B, D6 C et tout démarrage temporaire en préproduction sous l'Option B. Aucun basculement différé de B vers A n'est autorisé.
+- **Dépendance opérationnelle commune :** la copie des données de production vers le service d'identité de préproduction et le fonctionnement de la connexion par clé doivent être confirmés avant l'entrée `E0` (§8.4). Si cette condition n'est pas remplie, l'entrée est retardée. Il ne s'agit plus d'une question de conception à soumettre au propriétaire.
+- **Signature :** la révision 24 est la spécification post-réponses. Elle doit être figée par commit, faire l'objet d'une courte revue indépendante du delta, puis être contresignée par `PS-K8` / `RM-0 (g)`. Les réponses ne modifient ni la section 6 du contrat partagé `WET-2.2` r17 ni ses empreintes.
+
+Le bloc de questions précédent (`DC4`, lignes 82–101 de la révision 23) est conservé octet par octet comme trace de la consultation. Ses formulations conditionnelles et ses recommandations historiques ne prévalent pas sur les réponses enregistrées ci-dessus.
+
+
 #### Glossaire (hors bloc figé D5 et D6)
 
 - **D4 (options A et B) et lot correctif du poste :** D4 est une décision ouverte issue du dossier historique remote r16 (quand le dépôt `h2a` publie le texte du contrat partagé) ; la révision 17 du plan remote ayant remplacé la révision 16 sur `main` le 5 décembre, tout travail correctif ou publication de référence autorisé sous D4 (option A ou option B) cible désormais exclusivement la **révision 17** du contrat partagé (jamais la révision 16 remplacée), et l'option B attend toujours la contresignature entre les deux plans, ce qui décale le lot correctif du poste côté `h2a` (détails en sections 2.4 et 11.2).
