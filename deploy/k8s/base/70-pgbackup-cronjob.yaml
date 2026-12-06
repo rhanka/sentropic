@@ -76,11 +76,14 @@ spec:
                         || { echo "$db: cannot query the catalog (connection or auth error)" >&2; exit 1; }
                       # A database the bootstrap Job has not created yet is not a
                       # dump failure, but it is still a missing backup: record it
-                      # so the run ends red.
+                      # so the run ends red, and leave with a DISTINCT code (2).
+                      # Exiting 0 here would let the `if` log "dumped $db" for a
+                      # database nothing was dumped from, and would make the
+                      # `:missing` entry below disappear behind `:dump failed`.
                       if [ "$exists" != 1 ]; then
                         echo "$db: database does not exist yet, skipping its backup"
                         echo "$db:missing" >> /work/failures
-                        exit 0
+                        exit 2
                       fi
                       echo "dumping $db at $ts"
                       mkdir -p "/work/$db" || exit 1
@@ -102,9 +105,14 @@ spec:
                     ); then
                       echo "dumped $db"
                     else
-                      # One entry per database, never two: the subshell may have
-                      # recorded a reason before the step that failed.
-                      grep -qxF "$db:missing" /work/failures 2>/dev/null || echo "$db:dump failed" >> /work/failures
+                      # 2 is the "database does not exist yet" leave code, set on
+                      # purpose below: nothing was dumped, so nothing is logged as
+                      # dumped, and a missing database is never reported as a dump
+                      # failure. Anything else is a genuine dump failure.
+                      rc=$?
+                      [ "$rc" -eq 2 ] \
+                        || grep -qxF "$db:missing" /work/failures 2>/dev/null \
+                        || echo "$db:dump failed" >> /work/failures
                       rm -f "/work/$db/$ts.sql" "/work/$db/$ts.sql.gz"
                     fi
                   done
