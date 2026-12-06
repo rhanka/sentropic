@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 0.26.2: Accept `@sentropic/auth-hono` `^0.19.0` in the peer dependency range
+  (the `site-login` subpath with request-bound step-up). Peer-range-only
+  change; no source or API change. Bumped so the publishable-manifest guard
+  does not reject the changed manifest at the already-published `0.26.1`.
 - 0.26.1: Rebuilt `dist` declarations against `hono@4.13.17` (owner option A
   catalog renewal; no source or API change) so the packed bytes carry their own
   version.
