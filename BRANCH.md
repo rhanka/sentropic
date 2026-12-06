@@ -68,10 +68,10 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
   - [x] Red behavioural tests for login and exact-origin guard (`tests/site-login.spec.ts`).
   - [x] Red behavioural tests for callback, session and logout (`tests/site-login-callback.spec.ts`, `tests/site-login-logout.spec.ts`).
   - [x] Types, AES-256-GCM cookie seal, exact-origin guard.
-  - [ ] OIDC discovery/PKCE client and EdDSA JWKS token verifier.
+  - [x] OIDC discovery/PKCE client and EdDSA JWKS token verifier.
   - [ ] Hono router and handle.
   - [ ] Lot gate:
-    - [ ] `make typecheck-auth-hono ENV=test-monday-site-login`
+    - [x] `make typecheck-auth-hono ENV=test-monday-site-login`
     - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login.spec.ts ENV=test-monday-site-login`
 
 - [ ] **Lot 2 — Request-bound step-up**
