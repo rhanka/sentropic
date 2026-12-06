@@ -273,6 +273,43 @@ On failure it returns 401/403 with a `WWW-Authenticate` header.
 
 See `packages/auth-hono/tests/example-oauth-rp.test.ts` for a complete in-process test that walks the full flow: authorize → consent → callback → token → userinfo → revoke → userinfo 401.
 
+## Site login (`@sentropic/auth-hono/site-login`, since 0.19.0)
+
+The `./site-login` subpath ships first-party site login plus request-bound step-up for Sentropic sites (e.g. `remote`, `pages`):
+
+```ts
+import { createSiteLogin } from '@sentropic/auth-hono/site-login';
+import { Hono } from 'hono';
+
+const siteLogin = createSiteLogin({
+  site: 'remote',
+  publicOrigin: 'https://remote.sent-tech.ca',
+  meshId: 'remote-preprod',
+  tenantId: 'sentropic',
+  issuer: 'https://auth.sent-tech.ca',
+  clientId: 'remote',
+  clientSecret: process.env.REMOTE_CLIENT_SECRET!,
+  redirectUri: 'https://remote.sent-tech.ca/auth/callback',
+  cookieName: '__Host-remote_session',
+  sessionKey: /* 32 bytes AES-256-GCM */,
+  allowedUserIds: ['user-…'],
+  stepUpJtiStore: postgresJtiStore, // durable single-use port
+});
+
+const app = new Hono();
+siteLogin.mount(app); // serves /auth/*
+```
+
+Routes: `GET /auth/login`, `GET /auth/callback`, `GET /auth/session`, `POST /auth/logout`, `POST /auth/step-up` (disable the HTTP route with `stepUpInitiation: 'programmatic'` and start ceremonies through `handle.beginStepUp` instead). `POST` routes and `authorizeWebSocket` require a byte-exact `Origin` match; duplicate cookies fail closed (`400 duplicate_cookie` on routes, `null` from `readSession` / `authorizeWebSocket`).
+
+Cookies (`__Host-<site>_session`, `…_preauth`, `…_stepup`) are AES-256-GCM sealed with the payload **type bound as `additionalData`**: a pending-ceremony cookie can never be opened as a session cookie, and reads fail closed on a malformed session shape. Sessions carry an absolute, non-sliding `expiresAt`.
+
+Step-up mints a proof `{ jti, purpose, targetId, siteSessionId, userId, … }` bound to the ID-token `sub` (which must equal the session user). `consumeStepUpProof({ siteSessionId, userId, purpose, targetId, binding })` is atomic and **single-use per proof `jti`** through `stepUpJtiStore` — more than one proof per site session can be consumed over the session life — and grants an authorization valid only for the exact `(siteSessionId, binding.kind, binding.value)` triple (`isStepUpAuthorized`). `verifyStepUpProof` / `peekStepUpProof` are non-consuming inspection helpers, never an authorization check: a consumed proof is reported `step-up-already-consumed` / `null`.
+
+`handle.policy` exposes a redacted view: `clientSecret`, `sessionKey` and `previousSessionKey` are never reachable from the handle or any JSON-serialized object.
+
+**v1 limit — process-local state (single replica).** Revocation tombstones, live proofs, consumed records and per-binding authorizations are kept in process memory. After a restart — or on a second replica — a logged-out cookie is valid again until its `expiresAt`, and a proof minted on pod A is `step-up-required` on pod B. Run one replica per site, or plug persistence behind `stepUpJtiStore` / an `onLogout` revocation hook and treat the in-memory maps as a cache. The durable single-use guarantee itself lives in `stepUpJtiStore`.
+
 ## First Publish
 
 This is a brand-new public package. First publish requires the one-shot bootstrap flow from `rules/workflow.md`: trigger `ci.yml` with `bootstrap_publish_target=auth-hono`, handle any npm token or 2FA requirement with the npm owner, then attach the npm OIDC trusted publisher for `rhanka/sentropic` workflow `ci.yml`. Steady-state publishes should use trusted publishing and skip if the version already exists.
@@ -286,3 +323,4 @@ This branch ships `0.4.0`:
 - `0.3.0` adds the OAuth2/OIDC IdP surface: `createOAuthRouter`, `createWellKnownRouter`, `createJwksService`, `OauthStateStorePort`, `JwksPort`, Ed25519 signing, DPoP opt-in, and all six OAuth endpoints. Additive; existing WebAuthn/session handler signatures unchanged.
 - `0.4.0` adds the S2S `client_credentials` grant (stateless service tokens), `createRequireServiceAuth` + `ServiceAuthPorts`, the optional `findServiceClient?` on `OauthStateStorePort`, `ServiceClientRecord`, and RFC 8707 resource indicators. Discovery now advertises `client_credentials` and `client_secret_post`. Additive and non-breaking — existing `0.3.0` implementors keep compiling.
 - `0.7.0` adds **consent persistence**: the optional `AuthHonoConsentStorePort` (`AuthHonoPorts.consentStore?`) and `AuthHonoConsentGrant`, the shared `issueAuthorizedCode` helper (single issuance path for both consent-approve and the authorize skip-path), and the authorize-handler skip logic (covered grant + `prompt !== 'consent'` ⇒ issue code directly; scope-escalation re-consents). Additive and non-breaking — when `consentStore` is absent, consent is always shown exactly as before. (`0.5.0`/`0.6.0` were shipped from earlier branches without a README versioning entry.)
+- `0.19.0` adds the **`./site-login` subpath**: first-party site login (`createSiteLogin`, `mount`, `readSession`, `authorizeWebSocket`) with type-bound sealed cookies, plus request-bound step-up (`POST /auth/step-up`, `beginStepUp`, `consumeStepUpProof`, `isStepUpAuthorized`). See the site-login section above, including the v1 single-replica limit.
