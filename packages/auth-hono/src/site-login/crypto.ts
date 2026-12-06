@@ -5,6 +5,16 @@ const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const PREFIX = 'v1';
 
+/**
+ * The sealed-payload kinds. Every sealed cookie is bound to its kind through
+ * the AES-GCM `additionalData`, so a cookie sealed for one kind can never be
+ * opened as another (a pending-ceremony cookie is not a session cookie).
+ */
+export type SealedCookieType = 'session' | 'preauth' | 'stepup';
+
+const aadFor = (typ: SealedCookieType): Uint8Array =>
+  new TextEncoder().encode(`@sentropic/auth-hono/site-login:${typ}`);
+
 export class SealedCookieError extends Error {
   constructor(message: string) {
     super(message);
@@ -28,12 +38,16 @@ export const fromBase64url = (value: string): Uint8Array => {
 const importKey = (key: Uint8Array): Promise<CryptoKey> =>
   crypto.subtle.importKey('raw', key, { length: 256, name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 
-/** Browser cookie value of a `__Host-` cookie, sealed with AES-256-GCM. */
-export const sealCookie = async (payload: unknown, key: Uint8Array): Promise<string> => {
+/**
+ * Browser cookie value of a `__Host-` cookie, sealed with AES-256-GCM. The
+ * `typ` discriminator is bound as `additionalData`, so the ciphertext only
+ * opens when the reader expects the same type.
+ */
+export const sealCookie = async (payload: unknown, key: Uint8Array, typ: SealedCookieType): Promise<string> => {
   const iv = randomBytes(IV_BYTES);
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt(
-      { iv, name: 'AES-GCM', tagLength: TAG_BYTES * 8 },
+      { additionalData: aadFor(typ), iv, name: 'AES-GCM', tagLength: TAG_BYTES * 8 },
       await importKey(key),
       new TextEncoder().encode(JSON.stringify(payload)),
     ),
@@ -44,9 +58,15 @@ export const sealCookie = async (payload: unknown, key: Uint8Array): Promise<str
 export interface OpenCookieOptions {
   readonly key: Uint8Array;
   readonly previousKey?: Uint8Array | undefined;
+  /** The payload kind the caller expects; any other type fails to open. */
+  readonly typ: SealedCookieType;
 }
 
-/** Opens a sealed cookie, tolerating one key-rotation window through `previousKey`. */
+/**
+ * Opens a sealed cookie of the expected `typ`, tolerating one key-rotation
+ * window through `previousKey`. A cookie sealed for another type fails the
+ * GCM authentication and is refused.
+ */
 export const openCookie = async <T>(value: string, options: OpenCookieOptions): Promise<T> => {
   const parts = value.split('.');
   if (parts.length !== 3 || parts[0] !== PREFIX) throw new SealedCookieError('Malformed sealed cookie.');
@@ -57,11 +77,12 @@ export const openCookie = async <T>(value: string, options: OpenCookieOptions): 
     throw new SealedCookieError('Malformed sealed cookie.');
   }
 
+  const aad = aadFor(options.typ);
   const keys = options.previousKey ? [options.key, options.previousKey] : [options.key];
   for (const key of keys) {
     try {
       const plaintext = await crypto.subtle.decrypt(
-        { iv, name: 'AES-GCM', tagLength: TAG_BYTES * 8 },
+        { additionalData: aad, iv, name: 'AES-GCM', tagLength: TAG_BYTES * 8 },
         await importKey(key),
         payload,
       );
