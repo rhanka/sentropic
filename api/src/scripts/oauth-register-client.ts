@@ -369,7 +369,8 @@ const parseRequiredAcr = (value: string | undefined): string | null => {
  * `oauth_clients.tenant_id` on rotation and keeps the column default on insert. A reserved site/mesh
  * name is refused: `remote` is the site, `sentropic` is its shared tenant, and a client bound to a
  * non-existent tenant fails the preprod client policy.
- */const parseTenantId = (value: string | undefined): string | null => {
+ */
+const parseTenantId = (value: string | undefined): string | null => {
   const normalized = (value ?? '').trim();
   if (!normalized) return null;
   if (RESERVED_NON_TENANT_NAMES.has(normalized.toLowerCase())) {
