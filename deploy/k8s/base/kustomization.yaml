@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - 10-rbac.yaml
   - 15-networkpolicy.yaml
+  - 16-networkpolicy-pages-to-postgres.yaml
   - 20-postgres.yaml
   - 30-api.yaml
   - 35-auth-idp.yaml
