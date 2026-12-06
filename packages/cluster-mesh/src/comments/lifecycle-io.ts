@@ -1,11 +1,13 @@
 import { CanonicalCommandError, canonicalJson, createOperationAuditEvent } from '@sentropic/comments';
 import type {
+  ArchiveKind,
   CanonicalChainRecord,
   CanonicalReadSelection,
   CanonicalLifecycleRequest,
   AnnotationRevisionRecord,
   ThreadStructureRevisionRecord,
   CommentRevisionRecord,
+  LifecycleEventRecord,
   OperationAuditEventRecord,
 } from '@sentropic/comments';
 import type { PgInstalledContext } from '../storage/postgres/installed-contracts.js';
@@ -14,12 +16,39 @@ import type { CommentsServiceOptions, CommentsLifecycleControl } from './lifecyc
 import { lifecycleControlKey } from './lifecycle-contracts.js';
 import { chainIdentity, decodeRecord, invalid } from './storage-schema.js';
 import { installedLifecycleStore } from './installed-store.js';
+import { readCommentsPgRecord } from './postgres-records.js';
 export const retainedHead = async <T extends CanonicalChainRecord>(
   context: PgInstalledContext,
   selection: CanonicalReadSelection,
 ): Promise<T | null> => {
   const found = await context.head(chainIdentity(selection).key);
   return found ? (decodeRecord(found.bytes, found.hash) as T) : null;
+};
+// A personal archive never hides a shared one, but the chain of them is
+// history a caller could lengthen: the walk is bounded and a longer chain
+// returns null, which every caller fails closed on.
+export const PERSONAL_ARCHIVE_WALK_LIMIT = 8;
+// The archive a restore would really undo: the one beneath any consecutive
+// personal archives on top of the head. A shared archive down there reopens
+// the shared listing, whoever archived it; `null` means the walk hit its
+// bound (or a missing record) and the answer must fail closed.
+export const underlyingArchive = async (
+  context: PgInstalledContext,
+  selection: CanonicalReadSelection,
+  head: LifecycleEventRecord | null,
+): Promise<{ archiveKind: ArchiveKind | null; archivedBy: string | null } | null> => {
+  let event = head;
+  let walked = 0;
+  while (event?.action === 'archive' && event.archiveKind === 'personal') {
+    if (!event.link.previousHash) break;
+    walked += 1;
+    if (walked >= PERSONAL_ARCHIVE_WALK_LIMIT) return null;
+    const previous = (await readCommentsPgRecord(context, selection, event.link.previousHash)) as LifecycleEventRecord | null;
+    if (!previous) return null;
+    event = previous;
+  }
+  if (event && event.action === 'archive') return { archiveKind: event.archiveKind, archivedBy: event.actor.principal };
+  return { archiveKind: null, archivedBy: null };
 };
 export const objectSelection = (
   request: Pick<CanonicalLifecycleRequest, 'objectKind' | 'objectId'>,
