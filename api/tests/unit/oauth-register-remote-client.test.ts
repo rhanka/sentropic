@@ -110,7 +110,9 @@ describe('remote preset fail-closed guards', () => {
   });
 
   it('refuses a reserved site/mesh name as the tenant (WET-2.2 clause 1)', () => {
-    for (const tenant of ['remote', 'remote-prod', 'remote-preprod', 'pages', '']) {
+    // An explicitly empty value is NOT refused here: it means "preserve the stored tenant" on
+    // rotation (covered by the rotation describe below); only named refusals throw.
+    for (const tenant of ['remote', 'remote-prod', 'remote-preprod', 'pages', 'pages-prod']) {
       expect(() => buildOAuthClientRegistration({ ...remoteEnv, OAUTH_CLIENT_TENANT_ID: tenant }))
         .toThrow(/TENANT_ID/);
     }
