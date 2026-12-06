@@ -12,6 +12,7 @@
  */
 
 import type { AppMcpProviderManifest } from './manifest.js';
+import { classifyCodeModeCapability, type CodeModeDiagnostic, type CodeModeProjection } from './code-mode-classification.js';
 import type { AppConnectorProviderAdapter } from './runtime.js';
 import {
   TOOL_CONFIGURATION_PLATFORM_VERSION,
@@ -119,11 +120,12 @@ export type CompatibilityReceipt = {
 export type CompileRegistryInput = {
   bindings: RegistryBindings;
   compatibility: Record<string, CompatibilityReceipt>;
+  codeMode?: { readonly descriptionPins: Readonly<Record<string, string>> };
 };
 
 export type CompileRegistryResult =
   | { ok: true; registry: CompiledMcpRegistry }
-  | { ok: false; diagnostics: ToolConfigurationDiagnostic[] };
+  | { ok: false; diagnostics: (ToolConfigurationDiagnostic | CodeModeDiagnostic)[] };
 
 /** Catalog descriptor: metadata only, no provider execution. */
 export type ProviderCatalogEntry = {
@@ -162,6 +164,7 @@ export type CompiledToolResolution = {
 
 /** Immutable compiled registry: exact-name lookup consumed by dispatch. */
 export type CompiledMcpRegistry = {
+  readonly codeMode?: readonly CodeModeProjection[];
   readonly providers: ReadonlyMap<string, CompiledProvider>;
   readonly tools: ReadonlyMap<string, CompiledToolResolution>;
   resolveTool(publicName: string): CompiledToolResolution | undefined;
@@ -552,6 +555,8 @@ export function createProviderRegistry(): ProviderRegistry {
       }
       const providers = new Map<string, CompiledProvider>();
       const tools = new Map<string, CompiledToolResolution>();
+      const codeMode: CodeModeProjection[] = [];
+      const commands = new Set<string>();
       const resourceUris = new Set<string>();
       const promptNames = new Set<string>();
       for (const providerId of selection) {
@@ -567,6 +572,18 @@ export function createProviderRegistry(): ProviderRegistry {
               { code: 'unknown_provider', path: `providers["${providerId}"]`, message: 'provider is not registered' },
             ],
           };
+        }
+        if (input.codeMode) {
+          for (const capability of [...definition.manifest.tools, ...definition.manifest.resources]) {
+            const classified = classifyCodeModeCapability(providerId, capability, input.codeMode.descriptionPins);
+            if ('diagnostic' in classified) return { ok: false, diagnostics: [classified.diagnostic] };
+            const command = classified.projection.callableName;
+            if (command && commands.has(command)) return { ok: false, diagnostics: [
+              { code: 'duplicate_tool', path: command, message: 'duplicate Bash host command' },
+            ] };
+            if (command) commands.add(command);
+            codeMode.push(classified.projection);
+          }
         }
         for (const resource of definition.manifest.resources) {
           if (resourceUris.has(resource.uriTemplate)) {
@@ -611,7 +628,9 @@ export function createProviderRegistry(): ProviderRegistry {
         }
         providers.set(providerId, result.provider);
       }
+      deepFreeze(codeMode);
       const registry: CompiledMcpRegistry = {
+        ...(input.codeMode ? { codeMode } : {}),
         providers,
         tools,
         resolveTool(publicName: string): CompiledToolResolution | undefined {
