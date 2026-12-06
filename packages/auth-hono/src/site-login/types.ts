@@ -33,6 +33,21 @@ export type StepUpBinding =
   | { readonly kind: 'connection'; readonly value: string }
   | { readonly kind: 'pop-jkt'; readonly value: string };
 
+/**
+ * How a step-up ceremony may be initiated. `'route'` (default) keeps
+ * `POST <mount>/step-up` accepting client bodies; `'programmatic'` disables
+ * that route (`404 step_up_route_disabled`) so a ceremony can start only
+ * through `SiteLoginHandle.beginStepUp` with server-derived input.
+ */
+export type StepUpInitiation = 'route' | 'programmatic';
+
+/** Server-derived step-up initiation input for `beginStepUp`. */
+export interface BeginStepUpInput {
+  readonly purpose: StepUpPurpose;
+  readonly targetId: string;
+  readonly returnTo: string;
+}
+
 /** Single-use proof bound to `{ siteSessionId, userId, purpose, targetId }`. */
 export interface StepUpProof {
   readonly jti: string;
@@ -116,6 +131,8 @@ export interface SiteLoginPolicy {
   /** Exact pathnames accepted as `returnTo` on `POST /auth/step-up`. */
   readonly allowedStepUpReturnPaths?: readonly string[];
   readonly maxStepUpProofAgeSeconds?: number; // default 300 (5 min), bounds 60..600
+  /** Default 'route'; 'programmatic' disables `POST <mount>/step-up` (404 step_up_route_disabled). */
+  readonly stepUpInitiation?: StepUpInitiation;
   readonly stepUpJtiStore?: StepUpJtiStore;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number; // epoch ms
@@ -169,6 +186,20 @@ export interface SiteLoginHandle {
    * session-wide flag: a stolen cookie on another connection is refused.
    */
   isStepUpAuthorized(siteSessionId: string, binding: StepUpBinding): boolean;
+  /**
+   * Drops the per-binding authorizations read by `isStepUpAuthorized`: only
+   * the given `binding` when provided, every binding of the session otherwise.
+   * The caller's own in-memory grant stays the authoritative check; consumed
+   * proofs stay single-use.
+   */
+  revokeStepUpAuthorizations(siteSessionId: string, binding?: StepUpBinding): void;
+  /**
+   * Starts a step-up ceremony programmatically with server-derived input.
+   * Shares the route's implementation: same exact-`Origin` guard, site-cookie
+   * read, `returnTo` allowlist and `targetId` bounds (non-blank, ≤ 512 chars),
+   * and the same `303` to the IdP authorize URL plus `Set-Cookie: __Host-<site>_stepup`.
+   */
+  beginStepUp(request: Request, input: BeginStepUpInput): Promise<Response>;
   /** Test/ops affordance: open the preauth cookie carried by a `GET /auth/login` response. */
   readPendingAuthorization(source: Request | Response): Promise<PendingAuthorization | null>;
   /** Test/ops affordance: open the step-up cookie carried by a `POST /auth/step-up` response. */
@@ -189,6 +220,7 @@ export interface ResolvedSiteLoginPolicy extends Omit<SiteLoginPolicy, 'allowedU
   readonly preauthTtlSeconds: number;
   readonly allowedStepUpReturnPaths: readonly string[];
   readonly maxStepUpProofAgeSeconds: number;
+  readonly stepUpInitiation: StepUpInitiation;
 }
 
 export interface SiteLoginErrorBody {
