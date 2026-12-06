@@ -650,24 +650,36 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     consumeStepUpProof: async (input) => {
       if (!isValidBinding(input.binding)) return { code: 'step-up-required', ok: false };
 
-      const proof = proofStore.get(input.siteSessionId);
-      if (!proof) return { code: 'step-up-required', ok: false };
-      if (proof.userId !== input.userId || proof.purpose !== input.purpose || proof.targetId !== input.targetId) {
-        return { code: 'step-up-target-mismatch', ok: false };
-      }
-
-      // A proof is single-use. Replaying it on the binding that consumed it is
-      // reported as `step-up-already-consumed`; presenting the same site session
-      // from another binding (a stolen cookie) learns nothing and is refused as
-      // `step-up-required`, exactly like having no proof.
-      const consumedBinding = consumedBindingOf.get(input.siteSessionId);
-      if (consumedBinding) {
-        return consumedBinding.kind === input.binding.kind && consumedBinding.value === input.binding.value
+      // Single-use is per proof `jti`, not per session: a proof already
+      // consumed for this target is refused on replay (same binding:
+      // `step-up-already-consumed`; any other binding — a stolen cookie —
+      // learns nothing and gets `step-up-required`).
+      const consumedMatch = consumedOfSession(input.siteSessionId).find(
+        (record) =>
+          record.userId === input.userId && record.purpose === input.purpose && record.targetId === input.targetId,
+      );
+      if (consumedMatch) {
+        return consumedMatch.binding.kind === input.binding.kind &&
+          consumedMatch.binding.value === input.binding.value
           ? { code: 'step-up-already-consumed', ok: false }
           : { code: 'step-up-required', ok: false };
       }
 
-      if (proof.expiresAt <= policy.now()) return { code: 'step-up-expired', ok: false };
+      const liveProofs = proofsOfSession(input.siteSessionId);
+      const matches = liveProofs.filter(
+        (proof) => proof.userId === input.userId && proof.purpose === input.purpose && proof.targetId === input.targetId,
+      );
+      if (matches.length === 0) {
+        return liveProofs.length > 0
+          ? { code: 'step-up-target-mismatch', ok: false }
+          : { code: 'step-up-required', ok: false };
+      }
+      const proof = matches[matches.length - 1]!;
+
+      if (proof.expiresAt <= policy.now()) {
+        proofStore.delete(proof.jti); // prune the expired proof
+        return { code: 'step-up-expired', ok: false };
+      }
       if (!policy.stepUpJtiStore) return { code: 'step-up-store-unavailable', ok: false };
 
       const consumedAtMs = policy.now();
@@ -717,39 +729,74 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     mount: (root, routes) => {
       // The subrouter already carries absolute `${base}/*` paths, so it must be
       // attached at the root: nesting it under `base` again would produce
-      // `/auth/auth/session`. A custom mount `path` therefore only documents
-      // the prefix; it does not add a second one.
+      // `/auth/auth/session`. Any other route spec is unsupported and throws
+      // instead of being silently ignored.
+      if (routes) {
+        if (routes.path !== '/auth') {
+          throw new Error("site-login: mount routes.path must be '/auth' (the subrouter carries absolute /auth/* paths).");
+        }
+        if (
+          routes.stepUp !== undefined &&
+          (routes.stepUp.method !== 'POST' || routes.stepUp.path !== '/step-up')
+        ) {
+          throw new Error("site-login: mount routes.stepUp must be { method: 'POST', path: '/step-up' }.");
+        }
+      }
       root.route('/', router);
     },
     peekStepUpProof: (siteSessionId) => {
-      const proof = proofStore.get(siteSessionId);
-      if (!proof || proof.expiresAt <= policy.now()) return null;
-      return proof;
+      // Inspection only — never an authorization check. Consumed and expired
+      // proofs are pruned and reported as absent (null).
+      const now = policy.now();
+      let latest: StepUpProof | null = null;
+      for (const proof of proofsOfSession(siteSessionId)) {
+        if (consumedRecordOf.has(proof.jti) || proof.expiresAt <= now) {
+          proofStore.delete(proof.jti);
+          continue;
+        }
+        latest = proof;
+      }
+      return latest;
     },
     revokeStepUpAuthorizations: (siteSessionId, binding) => revokeAuthorizations(siteSessionId, binding),
-    policy,
+    policy: publicPolicy,
     readPendingAuthorization: async (source) =>
-      openSealed<PendingAuthorization>(cookieValueOf(source, policy.preauthCookieName)),
+      openSealed<PendingAuthorization>(cookieValueOf(source, policy.preauthCookieName), 'preauth'),
     readSession: async (request) => {
       try {
-        return readSessionOrThrow(request);
+        // `await` is load-bearing: without it the `catch` never runs and a
+        // duplicate-cookie request rejects instead of resolving `null`.
+        return await readSessionOrThrow(request);
       } catch {
         return null;
       }
     },
     readStepUpPendingAuthorization: async (source) =>
-      openSealed<PendingStepUpAuthorization>(cookieValueOf(source, stepUpCookieName)),
+      openSealed<PendingStepUpAuthorization>(cookieValueOf(source, stepUpCookieName), 'stepup'),
     router,
     verifyExactOrigin: (request) => verifyExactOrigin(request, policy.publicOrigin),
     verifyStepUpProof: async (request, expected) => {
+      // Inspection only — never an authorization check and never consuming.
+      // A consumed proof is reported as such instead of returning `ok`.
       const session = await handle.readSession(request);
       if (!session) return { code: 'step-up-required', ok: false };
-      const proof = proofStore.get(session.siteSessionId);
-      if (!proof) return { code: 'step-up-required', ok: false };
-      if (proof.purpose !== expected.purpose || proof.targetId !== expected.targetId) {
-        return { code: 'step-up-target-mismatch', ok: false };
+      const consumed = consumedOfSession(session.siteSessionId).find(
+        (record) => record.purpose === expected.purpose && record.targetId === expected.targetId,
+      );
+      if (consumed) return { code: 'step-up-already-consumed', ok: false };
+      const liveProofs = proofsOfSession(session.siteSessionId);
+      const proof = [...liveProofs].reverse().find(
+        (candidate) => candidate.purpose === expected.purpose && candidate.targetId === expected.targetId,
+      );
+      if (!proof) {
+        return liveProofs.length > 0
+          ? { code: 'step-up-target-mismatch', ok: false }
+          : { code: 'step-up-required', ok: false };
       }
-      if (proof.expiresAt <= policy.now()) return { code: 'step-up-expired', ok: false };
+      if (proof.expiresAt <= policy.now()) {
+        proofStore.delete(proof.jti); // prune the expired proof
+        return { code: 'step-up-expired', ok: false };
+      }
       return { ok: true, proof, session };
     },
   };
