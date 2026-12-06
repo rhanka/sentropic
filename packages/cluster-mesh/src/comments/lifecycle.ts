@@ -26,6 +26,7 @@ import {
 } from './lifecycle-io.js';
 import { commandKey, commentsObjectKey, invalid, sameScope } from './storage-schema.js';
 import { readCommentsPgRecord } from './postgres-records.js';
+import { CommentsTransportError } from './transport-contracts.js';
 import { retainedCommentsLifecycleBasis } from './lifecycle-evidence.js';
 export const executeCommentsLifecycle = async (
   options: CommentsServiceOptions,
@@ -68,11 +69,20 @@ export const executeCommentsLifecycle = async (
     // The answer is already committed in the index, so it outlives the command's
     // own tombstone: reading it must not walk the coverage the tombstone just
     // sealed, or the replay of a tombstone would be denied by its own barrier.
-    const committed = await readCommentsPgRecord(
-      { ...context, coverageRoot: null },
-      { kind: 'lifecycle-events', objectKind: request.objectKind, objectId: request.objectId },
-      previousCommand.resultHash!,
-    );
+    let committed;
+    try {
+      committed = await readCommentsPgRecord(
+        { ...context, coverageRoot: null },
+        { kind: 'lifecycle-events' as const, objectKind: request.objectKind, objectId: request.objectId },
+        previousCommand.resultHash!,
+      );
+    } catch (error) {
+      // A completed purge erases the committed command's own payload: the
+      // replay is then unavailable and answers denied, not a transport 503.
+      if (error instanceof CommentsTransportError && error.code === 'unavailable')
+        throw new CanonicalCommandError('denied', 'Lifecycle command replay is unavailable');
+      throw error;
+    }
     if (!committed || committed.kind !== 'lifecycle-event')
       throw new CanonicalCommandError('denied', 'Lifecycle command replay is unavailable');
     if (committed.actor.principal !== context.grant.principalId)

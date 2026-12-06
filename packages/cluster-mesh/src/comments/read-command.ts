@@ -20,7 +20,7 @@ import { canonicalRecordKey } from './storage-schema.js';
 import type { CommandCapability, ResourceRef } from '@sentropic/comments';
 import { assertCommentsReadAudience } from './read-audience.js';
 import { commentsPgQuery } from './postgres-queries.js';
-import { retainedHead } from './lifecycle-io.js';
+import { retainedHead, underlyingArchive } from './lifecycle-io.js';
 export interface CommentsReadRequest {
   readonly scope: CanonicalStoreScope;
   readonly selection: CanonicalReadSelection;
@@ -78,22 +78,15 @@ const listingBounds = (page: CanonicalPageRequest | undefined) => {
   return { limit, cursor };
 };
 // A personal archive never hides a shared one, but the chain of them is
-// history a caller could lengthen: the walk is bounded and a longer chain
-// reads as archived, so no listing pays one read per past archive.
-const PERSONAL_ARCHIVE_WALK_LIMIT = 8;
+// history a caller could lengthen: the shared walk is bounded and a longer
+// chain reads as archived, so no listing pays one read per past archive.
 const listedState = async (context: PgInstalledContext, record: CanonicalChainRecord): Promise<CommentsListedState> => {
   const objectKind: LifecycleObjectKind | null = record.kind === 'annotation-revision' ? 'annotation' : record.kind === 'thread-structure-revision' ? 'thread' : record.kind === 'comment-revision' ? 'comment' : null;
   if (!objectKind) return { archived: false };
   const objectId = record.kind === 'annotation-revision' ? record.annotationId : record.kind === 'thread-structure-revision' ? record.threadId : (record as { commentId: string }).commentId;
   const selection = { kind: 'lifecycle-events' as const, objectKind, objectId };
-  let event = await retainedHead<LifecycleEventRecord>(context, selection);
-  let walked = 0;
-  while (event?.action === 'archive' && event.archiveKind === 'personal' && event.link.previousHash) {
-    if (walked >= PERSONAL_ARCHIVE_WALK_LIMIT) return { archived: true };
-    walked += 1;
-    event = (await readCommentsPgRecord(context, selection, event.link.previousHash)) as LifecycleEventRecord | null;
-  }
-  return { archived: event?.action === 'archive' && event.archiveKind === 'shared' };
+  const archive = await underlyingArchive(context, selection, await retainedHead<LifecycleEventRecord>(context, selection));
+  return { archived: archive === null ? true : archive.archiveKind === 'shared' };
 };
 const readListedChains = async (
   options: CommentsServiceOptions,

@@ -1,8 +1,8 @@
 import { CanonicalCommandError } from '@sentropic/comments';
-import type { CanonicalLifecycleRequest, CanonicalReadSelection, ArchiveKind, LifecycleEventRecord, ResourceRef } from '@sentropic/comments';
+import type { CanonicalLifecycleRequest, CanonicalReadSelection, LifecycleEventRecord, ResourceRef } from '@sentropic/comments';
 import type { PgInstalledContext } from '../storage/postgres/installed-contracts.js';
 import type { CommentsServiceOptions } from './lifecycle-contracts.js';
-import { objectSelection } from './lifecycle-io.js';
+import { objectSelection, underlyingArchive } from './lifecycle-io.js';
 import { chainIdentity, decodeRecord } from './storage-schema.js';
 // The principal who registered the first revision of one object's content chain.
 const firstRegistrant = async (context: PgInstalledContext, selection: CanonicalReadSelection): Promise<string | null> => {
@@ -11,11 +11,6 @@ const firstRegistrant = async (context: PgInstalledContext, selection: Canonical
   const first = stored ? decodeRecord(stored.bytes, stored.hash) : null;
   return first && 'provenance' in first ? first.provenance.registration.principal : null;
 };
-// The archive a restore would undo: its kind and the principal who set it. A
-// personal archive carries no shared state, so restoring it never reopens the
-// shared listing; a shared one does, whoever archived it.
-const headArchive = (head: LifecycleEventRecord | null): { archiveKind: ArchiveKind | null; archivedBy: string | null } =>
-  head?.action === 'archive' ? { archiveKind: head.archiveKind, archivedBy: head.actor.principal } : { archiveKind: null, archivedBy: null };
 // Without an authorship port nothing changes. With one, archive, restore and
 // tombstone pass it the first registrant; a refusal or a missing author is denied.
 export const authorizeCommentsLifecycleAuthorship = async (
@@ -28,7 +23,16 @@ export const authorizeCommentsLifecycleAuthorship = async (
   const port = options.authorship;
   if (!port || (request.action !== 'archive' && request.action !== 'restore' && request.action !== 'tombstone')) return;
   const author = await firstRegistrant(context, objectSelection(request));
-  const undo = request.action === 'restore' ? headArchive(head) : null;
+  // A restore undoes the archive beneath any personal ones on top of the head:
+  // a shared archive down there reopens the shared listing, whoever set it.
+  const undo =
+    request.action === 'restore'
+      ? await underlyingArchive(context, { kind: 'lifecycle-events' as const, objectKind: request.objectKind, objectId: request.objectId }, head)
+      : null;
+  // A walk truncated by its bound fails closed: the restore might undo a shared
+  // archive the walk could not reach, so it is denied without asking the port.
+  if (request.action === 'restore' && undo === null)
+    throw new CanonicalCommandError('denied', 'Lifecycle restore target is unreachable');
   const check = async () => {
     const granted =
       author !== null &&
