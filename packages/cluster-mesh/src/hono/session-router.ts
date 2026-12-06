@@ -11,7 +11,9 @@ import type {
   SessionControlPorts,
   SessionPathProjection,
   SessionRouteHandlers,
+  SessionTurnRoutePorts,
 } from './session-contracts.js';
+import { mountSessionTurnRoutes } from '../sessions/turn-stream.js';
 import type { CustodyInvocationContextRequest } from '../runtime/custody-types.js';
 import { CustodyTokenRejectedError } from '../runtime/custody-invocation-verifier.js';
 
@@ -90,6 +92,7 @@ export function createSessionNamespaceModule(input: {
   readonly devices: DeviceRouteHandlers;
   readonly projection: SessionPathProjection;
   readonly control: SessionControlPorts;
+  readonly turns?: SessionTurnRoutePorts | null;
   readonly enabled?: boolean;
 }): ClusterMeshHonoNamespaceModule {
   return {
@@ -111,6 +114,7 @@ export function createSessionNamespaceModule(input: {
       router.post(path(input.projection.device, '/code'), ensureAuthor, input.devices.issue);
       router.post(path(input.projection.device, '/poll'), ensureAuthor, input.devices.poll);
       router.post(path(input.projection.device, '/approve'), ensureAuthor, input.devices.approve);
+      if (input.turns !== undefined) mountSessionTurnRoutes(router, input.turns, ensureAuthor, input.control.runtime.generation.generationId);
 
       for (const action of ['drive', 'wake', 'relaunch'] as const) {
         router.post(path(input.projection.control, `/${action}`), ensureAuthor, async (c) => {

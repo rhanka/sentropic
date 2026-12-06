@@ -17,6 +17,14 @@
   request: it is created inside the tombstone command, so authorship is never
   asked about it, and the replay actor check does not treat it as a caller
   action. `@sentropic/comments` is unchanged.
+- Session turns: `sessions/turn` opens a turn whose deadline comes from the
+  injected clock, `sessions/turn-claim` records the owning turn on the claim,
+  and `sessions/turn-stream` streams the turn's messages and terminal state.
+- `hono/session-contracts` and `hono/session-router` expose the mounted session
+  turn routes, so the API host can serve a turn end to end.
+- `code-mode/approval` resolves grantability and live binding before a code
+  mode search hits, and refuses an unbound session turn pilot job instead of
+  falling back to legacy dispatch.
 
 ## 0.29.3
 
