@@ -98,3 +98,102 @@ export const createOidcClient = (options: OidcClientOptions): OidcClient => {
         if (!Array.isArray(document.keys) || document.keys.length === 0) {
           throw new OidcError('jwks_failed', 'JWKS document carries no key.');
         }
+        return { keys: document.keys };
+      },
+      timeoutMs,
+      'JWKS fetch',
+    );
+
+  const discover = async (): Promise<OidcEndpoints> => {
+    if (endpoints) return endpoints;
+    const discoveryUrl = new URL(`${issuer}${DISCOVERY_PATH}`);
+    assertSecure(discoveryUrl, 'OIDC discovery');
+
+    const document = await withTimeout(
+      async (signal) => {
+        const response = await fetchImpl(discoveryUrl, { redirect: 'error', signal });
+        if (!response.ok) throw new OidcError('discovery_failed', `OIDC discovery failed with ${response.status}.`);
+        return (await response.json()) as Record<string, unknown>;
+      },
+      timeoutMs,
+      'OIDC discovery',
+    );
+
+    if (document['issuer'] !== issuer) {
+      throw new OidcError('discovery_issuer_mismatch', 'OIDC discovery issuer does not match the policy issuer.');
+    }
+    const pinned: Array<[string, string]> = [
+      ['authorization_endpoint', `${issuer}${AUTHORIZE_PATH}`],
+      ['token_endpoint', `${issuer}${TOKEN_PATH}`],
+      ['jwks_uri', `${issuer}${JWKS_PATH}`],
+    ];
+    for (const [name, expected] of pinned) {
+      const actual = document[name];
+      if (typeof actual !== 'string' || actual.replace(/\/$/, '') !== expected) {
+        throw new OidcError('discovery_endpoint_mismatch', `OIDC discovery ${name} is not the pinned endpoint.`);
+      }
+    }
+
+    endpoints = {
+      authorizationEndpoint: `${issuer}${AUTHORIZE_PATH}`,
+      issuer,
+      jwksUri: `${issuer}${JWKS_PATH}`,
+      tokenEndpoint: `${issuer}${TOKEN_PATH}`,
+    };
+    jwks = createLocalJWKSet(await fetchJwks(endpoints.jwksUri));
+    return endpoints;
+  };
+
+  return {
+    discover,
+
+    async exchangeCode(input) {
+      const { tokenEndpoint } = await discover();
+      const body = new URLSearchParams({
+        client_id: input.clientId,
+        code: input.code,
+        code_verifier: input.codeVerifier,
+        grant_type: 'authorization_code',
+        redirect_uri: input.redirectUri,
+      });
+      const authorization = basicAuthorization(input.clientId, input.clientSecret);
+
+      const payload = await withTimeout(
+        async (signal) => {
+          const response = await fetchImpl(tokenEndpoint, {
+            body: body.toString(),
+            headers: {
+              authorization,
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+            method: 'POST',
+            redirect: 'error',
+            signal,
+          });
+          if (!response.ok) {
+            throw new OidcError('token_exchange_failed', `Token exchange failed with ${response.status}.`);
+          }
+          return (await response.json()) as Record<string, unknown>;
+        },
+        timeoutMs,
+        'Token exchange',
+      );
+
+      if (typeof payload['id_token'] !== 'string') {
+        throw new OidcError('token_exchange_failed', 'Token response carries no id_token.');
+      }
+      return payload['id_token'];
+    },
+
+    async verifyIdToken(idToken, input) {
+      await discover();
+      if (!jwks) throw new OidcError('discovery_failed', 'JWKS is unavailable.');
+      const verified = await jwtVerify(idToken, jwks, {
+        algorithms: ['EdDSA'],
+        audience: input.audience,
+        issuer,
+      });
+      return { payload: verified.payload };
+    },
+  };
+};
