@@ -1,6 +1,7 @@
 import {
   activateSessionCutover,
   createSessionNamespaceModule,
+  sessionTurnPaths,
   type ClusterMeshHonoNamespaceModule,
   type NamespaceCutoverKey,
   type SessionPathProjection,
@@ -23,6 +24,7 @@ export const SESSION_PATHS = [
   '/session/control/drive',
   '/session/control/wake',
   '/session/control/relaunch',
+  ...Object.values(sessionTurnPaths),
 ] as const;
 
 const createAuthorPort = (key: NamespaceCutoverKey) => {
@@ -72,6 +74,7 @@ const createModule = (
     handlers: sessionLifecycleHandlers,
     devices: sessionDeviceHandlers,
     projection,
+    turns: compositionRoot === 'product' ? null : undefined,
     control: {
       runtime: control.runtime,
       store: control.store,
