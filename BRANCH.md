@@ -75,7 +75,7 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
     - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login.spec.ts ENV=test-monday-site-login`
 
 - [ ] **Lot 2 — Request-bound step-up**
-  - [ ] Red behavioural tests per step-up error code and proof single-use.
+  - [x] Red behavioural tests per step-up error code and proof single-use (`tests/site-login-step-up.spec.ts`).
   - [ ] `POST /auth/step-up`, callback continuation, `stepUpProof` minting, `consumeStepUpProof` and `StepUpJtiStore` port.
   - [ ] Lot gate:
     - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-step-up.spec.ts ENV=test-monday-site-login`
