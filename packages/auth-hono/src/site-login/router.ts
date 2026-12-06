@@ -9,6 +9,7 @@ import {
   sealCookie,
   timingSafeEqualStrings,
   tryOpenCookie,
+  type SealedCookieType,
 } from './crypto.js';
 import { sanitizeReturnTo, verifyExactOrigin } from './origin-guard.js';
 import { createOidcClient, type OidcClient } from './oidc-client.js';
@@ -188,17 +189,38 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     }
   };
 
-  /** Drops every step-up artifact of one site session (proof and authorizations). */
+  const proofsOfSession = (siteSessionId: string): StepUpProof[] =>
+    [...proofStore.values()].filter((proof) => proof.siteSessionId === siteSessionId);
+
+  const consumedOfSession = (siteSessionId: string): ConsumedStepUpJtiRecord[] =>
+    [...consumedRecordOf.values()].filter((record) => record.siteSessionId === siteSessionId);
+
+  /** Drops every step-up artifact of one site session (proofs and authorizations). */
   const clearStepUpState = (siteSessionId: string): void => {
-    proofStore.delete(siteSessionId);
-    consumedBindingOf.delete(siteSessionId);
+    for (const proof of proofsOfSession(siteSessionId)) proofStore.delete(proof.jti);
+    for (const [jti, record] of consumedRecordOf) {
+      if (record.siteSessionId === siteSessionId) consumedRecordOf.delete(jti);
+    }
     sessionExpiryOf.delete(siteSessionId);
     revokeAuthorizations(siteSessionId);
   };
 
+  /**
+   * Reads the session cookie, type-bound to `session` (AAD) and fail-closed on
+   * shape: a sealed payload that is not a well-formed session — including a
+   * pending-ceremony cookie replayed in the session slot — resolves `null`.
+   */
   const readSessionOrThrow = async (request: Request): Promise<SiteLoginSession | null> => {
-    const session = await openSealed<SiteLoginSession>(readSingleCookie(request, policy.cookieName));
-    if (!session || session.expiresAt <= policy.now()) return null;
+    const session = await openSealed<SiteLoginSession>(readSingleCookie(request, policy.cookieName), 'session');
+    if (
+      !session ||
+      typeof session.siteSessionId !== 'string' ||
+      typeof session.userId !== 'string' ||
+      !Number.isFinite(session.expiresAt) ||
+      !(session.expiresAt > policy.now())
+    ) {
+      return null;
+    }
     const revokedUntil = revokedSessions.get(session.siteSessionId);
     if (revokedUntil !== undefined) {
       if (revokedUntil > policy.now()) return null;
@@ -282,7 +304,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     }).toString();
 
     return {
-      cookieValue: await sealCookie(pending, policy.sessionKey),
+      cookieValue: await sealCookie(pending, policy.sessionKey, stepUpContext ? 'stepup' : 'preauth'),
       location: authorizeUrl.toString(),
       pending,
     };
@@ -324,7 +346,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
         location: pending.returnTo,
         'set-cookie': cookieIssue(
           policy.cookieName,
-          await sealCookie(session, policy.sessionKey),
+          await sealCookie(session, policy.sessionKey, 'session'),
           policy.sessionTtlSeconds,
         ),
       },
@@ -426,14 +448,18 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       throw error;
     }
 
-    // Neither pending cookie may shadow the other: pick whichever one opened
-    // and whose sealed `state` matches the callback query in constant time.
-    const candidates = await Promise.all(
-      [rawStepUp, rawLogin].map((value) => openSealed<PendingStepUpAuthorization>(value)),
-    );
+    // Neither pending cookie may shadow the other: each slot is opened with
+    // its own type bound (AAD), then whichever opened and whose sealed `state`
+    // matches the callback query wins, compared in constant time.
+    const [stepUpCandidate, loginCandidate] = await Promise.all([
+      openSealed<PendingStepUpAuthorization>(rawStepUp, 'stepup'),
+      openSealed<PendingStepUpAuthorization>(rawLogin, 'preauth'),
+    ]);
+    const candidates = [stepUpCandidate, loginCandidate];
     const pending = candidates.find(
       (candidate) =>
         candidate !== null &&
+        typeof candidate.state === 'string' &&
         typeof query['state'] === 'string' &&
         timingSafeEqualStrings(query['state'], candidate.state),
     );
