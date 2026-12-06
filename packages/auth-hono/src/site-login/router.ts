@@ -43,8 +43,6 @@ const MIN_STEP_UP_PROOF_AGE_SECONDS = 60;
 const MAX_TARGET_ID_LENGTH = 512;
 const STEP_UP_PURPOSES: readonly StepUpPurpose[] = ['operate-acquire', 'enrol-approve', 'anomaly-step-up'];
 
-const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
-
 const jsonResponse = (body: unknown, status: number, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), {
     headers: { 'cache-control': 'no-store', 'content-type': 'application/json', ...headers },
@@ -89,6 +87,18 @@ const readStepUpBody = async (request: Request): Promise<Record<string, unknown>
   return (await request.json()) as Record<string, unknown>;
 };
 
+/**
+ * Validates one optional numeric policy field, failing closed on anything
+ * ambiguous (NaN, non-finite, out of bounds) instead of clamping silently.
+ */
+const numericField = (name: string, value: number | undefined, fallback: number, min: number, max: number): number => {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`site-login: ${name} must be a finite number within [${min}, ${max}].`);
+  }
+  return value;
+};
+
 /** Validates the policy once, failing closed on anything ambiguous. */
 export const resolvePolicy = (policy: SiteLoginPolicy): ResolvedSiteLoginPolicy => {
   if (policy.sessionKey.length !== 32) {
@@ -113,31 +123,32 @@ export const resolvePolicy = (policy: SiteLoginPolicy): ResolvedSiteLoginPolicy 
   if (requireAllowlist && allowedUserIds.length === 0) {
     throw new Error('site-login: allowedUserIds must be a non-empty list when requireAllowlist is enabled.');
   }
+  if (policy.requiredAmr !== undefined && policy.requiredAmr.length === 0) {
+    throw new Error('site-login: requiredAmr must be a non-empty list (an empty list would disable the amr gate).');
+  }
 
   return {
     ...policy,
     allowedStepUpReturnPaths: policy.allowedStepUpReturnPaths ?? [],
     allowedUserIds,
-    clockSkewSeconds: policy.clockSkewSeconds ?? 5,
+    clockSkewSeconds: numericField('clockSkewSeconds', policy.clockSkewSeconds, 5, 0, 600),
     fetchImpl: policy.fetchImpl ?? fetch,
-    maxAuthAgeSeconds: clamp(
-      policy.maxAuthAgeSeconds ?? MAX_AUTH_AGE_SECONDS,
-      MIN_AUTH_AGE_SECONDS,
-      MAX_AUTH_AGE_SECONDS,
-    ),
-    maxStepUpProofAgeSeconds: clamp(
-      policy.maxStepUpProofAgeSeconds ?? 300,
+    maxAuthAgeSeconds: numericField('maxAuthAgeSeconds', policy.maxAuthAgeSeconds, MAX_AUTH_AGE_SECONDS, MIN_AUTH_AGE_SECONDS, MAX_AUTH_AGE_SECONDS),
+    maxStepUpProofAgeSeconds: numericField(
+      'maxStepUpProofAgeSeconds',
+      policy.maxStepUpProofAgeSeconds,
+      300,
       MIN_STEP_UP_PROOF_AGE_SECONDS,
       MAX_STEP_UP_PROOF_AGE_SECONDS,
     ),
     now: policy.now ?? Date.now,
     preauthCookieName: policy.preauthCookieName ?? (`${policy.cookieName}_preauth` as const),
-    preauthTtlSeconds: policy.preauthTtlSeconds ?? 600,
+    preauthTtlSeconds: numericField('preauthTtlSeconds', policy.preauthTtlSeconds, 600, 1, 3_600),
     publicOrigin,
     requireAllowlist,
     requiredAcr: policy.requiredAcr ?? PASSKEY_FRESH_ACR,
     requiredAmr: policy.requiredAmr ?? [...DEFAULT_AMR],
-    sessionTtlSeconds: policy.sessionTtlSeconds ?? 28_800,
+    sessionTtlSeconds: numericField('sessionTtlSeconds', policy.sessionTtlSeconds, 28_800, 60, 604_800),
     stepUpInitiation: policy.stepUpInitiation ?? 'route',
   };
 };
@@ -150,14 +161,19 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const router = new Hono();
   /** Prefix every route is registered under; `mount` may request another one. */
   const base = '/auth';
+  /**
+   * Live (unconsumed) proofs, keyed by proof `jti`: more than one proof per
+   * site session can be minted and consumed over the session life. A consumed
+   * or expired proof is pruned from this map.
+   */
   const proofStore = new Map<string, StepUpProof>();
   /**
-   * Binding that already consumed each session's proof. Retained after
-   * consumption so a replay can be told apart from "no proof at all": replay
-   * of the same binding is `step-up-already-consumed`, any other binding is
-   * `step-up-required` (a stolen cookie gets nothing).
+   * Consumed-proof records keyed by `jti` (single-use per proof, not per
+   * session). Retained after consumption so a replay can be told apart from
+   * "no proof at all": replay on the same binding is `step-up-already-consumed`,
+   * any other binding is `step-up-required` (a stolen cookie gets nothing).
    */
-  const consumedBindingOf = new Map<string, StepUpBinding>();
+  const consumedRecordOf = new Map<string, ConsumedStepUpJtiRecord>();
   /** Live per-binding authorizations; never a session-wide flag. */
   const authorizations = new Map<string, StepUpAuthorization>();
   /** Immutable 8 h cap carried over from login, used to clamp authorizations. */
@@ -170,8 +186,8 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const revokedSessions = new Map<string, number>();
 
   const nowSeconds = (): number => Math.floor(policy.now() / 1000);
-  const openSealed = <T>(value: string | null): Promise<T | null> =>
-    tryOpenCookie<T>(value, { key: policy.sessionKey, previousKey: policy.previousSessionKey });
+  const openSealed = <T>(value: string | null, typ: SealedCookieType): Promise<T | null> =>
+    tryOpenCookie<T>(value, { key: policy.sessionKey, previousKey: policy.previousSessionKey, typ });
 
   const stepUpCookieName = `${policy.cookieName}_stepup` as const;
 
@@ -407,7 +423,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       tenantId: policy.tenantId,
       userId: session.userId,
     };
-    proofStore.set(session.siteSessionId, proof);
+    proofStore.set(proof.jti, proof);
 
     const response = new Response(null, {
       headers: {
