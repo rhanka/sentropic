@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.4
+## 0.29.5
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
   `_meta` carrier paths. Verification canonicalizes with NFC, but the
@@ -24,6 +24,17 @@
 - PIN-E1: the Engram memory peer floor moves to 0.29.1
   (`>=0.29.1 <0.30.0`, catalog and peer range; dev pin 0.29.1). Engram 0.29.1
   adds `parse5` 7.3.0 as a runtime dependency.
+
+## 0.29.4
+
+- Session turns: `sessions/turn` opens a turn whose deadline comes from the
+  injected clock, `sessions/turn-claim` records the owning turn on the claim,
+  and `sessions/turn-stream` streams the turn's messages and terminal state.
+- `hono/session-contracts` and `hono/session-router` expose the mounted session
+  turn routes, so the API host can serve a turn end to end.
+- `code-mode/approval` resolves grantability and live binding before a code
+  mode search hits, and refuses an unbound session turn pilot job instead of
+  falling back to legacy dispatch.
 
 ## 0.29.3
 

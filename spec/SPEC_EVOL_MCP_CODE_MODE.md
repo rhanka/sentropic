@@ -1,8 +1,10 @@
 # SPEC_EVOL — MCP Code Mode (`search` + `execute`)
 
-**Revision r12 (landed with H-1 & m-29–m-32) · 2026-11-28 · Normative design specification**
+**Revision r13 · 2026-12-04 · Normative design specification**
 
-## Changes from r12
+The December 3 owner decision selects the existing Rust/WASM `@sentropic/bash` for the shared session turn and MCP code mode. The amended Q2, §§3.3, 4.3–4.4, 5.2 and 9, and L3A/L4 govern implementation. Remaining r12 references to JS/TS execution, generated declarations, type stripping, Acorn, QuickJS and its build options are historical. D1-B isolation, Q3 discovery, Q4 approval, D2-B direct confirmation, admission, per-call intent/outcome audit with fail-closed persistence, and replay retain their ordering. Adapted L1 can start now. Production scripted writes require the analyzer, runtime gate, approval service and external security review of the pinned Bash engine.
+
+## r12 landing history
 
 This landed revision fulfills **handoff condition `H-1`** (Track ledger reconciliation and recording of owner decisions `D1 = B`, `D2 = B`, pending owner decisions `D3` and `D4`, supersession of `Q1`, `M1`–`M9` + `OQ-1` agent engineering trace via `spec.amended` on `01M837PND1Q0QMM2WEYQDZ6EAS`, and `sentropic` / `h2a` `origin/main` re-pin) and folds all **4 minor findings (`m-29`–`m-32`, zero blockers, zero minors deferred)** from the Claude Opus 5.5 cross-family review of r12 (`.h2a/reviews/code-mode-spec-r12-opus.md`, verdict **SOLID**). All owner decisions (`D1 = B`, `D2 = B`, `Q2`, `Q3`, `Q4`, `OQ-8`; `D3` and `D4` carried open with recommended Options A and B) and all nine normative engineering controls (`M1`–`M9`) remain intact with zero regressions. Totals are unchanged (`m-29`–`m-31` fit within `B-11`'s `+2–4 h` band on L6B; `m-32` item 2 is an uncounted `+1–2 h` owner option on L6B): **797–1,202 agent-hours committed** (**888–1,354 agent-hours** illustrative if recommended `D3-A` and `D4-B` are selected).
 
@@ -39,14 +41,14 @@ This landed revision fulfills **handoff condition `H-1`** (Track ledger reconcil
 | ID | Topic | Status & Decision | Date | Track ID & Source | Binding Consequence |
 |---|---|---|---|---|---|
 | **Q1** *(superseded)* | Sandbox location | **Superseded by D1-B** *(was: in-process `cluster-mesh`)* | 2026-11-23 → **2026-11-27** | `01M837PNMXX4EWPPE92BEDPYE5` (Track `D2`, events `01M837PNN35GQZJ670ADR6ECNN` `decision.created` / `01M837PNX0MKS0G2F5CKFNWDWQ` `decision.outcome`), **superseded by D1-B** (`01M8HPZAPKHMA4Y2Y9TX8P6E04`) | Replaced by out-of-process zero-secret sandbox service (`D1-B` below). The non-local invariant of Q1 stays: execution never runs on the workstation or in the browser (§2 item 2). |
-| **Q2** | Script language & engine | **Settled & reaffirmed: QuickJS compiled to WASM, typed** | 2026-11-23 *(reaffirmed 2026-11-27)* | `01M83AK3W2DN67WQB7ZP94KD4S` (Track `D4`, events `01M83AK3W9QRD9Y4JPZBGYWQBF` / `01M83AK4491ZRM7B6JKZZBWPVB`, option `quickjs-wasm`, `go`) | Model writes JavaScript/TypeScript guided by generated TS signatures; host strips types via Node 24's `module.stripTypeScriptTypes` before executing in QuickJS compiled to WASM; scripts call ONLY MCP tools. `execute` names `language` so `@sentropic/bash` can join later. **Mandatory gate**: external/security review of the pinned QuickJS WASM library before production. *(Packaging/build ownership stays open in **D4 / OQ-1**.)* |
+| **Q2** | Script language & engine | **Settled: Rust/WASM `@sentropic/bash`** | 2026-12-03 | Owner framing, “Code mode through Rust bash”, superseding `01M83AK3W2DN67WQB7ZP94KD4S` | Both clients use the same pinned parser and engine. Projected MCP calls use allowlisted host commands and the existing dispatcher. External security review gates production. |
 | **Q3** | Tool entry into code mode | **Settled: Automatic** (with explicit opt-out; **narrowed by M6** for future `'third-party'` read tools) | 2026-11-23 | `01M837PP4R1B3S5CDXEG5WNB7Y` (Track `D3`, events `01M837PP4Y1PMVZ4EKPG85X14T` / `01M837PPCVXGHR164D9E5EFA64`, option `automatic`, `go`) | Every MCP-registered tool/resource enters code mode automatically from the single `CapabilityTool` / `CapabilityResource` contract; CI parity refuses any mutating tool without `writeClass` or any tool without `egress`. **M6 disclosure**: future read tools declaring `egress: 'third-party'` require security sign-off before entering code mode (zero current tools affected; surfaced to owner who may object). |
 | **Q4** | Scripted write policy | **Settled: Single post-scripting elicitation of the write set + full logging** *(narrowed for two direct-only families by OQ-8 & D2-B)* | 2026-11-24 *(reaffirmed 2026-11-27)* | `01M88CJAZ76HM5TK06EQ9QJZBA` (Track `D7`, events `01M88CJAZC31D7DQ950YKGX4W9` / `01M88CJB6DQ0HX5NMJDCCF2SX2`, option `elicit-once`, `go`), **superseding** `01M8802YNXDDQ5DFVTPV5XF8YR` | Owner verbatim: *« l'acces écriture peut être scripté, mais requiert une élicitation explicite pour l'appel a l'ensemble des droits (validation unique post scripting sur l'ensemble des méthodes d'appels en écriture au titre de l'utilisateur + logging de la décision + appels en écriture) »*. **Binding consequences preserved verbatim in substance**: a script never exceeds the user's own rights; all non-exposing writes (every `workspace-private` write plus staging/live-preview/fork/renew/ensure operations per §5.5) remain scriptable after **one explicit human post-scripting elicitation** over the complete host-derived `ApprovedWriteSet` via authenticated browser session; at runtime any write outside `ApprovedWriteSet` is refused fail-closed; every write-approval and direct-confirmation decision (`ApprovedWriteSet` verbatim / confirmation event in `mcp_human_confirmation_events`) and every write (scripted AND admitted direct OQ-8/D2-B two-row append-only intent + outcome, plus pre-dispatch/M9/pre-minting/refused-`confirmationRef` refusals) are logged fail-closed. |
 | **OQ-8** | Rights changes in scripts | **Settled: Direct-only confirmed calls outside scripts** | 2026-11-25 | `01M895WA9GXK7B32YNHZYHP09Y` (Track `D8`, events `01M895WA9P6PP3NTHX84AMEN2Q` / `01M895WAEZV9HNMW3PXRJSYD3S`, option `direct-only`, `go`) | Rights changes (`share`, `invite`, `permission`, `delete` — `artifacts_set_access`, `artifacts_revoke_reader_consent`, `artifacts_live_invite`, `artifacts_live_accept_invitation`, `artifacts_live_revoke_invitation`, `artifacts_delete`) stay direct confirmed calls outside scripts, each individually confirmed by the human via Lot 6B. **Content-binding refinement (`B-1` + `B-4` + `B-6` + `B-8`, rule unchanged)**: when a grant exposes existing content outside the frozen workspace (§5.1.1 item 3), the confirmation screen and `bindingDigest` also bind the exposed content's digest and plain-text preview (of the artifact's reader-visible metadata and of every retained release covered by a broadening share, rendered under the content-bound rendering rule so hidden code points appear as visible escapes, §6.2 Consumer 1A). |
 | **D1** | Out-of-process zero-secret sandbox | **Settled: Option B** *(supersedes Q1)* | 2026-11-27 (00:35) | `01M8HPZAPKHMA4Y2Y9TX8P6E04` (Track `D9`, events `01M8HPZAQ2ZTED0EDECF5YBDN6` / `01M8HPZB3QR0W68A6S0H7M1NMK`, option `separate-sandbox`, `go`; owner choice of 2026-11-27, supersedes `Q1` `01M837PNMXX4EWPPE92BEDPYE5`) | QuickJS WASM runs in a dedicated zero-secret sandbox service (`sentropic-code-sandbox`), **one single-use OS process per execution** (drawn from a warm pre-spawned pool, never reassigned), zero keys, zero database, zero internet egress and no `NetworkPolicy` selecting sandbox pods admitting port 53, supervisor `PR_SET_DUMPABLE=0` before spawn, children non-dumpable from `execve` (execute-only Node binary + supervisor start-up and `/proc/<pid>/mem` checks; children never call `PR_SET_DUMPABLE`), default-deny child `seccomp` allowlist (excluding file-open, `pidfd_send_signal`, and process-creation calls; signal, limit, and scheduling calls restricted to self-PID), `sentropic-api`-minted execution-scoped channel token held solely by the supervisor over an inherited `socketpair` FD, server-side identity & `ApprovedWriteSet`, and a hardened API tool-RPC receiving endpoint on a dedicated internal port; NOT inside `sentropic-api`. Requires Kubernetes-lane coordination. |
 | **D2** | Exposing writes (wide-audience, external git forge & broadening rights) | **Settled: Option B** *(makes **OQ-9 moot**)* | 2026-11-27 (00:35) | `01M8HPZBF9D4AXZK06Z4A81SNV` (Track `D10`, events `01M8HPZBFKE32T5943W51ZFKEK` / `01M8HPZDTZ1KRVS0DAM6VZPAMD`, option `content-bound-direct`, `go`; owner choice of 2026-11-27) | Writes that expose content outside the private workspace (`artifacts_publish*`, `artifacts_commit_upload`, `artifacts_revert`, `artifacts_promote`, `artifacts_restore` on `public`/`platform`/`shared-outside-workspace` targets; `artifacts_git_attach` with `repoId` or with `autoPublish` changed on an active binding; `artifacts_git_commit`; `artifacts_git_publish`; and broadening OQ-8 rights grants per §5.1.1 item 3) stay outside scripts and go through a **direct call with content-bound confirmation (preview + resulting-release/all-retained-releases-and-metadata digest, or M5 binding fields for `git_attach`)**, enforced **server-side for every MCP OAuth client** (code mode and non-code mode; human web-UI `ARTIFACT_SESSION_CLIENT` excluded). Non-exposing writes keep the 24/11 single post-scripting elicitation (`Q4`). **OQ-9 is moot.** |
 | **D3** | Passive HTML / live preview for script-written content | **OPEN** *(owner: « no preference »; **Recommended: Option A**)* | 2026-11-27 | `01M8HPZE7FCWKYMJQWH35YFAAY` (Track `D11`, event `01M8HPZE7T0ZH29F887JCE58FY`, `pending`, rec `passive-default`; carried in §14) | Do NOT assume decided. Options: **A (Recommended, `+29–48 h`)** passive rendering on script-written releases & live previews across both 05/11 host modes (`safe`/`application`); **B (`+39–63 h`)** taint-conditional; **C (`+0 h`)** status quo with explicit residual risk. |
-| **D4 / OQ-1** | QuickJS WASM build ownership | **OPEN** *(owner: « no preference »; **Recommended: Option B**)* | 2026-11-27 | `01M8HPZEGZCAAH6Z5HBSWQJP6A` (Track `D12`, event `01M8HPZEH9Q2SWBHTBNXNDZCH4`, `pending`, rec `internal-wasi-sdk`; carried in §14) | Do NOT assume decided. Options: **B (Recommended, `+62–104 h`)** internal pinned/SHA-256-verified prebuilt `wasi-sdk` build + thin TS bridge + CI fuzzing + 7-day rebuild SLA; **A (`+0 h`)** npm `quickjs-emscripten`; **C (`+100–160 h`)** replace engine (reopens Q2). *(Async suspension sub-point settled on host promise pump via `spec.amended` trace on `01M837PND1Q0QMM2WEYQDZ6EAS`.)* |
+| **D4 / OQ-1** | Historical QuickJS WASM build choice | **Superseded by Q2** | 2026-12-03 | `01M8HPZEGZCAAH6Z5HBSWQJP6A` (Track `D12`) | Pin the existing Bash release and verify the artifact used by both surfaces. |
 
 ---
 
@@ -177,7 +179,7 @@ Every tool and resource is registered once via `AppMcpProviderManifest` (`Capabi
      - For `CapabilityResource` and any tool with `mutability === 'read-only' && mutatesExternalSystem === false && (category === undefined || category === 'read')`, `writeClass` defaults to `'read'`.
      - If `writeClass === 'read'` is paired with `mutability !== 'read-only'`, `mutatesExternalSystem === true`, or `category ∈ {'write', 'workflow', 'transaction'}`, registry compilation fails with `conflicting_write_classification`.
      - If any mutating tool (`mutability !== 'read-only' || mutatesExternalSystem === true || (category !== undefined && category !== 'read')`) omits `writeClass`, registry compilation fails closed with `unqualified_write_tool`.
-     - **M6 egress invariant**: If ANY `CapabilityTool` or `CapabilityResource` omits `egress`, registry compilation fails closed with **`unqualified_egress_class`**.
+     - **M6 egress invariant**: If any selected `CapabilityTool` or `CapabilityResource` omits `egress`, strict code-mode compilation fails closed with `unqualified_egress_class`. Ordinary MCP registry compilation remains available.
      - **M6 Q3 read-tool admission gate**: Under `Q3` (`01M837PP4R1B3S5CDXEG5WNB7Y`), tools/resources with `egress ∈ {'internal', 'provider-of-record'}` enter code mode automatically (subject to `codeMode?.expose` and gates). Any future read tool/resource declaring **`egress === 'third-party'`** is **refused automatic code-mode admission** (`third_party_egress_review_required`) unless accompanied by an explicit, pinned security-review sign-off record (`codeMode.thirdPartyEgressApprovedBy` + digest). *(Zero current Artifacts or Gmail read tools are `'third-party'`, so `T-04` is N/A today; this narrows `Q3` exclusively for future third-party read connectors and is explicitly surfaced to the owner, who may object.)*
    - `codeMode?: { readonly expose: boolean; readonly reason?: string; readonly thirdPartyEgressApprovedBy?: string }` (defaults to `{ expose: true }` per Q3).
 2. **Compiled registry extension & M6 third-party description pinning (`@sentropic/mcp-platform`)**:
@@ -185,9 +187,8 @@ Every tool and resource is registered once via `AppMcpProviderManifest` (`Capabi
    - Extend `CompiledMcpRegistry` (`packages/mcp-platform/src/registry.ts:164-168`) with `readonly resources: ReadonlyMap<string, CompiledResourceResolution>` and `resolveResource(publicName: string)` so read-only resources like Gmail's `messages.get` (`gmail://messages/{messageId}`, `packages/mcp-connector-google/src/manifest.ts:108-110`) and `threads.get` (`gmail://threads/{threadId}`, `manifest.ts:123-125`) compile into the same immutable plan.
    - **M6 description sanitization & pinning (`MCP03`)**: At compile time, strip Unicode BiDi controls (`U+202A–U+202E`, `U+2066–U+2069`), Unicode tag characters (`U+E0000–U+E007F`), zero-width/control characters, and cap description length (`<= 512` chars) on every registered capability; for third-party / non-built-in connector manifests, verify `descriptionSha256` against a compile-time pinned digest table so upstream metadata changes cannot inject hidden prompt instructions via `search`.
 3. **Callable naming & resource projection**:
-   - Every projected capability receives a deterministic JavaScript identifier under the frozen global `tools` object: `tools.<providerNs>.<methodName>(args)`.
-   - Provider namespace mapping: `sentropic.artifacts` → `tools.artifacts.<shortName>` (stripping the `artifacts_` prefix, e.g., `artifacts_publish` → `tools.artifacts.publish`, `artifacts_get_source` → `tools.artifacts.get_source`); `gmail` → `tools.gmail.<op>` (`messages.list` → `tools.gmail.messages_list`, `messages.get` → `tools.gmail.messages_get`, `threads.get` → `tools.gmail.threads_get`, `labels.list` → `tools.gmail.labels_list`).
-   - Resource URI templates (`gmail://messages/{messageId}`) are projected as typed async methods whose required input object contains the URI template parameters (e.g., `{ messageId: string; accountSelectorHint?: string }`), and whose host dispatcher interpolates and validates the URI before invoking `readResource` with `mcp:resources:read`.
+   - Every scriptable capability receives a deterministic literal Bash host-command name, for example `gmail_messages_get`. The compiled registry binds each command to its dispatcher target and JSON input schema.
+   - Resource commands take URI template parameters in their JSON arguments. The dispatcher interpolates and validates the URI before invoking `readResource` with `mcp:resources:read`.
    - Name collisions across providers fail compilation atomically (never silent shadowing).
 4. **Third-party connector scope translation**:
    - Currently `packages/mcp-connector-google/src/manifest.ts:112,141` sets `requiredScopes: ['https://www.googleapis.com/auth/gmail.readonly']`, while `authorizeDispatch` (`packages/mcp-platform/src/transport/dispatch.ts:44`) compares `requiredScopes` against the caller's Sentropic MCP access token scopes (`mcp:discover`, `mcp:resources:read`, `mcp:tools:invoke`).
@@ -292,7 +293,7 @@ export interface CodeModeSearchHit {
   readonly kind: 'tool' | 'resource';
   readonly providerId: string;
   readonly publicName: string;         // direct MCP tool name or resource capability name
-  readonly callableName: string | null;// e.g. "tools.artifacts.publish"; null when static direct-only
+  readonly callableName: string | null;// literal Bash host command, e.g. "gmail_messages_get"; null when direct-only
   readonly description: string;        // M6 sanitized & hash-pinned description
   readonly mutability: Mutability;
   readonly writeClass: WriteClass;
@@ -302,7 +303,6 @@ export interface CodeModeSearchHit {
   readonly executionMode: 'code-mode' | 'direct-only';
   readonly directOnlyReason?: 'human_confirmation' | 'elicitation' | 'principal_gate' | 'external_exposure' | 'opt_out';
   readonly idempotencyRequired: boolean;
-  readonly typescriptSignature: string;// generated .d.ts snippet for callableName (or direct tool)
   readonly inputSchema: Record<string, unknown>;
   readonly outputSchema: Record<string, unknown>;
 }
@@ -322,7 +322,7 @@ export interface CodeModeSearchResponse {
 }
 ```
 
-- **TypeScript signature generation**: Deterministic pure compiler from JSON Schema (`inputSchema`, `outputSchema`, and resource `uriTemplate` variables) to concise TypeScript declarations:
+- **Bash command projection**: Each hit provides its literal `callableName` and JSON `inputSchema`. For example, `gmail_messages_get '{"messageId":"fixture"}'` maps to the registered Gmail resource read. The following generated declaration is historical r12 material.
 
 ```ts
 // Example generated signature returned by search
@@ -354,7 +354,7 @@ Because `ARTIFACTS_OUTPUT_SCHEMA` is currently `{ type: 'object', additionalProp
   "required": ["code"],
   "properties": {
     "workspaceRef": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "language": { "type": "string", "enum": ["typescript", "javascript"] },
+    "language": { "type": "string", "const": "bash" },
     "code": { "type": "string", "minLength": 1, "maxLength": 65536 },
     "executionId": {
       "type": "string",
@@ -372,7 +372,9 @@ Because `ARTIFACTS_OUTPUT_SCHEMA` is currently `{ type: 'object', additionalProp
 }
 ```
 
-*(Note: `language` defaults to `'typescript'`. The enum reserves future `'bash'` expansion without changing the envelope.)*
+`language` defaults to `bash`. Validate `code` as UTF-8 without lone surrogates and preserve its exact decoded source bytes. Run the pinned Rust parser off the main event loop within the §9 limits. Parse and analyze the complete script before dispatch (§5.2). Pass those same bytes to the matching `@sentropic/bash` engine behind `CodeModeSandboxPort` in the D1-B process.
+
+Register only the caller's projected capabilities as allowlisted Bash host commands. Validate JSON arguments in the host and forward each invocation over the authenticated tool-RPC channel to the existing dispatcher and live admission gates. Return bounded stdout, stderr, exit status and truncation using the execution response limits. The following r12 stripper and guest API document the superseded engine.
 
 - **Off-main-thread TypeScript type stripping, wrapped AST verification & static analysis (`M3`)**:
   1. Reject lone UTF-16 surrogates and invalid UTF-8 in `code`.
@@ -651,9 +653,9 @@ Following the Opus-reviewed watch (`m-34`, `m-40`, `m-41`) and r5 review (`B-1`,
 
 ### 5.2 Post-Scripting Static Analysis, `ApprovedWriteSet` Derivation, M5 Forge Pin & Target Disclosure
 
-In `sentropic-api`'s off-main-thread parse worker (**M3**), after Node 24's `module.stripTypeScriptTypes` succeeds, the host wraps the stripped JS in `(async function __sentropic_entry(tools, console) { "use strict";\n<stripped_code>\n})` and parses that **exact wrapped expression** with pinned `acorn` under a **maximum AST nesting depth of `64`** (**M3**, refusing deeper scripts with `ast_depth_exceeded`). If the wrapped program fails to parse as a single `ExpressionStatement` containing one `AsyncFunctionExpression` (e.g., wrapper-escape payload `}); ...`), execution is rejected immediately with `status: 'syntax_error'`.
+Before any command executes, walk every reachable command site in the pinned Bash parser's AST, including all reachable branches and nested command sites. Derive the complete set of eligible literal host commands, statically resolved targets and effects. Refuse indeterminate dispatch, targets or effects with zero tool calls. The r12 JS extraction and wildcard rules below are historical. Retain the target classification, plan hashing and admission checks.
 
-The static AST analyzer is a **best-effort, fail-closed pre-execution predictor**; **the runtime Approved-Write Gate (§5.4 Step 4) remains the authoritative security boundary** against any parser discrepancy or JavaScript edge case between `acorn` and QuickJS.
+Bind the immutable write set and targets to `(actorId, tenantId, workspaceId, clientId, codeSha256, writePlanHash)`, hashing the exact source bytes. Obtain one authenticated human decision on the whole eligible set after scripting. On retry, reparse the same bytes and atomically consume the matching single-use approval before execution. Recheck each actual call against the approved set and current authority (§5.4).
 
 The analyzer builds a **`WriteApprovalPlan`**:
 
@@ -1010,6 +1012,8 @@ To prevent upstream read-count variance (e.g., new Gmail messages arriving betwe
 
 ### 9.1 Separate Zero-Secret Sandbox Service (`sentropic-code-sandbox`, D1-B + B-3 + B-5 + B-7)
 
+Host the pinned Rust/WASM Bash engine in the dedicated D1-B service behind `CodeModeSandboxPort`. Each execution gets one single-use process and fresh WASM instance and memory. Keep the zero-secret boundary, allowlisted tool RPC, bounded parser, CPU watchdog, memory and wall-clock ceilings, and bounded output. Qualify Bash's imports, mounts and cancellation against these ceilings and obtain external security review before production. QuickJS-specific APIs and measurements below are r12 history.
+
 Per owner decision **D1 = Option B** (2026-11-27, superseding Q1 `01M837PNMXX4EWPPE92BEDPYE5`), QuickJS WASM MUST NEVER run inside the `sentropic-api` process (which holds `SECRET_ENCRYPTION_KEY` at `api/src/services/secret-crypto.ts:33-49`, Postgres pools, and concurrent tenants' decrypted OAuth tokens; Node.js `SECURITY.md:383-385,591-594` explicitly states that Node.js trusts code run in-process and that the V8 sandbox is not a Node.js security boundary).
 
 Instead, `sentropic-api` invokes a dedicated **`sentropic-code-sandbox`** service behind `CodeModeSandboxPort`:
@@ -1171,6 +1175,8 @@ Estimates are **agent-hours** (`[JUDGMENT]`), recomputed cleanly from the r4 bas
 > 2. **Kubernetes / infrastructure lane coordination (`D1-B` / `B-3` / `B-5` / `B-7`)**: required for `sentropic-code-sandbox` Deployment, child/pod `seccomp` + read-only rootfs security context, egress-restricted sandbox `NetworkPolicy` (ensuring no `NetworkPolicy` selecting sandbox pods admits port 53), and API dedicated-port `NetworkPolicy` review before preprod/prod activation (Lot 3B / Lot 9).
 
 ### 13.1 Committed r12 Delivery Lots (11 Lots: r4 Base + M1–M9 + D1-B + D2-B + r6–r12 Closures)
+
+**Bash amendments.** L1 can start with strict registry compilation, workspace-bound discovery and approval contracts. L3A qualifies the pinned Rust/WASM engine, host-command bridge, resource limits and external review. L4 uses the same parser on the submitted bytes before dispatch and enforces the literal-command, target and effect rules of §5.2. L3B process isolation and the approval, audit and replay dependencies still gate production writes. The r12 engine estimates are historical.
 
 | Lot | Name | Repo(s) / Target | Owner Lane | Deliverable Summary (r4 Base + r5–r12 Additions) | Effort (Agent-Hours) | Dependencies |
 |---|---|---|---|---|---|---|
