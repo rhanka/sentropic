@@ -13,22 +13,32 @@ const REMOTE_FILE = join(ROOT, '17-networkpolicy-remote-to-postgres.yaml');
 const POST = { 'app.kubernetes.io/name': 'sentropic', 'app.kubernetes.io/component': 'postgres' };
 
 type Labels = Record<string, string>;
-type Peer = { podSelector?: { matchLabels?: Labels; matchExpressions?: unknown[] }; namespaceSelector?: { matchLabels?: Labels } };
+type MatchExpression = { key: string; operator: 'In' | 'NotIn' | 'Exists' | 'DoesNotExist'; values?: string[] };
+type Selector = { matchLabels?: Labels; matchExpressions?: MatchExpression[] };
+type Peer = { podSelector?: Selector; namespaceSelector?: Selector; ipBlock?: { cidr: string } };
+type Port = { protocol?: string; port: number };
+type Rule = { from?: Peer[]; to?: Peer[]; ports?: Port[] };
 type Policy = {
   kind: string;
-  metadata: { name: string; labels?: Labels };
-  spec: { podSelector: { matchLabels?: Labels }; policyTypes: string[]; ingress: { from: Peer[]; ports: { protocol: string; port: number }[] }[] };
+  metadata: { name: string; namespace?: string; labels?: Labels };
+  spec: { podSelector: Selector; policyTypes?: string[]; ingress?: Rule[]; egress?: Rule[] };
 };
-
 const policies = yaml.loadAll(readFileSync(REMOTE_FILE, 'utf8')) as Policy[];
 const byName = (name: string): Policy => {
   const found = policies.find((p) => p.metadata.name === name);
   if (!found) throw new Error(`NetworkPolicy ${name} is missing from ${REMOTE_FILE}`);
   return found;
 };
-const only = (peers: Peer[]): Peer => {
+const only = (peers: Peer[] | undefined): Peer => {
   expect(peers).toHaveLength(1);
-  return peers[0];
+  return (peers ?? [])[0];
+};
+
+// The CI network gate (deploy/ci/artifact-content/network.selftest.mjs) models peers with
+// matchLabels plus Exists-only matchExpressions, so a committed policy must not carry any
+// matchExpressions at all: this guard has to fire on the first smuggled expression.
+const expectNoMatchExpressions = (selector: Selector | undefined): void => {
+  expect(selector?.matchExpressions).toBeUndefined();
 };
 
 describe('k8s: shared-namespace remote network policies (M-SEN-3)', () => {
@@ -43,12 +53,12 @@ describe('k8s: shared-namespace remote network policies (M-SEN-3)', () => {
     expect(policy.kind).toBe('NetworkPolicy');
     expect(policy.spec.podSelector.matchLabels).toEqual(POST);
     expect(policy.spec.policyTypes).toEqual(['Ingress']);
-    expect(policy.spec.ingress).toHaveLength(1);
-    const rule = policy.spec.ingress[0];
+    expect(policy.spec.ingress ?? []).toHaveLength(1);
+    const rule = (policy.spec.ingress ?? [])[0];
     const peer = only(rule.from);
     expect(peer.podSelector?.matchLabels).toEqual({ 'app.kubernetes.io/name': 'remote' });
     expect(peer.namespaceSelector).toBeUndefined();
-    expect(peer.podSelector?.matchExpressions).toBeUndefined();
+    expectNoMatchExpressions(peer.podSelector);
     expect(rule.ports).toEqual([{ protocol: 'TCP', port: 5432 }]);
   });
 
@@ -56,14 +66,14 @@ describe('k8s: shared-namespace remote network policies (M-SEN-3)', () => {
     const policy = byName('allow-traefik-to-remote');
     expect(policy.spec.podSelector.matchLabels).toEqual({ 'app.kubernetes.io/name': 'remote' });
     expect(policy.spec.policyTypes).toEqual(['Ingress']);
-    const rules = policy.spec.ingress;
+    const rules = policy.spec.ingress ?? [];
     expect(rules).toHaveLength(1);
     const peer = only(rules[0].from);
     expect(peer.namespaceSelector?.matchLabels).toEqual({ 'kubernetes.io/metadata.name': 'traefik' });
     expect(peer.podSelector).toBeUndefined();
-    expect(peer.namespaceSelector?.matchLabels).not.toHaveProperty('matchExpressions');
+    expectNoMatchExpressions(peer.namespaceSelector);
     expect(rules[0].ports).toEqual([{ protocol: 'TCP', port: 8080 }]);
-    const ports = policies.flatMap((p) => p.spec.ingress.flatMap((r) => r.ports.map((x) => x.port)));
+    const ports = policies.flatMap((p) => (p.spec.ingress ?? []).flatMap((r) => (r.ports ?? []).map((x) => x.port)));
     expect(ports).not.toContain(9090);
     expect(ports).not.toContain(80);
   });
@@ -74,5 +84,15 @@ describe('k8s: shared-namespace remote network policies (M-SEN-3)', () => {
     expect(pages).toContain('name: allow-pages-to-postgres');
     expect(pages).not.toContain('9090');
     expect(readFileSync(join(ROOT, '15-networkpolicy.yaml'), 'utf8')).not.toContain('remote');
+  });
+
+  it('should fail the guard when a matchExpressions expression is smuggled into a peer selector', () => {
+    const smuggled: Peer = {
+      namespaceSelector: {
+        matchLabels: { 'kubernetes.io/metadata.name': 'traefik' },
+        matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: ['traefik', 'sentropic'] }],
+      },
+    };
+    expect(() => expectNoMatchExpressions(smuggled.namespaceSelector)).toThrow();
   });
 });
