@@ -56,7 +56,8 @@
 //                                (a `tenants.id`). Empty (default) = keep the column default on insert and
 //                                PRESERVE the stored value on rotation, like the other policy fields. A
 //                                reserved site/mesh name (WET-2.2 clause 1: `remote`, `pages`,
-//                                `remote-prod`, `remote-preprod`, …) is refused.
+//                                `remote-prod`, `remote-preprod`, …) or an unknown tenant (no
+//                                `tenants` row) is refused.
 //
 // Free auth (sub + email): no tenant, no claim set. authorization_code + PKCE,
 // client_secret_basic — matching the dev seed's `design-system` shape.
@@ -101,6 +102,14 @@ export const REMOTE_CLIENT_ID = 'remote' as const;
 export const RESERVED_NON_TENANT_NAMES: ReadonlySet<string> = new Set([
   'remote', 'pages', 'remote-prod', 'remote-preprod', 'pages-prod', 'pages-preprod',
 ]);
+
+/**
+ * Tenants that exist in the `tenants` table (the seeded platform tenant `sentropic`, migrations
+ * 0031/0038). The preprod client policy (`client-policy.sql`) refuses an `oauth_clients.tenant_id`
+ * with no matching row (`NOT EXISTS (SELECT FROM tenants WHERE id = …)`), so the registration
+ * script refuses unknown tenants here instead of writing a row the sync would reject.
+ */
+const KNOWN_TENANT_IDS: ReadonlySet<string> = new Set(['sentropic']);
 
 /** The only Remote callback accepted per tier (§5.5 registration matrix: one callback, no sibling path). */
 const REMOTE_REDIRECT_URI_PATTERN = /^https:\/\/(?:preprod\.)?remote\.sent-tech\.ca\/auth\/callback$/;
@@ -332,7 +341,10 @@ const enforceRemotePresetPolicy = (values: OAuthClientRegistrationValues): void 
   if (values.requireTenant !== true) {
     refused("requires OAUTH_CLIENT_REQUIRE_TENANT 'true'");
   }
-  if (values.tenantId !== 'sentropic') {
+  // null = the operator omitted/cleared the variable on an existing row: `main()` then preserves
+  // the stored `tenant_id` (rule 5). Any explicit value other than `sentropic` is refused; reserved
+  // site/mesh names already threw in `parseTenantId`.
+  if (values.tenantId !== null && values.tenantId !== 'sentropic') {
     refused("requires OAUTH_CLIENT_TENANT_ID 'sentropic' (WET-2.2 clause 1: never the site name)");
   }
 };
@@ -367,8 +379,8 @@ const parseRequiredAcr = (value: string | undefined): string | null => {
 /**
  * Tenant binding (WET-2.2 clause 1): an omitted `OAUTH_CLIENT_TENANT_ID` (null) preserves the stored
  * `oauth_clients.tenant_id` on rotation and keeps the column default on insert. A reserved site/mesh
- * name is refused: `remote` is the site, `sentropic` is its shared tenant, and a client bound to a
- * non-existent tenant fails the preprod client policy.
+ * name is refused: `remote` is the site, `sentropic` is its shared tenant. An unknown tenant (no
+ * `tenants` row) is refused as well: the preprod client policy rejects it.
  */
 const parseTenantId = (value: string | undefined): string | null => {
   const normalized = (value ?? '').trim();
@@ -377,6 +389,13 @@ const parseTenantId = (value: string | undefined): string | null => {
     throw new Error(
       `Refusing OAUTH_CLIENT_TENANT_ID '${normalized}': a reserved site/mesh name is not a tenant. ` +
         "Use 'sentropic' (WET-2.2 clause 1).",
+    );
+  }
+  if (!KNOWN_TENANT_IDS.has(normalized)) {
+    throw new Error(
+      `Refusing OAUTH_CLIENT_TENANT_ID '${normalized}': unknown tenant ` +
+        `(known: ${[...KNOWN_TENANT_IDS].join(', ')}). ` +
+        'The IdP client policy refuses a tenant_id with no row in `tenants`.',
     );
   }
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(normalized)) {
