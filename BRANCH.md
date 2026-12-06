@@ -19,10 +19,10 @@
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.security/vulnerability-register.yaml`
-- **Exception process**: declare `BRST-EX1` in `## Feedback Loop` before touching the register.
+- **Exception process**: declare `BR1402-EX1` in `## Feedback Loop` before touching the register.
 
 ## Feedback Loop
-- [x] BRST-EX1 `.security/vulnerability-register.yaml`: add `CVE-2026-140229_e2e_tar_7.5.24` and `CVE-2026-140229_api-tool_tar_7.5.24` entries with `review_due: 2027-01-13`, same scope (npm toolchain inside the image, not runtime app code) and justification as the sibling tar entries. Impact: two tooling-only `accepted_temporary` entries; no code change. Rollback: remove the two entries.
+- [x] BR1402-EX1 `.security/vulnerability-register.yaml`: add `CVE-2026-140229_e2e_tar_7.5.24` and `CVE-2026-140229_api-tool_tar_7.5.24` entries with `review_due: 2027-01-13`, same scope (npm toolchain inside the image, not runtime app code) and justification as the sibling tar entries. Impact: two tooling-only `accepted_temporary` entries; no code change. Rollback: remove the two entries.
 
 ## AI Flaky tests
 - [x] Keep existing test timeouts.
@@ -32,6 +32,6 @@
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Baseline: branch verified (`fix/security-tar-cve-2026-1402xx` @ 164b2dfa63, `harness check branch` PASS C1); failing run collected via `gh run view 47669057817 --log-failed`.
-- [ ] Lot 1 — Register the two entries; `make scope-check ENV=test-sec-tar` passes.
+- [x] Lot 1 — Register the two entries (`CVE-2026-140229_{e2e,api-tool}_tar_7.5.24`, review_due 2027-01-13); `make scope-check ENV=test-sec-tar` passes.
 - [ ] Lot 2 — Prove locally: `make load-e2e test-e2e-security-container ENV=test-sec-tar` and `make load-api-tool test-api-tool-security-container ENV=test-sec-tar`.
 - [ ] Lot 3 — Remove BRANCH.md from the final tree, push, open PR (do not merge).
