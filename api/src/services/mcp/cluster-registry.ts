@@ -52,5 +52,6 @@ export async function compileAppMcpRegistry(options: AppMcpRegistryOptions): Pro
   return registry.compile({
     bindings: options.bindings,
     compatibility: options.compatibility,
+    codeMode: options.codeMode,
   });
 }

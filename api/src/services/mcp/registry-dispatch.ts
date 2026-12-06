@@ -3,12 +3,14 @@ import type { ArtifactHostIdentity } from '../artifacts/authorization';
 import type { ArtifactTransport } from '../artifacts/transport';
 import { WORKSPACES_LIST_TOOL, type WorkspaceDirectory } from '../artifacts/workspace-directory';
 import { isToolPermitted } from './client-policy';
+import { CODE_MODE_SEARCH_TOOL, codeModeSearchInput, searchCodeMode } from './code-mode-search';
 
 export interface RegistryDispatchPorts {
   transport(): Promise<ArtifactTransport>;
   enabled(): boolean;
   authenticate(context: Context, scopes: string[], workspace?: string): Promise<Response | {
     identity: ArtifactHostIdentity; workspaceId: string; scopes: readonly string[];
+    claims?: readonly string[]; grantableScopes?: readonly string[];
   }>;
   authorize(): Promise<{ allowed: true } | { allowed: false; reason: string; status?: 403 | 409 | 503 }>;
   /** Host tool workspaces_list; null when the current credential is denied. */
@@ -48,8 +50,18 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
       // and it binds no workspace, so a caller-supplied workspaceRef is ignored.
       const hostTool = rpc && call && tool === WORKSPACES_LIST_TOOL.name;
       if (hostTool && !noArguments(params?.arguments)) return refuse(-32600, { error: 'invalid_request' }, 400);
-      const principal = await ports.authenticate(context, [discover ? 'mcp:discover' : 'mcp:tools:invoke'],
-        !hostTool && typeof params?.workspaceRef === 'string' ? params.workspaceRef : undefined);
+      const search = rpc && call && tool === CODE_MODE_SEARCH_TOOL.name ? codeModeSearchInput.safeParse(params?.arguments) : undefined;
+      if (search && !search.success) return refuse(-32602, { error: 'invalid_input' }, 400);
+      let workspace = !hostTool && typeof params?.workspaceRef === 'string' ? params.workspaceRef : undefined;
+      if (search?.success) {
+        const refs = [params?.workspaceRef, search.data.workspaceRef, ...(context.req.queries('workspace_id') ?? [])]
+          .filter(ref => ref !== undefined);
+        const ref = refs[0];
+        if (typeof ref !== 'string' || !ref.trim() || ref.length > 128) return refuse(-32602, { error: 'workspace_required' }, 400);
+        if (refs.some(value => value !== ref)) return refuse(-32602, { error: 'workspace_conflict' }, 400);
+        workspace = ref;
+      }
+      const principal = await ports.authenticate(context, [discover || search ? 'mcp:discover' : 'mcp:tools:invoke'], workspace);
       if (principal instanceof Response) {
         // REST path: historical passthrough of the auth refusal. RPC path: the refusal
         // becomes a terminal JSON-RPC envelope carrying the request id — never a bare
@@ -68,6 +80,9 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
           { status: principal.status, headers },
         );
       }
+      if (search && (principal.workspaceId !== workspace || !principal.scopes.includes('mcp:discover'))) {
+        return refuse(-32003, { error: 'access_denied' }, 403);
+      }
       const admission = await ports.authorize();
       if (!admission.allowed) return refuse(-32003, { error: 'invocation_refused' }, admission.status ?? 503);
       if (hostTool) {
@@ -82,8 +97,18 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
         } });
       }
       const transport = await ports.transport();
+      if (search?.success) {
+        const projections = (await transport.ready)?.codeMode;
+        if (!projections) return refuse(-32001, { error: 'not_found' }, 404);
+        // Resolve the live host binding for this request, as ordinary discovery does; nothing is cached.
+        const live = new Set((await transport.discover(principal.identity, principal.workspaceId, principal.scopes)).map(tool => tool.name));
+        return context.json({ jsonrpc: '2.0', id, result: { isError: false, content: [
+          { type: 'text', text: JSON.stringify(searchCodeMode(projections, search.data, { ...principal, live })) },
+        ] } });
+      }
       if (discover) return context.json({ jsonrpc: '2.0', id, result: { tools: [
         ...await transport.discover(principal.identity, principal.workspaceId, principal.scopes),
+        ...(principal.scopes.includes('mcp:discover') && (await transport.ready)?.codeMode ? [CODE_MODE_SEARCH_TOOL] : []),
         ...(principal.scopes.includes('mcp:discover')
           && isToolPermitted(principal.identity.clientId, WORKSPACES_LIST_TOOL.name) ? [WORKSPACES_LIST_TOOL] : []),
       ] } });
