@@ -62,7 +62,23 @@ export interface OidcClientOptions {
   readonly issuer: string;
   readonly fetchImpl: typeof fetch;
   readonly timeoutMs?: number;
+  /**
+   * Minimum delay between two JWKS fetches when a token `kid` is missing from
+   * the cache (IdP key rotation). Default 30 s: a rotation is picked up on the
+   * first miss after the cooldown, without letting an attacker force a fetch
+   * storm. `0` refreshes on every miss (tests).
+   */
+  readonly jwksRefreshCooldownMs?: number;
 }
+
+/** Default cooldown between JWKS refetches on a `kid` miss. */
+export const JWKS_REFRESH_COOLDOWN_MS = 30_000;
+
+/** jose error code raised when no cached key matches the token `kid`. */
+const JWKS_NO_MATCHING_KEY = 'ERR_JWKS_NO_MATCHING_KEY';
+
+const isJwksNoMatchingKey = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && (error as { code: unknown }).code === JWKS_NO_MATCHING_KEY;
 
 export interface OidcClient {
   discover(): Promise<OidcEndpoints>;
@@ -86,8 +102,9 @@ export const createOidcClient = (options: OidcClientOptions): OidcClient => {
   const issuer = options.issuer.replace(/\/$/, '');
   const timeoutMs = options.timeoutMs ?? OIDC_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl;
+  const jwksRefreshCooldownMs = options.jwksRefreshCooldownMs ?? JWKS_REFRESH_COOLDOWN_MS;
   let endpoints: OidcEndpoints | null = null;
-  let jwks: ReturnType<typeof createLocalJWKSet> | null = null;
+  let jwks: { readonly keys: JWK[]; readonly fetchedAtMs: number } | null = null;
 
   const fetchJwks = async (jwksUri: string): Promise<{ keys: JWK[] }> =>
     withTimeout(
@@ -140,8 +157,14 @@ export const createOidcClient = (options: OidcClientOptions): OidcClient => {
       jwksUri: `${issuer}${JWKS_PATH}`,
       tokenEndpoint: `${issuer}${TOKEN_PATH}`,
     };
-    jwks = createLocalJWKSet(await fetchJwks(endpoints.jwksUri));
+    jwks = { ...(await fetchJwks(endpoints.jwksUri)), fetchedAtMs: Date.now() };
     return endpoints;
+  };
+
+  /** Refetches the JWKS and resets the refresh cooldown clock. */
+  const reloadJwks = async (): Promise<void> => {
+    if (!endpoints) throw new OidcError('discovery_failed', 'JWKS is unavailable before discovery.');
+    jwks = { ...(await fetchJwks(endpoints.jwksUri)), fetchedAtMs: Date.now() };
   };
 
   return {
@@ -188,12 +211,26 @@ export const createOidcClient = (options: OidcClientOptions): OidcClient => {
     async verifyIdToken(idToken, input) {
       await discover();
       if (!jwks) throw new OidcError('discovery_failed', 'JWKS is unavailable.');
-      const verified = await jwtVerify(idToken, jwks, {
-        algorithms: ['EdDSA'],
-        audience: input.audience,
-        issuer,
-      });
-      return { payload: verified.payload };
+      const verifyWith = (keys: JWK[]) =>
+        jwtVerify(idToken, createLocalJWKSet({ keys }), {
+          algorithms: ['EdDSA'],
+          audience: input.audience,
+          issuer,
+          requiredClaims: ['exp', 'iat', 'sub'],
+        });
+      try {
+        const verified = await verifyWith(jwks.keys);
+        return { payload: verified.payload };
+      } catch (error) {
+        // A `kid` miss may mean the IdP rotated its keys: refetch the JWKS
+        // once, but only after the cooldown, and never more often.
+        if (isJwksNoMatchingKey(error) && Date.now() - jwks.fetchedAtMs >= jwksRefreshCooldownMs) {
+          await reloadJwks();
+          const verified = await verifyWith(jwks!.keys);
+          return { payload: verified.payload };
+        }
+        throw error;
+      }
     },
   };
 };
