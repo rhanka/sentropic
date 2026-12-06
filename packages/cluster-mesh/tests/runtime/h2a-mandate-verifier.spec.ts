@@ -193,6 +193,18 @@ describe('h2a mandate verifier refusals', () => {
   });
 });
 
+describe('h2a mandate carrier bytes', () => {
+  it('refuses a carrier holding invalid UTF-8 bytes instead of decoding it with replacement characters', () => {
+    const invalid = Buffer.concat([Buffer.from('{"a":"', 'utf8'), Buffer.from([0xff, 0xfe]), Buffer.from('"}', 'utf8')]);
+    // Baseline: the lenient decode this replaced would have produced a string here.
+    expect(invalid.toString('utf8')).not.toBe('');
+    expect(invalid.toString('utf8')).toContain('\uFFFD');
+    expect(readH2AMandateCarrier({ header: invalid.toString('base64url') })).toEqual({
+      ok: false, code: 'INVALID_CARRIER', reason: 'header is not the base64url of JCS bytes',
+    });
+  });
+});
+
 describe('h2a mandate _meta carrier holds the signed bytes', () => {
   it('refuses an NFD _meta whose signature covers the NFC bytes, on the _meta-only and the header + _meta paths', async () => {
     const vector = await loadVector();
