@@ -400,3 +400,137 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       rawLogin = readSingleCookie(request, policy.preauthCookieName);
       rawStepUp = readSingleCookie(request, stepUpCookieName);
     } catch (error) {
+      if (error instanceof DuplicateCookieError) {
+        return errorResponse('duplicate_cookie', 400, { 'set-cookie': cookieDeletion(policy.preauthCookieName) });
+      }
+      throw error;
+    }
+
+    // Neither pending cookie may shadow the other: pick whichever one opened
+    // and whose sealed `state` matches the callback query in constant time.
+    const candidates = await Promise.all(
+      [rawStepUp, rawLogin].map((value) => openSealed<PendingStepUpAuthorization>(value)),
+    );
+    const pending = candidates.find(
+      (candidate) =>
+        candidate !== null &&
+        typeof query['state'] === 'string' &&
+        timingSafeEqualStrings(query['state'], candidate.state),
+    );
+    const pendingName = pending && candidates[0] === pending ? stepUpCookieName : policy.preauthCookieName;
+    const clearPreauth = { 'set-cookie': cookieDeletion(pendingName) };
+    if (!pending || pending.exp <= nowSeconds()) return errorResponse('state_mismatch', 400, clearPreauth);
+    if (query['iss'] !== undefined && query['iss'] !== policy.issuer) {
+      return errorResponse('issuer_mismatch', 400, clearPreauth);
+    }
+    if (typeof query['code'] !== 'string' || query['code'].length === 0) {
+      return errorResponse('code_missing', 400, clearPreauth);
+    }
+
+    try {
+      return pending.purpose === undefined
+        ? await finishLogin(pending, query['code'])
+        : await finishStepUp(request, pending, query['code']);
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'token_exchange_failed';
+      return errorResponse(code, 502, clearPreauth);
+    }
+  });
+
+  router.get(`${base}/session`, async (c) => {
+    let session: SiteLoginSession | null;
+    try {
+      session = await readSessionOrThrow(c.req.raw);
+    } catch (error) {
+      if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400);
+      throw error;
+    }
+    if (!session) return errorResponse('unauthenticated', 401);
+    return jsonResponse(session, 200);
+  });
+
+  router.get(`${base}/logout`, () => errorResponse('method_not_allowed', 405, { allow: 'POST' }));
+
+  router.post(`${base}/logout`, async (c) => {
+    const request = c.req.raw;
+    if (!verifyExactOrigin(request, policy.publicOrigin)) return errorResponse('origin_mismatch', 403);
+
+    let session: SiteLoginSession | null;
+    try {
+      session = await readSessionOrThrow(request);
+    } catch (error) {
+      if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400);
+      throw error;
+    }
+    if (!session) return errorResponse('unauthenticated', 401);
+
+    if (policy.onLogout) await policy.onLogout(session.siteSessionId, session);
+    revokedSessions.set(session.siteSessionId, session.expiresAt);
+    clearStepUpState(session.siteSessionId);
+
+    return new Response(null, {
+      headers: {
+        'cache-control': 'no-store',
+        location: '/',
+        'set-cookie': cookieDeletion(policy.cookieName),
+      },
+      status: 303,
+    });
+  });
+
+  router.post(`${base}/step-up`, async (c) => {
+    const request = c.req.raw;
+    if (!verifyExactOrigin(request, policy.publicOrigin)) return errorResponse('origin_mismatch', 403);
+
+    let session: SiteLoginSession | null;
+    try {
+      session = await readSessionOrThrow(request);
+    } catch (error) {
+      if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400);
+      throw error;
+    }
+    if (!session) return errorResponse('unauthenticated', 401);
+
+    let body: Record<string, unknown>;
+    try {
+      body = await readStepUpBody(request);
+    } catch {
+      return errorResponse('invalid_body', 400);
+    }
+
+    const purpose = body['purpose'];
+    if (typeof purpose !== 'string' || !STEP_UP_PURPOSES.includes(purpose as StepUpPurpose)) {
+      return errorResponse('invalid_purpose', 400);
+    }
+    const returnTo = body['returnTo'];
+    if (
+      typeof returnTo !== 'string' ||
+      sanitizeReturnTo(returnTo, '\u0000') !== returnTo ||
+      !policy.allowedStepUpReturnPaths.includes(returnTo)
+    ) {
+      return errorResponse('invalid_return_to', 400);
+    }
+    const targetId = body['targetId'];
+    if (typeof targetId !== 'string' || targetId.trim().length === 0) {
+      return errorResponse('invalid_target', 400);
+    }
+
+    const ceremony = await startCeremony(returnTo, {
+      purpose: purpose as StepUpPurpose,
+      session,
+      targetId,
+    });
+
+    return new Response(null, {
+      headers: {
+        'cache-control': 'no-store',
+        location: ceremony.location,
+        'set-cookie': cookieIssue(stepUpCookieName, ceremony.cookieValue, policy.preauthTtlSeconds),
+      },
+      status: 303,
+    });
+  });
+
+  const handle: SiteLoginHandle = {
+    authorizeWebSocket: async (request) => {
+      if (!verifyExactOrigin(request, policy.publicOrigin)) return null;
