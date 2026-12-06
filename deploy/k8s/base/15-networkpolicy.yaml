@@ -257,3 +257,32 @@ spec:
       ports:
         - protocol: TCP
           port: 8787
+---
+# BR pg-shared — the one-shot postgres-app-dbs Job (45-*) creates the pages,
+# pages_rehearsal and remote databases as the bootstrap superuser. The baseline
+# is default-deny-ingress and allow-api-to-postgres only admits the api pod, so a
+# dedicated policy admits this Job's pod (component postgres-app-dbs) to 5432.
+# Without it the bootstrap fails closed at connect time.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-app-dbs-to-postgres
+  labels:
+    app.kubernetes.io/name: sentropic
+    app.kubernetes.io/component: postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentropic
+      app.kubernetes.io/component: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentropic
+              app.kubernetes.io/component: postgres-app-dbs
+      ports:
+        - protocol: TCP
+          port: 5432
