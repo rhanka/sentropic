@@ -162,13 +162,29 @@ export interface PendingStepUpAuthorization extends PendingAuthorization {
   readonly loginJti: string; // login ceremony jti, refused as a step-up proof
 }
 
+/**
+ * The policy view exposed on `SiteLoginHandle.policy`: identical to
+ * `ResolvedSiteLoginPolicy` minus the secrets (`clientSecret`, `sessionKey`,
+ * `previousSessionKey`), so logging or serializing the handle never leaks the
+ * OIDC secret or the AES key.
+ */
+export type PublicSiteLoginPolicy = Omit<
+  ResolvedSiteLoginPolicy,
+  'clientSecret' | 'sessionKey' | 'previousSessionKey'
+>;
+
 export interface SiteLoginHandle {
   readonly router: Hono;
-  readonly policy: ResolvedSiteLoginPolicy;
+  readonly policy: PublicSiteLoginPolicy;
   mount(root: Hono, routes?: SiteLoginMountSpec): void;
   readSession(request: Request): Promise<SiteLoginSession | null>;
   authorizeWebSocket(request: Request): Promise<SiteLoginSession | null>;
   verifyExactOrigin(request: Request): boolean;
+  /**
+   * Non-consuming inspection of the live proof for `{ purpose, targetId }`.
+   * NOT an authorization check: a consumed proof is reported
+   * `step-up-already-consumed`, never `ok`.
+   */
   verifyStepUpProof(
     request: Request,
     expected: { readonly purpose: StepUpPurpose; readonly targetId: string },
@@ -176,9 +192,13 @@ export interface SiteLoginHandle {
     | { readonly ok: true; readonly session: SiteLoginSession; readonly proof: StepUpProof }
     | { readonly ok: false; readonly code: StepUpProofErrorCode }
   >;
-  /** Atomically consumes the stored proof for this session through `stepUpJtiStore`. */
+  /** Atomically consumes a stored proof for this session through `stepUpJtiStore`. Single-use per proof `jti`. */
   consumeStepUpProof(input: ConsumeStepUpProofInput): Promise<ConsumeStepUpProofResult>;
-  /** Last minted proof for a session, if still live (single-use is enforced on consume). */
+  /**
+   * Last live (unconsumed, unexpired) proof for a session, or `null`.
+   * Inspection only — never an authorization check; consumed and expired
+   * proofs are pruned and reported as absent.
+   */
   peekStepUpProof(siteSessionId: string): StepUpProof | null;
   /**
    * True only while a consumed authorization for exactly this
