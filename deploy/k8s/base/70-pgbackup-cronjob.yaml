@@ -1,7 +1,26 @@
 # BR-37c Lot 1 — nightly Postgres backup to SCW Object Storage.
 # initContainer dumps with pg_dump (postgres:17-alpine, matches the tenant DB),
-# main container uploads the gzip dump to s3://$S3_BUCKET/pg/<ts>.sql.gz via s5cmd.
+# main container uploads the gzip dumps to s3://$S3_BUCKET/<db>/<ts>.sql.gz via s5cmd.
+# The upload container overrides the image entrypoint with `sh -c`, so `s5cmd` is
+# NOT on $PATH there: the binary is at /s5cmd and every call uses that absolute
+# path. A bare `s5cmd` exits 127 and loses every dump.
 # Bucket name comes from the sentropic-pgbackup SealedSecret (S3_BUCKET), not hardcoded.
+#
+# BR pg-shared Lot 3 — one object per database, all stamped with the same UTC
+# timestamp so a restore can pair them: `app`, `pages` and `remote`. The set is
+# explicit, never "every database": `pages_rehearsal` is disposable by design, so
+# it is excluded here rather than silently backed up (the operator creates any
+# further database together with its owner role and its backup entry).
+#
+# Every database is a failure domain of its own. `app` is production data, so a
+# `pages` or `remote` problem must never cost the `app` dump: there is no `set -e`
+# here. Each database is judged in a subshell that writes its own entry into
+# /work/upload.cmd only when its dump was verified, so the uploader sends every
+# dump that succeeded. A database the one-shot 45-postgres-app-dbs Job has not
+# created yet is skipped with a log line instead of failing the run. A failure or
+# a skip marks the run red: PLANNED databases must exist and upload, the
+# container still exits non-zero at the very end, so the CronJob shows Failed and
+# the missing backup stays visible while `app` is already safe in the bucket.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -34,25 +53,81 @@ spec:
                 - sh
                 - -c
                 - |
-                  set -eu
+                  set -u
                   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-                  echo "dumping app DB at $ts"
-                  # dump to a file (not piped) so a pg_dump failure fails the container
-                  # instead of being masked by a succeeding gzip on empty input.
-                  pg_dump --no-owner --no-privileges > "/work/${ts}.sql"
-                  test -s "/work/${ts}.sql"
-                  gzip -9 "/work/${ts}.sql"
                   echo "$ts" > /work/ts
-                  printf 'cp /work/%s.sql.gz s3://%s/pg/%s.sql.gz\n' "$ts" "$S3_BUCKET" "$ts" > /work/upload.cmd
-                  ls -lh /work
+                  : > /work/upload.cmd
+                  : > /work/failures
+                  for db in app pages remote; do
+                    # Subshell per database: its exit status is recorded, never
+                    # propagated, so one bad database cannot skip the next one.
+                    #
+                    # NO `set -e` HERE, and it would not work if it were added:
+                    # POSIX disables `set -e` inside a compound command that is
+                    # itself tested by `if`/`&&`/`||`, which is exactly what this
+                    # `if ( ... )` is. Every step that can fail is therefore
+                    # chained with `|| exit 1` explicitly. Without that, a 0-byte
+                    # dump is gzipped into a NON-empty .sql.gz and uploaded.
+                    if (
+                      # A psql connection or auth error prints no rows and exits
+                      # non-zero. Test the STATUS before the value, or it would be
+                      # read as "database does not exist" and skip a real backup.
+                      exists="$(psql -tAX -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" \
+                        || { echo "$db: cannot query the catalog (connection or auth error)" >&2; exit 1; }
+                      # A database the bootstrap Job has not created yet is not a
+                      # dump failure, but it is still a missing backup: record it
+                      # so the run ends red, and leave with a DISTINCT code (2).
+                      # Exiting 0 here would let the `if` log "dumped $db" for a
+                      # database nothing was dumped from, and would make the
+                      # `:missing` entry below disappear behind `:dump failed`.
+                      if [ "$exists" != 1 ]; then
+                        echo "$db: database does not exist yet, skipping its backup"
+                        echo "$db:missing" >> /work/failures
+                        exit 2
+                      fi
+                      echo "dumping $db at $ts"
+                      mkdir -p "/work/$db" || exit 1
+                      # dump to a file (not piped) so a pg_dump failure fails the
+                      # database instead of being masked by a succeeding gzip on
+                      # empty input.
+                      pg_dump --no-owner --no-privileges "$db" > "/work/$db/$ts.sql" \
+                        || { echo "pg_dump failed for $db" >&2; exit 1; }
+                      # The dump file is checked BEFORE gzipping: an empty success
+                      # (a truncated pg_dump, a skipped table) must fail here, and
+                      # a 0-byte .sql.gz must never enter the upload batch.
+                      test -s "/work/$db/$ts.sql" \
+                        || { echo "pg_dump produced an empty dump for $db" >&2; exit 1; }
+                      gzip -9 "/work/$db/$ts.sql" \
+                        || { echo "gzip failed for $db" >&2; exit 1; }
+                      test -s "/work/$db/$ts.sql.gz" \
+                        || { echo "gzip produced an empty file for $db" >&2; exit 1; }
+                      printf 'cp /work/%s/%s.sql.gz s3://%s/%s/%s.sql.gz\n' "$db" "$ts" "$S3_BUCKET" "$db" "$ts" >> /work/upload.cmd
+                    ); then
+                      echo "dumped $db"
+                    else
+                      # 2 is the "database does not exist yet" leave code, set on
+                      # purpose below: nothing was dumped, so nothing is logged as
+                      # dumped, and a missing database is never reported as a dump
+                      # failure. Anything else is a genuine dump failure.
+                      rc=$?
+                      [ "$rc" -eq 2 ] \
+                        || grep -qxF "$db:missing" /work/failures 2>/dev/null \
+                        || echo "$db:dump failed" >> /work/failures
+                      rm -f "/work/$db/$ts.sql" "/work/$db/$ts.sql.gz"
+                    fi
+                  done
+                  ls -lhR /work
+                  # This container must reach its end whatever happened above: a
+                  # failing initContainer prevents the upload container from
+                  # starting at all, which is how a `pages` problem used to cost
+                  # the `app` backup. The upload steps decide red below.
+                  exit 0
               env:
                 - name: PGHOST
                   value: postgres
                 - name: PGPORT
                   value: "5432"
                 - name: PGUSER
-                  value: app
-                - name: PGDATABASE
                   value: app
                 - name: PGPASSWORD
                   valueFrom:
@@ -65,16 +140,45 @@ spec:
                       name: sentropic-pgbackup
                       key: S3_BUCKET
               volumeMounts:
+                # Exists even when no dump succeeded: the red decisions below rely
+                # on its emptiness, not on there being at least one upload.
                 - name: work
                   mountPath: /work
           containers:
             - name: upload
+              # The pinned tag was already the image; the digest stays for the
+              # same reason every other workload pins one.
               image: peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a
-              args:
-                - --endpoint-url
-                - $(S3_ENDPOINT)
-                - run
-                - /work/upload.cmd
+              command:
+                - sh
+                - -c
+                - |
+                  set -u
+                  ts="$(cat /work/ts)"
+                  rc=0
+                  # Every dump the initContainer verified is uploaded, whatever
+                  # failed elsewhere: `app` is production data.
+                  if [ -s /work/upload.cmd ]; then
+                    /s5cmd --endpoint-url "$S3_ENDPOINT" run /work/upload.cmd || rc=1
+                  else
+                    echo "no database was dumped successfully at $ts"
+                    rc=1
+                  fi
+                  # A skip and a dump failure are both a missing backup: prove the
+                  # object is absent and go red, after the uploads above.
+                  for db in app pages remote; do
+                    [ -f "/work/$db/$ts.sql.gz" ] && continue
+                    echo "MISSING BACKUP: $db has no object at $ts"
+                    /s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/$db/$ts.sql.gz" > /dev/null 2>&1 \
+                      || { echo "$db: no object s3://$S3_BUCKET/$db/$ts.sql.gz"; rc=1; }
+                  done
+                  # An empty dump or a connection error that never reached the
+                  # object check above is still a red run, not a quiet WARNING.
+                  if [ -s /work/failures ]; then
+                    cat /work/failures
+                    rc=1
+                  fi
+                  exit "$rc"
               env:
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
