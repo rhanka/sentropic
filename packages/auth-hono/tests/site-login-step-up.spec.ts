@@ -308,3 +308,88 @@ describe('createSiteLogin — consumeStepUpProof binding isolation', () => {
   });
 
   it('isolates pop-jkt bindings the same way as connection bindings', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+
+    await expect(consume(fixture, { binding: popJkt('thumb-A') })).resolves.toMatchObject({
+      authorization: { binding: popJkt('thumb-A') },
+      ok: true,
+    });
+
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, popJkt('thumb-A'))).toBe(true);
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, popJkt('thumb-B'))).toBe(false);
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'))).toBe(false);
+  });
+
+  it('hands the store the exact consumed record', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+    await consume(fixture);
+
+    expect(fixture.jtiStore.records).toEqual([
+      expect.objectContaining({
+        binding: connection('conn-A'),
+        purpose: 'operate-acquire',
+        siteSessionId: fixture.session.siteSessionId,
+        targetId: TARGET,
+        userId: fixture.session.userId,
+      }),
+    ]);
+  });
+
+  it('refuses a mismatched target as step-up-target-mismatch without consuming', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+
+    await expect(consume(fixture, { targetId: 'remote-preprod:conn-A:other' })).resolves.toEqual({
+      code: 'step-up-target-mismatch',
+      ok: false,
+    });
+    expect(fixture.jtiStore.consumed.size).toBe(0);
+  });
+
+  it('refuses an expired proof and a blank binding', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+
+    await expect(consume(fixture, { binding: connection('  ') })).resolves.toEqual({
+      code: 'step-up-required',
+      ok: false,
+    });
+
+    fixture.clock.advance(5 * 60 * 1000 + 1);
+    await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-expired', ok: false });
+  });
+
+  it('fails closed with step-up-store-unavailable when the store throws', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+
+    const throwing: StepUpJtiStore = {
+      markConsumed: async () => {
+        throw new Error('postgres down');
+      },
+    };
+    const fixtureWithBrokenStore = await boot({ stepUpJtiStore: throwing });
+    await completeStepUp(fixtureWithBrokenStore);
+
+    await expect(consume(fixtureWithBrokenStore)).resolves.toEqual({
+      code: 'step-up-store-unavailable',
+      ok: false,
+    });
+    expect(
+      fixtureWithBrokenStore.login.isStepUpAuthorized(
+        fixtureWithBrokenStore.session.siteSessionId,
+        connection('conn-A'),
+      ),
+    ).toBe(false);
+  });
+
+  it('fails closed with step-up-store-unavailable when no store is configured', async () => {
+    const fixture = await boot({ stepUpJtiStore: undefined });
+    await completeStepUp(fixture);
+
+    await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-store-unavailable', ok: false });
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'))).toBe(false);
+  });
+});

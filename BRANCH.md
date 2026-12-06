@@ -74,11 +74,11 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
     - [x] `make typecheck-auth-hono ENV=test-monday-site-login`
     - [x] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login.spec.ts ENV=test-monday-site-login`
 
-- [ ] **Lot 2 — Request-bound step-up**
+- [x] **Lot 2 — Request-bound step-up**
   - [x] Red behavioural tests per step-up error code and proof single-use (`tests/site-login-step-up.spec.ts`).
   - [x] `POST /auth/step-up`, callback continuation, `stepUpProof` minting, `consumeStepUpProof` and `StepUpJtiStore` port.
   - [ ] Lot gate:
-    - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-step-up.spec.ts ENV=test-monday-site-login`
+    - [x] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-step-up.spec.ts ENV=test-monday-site-login`
 
 - [x] **Lot 3 — Package publication surface**
   - [x] `./site-login` export map and version `0.19.0`.
@@ -90,7 +90,7 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
 
 - [ ] **Lot 4 — Final validation**
   - [x] `make scope-check ENV=test-monday-site-login`
-  - [ ] `make test-auth-hono ENV=test-monday-site-login` (only the site-login specs, per lane rules)
-  - [ ] `packages/auth-hono/package.json` version is `0.19.0`, strictly greater than the published npm version
+  - [x] `make test-auth-hono ENV=test-monday-site-login` (only the site-login specs, per lane rules)
+  - [x] `packages/auth-hono/package.json` version is `0.19.0`, strictly greater than the published npm version
   - [ ] Push branch and open PR (no merge)
   - [ ] REPORT.md and DONE written in `.tmp/remote-build/m-sen1/`
