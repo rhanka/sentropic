@@ -534,3 +534,134 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const handle: SiteLoginHandle = {
     authorizeWebSocket: async (request) => {
       if (!verifyExactOrigin(request, policy.publicOrigin)) return null;
+      return handle.readSession(request);
+    },
+    consumeStepUpProof: async (input) => {
+      if (!isValidBinding(input.binding)) return { code: 'step-up-required', ok: false };
+
+      const proof = proofStore.get(input.siteSessionId);
+      if (!proof) return { code: 'step-up-required', ok: false };
+      if (proof.userId !== input.userId || proof.purpose !== input.purpose || proof.targetId !== input.targetId) {
+        return { code: 'step-up-target-mismatch', ok: false };
+      }
+
+      // A proof is single-use. Replaying it on the binding that consumed it is
+      // reported as `step-up-already-consumed`; presenting the same site session
+      // from another binding (a stolen cookie) learns nothing and is refused as
+      // `step-up-required`, exactly like having no proof.
+      const consumedBinding = consumedBindingOf.get(input.siteSessionId);
+      if (consumedBinding) {
+        return consumedBinding.kind === input.binding.kind && consumedBinding.value === input.binding.value
+          ? { code: 'step-up-already-consumed', ok: false }
+          : { code: 'step-up-required', ok: false };
+      }
+
+      if (proof.expiresAt <= policy.now()) return { code: 'step-up-expired', ok: false };
+      if (!policy.stepUpJtiStore) return { code: 'step-up-store-unavailable', ok: false };
+
+      const consumedAtMs = policy.now();
+      const record: ConsumedStepUpJtiRecord = {
+        binding: { kind: input.binding.kind, value: input.binding.value },
+        consumedAtMs,
+        expiresAtMs: proof.expiresAt,
+        purpose: proof.purpose,
+        siteSessionId: proof.siteSessionId,
+        targetId: proof.targetId,
+        userId: proof.userId,
+      };
+      let fresh: boolean;
+      try {
+        fresh = await policy.stepUpJtiStore.markConsumed(proof.jti, record);
+      } catch {
+        // Fail closed: the proof stays unconsumed and nothing is granted.
+        return { code: 'step-up-store-unavailable', ok: false };
+      }
+      if (!fresh) return { code: 'step-up-already-consumed', ok: false };
+
+      // Keep the proof around (with its consumed binding) so a replay is
+      // distinguished from an absent proof; the session's 8 h cap still bounds
+      // the authorization below.
+      consumedBindingOf.set(input.siteSessionId, {
+        kind: input.binding.kind,
+        value: input.binding.value,
+      });
+      const authorization: StepUpAuthorization = {
+        binding: { kind: input.binding.kind, value: input.binding.value },
+        expiresAt: Math.min(proof.expiresAt, sessionExpiryOf.get(input.siteSessionId) ?? Infinity),
+        jti: proof.jti,
+      };
+      // Authorize strictly this `(siteSessionId, kind, value)` triple.
+      const key = bindingKey(input.siteSessionId, authorization.binding);
+      authorizations.set(key, authorization);
+      return { authorization, ok: true, proof };
+    },
+    isStepUpAuthorized: (siteSessionId, binding) => {
+      if (!isValidBinding(binding)) return false;
+      const authorization = authorizations.get(bindingKey(siteSessionId, binding));
+      if (!authorization) return false;
+      if (authorization.expiresAt <= policy.now()) {
+        authorizations.delete(bindingKey(siteSessionId, binding));
+        return false;
+      }
+      return true;
+    },
+    mount: (root, routes) => {
+      // The subrouter already carries absolute `${base}/*` paths, so it must be
+      // attached at the root: nesting it under `base` again would produce
+      // `/auth/auth/session`. A custom mount `path` therefore only documents
+      // the prefix; it does not add a second one.
+      root.route('/', router);
+    },
+    peekStepUpProof: (siteSessionId) => {
+      const proof = proofStore.get(siteSessionId);
+      if (!proof || proof.expiresAt <= policy.now()) return null;
+      return proof;
+    },
+    policy,
+    readPendingAuthorization: async (source) =>
+      openSealed<PendingAuthorization>(cookieValueOf(source, policy.preauthCookieName)),
+    readSession: async (request) => {
+      try {
+        return readSessionOrThrow(request);
+      } catch {
+        return null;
+      }
+    },
+    readStepUpPendingAuthorization: async (source) =>
+      openSealed<PendingStepUpAuthorization>(cookieValueOf(source, stepUpCookieName)),
+    router,
+    verifyExactOrigin: (request) => verifyExactOrigin(request, policy.publicOrigin),
+    verifyStepUpProof: async (request, expected) => {
+      const session = await handle.readSession(request);
+      if (!session) return { code: 'step-up-required', ok: false };
+      const proof = proofStore.get(session.siteSessionId);
+      if (!proof) return { code: 'step-up-required', ok: false };
+      if (proof.purpose !== expected.purpose || proof.targetId !== expected.targetId) {
+        return { code: 'step-up-target-mismatch', ok: false };
+      }
+      if (proof.expiresAt <= policy.now()) return { code: 'step-up-expired', ok: false };
+      return { ok: true, proof, session };
+    },
+  };
+
+  return handle;
+};
+
+/**
+ * Resolves the sealed cookie value used by the pending-authorization
+ * inspection helpers. Accepts either the response that issued the cookie
+ * (`Set-Cookie`) or a request that already carries it.
+ */
+const cookieValueOf = (source: Request | Response, name: string): string | null => {
+  if (source instanceof Request) {
+    try {
+      return readSingleCookie(source, name);
+    } catch {
+      return null;
+    }
+  }
+  const cookies = source.headers.getSetCookie();
+  const match = cookies.find((cookie) => cookie.startsWith(`${name}=`));
+  if (!match) return null;
+  return match.slice(0, match.indexOf(';')).slice(name.length + 1);
+};
