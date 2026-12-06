@@ -31,7 +31,13 @@ const shellStubs = (root, stubs) => {
   }
   return bin;
 };
-const runScript = (script, { root, bin }) => spawnSync('sh', ['-c', script.replaceAll('/work', `${root}/work`)], {
+// `logged` is the same script with its stdout (and stderr) redirected into
+// /work/log from the line that initialises /work on, so a test can assert what a
+// silent path DID log instead of assuming it printed at all. The anchor is the
+// failure file: everything after it is the per-database loop.
+const runScript = (script, { root, bin, logged = false }) => spawnSync('sh', ['-c', (logged
+  ? script.replace(': > /work/failures', ': > /work/failures; exec 1>>/work/log 2>&1')
+  : script).replaceAll('/work', `${root}/work`)], {
   encoding: 'utf8',
   env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, S3_BUCKET: 'bkt', S3_ENDPOINT: 'https://s3' },
 });
@@ -163,6 +169,14 @@ for (const tier of ['prod', 'preprod']) {
       const result = runScript(dump, { root, bin });
       return { ...result, upload: read('upload.cmd'), failures: read('failures') };
     };
+    // The absent-database case is the only one that needs the log, so it is the
+    // only one that asks for it; every other case keeps the plain streams.
+    const runAbsent = stubs => {
+      rmSync(join(root, 'work'), { recursive: true, force: true });
+      mkdirSync(join(root, 'work'), { recursive: true });
+      const result = runScript(dump, { root, bin: shellStubs(root, stubs), logged: true });
+      return { ...result, upload: read('upload.cmd'), failures: read('failures'), skipped: read('log') };
+    };
     // psql answers the catalog probe with 1 (the database exists); pg_dump
     // writes a plausible dump. `dump-empty` is a pg_dump that succeeds with no
     // output at all, and `psql-down` is a server that refuses the connection.
@@ -178,9 +192,16 @@ for (const tier of ['prod', 'preprod']) {
       r = run({ psql: psqlOk, pg_dump: 'exit 0' });
       assert.match(r.failures, /app:dump failed/, 'a 0-byte dump is a dump failure');
       assert.doesNotMatch(r.upload, /\/app\//, 'a 0-byte dump must never be queued for upload');
-      // A database that is genuinely absent is skipped, and says so.
-      r = run({ psql: 'exit 0', pg_dump: dumpOk });
-      assert.match(r.failures, /app:missing/);
+      // A database that is genuinely absent is skipped, and says so. It must
+      // leave with its OWN non-zero code (2): exiting 0 made the `if` log
+      // "dumped <db>" for a database nothing was dumped from, and let the
+      // ":missing" entry be overwritten by an unrelated dump failure.
+      r = runAbsent({ psql: 'exit 0', pg_dump: dumpOk });
+      assert.match(r.failures, /app:missing/, 'an absent database is a missing backup');
+      assert.doesNotMatch(r.failures, /app:dump failed/, 'an absent database is not a dump failure');
+      assert.doesNotMatch(r.skipped, /dumped app/, 'a skipped database must never be logged as dumped');
+      assert.match(r.skipped, /app: database does not exist yet/, 'the skip says why');
+      assert.equal(r.upload.trim(), '', 'nothing is queued when every database is absent');
       // A psql connection error returns non-zero and no rows: it must not be
       // reported as a database that does not exist yet.
       r = run({ psql: 'exit 2', pg_dump: dumpOk });
