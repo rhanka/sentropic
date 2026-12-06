@@ -95,6 +95,9 @@ export const createFakeIdp = async (): Promise<FakeIdp> => {
       return new SignJWT(payload)
         .setProtectedHeader({ alg: 'EdDSA', kid: 'kid-1' })
         .setIssuedAt()
+        // `exp` is a required claim for site-login verification; mint a token
+        // that is valid against the real clock (jose checks exp in real time).
+        .setExpirationTime(Math.floor(Date.now() / 1000) + 600)
         .setIssuer(ISSUER)
         .setAudience(CLIENT_ID)
         .sign(keyPair.privateKey);
