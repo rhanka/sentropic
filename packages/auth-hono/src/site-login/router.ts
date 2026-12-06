@@ -401,6 +401,14 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     const refusal = verifyClaims(payload, pending);
     if (refusal) return refusal;
 
+    // The step-up approver must be the session owner: the ID-token `sub` has
+    // to match both the live session and the pending ceremony's user, so a
+    // second allowlisted credential cannot approve someone else's proof.
+    const subject = payload['sub'];
+    if (typeof subject !== 'string' || subject !== session.userId || subject !== pending.userId) {
+      return errorResponse('subject_mismatch', 401);
+    }
+
     const jti = String(payload['jti']);
     const authTime = Number(payload['auth_time']);
     const nowSec = nowSeconds();
@@ -526,18 +534,26 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     }
     if (!session) return errorResponse('unauthenticated', 401);
 
-    if (policy.onLogout) await policy.onLogout(session.siteSessionId, session);
+    // Fail closed: local revocation and state cleanup run before the
+    // `onLogout` hook, so a throwing hook can never leave the session valid.
     revokedSessions.set(session.siteSessionId, session.expiresAt);
     clearStepUpState(session.siteSessionId);
+    const headers = {
+      'cache-control': 'no-store',
+      location: '/',
+      'set-cookie': cookieDeletion(policy.cookieName),
+    };
+    if (policy.onLogout) {
+      try {
+        await policy.onLogout(session.siteSessionId, session);
+      } catch {
+        // The revocation and cookie deletion above still apply; the failure
+        // is surfaced instead of silently failing open.
+        return errorResponse('logout_hook_failed', 500, headers);
+      }
+    }
 
-    return new Response(null, {
-      headers: {
-        'cache-control': 'no-store',
-        location: '/',
-        'set-cookie': cookieDeletion(policy.cookieName),
-      },
-      status: 303,
-    });
+    return new Response(null, { headers, status: 303 });
   });
 
   /**
