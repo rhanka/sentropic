@@ -134,6 +134,12 @@ export type CapabilityPrompt = {
 // @public (undocumented)
 export type CapabilityResource = {
     kind: 'resource';
+    egress?: 'internal' | 'provider-of-record' | 'third-party';
+    codeMode?: {
+        expose: boolean;
+        reason?: string;
+        thirdPartyEgressApprovedBy?: string;
+    };
     name: string;
     uriTemplate: string;
     description: string;
@@ -153,6 +159,9 @@ export type CapabilityResource = {
 // @public (undocumented)
 export type CapabilityTool = {
     kind: 'tool';
+    egress?: CapabilityResource['egress'];
+    codeMode?: CapabilityResource['codeMode'];
+    writeClass?: 'read' | 'content-write' | 'external-send' | 'rights-or-sharing' | 'destructive';
     name: string;
     description: string;
     requiredScopes: string[];
