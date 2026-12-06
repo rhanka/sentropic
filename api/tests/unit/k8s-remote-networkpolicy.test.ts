@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
  * namespaces behind `default-deny-ingress`. It needs (a) an explicit hop to the shared
  * PostgreSQL 17 on 5432 (audit sink + `/readyz`) and (b) a Traefik peer on 8080 only.
  * Static contract over the committed manifests, mirroring `16-networkpolicy-pages-to-postgres.yaml`. */
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../deploy/k8s/base');
+const K8S = join(dirname(fileURLToPath(import.meta.url)), '../../../deploy/k8s');
+const ROOT = join(K8S, 'base');
 const REMOTE_FILE = join(ROOT, '17-networkpolicy-remote-to-postgres.yaml');
 const POST = { 'app.kubernetes.io/name': 'sentropic', 'app.kubernetes.io/component': 'postgres' };
 
@@ -23,6 +24,13 @@ type Policy = {
   metadata: { name: string; namespace?: string; labels?: Labels };
   spec: { podSelector: Selector; policyTypes?: string[]; ingress?: Rule[]; egress?: Rule[] };
 };
+type Kustomization = {
+  namespace?: string;
+  resources?: string[];
+  components?: string[];
+  patches?: { path?: string; patch?: string; target?: { kind?: string } }[];
+};
+type Pod = { namespace: string; labels: Labels };
 const policies = yaml.loadAll(readFileSync(REMOTE_FILE, 'utf8')) as Policy[];
 const byName = (name: string): Policy => {
   const found = policies.find((p) => p.metadata.name === name);
@@ -95,4 +103,106 @@ describe('k8s: shared-namespace remote network policies (M-SEN-3)', () => {
     };
     expect(() => expectNoMatchExpressions(smuggled.namespaceSelector)).toThrow();
   });
+});
+
+// Rendered-overlay evaluation: walk each a4 overlay's kustomize resource graph, keep the
+// NetworkPolicy documents and stamp the overlay namespace — an offline render limited to
+// NetworkPolicies (the overlays and their components apply no NetworkPolicy patches, which
+// the walker asserts). The operator-owned default-deny is not part of the rendered bundle.
+const loadKustomization = (dir: string): Kustomization =>
+  yaml.load(readFileSync(join(dir, 'kustomization.yaml'), 'utf8')) as Kustomization;
+
+const collectNetworkPolicies = (dir: string, seen: Set<string>): Policy[] => {
+  const real = resolve(dir);
+  if (seen.has(real)) return [];
+  seen.add(real);
+  const kustomization = loadKustomization(real);
+  for (const patch of kustomization.patches ?? []) {
+    expect(patch.target?.kind).not.toBe('NetworkPolicy');
+    const docs = patch.patch !== undefined
+      ? yaml.loadAll(patch.patch)
+      : yaml.loadAll(readFileSync(join(real, patch.path ?? ''), 'utf8'));
+    for (const doc of docs) {
+      expect((doc as { kind?: string } | null)?.kind).not.toBe('NetworkPolicy');
+    }
+  }
+  const found: Policy[] = [];
+  for (const entry of [...(kustomization.resources ?? []), ...(kustomization.components ?? [])]) {
+    const full = join(real, entry);
+    if (statSync(full).isDirectory()) {
+      found.push(...collectNetworkPolicies(full, seen));
+    } else if (/\.ya?ml$/.test(entry)) {
+      for (const doc of yaml.loadAll(readFileSync(full, 'utf8')) as Policy[]) {
+        if (doc?.kind === 'NetworkPolicy') found.push(doc);
+      }
+    }
+  }
+  return found;
+};
+
+const renderOverlay = (overlay: string, namespace: string): Policy[] => {
+  const dir = join(K8S, 'overlays', overlay);
+  expect(loadKustomization(dir).namespace).toBe(namespace);
+  return collectNetworkPolicies(dir, new Set())
+    .map((policy) => ({ ...policy, metadata: { ...policy.metadata, namespace } }));
+};
+
+// Peer evaluation with the full matchExpressions operator set, so negative flows are judged
+// with cluster semantics (mirrors network.selftest.mjs, extended to In/NotIn).
+const expressionMatches = (expression: MatchExpression, labels: Labels): boolean => {
+  const value = labels[expression.key];
+  switch (expression.operator) {
+    case 'In': return value !== undefined && (expression.values ?? []).includes(value);
+    case 'NotIn': return value === undefined || !(expression.values ?? []).includes(value);
+    case 'Exists': return value !== undefined;
+    case 'DoesNotExist': return value === undefined;
+  }
+};
+const selectorMatches = (selector: Selector | undefined, labels: Labels): boolean =>
+  Object.entries(selector?.matchLabels ?? {}).every(([key, value]) => labels[key] === value) &&
+  (selector?.matchExpressions ?? []).every((expression) => expressionMatches(expression, labels));
+const peerMatches = (peer: Peer, ownerNamespace: string, candidate: Pod): boolean => {
+  if (peer.ipBlock) return true;
+  const namespaceOk = peer.namespaceSelector
+    ? selectorMatches(peer.namespaceSelector, { 'kubernetes.io/metadata.name': candidate.namespace })
+    : candidate.namespace === ownerNamespace;
+  return namespaceOk && (!peer.podSelector || selectorMatches(peer.podSelector, candidate.labels));
+};
+const ingressAllows = (rendered: Policy[], local: Pod, from: Pod, port: number, protocol = 'TCP'): boolean => {
+  const selected = rendered.filter((policy) => selectorMatches(policy.spec.podSelector, local.labels) &&
+    (policy.spec.policyTypes ?? ['Ingress']).includes('Ingress'));
+  if (selected.length === 0) return true; // the operator-owned default-deny is not rendered
+  return selected.some((policy) => (policy.spec.ingress ?? []).some((rule) =>
+    (rule.from === undefined || rule.from.some((peer) => peerMatches(peer, local.namespace, from))) &&
+    (rule.ports === undefined || rule.ports.some((p) => p.port === port && (p.protocol ?? 'TCP') === protocol))));
+};
+
+const appPod = (namespace: string, component: string): Pod => ({
+  namespace,
+  labels: { 'app.kubernetes.io/name': 'sentropic', 'app.kubernetes.io/component': component },
+});
+const remotePod = (namespace: string): Pod => ({ namespace, labels: { 'app.kubernetes.io/name': 'remote' } });
+const traefikPod: Pod = { namespace: 'traefik', labels: { 'app.kubernetes.io/name': 'traefik' } };
+
+describe('k8s: rendered preprod-a4 / prod-a4 overlays enforce the remote flow matrix (M-SEN-3)', () => {
+  const overlays: [string, string][] = [['preprod-a4', 'sentropic-preprod'], ['prod-a4', 'sentropic']];
+  for (const [overlay, namespace] of overlays) {
+    it(`should render ${overlay} into ${namespace} and allow only the contracted remote flows`, () => {
+      const rendered = renderOverlay(overlay, namespace);
+      expect(rendered.some((p) => p.metadata.name === 'allow-ui-to-api')).toBe(true);
+      const remoteNames = rendered.filter((p) => p.metadata.name.includes('remote'))
+        .map((p) => `${p.metadata.namespace}/${p.metadata.name}`).sort();
+      expect(remoteNames).toEqual([`${namespace}/allow-remote-to-postgres`, `${namespace}/allow-traefik-to-remote`].sort());
+      const other = namespace === 'sentropic' ? 'sentropic-preprod' : 'sentropic';
+      // Positive flows: same-namespace remote -> postgres 5432, traefik namespace -> remote 8080.
+      expect(ingressAllows(rendered, appPod(namespace, 'postgres'), remotePod(namespace), 5432)).toBe(true);
+      expect(ingressAllows(rendered, remotePod(namespace), traefikPod, 8080)).toBe(true);
+      // Negative flows: cross-namespace remote, remote -> api/auth-idp, admin port, forged traefik.
+      expect(ingressAllows(rendered, appPod(namespace, 'postgres'), remotePod(other), 5432)).toBe(false);
+      expect(ingressAllows(rendered, appPod(namespace, 'api'), remotePod(namespace), 8787)).toBe(false);
+      expect(ingressAllows(rendered, appPod(namespace, 'auth-idp'), remotePod(namespace), 8787)).toBe(false);
+      expect(ingressAllows(rendered, remotePod(namespace), traefikPod, 9090)).toBe(false);
+      expect(ingressAllows(rendered, remotePod(namespace), { ...traefikPod, namespace }, 8080)).toBe(false);
+    });
+  }
 });
