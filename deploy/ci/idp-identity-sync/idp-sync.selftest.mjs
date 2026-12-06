@@ -52,6 +52,33 @@ check('no legacy AWS CLI image or apk installation in Kubernetes sources and Mak
     assert.doesNotMatch(readFileSync(file, 'utf8'), /amazon\/aws-cli|\bapk\s+add\b[^;&|]*\baws-cli\b/, file);
   }
 });
+// Kubernetes expands `$(VAR)` in container command/args, and `$$` is the escape
+// for a literal `$` — so a bare `$$` dollar-quote reaches psql as a single `$`
+// and the statement dies with `syntax error at or near "$"`. Named quotes
+// ($roles$, $guard$) are not `$$` and survive. ConfigMap-mounted .sql files are
+// not command/args and are intentionally not checked here.
+check('no container command or args in deploy/k8s contains $$', () => {
+  for (const file of filesUnder('deploy/k8s').filter(file => /\.ya?ml$/.test(file))) {
+    const containers = [];
+    const collect = node => {
+      if (!node || typeof node !== 'object') return;
+      for (const key of ['containers', 'initContainers']) if (Array.isArray(node[key])) containers.push(...node[key]);
+      for (const value of Object.values(node)) if (value && typeof value === 'object') collect(value);
+    };
+    // A doc the strict parser rejects (the deliberately loose placeholder scalar
+    // in 40-ui.yaml) cannot carry a walkable pod spec; skip it. The
+    // kustomize-rendered bundles loaded below still cover what is applied.
+    for (const doc of parseAllDocuments(readFileSync(file, 'utf8'))) {
+      if (doc.errors.length > 0) continue;
+      collect(doc.toJS());
+    }
+    for (const container of containers) {
+      for (const part of [...(container.command ?? []), ...(container.args ?? [])]) {
+        assert.doesNotMatch(String(part), /\$\$/, `${file}: container "${container.name}" command/args must not contain $$`);
+      }
+    }
+  }
+});
 const assertParentSyncObjects = (parent, children, images) => {
   for (const child of children) {
     const expected = structuredClone(child);
@@ -228,8 +255,12 @@ for (const tier of ['prod', 'preprod']) {
     assert.match(script, /PASSWORD :'pages_pw'/);
     assert.match(script, /PASSWORD :'pages_rehearsal_pw'/);
     assert.match(script, /PASSWORD :'remote_pw'/);
-    // psql does not expand variables inside DO $$, so the ALTERs stay outside it.
-    assert.ok(script.indexOf("PASSWORD :'pages_pw'") > script.indexOf('$$;'));
+    // psql does not expand variables inside the DO block, so the ALTERs stay
+    // outside it. The block uses the NAMED dollar-quote $roles$: Kubernetes
+    // expands a bare $$ in command/args to a single $, which reached psql as
+    // `DO $ ... $;` and failed with `syntax error at or near "$"`.
+    assert.match(script, /DO \$roles\$/);
+    assert.ok(script.indexOf("PASSWORD :'pages_pw'") > script.indexOf('$roles$;'));
     // No shell interpolation remains, so the heredoc is quoted.
     assert.match(script, /<<'SQL'/);
   });
