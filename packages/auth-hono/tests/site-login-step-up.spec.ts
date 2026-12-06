@@ -225,3 +225,86 @@ describe('createSiteLogin — POST /auth/step-up', () => {
     const response = await stepUp(fixture, { purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: '  ' });
 
     expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ code: 'invalid_target' });
+  });
+});
+
+const connection = (value: string) => ({ kind: 'connection', value }) as const;
+const popJkt = (value: string) => ({ kind: 'pop-jkt', value }) as const;
+
+const consume = (
+  fixture: Fixture,
+  overrides: Partial<Parameters<SiteLoginHandle['consumeStepUpProof']>[0]> = {},
+) =>
+  fixture.login.consumeStepUpProof({
+    binding: connection('conn-A'),
+    purpose: 'operate-acquire',
+    siteSessionId: fixture.session.siteSessionId,
+    targetId: TARGET,
+    userId: fixture.session.userId,
+    ...overrides,
+  });
+
+describe('createSiteLogin — GET /auth/callback completes a step-up', () => {
+  it('completes without an Origin header, reading __Host-remote_session_stepup and keeping the session', async () => {
+    const fixture = await boot();
+
+    await completeStepUp(fixture);
+
+    expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).toEqual(
+      expect.objectContaining({ jti: 'stepup-jti-1', targetId: TARGET, purpose: 'operate-acquire' }),
+    );
+    const again = await fixture.login.readSession(
+      new Request(`${PUBLIC_ORIGIN}/auth/session`, {
+        headers: { cookie: `__Host-remote_session=${fixture.cookie}` },
+      }),
+    );
+    expect(again?.siteSessionId).toBe(fixture.session.siteSessionId);
+    expect(again?.expiresAt).toBe(fixture.session.expiresAt);
+  });
+
+  it('clears the step-up cookie and never extends the 8 h session expiry', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+
+    fixture.clock.advance(60 * 60 * 1000);
+    const session = await fixture.login.readSession(
+      new Request(`${PUBLIC_ORIGIN}/auth/session`, {
+        headers: { cookie: `__Host-remote_session=${fixture.cookie}` },
+      }),
+    );
+
+    expect(session?.expiresAt).toBe(fixture.session.expiresAt);
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'))).toBe(false);
+  });
+});
+
+describe('createSiteLogin — consumeStepUpProof binding isolation', () => {
+  it('authorizes only the connection the proof was consumed for, never a session-wide flag', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+
+    await expect(consume(fixture)).resolves.toMatchObject({
+      authorization: { binding: connection('conn-A'), jti: 'stepup-jti-1' },
+      ok: true,
+    });
+
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'))).toBe(true);
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-B'))).toBe(false);
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, popJkt('thumb-A'))).toBe(false);
+
+    // A stolen cookie on another connection learns nothing: the proof exists
+    // but was not consumed for this binding, so the refusal is generic.
+    const stolenCookie = await consume(fixture, {
+      binding: connection('conn-B'),
+      targetId: TARGET,
+    } as never);
+    expect(stolenCookie).toEqual({ code: 'step-up-required', ok: false });
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-B'))).toBe(false);
+
+    // Replaying the very proof on the binding that consumed it is reported
+    // explicitly as an already-consumed single-use proof.
+    await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+  });
+
+  it('isolates pop-jkt bindings the same way as connection bindings', async () => {
