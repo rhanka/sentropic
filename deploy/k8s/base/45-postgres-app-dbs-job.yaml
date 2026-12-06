@@ -10,8 +10,8 @@
 # of base/kustomization.yaml, so `apply -k` already carries it; applying the file
 # on its own is the same object and stays idempotent):
 #   kubectl -n <ns> apply -f deploy/k8s/base/45-postgres-app-dbs-job.yaml
-#   kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v1 --timeout=180s
-#   kubectl -n <ns> logs job/postgres-app-dbs-v1
+#   kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v2 --timeout=180s
+#   kubectl -n <ns> logs job/postgres-app-dbs-v2
 #
 # The name carries a content version suffix (`-v1`) for one reason: a Job's pod
 # template is immutable, so an unchanged name makes an updated manifest fail the
@@ -26,7 +26,7 @@
 # existence), so a bump is only effective once a tier's apply runs again; the
 # superseded Job and its finished pod stay until the operator deletes them.
 #   kubectl -n <ns> get jobs -l app.kubernetes.io/component=postgres-app-dbs
-#   kubectl -n <ns> delete job postgres-app-dbs-v1 --ignore-not-found
+#   kubectl -n <ns> delete job postgres-app-dbs-v2 --ignore-not-found
 #
 # The application schemas are out of scope: this Job creates empty databases and
 # their ACLs only. It never drops, renames or revokes an existing database, so a
@@ -46,7 +46,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: postgres-app-dbs-v1
+  name: postgres-app-dbs-v2
   labels:
     app.kubernetes.io/name: sentropic
     app.kubernetes.io/component: postgres-app-dbs
@@ -94,8 +94,12 @@ spec:
               # and a `ps` on the node sees no secret. `\getenv` reads the value
               # from the environment (same pattern as reader-role.sql) and
               # :'name' emits a correctly quoted literal. Variables are not
-              # expanded inside DO $$, which is why the ALTER statements stay
-              # outside the block, as one psql invocation.
+              # expanded inside the DO block, which is why the ALTER statements
+              # stay outside it, as one psql invocation. The block is quoted
+              # with the NAMED dollar-quote $roles$: Kubernetes expands a bare
+              # pair of dollar signs in command/args to a single $, which
+              # reached psql as `DO $ ... $;` and failed with
+              # `syntax error at or near "$"`.
               psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
               \set pages_pw ''
               \getenv pages_pw PAGES_APP_PASSWORD
@@ -127,7 +131,7 @@ spec:
               -- run would leave a LOGIN role behind on its previous password.
               BEGIN;
               -- Owners: LOGIN only. No CREATEROLE, no CREATEDB, no SUPERUSER.
-              DO $$
+              DO $roles$
               DECLARE
                 owners text[] := ARRAY['pages_app', 'pages_rehearsal', 'remote_app'];
                 owner text;
@@ -140,7 +144,7 @@ spec:
                   END IF;
                 END LOOP;
               END
-              $$;
+              $roles$;
               ALTER ROLE pages_app PASSWORD :'pages_pw';
               ALTER ROLE pages_rehearsal PASSWORD :'pages_rehearsal_pw';
               ALTER ROLE remote_app PASSWORD :'remote_pw';
@@ -170,7 +174,7 @@ spec:
                WHERE d.datname IN ('pages', 'pages_rehearsal', 'remote')
                ORDER BY 1;
               SQL
-              echo "postgres-app-dbs-v1: pages, pages_rehearsal and remote are present"
+              echo "postgres-app-dbs-v2: pages, pages_rehearsal and remote are present"
           # Container-level baseline shared by every batch pod in this repo
           # (deploy/ci/*/bundle-checks.mjs): psql and sh need no privilege.
           securityContext:
