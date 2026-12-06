@@ -516,4 +516,113 @@ describe('createSiteLogin — ADDENDUM-r3 Δ5: programmatic step-up initiation',
     await expect(response.json()).resolves.toEqual({ code });
   });
 
+  it('the route shares the same targetId length bound', async () => {
+    const fixture = await boot();
+
+    const response = await stepUp(fixture, { purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: 'x'.repeat(513) });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ code: 'invalid_target' });
+  });
+});
+
+describe('createSiteLogin — ADDENDUM-r3 Δ6: one exact ACR wire value', () => {
+  it('exports PASSKEY_FRESH_ACR as the exact wire value and the default requiredAcr', async () => {
+    const fixture = await boot();
+
+    expect(PASSKEY_FRESH_ACR).toBe('urn:sentropic:loa:passkey-fresh');
+    expect(PASSKEY_FRESH_ACR).toBe(ACR);
+    expect(fixture.login.policy.requiredAcr).toBe(PASSKEY_FRESH_ACR);
+  });
+
+  it('refuses an ID token carrying the prose nickname acr "passkey-fresh" at login', async () => {
+    const idp = await createFakeIdp();
+    const clock = createTestClock();
+    const login = createSiteLogin(
+      createTestPolicy(idp, clock, { allowedStepUpReturnPaths: [RETURN_PATH] }),
+    );
+    const start = await login.router.request('/auth/login?return_to=/sessions');
+    const pending = await login.readPendingAuthorization(start);
+    const preauth = readSetCookie(start, '__Host-remote_session_preauth') ?? '';
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    idp.nextClaims = {
+      acr: 'passkey-fresh',
+      amr: ['hwk', 'user', 'mfa'],
+      auth_time: Math.floor(clock.now() / 1000),
+      nonce: pending?.nonce,
+      tid: 'sentropic',
+    };
+
+    const callback = await login.router.request(
+      `/auth/callback?${new URLSearchParams({ code: 'c', state }).toString()}`,
+      { headers: { cookie: `__Host-remote_session_preauth=${preauth}` } },
+    );
+
+    expect(callback.status).toBe(401);
+    await expect(callback.json()).resolves.toEqual({ code: 'acr_mismatch' });
+    expect(readSetCookie(callback, '__Host-remote_session')).toBeNull();
+  });
+
+  it('refuses the same nickname acr at step-up and mints no proof', async () => {
+    const fixture = await boot();
+
+    const response = await completeStepUp(fixture, 'stepup-jti-1', { acr: 'passkey-fresh' });
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ code: 'acr_mismatch' });
+    expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).toBeNull();
+  });
+
+  it('compares acr by strict equality against a custom requiredAcr', async () => {
+    const fixture = await boot({ requiredAcr: 'urn:example:custom-acr' }, { acr: 'urn:example:custom-acr' });
+
+    expect(fixture.login.policy.requiredAcr).toBe('urn:example:custom-acr');
+    const refused = await completeStepUp(fixture, 'stepup-jti-1', { acr: PASSKEY_FRESH_ACR });
+
+    expect(refused.status).toBe(401);
+    await expect(refused.json()).resolves.toEqual({ code: 'acr_mismatch' });
+    expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).toBeNull();
+  });
+});
+
+describe('createSiteLogin — ADDENDUM-r3 Δ7: revokeStepUpAuthorizations', () => {
+  it('removes only the requested binding and leaves other sessions untouched', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+    await consume(fixture);
+    const sid = fixture.session.siteSessionId;
+
+    fixture.login.revokeStepUpAuthorizations('another-session', connection('conn-A'));
+    expect(fixture.login.isStepUpAuthorized(sid, connection('conn-A'))).toBe(true);
+
+    fixture.login.revokeStepUpAuthorizations(sid, connection('conn-B'));
+    expect(fixture.login.isStepUpAuthorized(sid, connection('conn-A'))).toBe(true);
+
+    fixture.login.revokeStepUpAuthorizations(sid, connection('conn-A'));
+    expect(fixture.login.isStepUpAuthorized(sid, connection('conn-A'))).toBe(false);
+  });
+
+  it('removes every binding of the session when binding is omitted', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+    await consume(fixture, { binding: popJkt('thumb-A') });
+    const sid = fixture.session.siteSessionId;
+    expect(fixture.login.isStepUpAuthorized(sid, popJkt('thumb-A'))).toBe(true);
+
+    fixture.login.revokeStepUpAuthorizations(sid);
+
+    expect(fixture.login.isStepUpAuthorized(sid, popJkt('thumb-A'))).toBe(false);
+    expect(fixture.login.isStepUpAuthorized(sid, connection('conn-A'))).toBe(false);
+  });
+
+  it('keeps single-use semantics: a revoked authorization cannot be re-earned by replaying the proof', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+    await consume(fixture);
+
+    fixture.login.revokeStepUpAuthorizations(fixture.session.siteSessionId);
+
+    await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+    expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'))).toBe(false);
+  });
 });
