@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { byName, expectNoMatchExpressions, only, policies, POST, read, REMOTE_FILE, ROOT } from './remote-networkpolicy-lib.mjs';
+import { byName, expectNoMatchExpressions, loadAll, only, policies, POST, read, REMOTE_FILE, ROOT } from './remote-networkpolicy-lib.mjs';
 
 // M-SEN-3 / RX-W11: Remote v1 runs in the shared `sentropic-preprod` / `sentropic`
 // namespaces behind `default-deny-ingress`. It needs (a) an explicit hop to the shared
@@ -50,7 +50,17 @@ test('should declare exactly the two remote policies and leave the pages policy 
   const pages = read(join(ROOT, '16-networkpolicy-pages-to-postgres.yaml'));
   assert.ok(pages.includes('name: allow-pages-to-postgres'));
   assert.ok(!pages.includes('9090'));
-  assert.ok(!read(join(ROOT, '15-networkpolicy.yaml')).includes('remote'));
+  // 15-networkpolicy.yaml must stay free of any remote-app grant. Match the parsed
+  // policies and peers, not the bare word: main's bootstrap Job comment there mentions
+  // "remote databases", which is not a grant.
+  for (const policy of loadAll(read(join(ROOT, '15-networkpolicy.yaml')))) {
+    assert.ok(!policy.metadata.name.includes('remote'), policy.metadata.name);
+    for (const rule of [...(policy.spec.ingress ?? []), ...(policy.spec.egress ?? [])]) {
+      for (const peer of [...(rule.from ?? []), ...(rule.to ?? [])]) {
+        assert.notEqual(peer.podSelector?.matchLabels?.['app.kubernetes.io/name'], 'remote');
+      }
+    }
+  }
 });
 
 test('should fail the guard when a matchExpressions expression is smuggled into a peer selector', () => {
