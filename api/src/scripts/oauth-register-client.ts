@@ -57,7 +57,10 @@
 //                                PRESERVE the stored value on rotation, like the other policy fields. A
 //                                reserved site/mesh name (WET-2.2 clause 1: `remote`, `pages`,
 //                                `remote-prod`, `remote-preprod`, …) or an unknown tenant (no
-//                                `tenants` row) is refused.
+//                                `tenants` row) is refused. The key is never written as an explicit
+//                                NULL: on insert the column default applies, on rotation the stored
+//                                value is kept. Under a preset (e.g. `remote`) an explicitly empty
+//                                value falls back to the preset default (`sentropic`).
 //
 // Free auth (sub + email): no tenant, no claim set. authorization_code + PKCE,
 // client_secret_basic — matching the dev seed's `design-system` shape.
@@ -197,7 +200,15 @@ const applyPreset = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   if (!preset) throw new Error(`Unknown OAUTH_CLIENT_PRESET '${name}'.`);
   const missing = preset.required.filter((key) => !source[key]?.trim());
   if (missing.length > 0) throw new Error(`OAUTH_CLIENT_PRESET '${name}' requires ${missing.join(', ')}.`);
-  return { ...preset.values, ...Object.fromEntries(Object.entries(source).filter(([, v]) => v !== undefined)) };
+  // Fail-closed merge: an explicitly EMPTY value never clears a preset default (the preset's
+  // policy keys are non-clearable). For `remote`, an empty OAUTH_CLIENT_TENANT_ID therefore
+  // re-asserts 'sentropic' instead of producing a NULL tenant on a new row.
+  return {
+    ...preset.values,
+    ...Object.fromEntries(
+      Object.entries(source).filter(([key, v]) => v !== undefined && !(v.trim() === '' && Object.hasOwn(preset.values, key))),
+    ),
+  };
 };
 
 /** RFC 8252 §7.3 native-app redirect: loopback IP literal, plain http, NO port (any port at request time). */
@@ -341,10 +352,10 @@ const enforceRemotePresetPolicy = (values: OAuthClientRegistrationValues): void 
   if (values.requireTenant !== true) {
     refused("requires OAUTH_CLIENT_REQUIRE_TENANT 'true'");
   }
-  // null = the operator omitted/cleared the variable on an existing row: `main()` then preserves
-  // the stored `tenant_id` (rule 5). Any explicit value other than `sentropic` is refused; reserved
-  // site/mesh names already threw in `parseTenantId`.
-  if (values.tenantId !== null && values.tenantId !== 'sentropic') {
+  // The binding is non-clearable: `applyPreset` re-asserts 'sentropic' when the variable is
+  // omitted or explicitly emptied, so a new row can never get a NULL tenant (rule 4). Any other
+  // explicit value is refused; reserved site/mesh names already threw in `parseTenantId`.
+  if (values.tenantId !== 'sentropic') {
     refused("requires OAUTH_CLIENT_TENANT_ID 'sentropic' (WET-2.2 clause 1: never the site name)");
   }
 };
@@ -445,6 +456,20 @@ export const resolvePolicyUpdate = (
   };
 };
 
+/**
+ * F1: drizzle applies a column DEFAULT only for `undefined` — an explicit `null` is written as
+ * SQL NULL. Never write a NULL `tenant_id`: on a new row with no tenant, omit the key so the
+ * insert keeps the column default ('sentropic'); on rotation, keep the stored value. An explicit
+ * incoming value always wins.
+ */
+export const resolveTenantWrite = (
+  stored: string | null | undefined,
+  incoming: string | null | undefined,
+): { tenantId?: string } => {
+  const tenantId = incoming ?? stored ?? null;
+  return tenantId ? { tenantId } : {};
+};
+
 const main = async (): Promise<void> => {
   const values = buildOAuthClientRegistration();
 
@@ -470,11 +495,14 @@ const main = async (): Promise<void> => {
   // Omission preserves the stored tenant-optionality and magic-link policy; new clients default to tenant-bound and magic-link off.
   const requireTenant = values.requireTenant ?? stored?.requireTenant ?? true;
   const magicLinkSignIn = values.magicLinkSignIn ?? stored?.magicLinkSignIn ?? false;
+  // F1: never write an explicit NULL tenant_id — when there is nothing to write, the key is left
+  // `undefined`: the insert keeps the column default and the update keeps the stored value.
+  const tenantWrite = resolveTenantWrite(stored?.tenantId, policy.tenantId ?? values.tenantId);
 
   await db
     .insert(oauthClients)
     .values({ ...values, requireTenant, magicLinkSignIn, allowedUserIds: policy.allowedUserIds,
-      requiredAcr: policy.requiredAcr, tenantId: policy.tenantId ?? values.tenantId })
+      requiredAcr: policy.requiredAcr, tenantId: tenantWrite.tenantId })
     .onConflictDoUpdate({
       set: {
         allowedScopes: values.allowedScopes,
@@ -490,7 +518,7 @@ const main = async (): Promise<void> => {
         requiredAcr: policy.requiredAcr,
         resourceIndicators: values.resourceIndicators,
         responseTypes: values.responseTypes,
-        tenantId: policy.tenantId ?? values.tenantId,
+        tenantId: tenantWrite.tenantId,
         tokenEndpointAuthMethod: values.tokenEndpointAuthMethod,
         updatedAt: values.updatedAt,
       },
@@ -515,7 +543,7 @@ const main = async (): Promise<void> => {
   console.log(`  redirect URIs: ${(row?.redirectUris ?? values.redirectUris).join(', ')}`);
   console.log(`  resource indicators: ${(row?.resourceIndicators ?? values.resourceIndicators).join(', ') || '(none)'}`);
   console.log(`  required ACR: ${row?.requiredAcr ?? policy.requiredAcr ?? '(no policy)'}`);
-  console.log(`  tenant: ${policy.tenantId ?? values.tenantId ?? '(column default)'}`);
+  console.log(`  tenant: ${tenantWrite.tenantId ?? '(column default)'}`);
   console.log(`  allowed user IDs: ${(row?.allowedUserIds ?? policy.allowedUserIds).join(', ') || '(no restriction)'}`);
   console.log(`  magic-link sign-in: ${row?.magicLinkSignIn ?? magicLinkSignIn}`);
   console.log('  client secret was hashed (sha256); plaintext NOT stored.');
