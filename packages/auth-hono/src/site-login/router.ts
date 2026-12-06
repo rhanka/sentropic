@@ -18,6 +18,7 @@ import type {
   ConsumedStepUpJtiRecord,
   PendingAuthorization,
   PendingStepUpAuthorization,
+  PublicSiteLoginPolicy,
   ResolvedSiteLoginPolicy,
   SiteLoginHandle,
   SiteLoginPolicy,
@@ -622,6 +623,19 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     return initiateStepUp(request, body);
   });
 
+  /**
+   * The handle exposes a redacted policy view: `clientSecret`, `sessionKey`
+   * and `previousSessionKey` are not reachable from `handle.policy` or from
+   * any JSON-serializable object built from the handle.
+   */
+  const publicPolicy: PublicSiteLoginPolicy = (() => {
+    const copy = { ...policy } as Record<string, unknown>;
+    delete copy['clientSecret'];
+    delete copy['sessionKey'];
+    delete copy['previousSessionKey'];
+    return copy as PublicSiteLoginPolicy;
+  })();
+
   const handle: SiteLoginHandle = {
     authorizeWebSocket: async (request) => {
       if (!verifyExactOrigin(request, policy.publicOrigin)) return null;
@@ -675,13 +689,11 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       }
       if (!fresh) return { code: 'step-up-already-consumed', ok: false };
 
-      // Keep the proof around (with its consumed binding) so a replay is
-      // distinguished from an absent proof; the session's 8 h cap still bounds
-      // the authorization below.
-      consumedBindingOf.set(input.siteSessionId, {
-        kind: input.binding.kind,
-        value: input.binding.value,
-      });
+      // Record the consumed proof by `jti` (so replays are distinguished from
+      // an absent proof) and prune it from the live store: single-use per
+      // proof. The session's 8 h cap still bounds the authorization below.
+      consumedRecordOf.set(proof.jti, record);
+      proofStore.delete(proof.jti);
       const authorization: StepUpAuthorization = {
         binding: { kind: input.binding.kind, value: input.binding.value },
         expiresAt: Math.min(proof.expiresAt, sessionExpiryOf.get(input.siteSessionId) ?? Infinity),
