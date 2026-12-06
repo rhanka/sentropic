@@ -132,3 +132,137 @@ export const resolvePolicy = (policy: SiteLoginPolicy): ResolvedSiteLoginPolicy 
     sessionTtlSeconds: policy.sessionTtlSeconds ?? 28_800,
   };
 };
+
+type IdTokenPayload = Record<string, unknown>;
+
+export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
+  const policy = resolvePolicy(input);
+  const oidc: OidcClient = createOidcClient({ fetchImpl: policy.fetchImpl, issuer: policy.issuer });
+  const router = new Hono();
+  /** Prefix every route is registered under; `mount` may request another one. */
+  const base = '/auth';
+  const proofStore = new Map<string, StepUpProof>();
+  /**
+   * Binding that already consumed each session's proof. Retained after
+   * consumption so a replay can be told apart from "no proof at all": replay
+   * of the same binding is `step-up-already-consumed`, any other binding is
+   * `step-up-required` (a stolen cookie gets nothing).
+   */
+  const consumedBindingOf = new Map<string, StepUpBinding>();
+  /** Live per-binding authorizations; never a session-wide flag. */
+  const authorizations = new Map<string, StepUpAuthorization>();
+  /** Immutable 8 h cap carried over from login, used to clamp authorizations. */
+  const sessionExpiryOf = new Map<string, number>();
+  /**
+   * Sessions revoked by `POST /auth/logout`, keyed by `siteSessionId` with the
+   * session's own `expiresAt`. A replayed cookie value stays sealed and valid,
+   * so logout must refuse it server-side, not only clear the browser cookie.
+   */
+  const revokedSessions = new Map<string, number>();
+
+  const nowSeconds = (): number => Math.floor(policy.now() / 1000);
+  const openSealed = <T>(value: string | null): Promise<T | null> =>
+    tryOpenCookie<T>(value, { key: policy.sessionKey, previousKey: policy.previousSessionKey });
+
+  const stepUpCookieName = `${policy.cookieName}_stepup` as const;
+
+  /** Drops every step-up artifact of one site session (proof and authorizations). */
+  const clearStepUpState = (siteSessionId: string): void => {
+    proofStore.delete(siteSessionId);
+    consumedBindingOf.delete(siteSessionId);
+    sessionExpiryOf.delete(siteSessionId);
+    for (const key of [...authorizations.keys()]) {
+      if (JSON.parse(key)[0] === siteSessionId) authorizations.delete(key);
+    }
+  };
+
+  const readSessionOrThrow = async (request: Request): Promise<SiteLoginSession | null> => {
+    const session = await openSealed<SiteLoginSession>(readSingleCookie(request, policy.cookieName));
+    if (!session || session.expiresAt <= policy.now()) return null;
+    const revokedUntil = revokedSessions.get(session.siteSessionId);
+    if (revokedUntil !== undefined) {
+      if (revokedUntil > policy.now()) return null;
+      // The session is expired anyway; drop the tombstone.
+      revokedSessions.delete(session.siteSessionId);
+    }
+    return session;
+  };
+
+  /** Shared IdP claim gate for both the login and the step-up callbacks. */
+  const verifyClaims = (payload: IdTokenPayload, pending: PendingAuthorization): Response | null => {
+    const nowSec = nowSeconds();
+    const skew = policy.clockSkewSeconds;
+
+    if (typeof payload['jti'] !== 'string' || payload['jti'].length === 0) return errorResponse('jti_missing', 401);
+    if (payload['nonce'] !== pending.nonce) return errorResponse('nonce_mismatch', 401);
+    if (payload['acr'] !== policy.requiredAcr) return errorResponse('acr_mismatch', 401);
+
+    const amr = Array.isArray(payload['amr']) ? (payload['amr'] as unknown[]) : [];
+    if (!policy.requiredAmr.every((method) => amr.includes(method))) return errorResponse('amr_mismatch', 401);
+
+    const authTime = payload['auth_time'];
+    if (typeof authTime !== 'number' || !Number.isFinite(authTime)) return errorResponse('auth_time_missing', 401);
+    if (authTime > nowSec + skew) return errorResponse('auth_time_in_future', 401);
+    if (nowSec - authTime > policy.maxAuthAgeSeconds) return errorResponse('auth_time_too_old', 401);
+
+    const subject = payload['sub'];
+    if (typeof subject !== 'string' || (policy.requireAllowlist && !policy.allowedUserIds.includes(subject))) {
+      return errorResponse('subject_not_allowed', 401);
+    }
+    if (payload['tid'] !== undefined && payload['tid'] !== policy.tenantId) {
+      return errorResponse('tenant_mismatch', 401);
+    }
+    return null;
+  };
+
+  const startCeremony = async (
+    returnTo: string,
+    stepUpContext?: {
+      readonly purpose: StepUpPurpose;
+      readonly session: SiteLoginSession;
+      readonly targetId: string;
+    },
+  ): Promise<{
+    readonly cookieValue: string;
+    readonly location: string;
+    readonly pending: PendingStepUpAuthorization | PendingAuthorization;
+  }> => {
+    const endpoints = await oidc.discover();
+    const base: PendingAuthorization = {
+      codeVerifier: randomToken(32),
+      exp: nowSeconds() + policy.preauthTtlSeconds,
+      nonce: randomToken(32),
+      returnTo,
+      state: randomToken(32),
+    };
+    const pending: PendingStepUpAuthorization | PendingAuthorization = stepUpContext
+      ? {
+          ...base,
+          loginJti: stepUpContext.session.loginJti,
+          purpose: stepUpContext.purpose,
+          siteSessionId: stepUpContext.session.siteSessionId,
+          stepUpIssuedAt: nowSeconds(),
+          targetId: stepUpContext.targetId,
+          userId: stepUpContext.session.userId,
+        }
+      : base;
+
+    const authorizeUrl = new URL(endpoints.authorizationEndpoint);
+    authorizeUrl.search = new URLSearchParams({
+      client_id: policy.clientId,
+      code_challenge: await pkceChallenge(pending.codeVerifier),
+      code_challenge_method: 'S256',
+      nonce: pending.nonce,
+      prompt: 'login',
+      redirect_uri: policy.redirectUri,
+      response_type: 'code',
+      scope: 'openid profile email',
+      state: pending.state,
+      tenant: policy.tenantId,
+    }).toString();
+
+    return {
+      cookieValue: await sealCookie(pending, policy.sessionKey),
+      location: authorizeUrl.toString(),
+      pending,
+    };
