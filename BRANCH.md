@@ -94,3 +94,9 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
   - [x] `packages/auth-hono/package.json` version is `0.19.0`, strictly greater than the published npm version
   - [x] Push branch and open PR (no merge) — PR #1148
   - [x] REPORT.md and DONE written in `.tmp/remote-build/m-sen1`/
+
+- [ ] **Lot 5 — ADDENDUM-r3 (Δ5/Δ6/Δ7), BRIEF-r4** (merged `origin/main` first)
+  - [ ] Red tests Δ5 (`beginStepUp`, `stepUpInitiation: 'programmatic'` → `404 step_up_route_disabled`).
+  - [ ] Red tests Δ6 (`PASSKEY_FRESH_ACR`, `acr: 'passkey-fresh'` refused at login and step-up) + Δ7 (`revokeStepUpAuthorizations`).
+  - [ ] Implement Δ5 + Δ6 + Δ7 in `src/site-login/{types,router,index}.ts`; gates: typecheck, `test-auth-hono`, build, pack, scope-check (`ENV=test-monday-site-login`).
+  - [ ] Push (non-force); REPORT.md r3 section + DONE-r4 in `.tmp/remote-build/m-sen1/`; remove BRANCH.md in a last commit.

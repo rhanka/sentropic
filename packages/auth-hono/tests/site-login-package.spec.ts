@@ -44,6 +44,7 @@ describe('@sentropic/auth-hono/site-login package surface', () => {
     ]) {
       expect(built[name]).toBeTypeOf('function');
     }
+    expect(built['PASSKEY_FRESH_ACR']).toBe('urn:sentropic:loa:passkey-fresh');
   });
 
   it('points every export target at a file the build emits', () => {

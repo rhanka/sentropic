@@ -6,7 +6,7 @@ import type {
   SiteLoginSession,
   StepUpJtiStore,
 } from '../src/site-login/index.js';
-import { createSiteLogin } from '../src/site-login/index.js';
+import { PASSKEY_FRESH_ACR, createSiteLogin } from '../src/site-login/index.js';
 
 import { ACR, PUBLIC_ORIGIN, createFakeIdp, readSetCookie } from './__fixtures__/site-login/fake-idp.js';
 import { createTestClock, createTestPolicy } from './__fixtures__/site-login/policy.js';
@@ -42,7 +42,10 @@ interface Fixture {
   readonly cookie: string;
 }
 
-const boot = async (overrides: Parameters<typeof createTestPolicy>[2] = {}): Promise<Fixture> => {
+const boot = async (
+  overrides: Parameters<typeof createTestPolicy>[2] = {},
+  loginClaims: Record<string, unknown> = {},
+): Promise<Fixture> => {
   const idp = await createFakeIdp();
   const clock = createTestClock();
   const jtiStore = memoryJtiStore();
@@ -63,6 +66,7 @@ const boot = async (overrides: Parameters<typeof createTestPolicy>[2] = {}): Pro
     auth_time: Math.floor(clock.now() / 1000),
     nonce: pending?.nonce,
     tid: 'sentropic',
+    ...loginClaims,
   };
   const callback = await login.router.request(
     `/auth/callback?${new URLSearchParams({ code: 'c', state }).toString()}`,
@@ -100,9 +104,13 @@ const stepUp = async (
   });
 };
 
-/** Runs the popup ceremony to completion and returns the minted step-up claims. */
-const completeStepUp = async (fixture: Fixture, jti = 'stepup-jti-1'): Promise<void> => {
-  fixture.idp.signIdToken = ((base) => async (claims: Record<string, unknown>) => base({ jti, ...claims }))(
+/** Runs the popup ceremony and returns the raw callback response. */
+const completeStepUp = async (
+  fixture: Fixture,
+  jti = 'stepup-jti-1',
+  claims: Record<string, unknown> = {},
+): Promise<Response> => {
+  fixture.idp.signIdToken = ((base) => async (claimsIn: Record<string, unknown>) => base({ jti, ...claimsIn }))(
     fixture.idp.signIdToken,
   );
   const start = await stepUp(fixture);
@@ -115,12 +123,12 @@ const completeStepUp = async (fixture: Fixture, jti = 'stepup-jti-1'): Promise<v
     auth_time: Math.floor(fixture.clock.now() / 1000),
     nonce: pending?.nonce,
     tid: 'sentropic',
+    ...claims,
   };
-  const response = await fixture.login.router.request(
+  return fixture.login.router.request(
     `/auth/callback?${new URLSearchParams({ code: 'stepup-code', state }).toString()}`,
     { headers: { cookie: `${STEP_UP_COOKIE}=${pendingCookie}; __Host-remote_session=${fixture.cookie}` } },
   );
-  if (response.status !== 303) throw new Error(`step-up callback failed: ${response.status} body=${await response.text()}`);
 };
 
 describe('createSiteLogin — POST /auth/step-up', () => {
@@ -392,4 +400,120 @@ describe('createSiteLogin — consumeStepUpProof binding isolation', () => {
     await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-store-unavailable', ok: false });
     expect(fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'))).toBe(false);
   });
+});
+
+describe('createSiteLogin — ADDENDUM-r3 Δ5: programmatic step-up initiation', () => {
+  const beginInput = { purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: TARGET } as const;
+
+  const beginRequest = (fixture: Fixture, headers: Record<string, string | undefined> = {}): Request => {
+    const merged: Record<string, string> = {
+      cookie: `__Host-remote_session=${fixture.cookie}`,
+      origin: PUBLIC_ORIGIN,
+    };
+    for (const [name, value] of Object.entries(headers)) {
+      if (value === undefined) delete merged[name];
+      else merged[name] = value;
+    }
+    return new Request(`${PUBLIC_ORIGIN}/auth/step-up`, { headers: merged, method: 'POST' });
+  };
+
+  it('defaults stepUpInitiation to route and keeps the HTTP route enabled', async () => {
+    const fixture = await boot();
+
+    expect(fixture.login.policy.stepUpInitiation).toBe('route');
+    const response = await stepUp(fixture);
+    expect(response.status).toBe(303);
+  });
+
+  it('with programmatic, POST /auth/step-up answers 404 step_up_route_disabled for every caller and content type, setting no cookie', async () => {
+    const fixture = await boot({ stepUpInitiation: 'programmatic' });
+
+    const json = await stepUp(fixture);
+    expect(json.status).toBe(404);
+    await expect(json.json()).resolves.toEqual({ code: 'step_up_route_disabled' });
+    expect(json.headers.getSetCookie()).toHaveLength(0);
+
+    const form = await fixture.login.router.request('/auth/step-up', {
+      body: new URLSearchParams({ purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: TARGET }).toString(),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: `__Host-remote_session=${fixture.cookie}`,
+        origin: PUBLIC_ORIGIN,
+      },
+      method: 'POST',
+    });
+    expect(form.status).toBe(404);
+    await expect(form.json()).resolves.toEqual({ code: 'step_up_route_disabled' });
+    expect(form.headers.getSetCookie()).toHaveLength(0);
+
+    const anonymous = await fixture.login.router.request('/auth/step-up', {
+      body: JSON.stringify({ purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: TARGET }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    });
+    expect(anonymous.status).toBe(404);
+    await expect(anonymous.json()).resolves.toEqual({ code: 'step_up_route_disabled' });
+  });
+
+  it('beginStepUp runs the same ceremony as the route: 303 to the IdP with prompt=login plus the step-up cookie', async () => {
+    const fixture = await boot({ stepUpInitiation: 'programmatic' });
+
+    const response = await fixture.login.beginStepUp(beginRequest(fixture), beginInput);
+
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/api/v1/auth/oauth/authorize');
+    expect(location.searchParams.get('prompt')).toBe('login');
+    expect(location.searchParams.get('tenant')).toBe('sentropic');
+    expect(readSetCookie(response, STEP_UP_COOKIE)).toMatch(/^v1\./);
+    const pending = await fixture.login.readStepUpPendingAuthorization(response);
+    expect(pending).toEqual(
+      expect.objectContaining({
+        purpose: 'operate-acquire',
+        returnTo: RETURN_PATH,
+        siteSessionId: fixture.session.siteSessionId,
+        targetId: TARGET,
+        userId: fixture.session.userId,
+      }),
+    );
+  });
+
+  it('beginStepUp shares the route implementation under the default route policy too', async () => {
+    const fixture = await boot();
+
+    const response = await fixture.login.beginStepUp(beginRequest(fixture), beginInput);
+
+    expect(response.status).toBe(303);
+    expect(readSetCookie(response, STEP_UP_COOKIE)).toMatch(/^v1\./);
+  });
+
+  it.each([
+    ['a wrong Origin', { origin: 'https://evil.tld' }, 403, 'origin_mismatch'],
+    ['no Origin', { origin: undefined }, 403, 'origin_mismatch'],
+    ['no site cookie', { cookie: undefined }, 401, 'unauthenticated'],
+  ])('beginStepUp refuses %s', async (_label, headers, status, code) => {
+    const fixture = await boot({ stepUpInitiation: 'programmatic' });
+
+    const response = await fixture.login.beginStepUp(
+      beginRequest(fixture, headers as Record<string, string | undefined>),
+      beginInput,
+    );
+
+    expect(response.status).toBe(status);
+    await expect(response.json()).resolves.toEqual({ code });
+  });
+
+  it.each([
+    ['a returnTo outside the allowlist', { ...beginInput, returnTo: '/unlisted-path' }, 'invalid_return_to'],
+    ['a blank targetId', { ...beginInput, targetId: '   ' }, 'invalid_target'],
+    ['a targetId over 512 chars', { ...beginInput, targetId: 'x'.repeat(513) }, 'invalid_target'],
+  ])('beginStepUp refuses %s', async (_label, input, code) => {
+    const fixture = await boot({ stepUpInitiation: 'programmatic' });
+
+    const response = await fixture.login.beginStepUp(beginRequest(fixture), input);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ code });
+  });
+
 });
