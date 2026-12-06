@@ -6,6 +6,27 @@
 # and always rejected. Pinning the live class here is what the base's own
 # comment prescribes -- "a tier that needs a specific class patches it in its
 # own overlay" -- and it converges WITHOUT destroying the volume.
+#
+# Storage request: `volumeClaimTemplates` has no patch merge key, so this list
+# REPLACES the live one and asserts all three values at once. The request must
+# therefore match what the live StatefulSet was CREATED with, and that is 1Gi --
+# the value the base ships -- not what the claim has grown to since.
+#
+# The live claim `pvc/data-postgres-0` is expanded IN PLACE to 5Gi by the
+# operator (docs/runbooks/postgres-volume-expansion.md, section 1). Kubernetes
+# forbids any later change to the template, so the overlay keeps asserting 1Gi:
+# the request below is a no-op against the live StatefulSet and never blocks the
+# apply or the preprod CD. THE LIVE CLAIM MAY THEREFORE BE LARGER THAN THIS
+# TEMPLATE, which is expected and correct. Raising the number here is the trap:
+# it makes every `kubectl apply -k` fail with "updates to statefulset spec ...
+# are forbidden"; changing the template on a live cluster needs
+#   kubectl -n sentropic-preprod delete sts postgres --cascade=orphan
+# first, so pod/postgres-0 and pvc/data-postgres-0 survive the delete. Verify
+# the live pair before assuming anything:
+#   kubectl -n sentropic-preprod get sts postgres \
+#     -o jsonpath='{.spec.volumeClaimTemplates[0].spec.resources.requests.storage}'
+#   kubectl -n sentropic-preprod get pvc data-postgres-0 \
+#     -o jsonpath='{.status.capacity.storage}'
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:

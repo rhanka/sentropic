@@ -4646,15 +4646,20 @@ RESTORE_PGDB ?= app_cm_restore
 RESTORE_PG_SECRET ?= postgres-restore
 RESTORE_READ_SECRET ?= app-cm-restore-backup-ro
 RESTORE_KEEP_DB ?= false
+# BR-PGS-EX1 (scope exception, PR #1140): the CronJob writes one object per
+# database at <db>/<ts>.sql.gz. `app` is the default so the everyday restore needs
+# no argument; the other two are named explicitly.
+PG_BACKUP_DB ?= app
+PG_BACKUP_KEY ?= $(PG_BACKUP_DB)/$(PG_BACKUP_TS).sql.gz
 PG_BACKUP_SHA256 ?=
 RESTORE_KUBECONFIG ?=
 
-k8s-pgbackup-restore: ## Restore a dump from S3 into the ISOLATED restore PG/DB and print the B03 manifest [PG_BACKUP_KEY=pg/<ts>.sql.gz, RESTORE_KUBECONFIG=<restore kubeconfig>]
+k8s-pgbackup-restore: ## Restore a dump from S3 into the ISOLATED restore PG/DB and print the B03 manifest [PG_BACKUP_KEY=<db>/<ts>.sql.gz, RESTORE_KUBECONFIG=<restore kubeconfig>]
 	@test -n "$(RESTORE_KUBECONFIG)" || { echo "ERROR: RESTORE_KUBECONFIG is required: set it to the dedicated restore-namespace kubeconfig (credential referenced by name only, never printed)" >&2; exit 1; }
 	@echo '$(RESTORE_KUBECONFIG)' | grep -Eq '^/[A-Za-z0-9._/-]+$$' || { echo "ERROR: RESTORE_KUBECONFIG must be an absolute path" >&2; exit 1; }
 	@test -f '$(RESTORE_KUBECONFIG)' || { echo "ERROR: RESTORE_KUBECONFIG file not found" >&2; exit 1; }
 	@test '$(RESTORE_KUBECONFIG)' != "$(HOME)/.kube/poc.yaml" || { echo "ERROR: refusing default kubeconfig: it carries the production admin identity" >&2; exit 1; }
-	@echo '$(PG_BACKUP_KEY)' | grep -Eq '^pg/[0-9]{8}T[0-9]{6}Z\.sql\.gz$$' || { echo "ERROR: PG_BACKUP_KEY must match ^pg/<YYYYMMDD>T<HHMMSS>Z.sql.gz (the CronJob object format)" >&2; exit 1; }
+	@echo '$(PG_BACKUP_KEY)' | grep -Eq '^(app|pages|remote)/[0-9]{8}T[0-9]{6}Z\.sql\.gz$$' || { echo "ERROR: PG_BACKUP_KEY must match ^(app|pages|remote)/<YYYYMMDD>T<HHMMSS>Z.sql.gz (the per-database CronJob object format; pass PG_BACKUP_DB=<db> with PG_BACKUP_TS=<ts>)" >&2; exit 1; }
 	@echo '$(RESTORE_NAMESPACE)' | grep -Eq '^[a-z0-9-]+$$' || { echo "ERROR: RESTORE_NAMESPACE must be a lowercase DNS name" >&2; exit 1; }
 	@test '$(RESTORE_NAMESPACE)' != '$(K8S_NAMESPACE)' || { echo "ERROR: refusing production namespace" >&2; exit 1; }
 	@test '$(RESTORE_NAMESPACE)' != '$(K8S_PREPROD_NAMESPACE)' || { echo "ERROR: refusing preprod namespace" >&2; exit 1; }
