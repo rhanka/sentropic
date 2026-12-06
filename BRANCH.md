@@ -66,7 +66,7 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
 
 - [ ] **Lot 1 — Base site login module**
   - [x] Red behavioural tests for login and exact-origin guard (`tests/site-login.spec.ts`).
-  - [ ] Red behavioural tests for callback, session and logout.
+  - [x] Red behavioural tests for callback, session and logout (`tests/site-login-callback.spec.ts`, `tests/site-login-logout.spec.ts`).
   - [ ] Types, AES-256-GCM cookie seal, exact-origin guard.
   - [ ] OIDC discovery/PKCE client and EdDSA JWKS token verifier.
   - [ ] Hono router and handle.
