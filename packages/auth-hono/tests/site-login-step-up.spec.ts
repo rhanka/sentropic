@@ -1,20 +1,33 @@
 import { describe, expect, it } from 'vitest';
 
-import type { SiteLoginHandle, SiteLoginSession, StepUpJtiStore } from '../src/site-login/index.js';
-import { createSiteLogin, consumeStepUpProof } from '../src/site-login/index.js';
+import type {
+  ConsumedStepUpJtiRecord,
+  SiteLoginHandle,
+  SiteLoginSession,
+  StepUpJtiStore,
+} from '../src/site-login/index.js';
+import { createSiteLogin } from '../src/site-login/index.js';
 
 import { ACR, PUBLIC_ORIGIN, createFakeIdp, readSetCookie } from './__fixtures__/site-login/fake-idp.js';
 import { createTestClock, createTestPolicy } from './__fixtures__/site-login/policy.js';
 
-const RETURN_PATH = '/sessions/idx-1';
+const RETURN_PATH = '/auth/step-up/done';
+const STEP_UP_COOKIE = '__Host-remote_session_stepup';
+const TARGET = 'remote-preprod:conn-A:challenge-1';
 
-const memoryJtiStore = (): StepUpJtiStore & { consumed: Set<string> } => {
+const memoryJtiStore = (): StepUpJtiStore & {
+  consumed: Set<string>;
+  records: ConsumedStepUpJtiRecord[];
+} => {
   const consumed = new Set<string>();
+  const records: ConsumedStepUpJtiRecord[] = [];
   return {
     consumed,
-    async markConsumed(jti) {
+    records,
+    async markConsumed(jti, record) {
       if (consumed.has(jti)) return false;
       consumed.add(jti);
+      if (record) records.push(record);
       return true;
     },
   };
@@ -27,10 +40,9 @@ interface Fixture {
   readonly login: SiteLoginHandle;
   readonly session: SiteLoginSession;
   readonly cookie: string;
-  readonly preauthOf: (response: Response) => string;
 }
 
-const boot = async (): Promise<Fixture> => {
+const boot = async (overrides: Parameters<typeof createTestPolicy>[2] = {}): Promise<Fixture> => {
   const idp = await createFakeIdp();
   const clock = createTestClock();
   const jtiStore = memoryJtiStore();
@@ -38,6 +50,7 @@ const boot = async (): Promise<Fixture> => {
     createTestPolicy(idp, clock, {
       allowedStepUpReturnPaths: [RETURN_PATH],
       stepUpJtiStore: jtiStore,
+      ...overrides,
     }),
   );
   const start = await login.router.request('/auth/login?return_to=/sessions');
@@ -61,35 +74,57 @@ const boot = async (): Promise<Fixture> => {
   );
   if (!session) throw new Error('login failed');
 
-  return {
-    clock,
-    cookie,
-    idp,
-    jtiStore,
-    login,
-    preauthOf: (response) => readSetCookie(response, '__Host-remote_remote_stepup') ?? '',
-    session,
-  };
+  return { clock, cookie, idp, jtiStore, login, session };
 };
 
 const stepUp = async (
   fixture: Fixture,
-  body: Record<string, unknown> = { purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: 'target-1' },
+  body: Record<string, unknown> = { purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: TARGET },
   headers: Record<string, string> = {},
-): Promise<Response> =>
-  fixture.login.router.request('/auth/step-up', {
+): Promise<Response> => {
+  // An explicit `undefined` value in `headers` removes that header, so tests can
+  // assert that a genuinely absent `Origin` is refused.
+  const merged: Record<string, string> = {
+    'content-type': 'application/json',
+    cookie: `__Host-remote_session=${fixture.cookie}`,
+    origin: PUBLIC_ORIGIN,
+  };
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) delete merged[name];
+    else merged[name] = value;
+  }
+  return fixture.login.router.request('/auth/step-up', {
     body: JSON.stringify(body),
-    headers: {
-      'content-type': 'application/json',
-      cookie: `__Host-remote_session=${fixture.cookie}`,
-      origin: PUBLIC_ORIGIN,
-      ...headers,
-    },
+    headers: merged,
     method: 'POST',
   });
+};
+
+/** Runs the popup ceremony to completion and returns the minted step-up claims. */
+const completeStepUp = async (fixture: Fixture, jti = 'stepup-jti-1'): Promise<void> => {
+  fixture.idp.signIdToken = ((base) => async (claims: Record<string, unknown>) => base({ jti, ...claims }))(
+    fixture.idp.signIdToken,
+  );
+  const start = await stepUp(fixture);
+  const pendingCookie = readSetCookie(start, STEP_UP_COOKIE) ?? '';
+  const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+  const pending = await fixture.login.readStepUpPendingAuthorization(start);
+  fixture.idp.nextClaims = {
+    acr: ACR,
+    amr: ['hwk', 'user', 'mfa'],
+    auth_time: Math.floor(fixture.clock.now() / 1000),
+    nonce: pending?.nonce,
+    tid: 'sentropic',
+  };
+  const response = await fixture.login.router.request(
+    `/auth/callback?${new URLSearchParams({ code: 'stepup-code', state }).toString()}`,
+    { headers: { cookie: `${STEP_UP_COOKIE}=${pendingCookie}; __Host-remote_session=${fixture.cookie}` } },
+  );
+  if (response.status !== 303) throw new Error(`step-up callback failed: ${response.status} body=${await response.text()}`);
+};
 
 describe('createSiteLogin — POST /auth/step-up', () => {
-  it('303-redirects to the IdP with prompt=login, tenant and a sealed step-up preauth cookie', async () => {
+  it('303-redirects to the IdP with prompt=login, tenant and a sealed step-up cookie', async () => {
     const fixture = await boot();
 
     const response = await stepUp(fixture);
@@ -106,18 +141,43 @@ describe('createSiteLogin — POST /auth/step-up', () => {
         purpose: 'operate-acquire',
         returnTo: RETURN_PATH,
         siteSessionId: fixture.session.siteSessionId,
-        targetId: 'target-1',
+        targetId: TARGET,
         userId: fixture.session.userId,
       }),
     );
   });
 
+  it('accepts application/x-www-form-urlencoded bodies from the popup form', async () => {
+    const fixture = await boot();
+
+    const response = await fixture.login.router.request('/auth/step-up', {
+      body: new URLSearchParams({
+        purpose: 'operate-acquire',
+        returnTo: RETURN_PATH,
+        targetId: TARGET,
+      }).toString(),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: `__Host-remote_session=${fixture.cookie}`,
+        origin: PUBLIC_ORIGIN,
+      },
+      method: 'POST',
+    });
+    const pending = await fixture.login.readStepUpPendingAuthorization(response);
+
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location') ?? '').pathname).toBe('/api/v1/auth/oauth/authorize');
+    expect(readSetCookie(response, STEP_UP_COOKIE)).toMatch(/^v1\./);
+    expect(pending).toEqual(expect.objectContaining({ targetId: TARGET, purpose: 'operate-acquire' }));
+  });
+
   it.each([
-    ['missing Origin', {}],
+    ['missing Origin', { origin: undefined }],
     ['Origin: null', { origin: 'null' }],
     ['parent origin', { origin: 'https://sent-tech.ca' }],
     ['sibling site', { origin: 'https://pages.sent-tech.ca' }],
-  ])('refuses %s', async (_label, headers) => {
+    ['Sec-Fetch-Site only', { 'sec-fetch-site': 'same-origin', origin: undefined }],
+  ])('refuses %s even with a valid cookie', async (_label, headers) => {
     const fixture = await boot();
 
     const response = await stepUp(fixture, undefined, headers as Record<string, string>);
@@ -139,7 +199,7 @@ describe('createSiteLogin — POST /auth/step-up', () => {
 
   it('refuses purpose=site-login and unknown purposes', async () => {
     const fixture = await boot();
-    const body = { purpose: 'site-login', returnTo: RETURN_PATH, targetId: 'target-1' };
+    const body = { purpose: 'site-login', returnTo: RETURN_PATH, targetId: TARGET };
 
     const response = await stepUp(fixture, body);
 
@@ -152,7 +212,7 @@ describe('createSiteLogin — POST /auth/step-up', () => {
     async (returnTo) => {
       const fixture = await boot();
 
-      const response = await stepUp(fixture, { purpose: 'operate-acquire', returnTo, targetId: 'target-1' });
+      const response = await stepUp(fixture, { purpose: 'operate-acquire', returnTo, targetId: TARGET });
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ code: 'invalid_return_to' });
@@ -165,6 +225,3 @@ describe('createSiteLogin — POST /auth/step-up', () => {
     const response = await stepUp(fixture, { purpose: 'operate-acquire', returnTo: RETURN_PATH, targetId: '  ' });
 
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({ code: 'invalid_target' });
-  });
-});
