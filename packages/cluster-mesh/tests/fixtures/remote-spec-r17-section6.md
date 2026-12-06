@@ -117,3 +117,4 @@
 
 [JUGEMENT] Until `PG13` lands and `RM-0 (g)` / `PS-K8` is countersigned, RM-0 (g) is failing by construction: RM-E does not start and the RM-C vector freeze/publication does not happen (section 10.2). Implementation work does not stop meanwhile — `LH-00` to `LH-10`, RM-C's implementation and RM-L proceed against this section's current text hash (`wet2TextHash`, section 6 preamble) — but nothing built on a pre-countersignature text counts as frozen until its gates re-run after (g).
 
+## 7. Protocol — trunk protocol v1
