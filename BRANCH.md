@@ -80,13 +80,13 @@ Ship the shared site login module (`get /auth/login`, `GET /auth/callback`, `POS
   - [ ] Lot gate:
     - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-step-up.spec.ts ENV=test-monday-site-login`
 
-- [ ] **Lot 3 — Package publication surface**
+- [x] **Lot 3 — Package publication surface**
   - [x] `./site-login` export map and version `0.19.0`.
-  - [ ] Package spec test (export map, version, packed dist import).
+  - [x] Package spec test (export map, version, packed dist import).
   - [ ] Lot gate:
-    - [ ] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-package.spec.ts ENV=test-monday-site-login`
-    - [ ] `make build-auth-hono ENV=test-monday-site-login`
-    - [ ] `make pack-auth-hono ENV=test-monday-site-login`
+    - [x] `make test-auth-hono SCOPE=packages/auth-hono/tests/site-login-package.spec.ts ENV=test-monday-site-login`
+    - [x] `make build-auth-hono ENV=test-monday-site-login`
+    - [x] `make pack-auth-hono ENV=test-monday-site-login`
 
 - [ ] **Lot 4 — Final validation**
   - [x] `make scope-check ENV=test-monday-site-login`
