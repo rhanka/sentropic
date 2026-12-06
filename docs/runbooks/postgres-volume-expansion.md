@@ -314,9 +314,29 @@ a literal.
 pg=(kubectl -n <ns> exec -i sts/postgres -c postgres --)
 ts=<ts>                                  # the stamp listed in step 1 (YYYYMMDDTHHMMSSZ)
 key=<db>/$ts.sql.gz                      # the object the backup Job wrote for <db>
-secret=sentropic-pgbackup                # holds S3_BUCKET and S3_ENDPOINT
+secret=sentropic-pgbackup                # holds S3_BUCKET and S3_ENDPOINT, never the keys
+
+# 0. Download the dump on the OPERATOR side and verify it BEFORE step 1 drops
+#    or creates anything. The postgres:17-alpine image ships no /s5cmd and the
+#    pod's envFrom carries no bucket credential, so an in-pod download cannot
+#    work - and when it failed, psql read an empty stdin and restored an empty
+#    database with exit 0. The operator's read-only reader credential lives in
+#    the protected .env (the SENTROPIC_BACKUP_READER_S3_* variables, mode 0600):
+#    load it first, and never print the values.
+set -euo pipefail
+umask 077
+dump=$(mktemp) && trap 'rm -f "$dump"' EXIT
+bucket="$(kubectl -n <ns> get secret "$secret" -o jsonpath='{.data.S3_BUCKET}' | base64 -d)"
+endpoint="$(kubectl -n <ns> get secret "$secret" -o jsonpath='{.data.S3_ENDPOINT}' | base64 -d)"
+export AWS_ACCESS_KEY_ID="${SENTROPIC_BACKUP_READER_S3_ACCESS_KEY:?set by the protected .env}"
+export AWS_SECRET_ACCESS_KEY="${SENTROPIC_BACKUP_READER_S3_SECRET_KEY:?set by the protected .env}"
+export AWS_REGION=fr-par
+s5cmd --retry-count 0 --endpoint-url "$endpoint" cp "s3://$bucket/$key" "$dump"
+# Fail loudly on an empty or missing object, before anything is destroyed.
+test -s "$dump" || { echo "refusing: s3://$bucket/$key is empty or was not downloaded" >&2; exit 1; }
 
 # 1. DROP + CREATE as the bootstrap superuser, which is the only role that may.
+#    Only now, with a verified dump in the temp file, is the old database gone.
 "${pg[@]}" sh -ec 'psql -U "$POSTGRES_USER" -d postgres \
   -c "DROP DATABASE IF EXISTS \"$1\"" \
   -c "CREATE DATABASE \"$1\" OWNER \"$2\""' psql <db> <role>
@@ -324,41 +344,36 @@ secret=sentropic-pgbackup                # holds S3_BUCKET and S3_ENDPOINT
 
 # 2. Load as <role>, over loopback with that role's own password: the restored
 #    objects must be owned by <role>, not by the superuser that runs the exec.
-#
-# The password travels over the exec's stdin as its own first line - never as an
-# argument (visible in the process list) and never printed - followed by the
-# bucket, its endpoint, the object key, and two commands: the download (kept in
-# base64 so no shell ever has to reason about nested quoting) and the load. The
-# pod splits that stream with `read`: the first six lines become
-# PGPASSWORD / S3_BUCKET / S3_ENDPOINT / KEY / B64 / LOAD, and `psql -f -` reads
-# nothing but the dump the download pipes in.
-#
-# The dump is downloaded INSIDE the pod, by absolute /s5cmd and the bucket
-# credential the pod already holds: the operator's machine needs no S3 setup.
-bucket="$(kubectl -n <ns> get secret "$secret" -o jsonpath='{.data.S3_BUCKET}' | base64 -d)"
-endpoint="$(kubectl -n <ns> get secret "$secret" -o jsonpath='{.data.S3_ENDPOINT}' | base64 -d)"
-fn='download() { /s5cmd --endpoint-url "$S3_ENDPOINT" cat "s3://$S3_BUCKET/$KEY" | gunzip -c; }'
+#    The password travels over the exec's stdin as its own first line - never as
+#    an argument (visible in the process list) and never printed - and the rest
+#    of that same stdin is the gunzipped dump from the operator's temp file, so
+#    `psql -f -` reads nothing but the dump. pipefail makes a failed load fail
+#    the block instead of restoring an empty database with exit 0.
 {
   kubectl -n <ns> get secret sentropic-postgres \
     -o jsonpath="{.data.<role-key>}" | base64 -d
   echo
-  printf '%s\n' "$bucket" "$endpoint" "$key"
-  printf '%s\n' "$fn" | base64 | tr -d '\n'; echo
-  printf '%s\n' 'download | psql -h 127.0.0.1 -U "$1" -v ON_ERROR_STOP=1 --single-transaction -d "$2" -f -'
+  gunzip -c "$dump"
 } | "${pg[@]}" sh -c '
     IFS= read -r PGPASSWORD; export PGPASSWORD
-    IFS= read -r S3_BUCKET; export S3_BUCKET
-    IFS= read -r S3_ENDPOINT; export S3_ENDPOINT
-    IFS= read -r KEY; export KEY
-    IFS= read -r B64; FN=$(printf %s "$B64" | base64 -d)
-    IFS= read -r LOAD
-    eval "$FN"; eval "$LOAD"
+    psql -h 127.0.0.1 -U "$1" -v ON_ERROR_STOP=1 --single-transaction -d "$2" -f -
   ' psql <role> <db>
-```
 
-The base64 line exists so the `download` function definition can be `eval`ed
-without ever being quoted into the outer shell twice; it carries code, never a
-value, and the only variable it interpolates is re-expanded at run time.
+# 3. Post-load assertion: a restored database must hold tables. Run it for every
+#    <db>; the PVC is not considered restored until each count is non-zero.
+tables=$({
+  kubectl -n <ns> get secret sentropic-postgres \
+    -o jsonpath="{.data.<role-key>}" | base64 -d
+  echo
+  printf '%s\n' "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
+} | "${pg[@]}" sh -c '
+    IFS= read -r PGPASSWORD; export PGPASSWORD
+    IFS= read -r SQL
+    psql -h 127.0.0.1 -U "$1" -d "$2" -tAc "$SQL"
+  ' psql <role> <db>)
+[ "$tables" -gt 0 ] || { echo "refusing: <db> restored with 0 tables" >&2; exit 1; }
+echo "<db>: $tables tables restored"
+```
 
 `<role-key>` is the Secret key holding `<role>`'s password: `POSTGRES_PASSWORD`
 for `app`, `PAGES_APP_PASSWORD` for `pages_app`, `REMOTE_APP_PASSWORD` for
@@ -367,9 +382,11 @@ role and `$2` the database; the same `$0` in the `sh -c` above does the same. It
 is a placeholder, not a command.
 
 The password travels over the exec's stdin, so it is neither in an argument
-(visible in the process list) nor in the shell history, and no dump is ever
-written to the live pod's filesystem: `gunzip` feeds `psql` through the pipe.
-After the three loads, re-apply the ACLs by re-running the Job's SQL (the
+(visible in the process list) nor in the shell history. The dump is written only
+to the operator's umask-077 temp file, which the trap removes on exit, and is
+streamed to the pod through the exec's stdin: no dump is ever written to the
+live pod's filesystem. After the three loads - each proven non-empty by its
+table count - re-apply the ACLs by re-running the Job's SQL (the
 `REVOKE ALL … FROM PUBLIC` / `GRANT CONNECT … TO <owner>` block of
 `deploy/k8s/base/45-postgres-app-dbs-job.yaml`), which is idempotent.
 
