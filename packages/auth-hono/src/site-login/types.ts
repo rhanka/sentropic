@@ -98,3 +98,99 @@ export interface SiteLoginPolicy {
   readonly meshId: string; // e.g. 'remote-preprod' | 'remote-prod'
   readonly tenantId: string; // 'sentropic'
   readonly issuer: string; // e.g. 'https://auth.sent-tech.ca'
+  readonly clientId: string; // 'remote'
+  readonly clientSecret: string;
+  readonly redirectUri: string; // `${publicOrigin}/auth/callback`
+  readonly cookieName: `__Host-${string}`; // '__Host-remote_session'
+  readonly preauthCookieName?: `__Host-${string}`; // default `${cookieName}_preauth`
+  readonly sessionKey: Uint8Array; // 32 bytes AES-256-GCM
+  readonly previousSessionKey?: Uint8Array;
+  readonly requiredAcr?: string; // default 'urn:sentropic:loa:passkey-fresh'
+  readonly requiredAmr?: readonly string[]; // default ['hwk', 'user', 'mfa']
+  readonly allowedUserIds?: readonly string[]; // mandatory non-empty when requireAllowlist !== false
+  readonly requireAllowlist?: boolean; // default true (fail closed if allowedUserIds empty)
+  readonly maxAuthAgeSeconds?: number; // default 600 (10 min), bounds 60..600
+  readonly clockSkewSeconds?: number; // default 5 (inter-pod NTP leeway)
+  readonly sessionTtlSeconds?: number; // default 28_800 (8 hours), absolute
+  readonly preauthTtlSeconds?: number; // default 600 (10 minutes)
+  /** Exact pathnames accepted as `returnTo` on `POST /auth/step-up`. */
+  readonly allowedStepUpReturnPaths?: readonly string[];
+  readonly maxStepUpProofAgeSeconds?: number; // default 300 (5 min), bounds 60..600
+  readonly stepUpJtiStore?: StepUpJtiStore;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number; // epoch ms
+  readonly onLogout?: (siteSessionId: string, session: SiteLoginSession) => void | Promise<void>;
+}
+
+export interface SiteLoginMountSpec {
+  readonly path: string; // '/auth'
+  readonly stepUp?: { readonly method: 'POST'; readonly path: string };
+}
+
+/** Sealed-in-cookie OIDC correlation state for one in-flight ceremony. */
+export interface PendingAuthorization {
+  readonly state: string;
+  readonly nonce: string;
+  readonly codeVerifier: string;
+  readonly returnTo: string;
+  readonly exp: number; // epoch seconds
+}
+
+export interface PendingStepUpAuthorization extends PendingAuthorization {
+  readonly siteSessionId: string;
+  readonly userId: string;
+  readonly purpose: StepUpPurpose;
+  readonly targetId: string;
+  readonly stepUpIssuedAt: number; // epoch seconds (RP clock)
+  readonly loginJti: string; // login ceremony jti, refused as a step-up proof
+}
+
+export interface SiteLoginHandle {
+  readonly router: Hono;
+  readonly policy: ResolvedSiteLoginPolicy;
+  mount(root: Hono, routes?: SiteLoginMountSpec): void;
+  readSession(request: Request): Promise<SiteLoginSession | null>;
+  authorizeWebSocket(request: Request): Promise<SiteLoginSession | null>;
+  verifyExactOrigin(request: Request): boolean;
+  verifyStepUpProof(
+    request: Request,
+    expected: { readonly purpose: StepUpPurpose; readonly targetId: string },
+  ): Promise<
+    | { readonly ok: true; readonly session: SiteLoginSession; readonly proof: StepUpProof }
+    | { readonly ok: false; readonly code: StepUpProofErrorCode }
+  >;
+  /** Atomically consumes the stored proof for this session through `stepUpJtiStore`. */
+  consumeStepUpProof(input: ConsumeStepUpProofInput): Promise<ConsumeStepUpProofResult>;
+  /** Last minted proof for a session, if still live (single-use is enforced on consume). */
+  peekStepUpProof(siteSessionId: string): StepUpProof | null;
+  /**
+   * True only while a consumed authorization for exactly this
+   * `(siteSessionId, binding.kind, binding.value)` is live. Never a
+   * session-wide flag: a stolen cookie on another connection is refused.
+   */
+  isStepUpAuthorized(siteSessionId: string, binding: StepUpBinding): boolean;
+  /** Test/ops affordance: open the preauth cookie carried by a `GET /auth/login` response. */
+  readPendingAuthorization(source: Request | Response): Promise<PendingAuthorization | null>;
+  /** Test/ops affordance: open the step-up cookie carried by a `POST /auth/step-up` response. */
+  readStepUpPendingAuthorization(source: Request | Response): Promise<PendingStepUpAuthorization | null>;
+}
+
+export interface ResolvedSiteLoginPolicy extends Omit<SiteLoginPolicy, 'allowedUserIds' | 'now' | 'fetchImpl'> {
+  readonly allowedUserIds: readonly string[];
+  readonly now: () => number;
+  readonly fetchImpl: typeof fetch;
+  readonly preauthCookieName: `__Host-${string}`;
+  readonly requiredAcr: string;
+  readonly requiredAmr: readonly string[];
+  readonly requireAllowlist: boolean;
+  readonly maxAuthAgeSeconds: number;
+  readonly clockSkewSeconds: number;
+  readonly sessionTtlSeconds: number;
+  readonly preauthTtlSeconds: number;
+  readonly allowedStepUpReturnPaths: readonly string[];
+  readonly maxStepUpProofAgeSeconds: number;
+}
+
+export interface SiteLoginErrorBody {
+  readonly code: string;
+}
