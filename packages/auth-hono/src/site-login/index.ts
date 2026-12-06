@@ -1,4 +1,4 @@
-export { createSiteLogin, resolvePolicy } from './router.js';
+export { PASSKEY_FRESH_ACR, createSiteLogin, resolvePolicy } from './router.js';
 export { isAllowedStepUpReturnPath, sanitizeReturnTo, verifyExactOrigin } from './origin-guard.js';
 export {
   DuplicateCookieError,
@@ -11,6 +11,7 @@ export {
 export { OidcError, createOidcClient } from './oidc-client.js';
 export type { OidcClient, OidcEndpoints } from './oidc-client.js';
 export type {
+  BeginStepUpInput,
   ConsumeStepUpProofInput,
   ConsumeStepUpProofResult,
   ConsumedStepUpJtiRecord,
@@ -24,6 +25,7 @@ export type {
   SiteLoginSession,
   StepUpAuthorization,
   StepUpBinding,
+  StepUpInitiation,
   StepUpJtiStore,
   StepUpProof,
   StepUpProofErrorCode,

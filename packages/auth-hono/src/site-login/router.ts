@@ -13,6 +13,7 @@ import {
 import { sanitizeReturnTo, verifyExactOrigin } from './origin-guard.js';
 import { createOidcClient, type OidcClient } from './oidc-client.js';
 import type {
+  BeginStepUpInput,
   ConsumedStepUpJtiRecord,
   PendingAuthorization,
   PendingStepUpAuthorization,
@@ -27,12 +28,18 @@ import type {
   StepUpPurpose,
 } from './types.js';
 
-const DEFAULT_ACR = 'urn:sentropic:loa:passkey-fresh';
+/**
+ * The one exact ACR wire value accepted at login and at step-up, compared by
+ * strict string equality against `policy.requiredAcr` (its default). The bare
+ * word `passkey-fresh` is a prose nickname and is never a wire value.
+ */
+export const PASSKEY_FRESH_ACR = 'urn:sentropic:loa:passkey-fresh' as const;
 const DEFAULT_AMR = ['hwk', 'user', 'mfa'] as const;
 const MAX_AUTH_AGE_SECONDS = 600;
 const MIN_AUTH_AGE_SECONDS = 60;
 const MAX_STEP_UP_PROOF_AGE_SECONDS = 600;
 const MIN_STEP_UP_PROOF_AGE_SECONDS = 60;
+const MAX_TARGET_ID_LENGTH = 512;
 const STEP_UP_PURPOSES: readonly StepUpPurpose[] = ['operate-acquire', 'enrol-approve', 'anomaly-step-up'];
 
 const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
@@ -127,9 +134,10 @@ export const resolvePolicy = (policy: SiteLoginPolicy): ResolvedSiteLoginPolicy 
     preauthTtlSeconds: policy.preauthTtlSeconds ?? 600,
     publicOrigin,
     requireAllowlist,
-    requiredAcr: policy.requiredAcr ?? DEFAULT_ACR,
+    requiredAcr: policy.requiredAcr ?? PASSKEY_FRESH_ACR,
     requiredAmr: policy.requiredAmr ?? [...DEFAULT_AMR],
     sessionTtlSeconds: policy.sessionTtlSeconds ?? 28_800,
+    stepUpInitiation: policy.stepUpInitiation ?? 'route',
   };
 };
 
@@ -166,14 +174,26 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
 
   const stepUpCookieName = `${policy.cookieName}_stepup` as const;
 
+  /**
+   * Removes the live per-binding authorizations of one session: only the given
+   * `binding` when provided, every binding of the session otherwise. Consumed
+   * proofs stay single-use — revocation never resurrects a proof.
+   */
+  const revokeAuthorizations = (siteSessionId: string, binding?: StepUpBinding): void => {
+    for (const key of [...authorizations.keys()]) {
+      const [session, kind, value] = JSON.parse(key) as readonly [string, string, string];
+      if (session !== siteSessionId) continue;
+      if (binding !== undefined && (kind !== binding.kind || value !== binding.value)) continue;
+      authorizations.delete(key);
+    }
+  };
+
   /** Drops every step-up artifact of one site session (proof and authorizations). */
   const clearStepUpState = (siteSessionId: string): void => {
     proofStore.delete(siteSessionId);
     consumedBindingOf.delete(siteSessionId);
     sessionExpiryOf.delete(siteSessionId);
-    for (const key of [...authorizations.keys()]) {
-      if (JSON.parse(key)[0] === siteSessionId) authorizations.delete(key);
-    }
+    revokeAuthorizations(siteSessionId);
   };
 
   const readSessionOrThrow = async (request: Request): Promise<SiteLoginSession | null> => {
@@ -478,8 +498,13 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     });
   });
 
-  router.post(`${base}/step-up`, async (c) => {
-    const request = c.req.raw;
+  /**
+   * One implementation shared by the `POST <mount>/step-up` route and by
+   * `beginStepUp`: exact-`Origin` guard, live site cookie, `returnTo`
+   * allowlist, `targetId` bounds, then `303` to the IdP authorize URL with
+   * `prompt=login` plus `Set-Cookie: __Host-<site>_stepup`.
+   */
+  const initiateStepUp = async (request: Request, body: Record<string, unknown>): Promise<Response> => {
     if (!verifyExactOrigin(request, policy.publicOrigin)) return errorResponse('origin_mismatch', 403);
 
     let session: SiteLoginSession | null;
@@ -490,13 +515,6 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       throw error;
     }
     if (!session) return errorResponse('unauthenticated', 401);
-
-    let body: Record<string, unknown>;
-    try {
-      body = await readStepUpBody(request);
-    } catch {
-      return errorResponse('invalid_body', 400);
-    }
 
     const purpose = body['purpose'];
     if (typeof purpose !== 'string' || !STEP_UP_PURPOSES.includes(purpose as StepUpPurpose)) {
@@ -511,7 +529,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       return errorResponse('invalid_return_to', 400);
     }
     const targetId = body['targetId'];
-    if (typeof targetId !== 'string' || targetId.trim().length === 0) {
+    if (typeof targetId !== 'string' || targetId.trim().length === 0 || targetId.length > MAX_TARGET_ID_LENGTH) {
       return errorResponse('invalid_target', 400);
     }
 
@@ -529,6 +547,21 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       },
       status: 303,
     });
+  };
+
+  router.post(`${base}/step-up`, async (c) => {
+    // With 'programmatic' initiation the HTTP route is disabled for every
+    // caller and every content type; only `beginStepUp` may start a ceremony.
+    if (policy.stepUpInitiation === 'programmatic') return errorResponse('step_up_route_disabled', 404);
+
+    const request = c.req.raw;
+    let body: Record<string, unknown>;
+    try {
+      body = await readStepUpBody(request);
+    } catch {
+      return errorResponse('invalid_body', 400);
+    }
+    return initiateStepUp(request, body);
   });
 
   const handle: SiteLoginHandle = {
@@ -536,6 +569,12 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       if (!verifyExactOrigin(request, policy.publicOrigin)) return null;
       return handle.readSession(request);
     },
+    beginStepUp: (request, input: BeginStepUpInput) =>
+      initiateStepUp(request, {
+        purpose: input.purpose,
+        returnTo: input.returnTo,
+        targetId: input.targetId,
+      }),
     consumeStepUpProof: async (input) => {
       if (!isValidBinding(input.binding)) return { code: 'step-up-required', ok: false };
 
@@ -617,6 +656,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       if (!proof || proof.expiresAt <= policy.now()) return null;
       return proof;
     },
+    revokeStepUpAuthorizations: (siteSessionId, binding) => revokeAuthorizations(siteSessionId, binding),
     policy,
     readPendingAuthorization: async (source) =>
       openSealed<PendingAuthorization>(cookieValueOf(source, policy.preauthCookieName)),
