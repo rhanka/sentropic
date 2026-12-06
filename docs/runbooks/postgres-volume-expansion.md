@@ -63,8 +63,11 @@ steps and do not merge the pull request before step 3 is done on preprod.
      | jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"' > "$env"
    grep -q '^POSTGRES_PASSWORD=..' "$env" \
      || { echo 'refusing: POSTGRES_PASSWORD missing or empty in the live Secret' >&2; exit 1; }
+   # URL-safe by construction: hex has no `%`, `/`, `+`, `=` or `@`, so the value
+   # drops into the DSN of step 3 unchanged. Step 3 still percent-encodes, for a
+   # pre-existing base64 password this runbook did not generate.
    for key in PAGES_APP_PASSWORD PAGES_REHEARSAL_PASSWORD REMOTE_APP_PASSWORD; do
-     grep -q "^${key}=.." "$env" || printf '%s=%s\n' "$key" "$(openssl rand -base64 32)" >> "$env"
+     grep -q "^${key}=.." "$env" || printf '%s=%s\n' "$key" "$(openssl rand -hex 24)" >> "$env"
    done
    kubectl -n "$K8S_NAMESPACE" create secret generic sentropic-postgres \
      --from-env-file="$env" \
@@ -100,15 +103,21 @@ steps and do not merge the pull request before step 3 is done on preprod.
    # The DSN for one consumer: minted from the value already in
    # sentropic-postgres, never typed by hand and never regenerated here.
    mint() {   # mint <secret-name> <database> <role> <password-key>
-     local name=$1 db=$2 role=$3 key=$4 pw
+     local name=$1 db=$2 role=$3 key=$4 pw pw_enc
      pw=$(kubectl -n "$K8S_NAMESPACE" get secret sentropic-postgres \
             -o jsonpath="{.data.${key}}" | base64 -d)
      [ -n "$pw" ] || { echo "refusing: ${key} missing or empty in sentropic-postgres" >&2; return 1; }
+     # Percent-encode the password before it enters the URI: base64 emits `/`,
+     # `+` and `=`, and a bare `/` ends the userinfo and starts the path, so the
+     # DSN parsed a truncated password and rejected the consumer.
+     pw_enc=$(printf '%s' "$pw" | jq -sRr @uri)
+     # No trailing newline in the value: the Secret would carry it verbatim and
+     # the database name would be `pages\n` for every client that does not trim.
      # create secret generic is idempotent through --dry-run | apply, and the
      # DSN never goes to stdout, to a file, or to the shell history.
      kubectl -n "$K8S_NAMESPACE" create secret generic "$name" \
-       --from-file=DATABASE_URL=<(printf 'postgres://%s:%s@postgres.%s.svc:5432/%s\n' \
-         "$role" "$pw" "$K8S_NAMESPACE" "$db") \
+       --from-file=DATABASE_URL=<(printf 'postgres://%s:%s@postgres.%s.svc:5432/%s' \
+         "$role" "$pw_enc" "$K8S_NAMESPACE" "$db") \
        --dry-run=client -o yaml | kubectl apply -f -
      # Prove the key exists without printing its value.
      test -n "$(kubectl -n "$K8S_NAMESPACE" get secret "$name" -o jsonpath='{.data.DATABASE_URL}')" \
@@ -240,12 +249,18 @@ is rejected by the API server. Use path B.
 This destroys the volume. A dump taken after the resize decision is the
 prerequisite, not an optional step.
 
-1. Take a dump and confirm the object exists in the bucket:
-   `make k8s-pgbackup-now ENV=test-pg-shared` (preprod/prod kubeconfig as
-   usual), then list the bucket: `pg/<ts>.sql.gz` on a tier still carrying the
-   legacy CronJob, `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for every database on a
-   tier that already has the per-database one. `pages_rehearsal` is never
-   backed up: rebuild it from `pages` after the restore, or accept it empty.
+1. Take a dump and confirm the object exists in the bucket. The target requires
+   `KUBECONFIG` and defaults `K8S_NAMESPACE` to `sentropic`, so name both on the
+   command or the dump lands on the wrong tier (`ENV` stays the last argument,
+   same as the preflight step 1 above):
+   ```sh
+   make k8s-pgbackup-now KUBECONFIG=<tier-kubeconfig> \
+     K8S_NAMESPACE=<ns> ENV=test-pg-shared-preflight
+   ```
+   Then list the bucket: `pg/<ts>.sql.gz` on a tier still carrying the legacy
+   CronJob, `s3://$S3_BUCKET/<db>/<ts>.sql.gz` for every database on a tier that
+   already has the per-database one. `pages_rehearsal` is never backed up:
+   rebuild it from `pages` after the restore, or accept it empty.
 2. Note the live class and access modes from section 0.
 3. Scale the workload down and delete the claim:
    - check that both overlay patches still print the SAME `storageClassName` the
@@ -283,27 +298,79 @@ not layout:
   database with its OWN owner role, or the ACLs this branch installs are silently
   bypassed and `pages_app`/`remote_app` lose their tables to `app`.
 
-Per database, into the live instance after Path B, as the bootstrap superuser,
-with the role that owns the database doing the load:
+Per database, into the live instance after Path B, with the role that owns the
+database doing the load:
+
+The `postgres` container runs without a `runAsUser`, so `kubectl exec` lands as
+`root`, and libpq then defaults to the OS user: every `psql` here names its role
+explicitly with `-U`, or it fails with `FATAL: role "root" does not exist`. The
+bootstrap superuser comes from `POSTGRES_USER` in the `postgres` ConfigMap
+(`app`) and is read from the pod's environment (`sh -c` inherits it), never from
+a literal.
 
 ```sh
-# <ns>, <db> in {app, pages, remote}; <role> is app, pages_app, remote_app.
-bucket=...                                   # S3_BUCKET from sentropic-pgbackup
-key=<db>/<ts>.sql.gz                         # the object listed in step 1
+# <ns>, <db> in {app, pages, remote}; <role> is app, pages_app, remote_app;
+# <role-key> is that role's key in sentropic-postgres (below).
 pg=(kubectl -n <ns> exec -i sts/postgres -c postgres --)
+ts=<ts>                                  # the stamp listed in step 1 (YYYYMMDDTHHMMSSZ)
+key=<db>/$ts.sql.gz                      # the object the backup Job wrote for <db>
+secret=sentropic-pgbackup                # holds S3_BUCKET and S3_ENDPOINT
 
-"${pg[@]}" sh -ec 'psql -d postgres -c "DROP DATABASE IF EXISTS \"$1\"" \
-  -c "CREATE DATABASE \"$1\" OWNER \"$2\""' _ <db> <role>
-"${pg[@]}" sh -ec 'psql -d postgres -tAc "SELECT 1"' >/dev/null   # fail early
-# Download with an absolute /s5cmd (the image ships it outside $PATH), then load
-# into <db> as <role>. The role must be able to log in with its stored password.
-"${pg[@]}" sh -ec 'psql -v ON_ERROR_STOP=1 --single-transaction -d "$1" -f -' _ <db> < <(gunzip -c dump.sql.gz)
+# 1. DROP + CREATE as the bootstrap superuser, which is the only role that may.
+"${pg[@]}" sh -ec 'psql -U "$POSTGRES_USER" -d postgres \
+  -c "DROP DATABASE IF EXISTS \"$1\"" \
+  -c "CREATE DATABASE \"$1\" OWNER \"$2\""' psql <db> <role>
+"${pg[@]}" sh -ec 'psql -U "$POSTGRES_USER" -d postgres -tAc "SELECT 1"' psql >/dev/null   # fail early
+
+# 2. Load as <role>, over loopback with that role's own password: the restored
+#    objects must be owned by <role>, not by the superuser that runs the exec.
+#
+# The password travels over the exec's stdin as its own first line - never as an
+# argument (visible in the process list) and never printed - followed by the
+# bucket, its endpoint, the object key, and two commands: the download (kept in
+# base64 so no shell ever has to reason about nested quoting) and the load. The
+# pod splits that stream with `read`: the first six lines become
+# PGPASSWORD / S3_BUCKET / S3_ENDPOINT / KEY / B64 / LOAD, and `psql -f -` reads
+# nothing but the dump the download pipes in.
+#
+# The dump is downloaded INSIDE the pod, by absolute /s5cmd and the bucket
+# credential the pod already holds: the operator's machine needs no S3 setup.
+bucket="$(kubectl -n <ns> get secret "$secret" -o jsonpath='{.data.S3_BUCKET}' | base64 -d)"
+endpoint="$(kubectl -n <ns> get secret "$secret" -o jsonpath='{.data.S3_ENDPOINT}' | base64 -d)"
+fn='download() { /s5cmd --endpoint-url "$S3_ENDPOINT" cat "s3://$S3_BUCKET/$KEY" | gunzip -c; }'
+{
+  kubectl -n <ns> get secret sentropic-postgres \
+    -o jsonpath="{.data.<role-key>}" | base64 -d
+  echo
+  printf '%s\n' "$bucket" "$endpoint" "$key"
+  printf '%s\n' "$fn" | base64 | tr -d '\n'; echo
+  printf '%s\n' 'download | psql -h 127.0.0.1 -U "$1" -v ON_ERROR_STOP=1 --single-transaction -d "$2" -f -'
+} | "${pg[@]}" sh -c '
+    IFS= read -r PGPASSWORD; export PGPASSWORD
+    IFS= read -r S3_BUCKET; export S3_BUCKET
+    IFS= read -r S3_ENDPOINT; export S3_ENDPOINT
+    IFS= read -r KEY; export KEY
+    IFS= read -r B64; FN=$(printf %s "$B64" | base64 -d)
+    IFS= read -r LOAD
+    eval "$FN"; eval "$LOAD"
+  ' psql <role> <db>
 ```
 
-`gunzip` and the download happen OUTSIDE the cluster on purpose: the operator
-holds the read-only bucket credential, and no dump is ever written to the live
-pod's filesystem. After the three loads, re-apply the ACLs by re-running the
-Job's SQL (the `REVOKE ALL … FROM PUBLIC` / `GRANT CONNECT … TO <owner>` block of
+The base64 line exists so the `download` function definition can be `eval`ed
+without ever being quoted into the outer shell twice; it carries code, never a
+value, and the only variable it interpolates is re-expanded at run time.
+
+`<role-key>` is the Secret key holding `<role>`'s password: `POSTGRES_PASSWORD`
+for `app`, `PAGES_APP_PASSWORD` for `pages_app`, `REMOTE_APP_PASSWORD` for
+`remote_app`. The `psql` after each `sh -ec` script is its `$0`, so `$1` is the
+role and `$2` the database; the same `$0` in the `sh -c` above does the same. It
+is a placeholder, not a command.
+
+The password travels over the exec's stdin, so it is neither in an argument
+(visible in the process list) nor in the shell history, and no dump is ever
+written to the live pod's filesystem: `gunzip` feeds `psql` through the pipe.
+After the three loads, re-apply the ACLs by re-running the Job's SQL (the
+`REVOKE ALL … FROM PUBLIC` / `GRANT CONNECT … TO <owner>` block of
 `deploy/k8s/base/45-postgres-app-dbs-job.yaml`), which is idempotent.
 
 ## 3. Apply the overlay, preprod before prod
