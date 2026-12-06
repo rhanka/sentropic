@@ -3282,3 +3282,95 @@ run twice each with identical output (`119` lines `333–451` including trailing
 ### 31.4 What did not change
 
 [JUGEMENT] All thirty-four lot identifiers and every gate token, every own effort sum (`706–1,081` agent-hours + `60` provision = `766–1,141`), every critical chain (`164–250` h Step 1, `72–110` h Step 2), every milestone window relative to `T0`, all seven Pages `WET-2.2` instance values, `tenantId = sentropic` across all live Pages pairs, both `WET-2.2` r17 digests, the closures of `RV21` `M2` and `M3`, and every settled owner decision of 15/11, 22/11, 23/11, 24/11 and 5/12 are preserved. The section « Deux choix pour le propriétaire » (`:82-101`) is byte-identical to `.tmp/rv/DEUX-CHOIX-FINAL-r4.md` (`0bc64e7a5907b7aadcc2932bc951dbcf94c081d8f84e4f1740e48d2c8839496c`), and historical sections 13–30 (`:2069-3221`) are byte-identical to `PG22:2062-3214`. Section 7.2.1 is untouched. Decisions **`D5` (`choix a`)** and **`D6` (`choix b`)** were unanswered in revision 23 and are answered in revision 24, both as Option A; the section 4.3 **`OWNER-QUESTION`** was already answered and closed in revision 23. No product code, commit, branch, Track event, publication, DNS change or cluster act was made by this lane.
+
+## 32. r24 changes
+
+### Résumé propriétaire (français)
+
+- **Vos deux réponses du 6 décembre 2026 sont enregistrées mot pour mot :** D5 « Clé seule (Recommandé) » et D6 « Exiger la clé (Recommandé) ».
+- **La clé est obligatoire sur les deux chemins.** Une session par lien courriel ne suffit ni pour ouvrir Pages ni pour autoriser h2a, en préproduction comme en production.
+- **Le coût que vous avez accepté pour h2a est conservé :** aucun renouvellement automatique du jeton OAuth, un jeton d'accès valable une heure par défaut et des reconnexions plus fréquentes. Cette exigence concerne également les autres ressources accessibles par le même client h2a.
+- **Aucun démarrage temporaire sans clé n'est autorisé.** Le fonctionnement de la connexion par clé en préproduction devient une condition d'entrée du plan (`E0`). Tant que cette condition n'est pas confirmée, l'entrée est retardée.
+- **Il ne reste aucune réponse à obtenir de votre part sur D5 ou D6.** La révision 24 doit maintenant être figée, relue indépendamment et contresignée.
+- Cette révision ne lance rien et ne modifie pas le contrat partagé.
+
+### 32.1 Driver and counter-signed text
+
+[FAIT] Revision 24 builds on revision 23 on branch `docs/pages-spec-wet22-r17` at `522c06060b` (PR #1144, independent architect verdict `APPROVE`, cited `PG23:n`). Its sole new owner input is the second block of `.tmp/pages-r21/OWNER-ANSWERS-r23.md`, dated 6 December 2026 (~12:20, native question): `D5 Option A`, « Clé seule (Recommandé) », and `D6 Option A`, « Exiger la clé (Recommandé) ».
+
+[JUGEMENT] The answer to the shared-identity-row fallback question recorded in revision 23 (`OA23:1-3`) remains binding and unchanged. The closures recorded in section 31 remain in force.
+
+[JUGEMENT] **Counter-signed text unchanged.** The text to be countersigned under `PS-K8` / `RM-0 (g)` remains section 6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` revision 17 on `origin/main` at `fe69eae02e`, full-file SHA-256 `f8b0cc5b5826f25771c36e28092b081f1fe609958ca210ba57f7e83953805b49`, with `wet2TextHash` `54d975b19305d2837e31d40f783731248e3fd8e4ac397c9b9330815022a28bc3` over the hashed slice `333–451`, normative prose `RF17:333-450`. These are the inherited pinned values, to be verified under the existing digest contract.
+
+[JUGEMENT] **Model (ii), post-answer revision.** Revision 23 remains the approved pre-answer baseline and is not itself countersigned. Revision 24 records and applies the two owner answers. It is the specification to be frozen by commit, independently delta-reviewed and countersigned under `PS-K8`. Neither D5 nor D6 remains an owner-answer prerequisite.
+
+### 32.2 Change ledger
+
+Line numbers below refer to the revision-23 input (`PG23:n`), before insertion of the new answer block. Historical citations are not renumbered.
+
+| Edit | PG23 line(s) | Reason |
+|---|---|---|
+| Status and revision history | `:3` | Identify r24 as the post-answer specification, preserve r23 as the historical pre-answer baseline and identify the remaining freeze and review requirements. |
+| Verbatim owner-answer record | After `:101` | Record both answers without modifying any byte of the pinned `DC4` slice. |
+| Decision sequencing | `:242, 246, 257` | Close D5 and D6, remove the owner-answer wait, preserve the answered shared-row fallback and the removal of the PS-D1 scheduling cycle. |
+| Site sign-in and waiting-page eligibility | `:287, 509` | Make the passkey-session requirement explicit without changing Pages admission or workspace authority. |
+| h2a OAuth policy | `:623` | Activate D6 A, reject D6 B/C and staged alternatives, preserve the shipped-state findings as historical baseline facts. |
+| Residual OAuth path after Step 2 | `:664, 955` | Retain D6 A on the remaining OAuth MCP path; trunk migration alone does not remove that path. |
+| Pages assurance and WET-2.2 bindings | `:977, 1004` | Confirm D5 A without importing Remote's forced site-login freshness policy or weakening request-bound workstation step-up. |
+| Canonical countersignature and rejected staged-switch alternative | `:1011` | Apply both owner answers, retain the rejected proposal as historical text only, preserve registration ownership, freeze/digest requirements and bilateral conductor confirmation. |
+| Existing Pages v1 release boundary | `:1208` | Remove the obsolete owner-answer wait without changing the independent v1 cutover authorization boundary. |
+| PS-H1 profile and OAuth seam | `:1435` | Require D6 A; remove the unselected resource-side assurance implementation branch. |
+| PS-H3 and G-PS-SESSION | `:1437` | Require D5 A from first exposure; reject preprod staging under B; preserve the later live client-specific test. |
+| PS-P1 and G-PS-PUBLISH | `:1452` | Require D6 A and test passkey authorization, e-mail-link refusal, disabled OAuth refresh and the accepted access-token lifetime. |
+| PS-G1 prerequisites | `:1453` | Require both live client-specific passkey-policy checks before go-live. |
+| PS-P2 countersignature reference | `:1459` | Point to the actual verbatim answer record and its application in section 2.4. |
+| IdP registration GO | `:1589` | Apply both selected policies without changing the existing registration and deployment ownership split. |
+| PS-K1 Track record | `:1598` | Include the newly settled owner decisions. |
+| PS-K8 step (0) | `:1605` | Mark owner-answer collection complete; retain commit freeze, snapshot, metadata receipts, delta review and steps (1)–(4). |
+| Platform and IdP waits | `:1776` | Replace the owner-answer wait with the common operational preprod passkey-readiness dependency. |
+| E0 entry and delay semantics | `:1828` | Require independent IdP readiness evidence before E0 dispatches, without introducing a dependency on downstream implementation lots or redefining an already recorded T0. |
+| Open-decision inventory | `:1986, 1996` | Remove D5 and D6 from outstanding owner decisions; preserve the two unrelated open items of section 11.2. |
+| Verification boundary and next steps | `:2020, 2022, 2052, 2068` | Make r24 the reviewed and countersigned target, preserve the reproducible digest contract and update the execution boundary. |
+| Historical r23 ledger | Section 31, four targeted clarifications | Distinguish the historical unanswered state of r23 from the settled state of r24 without rewriting r23's findings or closures. |
+
+### 32.3 Operational gate and implementation consequences
+
+[JUGEMENT] Both selected options share the preprod IdP prod-data seed dependency, also shared with `RM-Q` preprod. This dependency is a mandatory operational gate on `E0`, not a design open point, additional owner decision or `PS-K8` countersignature criterion.
+
+The `sentropic` conductor / IdP owner records the seed confirmation, identifies the provider of approved synced passkey test accounts and proves working passkey authentication against the existing preprod IdP before `E0` dispatches. This check does not depend on `PS-D1`, `PS-H3` or `PS-P1` having completed. The full client-specific `G-PS-SESSION` and `G-PS-PUBLISH` checks remain mandatory before `PS-G1`.
+
+If readiness is not proved, `E0` and dependent milestones wait. No e-mail-link fallback or post-go-live client flip is authorized. An already recorded `T0` remains the actual countersignature date.
+
+As an enforcement consequence of D6 A, previously issued refresh grants must not provide a surviving renewal path, and pre-policy access tokens lacking the required assurance must not remain usable when Pages MCP exposure begins. These are acceptance requirements, not additional owner decisions. Any inability to enforce them blocks exposure rather than authorizing an Option B or C fallback.
+
+D6's OAuth refresh restriction does not modify the proof-of-possession workstation refresh of `WET-2.2 clause 25`. D5's existing-passkey-session acceptance does not modify the request-bound fresh 2FA of `WET-2.2 clause 12`.
+
+### 32.4 Reproducible digest contract for this revision
+
+[JUGEMENT] The canonical digest path remains the repository-relative `spec/SPEC_EVOL_PAGES_TRI_FRAMEWORK_DEMO.md` on branch `docs/pages-spec-wet22-r17`.
+
+The design revision lane commits nothing. Strictly after the final byte of this section is written, the full-file UTF-8 LF SHA-256 is computed twice by `sha256sum spec/SPEC_EVOL_PAGES_TRI_FRAMEWORK_DEMO.md` from the root of the branch checkout, excluding nothing, with zero CR bytes and a single trailing LF.
+
+Both runs, the line and byte counts and the change map are recorded externally in `.tmp/pages-r21/DONE-r24`. The digest is never embedded in this specification.
+
+The conductor subsequently freezes revision 24 by committing the exact reviewed bytes. Two runs of `git show <revision-24 commit>:spec/SPEC_EVOL_PAGES_TRI_FRAMEWORK_DEMO.md | sha256sum` must equal the digest recorded in `.tmp/pages-r21/DONE-r24`.
+
+The conductor produces the byte-identical committed snapshot `.tmp/rv/pages.r24.snapshot.md` and the external metadata receipts `.tmp/rv/pages-r24.md` and `.tmp/rv/pages-r24.done`, as required by section 7.4 `PS-K8`. The receipts are not copies of the specification.
+
+The independent read-only delta review covers section 2.4, the new verbatim answer block in section 1, the D5/D6 changes, every line changed by the 6 December 2026 shared-row fallback answer, any recorded identity-topology preflight finding, the frozen revision-24 digest and the unchanged Remote r17 digests.
+
+Before countersigning, `PS-K8` verifies byte-for-byte identity with the reviewed snapshot, equality of the two-run digest with both metadata receipts and Track, and completes all four existing countersignature checks. Verdict `APPROVE` / `SOLID` on revision 24 is required; approval of revision 23 does not substitute for it.
+
+### 32.5 What did not change
+
+[JUGEMENT] All thirty-four lot identifiers, all existing gate tokens, all own effort sums (`706–1,081` agent-hours + `60` provision = `766–1,141`), critical-chain durations (`164–250` h Step 1, `72–110` h Step 2), nominal milestone windows relative to `T0`, seven Pages `WET-2.2` instance values, `tenantId = sentropic`, both Remote r17 digest pins, the single-primary-owner split and every unrelated settled owner decision are preserved.
+
+No additional build lot or effort estimate is introduced. Operational waits remain outside agent build-session estimates.
+
+The original `DC4` slice (`PG23:82-101`) must remain byte-identical to `.tmp/rv/DEUX-CHOIX-FINAL-r4.md` (SHA-256 `0bc64e7a5907b7aadcc2932bc951dbcf94c081d8f84e4f1740e48d2c8839496c`). The answer record is inserted after, never inside, that slice.
+
+Historical sections 13–30 remain byte-identical. Their descriptions of earlier unanswered decisions, recommendations and anticipated post-answer revisions are historical records, not live requirements. Section 31 is modified only to clarify that distinction.
+
+The section 4.3 `OWNER-QUESTION` remains answered and closed. Neither `PS-O15` nor `PS-O17` changes disposition.
+
+This design revision authorizes no product-code edit, commit, branch creation, Track mutation, publication, DNS change or cluster act.
