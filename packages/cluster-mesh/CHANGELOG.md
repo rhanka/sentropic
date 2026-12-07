@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.5
+
+- Accept `@sentropic/auth-hono` `^0.19.0` in the peer dependency range (the
+  `site-login` subpath with request-bound step-up). Peer-range-only change; no
+  source or API change. Bumped so the publishable-manifest guard does not
+  reject the changed manifest at the already-published `0.29.4`.
+- Admit `@sentropic/auth-hono@0.19.0` in the runtime catalog (`AUTH_HONO_RANGE` `>=0.15.0 <0.20.0`).
+
 ## 0.29.4
 
 - Session turns: `sessions/turn` opens a turn whose deadline comes from the
