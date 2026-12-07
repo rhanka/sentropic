@@ -32,11 +32,16 @@ the ordinary preprod sync bundle owns no cross-namespace RBAC.
    ["idp-registration-<owner-id>"]` — bound to that app's existing CI identity
    in its own namespace. These per-app manifests are deployment-specific and
    stay outside this public repository.
-4. Maintain the platform-owned `registration-authority` ConfigMap
-   (`authority.json`: schema version, expected registration names/owners and
-   the exact authorized client pairs per owner). It lives in the deployment
-   environment, never in this repository. The collector verifies every
-   submitted registration against it and aborts the run on any mismatch.
+4. Maintain the platform-owned `registration-authority` ConfigMap in the
+   registrations namespace, key `client-map-authority.csv` with the exact
+   header `owner_id,prod_client_id,preprod_client_id` — one row per exact
+   authorized (owner, prod client, preprod target) triple. The authority is
+   platform-written and lives in the deployment environment, never in this
+   repository; any addition to it needs an owner GO. The collector reads it
+   (it is excluded from the registration selector) and fails the whole
+   collection closed with `registration_unauthorized` on a missing or invalid
+   authority, an unknown owner, or any registration row outside the authority —
+   no partial client map is ever produced.
 5. Bootstrap acceptance must verify effective permissions, including any
    pre-existing broader RoleBindings or ClusterRoleBindings: each app can
    update only its own registration and cannot touch another registration, the
@@ -51,8 +56,9 @@ padding. Prod IDs and preprod targets are unique across **all** sources
 (identical duplicate rows are errors). Limits: 64 registrations, 1,024 map
 rows, 32 KiB per source, 512 KiB combined. Violations fail the sync run closed
 with typed errors (`registration_source_invalid`, `client_map_invalid`,
-`client_map_duplicate`, `registration_limit_exceeded`,
-`registration_source_unavailable`, `registration_integrity_failed`).
+`client_map_duplicate`, `registration_unauthorized`,
+`registration_limit_exceeded`, `registration_source_unavailable`,
+`registration_integrity_failed`).
 
 A header-only map is a valid empty state: the sync succeeds with zero consent
 mutations. An absent source or failed discovery is never read as an empty map.

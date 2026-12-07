@@ -15,6 +15,12 @@ export const VERSION_ANNOTATION = 'sentropic.io/registration-version';
 export const REGISTRATION_VERSION = '1';
 export const CLIENT_MAP_KEY = 'client-map.csv';
 export const CLIENT_MAP_HEADER = 'prod_client_id,preprod_client_id';
+// Platform-owned authorization policy (design §2.2, scoped to the client map):
+// one ConfigMap in the registrations namespace, excluded from the registration
+// selector, carrying one exact owner/prod/preprod triple per authorized row.
+export const AUTHORITY_CONFIGMAP = 'registration-authority';
+export const AUTHORITY_KEY = 'client-map-authority.csv';
+export const AUTHORITY_HEADER = 'owner_id,prod_client_id,preprod_client_id';
 export const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const REGISTRATION_NAME_PATTERN = /^idp-registration-([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/;
 export const KUBE_ROOT_CA = 'kube-root-ca.crt';
@@ -65,6 +71,48 @@ export function parseClientMapCsv(text) {
     rows.push({ prod: fields[0], preprod: fields[1] });
   }
   return rows;
+}
+
+// Parses the platform-owned authority CSV. Same encoding rules as a client
+// map; the header is exactly owner_id,prod_client_id,preprod_client_id and
+// duplicate triples are invalid. Any violation is `registration_unauthorized`:
+// the authority is platform-written, so a malformed one must fail closed.
+export function parseAuthorityCsv(text) {
+  if (typeof text !== 'string' || text.length === 0) throw new RegistrationError('registration_unauthorized', 'authority key missing or empty');
+  if (text.charCodeAt(0) === 0xFEFF) throw new RegistrationError('registration_unauthorized', 'BOM rejected');
+  if (text.includes('"')) throw new RegistrationError('registration_unauthorized', 'quoting rejected');
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  if (lines.length === 0) throw new RegistrationError('registration_unauthorized', 'missing header');
+  const rows = new Set(); const owners = new Set();
+  for (const [index, rawLine] of lines.entries()) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (index === 0) {
+      if (line !== AUTHORITY_HEADER) throw new RegistrationError('registration_unauthorized', 'authority header must be exactly owner_id,prod_client_id,preprod_client_id');
+      continue;
+    }
+    if (line === '') throw new RegistrationError('registration_unauthorized', 'blank authority row');
+    const fields = line.split(',');
+    if (fields.length !== 3 || !CLIENT_ID_PATTERN.test(fields[0]) || !CLIENT_ID_PATTERN.test(fields[1]) || !CLIENT_ID_PATTERN.test(fields[2]))
+      throw new RegistrationError('registration_unauthorized', 'authority row must be three valid identifiers');
+    const triple = fields.join(',');
+    if (rows.has(triple)) throw new RegistrationError('registration_unauthorized', 'duplicate authority row');
+    rows.add(triple); owners.add(fields[0]);
+  }
+  return { rows, owners };
+}
+
+// Authorizes every registration row against the platform authority: the owner
+// (from the registration annotation) must be listed and each (owner, prod,
+// preprod) triple must match an authority row exactly. Any mismatch is
+// `registration_unauthorized` and fails the whole collection — no partial map.
+export function authorizeClientMaps(entries, authority) {
+  for (const entry of entries) {
+    if (!authority.owners.has(entry.owner)) throw new RegistrationError('registration_unauthorized', 'registration owner is not authorized');
+    for (const row of entry.rows)
+      if (!authority.rows.has(`${entry.owner},${row.prod},${row.preprod}`))
+        throw new RegistrationError('registration_unauthorized', 'registration row is outside the platform authority');
+  }
 }
 
 // Aggregates validated per-source entries into the canonical row set. Sources

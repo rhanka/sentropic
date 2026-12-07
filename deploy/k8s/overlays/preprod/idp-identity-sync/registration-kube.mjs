@@ -43,8 +43,8 @@ export async function collectPages(fetchPage, { deadline = Date.now() + COLLECT_
   }
 }
 
-const httpsGet = ({ host, port, token, ca }, path, timeoutMs) => new Promise((resolve, reject) => {
-  const req = https.request({ host, port, path, method: 'GET', ca, timeout: timeoutMs, headers: { authorization: `Bearer ${token}`, accept: 'application/json' } }, res => {
+const httpsGet = ({ host, port, token, ca, signal }, path, timeoutMs) => new Promise((resolve, reject) => {
+  const req = https.request({ host, port, path, method: 'GET', ca, timeout: timeoutMs, signal, headers: { authorization: `Bearer ${token}`, accept: 'application/json' } }, res => {
     const chunks = []; let size = 0;
     res.on('data', chunk => {
       size += chunk.length;
@@ -58,14 +58,35 @@ const httpsGet = ({ host, port, token, ca }, path, timeoutMs) => new Promise((re
   req.end();
 });
 
-export async function listConfigMaps({ namespace = REGISTRATION_NAMESPACE, host = process.env.KUBERNETES_SERVICE_HOST || 'kubernetes.default.svc', port = process.env.KUBERNETES_SERVICE_PORT || '443', tokenPath = process.env.REGISTRATION_TOKEN_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/token', caPath = process.env.REGISTRATION_CA_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt', request = httpsGet } = {}) {
-  let token; let ca;
-  try { token = readFileSync(tokenPath, 'utf8').trim(); ca = readFileSync(caPath); }
+const readCredentials = (tokenPath, caPath) => {
+  try { return { token: readFileSync(tokenPath, 'utf8').trim(), ca: readFileSync(caPath) }; }
   catch { throw new RegistrationError('registration_source_unavailable', 'projected API credentials unavailable'); }
+};
+
+export async function listConfigMaps({ namespace = REGISTRATION_NAMESPACE, host = process.env.KUBERNETES_SERVICE_HOST || 'kubernetes.default.svc', port = process.env.KUBERNETES_SERVICE_PORT || '443', tokenPath = process.env.REGISTRATION_TOKEN_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/token', caPath = process.env.REGISTRATION_CA_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt', signal, deadline = Date.now() + COLLECT_DEADLINE_MS, request = httpsGet } = {}) {
+  const { token, ca } = readCredentials(tokenPath, caPath);
   const fetchPage = async continueToken => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new RegistrationError('registration_source_unavailable', 'collection deadline exceeded');
     const query = `limit=${PAGE_LIMIT}&labelSelector=${encodeURIComponent(LABEL_SELECTOR)}${continueToken ? `&continue=${encodeURIComponent(continueToken)}` : ''}`;
-    try { return await request({ host, port, token, ca }, `/api/v1/namespaces/${encodeURIComponent(namespace)}/configmaps?${query}`, REQUEST_TIMEOUT_MS); }
+    try { return await request({ host, port, token, ca, signal }, `/api/v1/namespaces/${encodeURIComponent(namespace)}/configmaps?${query}`, Math.min(REQUEST_TIMEOUT_MS, remaining)); }
     catch { throw new RegistrationError('registration_source_unavailable', 'kubernetes API request failed'); }
   };
-  return collectPages(fetchPage);
+  return collectPages(fetchPage, { deadline });
+}
+
+// Reads ONE named ConfigMap (the platform-owned authority) in the registrations
+// namespace. A 404 resolves null; every other failure is
+// `registration_source_unavailable`.
+export async function getConfigMap({ name, namespace = REGISTRATION_NAMESPACE, host = process.env.KUBERNETES_SERVICE_HOST || 'kubernetes.default.svc', port = process.env.KUBERNETES_SERVICE_PORT || '443', tokenPath = process.env.REGISTRATION_TOKEN_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/token', caPath = process.env.REGISTRATION_CA_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt', signal, deadline = Date.now() + COLLECT_DEADLINE_MS, request = httpsGet } = {}) {
+  const { token, ca } = readCredentials(tokenPath, caPath);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new RegistrationError('registration_source_unavailable', 'collection deadline exceeded');
+  const path = `/api/v1/namespaces/${encodeURIComponent(namespace)}/configmaps/${encodeURIComponent(name)}`;
+  let page;
+  try { page = await request({ host, port, token, ca, signal }, path, Math.min(REQUEST_TIMEOUT_MS, remaining)); }
+  catch { throw new RegistrationError('registration_source_unavailable', 'kubernetes API request failed'); }
+  if (page.status === 404) return null;
+  if (page.status !== 200) throw new RegistrationError('registration_source_unavailable', `configmap get status ${page.status}`);
+  try { return JSON.parse(page.body); } catch { throw new RegistrationError('registration_source_unavailable', 'malformed API response'); }
 }
