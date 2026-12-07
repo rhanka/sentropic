@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkBundle, postgresImage, s5cmdImage } from './bundle-checks.mjs';
+import { checkBundle, checkProdRunnerMatchesServingApi, postgresImage, prodApiImage, s5cmdImage } from './bundle-checks.mjs';
 import { runTests } from './run.selftest.mjs';
 import { workflowTests } from './workflow.selftest.mjs';
 import { sessionPreflightTests } from './session-preflight.selftest.mjs';
@@ -107,6 +107,18 @@ for (const tier of ['prod', 'preprod']) {
     const name = bundles[tier].find(o => o.kind === 'CronJob').metadata.name;
     changed.find(o => o.kind === 'CronJob' && o.metadata.name === name).spec.suspend = false;
     assert.throws(() => assertParentSyncObjects(changed, bundles[tier], images));
+  });
+  if (tier === 'prod') check('prod export runner uses the prod serving API image', () => {
+    const runner = bundles[tier].find(o => o.kind === 'CronJob')
+      .spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'export-replica').image;
+    assert.equal(runner, prodApiImage, 'export runner must use the prod serving API digest');
+    checkProdRunnerMatchesServingApi(parent, runner);
+  });
+  if (tier === 'prod') check('prod export runner drift from the serving API image fails', () => {
+    const changed = structuredClone(parent);
+    changed.find(o => o.kind === 'Deployment' && o.metadata.name === 'api')
+      .spec.template.spec.containers[0].image = `ghcr.io/rhanka/sentropic-api@sha256:${'b'.repeat(64)}`;
+    assert.throws(() => checkProdRunnerMatchesServingApi(changed, prodApiImage));
   });
   if (tier === 'preprod') check('preprod parent parity rejects an undeclared replica image', () => {
     const changed = structuredClone(parent);

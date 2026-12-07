@@ -4,10 +4,21 @@ export const s5cmdImage = 'peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6
 // The registration collector reuses the sync's pinned Node 24 image (no new image).
 export const nodeImage = 'node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6';
 // Two-phase G7 bundle (a4-cm-gaps-r2 §9.2): the CM replica runners execute from the
-// api image. Prod preserves the serving API digest; preprod follows its parent
-// overlay pin. Bind the exact reference to the two runner containers only.
+// api image. Prod uses the serving API digest (the frozen G7 pin lacks the
+// replica runners); preprod follows its parent overlay pin. Bind the exact
+// reference to the two runner containers only.
 export const apiImage = 'ghcr.io/rhanka/sentropic-api:main';
-const prodApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:4bfa71ce7e231a9ed752e4aaceb23129a3399540af4720e32e76782c3f798c05';
+export const prodApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
+// Anti-drift: the prod export runner must be the image the prod API serves.
+// Callers pass the already-loaded `${tier}-parent.yaml` objects so no new
+// plumbing is needed; the api Deployment pin in the rendered parent is the source.
+export function checkProdRunnerMatchesServingApi(parentObjects, runnerImage = prodApiImage) {
+  const api = parentObjects.find(o => o.kind === 'Deployment' && o.metadata.name === 'api');
+  assert(api, 'prod parent must expose the api Deployment');
+  const serving = api.spec.template.spec.containers[0].image;
+  assert.equal(serving, prodApiImage, 'prodApiImage must match the prod serving API pin');
+  assert.equal(runnerImage, serving, 'export runner must use the prod serving API image');
+}
 const runnerContainers = ['export-replica', 'replica-sync'];
 export const envValue = (container, name) => container.env.find(e => e.name === name)?.value;
 export function checkBundle(objects, tier) {
