@@ -163,17 +163,26 @@ cp /sql/client-map.csv map.original
 mv /sql/client-map.csv map.absent
 reject_wrapper sql_error
 mv map.absent /sql/client-map.csv
-for mode in missing duplicate shared_target empty zero_bytes; do
+for mode in missing duplicate shared_target zero_bytes; do
   cp "$map" /sql/client-map.csv
   case "$mode" in
     missing) sed 's/fixture-alpha-preprod/missing-client/' "$map" > /sql/client-map.csv ;;
     duplicate) tail -n 1 "$map" >> /sql/client-map.csv ;;
     shared_target) printf 'other-prod-client,fixture-alpha-preprod\n' >> /sql/client-map.csv ;;
-    empty) head -n 1 "$map" > /sql/client-map.csv ;;
     zero_bytes) : > /sql/client-map.csv ;;
   esac
   reject_wrapper consent_client_missing
 done
+# A header-only collected map is a valid empty state (design §5.1): the identity
+# sync succeeds with zero consent mutations.
+cp "$map" /sql/client-map.csv
+head -n 1 "$map" > /sql/client-map.csv
+wrapper
+grep -Fq '"outcome":"rolled_back"' /dev/termination-log
+grep -Fq '"consents_upserted":0' /dev/termination-log
+grep -Fq '"consents_removed":0' /dev/termination-log
+unchanged
+echo 'PASS: header-only client map is a valid zero-consent state'
 mv map.original /sql/client-map.csv
 sql -d preprod -c "CREATE FUNCTION test_consent_tamper() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN NEW.scopes := ARRAY['unexpected']; RETURN NEW; END \$\$; CREATE TRIGGER test_consent_tamper BEFORE INSERT OR UPDATE ON oauth_consents FOR EACH ROW EXECUTE FUNCTION test_consent_tamper();"
 reject_wrapper consent_postcondition_failed
