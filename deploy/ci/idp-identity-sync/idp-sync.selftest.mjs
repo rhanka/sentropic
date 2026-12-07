@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkBundle, checkProdRunnerMatchesServingApi, postgresImage, prodApiImage, s5cmdImage } from './bundle-checks.mjs';
+import { checkBundle, checkProdRunnerMatchesServingApi, checkS5cmdArgv, postgresImage, prodApiImage, s5cmdImage } from './bundle-checks.mjs';
+import { render } from './run-core.mjs';
 import { runTests } from './run.selftest.mjs';
 import { workflowTests } from './workflow.selftest.mjs';
 import { sessionPreflightTests } from './session-preflight.selftest.mjs';
@@ -305,7 +306,7 @@ for (const tier of ['prod', 'preprod']) {
   });
 }
 check('pipeline Node and shell sources pass syntax checks', () => {
-  const sources = [...filesUnder('deploy/ci/idp-identity-sync'), ...filesUnder('deploy/k8s/overlays/preprod/idp-identity-sync')];
+  const sources = [...filesUnder('deploy/ci/idp-identity-sync'), ...filesUnder('deploy/k8s/overlays/preprod/idp-identity-sync'), ...filesUnder('deploy/k8s/overlays/prod/idp-identity-sync')];
   for (const file of sources.filter(file => /\.(mjs|sh)$/.test(file))) {
     const result = file.endsWith('.mjs') ? spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' })
       : spawnSync('sh', ['-n', file], { encoding: 'utf8' });
@@ -372,6 +373,32 @@ check('one-off import template mirrors the CronJob pointer fetch', () => {
   const pod = bundles.preprod.find(o => o.kind === 'CronJob').spec.jobTemplate.spec.template.spec;
   const template = load('deploy/ci/idp-identity-sync/import-job.tmpl.yaml')[0].spec.template.spec;
   assert.deepEqual(template.initContainers.filter(c => names.includes(c.name)), pod.initContainers.filter(c => names.includes(c.name)));
+});
+const renderedTemplatePod = () => {
+  const values = { JOB_NAME: 'sentropic-idp-sync-1-1', DRY_RUN: '0', MAX_SNAPSHOT_AGE_S: '3600', ALLOWED_CLIENTS: '' };
+  const [job] = parseAllDocuments(render(readFileSync('deploy/ci/idp-identity-sync/import-job.tmpl.yaml', 'utf8'), values)).map(doc => { assert.deepEqual(doc.errors, []); return doc.toJS(); });
+  return job.spec.template.spec;
+};
+check('every s5cmd argv in both CronJobs satisfies the v2.2.2 contract', () => {
+  for (const tier of ['prod', 'preprod']) {
+    const pod = bundles[tier].find(o => o.kind === 'CronJob').spec.jobTemplate.spec.template.spec;
+    checkS5cmdArgv([...pod.initContainers, ...pod.containers]);
+  }
+});
+check('one-off import template s5cmd argv satisfies the v2.2.2 contract', () => {
+  const pod = renderedTemplatePod();
+  checkS5cmdArgv([...pod.initContainers, ...pod.containers]);
+});
+check('s5cmd argv check rejects multi-source cp, multi-file run and undefined env', () => {
+  const pod = renderedTemplatePod();
+  const containers = [...pod.initContainers, ...pod.containers];
+  checkS5cmdArgv(containers);
+  const mutated = overrides => checkS5cmdArgv(containers.map(c => overrides[c.name] ?? c));
+  const fetchPointer = pod.initContainers.find(c => c.name === 'fetch-pointer');
+  assert.throws(() => mutated({ 'fetch-pointer': { ...fetchPointer, args: [...fetchPointer.args, '/work/extra'] } }), /exactly one source/);
+  const fetchRun = pod.initContainers.find(c => c.name === 'fetch-run');
+  assert.throws(() => mutated({ 'fetch-run': { ...fetchRun, args: [...fetchRun.args, '/work/extra.s5cmd'] } }), /exactly one command file/);
+  assert.throws(() => mutated({ 'fetch-pointer': { ...fetchPointer, args: fetchPointer.args.map(a => a.replace('$(S3_BUCKET)', '$(MISSING_BUCKET)')) } }), /undefined env/);
 });
 passed += await runTests(load, bundles);
 workflowTests(check, load);
