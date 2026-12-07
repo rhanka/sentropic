@@ -6,6 +6,7 @@
   `site-login` subpath with request-bound step-up). Peer-range-only change; no
   source or API change. Bumped so the publishable-manifest guard does not
   reject the changed manifest at the already-published `0.29.4`.
+- Admit `@sentropic/auth-hono@0.19.0` in the runtime catalog (`AUTH_HONO_RANGE` `>=0.15.0 <0.20.0`).
 
 ## 0.29.4
 
