@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 export const postgresImage = 'postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24';
 export const s5cmdImage = 'peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a';
+// The registration collector reuses the sync's pinned Node 24 image (no new image).
+export const nodeImage = 'node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6';
 // Two-phase G7 bundle (a4-cm-gaps-r2 §9.2): the CM replica runners execute from the
 // api image. Prod preserves the serving API digest; preprod follows its parent
 // overlay pin. Bind the exact reference to the two runner containers only.
@@ -32,8 +34,9 @@ export function checkBundle(objects, tier) {
   assert(volumes.length); for (const v of volumes) { assert.equal(v.emptyDir.medium, 'Memory'); assert(v.emptyDir.sizeLimit); }
   const containers = [...pod.initContainers, ...pod.containers];
   for (const c of containers) {
-    assert([postgresImage, s5cmdImage, runnerImage].includes(c.image), 'image must match the approved pinned images');
+    assert([postgresImage, s5cmdImage, runnerImage, nodeImage].includes(c.image), 'image must match the approved pinned images');
     if (c.image === runnerImage) assert(runnerContainers.includes(c.name), 'api image is reserved for the CM replica runners');
+    if (c.image === nodeImage) assert.equal(c.name, 'collect-registration', 'node image is reserved for the registration collector');
     assert.equal(c.securityContext.allowPrivilegeEscalation, false); assert.deepEqual(c.securityContext.capabilities.drop, ['ALL']);
     for (const budget of ['requests', 'limits']) for (const resource of ['cpu', 'memory']) assert(c.resources[budget][resource]);
     assert(!c.envFrom, 'explicit env only');
@@ -76,9 +79,29 @@ export function checkBundle(objects, tier) {
     assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: role.metadata.name, namespace }]);
   } else {
     assert(!objects.some(o => ['Role', 'RoleBinding'].includes(o.kind) || o.kind === 'ServiceAccount' && o.metadata.name !== sa), 'no preprod trigger delegation yet');
-    assert.deepEqual(pod.initContainers.map(c => c.name), ['pre-sync-dump', 'pre-sync-upload', 'fetch-relay', 'replica-sync']);
+    assert.deepEqual(pod.initContainers.map(c => c.name), ['collect-registration', 'pre-sync-dump', 'pre-sync-upload', 'fetch-relay', 'replica-sync']);
     assert.deepEqual(pod.containers.map(c => c.name), ['import-preprod']);
+    // The collector runs first, before any database backup or replica execution.
+    const collector = pod.initContainers[0];
+    assert.equal(collector.image, nodeImage);
+    assert.deepEqual(collector.command, ['node', '/sql/registration-collector.mjs']);
+    assert(!collector.env.some(e => e.name === 'REGISTRATION_NAMESPACE'), 'the registrations namespace is fixed in code, not env');
+    assert.equal(envValue(collector, 'REGISTRATION_DIR'), '/registration');
+    const collectorMounts = Object.fromEntries(collector.volumeMounts.map(m => [m.name, m]));
+    assert.equal(collectorMounts.registration.mountPath, '/registration');
+    assert.notEqual(collectorMounts.registration.readOnly, true, 'the collector writes the snapshot');
+    assert.equal(collectorMounts.sql.readOnly, true);
+    assert.equal(collectorMounts['api-token'].mountPath, '/var/run/secrets/kubernetes.io/serviceaccount');
+    assert.equal(collectorMounts['api-token'].readOnly, true);
+    const tokenVolume = pod.volumes.find(v => v.name === 'api-token');
+    assert(tokenVolume.projected.sources.some(s => s.serviceAccountToken?.path === 'token' && Number(s.serviceAccountToken.expirationSeconds) > 0), 'projected short-lived SA token');
+    assert(tokenVolume.projected.sources.some(s => s.configMap?.name === 'kube-root-ca.crt'), 'projected cluster CA');
+    const regVolume = pod.volumes.find(v => v.name === 'registration');
+    assert.equal(regVolume.emptyDir.medium, 'Memory'); assert.equal(regVolume.emptyDir.sizeLimit, '8Mi');
+    for (const c of [...pod.initContainers, ...pod.containers]) if (c.name !== 'collect-registration')
+      assert(!c.volumeMounts?.some(m => m.name === 'api-token'), 'API token is mounted exclusively into the collector');
     const importer = pod.containers[0];
+    assert.equal(Object.fromEntries(importer.volumeMounts.map(m => [m.name, m])).registration.readOnly, true, 'read-only registration mount in the SQL importer');
     assert.equal(envValue(importer, 'DRY_RUN'), '1');
     assert(!importer.env.some(e => e.name === 'ALLOWED_REKEY'), 'no rekey allowlist in the two-phase sync');
     assert.equal(envValue(importer, 'ALLOWED_CLIENTS'), '');
@@ -86,11 +109,12 @@ export function checkBundle(objects, tier) {
       { name: 'immo-mcp-workload', key: 'IMMO_MCP_WORKLOAD_CLIENT_SECRET', optional: true });
     assert.equal(envValue(importer, 'MAX_SNAPSHOT_AGE_S'), '7200');
     assert.deepEqual(importer.command, ['sh', '/sql/import-preprod.sh']);
-    assert(pod.initContainers[0].args[0].includes('pg_dump -Fc'));
-    assert(pod.initContainers[0].args[0].includes('pre-idp-sync/%s.dump'));
-    assert(pod.initContainers[1].args.includes('run')); assert(pod.initContainers[1].args.includes('/work/rb/upload.s5cmd'));
-    assert(pod.initContainers[2].args.includes('s3://$(S3_BUCKET)/idp-identity/latest/*'));
-    const replicaSync = pod.initContainers[3];
+    const initByName = name => pod.initContainers.find(c => c.name === name);
+    assert(initByName('pre-sync-dump').args[0].includes('pg_dump -Fc'));
+    assert(initByName('pre-sync-dump').args[0].includes('pre-idp-sync/%s.dump'));
+    assert(initByName('pre-sync-upload').args.includes('run')); assert(initByName('pre-sync-upload').args.includes('/work/rb/upload.s5cmd'));
+    assert(initByName('fetch-relay').args.includes('s3://$(S3_BUCKET)/idp-identity/latest/*'));
+    const replicaSync = pod.initContainers[4];
     assert.equal(replicaSync.image, apiImage);
     assert(replicaSync.command.join(' ').includes('node /workspace/api/dist/scripts/identity-replica-sync.js'), 'runner entrypoint');
     assert(replicaSync.command.join(' ').includes('/work/cm-sync.log'), 'phase-1 log feeds the phase-2 shell');
@@ -98,11 +122,17 @@ export function checkBundle(objects, tier) {
     assert.equal(envValue(replicaSync, 'MAX_SNAPSHOT_AGE_S'), '7200');
     assert(replicaSync.env.some(e => e.name === 'CM_IDENTITY_DELETION_BUDGETS_JSON' && e.valueFrom?.secretKeyRef?.name === 'sentropic-identity-budgets'), 'runner budgets');
     const cm = get('ConfigMap', 'sentropic-idp-identity-sync-sql');
-    assert.equal(cm.data['client-map.csv'], 'prod_client_id,preprod_client_id\nradar-immobilier,radar-immobilier-preprod\n');
+    assert(!Object.hasOwn(cm.data, 'client-map.csv'), 'no static client map in the SQL bundle');
+    for (const mod of ['registration-collector.mjs', 'registration-kube.mjs', 'registration-validation.mjs', 'registration-snapshot.mjs', 'registration-verify.sh'])
+      assert(Object.hasOwn(cm.data, mod), `collector module ${mod} ships in the SQL bundle`);
     const hosts = cm.data['host-map.csv'].trim().split('\n').slice(1).map(row => row.split(','));
     assert.equal(new Set(hosts.map(row => row[0])).size, hosts.length);
     for (const [prodHost, preprodHost] of hosts) assert.equal(preprodHost, `preprod.${prodHost}`);
     assert(cm.data['client-policy.sql'].includes("FROM 'clients.csv'"));
+    assert(cm.data['import-preprod.sql'].includes("/registration/client-map.csv"), 'the importer reads the collected registration snapshot');
+    assert(!cm.data['import-preprod.sql'].includes('/sql/client-map.csv'), 'no static client-map path remains');
+    assert(cm.data['import-preprod.sh'].includes('registration-verify.sh'), 'the importer verifies the snapshot before SQL');
+    assert(cm.data['import-preprod.sh'].includes('registration_integrity_failed'));
     assert(cm.data['import-preprod.sql'].includes('\\i /sql/client-postcondition.sql'));
     assert(cm.data['import-preprod.sql'].includes('register-workload.sql'));
     for (const command of ['sha256sum -c SHA256SUMS', 'MAX_SNAPSHOT_AGE_S', 'expected_accounts', 'expected_consents', '/dev/termination-log']) assert(cm.data['import-preprod.sh'].includes(command));
