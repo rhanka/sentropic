@@ -319,3 +319,34 @@ snapshot tampering. Missing or duplicate map entries, unexpected files and
 checksum tampering fail closed; a header-only collected map syncs with zero
 consent mutations. Selftests also check Node and shell syntax. No Python or
 cluster access is used.
+
+### Runner-image rule
+
+The prod export runner (`export-replica`) uses the prod serving API digest,
+the same image the prod `api` Deployment serves. Never pin it to a frozen
+image: the frozen G7 pin lacks the replica runners
+(`identity-replica-export.js`), so the export exits `MODULE_NOT_FOUND`.
+The selftests tie the runner to the rendered parent's `api` Deployment pin,
+so the runner cannot drift to an image the prod API does not serve.
+
+After every prod API digest change (prod deploys are owner-approved manual
+acts), the operator asks the platform to re-apply
+`sentropic/sentropic-idp-identity-export`. Under the admission policy only
+the platform admin may change that CronJob. The platform renders it at the
+main SHA, checks that the diff is limited to the expected image, applies it
+as admin with the `suspend` state unchanged, and sends a receipt. Continuous
+deployment never touches the prod CronJob.
+
+When the prod deploy carries an identity schema migration, the re-apply
+belongs to the same deploy window, so no export runs between the two.
+
+CI pairing: a PR that moves the `overlays/prod` API pin without moving the
+export runner image fails the selftests. A prod pin move must update together
+`overlays/prod` (kustomization), the export `cronjob.yaml`,
+`bundle-checks.mjs` `prodApiImage`, and the artifact-content
+`bundle.selftest.mjs` prod pins.
+
+Detection limits: there is no automated live-vs-main drift check. The only
+backstop is the platform job-failure watch. An export that breaks (for
+example on a schema mismatch) ends as a Failed Job and is reported. A silent
+lag that still exports successfully is not detected.
