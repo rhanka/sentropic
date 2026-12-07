@@ -26,6 +26,10 @@ export async function collectPages(fetchPage, { deadline = Date.now() + COLLECT_
     const page = await fetchPage(continueToken);
     if (page.status === 410) {
       if (++restarts > maxRestarts) throw new RegistrationError('registration_source_unavailable', 'pagination restart bound exceeded');
+      // Restart discovery from scratch: items and bytes collected so far belong
+      // to the expired snapshot and must be discarded, never mixed with the
+      // restarted listing.
+      items.length = 0; bytes = 0;
       continueToken = undefined; continue;
     }
     if (page.status !== 200) throw new RegistrationError('registration_source_unavailable', `configmap list status ${page.status}`);
