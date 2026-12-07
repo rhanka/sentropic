@@ -18,8 +18,27 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: { type: RuntimeDefault } }
       volumes:
         - { name: work, emptyDir: { medium: Memory, sizeLimit: 64Mi } }
+        - { name: registration, emptyDir: { medium: Memory, sizeLimit: 8Mi } }
         - { name: sql, configMap: { name: sentropic-idp-identity-sync-sql } }
+        # Short-lived API token and cluster CA, projected into the collector
+        # only: automountServiceAccountToken stays false for every container.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
       initContainers:
+        - name: collect-registration
+          image: node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+          command: ["node", "/sql/registration-collector.mjs"]
+          env:
+            - { name: REGISTRATION_DIR, value: /registration }
+          volumeMounts:
+            - { name: sql, mountPath: /sql, readOnly: true }
+            - { name: registration, mountPath: /registration }
+            - { name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
         - name: pre-sync-dump
           image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
           command: ["sh", "-ec"]
@@ -88,6 +107,6 @@ spec:
             - { name: ALLOWED_CLIENTS, value: "${ALLOWED_CLIENTS}" }
             - { name: IMMO_MCP_WORKLOAD_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: immo-mcp-workload, key: IMMO_MCP_WORKLOAD_CLIENT_SECRET, optional: true } } }
             - { name: MAX_SNAPSHOT_AGE_S, value: "${MAX_SNAPSHOT_AGE_S}" }
-          volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }]
+          volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }, { name: registration, mountPath: /registration, readOnly: true }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { cpu: 200m, memory: 128Mi } }

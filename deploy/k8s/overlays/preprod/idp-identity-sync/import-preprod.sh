@@ -41,6 +41,10 @@ case "${MAX_SNAPSHOT_AGE_S:-}" in ''|*[!0-9]*) fail invalid_age_limit ;; esac
 # CSVs and the snapshot; client/host policies come from the ConfigMap.
 awk 'NF != 2 || $1 !~ /^[a-f0-9]+$/ || length($1) != 64 || ($2 != "identity-replica-batch.json" && $2 != "replica-users.csv" && $2 != "consents.csv" && $2 != "clients.csv" && $2 != "snapshot.csv") {exit 1} {seen[$2]++} END {if (NR != 5 || seen["identity-replica-batch.json"] != 1 || seen["replica-users.csv"] != 1 || seen["consents.csv"] != 1 || seen["clients.csv"] != 1 || seen["snapshot.csv"] != 1) exit 1}' SHA256SUMS 2>/work/manifest-error.log || fail invalid_manifest
 sha256sum -c SHA256SUMS > /work/check.log 2>&1 || fail integrity_failed
+# The registration snapshot is a second, independent integrity domain: exact
+# file set, regular files, checksums and a non-zero header-bearing client map,
+# verified before any SQL runs. A missing source never reads as an empty map.
+sh /sql/registration-verify.sh || fail registration_integrity_failed
 IFS=, read -r snap_ts na nw nc nclients < snapshot.csv || [ -n "$nclients" ] || fail invalid_counts
 cr=$(printf '\r')
 snap_ts=${snap_ts%"$cr"}; na=${na%"$cr"}; nw=${nw%"$cr"}; nc=${nc%"$cr"}; nclients=${nclients%"$cr"}
@@ -65,15 +69,18 @@ psql -XAtq -v ON_ERROR_STOP=1 -v dry_run="$DRY_RUN" \
   -v allowed_clients="${ALLOWED_CLIENTS:-}" \
   > /work/audit.log 2>/work/import-error.log \
   -f /sql/import-preprod.sql || sql_failure
+# Registration audit counts come from the verified snapshot (counts only).
+{ printf 'registration_sources|'; sed -n 's/.*"registration_sources":\([0-9][0-9]*\).*/\1/p' /registration/source-snapshot.json
+  printf 'client_map_rows|'; sed -n 's/.*"client_map_rows":\([0-9][0-9]*\).*/\1/p' /registration/source-snapshot.json; } >> /work/audit.log
 awk -F '|' '
-  /^(synced_accounts|synced_credentials|synced_consents|synced_replica_users|consents_upserted|consents_removed|clients_upserted|clients_removed|clients_skipped_confidential|services_upserted|services_skipped_missing)\|[0-9]+$/ {counts[$1]=$2; next}
+  /^(synced_accounts|synced_credentials|synced_consents|synced_replica_users|consents_upserted|consents_removed|clients_upserted|clients_removed|clients_skipped_confidential|services_upserted|services_skipped_missing|registration_sources|client_map_rows)\|[0-9]+$/ {counts[$1]=$2; next}
   $0 == "COMMITTED" {outcome="committed"}
   $0 == "DRY RUN: rolled back" {outcome="rolled_back"}
   END {
-    split("synced_accounts synced_credentials synced_consents synced_replica_users consents_upserted consents_removed clients_upserted clients_removed clients_skipped_confidential services_upserted services_skipped_missing", keys, " ")
+    split("synced_accounts synced_credentials synced_consents synced_replica_users consents_upserted consents_removed clients_upserted clients_removed clients_skipped_confidential services_upserted services_skipped_missing registration_sources client_map_rows", keys, " ")
     if (outcome == "") exit 1
     printf "{\"outcome\":\"%s\"", outcome
-    for (i=1; i<=11; i++) {if (!(keys[i] in counts)) exit 1; printf ",\"%s\":%d", keys[i], counts[keys[i]]}
+    for (i=1; i<=13; i++) {if (!(keys[i] in counts)) exit 1; printf ",\"%s\":%d", keys[i], counts[keys[i]]}
     print "}"
   }
 ' /work/cm-sync.log /work/audit.log > /work/audit.json || fail invalid_audit
