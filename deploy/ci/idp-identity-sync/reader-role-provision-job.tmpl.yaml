@@ -1,3 +1,6 @@
+# Tenant(sentropic)-operator standalone Job: run by the tenant operator with the
+# prod app DB Secret and the tenant-generated reader Secret, never by CI.
+# Re-run on every PG reader password rotation.
 apiVersion: batch/v1
 kind: Job
 metadata:

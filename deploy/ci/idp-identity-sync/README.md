@@ -5,116 +5,96 @@ the reviewed users/WebAuthn columns, explicit OAuth consents and allowlisted
 OAuth client configuration. Existing preprod client secrets, unselected clients,
 signing keys and authentication state of users whose IDs do not change stay intact.
 
-## Flow and ownership
+## Flow and ownership (platform-applied)
 
-1. `bundle-prod` applies the prod sync subdirectory, provisions the read-only
-   `idp_identity_reader` role, and proves the trigger's admission restriction.
-2. `run` temporarily unsuspends `sentropic/sentropic-idp-identity-export`.
-   A single repeatable-read snapshot produces CSVs, counts and SHA256SUMS; s5cmd
-   uploads them to `sentropic-idp-identity-relay/idp-identity/latest/` in BHS.
-3. CI waits for the new Job, reads counts from the export init container's
-   termination message through pod status, then always re-suspends the CronJob.
-   The prod trigger cannot create Jobs or read pod logs.
-4. CI switches to the preprod kubeconfig, applies the preprod sync subdirectory
-   from the same checkout, then creates a uniquely named import Job. Bundle
-   application failure stops before Job creation.
-   The Job's first init container (`collect-registration`) discovers and
+GitHub never touches prod: the sync workflow keeps only the cluster-free
+`selftest` job. The platform applies both CronJobs, mints and deposits the
+relay credentials, and is the only identity allowed to change any CronJob field
+once the tightened admission policy is live. The prod export and the preprod
+import then fire natively on their final schedules:
+
+1. The prod export (`sentropic/sentropic-idp-identity-export`, `0 4 * * *`
+   UTC, `suspend: true` as shipped) produces the relay files plus `SHA256SUMS`
+   exactly as before, then publishes atomically: the run files land in
+   `idp-identity/runs/<run_id>/` (the export Job name via `job-name` fieldRef,
+   recorded in `/work/LATEST`) and the `idp-identity/LATEST` pointer is uploaded
+   **last**. A failure before the pointer write leaves the previous complete run
+   addressable.
+2. The preprod import (`sentropic-preprod/sentropic-idp-identity-sync`,
+   `40 4 * * *` UTC, `suspend: true` as shipped) fetches the pointer first
+   (`fetch-pointer`), validates the run id (`^[A-Za-z0-9._-]+$`, fail-closed),
+   then fetches exactly `runs/<run_id>/` (`fetch-run`). It never reads a
+   partially uploaded prefix and never reads the old `latest/` path again.
+   Scheduled semantics are frozen in the manifest: `DRY_RUN="0"` on both the
+   replica-sync init container and the import container, `MAX_SNAPSHOT_AGE_S`
+   `"3600"` on both, empty client allowlist, no rekey allowlist.
+   Checks run before the SQL transaction and the two phases stay in one
+   transaction under the existing advisory lock.
+3. The Job's first init container (`collect-registration`) discovers and
    validates the app registrations in `sentropic-idp-sync-registrations` and
    writes the per-run snapshot to `/registration`. Before downloading the relay,
    the next init containers dump the complete preprod database in custom format
    and upload `pre-idp-sync/<job-name>.dump` using the
    **preprod** `sentropic-pgbackup` Secret's bucket and identity.
-5. The importer checks the relay file manifest and checksums, the registration
-   snapshot manifest (`registration-verify.sh`), snapshot age (default 7200 s),
-   counts and the authorized rekey pairs before completing one SQL transaction.
-   CI reads the import logs and termination JSON, prints only the whitelisted
-   counts/IDs and adds that JSON to the GitHub step summary.
+4. The importer checks the relay file manifest and checksums, the registration
+   snapshot manifest (`registration-verify.sh`), snapshot age (3600 s) and the
+   `LATEST → runs/<run_id>/` binding before completing one SQL transaction.
+   A late or failed export fails closed as a Failed Job (`stale_snapshot`,
+   `integrity_failed`, `invalid_manifest`, …) with `backoffLimit: 0`; the
+   platform job-failure watch picks it up. Exceptional runs (dry-run, reviewed
+   allowlists) use only the one-off [import-job.tmpl.yaml](import-job.tmpl.yaml),
+   applied by the platform or the operator — never by CI, never on a schedule.
 
 Prod writes with the relay writer; preprod reads with a separate read-only relay
 identity. Neither prod database credentials nor the writer enter preprod.
-Both CronJobs are dormant (`*/5`, `suspend: true`, Forbid); the preprod CronJob is
-a future trigger target with frozen `DRY_RUN=1`, empty `ALLOWED_REKEY` and empty `ALLOWED_CLIENTS`.
-This version uses the rendered import Job instead of a preprod trigger SA.
 
 The relay contains personal data. It is dedicated to this tenant, uses TLS and
-AES256 at rest, has no versioning or object lock, and expires `idp-identity/`
-objects after two days. It is a transfer location, not a rollback archive.
+AES256 at rest, has no versioning or object lock. Completed runs expire after
+seven days on prefix `idp-identity/runs/`; `idp-identity/LATEST` is overwritten
+daily. The relay is a transfer location, not a rollback archive.
 
-## Bootstrap before arming (tenant admin + k8s lane)
+## Platform steps P1..P5 (one qualification, joint activation)
 
-These actions are prerequisites for authorized operators; local development tests
-never contact a cluster and do not change GitHub settings.
+P1 — the platform applies [vap-ci-trigger-suspend-only.yaml](vap-ci-trigger-suspend-only.yaml)
+and its Deny binding **before any unsuspend**, as-is: the cluster-admin group
+`system:masters` is exempt. Every non-admin UPDATE that changes any
+spec or metadata field of the prod export CronJob — schedule, jobTemplate,
+`suspend` included — is denied; the `system:masters` group is exempt. Tenant CD
+never applies admission resources.
 
-- The tenant admin applies [rbac-ci-idp-bundle-prod.yaml](rbac-ci-idp-bundle-prod.yaml).
-  This identity can update only the two existing prod Secrets by name, apply the
-  bundle resources, provision the reader Job and impersonate the narrow trigger.
-  Kubernetes `create` rights cannot be name-scoped; keep this kubeconfig confined
-  to the protected bundle environment. It has no admission-policy permissions.
-- Pre-create Opaque prod Secrets `sentropic-idp-relay-writer` and
-  `sentropic-idp-identity-reader`. CD uses `get`/`replace`, never Secret creation.
-  Ensure `sentropic-postgres/POSTGRES_PASSWORD` is the live app-role password.
-- The tenant admin deposits `sentropic-idp-relay-reader` in `sentropic-preprod`,
-  with `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`.
-  Confirm the existing preprod CI identity can apply Jobs and read their status,
-  pods and logs; its PostgreSQL and pgbackup Secrets must be preprod identities.
-  Confirm the backup identity accepts `pre-idp-sync/<job-name>.dump` and that an
-  authorized recovery identity can read those dumps.
-- The k8s lane applies [vap-ci-trigger-suspend-only.yaml](vap-ci-trigger-suspend-only.yaml)
-  and its Deny binding. Tenant CD does **not** apply admission resources.
-  If the impersonated jobTemplate change is admitted, denied only by RBAC, or the
-  suspend flip is denied, bundle CD empties the trigger Role and fails closed.
-- Mint bounded TokenRequest kubeconfigs (maximum 90 days) for bundle and trigger
-  SAs. The trigger SA is created by the dormant bundle; provision its kubeconfig
-  after that SA exists. Record actual expiry, keep material outside git at 0600,
-  and verify the prod apiserver hostname before depositing it in GitHub.
-- Configure environments `sentropic-idp-prod` and `sentropic-idp-run`: required
-  owner reviewers, main-only deployment restrictions and no bypass. Both workflow
-  jobs also enforce `refs/heads/main`. See [CRED_CYCLE.md](CRED_CYCLE.md).
+P2 — credentials, mint and deposit. The platform mints and deposits only the
+two S3 relay identities: writer `sentropic-idp-relay-writer` / `sentropic`
+(Put/Get/List on `idp-identity/*`, no Delete) and reader
+`sentropic-idp-relay-reader` / `sentropic-preprod` (Get/List only), and records
+them in the [governance runbook](../../../docs/runbooks/preprod-cred-governance.md).
+The sentropic tenant generates the PG reader password, deposits Secret
+`sentropic-idp-identity-reader` / `sentropic`, applies the
+`sentropic-idp-reader-role-sql` ConfigMap and runs the standalone
+[reader-role-provision-job.tmpl.yaml](reader-role-provision-job.tmpl.yaml) Job
+to Complete. These tenant steps on the prod IdP database are prod acts: they
+belong to the owner GO for the prod line, not before it.
+Ensure `sentropic-postgres/POSTGRES_PASSWORD` is the live app-role password and
+confirm the backup identity accepts `pre-idp-sync/<job-name>.dump`.
 
-`sentropic-idp-prod` environment secrets:
-`KUBE_CONFIG_DATA_IDP_BUNDLE_PROD`, `SENTROPIC_IDP_RELAY_WRITER_S3_ACCESS_KEY`,
-`SENTROPIC_IDP_RELAY_WRITER_S3_SECRET_KEY`, `SENTROPIC_IDP_IDENTITY_READER_PG_PASSWORD`.
-Its variables: `EXPECTED_KUBE_APISERVER_HOST_PROD`,
-`SENTROPIC_IDP_RELAY_S3_BUCKET=sentropic-idp-identity-relay`,
-`SENTROPIC_IDP_RELAY_S3_ENDPOINT=https://s3.bhs.io.cloud.ovh.net`,
-`SENTROPIC_IDP_RELAY_S3_REGION=bhs`.
+P3 — the platform applies both final CronJobs **still suspended**, and flips
+`suspend` to `false` only at the GO lines below.
 
-`sentropic-idp-run` environment secrets: `KUBE_CONFIG_DATA_IDP_TRIGGER_PROD` and
-`KUBE_CONFIG_DATA_PREPROD`. Its variable: `EXPECTED_KUBE_APISERVER_HOST_PROD`.
-Kubeconfigs may be raw YAML or base64. Each job removes its private files in an
-`always()` cleanup step. Never put expressions inside shell `run:` commands.
+P4 — qualification, once, no recurring forced exports: one forced export Job
+from the suspended prod CronJob → Complete with a fresh `LATEST` pointer; one
+one-off dry-run import Job from the template → `rolled_back`.
 
-## Dry-run, real run and acceptance
-
-1. Leave repository variables `IDP_SYNC_CD_ENABLED` and
-   `IDP_SYNC_SCHEDULE_ENABLED` unset until bootstrap is ready. Arm bundle CD with
-   `IDP_SYNC_CD_ENABLED=true`; its main push paths cover the prod subdirectory,
-   this CI directory and the sync workflow. Confirm reader provisioning and the
-   anti-RCE gate pass. Dispatch also runs the armed bundle before the import.
-2. Dispatch `IdP identity sync` on **main** with `DRY_RUN=true` (default),
-   `ALLOWED_REKEY` empty unless a reviewed collision requires explicit approval.
-   Set `ALLOWED_CLIENTS=immo-mcp` for the first client qualification; empty means
-   no client writes. This is a comma-separated list of prod IDs, trimmed and
-   unique, using the same client-ID map as consents (otherwise identity mapping).
-   A dry-run still exports, uploads the rollback dump and runs the full SQL
-   transaction, then rolls it back. It must finish with `outcome=rolled_back`.
-3. Inspect the counts and every `rekey_pairs` entry. For the reviewed initial
-   owner collision, the explicit pair is
-   `9f11d240-fc75-4d55-80be-1bafcd79eadb>1b9b9e15-2956-4df4-9ee1-a42273f0d096`.
-   Any pair outside `ALLOWED_REKEY` aborts; an empty allowlist forbids rekeying.
-   Comma-separated elements may have surrounding whitespace.
-4. After owner approval, dispatch `DRY_RUN=false`, the same reviewed allowlist,
-   and `CONFIRM=idp-sync-YYYY-MM-DD` using today's **UTC** date. Successful audit
-   must show `outcome=committed`, expected counts, and exactly the approved pairs.
-   Rekeying drops sessions, challenges, magic links, authorization codes, OAuth
-   tokens and consents of the old ID. Product FKs, WebAuthn and revoked tokens
-   repoint to the prod ID; revocations survive. Re-login is expected.
-5. Confirm preprod identity access and product continuity. The synthetic fixture
-   gate expects users 9 / WebAuthn 22 / collisions 0; these are test baselines,
-   not a substitute for checking live snapshot counts. A repeat import is a no-op.
-6. Only then arm `IDP_SYNC_SCHEDULE_ENABLED=true`. Daily schedule `40 4 * * *`
-   uses real import and **always empty rekey and client allowlists**, with no manual CONFIRM.
-   Any new collision therefore stops the scheduled import for manual review.
+P5 — joint activation, same day, prod first. GO-PROD-SCHEDULE unsuspends the
+prod export CronJob (nightly 23:00 Montreal / 04:00 UTC, tenant PG reader steps
+included); GO-PREPROD-NATIVE unsuspends the preprod import CronJob 40 minutes
+later (04:40 UTC). The preprod line cannot be granted alone: if the owner
+refuses the prod line, the preprod import stays suspended (it would otherwise
+fail daily on a stale relay). GO-REVOKE follows only after two consecutive good
+native runs (native-schedule export Complete **and** import `committed` with
+valid audit, freshness within the hour): the sentropic side deletes the GitHub
+secrets and variables listed in [CRED_CYCLE.md](CRED_CYCLE.md), the platform
+deletes the cluster trigger and bundle identities and revokes the old relay
+writer key. The shared `sentropic-idp-prod` and `sentropic-idp-run`
+environments and `KUBE_CONFIG_DATA_PREPROD` stay (sibling workflows use them).
 
 The JSON includes `synced_users`, `synced_webauthn`, `rekeyed`,
 `preprod_only_kept`, `post_users`, `post_webauthn`, `rekey_dropped_sessions`,
@@ -305,19 +285,21 @@ the client host-map. See [CRED_CYCLE.md](CRED_CYCLE.md) and the
 ## Failure and rollback
 
 On import SQL/integrity/freshness failure, no transaction commits. Inspect the
-validated failure code and UUID-only rekey pairs; never publish raw diagnostic files or CSVs.
-Export failure re-suspends prod; the workflow skips the dependent import.
+validated failure code; never publish raw diagnostic files or CSVs. Suspending
+a CronJob is now a platform-admin act (the tightened VAP denies it to everyone
+else); the rollback runbook names the platform admin as the suspend actor.
 
-To reverse a **committed** import, first disable scheduled runs and stop preprod
-writes through the existing tenant maintenance process. Record the import Job
-name and recover `s3://<preprod-pgbackup-bucket>/pre-idp-sync/<job-name>.dump`
-with an authorized preprod recovery identity. Verify a scratch restore using
+To reverse a **committed** import, the platform suspends both CronJobs first,
+then stops preprod writes through the existing tenant maintenance process.
+Record the import Job name and recover
+`s3://<preprod-pgbackup-bucket>/pre-idp-sync/<job-name>.dump` with an
+authorized preprod recovery identity. Verify a scratch restore using
 the existing database restore procedure before restoring the preprod database.
 The dump is a full database rollback and discards writes since capture; it is
-not a selective IdP undo. This workflow does not automate restoration. Keep
+not a selective IdP undo. No repo job automates restoration. Keep
 prod credentials out of recovery, then validate identities/product rows and
 re-enable writes only after operator acceptance. Confirm actual backup retention
-before every real run; relay two-day retention does not cover these dumps.
+before every real run; the seven-day relay retention does not cover these dumps.
 
 ## Local gates
 

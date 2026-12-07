@@ -21,8 +21,14 @@ export function workflowTests(check, load) {
     assert.equal(workload.jobs['materialize-preprod-workload-secret'].if, "github.ref == 'refs/heads/main'");
     assert.deepEqual(workload.permissions, { contents: 'read' });
     assert.equal(workload.concurrency['cancel-in-progress'], false);
-    const reference = workflow.jobs.run.steps;
-    assert.deepEqual(workloadSteps.slice(0, 3), reference.slice(0, 3));
+    // The identity sync no longer owns a run job: the materialization preamble
+    // is pinned here instead of inheriting it from the sync workflow.
+    const reference = [
+      { uses: 'actions/checkout@v6' },
+      { uses: 'actions/setup-node@v6', with: { 'node-version': '24' } },
+      { uses: 'azure/setup-kubectl@v4', with: { version: 'v1.35.0' } },
+    ];
+    assert.deepEqual(workloadSteps.slice(0, 3), reference);
     assert.equal(workloadSteps[1].with['node-version'], '24');
     assert.deepEqual(workloadSteps[3], {
       name: 'Configure preprod identity', env: { KUBE_CONFIG_DATA: '${{ secrets.KUBE_CONFIG_DATA_PREPROD }}' },
@@ -84,41 +90,31 @@ export function workflowTests(check, load) {
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
   function wiring(w) {
+    // Cluster-free gate only: push-gated selftest, no schedule, no dispatch,
+    // no environment, no shared concurrency group, read-only permissions.
+    assert.deepEqual(Object.keys(w.on), ['push']);
     assert.deepEqual(w.on.push.branches, ['main']);
-    assert.equal(w.on.schedule[0].cron, '40 4 * * *');
-    assert.equal(w.on.workflow_dispatch.inputs.DRY_RUN.default, true);
-    assert.equal(w.on.workflow_dispatch.inputs.ALLOWED_REKEY.default, '');
-    assert.equal(w.on.workflow_dispatch.inputs.ALLOWED_CLIENTS.default, '');
-    assert.equal(w.jobs.run.env.ALLOWED_CLIENTS, "${{ github.event_name == 'schedule' && '' || inputs.ALLOWED_CLIENTS || '' }}");
-    assert.equal(w.concurrency['cancel-in-progress'], false);
-    assert.equal(w.jobs['bundle-prod'].environment, 'sentropic-idp-prod');
-    assert.match(w.jobs['bundle-prod'].if, /vars.IDP_SYNC_CD_ENABLED == 'true'/);
-    assert.match(w.jobs['bundle-prod'].if, /refs\/heads\/main/);
-    assert.equal(w.jobs.run.environment, 'sentropic-idp-run');
-    assert.match(w.jobs.run.if, /vars.IDP_SYNC_SCHEDULE_ENABLED == 'true'/);
-    assert.match(w.jobs.run.if, /refs\/heads\/main/);
-    const steps = w.jobs.run.steps;
-    const action = name => steps.findIndex(s => s.run?.endsWith(`run.mjs ${name}`));
-    assert.ok(action('validate') < action('configure prod'));
-    assert.ok(action('export') < action('resuspend') && action('resuspend') < action('configure preprod'));
-    assert.match(steps[action('resuspend')].if, /always\(\)/);
-    assert.match(steps[action('resuspend')].if, /prod-config.outcome == 'success'/);
-    assert.equal(steps[action('configure prod')].env.KUBE_CONFIG_DATA, '${{ secrets.KUBE_CONFIG_DATA_IDP_TRIGGER_PROD }}');
-    assert.equal(steps[action('configure preprod')].env.KUBE_CONFIG_DATA, '${{ secrets.KUBE_CONFIG_DATA_PREPROD }}');
-    for (const [name, job] of Object.entries(w.jobs)) for (const step of job.steps) {
-      assert.ok(!step.run?.includes('${{'), 'expressions belong in env, never shell commands');
-      if (JSON.stringify(step).includes('KUBE_CONFIG_DATA_IDP_TRIGGER_PROD')) assert.equal(name, 'run');
-      if (JSON.stringify(step).includes('KUBE_CONFIG_DATA_IDP_BUNDLE_PROD')) assert.equal(name, 'bundle-prod');
+    assert.deepEqual(w.on.push.paths, ['deploy/k8s/overlays/prod/idp-identity-sync/**', 'deploy/ci/idp-identity-sync/**', '.github/workflows/idp-identity-sync.yml']);
+    assert.deepEqual(Object.keys(w.jobs), ['selftest']);
+    assert.deepEqual(w.permissions, { contents: 'read' });
+    assert.equal(w.concurrency, undefined);
+    assert.doesNotMatch(JSON.stringify(w), /KUBE_CONFIG_DATA|secrets\.|vars\.IDP_SYNC/);
+    for (const job of Object.values(w.jobs)) {
+      assert.equal(job.environment, undefined);
+      for (const step of job.steps) assert.ok(!step.run?.includes('${{'), 'expressions belong in env, never shell commands');
     }
     assert.match(w.jobs.selftest.steps.find(s => s.run).run, /^make test-idp-sync-selftest ENV=test-idp-sync$/);
   }
-  check('workflow main-only arming, defaults, identity separation and always re-suspend', () => wiring(workflow));
+  check('workflow is the cluster-free selftest only', () => wiring(workflow));
   check('reject expression injection in workflow run commands', () => {
-    const copy = structuredClone(workflow); copy.jobs.run.steps.push({ run: 'echo ${{ inputs.ALLOWED_REKEY }}' }); assert.throws(() => wiring(copy));
+    const copy = structuredClone(workflow); copy.jobs.selftest.steps.push({ run: 'echo ${{ secrets.KUBE_CONFIG_DATA_PREPROD }}' }); assert.throws(() => wiring(copy));
   });
-  check('reject missing export cleanup and unsafe dispatch default', () => {
-    const copy = structuredClone(workflow); copy.jobs.run.steps.find(s => s.run?.endsWith(' resuspend')).if = 'success()'; assert.throws(() => wiring(copy));
-    const other = structuredClone(workflow); other.on.workflow_dispatch.inputs.DRY_RUN.default = false; assert.throws(() => wiring(other));
+  check('reject schedule, dispatch, extra jobs, environments and credential use', () => {
+    const scheduled = structuredClone(workflow); scheduled.on.schedule = [{ cron: '40 4 * * *' }]; assert.throws(() => wiring(scheduled));
+    const dispatched = structuredClone(workflow); dispatched.on.workflow_dispatch = { inputs: {} }; assert.throws(() => wiring(dispatched));
+    const extra = structuredClone(workflow); extra.jobs.run = structuredClone(workflow.jobs.selftest); assert.throws(() => wiring(extra));
+    const env = structuredClone(workflow); env.jobs.selftest.environment = 'sentropic-idp-run'; assert.throws(() => wiring(env));
+    const grouped = structuredClone(workflow); grouped.concurrency = { group: 'idp-identity-sync', 'cancel-in-progress': false }; assert.throws(() => wiring(grouped));
   });
   check('CI gates SQL and bundles for deployment changes', () => {
     const filter = parse(ci.jobs.changes.steps.find(s => s.with?.filters).with.filters);
@@ -147,10 +143,22 @@ export function workflowTests(check, load) {
     assert.equal(job.spec.template.spec.automountServiceAccountToken, false);
     assert.equal(job.spec.template.spec.containers[0].env.find(e => e.name === 'RO_PASSWORD').valueFrom.secretKeyRef.name, 'sentropic-idp-identity-reader');
   });
-  check('admission policy is k8s-owned and denies trigger pod-template changes', () => {
+  check('admission policy is platform-applied and denies any non-admin CronJob change', () => {
     const objects = load('deploy/ci/idp-identity-sync/vap-ci-trigger-suspend-only.yaml');
     assert.equal(objects[0].spec.failurePolicy, 'Fail'); assert.deepEqual(objects[1].spec.validationActions, ['Deny']);
-    assert.ok(objects[0].spec.validations.some(v => v.expression === 'object.spec.jobTemplate == oldObject.spec.jobTemplate'));
+    assert.match(readFileSync('deploy/ci/idp-identity-sync/vap-ci-trigger-suspend-only.yaml', 'utf8'), /platform-applied, never by CI/);
+    const only = objects[0].spec.matchConditions.find(m => m.name === 'only-prod-export-cronjob');
+    assert.match(only.expression, /sentropic-idp-identity-export/);
+    assert.match(only.expression, /namespace == 'sentropic'/);
+    assert.match(objects[0].spec.matchConditions.find(m => m.name === 'not-platform-admin').expression, /system:masters/);
+    assert.ok(objects[0].spec.validations.some(v => v.expression === 'object.spec == oldObject.spec'));
+    for (const field of ['labels', 'annotations']) {
+      const validation = objects[0].spec.validations.find(v => v.message.includes(`${field} are immutable`));
+      // Absent maps must not spuriously deny: both sides default to empty.
+      assert.match(validation.expression, new RegExp(`has\\(object\\.metadata\\.${field}\\)`));
+      assert.match(validation.expression, new RegExp(`has\\(oldObject\\.metadata\\.${field}\\)`));
+    }
+    assert.ok(objects[0].spec.validations.every(v => v.message.includes('platform admin')));
     assert.ok(!readFileSync('deploy/ci/idp-identity-sync/run.mjs', 'utf8').includes('vap-ci-trigger-suspend-only.yaml'));
   });
 }

@@ -339,11 +339,25 @@ check('registration platform lane ships only a neutral reference copy', () => {
 check('reject armed export CronJob', () => mutated('prod', o => { cron(o).spec.suspend = false; }));
 check('reject unpinned image', () => mutated('prod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].image = 'postgres:17-alpine'; }));
 check('reject preprod prod-credential reference', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'PGPASSWORD').valueFrom.secretKeyRef.name = 'sentropic-idp-identity-reader'; }));
-check('reject preprod real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'DRY_RUN').value = '0'; }));
-check('reject preprod phase-1 real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'replica-sync').env.find(e => e.name === 'DRY_RUN').value = '0'; }));
+check('reject preprod dry-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'DRY_RUN').value = '1'; }));
+check('reject preprod phase-1 dry-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'replica-sync').env.find(e => e.name === 'DRY_RUN').value = '1'; }));
 check('reject arbitrary-job delegation', () => mutated('prod', o => { o.find(x => x.kind === 'Role').rules[1].verbs.push('create'); }));
 check('reject prod trigger namespace-wide pod logs', () => mutated('prod', o => { o.find(x => x.kind === 'Role').rules[2].resources.push('pods/log'); }));
 check('reject s5cmd shell assumption', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'pre-sync-upload').command = ['sh', '-c']; }));
+check('no sync manifest or sync test references the restore-a4 namespace', () => {
+  // The sweep covers this file too, so the needle is assembled instead of
+  // written literally: a literal match would flag the assertion itself.
+  const needle = new RegExp(`sentropic-restore${'-a4'}`);
+  for (const directory of ['deploy/k8s/overlays/prod/idp-identity-sync', 'deploy/k8s/overlays/preprod/idp-identity-sync', 'deploy/ci/idp-identity-sync']) {
+    for (const file of filesUnder(directory)) assert.doesNotMatch(readFileSync(file, 'utf8'), needle, file);
+  }
+});
+check('one-off import template mirrors the CronJob pointer fetch', () => {
+  const names = ['fetch-pointer', 'resolve-pointer', 'fetch-run'];
+  const pod = bundles.preprod.find(o => o.kind === 'CronJob').spec.jobTemplate.spec.template.spec;
+  const template = load('deploy/ci/idp-identity-sync/import-job.tmpl.yaml')[0].spec.template.spec;
+  assert.deepEqual(template.initContainers.filter(c => names.includes(c.name)), pod.initContainers.filter(c => names.includes(c.name)));
+});
 passed += await runTests(load, bundles);
 workflowTests(check, load);
 sessionPreflightTests(check, load);
