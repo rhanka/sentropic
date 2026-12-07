@@ -272,3 +272,68 @@ describe('h2a-cli preset (owner-delegated public CLI)', () => {
       .toThrow(/insecure/);
   });
 });
+
+describe('fixed-port localhost callback (public native client, RFC 8252 §8.3)', () => {
+  const publicNativeEnv: NodeJS.ProcessEnv = {
+    OAUTH_CLIENT_ID: 'native-app',
+    OAUTH_CLIENT_NAME: 'Public native client',
+    OAUTH_CLIENT_TOKEN_AUTH: 'none',
+    OAUTH_CLIENT_REDIRECT_URIS: 'http://localhost:33418/callback',
+  };
+
+  it('accepts an exact fixed-port localhost callback for a public client, stored verbatim', () => {
+    const values = buildOAuthClientRegistration({ ...publicNativeEnv });
+    expect(values.tokenEndpointAuthMethod).toBe('none');
+    expect(values.clientSecretHash).toBeNull();
+    expect(values.redirectUris).toEqual(['http://localhost:33418/callback']);
+  });
+
+  it('accepts the boundary ports 1024 and 65535', () => {
+    for (const uri of ['http://localhost:1024/callback', 'http://localhost:65535/callback']) {
+      expect(
+        buildOAuthClientRegistration({ ...publicNativeEnv, OAUTH_CLIENT_REDIRECT_URIS: uri }).redirectUris,
+      ).toEqual([uri]);
+    }
+  });
+
+  it('refuses the fixed-port localhost callback for a confidential client', () => {
+    expect(() =>
+      buildOAuthClientRegistration({ ...baseEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://localhost:33418/callback' }),
+    ).toThrow(/insecure/);
+  });
+
+  it('stays strict: exact host localhost, explicit port 1024-65535, non-empty path, no query/fragment/credentials', () => {
+    for (const uri of [
+      'http://localhost/callback',
+      'http://localhost:0/callback',
+      'http://localhost:1023/callback',
+      'http://localhost:65536/callback',
+      'http://localhost:33418',
+      'http://localhost:33418/',
+      'https://localhost:33418/callback',
+      'http://localhost:33418/callback#x',
+      'http://user@localhost:33418/cb',
+      'http://localhost.evil.com:33418/callback',
+      'http://localhost:33418/callback?x=1',
+    ]) {
+      expect(() =>
+        buildOAuthClientRegistration({ ...publicNativeEnv, OAUTH_CLIENT_REDIRECT_URIS: uri }),
+      ).toThrow(/insecure/);
+    }
+  });
+
+  it('keeps the existing port-less loopback and https behaviour unchanged', () => {
+    expect(buildOAuthClientRegistration({
+      ...publicNativeEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1/callback',
+    }).redirectUris).toEqual(['http://127.0.0.1/callback']);
+    expect(buildOAuthClientRegistration({
+      ...publicNativeEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://[::1]/callback',
+    }).redirectUris).toEqual(['http://[::1]/callback']);
+    expect(buildOAuthClientRegistration({
+      ...baseEnv, OAUTH_CLIENT_REDIRECT_URIS: 'https://example.com/auth/callback',
+    }).redirectUris).toEqual(['https://example.com/auth/callback']);
+    expect(() => buildOAuthClientRegistration({
+      ...baseEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1/callback',
+    })).toThrow(/insecure/);
+  });
+});
