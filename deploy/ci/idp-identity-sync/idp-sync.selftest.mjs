@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -9,6 +9,7 @@ import { checkBundle, postgresImage, s5cmdImage } from './bundle-checks.mjs';
 import { runTests } from './run.selftest.mjs';
 import { workflowTests } from './workflow.selftest.mjs';
 import { sessionPreflightTests } from './session-preflight.selftest.mjs';
+import { registrationTests } from './registration-selftest.mjs';
 const { parseAllDocuments } = createRequire('/tmp/idp-tools/package.json')('yaml');
 const load = file => parseAllDocuments(readFileSync(file, 'utf8')).map(doc => { assert.deepEqual(doc.errors, []); return doc.toJS(); }).filter(Boolean);
 let passed = 0;
@@ -289,7 +290,8 @@ for (const tier of ['prod', 'preprod']) {
   });
 }
 check('pipeline Node and shell sources pass syntax checks', () => {
-  for (const file of filesUnder('deploy/ci/idp-identity-sync').filter(file => /\.(mjs|sh)$/.test(file))) {
+  const sources = [...filesUnder('deploy/ci/idp-identity-sync'), ...filesUnder('deploy/k8s/overlays/preprod/idp-identity-sync')];
+  for (const file of sources.filter(file => /\.(mjs|sh)$/.test(file))) {
     const result = file.endsWith('.mjs') ? spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' })
       : spawnSync('sh', ['-n', file], { encoding: 'utf8' });
     assert.equal(result.status, 0, `syntax: ${file}`);
@@ -311,17 +313,41 @@ check('client host policy agrees with existing prod/preprod ingress hosts', () =
 });
 const mutated = (tier, mutation) => { const copy = structuredClone(bundles[tier]); mutation(copy); assert.throws(() => checkBundle(copy, tier)); };
 const cron = objects => objects.find(o => o.kind === 'CronJob');
+check('collector image matches the Makefile-pinned Node 24 digest', () => {
+  const pin = /IDP_SYNC_NODE_IMAGE := (node:24-bookworm-slim@sha256:[a-f0-9]{64})/.exec(readFileSync('Makefile', 'utf8'))?.[1];
+  assert(pin, 'IDP_SYNC_NODE_IMAGE pin missing from Makefile');
+  const collector = cron(bundles.preprod).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'collect-registration');
+  assert.equal(collector.image, pin);
+});
+check('registration platform lane ships only a neutral reference copy', () => {
+  assert(!existsSync('deploy/k8s/idp-sync-registrations/namespaces.yaml'), 'namespaces are provisioned platform-side, never from this repo');
+  const rbac = load('deploy/k8s/idp-sync-registrations/reader-rbac.yaml');
+  const role = rbac.find(o => o.kind === 'Role');
+  assert.equal(role.metadata.namespace, 'sentropic-idp-sync-registrations');
+  assert.deepEqual(role.rules, [{ apiGroups: [''], resources: ['configmaps'], verbs: ['get', 'list'] }]);
+  const binding = rbac.find(o => o.kind === 'RoleBinding');
+  assert.equal(binding.metadata.namespace, 'sentropic-idp-sync-registrations');
+  assert.deepEqual(binding.roleRef, { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'idp-registration-reader' });
+  const sa = cron(bundles.preprod).spec.jobTemplate.spec.template.spec.serviceAccountName;
+  assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: sa, namespace: 'sentropic-preprod' }]);
+  for (const doc of rbac) assert(!JSON.stringify(doc).includes('resourceNames'), 'no per-app RBAC in the public lane');
+  assert(!rbac.some(o => o.kind === 'ClusterRole' || o.kind === 'ClusterRoleBinding'), 'no cluster-wide grant');
+  const kustomization = load('deploy/k8s/idp-sync-registrations/kustomization.yaml')[0];
+  assert.deepEqual([...kustomization.resources].sort(), ['reader-rbac.yaml']);
+  assert(!readFileSync('deploy/k8s/idp-sync-registrations/README.md', 'utf8').includes('kubectl apply'), 'the lane README must not instruct applying from this repo');
+});
 check('reject armed export CronJob', () => mutated('prod', o => { cron(o).spec.suspend = false; }));
 check('reject unpinned image', () => mutated('prod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].image = 'postgres:17-alpine'; }));
 check('reject preprod prod-credential reference', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'PGPASSWORD').valueFrom.secretKeyRef.name = 'sentropic-idp-identity-reader'; }));
 check('reject preprod real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'DRY_RUN').value = '0'; }));
-check('reject preprod phase-1 real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers[3].env.find(e => e.name === 'DRY_RUN').value = '0'; }));
+check('reject preprod phase-1 real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'replica-sync').env.find(e => e.name === 'DRY_RUN').value = '0'; }));
 check('reject arbitrary-job delegation', () => mutated('prod', o => { o.find(x => x.kind === 'Role').rules[1].verbs.push('create'); }));
 check('reject prod trigger namespace-wide pod logs', () => mutated('prod', o => { o.find(x => x.kind === 'Role').rules[2].resources.push('pods/log'); }));
-check('reject s5cmd shell assumption', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers[1].command = ['sh', '-c']; }));
+check('reject s5cmd shell assumption', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'pre-sync-upload').command = ['sh', '-c']; }));
 passed += await runTests(load, bundles);
 workflowTests(check, load);
 sessionPreflightTests(check, load);
+passed += await registrationTests();
 if (!process.argv.includes('--output-probe')) check('selftest output contains no fixture audit or summary', () => {
   const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--output-probe'], { encoding: 'utf8' });
   assert.equal(result.status, 0, 'selftest output probe failed');

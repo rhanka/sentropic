@@ -45,7 +45,7 @@ export async function runTests(load, bundles) {
     assert.throws(() => render(raw, {})); assert.throws(() => render('${unknown}', {}));
     const job = loadText(render(raw, values));
     const expected = structuredClone(bundles.preprod.find(o => o.kind === 'CronJob').spec.jobTemplate.spec);
-    const entry = expected.template.spec.initContainers[0].env.find(e => e.name === 'JOB_NAME');
+    const entry = expected.template.spec.initContainers.find(c => c.env?.some(e => e.name === 'JOB_NAME')).env.find(e => e.name === 'JOB_NAME');
     delete entry.valueFrom; entry.value = values.JOB_NAME;
     assert.deepEqual(job.spec, expected);
     const hostile = '"\nother: injected\\value';
@@ -161,7 +161,11 @@ export async function runTests(load, bundles) {
     const pair = '00000000-0000-4000-8000-000000000001>00000000-0000-4000-8000-000000000002';
     const value = { outcome: 'failed', code: 'rekey_not_allowed', rejected_rekey_pairs: [pair] };
     assert.deepEqual(failureSummary(JSON.stringify(value)), value);
-    for (const code of ['invalid_dry_run', 'invalid_age_limit', 'invalid_manifest', 'integrity_failed', 'invalid_counts', 'invalid_timestamp', 'stale_snapshot', 'manifest_mismatch', 'empty_export', 'dv5_invariant_changed', 'postcondition_failed', 'lock_timeout', 'sql_error', 'invalid_audit', 'consent_client_missing', 'consent_postcondition_failed', 'client_source_missing', 'client_policy_invalid', 'client_postcondition_failed']) assert.equal(failureSummary(JSON.stringify({ outcome: 'failed', code })).code, code);
+    for (const code of ['invalid_dry_run', 'invalid_age_limit', 'invalid_manifest', 'integrity_failed', 'invalid_counts', 'invalid_timestamp', 'stale_snapshot', 'manifest_mismatch', 'empty_export', 'dv5_invariant_changed', 'postcondition_failed', 'lock_timeout', 'sql_error', 'invalid_audit', 'consent_client_missing', 'consent_postcondition_failed', 'client_source_missing', 'client_policy_invalid', 'client_postcondition_failed', 'registration_source_unavailable', 'registration_source_invalid', 'registration_unauthorized', 'registration_limit_exceeded', 'registration_integrity_failed', 'client_map_invalid', 'client_map_duplicate']) assert.equal(failureSummary(JSON.stringify({ outcome: 'failed', code })).code, code);
+    const collectorPod = message => ({ stdout: JSON.stringify({ items: [{ status: { initContainerStatuses: [{ name: 'collect-registration', state: { terminated: { message } } }] } }] }) });
+    assert.equal(failureVerdict('synthetic', () => collectorPod(JSON.stringify({ outcome: 'failed', code: 'client_map_duplicate' }))), 'job/synthetic failed: client_map_duplicate');
+    assert.equal(failureVerdict('synthetic', () => collectorPod(JSON.stringify({ outcome: 'failed', code: 'registration_source_unavailable' }))), 'job/synthetic failed: registration_source_unavailable');
+    assert.throws(() => failureVerdict('synthetic', () => ({ stdout: JSON.stringify({ items: [{ status: { initContainerStatuses: [{ name: 'collect-registration', state: { terminated: { message: 'private@example.invalid' } } }] } }] }) })), { message: 'job/synthetic failed: termination failure code unavailable' });
     const pod = message => ({ stdout: JSON.stringify({ items: [{ status: { containerStatuses: [{ name: 'import-preprod', state: { terminated: { message } } }] } }] }) });
     assert.equal(failureVerdict('synthetic', args => { assert.ok(!args.includes('logs')); return pod(JSON.stringify(value)); }), `job/synthetic failed: rekey_not_allowed (${pair})`);
     assert.equal(failureVerdict('synthetic', () => pod('{"outcome":"failed","code":"sql_error"}')), 'job/synthetic failed: sql_error');
