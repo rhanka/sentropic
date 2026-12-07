@@ -118,6 +118,15 @@ export async function registrationTests() {
       return { status: 200, body: JSON.stringify({ items: [item], metadata: {} }) };
     });
     assert.equal(restarts.length, 1, 'a 410 restarts discovery from the first page');
+    const itemB = { metadata: { name: 'fixture-b' } };
+    const responses = [
+      { status: 200, body: JSON.stringify({ items: [item], metadata: { continue: 'tok' } }) },
+      { status: 410, body: '' },
+      { status: 200, body: JSON.stringify({ items: [itemB], metadata: {} }) },
+    ];
+    let n = 0;
+    const restarted = await collectPages(async () => responses[Math.min(n++, responses.length - 1)]);
+    assert.deepEqual(restarted, [itemB], 'a 410 after accumulated items discards them instead of duplicating');
     assert.equal(await pageCode(async () => ({ status: 403, body: '' })), 'registration_source_unavailable');
     assert.equal(await pageCode(async () => ({ status: 410, body: '' }), { maxRestarts: 1 }), 'registration_source_unavailable');
     assert.equal(await pageCode(async () => ({ status: 200, body: '{}' }), { deadline: Date.now() - 1 }), 'registration_source_unavailable');
