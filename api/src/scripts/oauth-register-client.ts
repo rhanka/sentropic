@@ -14,7 +14,10 @@
 //   OAUTH_CLIENT_REDIRECT_URIS   comma-separated absolute https redirect URIs
 //                                (e.g. https://design-system.sent-tech.ca/auth/oauth/callback,
 //                                 or the claude.ai hosted callback
-//                                 https://claude.ai/api/mcp/auth_callback for a non-DCR MCP client)
+//                                 https://claude.ai/api/mcp/auth_callback for a non-DCR MCP client).
+//                                A PUBLIC client (OAUTH_CLIENT_TOKEN_AUTH=none) may also register a
+//                                loopback callback: a port-less loopback IP URI (RFC 8252 §7.3) or an
+//                                exact fixed-port http://localhost:<port>/<path> URI (RFC 8252 §8.3).
 //   OAUTH_CLIENT_SECRET          the STRONG, generated client secret (plaintext);
 //                                only its sha256 hash is stored. The plaintext is
 //                                NEVER persisted and must live in the RP's own
@@ -215,6 +218,19 @@ const applyPreset = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
 const isPortlessLoopbackRedirectUri = (uri: string): boolean =>
   /^http:\/\/(?:127\.0\.0\.1|\[::1\])\/[^#]*$/u.test(uri);
 
+/**
+ * RFC 8252 §8.3 fixed-port loopback redirect for a PUBLIC native client: exactly
+ * `http://localhost:<port>/<path>` — plain http, exact host `localhost` (no credentials, never
+ * `localhost.evil.com`), explicit port in 1024-65535, non-empty path, no query, no fragment.
+ * Strict by design: any other localhost shape stays refused.
+ */
+const isFixedPortLocalhostRedirectUri = (uri: string): boolean => {
+  const match = /^http:\/\/localhost:([1-9]\d{0,4})(\/[^?#]*)?$/u.exec(uri);
+  if (!match) return false;
+  const port = Number(match[1]);
+  return port >= 1024 && port <= 65535 && (match[2] ?? '').length > 1;
+};
+
 export const buildOAuthClientRegistration = (
   rawSource: NodeJS.ProcessEnv = process.env,
   now: Date = new Date(),
@@ -238,16 +254,20 @@ export const buildOAuthClientRegistration = (
   if (redirectUris.length === 0) {
     throw new Error('OAUTH_CLIENT_REDIRECT_URIS must contain at least one redirect URI');
   }
-  // Guard against accidentally registering dev/localhost URIs in prod. The only exception is a
-  // PUBLIC native client's port-less loopback IP URI (RFC 8252 §7.3), never a dev URI with a port.
+  // Guard against accidentally registering dev/localhost URIs in prod. The only exceptions are a
+  // PUBLIC native client's loopback callbacks (RFC 8252): a port-less loopback IP URI (§7.3), or an
+  // exact fixed-port `http://localhost:<port>/<path>` URI (§8.3) — never a dev URI with a port on
+  // any other host, and never for a confidential client.
   const insecure = redirectUris.filter(
-    (uri) => !(isPublicClient && isPortlessLoopbackRedirectUri(uri)) &&
+    (uri) =>
+      !(isPublicClient && (isPortlessLoopbackRedirectUri(uri) || isFixedPortLocalhostRedirectUri(uri))) &&
       (!uri.startsWith('https://') || /localhost|127\.0\.0\.1|\[::1\]/.test(uri)),
   );
   if (insecure.length > 0) {
     throw new Error(
       `Refusing to register insecure/localhost redirect URIs: ${insecure.join(', ')}. ` +
-        'Use absolute https:// URIs (a public client may also use a port-less loopback IP URI, RFC 8252).',
+        'Use absolute https:// URIs (a public client may also use a loopback callback: a port-less ' +
+        'loopback IP URI, or an exact fixed-port http://localhost:<port>/<path> URI, RFC 8252).',
     );
   }
 
