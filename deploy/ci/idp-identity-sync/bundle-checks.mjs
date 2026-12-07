@@ -135,10 +135,12 @@ export function checkBundle(objects, tier) {
     assert.match(buildScript, /: "\$\{JOB_NAME:\?/, 'builder requires the run id from env');
     assert.match(buildScript, /printf 'cp \/work\/%s s3:\/\/%s\/idp-identity\/runs\/%s\/%s\\n'/, 'builder writes one single-source cp per file');
     for (const file of ['identity-replica-batch.json', 'replica-users.csv', 'consents.csv', 'clients.csv', 'snapshot.csv', 'SHA256SUMS']) {
-      // Each file appears twice: once in the fail-closed existence gate, once
-      // in the command-file loop. A file queued without a gate (or gated
-      // without being queued) fails this count.
-      assert.equal(buildScript.split(file).length - 1, 2, `builder gates and queues ${file}`);
+      // Each file appears three times: once in the fail-closed existence
+      // gate, once in the command-file loop, once in the post-write exact
+      // line check (s5cmd v2.2.2 `run` exits 0 on an unknown command line).
+      // A file queued without a gate (or gated without being queued or
+      // verified) fails this count.
+      assert.equal(buildScript.split(file).length - 1, 3, `builder gates, queues and verifies ${file}`);
     }
     assert.match(buildScript, /idp-identity\/runs\//, 'run files land under the run prefix');
     assert.doesNotMatch(buildScript, /\$\(S3_BUCKET\)|\$\(JOB_NAME\)/, 'no Kubernetes expansion inside the shell script');
