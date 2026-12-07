@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_HEADER, MAX_REGISTRATIONS, MAX_CLIENT_MAP_ROWS, validateRegistration, parseClientMapCsv } from '../../k8s/overlays/preprod/idp-identity-sync/registration-validation.mjs';
+import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_HEADER, AUTHORITY_HEADER, MAX_REGISTRATIONS, MAX_CLIENT_MAP_ROWS, validateRegistration, parseClientMapCsv, parseAuthorityCsv } from '../../k8s/overlays/preprod/idp-identity-sync/registration-validation.mjs';
 import { collectRegistrations } from '../../k8s/overlays/preprod/idp-identity-sync/registration-collector.mjs';
 import { collectPages } from '../../k8s/overlays/preprod/idp-identity-sync/registration-kube.mjs';
 
@@ -18,11 +18,23 @@ const cm = (name, data = `${HEADER}\nfixture-alpha,fixture-alpha-preprod\n`, pat
   metadata: { name, namespace: REGISTRATION_NAMESPACE, resourceVersion: '11', labels: { 'sentropic.io/idp-client-map': 'true' }, annotations: { 'sentropic.io/registration-owner': name.slice('idp-registration-'.length), 'sentropic.io/registration-version': '1' }, ...patch },
   data: { 'client-map.csv': data },
 });
+// Platform-owned authority ConfigMap: one owner_id,prod_client_id,preprod_client_id
+// triple per authorized row (synthetic ids only).
+const authorityCm = rows => ({ metadata: { name: 'registration-authority', namespace: REGISTRATION_NAMESPACE, resourceVersion: '7' }, data: { 'client-map-authority.csv': `${AUTHORITY_HEADER}\n${rows.join('\n')}${rows.length ? '\n' : ''}` } });
+const authorityRaw = text => ({ metadata: { name: 'registration-authority', namespace: REGISTRATION_NAMESPACE, resourceVersion: '7' }, data: { 'client-map-authority.csv': text } });
+// Derives the authority that would legitimize exactly the given items.
+const authorityFor = items => authorityCm([...new Set(items.flatMap(it => {
+  const owner = it.metadata.annotations['sentropic.io/registration-owner'];
+  return it.data['client-map.csv'].split('\n').slice(1).filter(Boolean).map(line => `${owner},${line}`);
+}))]);
+const collect = (items, dir, authority = authorityFor(items)) =>
+  collectRegistrations({ dir, list: async () => items, get: async () => authority });
 const codeOf = error => { assert.ok(error instanceof RegistrationError, `expected RegistrationError, got ${error}`); return error.code; };
 const vcode = c => { try { validateRegistration(c); return 'ok'; } catch (e) { return codeOf(e); } };
 const pcode = text => { try { parseClientMapCsv(text); return 'ok'; } catch (e) { return codeOf(e); } };
-const collectCode = async items => {
-  try { await collectRegistrations({ dir: mkdtempSync(join(tmpdir(), 'reg-')), list: async () => items }); }
+const acode = text => { try { parseAuthorityCsv(text); return 'ok'; } catch (e) { return codeOf(e); } };
+const collectCode = async (items, authority) => {
+  try { await collect(items, mkdtempSync(join(tmpdir(), 'reg-')), authority); }
   catch (e) { return codeOf(e); }
   throw new Error('expected collection to fail');
 };
@@ -37,8 +49,8 @@ export async function registrationTests() {
     const b = cm('idp-registration-fixture-owner-b', `${HEADER}\nfixture-beta,fixture-beta-preprod\n`);
     const d1 = tmp(); const d2 = tmp();
     try {
-      const r1 = await collectRegistrations({ dir: d1, list: async () => [a, b] });
-      const r2 = await collectRegistrations({ dir: d2, list: async () => [b, a] });
+      const r1 = await collect([a, b], d1);
+      const r2 = await collect([b, a], d2);
       assert.deepEqual(r1, { sources: 2, rows: 2 });
       assert.deepEqual(r2, r1);
       const csv = `${HEADER}\nfixture-alpha,fixture-alpha-preprod\nfixture-beta,fixture-beta-preprod\n`;
@@ -54,9 +66,9 @@ export async function registrationTests() {
   await check('header-only source and zero sources are valid empty states', async () => {
     const d = tmp();
     try {
-      assert.deepEqual(await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a', `${HEADER}\n`)] }), { sources: 1, rows: 0 });
+      assert.deepEqual(await collect([cm('idp-registration-fixture-owner-a', `${HEADER}\n`)], d, authorityFor([cm('idp-registration-fixture-owner-a')])), { sources: 1, rows: 0 });
       assert.equal(readFileSync(join(d, 'client-map.csv'), 'utf8'), `${HEADER}\n`);
-      assert.deepEqual(await collectRegistrations({ dir: d, list: async () => [] }), { sources: 0, rows: 0 });
+      assert.deepEqual(await collect([], d), { sources: 0, rows: 0 });
     } finally { rmSync(d, { recursive: true, force: true }); }
   });
 
@@ -93,9 +105,40 @@ export async function registrationTests() {
     assert.equal(await collectCode([cm('idp-registration-fixture-owner-a', `${HEADER}\n${row}\n${row}\n`)]), 'client_map_duplicate');
   });
 
+  await check('the platform authority gate is fail-closed with registration_unauthorized', async () => {
+    const a = cm('idp-registration-fixture-owner-a');
+    const b = cm('idp-registration-fixture-owner-b', `${HEADER}\nfixture-beta,fixture-beta-preprod\n`);
+    // Authorized rows pass.
+    assert.deepEqual(await collect([a, b], tmp(), authorityFor([a, b])), { sources: 2, rows: 2 });
+    // Claiming another owner's prod client id.
+    const claimProd = cm('idp-registration-fixture-owner-a', `${HEADER}\nfixture-beta,fixture-alpha-preprod\n`);
+    assert.equal(await collectCode([claimProd, b], authorityFor([a, b])), 'registration_unauthorized');
+    // Claiming another owner's preprod target.
+    const claimTarget = cm('idp-registration-fixture-owner-a', `${HEADER}\nfixture-alpha,fixture-beta-preprod\n`);
+    assert.equal(await collectCode([claimTarget, b], authorityFor([a, b])), 'registration_unauthorized');
+    // Unknown owner (not listed in the authority at all).
+    assert.equal(await collectCode([a], authorityFor([b])), 'registration_unauthorized');
+    // Missing authority ConfigMap.
+    assert.equal(await collectCode([a], null), 'registration_unauthorized');
+    // Authority present but the key is missing / the payload is invalid.
+    assert.equal(await collectCode([a], { metadata: { name: 'registration-authority', namespace: REGISTRATION_NAMESPACE }, data: {} }), 'registration_unauthorized');
+    assert.equal(await collectCode([a], authorityRaw('owner_id,prod,preprod\n')), 'registration_unauthorized');
+    assert.equal(await collectCode([a], authorityRaw('')), 'registration_unauthorized');
+    assert.equal(acode(`${AUTHORITY_HEADER}\nfixture-owner-a,fixture-alpha,fixture-alpha-preprod\nfixture-owner-a,fixture-alpha,fixture-alpha-preprod\n`), 'registration_unauthorized', 'duplicate authority rows are invalid');
+    assert.equal(acode(`\uFEFF${AUTHORITY_HEADER}\n`), 'registration_unauthorized');
+    assert.equal(acode(`${AUTHORITY_HEADER}\n`), 'ok', 'a header-only authority is structurally valid');
+    assert.equal(acode(`${AUTHORITY_HEADER}\nfixture-owner-a,fixture-alpha,fixture-alpha-preprod\n`), 'ok');
+    // Authority present + zero registrations is a valid empty map.
+    const d = tmp();
+    try {
+      assert.deepEqual(await collect([], d, authorityFor([a])), { sources: 0, rows: 0 });
+      assert.equal(readFileSync(join(d, 'client-map.csv'), 'utf8'), `${HEADER}\n`);
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+
   await check('collection failure is registration_source_unavailable and never an empty map', async () => {
     const d = join(tmp(), 'snapshot');
-    try { await collectRegistrations({ dir: d, list: async () => { throw new Error('api down'); } }); assert.fail('must fail'); }
+    try { await collectRegistrations({ dir: d, list: async () => { throw new Error('api down'); }, get: async () => authorityCm([]) }); assert.fail('must fail'); }
     catch (e) { assert.equal(codeOf(e), 'registration_source_unavailable'); }
     assert.equal(existsSync(d), false);
   });
@@ -136,17 +179,17 @@ export async function registrationTests() {
   await check('snapshot verifier accepts the collector output and rejects tampering', async () => {
     const d = tmp();
     try {
-      await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a')] });
+      await collect([cm('idp-registration-fixture-owner-a')], d);
       assert.equal(verify(d).status, 0, 'collector output must verify');
       writeFileSync(join(d, 'client-map.csv'), `${HEADER}\nfixture-alpha,fixture-alpha-tampered\n`);
       assert.notEqual(verify(d).status, 0, 'checksum tampering must fail');
-      await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a')] });
+      await collect([cm('idp-registration-fixture-owner-a')], d);
       writeFileSync(join(d, 'extra'), 'x');
       assert.notEqual(verify(d).status, 0, 'extra file must fail');
       rmSync(join(d, 'extra'));
       rmSync(join(d, 'SHA256SUMS'));
       assert.notEqual(verify(d).status, 0, 'missing manifest must fail');
-      await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a', `${HEADER}\n`)] });
+      await collect([cm('idp-registration-fixture-owner-a', `${HEADER}\n`)], d, authorityFor([cm('idp-registration-fixture-owner-a')]));
       assert.equal(verify(d).status, 0, 'header-only map must verify');
       writeFileSync(join(d, 'client-map.csv'), '');
       spawnSync('sh', ['-c', 'cd "$1" && sha256sum client-map.csv source-snapshot.json > SHA256SUMS', 'sh', d]);
