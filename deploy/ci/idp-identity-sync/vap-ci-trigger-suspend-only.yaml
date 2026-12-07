@@ -1,4 +1,5 @@
-# k8s-owned admission control. Tenant CD verifies enforcement; it never applies this file.
+# platform-applied, never by CI. The platform substitutes its real admin group
+# for sentropic-platform-admins before applying, with the Deny binding below.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -12,25 +13,17 @@ spec:
         operations: ["UPDATE"]
         resources: ["cronjobs"]
   matchConditions:
-    - name: only-ci-trigger-sa
-      expression: "request.userInfo.username == 'system:serviceaccount:sentropic:sentropic-ci-trigger-idp-export'"
+    - name: only-prod-export-cronjob
+      expression: "object.metadata.name == 'sentropic-idp-identity-export' && object.metadata.namespace == 'sentropic'"
+    - name: not-platform-admin
+      expression: "!('system:masters' in request.userInfo.groups)"
   validations:
-    - expression: "object.metadata.name == 'sentropic-idp-identity-export' && object.metadata.namespace == 'sentropic'"
-      message: "trigger SA: only the prod identity export CronJob is permitted"
-    - expression: "object.spec.jobTemplate == oldObject.spec.jobTemplate"
-      message: "trigger SA: jobTemplate mutation forbidden; only spec.suspend may change"
-    - expression: "object.spec.schedule == oldObject.spec.schedule"
-      message: "trigger SA: schedule mutation forbidden"
-    - expression: "object.spec.concurrencyPolicy == oldObject.spec.concurrencyPolicy"
-      message: "trigger SA: concurrencyPolicy mutation forbidden"
-    - expression: "has(object.spec.timeZone) == has(oldObject.spec.timeZone) && (!has(object.spec.timeZone) || object.spec.timeZone == oldObject.spec.timeZone)"
-      message: "trigger SA: timeZone mutation forbidden"
-    - expression: "has(object.spec.startingDeadlineSeconds) == has(oldObject.spec.startingDeadlineSeconds) && (!has(object.spec.startingDeadlineSeconds) || object.spec.startingDeadlineSeconds == oldObject.spec.startingDeadlineSeconds)"
-      message: "trigger SA: startingDeadlineSeconds mutation forbidden"
-    - expression: "has(object.spec.successfulJobsHistoryLimit) == has(oldObject.spec.successfulJobsHistoryLimit) && (!has(object.spec.successfulJobsHistoryLimit) || object.spec.successfulJobsHistoryLimit == oldObject.spec.successfulJobsHistoryLimit)"
-      message: "trigger SA: successfulJobsHistoryLimit mutation forbidden"
-    - expression: "has(object.spec.failedJobsHistoryLimit) == has(oldObject.spec.failedJobsHistoryLimit) && (!has(object.spec.failedJobsHistoryLimit) || object.spec.failedJobsHistoryLimit == oldObject.spec.failedJobsHistoryLimit)"
-      message: "trigger SA: failedJobsHistoryLimit mutation forbidden"
+    - expression: "object.spec == oldObject.spec"
+      message: "prod identity export CronJob is immutable except by the platform admin (suspend included)"
+    - expression: "(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})"
+      message: "prod identity export CronJob labels are immutable except by the platform admin"
+    - expression: "(has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})"
+      message: "prod identity export CronJob annotations are immutable except by the platform admin"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
