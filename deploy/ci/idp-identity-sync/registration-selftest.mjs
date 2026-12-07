@@ -1,0 +1,99 @@
+// Synthetic selftest for the registration contract v1 (client-map cut) and
+// the collector, with mocked Kubernetes discovery — no cluster, no real
+// identifiers (design §8.1 restricted to the client map).
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_HEADER, validateRegistration, parseClientMapCsv } from '../../k8s/overlays/preprod/idp-identity-sync/registration-validation.mjs';
+import { collectRegistrations } from '../../k8s/overlays/preprod/idp-identity-sync/registration-collector.mjs';
+
+const HEADER = CLIENT_MAP_HEADER;
+const cm = (name, data = `${HEADER}\nfixture-alpha,fixture-alpha-preprod\n`, patch = {}) => ({
+  metadata: { name, namespace: REGISTRATION_NAMESPACE, resourceVersion: '11', labels: { 'sentropic.io/idp-client-map': 'true' }, annotations: { 'sentropic.io/registration-owner': name.slice('idp-registration-'.length), 'sentropic.io/registration-version': '1' }, ...patch },
+  data: { 'client-map.csv': data },
+});
+const codeOf = error => { assert.ok(error instanceof RegistrationError, `expected RegistrationError, got ${error}`); return error.code; };
+const vcode = c => { try { validateRegistration(c); return 'ok'; } catch (e) { return codeOf(e); } };
+const pcode = text => { try { parseClientMapCsv(text); return 'ok'; } catch (e) { return codeOf(e); } };
+const collectCode = async items => {
+  try { await collectRegistrations({ dir: mkdtempSync(join(tmpdir(), 'reg-')), list: async () => items }); }
+  catch (e) { return codeOf(e); }
+  throw new Error('expected collection to fail');
+};
+
+export async function registrationTests() {
+  let passed = 0;
+  const check = async (name, fn) => { await fn(); passed++; console.log(`PASS: ${name}`); };
+  const tmp = () => mkdtempSync(join(tmpdir(), 'reg-'));
+
+  await check('two valid registrations merge deterministically regardless of API order', async () => {
+    const a = cm('idp-registration-fixture-owner-a', `${HEADER}\nfixture-alpha,fixture-alpha-preprod\n`);
+    const b = cm('idp-registration-fixture-owner-b', `${HEADER}\nfixture-beta,fixture-beta-preprod\n`);
+    const d1 = tmp(); const d2 = tmp();
+    try {
+      const r1 = await collectRegistrations({ dir: d1, list: async () => [a, b] });
+      const r2 = await collectRegistrations({ dir: d2, list: async () => [b, a] });
+      assert.deepEqual(r1, { sources: 2, rows: 2 });
+      assert.deepEqual(r2, r1);
+      const csv = `${HEADER}\nfixture-alpha,fixture-alpha-preprod\nfixture-beta,fixture-beta-preprod\n`;
+      assert.equal(readFileSync(join(d1, 'client-map.csv'), 'utf8'), csv);
+      assert.equal(readFileSync(join(d2, 'client-map.csv'), 'utf8'), csv);
+      assert.match(readFileSync(join(d1, 'SHA256SUMS'), 'utf8'), /^[a-f0-9]{64}  client-map\.csv\n[a-f0-9]{64}  source-snapshot\.json\n$/m);
+      const snap = JSON.parse(readFileSync(join(d1, 'source-snapshot.json'), 'utf8'));
+      assert.equal(snap.registration_sources, 2); assert.equal(snap.client_map_rows, 2);
+      assert.deepEqual(snap.sources.map(s => s.name), ['idp-registration-fixture-owner-a', 'idp-registration-fixture-owner-b']);
+    } finally { rmSync(d1, { recursive: true, force: true }); rmSync(d2, { recursive: true, force: true }); }
+  });
+
+  await check('header-only source and zero sources are valid empty states', async () => {
+    const d = tmp();
+    try {
+      assert.deepEqual(await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a', `${HEADER}\n`)] }), { sources: 1, rows: 0 });
+      assert.equal(readFileSync(join(d, 'client-map.csv'), 'utf8'), `${HEADER}\n`);
+      assert.deepEqual(await collectRegistrations({ dir: d, list: async () => [] }), { sources: 0, rows: 0 });
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+
+  await check('metadata violations are registration_source_invalid', async () => {
+    assert.equal(vcode(cm('idp-registration-fixture-owner-a', undefined, { annotations: { 'sentropic.io/registration-owner': 'other-owner', 'sentropic.io/registration-version': '1' } })), 'registration_source_invalid');
+    assert.equal(vcode(cm('idp-registration-fixture-owner-a', undefined, { labels: {} })), 'registration_source_invalid');
+    assert.equal(vcode(cm('idp-registration-fixture-owner-a', undefined, { annotations: { 'sentropic.io/registration-owner': 'fixture-owner-a', 'sentropic.io/registration-version': '2' } })), 'registration_source_invalid');
+    assert.equal(vcode(cm('other-name')), 'registration_source_invalid');
+    const wrongNs = cm('idp-registration-fixture-owner-a'); wrongNs.metadata.namespace = 'other-namespace';
+    assert.equal(vcode(wrongNs), 'registration_source_invalid');
+    assert.equal(vcode({ metadata: cm('idp-registration-fixture-owner-a').metadata, data: {} }), 'registration_source_invalid');
+    assert.equal(vcode(cm('idp-registration-fixture-owner-a', '')), 'client_map_invalid');
+    assert.equal(vcode(cm('idp-registration-fixture-owner-a')), 'ok');
+  });
+
+  await check('invalid client-map payloads are client_map_invalid', async () => {
+    const row = 'fixture-alpha,fixture-alpha-preprod';
+    const bad = [`wrong,header\n${row}\n`, `${HEADER}\n,fixture-alpha-preprod\n`, `${HEADER}\nfixture-alpha,\n`,
+      `${HEADER}\nfixture-alpha,fixture-alpha-preprod,extra\n`, `${HEADER}\n\n${row}\n`,
+      "\uFEFF" + `${HEADER}\n${row}\n`,
+      `${HEADER}\nbad/id,fixture-alpha-preprod\n`, `${HEADER}\n fixture-alpha,fixture-alpha-preprod\n`];
+    for (const text of bad) assert.equal(pcode(text), 'client_map_invalid', JSON.stringify(text));
+    assert.equal(pcode(''), 'client_map_invalid');
+    assert.equal(pcode(`${HEADER}\n`), 'ok');
+    assert.equal(pcode(HEADER), 'ok');
+    assert.equal(pcode(`${HEADER}\r\n${row}\r\n`), 'ok');
+    assert.deepEqual(parseClientMapCsv(`${HEADER}\r\n${row}\r\n`), [{ prod: 'fixture-alpha', preprod: 'fixture-alpha-preprod' }]);
+  });
+
+  await check('duplicate prod ids or preprod targets across all sources are client_map_duplicate', async () => {
+    const row = 'fixture-alpha,fixture-alpha-preprod';
+    assert.equal(await collectCode([cm('idp-registration-fixture-owner-a', `${HEADER}\n${row}\n`), cm('idp-registration-fixture-owner-b', `${HEADER}\n${row}\n`)]), 'client_map_duplicate');
+    assert.equal(await collectCode([cm('idp-registration-fixture-owner-a', `${HEADER}\n${row}\n`), cm('idp-registration-fixture-owner-b', `${HEADER}\nother-prod,fixture-alpha-preprod\n`)]), 'client_map_duplicate');
+    assert.equal(await collectCode([cm('idp-registration-fixture-owner-a', `${HEADER}\n${row}\n${row}\n`)]), 'client_map_duplicate');
+  });
+
+  await check('collection failure is registration_source_unavailable and never an empty map', async () => {
+    const d = join(tmp(), 'snapshot');
+    try { await collectRegistrations({ dir: d, list: async () => { throw new Error('api down'); } }); assert.fail('must fail'); }
+    catch (e) { assert.equal(codeOf(e), 'registration_source_unavailable'); }
+    assert.equal(existsSync(d), false);
+  });
+
+  return passed;
+}
