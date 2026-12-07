@@ -59,16 +59,23 @@ spec:
               volumeMounts: [{ name: work, mountPath: /work }]
               securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
               resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+            - name: build-upload-run
+              image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+              command: ["sh", "/sql/build-upload-run.sh"]
+              env:
+                - { name: S3_BUCKET, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_BUCKET } } }
+                - { name: JOB_NAME, valueFrom: { fieldRef: { fieldPath: "metadata.labels['job-name']" } } }
+              volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }]
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+              resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
             - name: upload-run
               image: peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a
-              args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "cp", "/work/identity-replica-batch.json", "/work/replica-users.csv", "/work/consents.csv", "/work/clients.csv", "/work/snapshot.csv", "/work/SHA256SUMS", "s3://$(S3_BUCKET)/idp-identity/runs/$(JOB_NAME)/"]
+              args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "run", "/work/upload.s5cmd"]
               env:
-                - { name: JOB_NAME, valueFrom: { fieldRef: { fieldPath: "metadata.labels['job-name']" } } }
                 - { name: AWS_ACCESS_KEY_ID, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_ACCESS_KEY } } }
                 - { name: AWS_SECRET_ACCESS_KEY, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_SECRET_KEY } } }
                 - { name: AWS_REGION, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_REGION } } }
                 - { name: S3_ENDPOINT, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_ENDPOINT } } }
-                - { name: S3_BUCKET, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_BUCKET } } }
               volumeMounts: [{ name: work, mountPath: /work, readOnly: true }]
               securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
               resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
