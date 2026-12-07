@@ -173,6 +173,8 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
    * session). Retained after consumption so a replay can be told apart from
    * "no proof at all": replay on the same binding is `step-up-already-consumed`,
    * any other binding is `step-up-required` (a stolen cookie gets nothing).
+   * Records are TTL-pruned once past `maxStepUpProofAge` + skew — see
+   * `pruneConsumedRecords`.
    */
   const consumedRecordOf = new Map<string, ConsumedStepUpJtiRecord>();
   /** Live per-binding authorizations; never a session-wide flag. */
@@ -209,8 +211,24 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const proofsOfSession = (siteSessionId: string): StepUpProof[] =>
     [...proofStore.values()].filter((proof) => proof.siteSessionId === siteSessionId);
 
-  const consumedOfSession = (siteSessionId: string): ConsumedStepUpJtiRecord[] =>
-    [...consumedRecordOf.values()].filter((record) => record.siteSessionId === siteSessionId);
+  /**
+   * TTL-prunes consumed records: one lives at most
+   * `maxStepUpProofAgeSeconds + clockSkewSeconds` past its consumption. Past
+   * that the recorded proof could never have been valid again, so the replay
+   * distinction is moot and the record is dropped.
+   */
+  const pruneConsumedRecords = (): void => {
+    const ttlMs = (policy.maxStepUpProofAgeSeconds + policy.clockSkewSeconds) * 1000;
+    const now = policy.now();
+    for (const [jti, record] of consumedRecordOf) {
+      if (now - record.consumedAtMs > ttlMs) consumedRecordOf.delete(jti);
+    }
+  };
+
+  const consumedOfSession = (siteSessionId: string): ConsumedStepUpJtiRecord[] => {
+    pruneConsumedRecords();
+    return [...consumedRecordOf.values()].filter((record) => record.siteSessionId === siteSessionId);
+  };
 
   /** Drops every step-up artifact of one site session (proofs and authorizations). */
   const clearStepUpState = (siteSessionId: string): void => {
@@ -649,32 +667,45 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       }),
     consumeStepUpProof: async (input) => {
       if (!isValidBinding(input.binding)) return { code: 'step-up-required', ok: false };
+      pruneConsumedRecords();
 
-      // Single-use is per proof `jti`, not per session: a proof already
-      // consumed for this target is refused on replay (same binding:
-      // `step-up-already-consumed`; any other binding — a stolen cookie —
-      // learns nothing and gets `step-up-required`).
-      const consumedMatch = consumedOfSession(input.siteSessionId).find(
-        (record) =>
-          record.userId === input.userId && record.purpose === input.purpose && record.targetId === input.targetId,
-      );
-      if (consumedMatch) {
-        return consumedMatch.binding.kind === input.binding.kind &&
-          consumedMatch.binding.value === input.binding.value
-          ? { code: 'step-up-already-consumed', ok: false }
-          : { code: 'step-up-required', ok: false };
-      }
-
+      // The live proof is selected FIRST: consumption is decided by THAT
+      // proof's `jti`, so a fresh step-up for an already-consumed target
+      // stays consumable. A consumed record only refuses a replay of the same
+      // jti — never a fresh proof for the same (user, purpose, target).
       const liveProofs = proofsOfSession(input.siteSessionId);
       const matches = liveProofs.filter(
         (proof) => proof.userId === input.userId && proof.purpose === input.purpose && proof.targetId === input.targetId,
       );
-      if (matches.length === 0) {
+      const proof = matches[matches.length - 1];
+
+      if (!proof) {
+        // No live proof for this (user, purpose, target): a consumed record
+        // here is a replay of that consumed proof (same binding:
+        // `step-up-already-consumed`; any other binding — a stolen cookie —
+        // learns nothing and gets `step-up-required`).
+        const consumedMatch = consumedOfSession(input.siteSessionId).find(
+          (record) =>
+            record.userId === input.userId && record.purpose === input.purpose && record.targetId === input.targetId,
+        );
+        if (consumedMatch) {
+          return consumedMatch.binding.kind === input.binding.kind &&
+            consumedMatch.binding.value === input.binding.value
+            ? { code: 'step-up-already-consumed', ok: false }
+            : { code: 'step-up-required', ok: false };
+        }
         return liveProofs.length > 0
           ? { code: 'step-up-target-mismatch', ok: false }
           : { code: 'step-up-required', ok: false };
       }
-      const proof = matches[matches.length - 1]!;
+
+      const consumedRecord = consumedRecordOf.get(proof.jti);
+      if (consumedRecord) {
+        return consumedRecord.binding.kind === input.binding.kind &&
+          consumedRecord.binding.value === input.binding.value
+          ? { code: 'step-up-already-consumed', ok: false }
+          : { code: 'step-up-required', ok: false };
+      }
 
       if (proof.expiresAt <= policy.now()) {
         proofStore.delete(proof.jti); // prune the expired proof
@@ -777,22 +808,26 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     verifyExactOrigin: (request) => verifyExactOrigin(request, policy.publicOrigin),
     verifyStepUpProof: async (request, expected) => {
       // Inspection only — never an authorization check and never consuming.
-      // A consumed proof is reported as such instead of returning `ok`.
+      // The live proof is selected first; a consumed record only matters for
+      // that same jti, or when no live proof matches (a replay) — a fresh
+      // proof for an already-consumed target still reports `ok`.
       const session = await handle.readSession(request);
       if (!session) return { code: 'step-up-required', ok: false };
-      const consumed = consumedOfSession(session.siteSessionId).find(
-        (record) => record.purpose === expected.purpose && record.targetId === expected.targetId,
-      );
-      if (consumed) return { code: 'step-up-already-consumed', ok: false };
+      pruneConsumedRecords();
       const liveProofs = proofsOfSession(session.siteSessionId);
       const proof = [...liveProofs].reverse().find(
         (candidate) => candidate.purpose === expected.purpose && candidate.targetId === expected.targetId,
       );
       if (!proof) {
+        const consumed = consumedOfSession(session.siteSessionId).find(
+          (record) => record.purpose === expected.purpose && record.targetId === expected.targetId,
+        );
+        if (consumed) return { code: 'step-up-already-consumed', ok: false };
         return liveProofs.length > 0
           ? { code: 'step-up-target-mismatch', ok: false }
           : { code: 'step-up-required', ok: false };
       }
+      if (consumedRecordOf.has(proof.jti)) return { code: 'step-up-already-consumed', ok: false };
       if (proof.expiresAt <= policy.now()) {
         proofStore.delete(proof.jti); // prune the expired proof
         return { code: 'step-up-expired', ok: false };
