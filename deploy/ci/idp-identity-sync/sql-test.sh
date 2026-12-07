@@ -96,13 +96,26 @@ export_bundle
 ! grep -Fq -e 'synthetic-prod-hash' -e 'synthetic-new-prod-hash' -e 'prod-immo' -e 'prod-confidential' -e 'synthetic-prod-workload-hash' /tmp/relay/*
 echo 'PASS: protocol-only export consents=1 clients=4, no secrets, no runner files'
 mkdir -p /sql
-cp "$map" /sql/client-map.csv
-for policy in workload-credential.sh host-map.csv client-policy.sql sync-clients.sql client-postcondition.sql service-policy.sql register-workload.sql sync-services.sql; do
+for policy in workload-credential.sh registration-verify.sh host-map.csv client-policy.sql sync-clients.sql client-postcondition.sql service-policy.sql register-workload.sql sync-services.sql; do
   cp "/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/$policy" "/sql/$policy"
 done
+# Registration snapshot fabrication: the importer consumes the collector output
+# mounted at /registration (synthetic fixture rows only).
+regen_registration() {
+  rows=$(($(wc -l < /registration/client-map.csv) - 1))
+  sum=$(sha256sum /registration/client-map.csv); sum=${sum%% *}
+  printf '{"registration_sources":1,"client_map_rows":%s,"sources":[{"name":"idp-registration-fixture-owner-a","owner":"fixture-owner-a","resourceVersion":"11","rows":%s,"sha256":"%s"}]}\n' "$rows" "$rows" "$sum" > /registration/source-snapshot.json
+  (cd /registration && sha256sum client-map.csv source-snapshot.json > SHA256SUMS)
+}
+refresh_registration() {
+  mkdir -p /registration
+  cp "$map" /registration/client-map.csv
+  regen_registration
+}
 # Runner relay fabrication (runner-unit-tested; the shell contract is real):
 # five files, SHA256SUMS, and the phase-1 stdout log the wrapper consumes.
 refresh_relay() {
+  refresh_registration
   export_bundle
   { echo id; echo "$OWNER"; echo "$FARID"; for n in 3 4 5 6 7 8; do echo "prod-user-$n"; done; } > replica-users.csv
   consents=$(($(wc -l < consents.csv) - 1)); clients=$(($(wc -l < clients.csv) - 1))
@@ -159,31 +172,40 @@ grep -Fq '"clients_upserted":1' /dev/termination-log
 grep -Fq '"services_upserted":1' /dev/termination-log
 unchanged
 echo 'PASS: actual pod import wrapper emits safe rolled-back JSON audit'
-cp /sql/client-map.csv map.original
-mv /sql/client-map.csv map.absent
-reject_wrapper sql_error
-mv map.absent /sql/client-map.csv
-for mode in missing duplicate shared_target zero_bytes; do
-  cp "$map" /sql/client-map.csv
+cp /registration/client-map.csv map.original
+mv /registration/client-map.csv map.absent
+reject_wrapper registration_integrity_failed
+mv map.absent /registration/client-map.csv
+for mode in missing duplicate shared_target; do
+  cp "$map" /registration/client-map.csv
   case "$mode" in
-    missing) sed 's/fixture-alpha-preprod/missing-client/' "$map" > /sql/client-map.csv ;;
-    duplicate) tail -n 1 "$map" >> /sql/client-map.csv ;;
-    shared_target) printf 'other-prod-client,fixture-alpha-preprod\n' >> /sql/client-map.csv ;;
-    zero_bytes) : > /sql/client-map.csv ;;
+    missing) sed 's/fixture-alpha-preprod/missing-client/' "$map" > /registration/client-map.csv ;;
+    duplicate) tail -n 1 "$map" >> /registration/client-map.csv ;;
+    shared_target) printf 'other-prod-client,fixture-alpha-preprod\n' >> /registration/client-map.csv ;;
   esac
+  regen_registration
   reject_wrapper consent_client_missing
 done
 # A header-only collected map is a valid empty state (design §5.1): the identity
 # sync succeeds with zero consent mutations.
-cp "$map" /sql/client-map.csv
-head -n 1 "$map" > /sql/client-map.csv
+cp "$map" /registration/client-map.csv
+head -n 1 "$map" > /registration/client-map.csv
+regen_registration
 wrapper
 grep -Fq '"outcome":"rolled_back"' /dev/termination-log
 grep -Fq '"consents_upserted":0' /dev/termination-log
 grep -Fq '"consents_removed":0' /dev/termination-log
+grep -Fq '"registration_sources":1' /dev/termination-log
+grep -Fq '"client_map_rows":0' /dev/termination-log
 unchanged
-echo 'PASS: header-only client map is a valid zero-consent state'
-mv map.original /sql/client-map.csv
+echo 'PASS: header-only collected map is a valid zero-consent state'
+# A zero-byte map is invalid even with a matching checksum.
+cp "$map" /registration/client-map.csv
+: > /registration/client-map.csv
+regen_registration
+reject_wrapper registration_integrity_failed
+mv map.original /registration/client-map.csv
+regen_registration
 sql -d preprod -c "CREATE FUNCTION test_consent_tamper() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN NEW.scopes := ARRAY['unexpected']; RETURN NEW; END \$\$; CREATE TRIGGER test_consent_tamper BEFORE INSERT OR UPDATE ON oauth_consents FOR EACH ROW EXECUTE FUNCTION test_consent_tamper();"
 reject_wrapper consent_postcondition_failed
 sql -d preprod -c 'DROP TRIGGER test_consent_tamper ON oauth_consents; DROP FUNCTION test_consent_tamper();'
@@ -196,7 +218,7 @@ cp checksums.original SHA256SUMS
 sed -n '/ clients.csv$/p' checksums.original >> SHA256SUMS
 reject_wrapper invalid_manifest
 cp checksums.original SHA256SUMS
-sha256sum /sql/client-map.csv | sed 's@/sql/@@' >> SHA256SUMS
+sha256sum /sql/host-map.csv | sed 's@/sql/@@' >> SHA256SUMS
 reject_wrapper invalid_manifest
 cp checksums.original SHA256SUMS
 cp consents.csv consents.original
