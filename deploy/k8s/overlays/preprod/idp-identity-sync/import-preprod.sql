@@ -20,9 +20,9 @@
 \endif
 
 BEGIN;
+SELECT pg_advisory_xact_lock(799);   -- serialize any two runs (scheduled + triggered)
 SET LOCAL lock_timeout = '10s';
 SET LOCAL statement_timeout = '120s';
-SELECT pg_advisory_xact_lock(799);   -- serialize any two runs (scheduled + triggered)
 
 -- The collected registration snapshot (verified by import-preprod.sh) is the
 -- only client-map source. A header-only map is a valid empty state: identity
