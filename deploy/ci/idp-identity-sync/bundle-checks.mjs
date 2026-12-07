@@ -53,7 +53,14 @@ export function checkBundle(objects, tier) {
     for (const budget of ['requests', 'limits']) for (const resource of ['cpu', 'memory']) assert(c.resources[budget][resource]);
     assert(!c.envFrom, 'explicit env only');
     if (c.image === s5cmdImage) { assert(!c.command, 's5cmd must not assume a shell'); assert(c.args.includes('--endpoint-url')); }
-    for (const e of c.env ?? []) if (/PASSWORD|SECRET|ACCESS_KEY/.test(e.name)) assert(e.valueFrom?.secretKeyRef, 'credential must use a Secret ref');
+    // The CM replica runners carry one inert SCW_TEM_SECRET_KEY literal so the
+    // shared env schema parse at module load passes; the runners never send
+    // mail, so the value is never read. It must stay a literal, never a real
+    // secret and never a Secret ref (least privilege).
+    for (const e of c.env ?? []) if (/PASSWORD|SECRET|ACCESS_KEY/.test(e.name)) {
+      if (e.name === 'SCW_TEM_SECRET_KEY' && e.value === 'unused-by-identity-replica-runner' && e.valueFrom === undefined) continue;
+      assert(e.valueFrom?.secretKeyRef, 'credential must use a Secret ref');
+    }
   }
   const secretNames = containers.flatMap(c => (c.env ?? []).flatMap(e => e.valueFrom?.secretKeyRef?.name ?? []));
   const expectedSecrets = prod ? ['sentropic-idp-identity-reader', 'sentropic-idp-relay-writer', 'sentropic-identity-budgets'] : ['sentropic-postgres', 'sentropic-pgbackup', 'sentropic-idp-relay-reader', 'immo-mcp-workload', 'sentropic-identity-budgets'];
@@ -76,6 +83,8 @@ export function checkBundle(objects, tier) {
     assert(replicaLeg.command.join(' ').includes('node /workspace/api/dist/scripts/identity-replica-export.js'), 'runner entrypoint');
     assert.equal(envValue(replicaLeg, 'SOURCE_PLACEMENT'), 'prod');
     assert(replicaLeg.env.some(e => e.name === 'CM_IDENTITY_DELETION_BUDGETS_JSON' && e.valueFrom?.secretKeyRef?.name === 'sentropic-identity-budgets'), 'runner budgets');
+    assert.equal(envValue(replicaLeg, 'SCW_TEM_SECRET_KEY'), 'unused-by-identity-replica-runner', 'runner carries the inert TEM placeholder');
+    assert.equal(replicaLeg.env.find(e => e.name === 'SCW_TEM_SECRET_KEY').valueFrom, undefined, 'the TEM placeholder is a literal, never a Secret ref');
     const sql = sqlEarly;
     assert(sql['export-prod.sql'].includes("FROM oauth_consents")); assert(sql['export-prod.sql'].includes('FROM oauth_clients'));
     for (const legacy of ['FROM users', 'webauthn', 'GREATEST(', 'rekey']) assert(!sql['export-prod.sql'].includes(legacy), 'no legacy identity leg');
@@ -155,6 +164,8 @@ export function checkBundle(objects, tier) {
     assert.equal(envValue(replicaSync, 'DRY_RUN'), '0');
     assert.equal(envValue(replicaSync, 'MAX_SNAPSHOT_AGE_S'), '3600');
     assert(replicaSync.env.some(e => e.name === 'CM_IDENTITY_DELETION_BUDGETS_JSON' && e.valueFrom?.secretKeyRef?.name === 'sentropic-identity-budgets'), 'runner budgets');
+    assert.equal(envValue(replicaSync, 'SCW_TEM_SECRET_KEY'), 'unused-by-identity-replica-runner', 'runner carries the inert TEM placeholder');
+    assert.equal(replicaSync.env.find(e => e.name === 'SCW_TEM_SECRET_KEY').valueFrom, undefined, 'the TEM placeholder is a literal, never a Secret ref');
     const cm = get('ConfigMap', 'sentropic-idp-identity-sync-sql');
     assert(!Object.hasOwn(cm.data, 'client-map.csv'), 'no static client map in the SQL bundle');
     for (const mod of ['registration-collector.mjs', 'registration-kube.mjs', 'registration-validation.mjs', 'registration-snapshot.mjs', 'registration-verify.sh'])
