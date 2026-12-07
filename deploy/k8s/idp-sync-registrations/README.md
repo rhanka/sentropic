@@ -1,38 +1,43 @@
-# IdP sync registration platform lane
+# IdP sync registration platform lane (reference copy)
 
-This directory is the public, neutral bootstrap for the prod-to-preprod
-identity-sync registration mechanism (design: app registrations in a dedicated
-namespace). It contains **no app-specific data**: no client identifiers, no
-hosts, no owner names, no credential references.
+This directory is the public, neutral **reference copy** of the sync-side
+registration reader RBAC for the prod-to-preprod identity-sync registration
+mechanism (design: app registrations in a dedicated namespace). It contains
+**no app-specific data**: no client identifiers, no hosts, no owner names, no
+credential references.
 
-It is applied **only by the platform Kubernetes owner** through the platform
-administration lane. App CI and the identity-sync workflow never apply it, and
-the ordinary preprod sync bundle owns no cross-namespace RBAC.
+These manifests are applied **only by the platform Kubernetes owner, from the
+platform's own private copy** through the platform administration lane — never
+from this repository, which must not be built or applied as-is. App CI and the
+identity-sync workflow never apply it, and the ordinary preprod sync bundle
+owns no cross-namespace RBAC.
 
-## What the owner provisions here
+## What the owner provisions (platform-side, private copy)
 
-1. Apply this kustomization (`namespaces.yaml`, `reader-rbac.yaml`).
-   - Namespace `sentropic-idp-sync-registrations` holds app-owned registration
-     ConfigMaps and the platform-owned authorization policy.
-   - Namespace `sentropic-idp-sync-credentials` holds individually authorized
-     workload credential Secrets (later cut; unused by the client-map cut).
-   - Role `idp-registration-reader` grants the sync service account
-     `sentropic-idp-sync` (namespace `sentropic-preprod`) `get`/`list` on
-     ConfigMaps in the registrations namespace only, bound by
-     `idp-registration-reader`.
-2. Pre-create one empty registration ConfigMap per participating app:
+1. Namespace `sentropic-idp-sync-registrations`, holding app-owned registration
+   ConfigMaps and the platform-owned authorization policy (plus, from the later
+   credentials cut, a dedicated credentials namespace).
+2. The reader Role/RoleBinding in [reader-rbac.yaml](reader-rbac.yaml)
+   (reference copy): Role `idp-registration-reader` grants the sync service
+   account `sentropic-idp-sync` (namespace `sentropic-preprod`) `get`/`list` on
+   ConfigMaps in the registrations namespace only, bound by
+   `idp-registration-reader`.
+3. Pre-create one empty registration ConfigMap per participating app:
    `idp-registration-<owner-id>` in `sentropic-idp-sync-registrations`, with the
    discovery label `sentropic.io/idp-client-map: "true"`, annotations
    `sentropic.io/registration-owner: "<owner-id>"` and
    `sentropic.io/registration-version: "1"`, and the mandatory `client-map.csv`
    key (header only until the app registers rows). Kubernetes cannot
    name-restrict `create`, so app CI gets no create permission.
-3. Grant each app CI identity a separate Role in the registrations namespace —
+4. Grant each app CI identity a separate Role in the registrations namespace —
    `get`/`update` on `configmaps` with `resourceNames:
    ["idp-registration-<owner-id>"]` — bound to that app's existing CI identity
-   in its own namespace. These per-app manifests are deployment-specific and
-   stay outside this public repository.
-4. Maintain the platform-owned `registration-authority` ConfigMap in the
+   in its own namespace. These per-app writer manifests are deployment-specific,
+   stay outside this public repository, and are granted by the platform **only
+   after the authority below is enforced and seeded** (the collector enforces it
+   from this change on); the grant itself remains a platform decision requiring
+   an owner GO.
+5. Maintain the platform-owned `registration-authority` ConfigMap in the
    registrations namespace, key `client-map-authority.csv` with the exact
    header `owner_id,prod_client_id,preprod_client_id` — one row per exact
    authorized (owner, prod client, preprod target) triple. The authority is
@@ -42,7 +47,7 @@ the ordinary preprod sync bundle owns no cross-namespace RBAC.
    collection closed with `registration_unauthorized` on a missing or invalid
    authority, an unknown owner, or any registration row outside the authority —
    no partial client map is ever produced.
-5. Bootstrap acceptance must verify effective permissions, including any
+6. Bootstrap acceptance must verify effective permissions, including any
    pre-existing broader RoleBindings or ClusterRoleBindings: each app can
    update only its own registration and cannot touch another registration, the
    authority, or unrelated Secrets.

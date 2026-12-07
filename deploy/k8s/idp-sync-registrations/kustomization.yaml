@@ -1,10 +1,10 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# Platform-only bootstrap lane: applied by the Kubernetes owner through the
-# platform administration lane, never by app CI or by the identity-sync
-# workflow. Per-owner registration ConfigMaps, per-app Roles/RoleBindings, the
-# registration-authority ConfigMap and credential-reader resource names are
+# REFERENCE COPY only: these manifests are applied by the Kubernetes owner
+# from the platform's own private copy — never from this repository (no
+# `kustomize build | kubectl apply` here), never by app CI or by the
+# identity-sync workflow. Namespaces, per-owner registration ConfigMaps,
+# per-app Roles/RoleBindings and the registration-authority ConfigMap are
 # deployment-specific manifests managed outside this public repository.
 resources:
-  - namespaces.yaml
   - reader-rbac.yaml

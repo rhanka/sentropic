@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -319,10 +319,8 @@ check('collector image matches the Makefile-pinned Node 24 digest', () => {
   const collector = cron(bundles.preprod).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'collect-registration');
   assert.equal(collector.image, pin);
 });
-check('registration platform lane ships only neutral bootstrap manifests', () => {
-  const ns = load('deploy/k8s/idp-sync-registrations/namespaces.yaml');
-  assert.deepEqual(ns.map(o => o.metadata.name).sort(), ['sentropic-idp-sync-credentials', 'sentropic-idp-sync-registrations']);
-  assert(ns.every(o => o.kind === 'Namespace'));
+check('registration platform lane ships only a neutral reference copy', () => {
+  assert(!existsSync('deploy/k8s/idp-sync-registrations/namespaces.yaml'), 'namespaces are provisioned platform-side, never from this repo');
   const rbac = load('deploy/k8s/idp-sync-registrations/reader-rbac.yaml');
   const role = rbac.find(o => o.kind === 'Role');
   assert.equal(role.metadata.namespace, 'sentropic-idp-sync-registrations');
@@ -332,10 +330,11 @@ check('registration platform lane ships only neutral bootstrap manifests', () =>
   assert.deepEqual(binding.roleRef, { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'idp-registration-reader' });
   const sa = cron(bundles.preprod).spec.jobTemplate.spec.template.spec.serviceAccountName;
   assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: sa, namespace: 'sentropic-preprod' }]);
-  for (const doc of [...ns, ...rbac]) assert(!JSON.stringify(doc).includes('resourceNames'), 'no per-app RBAC in the public lane');
+  for (const doc of rbac) assert(!JSON.stringify(doc).includes('resourceNames'), 'no per-app RBAC in the public lane');
   assert(!rbac.some(o => o.kind === 'ClusterRole' || o.kind === 'ClusterRoleBinding'), 'no cluster-wide grant');
   const kustomization = load('deploy/k8s/idp-sync-registrations/kustomization.yaml')[0];
-  assert.deepEqual([...kustomization.resources].sort(), ['namespaces.yaml', 'reader-rbac.yaml']);
+  assert.deepEqual([...kustomization.resources].sort(), ['reader-rbac.yaml']);
+  assert(!readFileSync('deploy/k8s/idp-sync-registrations/README.md', 'utf8').includes('kubectl apply'), 'the lane README must not instruct applying from this repo');
 });
 check('reject armed export CronJob', () => mutated('prod', o => { cron(o).spec.suspend = false; }));
 check('reject unpinned image', () => mutated('prod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].image = 'postgres:17-alpine'; }));

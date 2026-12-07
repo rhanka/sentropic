@@ -148,6 +148,16 @@ valid empty state: the identity sync succeeds with zero consent mutations, while
 an absent source or failed discovery never reads as empty
 (`registration_integrity_failed` / `registration_source_unavailable`).
 
+The collector also reads the platform-owned `registration-authority` ConfigMap
+in the registrations namespace — key `client-map-authority.csv`, exact header
+`owner_id,prod_client_id,preprod_client_id`, excluded from the registration
+selector. A registration row is accepted only when its exact (owner, prod
+client, preprod target) triple is listed in the authority. A missing or invalid
+authority, an unknown owner, or any out-of-scope row fails the whole collection
+with `registration_unauthorized` — no partial client map is ever produced. The
+authority is platform-written (any addition to it needs an owner GO) and never
+lives in this repository.
+
 ### App registration contract (client map, v1)
 
 Each app repository maintains its own registration through its CI identity:
@@ -163,6 +173,25 @@ Each app repository maintains its own registration through its CI identity:
 Adding a previously authorized row needs only app CI; adding a new client
 identity requires platform authorization in `registration-authority` first.
 Limits: 64 registrations, 1,024 map rows, 32 KiB per source, 512 KiB combined.
+
+### Cut-over checklist (before merge / before the first enabled run)
+
+- The platform provisions the registrations namespace, the reader Role/RoleBinding,
+  the `registration-authority` ConfigMap and the per-app registration ConfigMaps
+  **from its own private manifests** — platform manifests are never applied from
+  this repository (`deploy/k8s/idp-sync-registrations` is a reference copy only).
+- The authority is seeded with every participating owner's exact
+  (owner, prod client, preprod target) triples, and each registration is seeded
+  with its current pair(s), so the first collected snapshot is semantically
+  equivalent to the previous static map.
+- A collector-only dry run against the real namespace succeeds and its snapshot
+  verifies (`registration_sources` / `client_map_rows` match the seeded state).
+  Do this **before merge**: otherwise the next run collects a valid but empty
+  map, which is a green no-op that silently stops consent propagation.
+- App writer Role/RoleBindings (get/update on the app's own registration only)
+  are granted by the platform only after the authority is enforced and seeded —
+  the collector now enforces it — and the grant itself remains a platform
+  decision requiring an owner GO.
 
 The same repeatable-read export includes `users.csv`, `webauthn.csv`,
 `consents.csv`, `clients.csv` and `snapshot.csv`, all covered by SHA256SUMS.
