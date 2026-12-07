@@ -2,7 +2,7 @@
 // the collector, with mocked Kubernetes discovery — no cluster, no real
 // identifiers (design §8.1 restricted to the client map).
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -152,6 +152,64 @@ export async function registrationTests() {
       spawnSync('sh', ['-c', 'cd "$1" && sha256sum client-map.csv source-snapshot.json > SHA256SUMS', 'sh', d]);
       assert.notEqual(verify(d).status, 0, 'zero-byte map must fail even with matching checksum');
     } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+
+  await check('the collector entrypoint runs when spawned through a symlink (ConfigMap mount)', async () => {
+    const root = tmp();
+    try {
+      // A ConfigMap mount exposes every file as a symlink into ..data; Node
+      // resolves the entry module to its realpath, so the entrypoint guard
+      // must compare realpaths — a plain resolve() skips main() entirely.
+      const overlay = join(process.cwd(), 'deploy/k8s/overlays/preprod/idp-identity-sync');
+      const dataDir = join(root, '..data'); const mnt = join(root, 'sql');
+      mkdirSync(dataDir, { recursive: true }); mkdirSync(mnt, { recursive: true });
+      for (const mod of ['registration-collector.mjs', 'registration-kube.mjs', 'registration-validation.mjs', 'registration-snapshot.mjs'])
+        symlinkSync(join(overlay, mod), join(mnt, mod));
+      // Preload mock for node:https: answers the labelled list and the authority
+      // get with synthetic objects, no cluster needed.
+      writeFileSync(join(root, 'preload.mjs'), [
+        "import https from 'node:https';",
+        "import { EventEmitter } from 'node:events';",
+        `const registration = { metadata: { name: 'idp-registration-fixture-owner-a', namespace: '${REGISTRATION_NAMESPACE}', resourceVersion: '11', labels: { 'sentropic.io/idp-client-map': 'true' }, annotations: { 'sentropic.io/registration-owner': 'fixture-owner-a', 'sentropic.io/registration-version': '1' } }, data: { 'client-map.csv': ${JSON.stringify(`${HEADER}\nfixture-alpha,fixture-alpha-preprod\n`)} } };`,
+        `const authority = { metadata: { name: 'registration-authority', namespace: '${REGISTRATION_NAMESPACE}' }, data: { 'client-map-authority.csv': 'owner_id,prod_client_id,preprod_client_id\\nfixture-owner-a,fixture-alpha,fixture-alpha-preprod\\n' } };`,
+        'https.request = (opts, cb) => {',
+        '  const req = new EventEmitter();',
+        '  req.end = () => {',
+        '    const res = new EventEmitter();',
+        '    res.statusCode = 200;',
+        '    process.nextTick(() => {',
+        '      cb(res);',
+        "      const body = opts.path.includes('/configmaps/registration-authority') ? JSON.stringify(authority) : JSON.stringify({ items: [registration], metadata: {} });",
+        "      res.emit('data', Buffer.from(body));",
+        "      res.emit('end');",
+        '    });',
+        '  };',
+        '  req.destroy = () => {};',
+        '  return req;',
+        '};',
+        '',
+      ].join('\n'));
+      writeFileSync(join(root, 'token'), 'synthetic-token');
+      writeFileSync(join(root, 'ca.crt'), 'synthetic-ca');
+      const reg = join(root, 'registration');
+      const result = spawnSync(process.execPath, [join(mnt, 'registration-collector.mjs')], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `--import ${join(root, 'preload.mjs')}`,
+          REGISTRATION_DIR: reg,
+          TERMINATION_LOG: join(root, 'termination-log'),
+          REGISTRATION_TOKEN_PATH: join(root, 'token'),
+          REGISTRATION_CA_PATH: join(root, 'ca.crt'),
+          KUBERNETES_SERVICE_HOST: '127.0.0.1',
+          KUBERNETES_SERVICE_PORT: '443',
+        },
+      });
+      assert.equal(result.status, 0, `spawned collector must succeed: ${result.stderr}`);
+      assert.match(result.stdout, /"outcome":"collected","registration_sources":1,"client_map_rows":1/);
+      assert.equal(readFileSync(join(reg, 'client-map.csv'), 'utf8'), `${HEADER}\nfixture-alpha,fixture-alpha-preprod\n`, 'the spawned collector must write the snapshot');
+      assert.equal(verify(reg).status, 0, 'the spawned collector output must verify');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   return passed;

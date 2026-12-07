@@ -58,7 +58,7 @@ const httpsGet = ({ host, port, token, ca }, path, timeoutMs) => new Promise((re
   req.end();
 });
 
-export async function listConfigMaps({ namespace = REGISTRATION_NAMESPACE, host = process.env.KUBERNETES_SERVICE_HOST || 'kubernetes.default.svc', port = process.env.KUBERNETES_SERVICE_PORT || '443', tokenPath = '/var/run/secrets/kubernetes.io/serviceaccount/token', caPath = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt', request = httpsGet } = {}) {
+export async function listConfigMaps({ namespace = REGISTRATION_NAMESPACE, host = process.env.KUBERNETES_SERVICE_HOST || 'kubernetes.default.svc', port = process.env.KUBERNETES_SERVICE_PORT || '443', tokenPath = process.env.REGISTRATION_TOKEN_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/token', caPath = process.env.REGISTRATION_CA_PATH || '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt', request = httpsGet } = {}) {
   let token; let ca;
   try { token = readFileSync(tokenPath, 'utf8').trim(); ca = readFileSync(caPath); }
   catch { throw new RegistrationError('registration_source_unavailable', 'projected API credentials unavailable'); }
