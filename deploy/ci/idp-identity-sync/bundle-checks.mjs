@@ -20,7 +20,8 @@ export function checkBundle(objects, tier) {
   const sa = prod ? 'sentropic-idp-export' : 'sentropic-idp-sync';
   assert.equal(get('ServiceAccount', sa).automountServiceAccountToken, false);
   const cj = get('CronJob', `sentropic-${component}`);
-  assert.equal(cj.spec.schedule, '*/5 * * * *'); assert.equal(cj.spec.suspend, true);
+  assert.equal(cj.spec.schedule, prod ? '0 4 * * *' : '40 4 * * *');
+  assert.equal(cj.spec.timeZone, 'UTC'); assert.equal(cj.spec.suspend, true);
   assert.equal(cj.spec.concurrencyPolicy, 'Forbid'); assert.equal(cj.spec.startingDeadlineSeconds, 600);
   const job = cj.spec.jobTemplate.spec, pod = job.template.spec;
   assert.equal(job.backoffLimit, 0); assert(job.activeDeadlineSeconds > 0); assert(job.ttlSecondsAfterFinished > 0);
@@ -51,21 +52,33 @@ export function checkBundle(objects, tier) {
   assert.deepEqual(network.spec.policyTypes, ['Ingress']);
   assert.deepEqual(network.spec.ingress, [{ from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/component': component } } }], ports: [{ protocol: 'TCP', port: 5432 }] }]);
   if (prod) {
-    assert.deepEqual(pod.initContainers.map(c => c.name), ['export-sql', 'export-replica']); assert.deepEqual(pod.containers.map(c => c.name), ['upload']);
+    assert.deepEqual(pod.initContainers.map(c => c.name), ['export-sql', 'export-replica', 'upload-run']); assert.deepEqual(pod.containers.map(c => c.name), ['upload-pointer']);
     const sqlLeg = pod.initContainers[0];
     assert.equal(sqlLeg.image, postgresImage);
     assert.deepEqual(sqlLeg.command, ['sh', '/sql/export-prod.sh']);
+    // The run id is the export Job name: the shell leg records it in LATEST.
+    assert.deepEqual(sqlLeg.env.find(e => e.name === 'JOB_NAME').valueFrom, { fieldRef: { fieldPath: "metadata.labels['job-name']" } });
+    const sqlEarly = get('ConfigMap', 'sentropic-idp-identity-export-sql').data;
+    assert(sqlEarly['export-prod.sh'].includes('/work/LATEST'), 'the shell leg records the run pointer');
     const replicaLeg = pod.initContainers[1];
     assert.equal(replicaLeg.image, runnerImage);
     assert(replicaLeg.command.join(' ').includes('node /workspace/api/dist/scripts/identity-replica-export.js'), 'runner entrypoint');
     assert.equal(envValue(replicaLeg, 'SOURCE_PLACEMENT'), 'prod');
     assert(replicaLeg.env.some(e => e.name === 'CM_IDENTITY_DELETION_BUDGETS_JSON' && e.valueFrom?.secretKeyRef?.name === 'sentropic-identity-budgets'), 'runner budgets');
-    const sql = get('ConfigMap', 'sentropic-idp-identity-export-sql').data;
+    const sql = sqlEarly;
     assert(sql['export-prod.sql'].includes("FROM oauth_consents")); assert(sql['export-prod.sql'].includes('FROM oauth_clients'));
     for (const legacy of ['FROM users', 'webauthn', 'GREATEST(', 'rekey']) assert(!sql['export-prod.sql'].includes(legacy), 'no legacy identity leg');
     assert(!sql['export-prod.sh'].includes('SHA256SUMS'), 'the runner writes the manifest, not the SQL leg');
     assert(!Object.hasOwn(sql, 'client-map.csv'));
-    assert(pod.containers[0].args.includes('/work/*')); assert(pod.containers[0].args.includes('s3://$(S3_BUCKET)/idp-identity/latest/'));
+    // Atomic publish: the run files land under runs/<run_id>/ first, the
+    // LATEST pointer is uploaded last. The old in-place latest/ path is gone.
+    const uploadRun = pod.initContainers[2];
+    assert.equal(uploadRun.image, s5cmdImage);
+    assert(uploadRun.args.some(a => a.startsWith('s3://$(S3_BUCKET)/idp-identity/runs/$(JOB_NAME)/')), 'run files land under the run prefix');
+    for (const file of ['identity-replica-batch.json', 'replica-users.csv', 'consents.csv', 'clients.csv', 'snapshot.csv', 'SHA256SUMS']) assert(uploadRun.args.includes(`/work/${file}`), `run upload carries ${file}`);
+    assert.deepEqual(uploadRun.env.find(e => e.name === 'JOB_NAME').valueFrom, { fieldRef: { fieldPath: "metadata.labels['job-name']" } });
+    assert.deepEqual(pod.containers[0].args.slice(-2), ['/work/LATEST', 's3://$(S3_BUCKET)/idp-identity/LATEST']);
+    assert(!JSON.stringify(pod).includes('idp-identity/latest'), 'no in-place latest/ relay path remains');
     get('ConfigMap', 'sentropic-idp-identity-export-sql'); get('ConfigMap', 'sentropic-idp-reader-role-sql');
     assert.equal(get('ServiceAccount', 'sentropic-ci-trigger-idp-export').automountServiceAccountToken, false);
     const role = get('Role', 'sentropic-ci-trigger-idp-export');
@@ -79,7 +92,7 @@ export function checkBundle(objects, tier) {
     assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: role.metadata.name, namespace }]);
   } else {
     assert(!objects.some(o => ['Role', 'RoleBinding'].includes(o.kind) || o.kind === 'ServiceAccount' && o.metadata.name !== sa), 'no preprod trigger delegation yet');
-    assert.deepEqual(pod.initContainers.map(c => c.name), ['collect-registration', 'pre-sync-dump', 'pre-sync-upload', 'fetch-relay', 'replica-sync']);
+    assert.deepEqual(pod.initContainers.map(c => c.name), ['collect-registration', 'pre-sync-dump', 'pre-sync-upload', 'fetch-pointer', 'resolve-pointer', 'fetch-run', 'replica-sync']);
     assert.deepEqual(pod.containers.map(c => c.name), ['import-preprod']);
     // The collector runs first, before any database backup or replica execution.
     const collector = pod.initContainers[0];
@@ -102,29 +115,44 @@ export function checkBundle(objects, tier) {
       assert(!c.volumeMounts?.some(m => m.name === 'api-token'), 'API token is mounted exclusively into the collector');
     const importer = pod.containers[0];
     assert.equal(Object.fromEntries(importer.volumeMounts.map(m => [m.name, m])).registration.readOnly, true, 'read-only registration mount in the SQL importer');
-    assert.equal(envValue(importer, 'DRY_RUN'), '1');
+    assert.equal(envValue(importer, 'DRY_RUN'), '0');
     assert(!importer.env.some(e => e.name === 'ALLOWED_REKEY'), 'no rekey allowlist in the two-phase sync');
     assert.equal(envValue(importer, 'ALLOWED_CLIENTS'), '');
     assert.deepEqual(importer.env.find(e => e.name === 'IMMO_MCP_WORKLOAD_CLIENT_SECRET').valueFrom.secretKeyRef,
       { name: 'immo-mcp-workload', key: 'IMMO_MCP_WORKLOAD_CLIENT_SECRET', optional: true });
-    assert.equal(envValue(importer, 'MAX_SNAPSHOT_AGE_S'), '7200');
+    assert.equal(envValue(importer, 'MAX_SNAPSHOT_AGE_S'), '3600');
     assert.deepEqual(importer.command, ['sh', '/sql/import-preprod.sh']);
     const initByName = name => pod.initContainers.find(c => c.name === name);
     assert(initByName('pre-sync-dump').args[0].includes('pg_dump -Fc'));
     assert(initByName('pre-sync-dump').args[0].includes('pre-idp-sync/%s.dump'));
     assert(initByName('pre-sync-upload').args.includes('run')); assert(initByName('pre-sync-upload').args.includes('/work/rb/upload.s5cmd'));
-    assert(initByName('fetch-relay').args.includes('s3://$(S3_BUCKET)/idp-identity/latest/*'));
-    const replicaSync = pod.initContainers[4];
+    // Split pointer fetch: the LATEST pointer is fetched first, validated by
+    // the resolve shell, then the addressed run prefix is fetched. The old
+    // latest/ wildcard is gone; the importer never reads a partial prefix.
+    assert.deepEqual(initByName('fetch-pointer').args.slice(-2), ['s3://$(S3_BUCKET)/idp-identity/LATEST', '/work/in/LATEST']);
+    assert.equal(initByName('fetch-pointer').image, s5cmdImage);
+    const resolve = initByName('resolve-pointer');
+    assert.deepEqual(resolve.command, ['sh', '/sql/resolve-pointer.sh']);
+    assert(resolve.env.some(e => e.name === 'S3_BUCKET' && e.valueFrom?.secretKeyRef?.name === 'sentropic-idp-relay-reader'), 'resolve reads the relay bucket from the reader Secret');
+    assert.deepEqual(initByName('fetch-run').args.slice(-2), ['run', '/work/fetch.s5cmd']);
+    assert.equal(initByName('fetch-run').image, s5cmdImage);
+    assert(!JSON.stringify(pod).includes('idp-identity/latest'), 'no in-place latest/ relay path remains');
+    const replicaSync = pod.initContainers[6];
     assert.equal(replicaSync.image, apiImage);
     assert(replicaSync.command.join(' ').includes('node /workspace/api/dist/scripts/identity-replica-sync.js'), 'runner entrypoint');
     assert(replicaSync.command.join(' ').includes('/work/cm-sync.log'), 'phase-1 log feeds the phase-2 shell');
-    assert.equal(envValue(replicaSync, 'DRY_RUN'), '1');
-    assert.equal(envValue(replicaSync, 'MAX_SNAPSHOT_AGE_S'), '7200');
+    assert.equal(envValue(replicaSync, 'DRY_RUN'), '0');
+    assert.equal(envValue(replicaSync, 'MAX_SNAPSHOT_AGE_S'), '3600');
     assert(replicaSync.env.some(e => e.name === 'CM_IDENTITY_DELETION_BUDGETS_JSON' && e.valueFrom?.secretKeyRef?.name === 'sentropic-identity-budgets'), 'runner budgets');
     const cm = get('ConfigMap', 'sentropic-idp-identity-sync-sql');
     assert(!Object.hasOwn(cm.data, 'client-map.csv'), 'no static client map in the SQL bundle');
     for (const mod of ['registration-collector.mjs', 'registration-kube.mjs', 'registration-validation.mjs', 'registration-snapshot.mjs', 'registration-verify.sh'])
       assert(Object.hasOwn(cm.data, mod), `collector module ${mod} ships in the SQL bundle`);
+    // The resolve shell is the only pointer gate: strict run-id characters,
+    // fail-closed on a missing pointer, fetch script bound to runs/<run_id>/.
+    assert.match(cm.data['resolve-pointer.sh'], /\[\s*-f \/work\/in\/LATEST\s*\]/);
+    assert.match(cm.data['resolve-pointer.sh'], /\*\[!A-Za-z0-9\._-\]\*/);
+    assert.match(cm.data['resolve-pointer.sh'], /idp-identity\/runs\/%s\/\*/);
     const hosts = cm.data['host-map.csv'].trim().split('\n').slice(1).map(row => row.split(','));
     assert.equal(new Set(hosts.map(row => row[0])).size, hosts.length);
     for (const [prodHost, preprodHost] of hosts) assert.equal(preprodHost, `preprod.${prodHost}`);
