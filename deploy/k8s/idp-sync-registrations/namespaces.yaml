@@ -1,0 +1,12 @@
+# Platform lane (design §1.1/§7.2): dedicated namespaces for app-owned
+# registrations and individually authorized workload credentials. Applied by
+# the Kubernetes owner only — never by app CI or by the identity-sync workflow.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentropic-idp-sync-registrations
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentropic-idp-sync-credentials
