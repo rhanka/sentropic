@@ -2,11 +2,16 @@
 // the collector, with mocked Kubernetes discovery — no cluster, no real
 // identifiers (design §8.1 restricted to the client map).
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_HEADER, validateRegistration, parseClientMapCsv } from '../../k8s/overlays/preprod/idp-identity-sync/registration-validation.mjs';
+import { spawnSync } from 'node:child_process';
+import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_HEADER, MAX_REGISTRATIONS, MAX_CLIENT_MAP_ROWS, validateRegistration, parseClientMapCsv } from '../../k8s/overlays/preprod/idp-identity-sync/registration-validation.mjs';
 import { collectRegistrations } from '../../k8s/overlays/preprod/idp-identity-sync/registration-collector.mjs';
+import { collectPages } from '../../k8s/overlays/preprod/idp-identity-sync/registration-kube.mjs';
+
+const VERIFY = new URL('../../k8s/overlays/preprod/idp-identity-sync/registration-verify.sh', import.meta.url).pathname;
+const verify = dir => spawnSync('sh', [VERIFY], { env: { ...process.env, REGISTRATION_DIR: dir }, encoding: 'utf8' });
 
 const HEADER = CLIENT_MAP_HEADER;
 const cm = (name, data = `${HEADER}\nfixture-alpha,fixture-alpha-preprod\n`, patch = {}) => ({
@@ -93,6 +98,51 @@ export async function registrationTests() {
     try { await collectRegistrations({ dir: d, list: async () => { throw new Error('api down'); } }); assert.fail('must fail'); }
     catch (e) { assert.equal(codeOf(e), 'registration_source_unavailable'); }
     assert.equal(existsSync(d), false);
+  });
+
+  await check('registration and row limits are registration_limit_exceeded', async () => {
+    const many = Array.from({ length: MAX_REGISTRATIONS + 1 }, (_, i) => cm(`idp-registration-fixture-owner-${i}`, `${HEADER}\n`));
+    assert.equal(await collectCode(many), 'registration_limit_exceeded');
+    const rows = Array.from({ length: MAX_CLIENT_MAP_ROWS + 1 }, (_, i) => `fixture-prod-${i},fixture-preprod-${i}`).join('\n');
+    assert.equal(await collectCode([cm('idp-registration-fixture-owner-a', `${HEADER}\n${rows}\n`)]), 'registration_limit_exceeded');
+  });
+
+  await check('pagination is bounded and an expired token restarts discovery', async () => {
+    const pageCode = async (fetchPage, opts) => { try { await collectPages(fetchPage, opts); } catch (e) { return codeOf(e); } throw new Error('expected failure'); };
+    const item = { metadata: { name: 'fixture' } };
+    const twoPages = async token => ({ status: 200, body: JSON.stringify({ items: token ? [] : [item], metadata: token ? {} : { continue: 'tok' } }) });
+    assert.equal((await collectPages(twoPages)).length, 1, 'continue token is followed');
+    let expired = true;
+    const restarts = await collectPages(async token => {
+      if (token === 'tok' && expired) { expired = false; return { status: 410, body: '' }; }
+      return { status: 200, body: JSON.stringify({ items: [item], metadata: {} }) };
+    });
+    assert.equal(restarts.length, 1, 'a 410 restarts discovery from the first page');
+    assert.equal(await pageCode(async () => ({ status: 403, body: '' })), 'registration_source_unavailable');
+    assert.equal(await pageCode(async () => ({ status: 410, body: '' }), { maxRestarts: 1 }), 'registration_source_unavailable');
+    assert.equal(await pageCode(async () => ({ status: 200, body: '{}' }), { deadline: Date.now() - 1 }), 'registration_source_unavailable');
+    assert.equal(await pageCode(async () => ({ status: 200, body: 'not json' })), 'registration_source_unavailable');
+  });
+
+  await check('snapshot verifier accepts the collector output and rejects tampering', async () => {
+    const d = tmp();
+    try {
+      await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a')] });
+      assert.equal(verify(d).status, 0, 'collector output must verify');
+      writeFileSync(join(d, 'client-map.csv'), `${HEADER}\nfixture-alpha,fixture-alpha-tampered\n`);
+      assert.notEqual(verify(d).status, 0, 'checksum tampering must fail');
+      await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a')] });
+      writeFileSync(join(d, 'extra'), 'x');
+      assert.notEqual(verify(d).status, 0, 'extra file must fail');
+      rmSync(join(d, 'extra'));
+      rmSync(join(d, 'SHA256SUMS'));
+      assert.notEqual(verify(d).status, 0, 'missing manifest must fail');
+      await collectRegistrations({ dir: d, list: async () => [cm('idp-registration-fixture-owner-a', `${HEADER}\n`)] });
+      assert.equal(verify(d).status, 0, 'header-only map must verify');
+      writeFileSync(join(d, 'client-map.csv'), '');
+      spawnSync('sh', ['-c', 'cd "$1" && sha256sum client-map.csv source-snapshot.json > SHA256SUMS', 'sh', d]);
+      assert.notEqual(verify(d).status, 0, 'zero-byte map must fail even with matching checksum');
+    } finally { rmSync(d, { recursive: true, force: true }); }
   });
 
   return passed;
