@@ -56,10 +56,10 @@ daily. The relay is a transfer location, not a rollback archive.
 ## Platform steps P1..P5 (one qualification, joint activation)
 
 P1 — the platform applies [vap-ci-trigger-suspend-only.yaml](vap-ci-trigger-suspend-only.yaml)
-and its Deny binding **before any unsuspend**, substituting its real admin
-group for `sentropic-platform-admins`. Every non-admin UPDATE that changes any
+and its Deny binding **before any unsuspend**, as-is: the cluster-admin group
+`system:masters` is exempt. Every non-admin UPDATE that changes any
 spec or metadata field of the prod export CronJob — schedule, jobTemplate,
-`suspend` included — is denied; the platform admin group is exempt. Tenant CD
+`suspend` included — is denied; the `system:masters` group is exempt. Tenant CD
 never applies admission resources.
 
 P2 — credentials, mint and deposit. The platform mints and deposits only the
