@@ -1,0 +1,67 @@
+// Bounded, authenticated Kubernetes API access for the registration collector
+// (design §4.2): list ConfigMaps ONLY in the registrations namespace, with a
+// label selector, bounded pagination, a 30 s overall deadline, TLS verification
+// against the projected cluster CA and the projected short-lived SA token.
+// An expired pagination token (410) restarts discovery from the beginning —
+// discovery never continues from a newer snapshot. Every collection failure is
+// `registration_source_unavailable`; it must never fall back to an empty map.
+import { readFileSync } from 'node:fs';
+import https from 'node:https';
+import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_LABEL, CLIENT_MAP_LABEL_VALUE } from './registration-validation.mjs';
+
+export const COLLECT_DEADLINE_MS = 30_000;
+export const PAGE_LIMIT = 100;
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const MAX_PAGINATION_RESTARTS = 3;
+export const REQUEST_TIMEOUT_MS = 10_000;
+export const LABEL_SELECTOR = `${CLIENT_MAP_LABEL}=${CLIENT_MAP_LABEL_VALUE}`;
+
+// Pure pagination core, injected with fetchPage so the selftest can drive it
+// without a cluster. fetchPage(continueToken) resolves { status, body }.
+export async function collectPages(fetchPage, { deadline = Date.now() + COLLECT_DEADLINE_MS, maxRestarts = MAX_PAGINATION_RESTARTS, maxBytes = MAX_RESPONSE_BYTES } = {}) {
+  let continueToken; let restarts = 0; let bytes = 0;
+  const items = [];
+  for (;;) {
+    if (Date.now() > deadline) throw new RegistrationError('registration_source_unavailable', 'collection deadline exceeded');
+    const page = await fetchPage(continueToken);
+    if (page.status === 410) {
+      if (++restarts > maxRestarts) throw new RegistrationError('registration_source_unavailable', 'pagination restart bound exceeded');
+      continueToken = undefined; continue;
+    }
+    if (page.status !== 200) throw new RegistrationError('registration_source_unavailable', `configmap list status ${page.status}`);
+    bytes += page.body.length;
+    if (bytes > maxBytes) throw new RegistrationError('registration_source_unavailable', 'bounded API response exceeded');
+    let parsed;
+    try { parsed = JSON.parse(page.body); } catch { throw new RegistrationError('registration_source_unavailable', 'malformed API response'); }
+    items.push(...(parsed.items ?? []));
+    continueToken = parsed.metadata?.continue || undefined;
+    if (!continueToken) return items;
+  }
+}
+
+const httpsGet = ({ host, port, token, ca }, path, timeoutMs) => new Promise((resolve, reject) => {
+  const req = https.request({ host, port, path, method: 'GET', ca, timeout: timeoutMs, headers: { authorization: `Bearer ${token}`, accept: 'application/json' } }, res => {
+    const chunks = []; let size = 0;
+    res.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_RESPONSE_BYTES) { req.destroy(new Error('response too large')); return; }
+      chunks.push(chunk);
+    });
+    res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+  });
+  req.on('timeout', () => req.destroy(new Error('request timeout')));
+  req.on('error', reject);
+  req.end();
+});
+
+export async function listConfigMaps({ namespace = REGISTRATION_NAMESPACE, host = process.env.KUBERNETES_SERVICE_HOST || 'kubernetes.default.svc', port = process.env.KUBERNETES_SERVICE_PORT || '443', tokenPath = '/var/run/secrets/kubernetes.io/serviceaccount/token', caPath = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt', request = httpsGet } = {}) {
+  let token; let ca;
+  try { token = readFileSync(tokenPath, 'utf8').trim(); ca = readFileSync(caPath); }
+  catch { throw new RegistrationError('registration_source_unavailable', 'projected API credentials unavailable'); }
+  const fetchPage = async continueToken => {
+    const query = `limit=${PAGE_LIMIT}&labelSelector=${encodeURIComponent(LABEL_SELECTOR)}${continueToken ? `&continue=${encodeURIComponent(continueToken)}` : ''}`;
+    try { return await request({ host, port, token, ca }, `/api/v1/namespaces/${encodeURIComponent(namespace)}/configmaps?${query}`, REQUEST_TIMEOUT_MS); }
+    catch { throw new RegistrationError('registration_source_unavailable', 'kubernetes API request failed'); }
+  };
+  return collectPages(fetchPage);
+}
