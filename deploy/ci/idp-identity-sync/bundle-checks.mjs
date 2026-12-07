@@ -85,7 +85,7 @@ export function checkBundle(objects, tier) {
     const collector = pod.initContainers[0];
     assert.equal(collector.image, nodeImage);
     assert.deepEqual(collector.command, ['node', '/sql/registration-collector.mjs']);
-    assert.equal(envValue(collector, 'REGISTRATION_NAMESPACE'), 'sentropic-idp-sync-registrations');
+    assert(!collector.env.some(e => e.name === 'REGISTRATION_NAMESPACE'), 'the registrations namespace is fixed in code, not env');
     assert.equal(envValue(collector, 'REGISTRATION_DIR'), '/registration');
     const collectorMounts = Object.fromEntries(collector.volumeMounts.map(m => [m.name, m]));
     assert.equal(collectorMounts.registration.mountPath, '/registration');

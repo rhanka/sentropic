@@ -16,6 +16,18 @@ export const MAX_PAGINATION_RESTARTS = 3;
 export const REQUEST_TIMEOUT_MS = 10_000;
 export const LABEL_SELECTOR = `${CLIENT_MAP_LABEL}=${CLIENT_MAP_LABEL_VALUE}`;
 
+// One overall deadline for a whole collection: the returned AbortController
+// signal is attached to EVERY request (list pages and the authority get), so a
+// slow-drip response cannot outlive the deadline; the between-pages check in
+// collectPages stays as a fast path.
+export function createDeadline(ms = COLLECT_DEADLINE_MS) {
+  const deadline = Date.now() + ms;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('collection deadline exceeded')), Math.max(0, ms));
+  if (timer.unref) timer.unref();
+  return { deadline, signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+
 // Pure pagination core, injected with fetchPage so the selftest can drive it
 // without a cluster. fetchPage(continueToken) resolves { status, body }.
 export async function collectPages(fetchPage, { deadline = Date.now() + COLLECT_DEADLINE_MS, maxRestarts = MAX_PAGINATION_RESTARTS, maxBytes = MAX_RESPONSE_BYTES } = {}) {
