@@ -5,8 +5,7 @@
 // SHA256SUMS) into the memory emptyDir mounted at /registration. Failures use
 // the existing failure envelope {"outcome":"failed","code":...} on the
 // termination log; success prints counts only — never identifiers.
-import { writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_KEY, KUBE_ROOT_CA, MAX_REGISTRATIONS, validateRegistration, parseClientMapCsv, aggregateClientMaps } from './registration-validation.mjs';
 import { listConfigMaps } from './registration-kube.mjs';
@@ -44,4 +43,7 @@ export async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// ConfigMap mounts expose the entrypoint as a symlink and Node resolves the
+// main module to its realpath, so the entrypoint guard must compare realpaths
+// (a plain resolve() would never match and main() would silently never run).
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();
