@@ -129,6 +129,10 @@ export function checkBundle(objects, tier) {
     assert.equal(new Set(hosts.map(row => row[0])).size, hosts.length);
     for (const [prodHost, preprodHost] of hosts) assert.equal(preprodHost, `preprod.${prodHost}`);
     assert(cm.data['client-policy.sql'].includes("FROM 'clients.csv'"));
+    assert(cm.data['import-preprod.sql'].includes("/registration/client-map.csv"), 'the importer reads the collected registration snapshot');
+    assert(!cm.data['import-preprod.sql'].includes('/sql/client-map.csv'), 'no static client-map path remains');
+    assert(cm.data['import-preprod.sh'].includes('registration-verify.sh'), 'the importer verifies the snapshot before SQL');
+    assert(cm.data['import-preprod.sh'].includes('registration_integrity_failed'));
     assert(cm.data['import-preprod.sql'].includes('\\i /sql/client-postcondition.sql'));
     assert(cm.data['import-preprod.sql'].includes('register-workload.sql'));
     for (const command of ['sha256sum -c SHA256SUMS', 'MAX_SNAPSHOT_AGE_S', 'expected_accounts', 'expected_consents', '/dev/termination-log']) assert(cm.data['import-preprod.sh'].includes(command));
