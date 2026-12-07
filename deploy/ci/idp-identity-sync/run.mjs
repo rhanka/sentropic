@@ -24,7 +24,12 @@ export function collectAudit(name, expectedOutcome, k = kube) {
 export function failureVerdict(name, k = kube) {
   try {
     const pods = JSON.parse(k(['-n', 'sentropic-preprod', 'get', 'pods', '-l', `job-name=${name}`, '-o', 'json']).stdout).items;
-    const messages = pods.flatMap(p => p.status?.containerStatuses ?? []).filter(c => c.name === 'import-preprod').map(c => c.state?.terminated?.message).filter(Boolean);
+    // The collect-registration init container fails the Job before the importer
+    // starts; its termination message carries the registration failure code.
+    const messages = pods.flatMap(p => [
+      ...(p.status?.containerStatuses ?? []).filter(c => c.name === 'import-preprod'),
+      ...(p.status?.initContainerStatuses ?? []).filter(c => c.name === 'collect-registration'),
+    ]).map(c => c.state?.terminated?.message).filter(Boolean);
     if (!messages.length) throw new Error();
     const failure = failureSummary(messages.at(-1));
     const pairs = failure.rejected_rekey_pairs ?? [];

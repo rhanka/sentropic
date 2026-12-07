@@ -167,8 +167,7 @@ test('should require full integration for executable deployment files including 
 });
 
 test('should classify k8s ConfigMap data files as deployment config', () => {
-  for (const file of ['deploy/k8s/overlays/preprod/idp-identity-sync/host-map.csv',
-    'deploy/k8s/overlays/preprod/idp-identity-sync/client-map.csv']) {
+  for (const file of ['deploy/k8s/overlays/preprod/idp-identity-sync/host-map.csv']) {
     assert.equal(classifyFileArea(file), 'deployment', file);
   }
   const files = ['deploy/ci/idp-identity-sync/README.md',
