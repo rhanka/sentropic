@@ -261,8 +261,13 @@ const detectRow = async (
         }
         return;
       }
+      // grantedAt is not material: the consent id is deterministic over
+      // (tenant, user, client) and a re-grant rewrites grantedAt on that same
+      // row, so a grantedAt-only difference is the same grant re-confirmed,
+      // never a different grant. applyConsent converges it to the source
+      // value; tenant, user and client are the identity of the grant.
       if (existing.tenantId !== record.tenantId || existing.userId !== record.userId
-        || existing.clientId !== record.clientId || existing.grantedAt !== record.grantedAt) {
+        || existing.clientId !== record.clientId) {
         addIssue(issues, 'oauth_consent', 'identity_sync_conflict', rowIndex, [record.userId]);
       }
       return;
@@ -348,12 +353,26 @@ const applyConsent = async (host: CustodyOpHost, tx: AnyTx, row: Extract<Identit
     await host.journal.insertConsentCore(record);
     return 'inserted';
   }
+  // grantedAt is source-authored and mutable: a re-grant rewrites it on the
+  // same deterministic consent id, so the replica converges to the source
+  // value in every revocation state and only that column moves. A revocation
+  // outcome below still governs the count whenever one applies.
+  const convergeGrantedAt = async (): Promise<boolean> => {
+    if (existing.grantedAt === record.grantedAt) return false;
+    const sql = boundIdentitySql(host);
+    await sql.query(`UPDATE ${sql.table('cm_oauth_consents')} SET granted_at = ? WHERE consent_id = ?`, [record.grantedAt, record.consentId]);
+    return true;
+  };
   if (record.revokedAt && !existing.revokedAt) {
+    await convergeGrantedAt();
     await tx.stores.oauth.revokeConsent(record.consentId, record.revokedAt);
     return 'revokedApplied';
   }
-  if (existing.revokedAt && !record.revokedAt) return 'revokedKept';
-  return 'unchanged';
+  if (existing.revokedAt && !record.revokedAt) {
+    await convergeGrantedAt();
+    return 'revokedKept';
+  }
+  return (await convergeGrantedAt()) ? 'updated' : 'unchanged';
 };
 
 const applyRow = async (host: CustodyOpHost, tx: AnyTx, row: IdentityReplicaSyncRowV1): Promise<Outcome> => {
