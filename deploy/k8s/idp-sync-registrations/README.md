@@ -1,0 +1,77 @@
+# IdP sync registration platform lane
+
+This directory is the public, neutral bootstrap for the prod-to-preprod
+identity-sync registration mechanism (design: app registrations in a dedicated
+namespace). It contains **no app-specific data**: no client identifiers, no
+hosts, no owner names, no credential references.
+
+It is applied **only by the platform Kubernetes owner** through the platform
+administration lane. App CI and the identity-sync workflow never apply it, and
+the ordinary preprod sync bundle owns no cross-namespace RBAC.
+
+## What the owner provisions here
+
+1. Apply this kustomization (`namespaces.yaml`, `reader-rbac.yaml`).
+   - Namespace `sentropic-idp-sync-registrations` holds app-owned registration
+     ConfigMaps and the platform-owned authorization policy.
+   - Namespace `sentropic-idp-sync-credentials` holds individually authorized
+     workload credential Secrets (later cut; unused by the client-map cut).
+   - Role `idp-registration-reader` grants the sync service account
+     `sentropic-idp-sync` (namespace `sentropic-preprod`) `get`/`list` on
+     ConfigMaps in the registrations namespace only, bound by
+     `idp-registration-reader`.
+2. Pre-create one empty registration ConfigMap per participating app:
+   `idp-registration-<owner-id>` in `sentropic-idp-sync-registrations`, with the
+   discovery label `sentropic.io/idp-client-map: "true"`, annotations
+   `sentropic.io/registration-owner: "<owner-id>"` and
+   `sentropic.io/registration-version: "1"`, and the mandatory `client-map.csv`
+   key (header only until the app registers rows). Kubernetes cannot
+   name-restrict `create`, so app CI gets no create permission.
+3. Grant each app CI identity a separate Role in the registrations namespace —
+   `get`/`update` on `configmaps` with `resourceNames:
+   ["idp-registration-<owner-id>"]` — bound to that app's existing CI identity
+   in its own namespace. These per-app manifests are deployment-specific and
+   stay outside this public repository.
+4. Maintain the platform-owned `registration-authority` ConfigMap
+   (`authority.json`: schema version, expected registration names/owners and
+   the exact authorized client pairs per owner). It lives in the deployment
+   environment, never in this repository. The collector verifies every
+   submitted registration against it and aborts the run on any mismatch.
+5. Bootstrap acceptance must verify effective permissions, including any
+   pre-existing broader RoleBindings or ClusterRoleBindings: each app can
+   update only its own registration and cannot touch another registration, the
+   authority, or unrelated Secrets.
+
+## Registration contract (client map, v1)
+
+Each registration ConfigMap carries `client-map.csv` with the exact header
+`prod_client_id,preprod_client_id`. Identifiers match
+`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`; UTF-8, LF or CRLF, no BOM, no quoting, no
+padding. Prod IDs and preprod targets are unique across **all** sources
+(identical duplicate rows are errors). Limits: 64 registrations, 1,024 map
+rows, 32 KiB per source, 512 KiB combined. Violations fail the sync run closed
+with typed errors (`registration_source_invalid`, `client_map_invalid`,
+`client_map_duplicate`, `registration_limit_exceeded`,
+`registration_source_unavailable`, `registration_integrity_failed`).
+
+A header-only map is a valid empty state: the sync succeeds with zero consent
+mutations. An absent source or failed discovery is never read as an empty map.
+
+## Withdrawal
+
+Removing a registration row stops its synchronization on subsequent runs; it
+does not delete clients or consents (those require the existing authorized
+revocation procedures). For security-sensitive withdrawal, pause and drain
+running imports before removing authorization. Permanent deregistration:
+empty the registration, drain affected runs, then remove the authorization
+and the per-app RBAC.
+
+## App-side contract
+
+Each participating repository maintains its own registration through its CI
+identity (see the operational contract in
+`deploy/ci/idp-identity-sync/README.md`): validate and replace its provisioned
+ConfigMap, using the existing object's `resourceVersion` for optimistic
+concurrency, never force-recreating objects. Adding a previously authorized row
+needs only app CI; adding a new client identity requires platform
+authorization first.
