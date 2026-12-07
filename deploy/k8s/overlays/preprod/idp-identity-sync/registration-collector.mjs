@@ -10,30 +10,35 @@
 import { realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_KEY, KUBE_ROOT_CA, AUTHORITY_CONFIGMAP, AUTHORITY_KEY, MAX_REGISTRATIONS, validateRegistration, parseClientMapCsv, parseAuthorityCsv, authorizeClientMaps, aggregateClientMaps } from './registration-validation.mjs';
-import { listConfigMaps, getConfigMap } from './registration-kube.mjs';
+import { listConfigMaps, getConfigMap, createDeadline } from './registration-kube.mjs';
 import { serializeClientMap, sourceSnapshotJson, writeSnapshot, sha256Hex } from './registration-snapshot.mjs';
 
 export async function collectRegistrations({ namespace = REGISTRATION_NAMESPACE, dir = process.env.REGISTRATION_DIR || '/registration', list = listConfigMaps, get = getConfigMap } = {}) {
-  let authorityCm;
-  try { authorityCm = await get({ namespace, name: AUTHORITY_CONFIGMAP }); }
-  catch (error) { throw error instanceof RegistrationError ? error : new RegistrationError('registration_source_unavailable', 'authority read failed'); }
-  if (!authorityCm) throw new RegistrationError('registration_unauthorized', 'platform authority configmap missing');
-  const authority = parseAuthorityCsv(authorityCm.data?.[AUTHORITY_KEY]);
-  let items;
-  try { items = await list({ namespace }); }
-  catch (error) { throw error instanceof RegistrationError ? error : new RegistrationError('registration_source_unavailable', 'collection failed'); }
-  // The authority ConfigMap is never a registration source, even if mislabelled.
-  const registrations = items.filter(cm => cm?.metadata?.name !== KUBE_ROOT_CA && cm?.metadata?.name !== AUTHORITY_CONFIGMAP);
-  if (registrations.length > MAX_REGISTRATIONS) throw new RegistrationError('registration_limit_exceeded', 'registration count limit exceeded');
-  const entries = registrations.map(cm => {
-    const identity = validateRegistration(cm, namespace);
-    const data = cm.data[CLIENT_MAP_KEY];
-    return { ...identity, rows: parseClientMapCsv(data), sha256: sha256Hex(data), bytes: Buffer.byteLength(data, 'utf8') };
-  });
-  authorizeClientMaps(entries, authority);
-  const { rows, sources } = aggregateClientMaps(entries);
-  writeSnapshot(dir, { 'client-map.csv': serializeClientMap(rows), 'source-snapshot.json': sourceSnapshotJson(sources, rows.length) });
-  return { sources: sources.length, rows: rows.length };
+  // The 30 s deadline is overall: one AbortController signal is attached to the
+  // authority read and to every list page, so no single request can outlive it.
+  const { deadline, signal, clear } = createDeadline();
+  try {
+    let authorityCm;
+    try { authorityCm = await get({ namespace, name: AUTHORITY_CONFIGMAP, signal, deadline }); }
+    catch (error) { throw error instanceof RegistrationError ? error : new RegistrationError('registration_source_unavailable', 'authority read failed'); }
+    if (!authorityCm) throw new RegistrationError('registration_unauthorized', 'platform authority configmap missing');
+    const authority = parseAuthorityCsv(authorityCm.data?.[AUTHORITY_KEY]);
+    let items;
+    try { items = await list({ namespace, signal, deadline }); }
+    catch (error) { throw error instanceof RegistrationError ? error : new RegistrationError('registration_source_unavailable', 'collection failed'); }
+    // The authority ConfigMap is never a registration source, even if mislabelled.
+    const registrations = items.filter(cm => cm?.metadata?.name !== KUBE_ROOT_CA && cm?.metadata?.name !== AUTHORITY_CONFIGMAP);
+    if (registrations.length > MAX_REGISTRATIONS) throw new RegistrationError('registration_limit_exceeded', 'registration count limit exceeded');
+    const entries = registrations.map(cm => {
+      const identity = validateRegistration(cm, namespace);
+      const data = cm.data[CLIENT_MAP_KEY];
+      return { ...identity, rows: parseClientMapCsv(data), sha256: sha256Hex(data), bytes: Buffer.byteLength(data, 'utf8') };
+    });
+    authorizeClientMaps(entries, authority);
+    const { rows, sources } = aggregateClientMaps(entries);
+    writeSnapshot(dir, { 'client-map.csv': serializeClientMap(rows), 'source-snapshot.json': sourceSnapshotJson(sources, rows.length) });
+    return { sources: sources.length, rows: rows.length };
+  } finally { clear(); }
 }
 
 function fail(code) {

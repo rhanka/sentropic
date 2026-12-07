@@ -32,7 +32,6 @@ spec:
           image: node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
           command: ["node", "/sql/registration-collector.mjs"]
           env:
-            - { name: REGISTRATION_NAMESPACE, value: sentropic-idp-sync-registrations }
             - { name: REGISTRATION_DIR, value: /registration }
           volumeMounts:
             - { name: sql, mountPath: /sql, readOnly: true }

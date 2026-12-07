@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { RegistrationError, REGISTRATION_NAMESPACE, CLIENT_MAP_HEADER, AUTHORITY_HEADER, MAX_REGISTRATIONS, MAX_CLIENT_MAP_ROWS, validateRegistration, parseClientMapCsv, parseAuthorityCsv } from '../../k8s/overlays/preprod/idp-identity-sync/registration-validation.mjs';
 import { collectRegistrations } from '../../k8s/overlays/preprod/idp-identity-sync/registration-collector.mjs';
-import { collectPages } from '../../k8s/overlays/preprod/idp-identity-sync/registration-kube.mjs';
+import { collectPages, listConfigMaps, COLLECT_DEADLINE_MS } from '../../k8s/overlays/preprod/idp-identity-sync/registration-kube.mjs';
 
 const VERIFY = new URL('../../k8s/overlays/preprod/idp-identity-sync/registration-verify.sh', import.meta.url).pathname;
 const verify = dir => spawnSync('sh', [VERIFY], { env: { ...process.env, REGISTRATION_DIR: dir }, encoding: 'utf8' });
@@ -174,6 +174,44 @@ export async function registrationTests() {
     assert.equal(await pageCode(async () => ({ status: 410, body: '' }), { maxRestarts: 1 }), 'registration_source_unavailable');
     assert.equal(await pageCode(async () => ({ status: 200, body: '{}' }), { deadline: Date.now() - 1 }), 'registration_source_unavailable');
     assert.equal(await pageCode(async () => ({ status: 200, body: 'not json' })), 'registration_source_unavailable');
+  });
+
+  await check('one abort signal and one deadline cover every collection request', async () => {
+    const dir = tmp();
+    try {
+      let listOpts; let getOpts;
+      await collectRegistrations({
+        dir,
+        list: async opts => { listOpts = opts; return []; },
+        get: async opts => { getOpts = opts; return authorityCm(['fixture-owner-a,fixture-alpha,fixture-alpha-preprod']); },
+      });
+      assert.ok(listOpts.signal instanceof AbortSignal && getOpts.signal instanceof AbortSignal, 'both the list and the authority get carry a signal');
+      assert.equal(listOpts.signal, getOpts.signal, 'one shared abort signal covers every request');
+      assert.ok(listOpts.deadline > Date.now() && listOpts.deadline <= Date.now() + COLLECT_DEADLINE_MS, 'the deadline stays within the 30 s budget');
+      assert.equal(getOpts.deadline, listOpts.deadline, 'the deadline is shared, not per request');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    // A slow-drip request is aborted at the deadline and fails closed.
+    const root = tmp();
+    try {
+      const tokenPath = join(root, 'token'); const caPath = join(root, 'ca.crt');
+      writeFileSync(tokenPath, 'synthetic-token'); writeFileSync(caPath, 'synthetic-ca');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('deadline')), 50);
+      let seen;
+      const hanging = (opts, path, timeoutMs) => new Promise((resolve, reject) => {
+        seen = { signal: opts.signal, timeoutMs };
+        opts.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+      const code = await (async () => {
+        try { await listConfigMaps({ request: hanging, signal: controller.signal, deadline: Date.now() + 50, tokenPath, caPath }); }
+        catch (e) { return codeOf(e); }
+        throw new Error('expected failure');
+      })();
+      clearTimeout(timer);
+      assert.equal(code, 'registration_source_unavailable', 'an aborted request fails closed');
+      assert.equal(seen.signal, controller.signal, 'the request carries the shared abort signal');
+      assert.ok(seen.timeoutMs <= 50, `the per-request timeout respects the remaining deadline, got ${seen.timeoutMs}`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   await check('snapshot verifier accepts the collector output and rejects tampering', async () => {
