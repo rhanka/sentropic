@@ -229,6 +229,10 @@ export async function registrationTests() {
       assert.notEqual(verify(d).status, 0, 'missing manifest must fail');
       await collect([cm('idp-registration-fixture-owner-a', `${HEADER}\n`)], d, authorityFor([cm('idp-registration-fixture-owner-a')]));
       assert.equal(verify(d).status, 0, 'header-only map must verify');
+      await collect([cm('idp-registration-fixture-owner-a')], d);
+      writeFileSync(join(d, 'source-snapshot.json'), readFileSync(join(d, 'source-snapshot.json'), 'utf8').replace('"client_map_rows":1', '"client_map_rows":9'));
+      spawnSync('sh', ['-c', 'cd "$1" && sha256sum client-map.csv source-snapshot.json > SHA256SUMS', 'sh', d]);
+      assert.notEqual(verify(d).status, 0, 'snapshot counts must agree with the CSV rows');
       writeFileSync(join(d, 'client-map.csv'), '');
       spawnSync('sh', ['-c', 'cd "$1" && sha256sum client-map.csv source-snapshot.json > SHA256SUMS', 'sh', d]);
       assert.notEqual(verify(d).status, 0, 'zero-byte map must fail even with matching checksum');
