@@ -31,6 +31,19 @@
 # still rejected with the same "forbidden" error and this patch is a no-op. Confirm
 # the live template with `get sts postgres -o jsonpath='{.spec.volumeClaimTemplates}'`
 # BEFORE relying on it.
+#
+# Storage request (BR pg-shared): 1Gi, the value the StatefulSet was CREATED with,
+# not the capacity the claim has since grown to. The operator expands the live
+# claim `pvc/data-postgres-0` IN PLACE to 5Gi
+# (docs/runbooks/postgres-volume-expansion.md, section 1); Kubernetes then forbids
+# any change to the template, so this overlay deliberately keeps asserting 1Gi and
+# stays a no-op. THE LIVE CLAIM MAY BE LARGER THAN THIS TEMPLATE, which is expected
+# and correct. Raising the number here makes every `kubectl apply -k` fail with
+# "updates to statefulset spec ... are forbidden", stalling the prod apply; changing
+# the template on a live cluster needs
+#   kubectl -n sentropic delete sts postgres --cascade=orphan
+# first, so pod/postgres-0 and pvc/data-postgres-0 survive the delete. Section 0 of
+# the runbook measures the live pair, one tier at a time.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
