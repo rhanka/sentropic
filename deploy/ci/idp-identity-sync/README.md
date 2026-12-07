@@ -18,10 +18,14 @@ signing keys and authentication state of users whose IDs do not change stay inta
 4. CI switches to the preprod kubeconfig, applies the preprod sync subdirectory
    from the same checkout, then creates a uniquely named import Job. Bundle
    application failure stops before Job creation.
-   Before downloading the relay, its init containers dump the complete preprod
-   database in custom format and upload `pre-idp-sync/<job-name>.dump` using the
+   The Job's first init container (`collect-registration`) discovers and
+   validates the app registrations in `sentropic-idp-sync-registrations` and
+   writes the per-run snapshot to `/registration`. Before downloading the relay,
+   the next init containers dump the complete preprod database in custom format
+   and upload `pre-idp-sync/<job-name>.dump` using the
    **preprod** `sentropic-pgbackup` Secret's bucket and identity.
-5. The importer checks the file manifest, checksums, snapshot age (default 7200 s),
+5. The importer checks the relay file manifest and checksums, the registration
+   snapshot manifest (`registration-verify.sh`), snapshot age (default 7200 s),
    counts and the authorized rekey pairs before completing one SQL transaction.
    CI reads the import logs and termination JSON, prints only the whitelisted
    counts/IDs and adds that JSON to the GitHub step summary.
@@ -125,10 +129,40 @@ For each prod user, preprod has exactly the prod grants on mapped clients: a
 missing grant still shows the consent screen, including for a newly imported
 user. No trusted-client flag or consent bypass is introduced.
 
-The versioned [client-map.csv](../../k8s/overlays/preprod/idp-identity-sync/client-map.csv)
-maps `radar-immobilier` to `radar-immobilier-preprod`. It ships only in the preprod
-SQL ConfigMap. Source and target client IDs are both unique in the map, and every
-target must exist after the allowlisted client pass; an invalid map aborts the entire transaction.
+The client map no longer ships in this repository. Each participating app owns a
+registration ConfigMap `idp-registration-<owner-id>` in the platform-owned
+namespace `sentropic-idp-sync-registrations` (see
+[deploy/k8s/idp-sync-registrations](../../k8s/idp-sync-registrations/README.md)),
+carrying the mandatory key `client-map.csv` with the exact header
+`prod_client_id,preprod_client_id`. The sync's first init container
+(`collect-registration`, pinned Node 24 image, projected short-lived API token)
+lists ConfigMaps in that namespace only, validates the contract, aggregates the
+rows deterministically and writes the per-run snapshot — covered by its own
+`SHA256SUMS` — into a memory `emptyDir` mounted read-only at `/registration`. The
+importer verifies that snapshot before any SQL and loads the single collected
+map. Source and target client IDs are unique across **all** registrations, and
+every target must exist after the allowlisted client pass; an invalid or
+duplicated map aborts the run with typed errors (`client_map_invalid`,
+`client_map_duplicate`, `registration_*`). A header-only collected map is a
+valid empty state: the identity sync succeeds with zero consent mutations, while
+an absent source or failed discovery never reads as empty
+(`registration_integrity_failed` / `registration_source_unavailable`).
+
+### App registration contract (client map, v1)
+
+Each app repository maintains its own registration through its CI identity:
+
+- validate and replace its provisioned `idp-registration-<owner-id>` ConfigMap
+  (`make deploy-idp-registration ENV=preprod` in the owning repo), using the
+  existing object's `resourceVersion` for optimistic concurrency — never
+  force-recreate;
+- empty the registration to withdraw (`make remove-idp-registration
+  ENV=preprod`), then drain affected runs; permanent deregistration also removes
+  the platform authorization and per-app RBAC.
+
+Adding a previously authorized row needs only app CI; adding a new client
+identity requires platform authorization in `registration-authority` first.
+Limits: 64 registrations, 1,024 map rows, 32 KiB per source, 512 KiB combined.
 
 The same repeatable-read export includes `users.csv`, `webauthn.csv`,
 `consents.csv`, `clients.csv` and `snapshot.csv`, all covered by SHA256SUMS.
@@ -266,6 +300,11 @@ make test-idp-sync-sql ENV=test-idp-sync
 Pinned containers perform kustomize rendering, mocked CI controls and isolated
 Postgres tests. The SQL gate runs the CronJob's actual `export-prod.sh`, including
 five-file SHA256SUMS generation, then the import Job's actual shell validator and
-SQL through a committed `immo-mcp` upsert and an unchanged rerun. Missing or
-duplicate client manifest entries, unexpected files and checksum tampering fail
-closed. Selftests also check Node and shell syntax. No Python or cluster access is used.
+SQL through a committed `immo-mcp` upsert and an unchanged rerun. The
+registration suite covers the collected-map contract with synthetic fixtures:
+deterministic merge, header-only and zero-source empty states, metadata and
+payload rejections, cross-source duplicates, limits, bounded pagination and
+snapshot tampering. Missing or duplicate map entries, unexpected files and
+checksum tampering fail closed; a header-only collected map syncs with zero
+consent mutations. Selftests also check Node and shell syntax. No Python or
+cluster access is used.
