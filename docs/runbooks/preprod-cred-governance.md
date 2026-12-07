@@ -67,3 +67,18 @@ kubectl auth can-i patch cronjobs --as=system:serviceaccount:sentropic:sentropic
 ```
 
 Any operator can verify recovery at any time from the names above.
+
+## 4. Prod export runner re-apply
+
+After every prod API digest change (prod deploys are owner-approved manual
+acts), the operator asks the platform to re-apply
+`sentropic/sentropic-idp-identity-export`. Only the platform admin may change
+that CronJob: it renders at the main SHA, checks the diff is limited to the
+expected image, applies with `suspend` unchanged, and sends a receipt.
+Continuous deployment never touches the prod CronJob. With an identity schema
+migration, the re-apply belongs to the same deploy window, so no export runs
+between the two. A PR moving the `overlays/prod` API pin without the export
+runner image fails the selftests. There is no automated live-vs-main drift
+check; the only backstop is the platform job-failure watch. A broken export
+ends as a Failed Job and is reported; a silent lag that still exports
+successfully is not detected.
