@@ -9,6 +9,7 @@ import { checkBundle, postgresImage, s5cmdImage } from './bundle-checks.mjs';
 import { runTests } from './run.selftest.mjs';
 import { workflowTests } from './workflow.selftest.mjs';
 import { sessionPreflightTests } from './session-preflight.selftest.mjs';
+import { registrationTests } from './registration-selftest.mjs';
 const { parseAllDocuments } = createRequire('/tmp/idp-tools/package.json')('yaml');
 const load = file => parseAllDocuments(readFileSync(file, 'utf8')).map(doc => { assert.deepEqual(doc.errors, []); return doc.toJS(); }).filter(Boolean);
 let passed = 0;
@@ -289,7 +290,8 @@ for (const tier of ['prod', 'preprod']) {
   });
 }
 check('pipeline Node and shell sources pass syntax checks', () => {
-  for (const file of filesUnder('deploy/ci/idp-identity-sync').filter(file => /\.(mjs|sh)$/.test(file))) {
+  const sources = [...filesUnder('deploy/ci/idp-identity-sync'), ...filesUnder('deploy/k8s/overlays/preprod/idp-identity-sync')];
+  for (const file of sources.filter(file => /\.(mjs|sh)$/.test(file))) {
     const result = file.endsWith('.mjs') ? spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' })
       : spawnSync('sh', ['-n', file], { encoding: 'utf8' });
     assert.equal(result.status, 0, `syntax: ${file}`);
@@ -322,6 +324,7 @@ check('reject s5cmd shell assumption', () => mutated('preprod', o => { cron(o).s
 passed += await runTests(load, bundles);
 workflowTests(check, load);
 sessionPreflightTests(check, load);
+passed += await registrationTests();
 if (!process.argv.includes('--output-probe')) check('selftest output contains no fixture audit or summary', () => {
   const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--output-probe'], { encoding: 'utf8' });
   assert.equal(result.status, 0, 'selftest output probe failed');
