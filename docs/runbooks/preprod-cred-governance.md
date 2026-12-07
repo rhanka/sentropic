@@ -78,7 +78,10 @@ expected image, applies with `suspend` unchanged, and sends a receipt.
 Continuous deployment never touches the prod CronJob. With an identity schema
 migration, the re-apply belongs to the same deploy window, so no export runs
 between the two. A PR moving the `overlays/prod` API pin without the export
-runner image fails the selftests. There is no automated live-vs-main drift
+runner image fails the selftests. A prod pin move must update together
+`overlays/prod` (kustomization), the export `cronjob.yaml`,
+`bundle-checks.mjs` `prodApiImage`, and the artifact-content
+`bundle.selftest.mjs` prod pins. There is no automated live-vs-main drift
 check; the only backstop is the platform job-failure watch. A broken export
 ends as a Failed Job and is reported; a silent lag that still exports
 successfully is not detected.

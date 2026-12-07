@@ -120,6 +120,9 @@ for (const tier of ['prod', 'preprod']) {
       .spec.template.spec.containers[0].image = `ghcr.io/rhanka/sentropic-api@sha256:${'b'.repeat(64)}`;
     assert.throws(() => checkProdRunnerMatchesServingApi(changed, prodApiImage));
   });
+  if (tier === 'prod') check('prod export runner image drift from the serving API image fails', () => {
+    assert.throws(() => checkProdRunnerMatchesServingApi(parent, `ghcr.io/rhanka/sentropic-api@sha256:${'b'.repeat(64)}`));
+  });
   if (tier === 'preprod') check('preprod parent parity rejects an undeclared replica image', () => {
     const changed = structuredClone(parent);
     changed.find(o => o.kind === 'CronJob' && o.metadata.name === 'sentropic-idp-identity-sync')
