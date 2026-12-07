@@ -61,10 +61,22 @@ rollback and credential rotation are documented in
 - `07-sealed-sentropic-pgbackup.yaml` — SealedSecret `sentropic-pgbackup`
   (`S3_ACCESS_KEY`/`S3_SECRET_KEY` reused from DOC_STORAGE, `S3_BUCKET`,
   `S3_REGION`, `S3_ENDPOINT`) for the Postgres backup CronJob.
-- `70-pgbackup-cronjob.yaml` — nightly `pg_dump` CronJob uploading a gzip to
-  `s3://$S3_BUCKET/pg/<ts>.sql.gz` (see "Postgres backup" below).
-- `20-postgres.yaml` — Postgres 17 StatefulSet + headless Service + 1Gi PVC on
-  `k8s-bssd` + ConfigMap (`POSTGRES_DB`, `POSTGRES_USER`).
+- `70-pgbackup-cronjob.yaml` — nightly `pg_dump` CronJob uploading one gzip per
+  database to `s3://$S3_BUCKET/<db>/<ts>.sql.gz` (see "Postgres backup" below).
+- `20-postgres.yaml` — Postgres 17 StatefulSet + headless Service + one volume
+  claim template (`data`, 1Gi in the base, `block-standard` pinned by each
+  overlay) + ConfigMap (`POSTGRES_DB`, `POSTGRES_USER`). The template stays at
+  1Gi because it is immutable: the operator expands the LIVE claim in place
+  (`pvc/data-postgres-0`), so the live claim may be larger than the template.
+  The resize procedure is
+  [the volume expansion runbook](../../../docs/runbooks/postgres-volume-expansion.md).
+- `45-postgres-app-dbs-job.yaml` — one-shot, idempotent Job creating the `pages`,
+  `pages_rehearsal` and `remote` databases and their owner roles (see
+  "Application databases" below). It IS part of the base kustomization, so every
+  `kubectl apply -k deploy/k8s/overlays/<tier>-a4` carries it. It has no
+  `ttlSecondsAfterFinished`: a completed Job stays, so the next apply is a no-op
+  instead of re-running the SQL. It can also be applied on its own and waited on
+  explicitly (same file, same effect).
 - `30-api.yaml` — `sentropic-api` public GHCR image + ClusterIP
   Service (port 8787) + non-secret ConfigMap. The ConfigMap sets
   `NODE_OPTIONS=--dns-result-order=ipv4first` so Node prefers IPv4 where its
@@ -128,7 +140,10 @@ operator after a separate owner GO; this train does not delete them.
 
 Two namespace-scoped Secrets must exist before applying the manifests:
 
-- `sentropic-postgres` — `POSTGRES_PASSWORD`.
+- `sentropic-postgres` — `POSTGRES_PASSWORD`, plus the three application-database
+  owner passwords `PAGES_APP_PASSWORD`, `PAGES_REHEARSAL_PASSWORD` and
+  `REMOTE_APP_PASSWORD` (see "Application databases" below). The three are
+  referenced by name only; no value belongs in git.
 - `sentropic-api` — `DATABASE_URL`, every `*_API_KEY`, `MAIL_HOST`,
   `MAIL_PORT`, `MAIL_SECURE`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM`,
   `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_PICKER_API_KEY`, optional
@@ -301,19 +316,149 @@ StatefulSet, ConfigMaps, and any legacy Maildev resources). The namespace,
 ResourceQuota, LimitRange and
 NetworkPolicy stay (owned by poc-k8s).
 
+## Application databases (operator side)
+
+The tenant instance started with one database, `app` (`POSTGRES_DB`). The Pages
+v1 and remote workloads get their own databases on the same instance, created by
+the one-shot `45-postgres-app-dbs-job.yaml` Job:
+
+| Database          | Owner             | Backup   |
+| ----------------- | ----------------- | -------- |
+| `app`             | `app` (bootstrap) | yes      |
+| `pages`           | `pages_app`       | yes      |
+| `remote`          | `remote_app`      | yes      |
+| `pages_rehearsal` | `pages_rehearsal` | excluded |
+
+Every owner role is `LOGIN NOCREATEROLE NOCREATEDB NOSUPERUSER NOREPLICATION
+NOBYPASSRLS`. Each database revokes `ALL` from `PUBLIC` and grants `CONNECT` to
+its owner only, so `PUBLIC` also loses the `TEMP` privilege Postgres grants by
+default. The Job creates empty databases: the application schemas stay with the
+applications.
+
+`pages_rehearsal` is disposable by design (a rehearsal target, rebuildable from
+`pages`) and is therefore out of the backup set.
+
+### Secret keys the Job reads
+
+All four live in the `sentropic-postgres` Secret of the tier's namespace, and
+the manifests reference them by name only:
+
+| Key                        | Used for                     |
+| -------------------------- | ---------------------------- |
+| `POSTGRES_PASSWORD`        | bootstrap superuser `app`    |
+| `PAGES_APP_PASSWORD`       | role `pages_app`             |
+| `PAGES_REHEARSAL_PASSWORD` | role `pages_rehearsal`       |
+| `REMOTE_APP_PASSWORD`      | role `remote_app`            |
+
+Add the three application keys to the live `sentropic-postgres` Secret before
+running the Job, with generated passwords (`openssl rand -base64 32`). Do not
+regenerate the Secret with `make k8s-bundle-secret`: that target is frozen after
+T3 and exits 1, and regenerating would also replace `POSTGRES_PASSWORD`. Merge
+the three keys into the existing object instead — the exact commands are step 2
+of `docs/runbooks/postgres-volume-expansion.md`. The three roles are created
+without a password and then set with `ALTER ROLE … PASSWORD`, so a missing key
+fails the Job at start-up instead of leaving a passwordless `LOGIN` role behind,
+and an empty value is refused the same way (the script reads each password with
+`\getenv` and aborts if it is empty).
+
+### Consumer DSN Secrets (`DATABASE_URL`)
+
+A consuming application never mounts `sentropic-postgres`: that Secret is
+server-side bootstrap only. Each consumer gets its OWN Secret, holding a full DSN
+under the single key `DATABASE_URL`:
+
+| Secret                | Database          | Role              |
+| --------------------- | ----------------- | ----------------- |
+| `pages-pg-rehearsal`  | `pages_rehearsal` | `pages_rehearsal` |
+| `pages-pg-app`        | `pages`           | `pages_app`       |
+
+```text
+postgres://<role>:<password>@postgres.<ns>.svc:5432/<database>
+```
+
+No `sslmode`: traffic stays inside the cluster on the pod network and never
+leaves it (the public edge terminates TLS at Traefik).
+
+`remote-pg-app` is deliberately NOT minted yet. Remote needs the role split from
+its host design first — a non-owner runtime role, a migration role, a separate
+audit owner and a writer — and its DSN must never be the owner role's for good,
+so `remote` has an owner role and no consumer DSN until that split lands.
+
+Minting and rotation are two halves of one operation, done in the same window by
+the operator: update the password in `sentropic-postgres`, re-run the role
+password step (the Job, or `ALTER ROLE` by hand), then update the consumer
+Secret's `DATABASE_URL`. Between the halves the consumer still presents the old
+password and fails once the role has the new one. The exact idempotent commands
+(no password ever printed) are step 3 of
+`docs/runbooks/postgres-volume-expansion.md`; the documented copy of each
+password lives in the sentropic `.env`, by name only.
+
+### Running it
+
+```bash
+kubectl -n <ns> apply -f deploy/k8s/base/45-postgres-app-dbs-job.yaml
+kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v2 --timeout=180s
+kubectl -n <ns> logs job/postgres-app-dbs-v2
+```
+
+`<ns>` is `sentropic-preprod` or `sentropic`. The Job is namespace-agnostic, so
+the same file serves both tiers. It is idempotent (catalog-guarded `CREATE`, and
+`ALTER ROLE` for the passwords) and never drops or revokes an existing database.
+The name ends in a content version (`-v2`) because a Job's pod template is
+immutable: bump the suffix in the same commit as any change to the file's pod
+spec or SQL, and an updated manifest creates a new Job instead of failing the
+apply. A release that leaves the file untouched keeps the name, so its apply
+stays a no-op. Old versions are listed and deleted explicitly:
+
+```bash
+kubectl -n <ns> get jobs -l app.kubernetes.io/component=postgres-app-dbs
+kubectl -n <ns> delete job postgres-app-dbs-v2 --ignore-not-found
+```
+
+This is the transitional arrangement. The target is a database namespace per
+environment administered through the platform package; when that lands, this Job
+and its network policy are deleted, not migrated.
+
 ## Postgres backup (operator side)
 
 Nightly `pg_dump` to SCW Object Storage via the `70-pgbackup-cronjob.yaml`
 CronJob (`15 2 * * *`). S3 creds + bucket come from the `sentropic-pgbackup`
-SealedSecret (`07-*`); the dump is written to a file, `test -s`-checked (no
-empty-dump masking), gzipped, then uploaded to `s3://$S3_BUCKET/pg/<ts>.sql.gz`.
+SealedSecret (`07-*`); each dump is written to a file, `test -s`-checked (no
+empty-dump masking), gzipped, then uploaded to
+`s3://$S3_BUCKET/<db>/<ts>.sql.gz` for `db` in `app`, `pages`, `remote`. The
+uploads share one `s5cmd run` batch.
+
+Each database is a failure domain of its own, because `app` is production data:
+a `pages` or `remote` problem must never cost the `app` backup. A `pages` or
+`remote` database that the bootstrap Job has not created yet is skipped with a
+`database does not exist yet, skipping its backup` log line; every dump that
+succeeded is still uploaded. The backup is then red, not quietly partial: the
+upload container exits non-zero when a planned database has no object at that
+timestamp, so the CronJob shows `Failed` and the missing backup stays visible
+while `app` is already safe in the bucket. `pages_rehearsal` is not backed up.
 The `allow-pgbackup-to-postgres` NetworkPolicy lets the job reach postgres.
+
+The per-object layout is `<db>/<ts>.sql.gz`, so a restore names both the database
+and the timestamp. `make k8s-pgbackup-restore` accepts `PG_BACKUP_KEY=<db>/<ts>.sql.gz`
+for `app`, `pages` and `remote`, and defaults to `app` (pass `PG_BACKUP_TS=<ts>`
+when you do not want to spell out the key). Objects written before this layout
+changed live under the legacy `pg/<ts>.sql.gz` prefix and are no longer accepted
+by that target: restoring one is a manual download into the isolated
+`sentropic-restore-*` namespace. A live in-place restore after a volume recreate
+is a different procedure: see "Restoring after Path B" in
+`docs/runbooks/postgres-volume-expansion.md`, which also documents the ownership
+caveat (`--no-owner` dumps restored as `app` make `app` own the `pages` and
+`remote` tables).
 
 ```bash
 # Trigger an immediate backup Job and wait for completion:
 make k8s-pgbackup-now KUBECONFIG=$HOME/.kube/poc.yaml ENV=test-feat-deploy-poc-k8s-37c
-# Restore a chosen dump into the ISOLATED restore namespace (never the live DB):
-make k8s-pgbackup-restore PG_BACKUP_KEY=pg/<ts>.sql.gz \
+# Restore a chosen dump into the ISOLATED restore namespace (never the live DB).
+# `app` is the default database; name another with PG_BACKUP_KEY=<db>/<ts>.sql.gz.
+make k8s-pgbackup-restore PG_BACKUP_KEY=app/<ts>.sql.gz \
+  PG_BACKUP_SHA256=<64-hex-digest-of-the-object> \
+  RESTORE_KUBECONFIG=<path-to-restore-namespace-kubeconfig> ENV=test-feat-deploy-poc-k8s-37c
+make k8s-pgbackup-restore PG_BACKUP_KEY=pages/<ts>.sql.gz \
   PG_BACKUP_SHA256=<64-hex-digest-of-the-object> \
   RESTORE_KUBECONFIG=<path-to-restore-namespace-kubeconfig> ENV=test-feat-deploy-poc-k8s-37c
 ```

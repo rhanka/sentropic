@@ -34,7 +34,7 @@ export SHIM_NS_NO=""
 
 KUBECONFIG_REAL="$scratch/kubeconfig"
 touch "$KUBECONFIG_REAL"
-KEY=pg/20261022T020015Z.sql.gz
+KEY=app/20261022T020015Z.sql.gz
 SHA_GOOD=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 SRC_LIVE=sentropic-live-backup
 export SHIM_CAN_I=yes
@@ -61,8 +61,8 @@ expect_guard() {
 
 expect_guard "missing-key" "PG_BACKUP_KEY"
 expect_guard "bad-shape" "must match" PG_BACKUP_KEY=prod-2026.dump
-expect_guard "traversal" "must match" PG_BACKUP_KEY=pg/../../x.sql.gz
-expect_guard "injection-key" "must match" 'PG_BACKUP_KEY=pg/x"},{"name":"PGHOST","value":"postgres.sql.gz'
+expect_guard "traversal" "must match" PG_BACKUP_KEY=app/../../x.sql.gz
+expect_guard "injection-key" "must match" 'PG_BACKUP_KEY=app/x"},{"name":"PGHOST","value":"postgres.sql.gz'
 expect_guard "prod-namespace" "refusing production namespace" PG_BACKUP_KEY="$KEY" RESTORE_NAMESPACE=sentropic
 expect_guard "preprod-namespace" "refusing preprod namespace" PG_BACKUP_KEY="$KEY" RESTORE_NAMESPACE=sentropic-preprod
 expect_guard "default-namespace" "isolated restore namespace" PG_BACKUP_KEY="$KEY" RESTORE_NAMESPACE=default
@@ -118,6 +118,26 @@ out="$(make --no-print-directory k8s-pgbackup-restore PG_BACKUP_KEY="$KEY" PG_BA
 if [ "$status" -eq 0 ]; then ko "ns-override: target succeeded"; fi
 case "$(cat "$KUBECTL_CALL_LOG")" in *" run "*) ko "ns-override: kubectl run was reached (namespace override bypass)" ;; *) ok "ns-override refused (literal namespaces probed)" ;; esac
 export SHIM_PROD_CAN_I=no SHIM_NS_NO=""
+
+# BR-PGS-EX1: the CronJob writes one object per database at <db>/<ts>.sql.gz, so
+# every database of the backup set must be an accepted key. `pages` and `remote`
+# used to be manual-only; that gap is what this covers.
+for db in app pages remote; do
+  : > "$KUBECTL_CALL_LOG"
+  out="" status=0
+  out="$(make --no-print-directory k8s-pgbackup-restore PG_BACKUP_KEY="$db/20261022T020015Z.sql.gz" PG_BACKUP_SHA256="$SHA_GOOD" RESTORE_KUBECONFIG="$KUBECONFIG_REAL" ENV=test-app-w0-restore 2>&1)" || status=$?
+  case "$out" in *"must match"*) ko "per-database-key-$db: key rejected"; printf '%s\n' "$out" ;; *) ok "per-database-key-$db (accepted)" ;; esac
+done
+# `app` is the default database: naming only the timestamp must work.
+: > "$KUBECTL_CALL_LOG"
+out="" status=0
+out="$(make --no-print-directory k8s-pgbackup-restore PG_BACKUP_TS=20261022T020015Z PG_BACKUP_SHA256="$SHA_GOOD" RESTORE_KUBECONFIG="$KUBECONFIG_REAL" ENV=test-app-w0-restore 2>&1)" || status=$?
+case "$out" in *"must match"*) ko "default-db: a bare PG_BACKUP_TS was rejected"; printf '%s\n' "$out" ;; *) ok "default-db (app is the default)" ;; esac
+# A database outside the backup set is still refused.
+: > "$KUBECTL_CALL_LOG"
+out="" status=0
+out="$(make --no-print-directory k8s-pgbackup-restore PG_BACKUP_KEY=pages_rehearsal/20261022T020015Z.sql.gz PG_BACKUP_SHA256="$SHA_GOOD" RESTORE_KUBECONFIG="$KUBECONFIG_REAL" ENV=test-app-w0-restore 2>&1)" || status=$?
+case "$out" in *"must match"*) ok "unbacked-db refused (pages_rehearsal is not backed up)" ;; *) ko "unbacked-db: pages_rehearsal was accepted" ;; esac
 
 # Valid isolated inputs: guards pass, run reaches the restore namespace only.
 : > "$KUBECTL_CALL_LOG"
