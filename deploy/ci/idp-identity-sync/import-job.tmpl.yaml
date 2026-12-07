@@ -113,6 +113,12 @@ spec:
             - { name: DRY_RUN, value: "${DRY_RUN}" }
             - { name: MAX_SNAPSHOT_AGE_S, value: "${MAX_SNAPSHOT_AGE_S}" }
             - { name: CM_IDENTITY_DELETION_BUDGETS_JSON, valueFrom: { secretKeyRef: { name: sentropic-identity-budgets, key: CM_IDENTITY_DELETION_BUDGETS_JSON } } }
+            # Inert placeholder, kept in step with the preprod CronJob replica-sync
+            # container (the one-off Job must render the CronJob pod exactly): the
+            # runner bundle parses the shared API env schema at module load, which
+            # requires SCW_TEM_SECRET_KEY. The runner never sends mail, so this
+            # literal is never read. Never a real secret (least privilege).
+            - { name: SCW_TEM_SECRET_KEY, value: "unused-by-identity-replica-runner" }
           volumeMounts: [{ name: work, mountPath: /work }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }

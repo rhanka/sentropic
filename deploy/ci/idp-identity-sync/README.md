@@ -350,3 +350,20 @@ Detection limits: there is no automated live-vs-main drift check. The only
 backstop is the platform job-failure watch. An export that breaks (for
 example on a schema mismatch) ends as a Failed Job and is reported. A silent
 lag that still exports successfully is not detected.
+
+### Inert TEM placeholder on the replica runners
+
+Both runner containers (`export-replica` in prod, `replica-sync` in preprod
+and in the one-off [import-job.tmpl.yaml](import-job.tmpl.yaml)) bundle the
+full API env module, whose schema parse runs at module load and requires
+`SCW_TEM_SECRET_KEY`. Neither runner ever sends mail — the shipped bundles
+carry no TEM/email client and never read the value at runtime — so each
+runner container sets an inert literal,
+`SCW_TEM_SECRET_KEY: "unused-by-identity-replica-runner"`. It is
+deliberately a literal, never a `secretKeyRef` and never a real email
+secret (least privilege). The selftests pin the literal on both runner
+containers and keep the one-off template in step with the preprod CronJob.
+
+Follow-up: make the runners parse a narrowed env (only `DATABASE_URL` and
+their own options) instead of the shared API schema, then remove the
+placeholder.
