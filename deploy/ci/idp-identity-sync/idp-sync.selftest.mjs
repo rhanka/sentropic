@@ -313,14 +313,20 @@ check('client host policy agrees with existing prod/preprod ingress hosts', () =
 });
 const mutated = (tier, mutation) => { const copy = structuredClone(bundles[tier]); mutation(copy); assert.throws(() => checkBundle(copy, tier)); };
 const cron = objects => objects.find(o => o.kind === 'CronJob');
+check('collector image matches the Makefile-pinned Node 24 digest', () => {
+  const pin = /IDP_SYNC_NODE_IMAGE := (node:24-bookworm-slim@sha256:[a-f0-9]{64})/.exec(readFileSync('Makefile', 'utf8'))?.[1];
+  assert(pin, 'IDP_SYNC_NODE_IMAGE pin missing from Makefile');
+  const collector = cron(bundles.preprod).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'collect-registration');
+  assert.equal(collector.image, pin);
+});
 check('reject armed export CronJob', () => mutated('prod', o => { cron(o).spec.suspend = false; }));
 check('reject unpinned image', () => mutated('prod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].image = 'postgres:17-alpine'; }));
 check('reject preprod prod-credential reference', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'PGPASSWORD').valueFrom.secretKeyRef.name = 'sentropic-idp-identity-reader'; }));
 check('reject preprod real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.containers[0].env.find(e => e.name === 'DRY_RUN').value = '0'; }));
-check('reject preprod phase-1 real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers[3].env.find(e => e.name === 'DRY_RUN').value = '0'; }));
+check('reject preprod phase-1 real-run default', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'replica-sync').env.find(e => e.name === 'DRY_RUN').value = '0'; }));
 check('reject arbitrary-job delegation', () => mutated('prod', o => { o.find(x => x.kind === 'Role').rules[1].verbs.push('create'); }));
 check('reject prod trigger namespace-wide pod logs', () => mutated('prod', o => { o.find(x => x.kind === 'Role').rules[2].resources.push('pods/log'); }));
-check('reject s5cmd shell assumption', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers[1].command = ['sh', '-c']; }));
+check('reject s5cmd shell assumption', () => mutated('preprod', o => { cron(o).spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'pre-sync-upload').command = ['sh', '-c']; }));
 passed += await runTests(load, bundles);
 workflowTests(check, load);
 sessionPreflightTests(check, load);

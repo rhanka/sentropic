@@ -8,4 +8,4 @@ generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
   - name: sentropic-idp-identity-sync-sql
-    files: [import-preprod.sql, import-preprod.sh, workload-credential.sh, host-map.csv, client-policy.sql, sync-clients.sql, client-postcondition.sql, service-policy.sql, register-workload.sql, sync-services.sql]
+    files: [import-preprod.sql, import-preprod.sh, workload-credential.sh, registration-collector.mjs, registration-kube.mjs, registration-validation.mjs, registration-snapshot.mjs, registration-verify.sh, host-map.csv, client-policy.sql, sync-clients.sql, client-postcondition.sql, service-policy.sql, register-workload.sql, sync-services.sql]

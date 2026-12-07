@@ -45,7 +45,7 @@ export async function runTests(load, bundles) {
     assert.throws(() => render(raw, {})); assert.throws(() => render('${unknown}', {}));
     const job = loadText(render(raw, values));
     const expected = structuredClone(bundles.preprod.find(o => o.kind === 'CronJob').spec.jobTemplate.spec);
-    const entry = expected.template.spec.initContainers[0].env.find(e => e.name === 'JOB_NAME');
+    const entry = expected.template.spec.initContainers.find(c => c.env?.some(e => e.name === 'JOB_NAME')).env.find(e => e.name === 'JOB_NAME');
     delete entry.valueFrom; entry.value = values.JOB_NAME;
     assert.deepEqual(job.spec, expected);
     const hostile = '"\nother: injected\\value';
