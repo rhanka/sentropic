@@ -425,10 +425,15 @@ jobs:
               - 'scripts/check-no-python.mjs'
               - 'scripts/check-no-python.test.mjs'
               - 'scripts/no-python-allowlist.json'
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/no-coauthor-trailer.yml'
+              # Toolchain: every workflow file selects full integration (compatibility-classifier).
+              - '.github/workflows/**'
               - '.security/vulnerability-register.yaml'
               - 'e2e/**'
+              # Runtime-security executables under deploy/k8s (compatibility-classifier):
+              # deploy/ci/** and declarative deploy/k8s yaml/yml/json/csv stay deployment-only.
+              - 'deploy/k8s/**/*.sh'
+              - 'deploy/k8s/**/*.sql'
+              - 'deploy/k8s/**/*.mjs'
             # Keep `api` and `ui` in sync with the API_VERSION / UI_VERSION content-sha inputs
             # in the Makefile. Those shas are the immutable image tags that publish-{api,ui}-image
             # push and that deploy-preprod pins. A path that feeds the sha but is missing here
