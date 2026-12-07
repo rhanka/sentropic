@@ -9,6 +9,30 @@ export const nodeImage = 'node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb2746
 // reference to the two runner containers only.
 export const apiImage = 'ghcr.io/rhanka/sentropic-api:main';
 export const prodApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
+// s5cmd v2.2.2 argv contract: `cp` takes exactly one source and one
+// destination, `run` takes exactly one command file. Anything else (several
+// sources in one `cp`, a missing file argument, another subcommand) fails at
+// run time. `$(VAR)` references in args are expanded by Kubernetes from the
+// same container's env, so every referenced name must be defined there.
+export function checkS5cmdArgv(containers) {
+  for (const c of containers.filter(c => c.image === s5cmdImage)) {
+    assert(!c.command, `s5cmd container "${c.name}" must not assume a shell`);
+    const args = c.args ?? [];
+    const sub = args.find(a => a === 'cp' || a === 'run');
+    assert(sub, `s5cmd container "${c.name}" must run exactly one cp or run subcommand`);
+    assert.equal(args.filter(a => a === 'cp' || a === 'run').length, 1, `s5cmd container "${c.name}" must carry a single subcommand`);
+    const head = args.slice(0, args.indexOf(sub));
+    assert.equal(head.length % 2, 0, `s5cmd container "${c.name}" carries flag/value pairs before the subcommand`);
+    head.forEach((a, i) => { if (i % 2 === 0) assert.match(a, /^--/, `s5cmd container "${c.name}" global flag must start with --`); });
+    const positional = args.slice(args.indexOf(sub) + 1);
+    assert(positional.length, `s5cmd container "${c.name}" needs positional arguments after ${sub}`);
+    for (const a of positional) assert.doesNotMatch(a, /^-/, `s5cmd container "${c.name}" takes no per-command flags here`);
+    if (sub === 'cp') assert.equal(positional.length, 2, `s5cmd cp takes exactly one source and one destination (container "${c.name}")`);
+    else assert.equal(positional.length, 1, `s5cmd run takes exactly one command file (container "${c.name}")`);
+    const names = new Set((c.env ?? []).map(e => e.name));
+    for (const a of args) for (const [, name] of a.matchAll(/\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g)) assert(names.has(name), `s5cmd container "${c.name}" references undefined env $(${name})`);
+  }
+}
 // Anti-drift: the prod export runner must be the image the prod API serves.
 // Callers pass the already-loaded `${tier}-parent.yaml` objects so no new
 // plumbing is needed; the api Deployment pin in the rendered parent is the source.
@@ -62,6 +86,9 @@ export function checkBundle(objects, tier) {
       assert(e.valueFrom?.secretKeyRef, 'credential must use a Secret ref');
     }
   }
+  // Every s5cmd argv in the pod must satisfy the v2.2.2 contract (one
+  // source per cp, one file per run) and expand only env defined alongside.
+  checkS5cmdArgv(containers);
   const secretNames = containers.flatMap(c => (c.env ?? []).flatMap(e => e.valueFrom?.secretKeyRef?.name ?? []));
   const expectedSecrets = prod ? ['sentropic-idp-identity-reader', 'sentropic-idp-relay-writer', 'sentropic-identity-budgets'] : ['sentropic-postgres', 'sentropic-pgbackup', 'sentropic-idp-relay-reader', 'immo-mcp-workload', 'sentropic-identity-budgets'];
   assert.deepEqual([...new Set(secretNames)].sort(), expectedSecrets.sort(), 'tier credential separation');
@@ -70,7 +97,7 @@ export function checkBundle(objects, tier) {
   assert.deepEqual(network.spec.policyTypes, ['Ingress']);
   assert.deepEqual(network.spec.ingress, [{ from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/component': component } } }], ports: [{ protocol: 'TCP', port: 5432 }] }]);
   if (prod) {
-    assert.deepEqual(pod.initContainers.map(c => c.name), ['export-sql', 'export-replica', 'upload-run']); assert.deepEqual(pod.containers.map(c => c.name), ['upload-pointer']);
+    assert.deepEqual(pod.initContainers.map(c => c.name), ['export-sql', 'export-replica', 'build-upload-run', 'upload-run']); assert.deepEqual(pod.containers.map(c => c.name), ['upload-pointer']);
     const sqlLeg = pod.initContainers[0];
     assert.equal(sqlLeg.image, postgresImage);
     assert.deepEqual(sqlLeg.command, ['sh', '/sql/export-prod.sh']);
@@ -92,11 +119,33 @@ export function checkBundle(objects, tier) {
     assert(!Object.hasOwn(sql, 'client-map.csv'));
     // Atomic publish: the run files land under runs/<run_id>/ first, the
     // LATEST pointer is uploaded last. The old in-place latest/ path is gone.
-    const uploadRun = pod.initContainers[2];
+    // s5cmd cp takes a single source, so the six files cannot travel in one
+    // cp: the builder shell writes one cp per file into /work/upload.s5cmd
+    // (fail-closed when any run file is missing) and upload-run executes it
+    // with `s5cmd run`, mirroring the preprod fetch pattern.
+    const builder = pod.initContainers[2];
+    assert.equal(builder.image, postgresImage);
+    assert.deepEqual(builder.command, ['sh', '/sql/build-upload-run.sh']);
+    assert(builder.env.some(e => e.name === 'S3_BUCKET' && e.valueFrom?.secretKeyRef?.name === 'sentropic-idp-relay-writer'), 'builder reads the relay bucket from the writer Secret');
+    assert.deepEqual(builder.env.find(e => e.name === 'JOB_NAME').valueFrom, { fieldRef: { fieldPath: "metadata.labels['job-name']" } });
+    assert(!builder.volumeMounts.find(m => m.name === 'work')?.readOnly, 'builder writes the command file to /work');
+    const buildScript = get('ConfigMap', 'sentropic-idp-identity-export-sql').data['build-upload-run.sh'];
+    assert.match(buildScript, /^set -eu$/m, 'builder fails closed like resolve-pointer.sh');
+    assert.match(buildScript, /: "\$\{S3_BUCKET:\?/, 'builder requires the relay bucket from env');
+    assert.match(buildScript, /: "\$\{JOB_NAME:\?/, 'builder requires the run id from env');
+    assert.match(buildScript, /printf 'cp \/work\/%s s3:\/\/%s\/idp-identity\/runs\/%s\/%s\\n'/, 'builder writes one single-source cp per file');
+    for (const file of ['identity-replica-batch.json', 'replica-users.csv', 'consents.csv', 'clients.csv', 'snapshot.csv', 'SHA256SUMS']) {
+      // Each file appears twice: once in the fail-closed existence gate, once
+      // in the command-file loop. A file queued without a gate (or gated
+      // without being queued) fails this count.
+      assert.equal(buildScript.split(file).length - 1, 2, `builder gates and queues ${file}`);
+    }
+    assert.match(buildScript, /idp-identity\/runs\//, 'run files land under the run prefix');
+    assert.doesNotMatch(buildScript, /\$\(S3_BUCKET\)|\$\(JOB_NAME\)/, 'no Kubernetes expansion inside the shell script');
+    const uploadRun = pod.initContainers[3];
     assert.equal(uploadRun.image, s5cmdImage);
-    assert(uploadRun.args.some(a => a.startsWith('s3://$(S3_BUCKET)/idp-identity/runs/$(JOB_NAME)/')), 'run files land under the run prefix');
-    for (const file of ['identity-replica-batch.json', 'replica-users.csv', 'consents.csv', 'clients.csv', 'snapshot.csv', 'SHA256SUMS']) assert(uploadRun.args.includes(`/work/${file}`), `run upload carries ${file}`);
-    assert.deepEqual(uploadRun.env.find(e => e.name === 'JOB_NAME').valueFrom, { fieldRef: { fieldPath: "metadata.labels['job-name']" } });
+    assert.deepEqual(uploadRun.args.slice(-2), ['run', '/work/upload.s5cmd']);
+    assert(!uploadRun.env.some(e => e.name === 'JOB_NAME'), 'run upload needs no run id of its own');
     assert.deepEqual(pod.containers[0].args.slice(-2), ['/work/LATEST', 's3://$(S3_BUCKET)/idp-identity/LATEST']);
     assert(!JSON.stringify(pod).includes('idp-identity/latest'), 'no in-place latest/ relay path remains');
     get('ConfigMap', 'sentropic-idp-identity-export-sql'); get('ConfigMap', 'sentropic-idp-reader-role-sql');
