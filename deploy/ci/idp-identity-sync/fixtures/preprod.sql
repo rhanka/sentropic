@@ -8,7 +8,7 @@ INSERT INTO users (id, email, display_name, role, account_status, email_verified
 ('prod-user-8', 'prod-8@example.invalid', 'Synthetic 8', 'user', 'active', true, '2026-01-01', '2026-10-01'),
 ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'owner@example.invalid', 'Owner', 'admin_app', 'active', true, '2026-01-01', '2026-10-01');
 INSERT INTO oauth_clients (id, client_id, name, redirect_uris, allowed_scopes) VALUES
-('client-1', 'radar-immobilier-preprod', 'Synthetic radar', ARRAY['https://radar.example.invalid/callback'], ARRAY['openid']),
+('client-1', 'fixture-alpha-preprod', 'Synthetic fixture alpha', ARRAY['https://alpha.example.invalid/callback'], ARRAY['openid']),
 ('client-2', 'synthetic-client', 'Synthetic client', ARRAY['https://client.example.invalid/callback'], ARRAY['openid']);
 UPDATE oauth_clients SET client_secret_hash = 'synthetic-preprod-hash' WHERE client_id = 'synthetic-client';
 INSERT INTO id_token_signing_keys (kid, public_jwk, private_key_encrypted, active, created_at)
@@ -20,8 +20,8 @@ VALUES ('synthetic-token', 'access_token', 'synthetic-client', 'efd67056-fb60-42
 INSERT INTO oauth_consents (client_id, user_id, scopes)
 VALUES ('synthetic-client', 'efd67056-fb60-42e6-a386-6264c854da55', ARRAY['openid']);
 INSERT INTO oauth_consents (client_id, user_id, scopes) VALUES
-('radar-immobilier-preprod', 'efd67056-fb60-42e6-a386-6264c854da55', ARRAY['openid']),
-('radar-immobilier-preprod', 'preprod-only', ARRAY['openid']);
+('fixture-alpha-preprod', 'efd67056-fb60-42e6-a386-6264c854da55', ARRAY['openid']),
+('fixture-alpha-preprod', 'preprod-only', ARRAY['openid']);
 -- 2-IdP: pre-existing workload row with a stale policy (proves convergence without
 -- secret rotation) plus an unrelated service client (proves non-interference).
 INSERT INTO service_clients (id, client_id, client_secret_hash, display_name, allowed_scopes, resource_indicators, tenant_id, exchange_policy, created_at)
@@ -43,7 +43,7 @@ BEGIN
   RETURN md5(array_to_string(fingerprints, '|'));
 END $$;
 -- DV5 covers every protocol row the sync must never touch: the mapped consent
--- pair (owner, radar-immobilier-preprod) is converged and the stale Farid grant is
+-- pair (owner, fixture-alpha-preprod) is converged and the stale Farid grant is
 -- removed, so both stay out of the invariant.
 CREATE FUNCTION test_dv5() RETURNS text LANGUAGE sql AS $$
   SELECT test_fingerprint(ARRAY['id_token_signing_keys'])
@@ -51,7 +51,7 @@ CREATE FUNCTION test_dv5() RETURNS text LANGUAGE sql AS $$
     || (SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY code), '')) FROM authorization_codes t)
     || (SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY jti), '')) FROM oauth_tokens t)
     || (SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY user_id, client_id, tenant_id), '')) FROM oauth_consents t
-        WHERE NOT (client_id = 'radar-immobilier-preprod' AND user_id IN ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'efd67056-fb60-42e6-a386-6264c854da55')));
+        WHERE NOT (client_id = 'fixture-alpha-preprod' AND user_id IN ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'efd67056-fb60-42e6-a386-6264c854da55')));
 $$;
 CREATE FUNCTION test_state() RETURNS text LANGUAGE sql AS $$
   SELECT test_fingerprint(ARRAY['oauth_clients', 'oauth_consents', 'service_clients', 'authorization_codes', 'oauth_tokens', 'revoked_tokens', 'id_token_signing_keys']) || test_dv5();

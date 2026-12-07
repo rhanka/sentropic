@@ -1,7 +1,7 @@
 -- Post-commit assertions for the two-phase sync: protocol convergence only.
-SELECT test_assert((SELECT scopes = ARRAY['openid', 'profile', 'email'] AND created_at = '2026-01-01' AND updated_at = '2026-10-01' FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id IS NULL), 'owner NULL-tenant consent converged with exact scopes and timestamps');
-SELECT test_assert(NOT EXISTS (SELECT FROM oauth_consents WHERE user_id = 'efd67056-fb60-42e6-a386-6264c854da55' AND client_id = 'radar-immobilier-preprod'), 'Farid without prod consent must consent');
-SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE user_id = 'preprod-only' AND client_id = 'radar-immobilier-preprod') = 1, 'preprod-only consent kept');
+SELECT test_assert((SELECT scopes = ARRAY['openid', 'profile', 'email'] AND created_at = '2026-01-01' AND updated_at = '2026-10-01' FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id IS NULL), 'owner NULL-tenant consent converged with exact scopes and timestamps');
+SELECT test_assert(NOT EXISTS (SELECT FROM oauth_consents WHERE user_id = 'efd67056-fb60-42e6-a386-6264c854da55' AND client_id = 'fixture-alpha-preprod'), 'Farid without prod consent must consent');
+SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE user_id = 'preprod-only' AND client_id = 'fixture-alpha-preprod') = 1, 'preprod-only consent kept');
 SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE user_id = 'efd67056-fb60-42e6-a386-6264c854da55' AND client_id = 'synthetic-client') = 1, 'unmapped consent kept');
 SELECT test_assert((SELECT client_secret_hash IS NULL AND token_endpoint_auth_method = 'none' AND require_pkce
   AND redirect_uris = ARRAY['https://claude.ai/api/mcp/auth_callback']::text[]
