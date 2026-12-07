@@ -19,7 +19,10 @@ import then fire natively on their final schedules:
    `idp-identity/runs/<run_id>/` (the export Job name via `job-name` fieldRef,
    recorded in `/work/LATEST`) and the `idp-identity/LATEST` pointer is uploaded
    **last**. A failure before the pointer write leaves the previous complete run
-   addressable.
+   addressable. The six run files travel as six single-source `cp` lines in a
+   generated `/work/upload.s5cmd` command file (fail-closed when any file is
+   missing), executed with `s5cmd run` — the mirror of the preprod fetch
+   pattern — because `s5cmd cp` takes exactly one source and one destination.
 2. The preprod import (`sentropic-preprod/sentropic-idp-identity-sync`,
    `40 4 * * *` UTC, `suspend: true` as shipped) fetches the pointer first
    (`fetch-pointer`), validates the run id (`^[A-Za-z0-9._-]+$`, fail-closed),

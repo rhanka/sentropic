@@ -126,6 +126,31 @@ echo 'PASS: pointer unset bucket fails'
 cp /work/LATEST /work/in/LATEST
 rm -f /work/fetch.s5cmd
 echo 'PASS: pointer fixtures fail closed without fetching'
+stage=upload-list
+for file in identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv SHA256SUMS; do
+  printf '%s fixture\n' "$file" > "/work/$file"
+done
+S3_BUCKET=bkt JOB_NAME=sentropic-idp-identity-export-manual sh "$prod/build-upload-run.sh"
+[ "$(cat /work/upload.s5cmd)" = "$(for file in identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv SHA256SUMS; do printf 'cp /work/%s s3://bkt/idp-identity/runs/sentropic-idp-identity-export-manual/%s\n' "$file" "$file"; done)" ]
+echo 'PASS: complete run queues one cp per file'
+rm /work/identity-replica-batch.json
+if S3_BUCKET=bkt JOB_NAME=sentropic-idp-identity-export-manual sh "$prod/build-upload-run.sh" 2>/tmp/upload-list.log; then echo 'FAIL: upload list with a missing file unexpectedly succeeded'; exit 1; fi
+grep -Fq 'run file missing: identity-replica-batch.json' /tmp/upload-list.log
+echo 'PASS: upload list fails closed on a missing run file'
+for file in identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv SHA256SUMS; do
+  printf '%s fixture\n' "$file" > "/work/$file"
+done
+upload_list_reject() {
+  stage="upload list $1"
+  if S3_BUCKET="$2" JOB_NAME="$3" sh "$prod/build-upload-run.sh" 2>/tmp/upload-list.log; then echo "FAIL: $stage unexpectedly succeeded"; exit 1; fi
+  grep -Fq "$4" /tmp/upload-list.log
+  echo "PASS: $stage"
+}
+upload_list_reject 'newline bucket fails' "$(printf 'bad\nbucket')" sentropic-idp-identity-export-manual 'relay bucket invalid'
+upload_list_reject 'space bucket fails' 'bad bucket' sentropic-idp-identity-export-manual 'relay bucket invalid'
+upload_list_reject 'slash run id fails' bkt 'bad/job' 'export run id invalid'
+upload_list_reject 'dot-dot run id fails' bkt '..' 'export run id invalid'
+rm -f /work/identity-replica-batch.json /work/replica-users.csv /work/consents.csv /work/clients.csv /work/snapshot.csv /work/SHA256SUMS /work/upload.s5cmd
 mkdir -p /sql
 for policy in workload-credential.sh registration-verify.sh host-map.csv client-policy.sql sync-clients.sql client-postcondition.sql service-policy.sql register-workload.sql sync-services.sql; do
   cp "/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/$policy" "/sql/$policy"
