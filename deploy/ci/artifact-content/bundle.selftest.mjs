@@ -18,8 +18,8 @@ const prodPins = {
   'artifact-content': 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce',
   ui: 'ghcr.io/rhanka/sentropic-ui@sha256:18ad65c8b93c425b82647659dcf6d134c42a8e8112aa68fbbe0f115de87a749d',
 };
-// G7 stays suspended on its frozen live pin under a separate gate; the export image is not cut over.
-const prodG7ApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:4bfa71ce7e231a9ed752e4aaceb23129a3399540af4720e32e76782c3f798c05';
+// The export runner uses the prod serving API digest: the frozen G7 pin lacks the replica runners.
+const prodExportApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
 const checkProdPins = objects => {
   for (const [name, expected] of Object.entries(prodPins)) {
     const containers = object(objects, 'Deployment', name).spec.template.spec.containers;
@@ -48,9 +48,11 @@ for (const [index, c] of allContainers(prod).entries()) for (const image of ['re
     assert.throws(() => checkImmutableImages(changed), /must use an immutable image/);
   });
 }
-check('prod: export uses the frozen G7 API image and postgres keeps its live digest', () => {
-  assert.equal(object(prod, 'CronJob', 'sentropic-idp-identity-export').spec.jobTemplate.spec.template.spec
-    .initContainers.find(c => c.name === 'export-replica').image, prodG7ApiImage);
+check('prod: export uses the serving API image and postgres keeps its live digest', () => {
+  const runner = object(prod, 'CronJob', 'sentropic-idp-identity-export').spec.jobTemplate.spec.template.spec
+    .initContainers.find(c => c.name === 'export-replica').image;
+  assert.equal(runner, prodExportApiImage);
+  assert.equal(runner, prodPins.api, 'export runner must match the prod serving API pin');
   assert.equal(object(prod, 'StatefulSet', 'postgres').spec.template.spec.containers[0].image,
     'postgres@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b');
 });
