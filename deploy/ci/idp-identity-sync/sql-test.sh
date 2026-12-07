@@ -115,6 +115,10 @@ printf '../escape\n' > /work/in/LATEST
 pointer_reject 'path traversal fails'
 printf 'has space\n' > /work/in/LATEST
 pointer_reject 'whitespace fails'
+printf '.\n' > /work/in/LATEST
+pointer_reject 'dot run id fails'
+printf '..\n' > /work/in/LATEST
+pointer_reject 'dot-dot run id fails'
 rm /work/in/LATEST
 pointer_reject 'missing pointer fails with relay files present'
 if env -u S3_BUCKET sh "$pointer" 2>/tmp/pointer.log; then echo 'FAIL: pointer unset bucket unexpectedly succeeded'; exit 1; fi

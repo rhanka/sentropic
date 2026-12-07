@@ -8,6 +8,6 @@ set -eu
 [ -f /work/in/LATEST ] || { echo 'run pointer missing' >&2; exit 1; }
 run_id=$(cat /work/in/LATEST)
 case "$run_id" in
-  ''|*[!A-Za-z0-9._-]*) echo 'run pointer invalid' >&2; exit 1 ;;
+  ''|.|..|*[!A-Za-z0-9._-]*) echo 'run pointer invalid' >&2; exit 1 ;;
 esac
 printf 'cp s3://%s/idp-identity/runs/%s/* /work/in/\n' "$S3_BUCKET" "$run_id" > /work/fetch.s5cmd
