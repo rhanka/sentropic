@@ -32,7 +32,7 @@ reject() {
 fixtures=/workspace/deploy/ci/idp-identity-sync/fixtures
 prod=/workspace/deploy/k8s/overlays/prod/idp-identity-sync
 import=/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/import-preprod.sql
-map=/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/client-map.csv
+map=/workspace/deploy/ci/idp-identity-sync/fixtures/registration/client-map.csv
 OWNER=1b9b9e15-2956-4df4-9ee1-a42273f0d096
 FARID=efd67056-fb60-42e6-a386-6264c854da55
 stage=migrations
@@ -166,9 +166,9 @@ mv map.absent /sql/client-map.csv
 for mode in missing duplicate shared_target empty zero_bytes; do
   cp "$map" /sql/client-map.csv
   case "$mode" in
-    missing) sed 's/radar-immobilier-preprod/missing-client/' "$map" > /sql/client-map.csv ;;
+    missing) sed 's/fixture-alpha-preprod/missing-client/' "$map" > /sql/client-map.csv ;;
     duplicate) tail -n 1 "$map" >> /sql/client-map.csv ;;
-    shared_target) printf 'other-prod-client,radar-immobilier-preprod\n' >> /sql/client-map.csv ;;
+    shared_target) printf 'other-prod-client,fixture-alpha-preprod\n' >> /sql/client-map.csv ;;
     empty) head -n 1 "$map" > /sql/client-map.csv ;;
     zero_bytes) : > /sql/client-map.csv ;;
   esac
@@ -313,7 +313,7 @@ grep -Fq '"consents_upserted":1' /dev/termination-log
 grep -Fq '"consents_removed":0' /dev/termination-log
 unchanged
 sync -v dry_run=0
-assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid'] AND updated_at = '2026-10-03' FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id IS NULL), 'prod scope change applied')"
+assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid'] AND updated_at = '2026-10-03' FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id IS NULL), 'prod scope change applied')"
 assert_sql 'UPDATE test_before SET state = test_state()'
 sync -v dry_run=0
 grep -Fxq 'consents_upserted|0' /tmp/sql.log
@@ -321,16 +321,16 @@ grep -Fxq 'consents_removed|0' /tmp/sql.log
 unchanged
 echo 'PASS: consent scope change rolls back in dry-run, commits and reruns as 0/0'
 stage=consent-tenant-and-revocation
-sql -d app -c "INSERT INTO oauth_consents (user_id, client_id, tenant_id, scopes) VALUES ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'radar-immobilier', 'other-tenant', ARRAY['openid', 'email'])"
+sql -d app -c "INSERT INTO oauth_consents (user_id, client_id, tenant_id, scopes) VALUES ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'fixture-alpha', 'other-tenant', ARRAY['openid', 'email'])"
 refresh_relay
 sync -v dry_run=0
-assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid', 'email'] FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id = 'other-tenant'), 'consent tenant preserved')"
-sql -d app -c "DELETE FROM oauth_consents WHERE client_id = 'radar-immobilier' AND tenant_id IS NULL"
+assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid', 'email'] FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id = 'other-tenant'), 'consent tenant preserved')"
+sql -d app -c "DELETE FROM oauth_consents WHERE client_id = 'fixture-alpha' AND tenant_id IS NULL"
 refresh_relay
 sync -v dry_run=0
 grep -Fxq 'consents_upserted|0' /tmp/sql.log
 grep -Fxq 'consents_removed|1' /tmp/sql.log
-assert_sql "SELECT test_assert(NOT EXISTS (SELECT FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id IS NULL), 'prod revocation applied'); SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE tenant_id = 'other-tenant') = 1, 'other tenant grant retained')"
+assert_sql "SELECT test_assert(NOT EXISTS (SELECT FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id IS NULL), 'prod revocation applied'); SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE tenant_id = 'other-tenant') = 1, 'other tenant grant retained')"
 assert_sql "SELECT test_assert(test_dv5() = (SELECT dv5 FROM test_before), 'protected clients, keys and grants unchanged')"
 echo 'PASS: tenant grants remain separate; prod revocation removes only its mapped grant'
 . /workspace/deploy/ci/idp-identity-sync/clients-test.sh

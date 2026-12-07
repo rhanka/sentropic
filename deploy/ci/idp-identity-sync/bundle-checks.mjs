@@ -98,7 +98,7 @@ export function checkBundle(objects, tier) {
     assert.equal(envValue(replicaSync, 'MAX_SNAPSHOT_AGE_S'), '7200');
     assert(replicaSync.env.some(e => e.name === 'CM_IDENTITY_DELETION_BUDGETS_JSON' && e.valueFrom?.secretKeyRef?.name === 'sentropic-identity-budgets'), 'runner budgets');
     const cm = get('ConfigMap', 'sentropic-idp-identity-sync-sql');
-    assert.equal(cm.data['client-map.csv'], 'prod_client_id,preprod_client_id\nradar-immobilier,radar-immobilier-preprod\n');
+    assert(!Object.hasOwn(cm.data, 'client-map.csv'), 'no static client map in the SQL bundle');
     const hosts = cm.data['host-map.csv'].trim().split('\n').slice(1).map(row => row.split(','));
     assert.equal(new Set(hosts.map(row => row[0])).size, hosts.length);
     for (const [prodHost, preprodHost] of hosts) assert.equal(preprodHost, `preprod.${prodHost}`);
