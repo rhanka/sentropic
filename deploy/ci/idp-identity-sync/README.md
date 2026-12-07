@@ -341,7 +341,10 @@ When the prod deploy carries an identity schema migration, the re-apply
 belongs to the same deploy window, so no export runs between the two.
 
 CI pairing: a PR that moves the `overlays/prod` API pin without moving the
-export runner image fails the selftests.
+export runner image fails the selftests. A prod pin move must update together
+`overlays/prod` (kustomization), the export `cronjob.yaml`,
+`bundle-checks.mjs` `prodApiImage`, and the artifact-content
+`bundle.selftest.mjs` prod pins.
 
 Detection limits: there is no automated live-vs-main drift check. The only
 backstop is the platform job-failure watch. An export that breaks (for
