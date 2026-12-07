@@ -87,14 +87,41 @@ stage=export
 cd /tmp/relay
 mkdir -p /sql /work
 cp "$prod/export-prod.sql" /sql/export-prod.sql
-export_bundle() { PGDATABASE=app PGUSER=idp_identity_reader sh "$prod/export-prod.sh" > /tmp/export.log 2>&1; }
+export_bundle() { PGDATABASE=app PGUSER=idp_identity_reader JOB_NAME=sentropic-idp-identity-export-manual sh "$prod/export-prod.sh" > /tmp/export.log 2>&1; }
 export_bundle
 [ "$(head -n 1 consents.csv)" = 'user_id,client_id,tenant_id,scopes,created_at,updated_at' ]
 [ "$(wc -l < consents.csv)" -eq 2 ]
 [ "$(head -n 1 clients.csv)" = 'client_id,has_secret,name,redirect_uris,allowed_scopes,grant_types,response_types,token_endpoint_auth_method,dpop_bound_access_tokens,require_pkce,resource_indicators,tenant_id,require_tenant,owner_user_id,created_at,updated_at' ]
 [ ! -e users.csv ] && [ ! -e webauthn.csv ] && [ ! -e snapshot.csv ]
+[ "$(cat /work/LATEST)" = 'sentropic-idp-identity-export-manual' ]
 ! grep -Fq -e 'synthetic-prod-hash' -e 'synthetic-new-prod-hash' -e 'prod-immo' -e 'prod-confidential' -e 'synthetic-prod-workload-hash' /tmp/relay/*
-echo 'PASS: protocol-only export consents=1 clients=4, no secrets, no runner files'
+echo 'PASS: protocol-only export consents=1 clients=4, no secrets, no runner files, run pointer recorded'
+stage=pointer-resolve
+pointer=/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/resolve-pointer.sh
+mkdir -p /work/in
+[ "$(cat /work/LATEST)" = 'sentropic-idp-identity-export-manual' ]
+cp /work/LATEST /work/in/LATEST
+S3_BUCKET=bkt sh "$pointer"
+[ "$(cat /work/fetch.s5cmd)" = 'cp s3://bkt/idp-identity/runs/sentropic-idp-identity-export-manual/* /work/in/' ]
+echo 'PASS: valid pointer resolves to its run prefix fetch'
+pointer_reject() {
+  stage="pointer $1"
+  if S3_BUCKET=bkt sh "$pointer" 2>/tmp/pointer.log; then echo "FAIL: $stage unexpectedly succeeded"; exit 1; fi
+  echo "PASS: $stage"
+}
+printf '' > /work/in/LATEST
+pointer_reject 'empty pointer fails'
+printf '../escape\n' > /work/in/LATEST
+pointer_reject 'path traversal fails'
+printf 'has space\n' > /work/in/LATEST
+pointer_reject 'whitespace fails'
+rm /work/in/LATEST
+pointer_reject 'missing pointer fails with relay files present'
+if env -u S3_BUCKET sh "$pointer" 2>/tmp/pointer.log; then echo 'FAIL: pointer unset bucket unexpectedly succeeded'; exit 1; fi
+echo 'PASS: pointer unset bucket fails'
+cp /work/LATEST /work/in/LATEST
+rm -f /work/fetch.s5cmd
+echo 'PASS: pointer fixtures fail closed without fetching'
 mkdir -p /sql
 for policy in workload-credential.sh registration-verify.sh host-map.csv client-policy.sql sync-clients.sql client-postcondition.sql service-policy.sql register-workload.sql sync-services.sql; do
   cp "/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/$policy" "/sql/$policy"
@@ -221,6 +248,9 @@ cp checksums.original SHA256SUMS
 sha256sum /sql/host-map.csv | sed 's@/sql/@@' >> SHA256SUMS
 reject_wrapper invalid_manifest
 cp checksums.original SHA256SUMS
+mv SHA256SUMS checksums.hidden
+reject_wrapper invalid_manifest
+mv checksums.hidden SHA256SUMS
 cp consents.csv consents.original
 printf 'tampered\n' >> consents.csv
 reject_wrapper integrity_failed
