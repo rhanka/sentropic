@@ -375,6 +375,70 @@ describe.each(PROFILES.map((profileName) => ({ profileName })))('G5 replica sync
     await expect(sync.syncBatch(unknownTenant)).rejects.toMatchObject({ code: 'identity_sync_conflict' });
   });
 
+  it('re-granted consent converges to the source grantedAt in both directions; replay is a no-op', async () => {
+    const source = await openEnv();
+    const replica = await openEnv();
+    // consent-1 was re-granted later in the source, consent-2 later in the
+    // replica: the same deterministic grant re-confirmed in each environment,
+    // so the source grantedAt wins in both directions and nothing conflicts.
+    await seedAccount(source.uow, {
+      record: account('u-1', 'one@example.test'), tenantId: 't-1',
+      consents: [
+        consent('consent-1', 'u-1', 't-1', { grantedAt: LATER }),
+        consent('consent-2', 'u-1', 't-1', { grantedAt: NOW }),
+      ],
+    });
+    await seedAccount(replica.uow, {
+      record: account('u-1', 'one@example.test'), tenantId: 't-1',
+      consents: [
+        consent('consent-1', 'u-1', 't-1', { grantedAt: NOW }),
+        consent('consent-2', 'u-1', 't-1', { grantedAt: LATER }),
+      ],
+    });
+
+    const exporter = createIdentityReplicaExporterV1({ unitOfWork: source.uow, clock: () => NOW, exportOptions: READ });
+    const batch = await exporter.exportBatch({ syncId: 'sync-regrant', sourcePlacement: 'prod', sourceSnapshotRef: 'relay/rg' });
+    const sync = createIdentityReplicaSyncV1({ unitOfWork: replica.uow, clock: () => NOW, syncOptions: SYNC, validationOptions: READ });
+    await expect(sync.validate(batch)).resolves.toMatchObject({ valid: true });
+    const receipt = await sync.syncBatch(batch);
+    expect(receipt.counts.oauth_consent).toEqual({ inserted: 0, updated: 2, unchanged: 0, revokedApplied: 0, revokedKept: 0 });
+
+    const state = await readState(replica.uow, ['u-1']);
+    const byId = new Map(state.consents['u-1'].map((row) => [row.consentId, row]));
+    expect(byId.get('consent-1')?.grantedAt).toBe(LATER);
+    expect(byId.get('consent-2')?.grantedAt).toBe(NOW);
+
+    const replay = await sync.syncBatch(batch);
+    expect(replay.counts.oauth_consent).toEqual({ inserted: 0, updated: 0, unchanged: 2, revokedApplied: 0, revokedKept: 0 });
+    expect(await readState(replica.uow, ['u-1'])).toEqual(state);
+  });
+
+  it('consent tenant, user or client mismatch on the same consent id stays a conflict', async () => {
+    const replica = await openEnv();
+    await seedAccount(replica.uow, {
+      record: account('u-1', 'one@example.test'), tenantId: 't-1',
+      consents: [consent('consent-1', 'u-1', 't-1')],
+    });
+    const sync = createIdentityReplicaSyncV1({ unitOfWork: replica.uow, clock: () => NOW, syncOptions: SYNC, validationOptions: READ });
+    const mismatches: readonly OAuthConsentRecord[] = [
+      consent('consent-1', 'u-1', 't-2'),
+      consent('consent-1', 'u-2', 't-1'),
+      consent('consent-1', 'u-1', 't-1', { clientId: 'client-2' }),
+    ];
+    for (const record of mismatches) {
+      const batch = makeBatch([
+        accountRow(account('u-1', 'one@example.test'), profile('u-1')),
+        consentRow(record),
+      ]);
+      const validation = await sync.validate(batch);
+      expect(validation.valid).toBe(false);
+      expect(validation.issues.some((issue) => issue.entity === 'oauth_consent' && issue.code === 'identity_sync_conflict')).toBe(true);
+      await expect(sync.syncBatch(batch)).rejects.toMatchObject({ code: 'identity_sync_conflict' });
+    }
+    const state = await readState(replica.uow, ['u-1']);
+    expect(state.consents['u-1']).toEqual([consent('consent-1', 'u-1', 't-1')]);
+  });
+
   it('retired fence on a source id conflicts; source-side deletion does not propagate', async () => {
     const source = await openEnv();
     const replica = await openEnv();
