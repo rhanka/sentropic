@@ -40,7 +40,9 @@ export async function runTests(load, bundles) {
     assert.deepEqual(validateRun({ ...env, GITHUB_EVENT_NAME: 'schedule', ALLOWED_REKEY: 'invalid', ALLOWED_CLIENTS: 'immo-mcp' }, now), { DRY_RUN: '0', ALLOWED_REKEY: '', ALLOWED_CLIENTS: '', MAX_SNAPSHOT_AGE_S: '7200' });
   });
   await check('rendered Job matches dormant CronJob pod with safe substitutions', () => {
-    const values = { JOB_NAME: 'test-sync', ...validateRun(env, now) };
+    // Rendered with the frozen scheduled values, the one-off template must be
+    // the CronJob pod: exceptional runs differ only in their reviewed inputs.
+    const values = { ...validateRun(env, now), JOB_NAME: 'test-sync', DRY_RUN: '0', MAX_SNAPSHOT_AGE_S: '3600' };
     const raw = readFileSync(path('import-job.tmpl.yaml'), 'utf8');
     assert.throws(() => render(raw, {})); assert.throws(() => render('${unknown}', {}));
     const job = loadText(render(raw, values));
