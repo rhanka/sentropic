@@ -20,7 +20,8 @@ sql_failure() {
   fail "$code"
 }
 sync_outcome() {
-  # Phase 1 ran in the api runner initContainer (exit 0 on a business outcome).
+  # Phase 1 ran in the api runner initContainer (non-zero exit on a failed
+  # outcome, so the Job fails there first; this gate is defense in depth).
   [ -f /work/cm-result.json ] || fail invalid_audit
   outcome=$(sed -n 's/.*"outcome":"\([a-z_]*\)".*/\1/p' /work/cm-result.json | head -1)
   case "$outcome" in
@@ -52,7 +53,25 @@ case "$na" in ''|*[!0-9]*) fail invalid_counts ;; esac
 case "$nw" in ''|*[!0-9]*) fail invalid_counts ;; esac
 case "$nc" in ''|*[!0-9]*) fail invalid_counts ;; esac
 case "$nclients" in ''|*[!0-9]*) fail invalid_counts ;; esac
-snapshot_epoch=$(date -u -d "${snap_ts%%.*}" +%s 2>/work/date.log) || fail invalid_timestamp
+# The runner writes exportedAt with Date.toISOString (ISO-8601 UTC, always Z).
+# BusyBox date -d rejects the T form, so validate strictly then normalize to
+# the space form BusyBox accepts. No legacy fallback: anything else (space
+# form, numeric offset) fails invalid_timestamp.
+case "$snap_ts" in
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
+    snap_date=${snap_ts%%T*}; snap_rest=${snap_ts#*T}; snap_time=${snap_rest%Z}
+    snap_norm="$snap_date $snap_time" ;;
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z)
+    snap_notrail=${snap_ts%Z}; snap_notrail=${snap_notrail%%.*}
+    snap_date=${snap_notrail%%T*}; snap_notrail_rest=${snap_notrail#*T}
+    snap_norm="$snap_date $snap_notrail_rest" ;;
+  *) fail invalid_timestamp ;;
+esac
+snapshot_epoch=$(date -u -d "$snap_norm" +%s 2>/work/date.log) || fail invalid_timestamp
+# BusyBox date -d normalizes overflowing calendar values (2023-02-29,
+# 2026-02-30, second 60) with exit 0 instead of rejecting them: require the
+# epoch to round-trip to the normalized input, else fail invalid_timestamp.
+[ "$(date -u -d "@$snapshot_epoch" +'%Y-%m-%d %H:%M:%S' 2>/dev/null)" = "$snap_norm" ] || fail invalid_timestamp
 age=$(( $(date -u +%s) - snapshot_epoch ))
 [ "$age" -ge 0 ] && [ "$age" -le "$MAX_SNAPSHOT_AGE_S" ] || fail stale_snapshot
 # SQL errors can contain row values: never forward raw stderr or unfiltered rows.
