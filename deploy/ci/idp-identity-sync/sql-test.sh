@@ -32,7 +32,7 @@ reject() {
 fixtures=/workspace/deploy/ci/idp-identity-sync/fixtures
 prod=/workspace/deploy/k8s/overlays/prod/idp-identity-sync
 import=/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/import-preprod.sql
-map=/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/client-map.csv
+map=/workspace/deploy/ci/idp-identity-sync/fixtures/registration/client-map.csv
 OWNER=1b9b9e15-2956-4df4-9ee1-a42273f0d096
 FARID=efd67056-fb60-42e6-a386-6264c854da55
 stage=migrations
@@ -87,22 +87,91 @@ stage=export
 cd /tmp/relay
 mkdir -p /sql /work
 cp "$prod/export-prod.sql" /sql/export-prod.sql
-export_bundle() { PGDATABASE=app PGUSER=idp_identity_reader sh "$prod/export-prod.sh" > /tmp/export.log 2>&1; }
+export_bundle() { PGDATABASE=app PGUSER=idp_identity_reader JOB_NAME=sentropic-idp-identity-export-manual sh "$prod/export-prod.sh" > /tmp/export.log 2>&1; }
 export_bundle
 [ "$(head -n 1 consents.csv)" = 'user_id,client_id,tenant_id,scopes,created_at,updated_at' ]
 [ "$(wc -l < consents.csv)" -eq 2 ]
 [ "$(head -n 1 clients.csv)" = 'client_id,has_secret,name,redirect_uris,allowed_scopes,grant_types,response_types,token_endpoint_auth_method,dpop_bound_access_tokens,require_pkce,resource_indicators,tenant_id,require_tenant,owner_user_id,created_at,updated_at' ]
 [ ! -e users.csv ] && [ ! -e webauthn.csv ] && [ ! -e snapshot.csv ]
+[ "$(cat /work/LATEST)" = 'sentropic-idp-identity-export-manual' ]
 ! grep -Fq -e 'synthetic-prod-hash' -e 'synthetic-new-prod-hash' -e 'prod-immo' -e 'prod-confidential' -e 'synthetic-prod-workload-hash' /tmp/relay/*
-echo 'PASS: protocol-only export consents=1 clients=4, no secrets, no runner files'
+echo 'PASS: protocol-only export consents=1 clients=4, no secrets, no runner files, run pointer recorded'
+stage=pointer-resolve
+pointer=/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/resolve-pointer.sh
+mkdir -p /work/in
+[ "$(cat /work/LATEST)" = 'sentropic-idp-identity-export-manual' ]
+cp /work/LATEST /work/in/LATEST
+S3_BUCKET=bkt sh "$pointer"
+[ "$(cat /work/fetch.s5cmd)" = 'cp s3://bkt/idp-identity/runs/sentropic-idp-identity-export-manual/* /work/in/' ]
+echo 'PASS: valid pointer resolves to its run prefix fetch'
+pointer_reject() {
+  stage="pointer $1"
+  if S3_BUCKET=bkt sh "$pointer" 2>/tmp/pointer.log; then echo "FAIL: $stage unexpectedly succeeded"; exit 1; fi
+  echo "PASS: $stage"
+}
+printf '' > /work/in/LATEST
+pointer_reject 'empty pointer fails'
+printf '../escape\n' > /work/in/LATEST
+pointer_reject 'path traversal fails'
+printf 'has space\n' > /work/in/LATEST
+pointer_reject 'whitespace fails'
+printf '.\n' > /work/in/LATEST
+pointer_reject 'dot run id fails'
+printf '..\n' > /work/in/LATEST
+pointer_reject 'dot-dot run id fails'
+rm /work/in/LATEST
+pointer_reject 'missing pointer fails with relay files present'
+if env -u S3_BUCKET sh "$pointer" 2>/tmp/pointer.log; then echo 'FAIL: pointer unset bucket unexpectedly succeeded'; exit 1; fi
+echo 'PASS: pointer unset bucket fails'
+cp /work/LATEST /work/in/LATEST
+rm -f /work/fetch.s5cmd
+echo 'PASS: pointer fixtures fail closed without fetching'
+stage=upload-list
+for file in identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv SHA256SUMS; do
+  printf '%s fixture\n' "$file" > "/work/$file"
+done
+S3_BUCKET=bkt JOB_NAME=sentropic-idp-identity-export-manual sh "$prod/build-upload-run.sh"
+[ "$(cat /work/upload.s5cmd)" = "$(for file in identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv SHA256SUMS; do printf 'cp /work/%s s3://bkt/idp-identity/runs/sentropic-idp-identity-export-manual/%s\n' "$file" "$file"; done)" ]
+echo 'PASS: complete run queues one cp per file'
+rm /work/identity-replica-batch.json
+if S3_BUCKET=bkt JOB_NAME=sentropic-idp-identity-export-manual sh "$prod/build-upload-run.sh" 2>/tmp/upload-list.log; then echo 'FAIL: upload list with a missing file unexpectedly succeeded'; exit 1; fi
+grep -Fq 'run file missing: identity-replica-batch.json' /tmp/upload-list.log
+echo 'PASS: upload list fails closed on a missing run file'
+for file in identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv SHA256SUMS; do
+  printf '%s fixture\n' "$file" > "/work/$file"
+done
+upload_list_reject() {
+  stage="upload list $1"
+  if S3_BUCKET="$2" JOB_NAME="$3" sh "$prod/build-upload-run.sh" 2>/tmp/upload-list.log; then echo "FAIL: $stage unexpectedly succeeded"; exit 1; fi
+  grep -Fq "$4" /tmp/upload-list.log
+  echo "PASS: $stage"
+}
+upload_list_reject 'newline bucket fails' "$(printf 'bad\nbucket')" sentropic-idp-identity-export-manual 'relay bucket invalid'
+upload_list_reject 'space bucket fails' 'bad bucket' sentropic-idp-identity-export-manual 'relay bucket invalid'
+upload_list_reject 'slash run id fails' bkt 'bad/job' 'export run id invalid'
+upload_list_reject 'dot-dot run id fails' bkt '..' 'export run id invalid'
+rm -f /work/identity-replica-batch.json /work/replica-users.csv /work/consents.csv /work/clients.csv /work/snapshot.csv /work/SHA256SUMS /work/upload.s5cmd
 mkdir -p /sql
-cp "$map" /sql/client-map.csv
-for policy in workload-credential.sh host-map.csv client-policy.sql sync-clients.sql client-postcondition.sql service-policy.sql register-workload.sql sync-services.sql; do
+for policy in workload-credential.sh registration-verify.sh host-map.csv client-policy.sql sync-clients.sql client-postcondition.sql service-policy.sql register-workload.sql sync-services.sql; do
   cp "/workspace/deploy/k8s/overlays/preprod/idp-identity-sync/$policy" "/sql/$policy"
 done
+# Registration snapshot fabrication: the importer consumes the collector output
+# mounted at /registration (synthetic fixture rows only).
+regen_registration() {
+  rows=$(($(wc -l < /registration/client-map.csv) - 1))
+  sum=$(sha256sum /registration/client-map.csv); sum=${sum%% *}
+  printf '{"registration_sources":1,"client_map_rows":%s,"sources":[{"name":"idp-registration-fixture-owner-a","owner":"fixture-owner-a","resourceVersion":"11","rows":%s,"sha256":"%s"}]}\n' "$rows" "$rows" "$sum" > /registration/source-snapshot.json
+  (cd /registration && sha256sum client-map.csv source-snapshot.json > SHA256SUMS)
+}
+refresh_registration() {
+  mkdir -p /registration
+  cp "$map" /registration/client-map.csv
+  regen_registration
+}
 # Runner relay fabrication (runner-unit-tested; the shell contract is real):
 # five files, SHA256SUMS, and the phase-1 stdout log the wrapper consumes.
 refresh_relay() {
+  refresh_registration
   export_bundle
   { echo id; echo "$OWNER"; echo "$FARID"; for n in 3 4 5 6 7 8; do echo "prod-user-$n"; done; } > replica-users.csv
   consents=$(($(wc -l < consents.csv) - 1)); clients=$(($(wc -l < clients.csv) - 1))
@@ -159,22 +228,40 @@ grep -Fq '"clients_upserted":1' /dev/termination-log
 grep -Fq '"services_upserted":1' /dev/termination-log
 unchanged
 echo 'PASS: actual pod import wrapper emits safe rolled-back JSON audit'
-cp /sql/client-map.csv map.original
-mv /sql/client-map.csv map.absent
-reject_wrapper sql_error
-mv map.absent /sql/client-map.csv
-for mode in missing duplicate shared_target empty zero_bytes; do
-  cp "$map" /sql/client-map.csv
+cp /registration/client-map.csv map.original
+mv /registration/client-map.csv map.absent
+reject_wrapper registration_integrity_failed
+mv map.absent /registration/client-map.csv
+for mode in missing duplicate shared_target; do
+  cp "$map" /registration/client-map.csv
   case "$mode" in
-    missing) sed 's/radar-immobilier-preprod/missing-client/' "$map" > /sql/client-map.csv ;;
-    duplicate) tail -n 1 "$map" >> /sql/client-map.csv ;;
-    shared_target) printf 'other-prod-client,radar-immobilier-preprod\n' >> /sql/client-map.csv ;;
-    empty) head -n 1 "$map" > /sql/client-map.csv ;;
-    zero_bytes) : > /sql/client-map.csv ;;
+    missing) sed 's/fixture-alpha-preprod/missing-client/' "$map" > /registration/client-map.csv ;;
+    duplicate) tail -n 1 "$map" >> /registration/client-map.csv ;;
+    shared_target) printf 'other-prod-client,fixture-alpha-preprod\n' >> /registration/client-map.csv ;;
   esac
+  regen_registration
   reject_wrapper consent_client_missing
 done
-mv map.original /sql/client-map.csv
+# A header-only collected map is a valid empty state (design §5.1): the identity
+# sync succeeds with zero consent mutations.
+cp "$map" /registration/client-map.csv
+head -n 1 "$map" > /registration/client-map.csv
+regen_registration
+wrapper
+grep -Fq '"outcome":"rolled_back"' /dev/termination-log
+grep -Fq '"consents_upserted":0' /dev/termination-log
+grep -Fq '"consents_removed":0' /dev/termination-log
+grep -Fq '"registration_sources":1' /dev/termination-log
+grep -Fq '"client_map_rows":0' /dev/termination-log
+unchanged
+echo 'PASS: header-only collected map is a valid zero-consent state'
+# A zero-byte map is invalid even with a matching checksum.
+cp "$map" /registration/client-map.csv
+: > /registration/client-map.csv
+regen_registration
+reject_wrapper registration_integrity_failed
+mv map.original /registration/client-map.csv
+regen_registration
 sql -d preprod -c "CREATE FUNCTION test_consent_tamper() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN NEW.scopes := ARRAY['unexpected']; RETURN NEW; END \$\$; CREATE TRIGGER test_consent_tamper BEFORE INSERT OR UPDATE ON oauth_consents FOR EACH ROW EXECUTE FUNCTION test_consent_tamper();"
 reject_wrapper consent_postcondition_failed
 sql -d preprod -c 'DROP TRIGGER test_consent_tamper ON oauth_consents; DROP FUNCTION test_consent_tamper();'
@@ -187,9 +274,12 @@ cp checksums.original SHA256SUMS
 sed -n '/ clients.csv$/p' checksums.original >> SHA256SUMS
 reject_wrapper invalid_manifest
 cp checksums.original SHA256SUMS
-sha256sum /sql/client-map.csv | sed 's@/sql/@@' >> SHA256SUMS
+sha256sum /sql/host-map.csv | sed 's@/sql/@@' >> SHA256SUMS
 reject_wrapper invalid_manifest
 cp checksums.original SHA256SUMS
+mv SHA256SUMS checksums.hidden
+reject_wrapper invalid_manifest
+mv checksums.hidden SHA256SUMS
 cp consents.csv consents.original
 printf 'tampered\n' >> consents.csv
 reject_wrapper integrity_failed
@@ -313,7 +403,7 @@ grep -Fq '"consents_upserted":1' /dev/termination-log
 grep -Fq '"consents_removed":0' /dev/termination-log
 unchanged
 sync -v dry_run=0
-assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid'] AND updated_at = '2026-10-03' FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id IS NULL), 'prod scope change applied')"
+assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid'] AND updated_at = '2026-10-03' FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id IS NULL), 'prod scope change applied')"
 assert_sql 'UPDATE test_before SET state = test_state()'
 sync -v dry_run=0
 grep -Fxq 'consents_upserted|0' /tmp/sql.log
@@ -321,16 +411,16 @@ grep -Fxq 'consents_removed|0' /tmp/sql.log
 unchanged
 echo 'PASS: consent scope change rolls back in dry-run, commits and reruns as 0/0'
 stage=consent-tenant-and-revocation
-sql -d app -c "INSERT INTO oauth_consents (user_id, client_id, tenant_id, scopes) VALUES ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'radar-immobilier', 'other-tenant', ARRAY['openid', 'email'])"
+sql -d app -c "INSERT INTO oauth_consents (user_id, client_id, tenant_id, scopes) VALUES ('1b9b9e15-2956-4df4-9ee1-a42273f0d096', 'fixture-alpha', 'other-tenant', ARRAY['openid', 'email'])"
 refresh_relay
 sync -v dry_run=0
-assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid', 'email'] FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id = 'other-tenant'), 'consent tenant preserved')"
-sql -d app -c "DELETE FROM oauth_consents WHERE client_id = 'radar-immobilier' AND tenant_id IS NULL"
+assert_sql "SELECT test_assert((SELECT scopes = ARRAY['openid', 'email'] FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id = 'other-tenant'), 'consent tenant preserved')"
+sql -d app -c "DELETE FROM oauth_consents WHERE client_id = 'fixture-alpha' AND tenant_id IS NULL"
 refresh_relay
 sync -v dry_run=0
 grep -Fxq 'consents_upserted|0' /tmp/sql.log
 grep -Fxq 'consents_removed|1' /tmp/sql.log
-assert_sql "SELECT test_assert(NOT EXISTS (SELECT FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'radar-immobilier-preprod' AND tenant_id IS NULL), 'prod revocation applied'); SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE tenant_id = 'other-tenant') = 1, 'other tenant grant retained')"
+assert_sql "SELECT test_assert(NOT EXISTS (SELECT FROM oauth_consents WHERE user_id = '1b9b9e15-2956-4df4-9ee1-a42273f0d096' AND client_id = 'fixture-alpha-preprod' AND tenant_id IS NULL), 'prod revocation applied'); SELECT test_assert((SELECT count(*) FROM oauth_consents WHERE tenant_id = 'other-tenant') = 1, 'other tenant grant retained')"
 assert_sql "SELECT test_assert(test_dv5() = (SELECT dv5 FROM test_before), 'protected clients, keys and grants unchanged')"
 echo 'PASS: tenant grants remain separate; prod revocation removes only its mapped grant'
 . /workspace/deploy/ci/idp-identity-sync/clients-test.sh

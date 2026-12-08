@@ -24,4 +24,4 @@ test-artifact-content-manifests: ## Render and qualify closed content infrastruc
 		-v "$(CURDIR)/api/tests/api:/workspace/api/tests/api:ro" \
 		-w /workspace -e A4_YAML_PACKAGE=/tmp/content-tools/package.json \
 		$(ARTIFACT_CONTENT_NODE_IMAGE) \
-		sh -ec 'node /ci/locked-tools.mjs --prefix /tmp/content-tools --ignore-scripts --no-audit --no-fund yaml@2.8.1 >/dev/null; node /tests/bundle.selftest.mjs; node --test /workspace/deploy/ci/preprod-a4/*.test.mjs; node /workspace/deploy/ci/preprod-a4/bundle.selftest.mjs'
+		sh -ec 'node /ci/locked-tools.mjs --prefix /tmp/content-tools --ignore-scripts --no-audit --no-fund yaml@2.8.1 >/dev/null; node /tests/bundle.selftest.mjs; node --test /workspace/deploy/ci/artifact-content/*.test.mjs; node --test /workspace/deploy/ci/preprod-a4/*.test.mjs; node /workspace/deploy/ci/preprod-a4/bundle.selftest.mjs'

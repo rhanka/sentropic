@@ -3,7 +3,8 @@ kind: CronJob
 metadata:
   name: sentropic-idp-identity-export
 spec:
-  schedule: "*/5 * * * *"
+  schedule: "0 4 * * *"
+  timeZone: "UTC"
   suspend: true
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
@@ -32,6 +33,7 @@ spec:
               workingDir: /work
               command: ["sh", "/sql/export-prod.sh"]
               env:
+                - { name: JOB_NAME, valueFrom: { fieldRef: { fieldPath: "metadata.labels['job-name']" } } }
                 - { name: PGHOST, value: postgres }
                 - { name: PGDATABASE, value: app }
                 - { name: PGUSER, valueFrom: { secretKeyRef: { name: sentropic-idp-identity-reader, key: PGUSER } } }
@@ -40,7 +42,7 @@ spec:
               securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
               resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
             - name: export-replica
-              image: ghcr.io/rhanka/sentropic-api@sha256:4bfa71ce7e231a9ed752e4aaceb23129a3399540af4720e32e76782c3f798c05
+              image: ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce
               workingDir: /work
               command: ["node", "/workspace/api/dist/scripts/identity-replica-export.js"]
               env:
@@ -49,13 +51,38 @@ spec:
                 - { name: DATABASE_URL, value: "postgres://$(PGUSER):$(PGPASSWORD)@postgres:5432/app" }
                 - { name: SOURCE_PLACEMENT, value: prod }
                 - { name: CM_IDENTITY_DELETION_BUDGETS_JSON, valueFrom: { secretKeyRef: { name: sentropic-identity-budgets, key: CM_IDENTITY_DELETION_BUDGETS_JSON } } }
+                # Inert placeholder: the runner bundle parses the shared API env
+                # schema at module load, which requires SCW_TEM_SECRET_KEY. The
+                # runner never sends mail (no TEM client on its path), so this
+                # literal is never read. Never a real secret (least privilege).
+                - { name: SCW_TEM_SECRET_KEY, value: "unused-by-identity-replica-runner" }
               volumeMounts: [{ name: work, mountPath: /work }]
               securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
               resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
-          containers:
-            - name: upload
+            - name: build-upload-run
+              image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+              command: ["sh", "/sql/build-upload-run.sh"]
+              env:
+                - { name: S3_BUCKET, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_BUCKET } } }
+                - { name: JOB_NAME, valueFrom: { fieldRef: { fieldPath: "metadata.labels['job-name']" } } }
+              volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }]
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+              resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
+            - name: upload-run
               image: peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a
-              args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "cp", "/work/*", "s3://$(S3_BUCKET)/idp-identity/latest/"]
+              args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "run", "/work/upload.s5cmd"]
+              env:
+                - { name: AWS_ACCESS_KEY_ID, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_ACCESS_KEY } } }
+                - { name: AWS_SECRET_ACCESS_KEY, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_SECRET_KEY } } }
+                - { name: AWS_REGION, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_REGION } } }
+                - { name: S3_ENDPOINT, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_ENDPOINT } } }
+              volumeMounts: [{ name: work, mountPath: /work, readOnly: true }]
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+              resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
+          containers:
+            - name: upload-pointer
+              image: peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a
+              args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "cp", "/work/LATEST", "s3://$(S3_BUCKET)/idp-identity/LATEST"]
               env:
                 - { name: AWS_ACCESS_KEY_ID, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_ACCESS_KEY } } }
                 - { name: AWS_SECRET_ACCESS_KEY, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-writer, key: S3_SECRET_KEY } } }

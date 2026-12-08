@@ -1,3 +1,7 @@
+# Exceptional runs only (dry-run or reviewed allowlists): applied by the
+# platform/operator from this reviewed template, never by CI and never on a
+# schedule. Mirrors the preprod CronJob pod; only the run-supplied values
+# (JOB_NAME, DRY_RUN, snapshot age, client allowlist) differ.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -18,8 +22,27 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: { type: RuntimeDefault } }
       volumes:
         - { name: work, emptyDir: { medium: Memory, sizeLimit: 64Mi } }
+        - { name: registration, emptyDir: { medium: Memory, sizeLimit: 8Mi } }
         - { name: sql, configMap: { name: sentropic-idp-identity-sync-sql } }
+        # Short-lived API token and cluster CA, projected into the collector
+        # only: automountServiceAccountToken stays false for every container.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
       initContainers:
+        - name: collect-registration
+          image: node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+          command: ["node", "/sql/registration-collector.mjs"]
+          env:
+            - { name: REGISTRATION_DIR, value: /registration }
+          volumeMounts:
+            - { name: sql, mountPath: /sql, readOnly: true }
+            - { name: registration, mountPath: /registration }
+            - { name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
         - name: pre-sync-dump
           image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
           command: ["sh", "-ec"]
@@ -49,15 +72,34 @@ spec:
           volumeMounts: [{ name: work, mountPath: /work, readOnly: true }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
-        - name: fetch-relay
+        - name: fetch-pointer
           image: peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a
-          args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "cp", "s3://$(S3_BUCKET)/idp-identity/latest/*", "/work/in/"]
+          args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "cp", "s3://$(S3_BUCKET)/idp-identity/LATEST", "/work/in/LATEST"]
           env:
             - { name: AWS_ACCESS_KEY_ID, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_ACCESS_KEY } } }
             - { name: AWS_SECRET_ACCESS_KEY, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_SECRET_KEY } } }
             - { name: AWS_REGION, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_REGION } } }
             - { name: S3_ENDPOINT, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_ENDPOINT } } }
             - { name: S3_BUCKET, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_BUCKET } } }
+          volumeMounts: [{ name: work, mountPath: /work }]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
+        - name: resolve-pointer
+          image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+          command: ["sh", "/sql/resolve-pointer.sh"]
+          env:
+            - { name: S3_BUCKET, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_BUCKET } } }
+          volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
+        - name: fetch-run
+          image: peakcom/s5cmd:v2.2.2@sha256:6e551552f7c6ffde461e3cfe6fab82cd3345b574bd256193194081fd9022da4a
+          args: ["--log", "error", "--endpoint-url", "$(S3_ENDPOINT)", "run", "/work/fetch.s5cmd"]
+          env:
+            - { name: AWS_ACCESS_KEY_ID, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_ACCESS_KEY } } }
+            - { name: AWS_SECRET_ACCESS_KEY, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_SECRET_KEY } } }
+            - { name: AWS_REGION, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_REGION } } }
+            - { name: S3_ENDPOINT, valueFrom: { secretKeyRef: { name: sentropic-idp-relay-reader, key: S3_ENDPOINT } } }
           volumeMounts: [{ name: work, mountPath: /work }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 200m, memory: 128Mi } }
@@ -71,6 +113,12 @@ spec:
             - { name: DRY_RUN, value: "${DRY_RUN}" }
             - { name: MAX_SNAPSHOT_AGE_S, value: "${MAX_SNAPSHOT_AGE_S}" }
             - { name: CM_IDENTITY_DELETION_BUDGETS_JSON, valueFrom: { secretKeyRef: { name: sentropic-identity-budgets, key: CM_IDENTITY_DELETION_BUDGETS_JSON } } }
+            # Inert placeholder, kept in step with the preprod CronJob replica-sync
+            # container (the one-off Job must render the CronJob pod exactly): the
+            # runner bundle parses the shared API env schema at module load, which
+            # requires SCW_TEM_SECRET_KEY. The runner never sends mail, so this
+            # literal is never read. Never a real secret (least privilege).
+            - { name: SCW_TEM_SECRET_KEY, value: "unused-by-identity-replica-runner" }
           volumeMounts: [{ name: work, mountPath: /work }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
@@ -88,6 +136,6 @@ spec:
             - { name: ALLOWED_CLIENTS, value: "${ALLOWED_CLIENTS}" }
             - { name: IMMO_MCP_WORKLOAD_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: immo-mcp-workload, key: IMMO_MCP_WORKLOAD_CLIENT_SECRET, optional: true } } }
             - { name: MAX_SNAPSHOT_AGE_S, value: "${MAX_SNAPSHOT_AGE_S}" }
-          volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }]
+          volumeMounts: [{ name: work, mountPath: /work }, { name: sql, mountPath: /sql, readOnly: true }, { name: registration, mountPath: /registration, readOnly: true }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { cpu: 200m, memory: 128Mi } }

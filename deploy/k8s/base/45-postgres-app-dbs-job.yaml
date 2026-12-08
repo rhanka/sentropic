@@ -1,0 +1,220 @@
+# BR pg-shared Lot 2 — the Pages v1 and remote databases on the tenant instance.
+#
+# One-shot, idempotent, shared by overlays/preprod and overlays/prod (same base,
+# different namespace). It creates three databases, each owned by its own LOGIN
+# role, and locks the three down: `PUBLIC` loses every database privilege and
+# only the owner gets `CONNECT`. Re-running it is safe: every statement is
+# conditional on the catalog.
+#
+# The conductor applies it right after a tier's overlay is applied (it is part
+# of base/kustomization.yaml, so `apply -k` already carries it; applying the file
+# on its own is the same object and stays idempotent):
+#   kubectl -n <ns> apply -f deploy/k8s/base/45-postgres-app-dbs-job.yaml
+#   kubectl -n <ns> wait --for=condition=complete job/postgres-app-dbs-v2 --timeout=180s
+#   kubectl -n <ns> logs job/postgres-app-dbs-v2
+#
+# The name carries a content version suffix (`-v1`) for one reason: a Job's pod
+# template is immutable, so an unchanged name makes an updated manifest fail the
+# apply with "field is immutable". Renaming creates a new Job instead.
+#
+# BUMP RULE: increment the suffix (`-v1` -> `-v2`, ...) in the same commit as any
+# change to this file's pod spec or SQL. Bump on content, not on time: a release
+# that leaves this file untouched keeps the name, so the apply stays a no-op.
+# Never edit a version already applied to a tier. `kubectl apply -k
+# deploy/k8s/overlays/<tier>-a4` is a no-op on a completed Job (there is no
+# `ttlSecondsAfterFinished`, so the Job is never garbage-collected back into
+# existence), so a bump is only effective once a tier's apply runs again; the
+# superseded Job and its finished pod stay until the operator deletes them.
+#   kubectl -n <ns> get jobs -l app.kubernetes.io/component=postgres-app-dbs
+#   kubectl -n <ns> delete job postgres-app-dbs-v2 --ignore-not-found
+#
+# The application schemas are out of scope: this Job creates empty databases and
+# their ACLs only. It never drops, renames or revokes an existing database, so a
+# rerun cannot lose data.
+#
+# Passwords NEVER appear here. Every role password is read at run time from the
+# operator-owned Secret `sentropic-postgres` (keys in deploy/k8s/README.md) and
+# travels through the environment only: `\getenv` feeds `:'name'`, so no value
+# is ever a psql argument. Roles are created without a password and set with
+# `ALTER ROLE ... PASSWORD`, so a missing Secret key fails the Job before any
+# role exists, instead of creating a passwordless LOGIN role; an empty value is
+# refused the same way.
+#
+# Network: the baseline is default-deny-ingress, so
+# `allow-postgres-app-dbs-to-postgres` (15-networkpolicy.yaml) admits this Job's
+# pod to postgres:5432. Without it the Job fails closed at connect time.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: postgres-app-dbs-v2
+  labels:
+    app.kubernetes.io/name: sentropic
+    app.kubernetes.io/component: postgres-app-dbs
+spec:
+  backoffLimit: 1
+  # No ttlSecondsAfterFinished on purpose. A TTL deletes the finished Job after
+  # a day, and the next `kubectl apply -k` of the overlay then RECREATES it and
+  # re-runs the SQL: the apply stops being a no-op and every CD run churns a
+  # pod. The completed Job is what makes the overlay apply idempotent, so it
+  # stays until an operator deletes it explicitly (see the bump rule above).
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentropic
+        app.kubernetes.io/component: postgres-app-dbs
+    spec:
+      # enableServiceLinks:false — same pinned rationale as 30-api.yaml: k8s
+      # service env injection shadows PG* envs.
+      enableServiceLinks: false
+      serviceAccountName: sentropic-app
+      # This pod talks to postgres with the superuser Secret only: it never
+      # calls the API server, so it must not carry a service-account token.
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app-dbs
+          # Same digest as the postgres server (overlays/prod pins the tagless
+          # server image to it) and as the pgbackup dump client: one Postgres
+          # 17.12 byte set for the server, the dump and this bootstrap.
+          image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              # Passwords never reach the SQL text and never reach argv, so a
+              # quote or a backslash in one cannot break the statement or inject,
+              # and a `ps` on the node sees no secret. `\getenv` reads the value
+              # from the environment (same pattern as reader-role.sql) and
+              # :'name' emits a correctly quoted literal. Variables are not
+              # expanded inside the DO block, which is why the ALTER statements
+              # stay outside it, as one psql invocation. The block is quoted
+              # with the NAMED dollar-quote $roles$: Kubernetes expands a bare
+              # pair of dollar signs in command/args to a single $, which
+              # reached psql as `DO $ ... $;` and failed with
+              # `syntax error at or near "$"`.
+              psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+              \set pages_pw ''
+              \getenv pages_pw PAGES_APP_PASSWORD
+              \set pages_rehearsal_pw ''
+              \getenv pages_rehearsal_pw PAGES_REHEARSAL_PASSWORD
+              \set remote_pw ''
+              \getenv remote_pw REMOTE_APP_PASSWORD
+              -- An empty value in the Secret is not an absent key: without these
+              -- guards the run would hand out ALTER ROLE ... PASSWORD ''.
+              SELECT length(:'pages_pw') > 0 AS pages_pw_ok,
+                     length(:'pages_rehearsal_pw') > 0 AS pages_rehearsal_pw_ok,
+                     length(:'remote_pw') > 0 AS remote_pw_ok \gset
+              \if :pages_pw_ok
+              \else
+                \warn 'FATAL: PAGES_APP_PASSWORD empty/unset'
+                DO $guard$ BEGIN RAISE EXCEPTION 'PAGES_APP_PASSWORD empty/unset (fail-closed)'; END $guard$;
+              \endif
+              \if :pages_rehearsal_pw_ok
+              \else
+                \warn 'FATAL: PAGES_REHEARSAL_PASSWORD empty/unset'
+                DO $guard$ BEGIN RAISE EXCEPTION 'PAGES_REHEARSAL_PASSWORD empty/unset (fail-closed)'; END $guard$;
+              \endif
+              \if :remote_pw_ok
+              \else
+                \warn 'FATAL: REMOTE_APP_PASSWORD empty/unset'
+                DO $guard$ BEGIN RAISE EXCEPTION 'REMOTE_APP_PASSWORD empty/unset (fail-closed)'; END $guard$;
+              \endif
+              -- Roles and their passwords are one transaction: a half-applied
+              -- run would leave a LOGIN role behind on its previous password.
+              BEGIN;
+              -- Owners: LOGIN only. No CREATEROLE, no CREATEDB, no SUPERUSER.
+              DO $roles$
+              DECLARE
+                owners text[] := ARRAY['pages_app', 'pages_rehearsal', 'remote_app'];
+                owner text;
+              BEGIN
+                FOREACH owner IN ARRAY owners LOOP
+                  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner) THEN
+                    EXECUTE format('CREATE ROLE %I LOGIN NOCREATEROLE NOCREATEDB NOSUPERUSER NOREPLICATION NOBYPASSRLS', owner);
+                  ELSE
+                    EXECUTE format('ALTER ROLE %I LOGIN NOCREATEROLE NOCREATEDB NOSUPERUSER NOREPLICATION NOBYPASSRLS', owner);
+                  END IF;
+                END LOOP;
+              END
+              $roles$;
+              ALTER ROLE pages_app PASSWORD :'pages_pw';
+              ALTER ROLE pages_rehearsal PASSWORD :'pages_rehearsal_pw';
+              ALTER ROLE remote_app PASSWORD :'remote_pw';
+              COMMIT;
+              -- Databases: created by the bootstrap superuser, then handed to
+              -- their owner. No CREATE DATABASE if it already exists, so a rerun
+              -- never touches live data. \gexec runs each statement on its own,
+              -- so they stay outside the transaction above.
+              SELECT 'CREATE DATABASE pages OWNER pages_app'
+                WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'pages')\gexec
+              SELECT 'CREATE DATABASE pages_rehearsal OWNER pages_rehearsal'
+                WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'pages_rehearsal')\gexec
+              SELECT 'CREATE DATABASE remote OWNER remote_app'
+                WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'remote')\gexec
+              -- ACLs: PUBLIC keeps TEMP/CONNECT nowhere and nothing else either;
+              -- the owner is the only grantee of CONNECT.
+              REVOKE ALL ON DATABASE pages FROM PUBLIC;
+              REVOKE ALL ON DATABASE pages_rehearsal FROM PUBLIC;
+              REVOKE ALL ON DATABASE remote FROM PUBLIC;
+              GRANT CONNECT ON DATABASE pages TO pages_app;
+              GRANT CONNECT ON DATABASE pages_rehearsal TO pages_rehearsal;
+              GRANT CONNECT ON DATABASE remote TO remote_app;
+              SQL
+              psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+              SELECT d.datname, pg_get_userbyid(d.datdba) AS owner
+                FROM pg_database d
+               WHERE d.datname IN ('pages', 'pages_rehearsal', 'remote')
+               ORDER BY 1;
+              SQL
+              echo "postgres-app-dbs-v2: pages, pages_rehearsal and remote are present"
+          # Container-level baseline shared by every batch pod in this repo
+          # (deploy/ci/*/bundle-checks.mjs): psql and sh need no privilege.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PGHOST
+              value: postgres
+            - name: PGPORT
+              value: "5432"
+            # The tier's bootstrap superuser: CREATE DATABASE and CREATE ROLE
+            # need it, and the three app roles deliberately do not have it.
+            - name: PGUSER
+              value: app
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentropic-postgres
+                  key: POSTGRES_PASSWORD
+            - name: PAGES_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentropic-postgres
+                  key: PAGES_APP_PASSWORD
+            - name: PAGES_REHEARSAL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentropic-postgres
+                  key: PAGES_REHEARSAL_PASSWORD
+            - name: REMOTE_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentropic-postgres
+                  key: REMOTE_APP_PASSWORD
+          resources:
+            # Thin one-shot: three catalog statements. Same class as pgbackup.
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
