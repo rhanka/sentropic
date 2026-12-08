@@ -4,8 +4,8 @@ import { memoryMcpHost, captureInput } from './mcp-host.js';
 
 const hosts: Awaited<ReturnType<typeof memoryMcpHost>>[] = [];
 afterEach(async () => { for (const host of hosts.splice(0)) await host.close(); });
-const open = async (tenant = 'tenant-a') => {
-  const host = await memoryMcpHost(tenant); hosts.push(host); return host;
+const open = async (tenant = 'tenant-a', options: { withAccessBoundary?: boolean } = {}) => {
+  const host = await memoryMcpHost(tenant, options); hosts.push(host); return host;
 };
 const value = (result: unknown): any => {
   expect(result, JSON.stringify(result)).toMatchObject({ isError: false, structuredContent: { ok: true } });
@@ -58,6 +58,13 @@ describe('memory MCP over real PostgreSQL', () => {
     host.confirm(true);
     expect(value(await host.call('engram_memory_withdraw', args))).toMatchObject({
       receipt: { to_state: 'withdrawn' }, key_destruction: 'complete',
+    });
+  });
+
+  it('should refuse a capture with UNAUTHORIZED when the host omits the access boundary', async () => {
+    const host = await open('tenant-a', { withAccessBoundary: false });
+    expect(await host.call('engram_memory_capture', captureInput('capture-no-boundary-0001'))).toMatchObject({
+      isError: true, structuredContent: { ok: false, error: { code: 'UNAUTHORIZED' } },
     });
   });
 
