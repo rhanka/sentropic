@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.2
+
+- The SQLite storage backend keeps its journal lanes and writer fence lanes
+  durable in the scope row, in the same transaction as the mutation they
+  guard. `scope-outbox-v1` replay stays contiguous and `fenced-writers-v1`
+  epochs, incarnations and leases survive close and reopen; a stale writer is
+  refused after a lock wait and at commit. The advertised SQLite meanings of
+  both profiles now claim durability only for what is persisted.
+
 ## 0.30.0
 
 - `listThreadComments` now orders comments by `(createdAt, commentId)` where
