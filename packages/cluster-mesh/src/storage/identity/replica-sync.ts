@@ -261,8 +261,20 @@ const detectRow = async (
         }
         return;
       }
+      // grantedAt is not material. On every current creation path the
+      // consent id is derived from the grant key — tenant-keyed and
+      // tenant-less in api/src/services/auth/consent-store-adapter.ts
+      // (cmOAuthConsentId / cmTenantlessOAuthConsentId) and the A4 import
+      // in api/src/services/identity/cm-import-tenancy.ts
+      // (mapA4OAuthConsent) — and a re-grant rewrites grantedAt on that
+      // same row, so a grantedAt-only difference on the same
+      // (tenant, user, client) is the same grant re-confirmed. The store
+      // contract accepts any id, so this derivation is a current-path
+      // convention, not an enforced invariant. applyConsent converges
+      // grantedAt to the source value; tenant, user and client are the
+      // identity of the grant.
       if (existing.tenantId !== record.tenantId || existing.userId !== record.userId
-        || existing.clientId !== record.clientId || existing.grantedAt !== record.grantedAt) {
+        || existing.clientId !== record.clientId) {
         addIssue(issues, 'oauth_consent', 'identity_sync_conflict', rowIndex, [record.userId]);
       }
       return;
@@ -348,12 +360,38 @@ const applyConsent = async (host: CustodyOpHost, tx: AnyTx, row: Extract<Identit
     await host.journal.insertConsentCore(record);
     return 'inserted';
   }
+  // Converge source-authored timestamps on an existing row. grantedAt
+  // moves to the source value in every branch below: a re-grant rewrites
+  // it on the same consent id. revokedAt moves to the source value when
+  // both rows are revoked, so independent revocations of the same grant
+  // converge instead of drifting; the row stays revoked. The one
+  // exception is a locally revoked row whose source row is live: it
+  // stays revoked with its local revokedAt (a local revocation is never
+  // resurrected) and is counted revokedKept. A source revocation applied
+  // to a live local row is counted revokedApplied; a both-revoked row
+  // whose grantedAt or revokedAt moved is counted updated.
+  const convergeGrantedAt = async (): Promise<boolean> => {
+    if (existing.grantedAt === record.grantedAt) return false;
+    const sql = boundIdentitySql(host);
+    await sql.query(`UPDATE ${sql.table('cm_oauth_consents')} SET granted_at = ? WHERE consent_id = ?`, [record.grantedAt, record.consentId]);
+    return true;
+  };
   if (record.revokedAt && !existing.revokedAt) {
+    await convergeGrantedAt();
     await tx.stores.oauth.revokeConsent(record.consentId, record.revokedAt);
     return 'revokedApplied';
   }
-  if (existing.revokedAt && !record.revokedAt) return 'revokedKept';
-  return 'unchanged';
+  if (existing.revokedAt && !record.revokedAt) {
+    await convergeGrantedAt();
+    return 'revokedKept';
+  }
+  if (existing.revokedAt && record.revokedAt) {
+    const grantedChanged = await convergeGrantedAt();
+    const revokedChanged = existing.revokedAt !== record.revokedAt;
+    if (revokedChanged) await tx.stores.oauth.revokeConsent(record.consentId, record.revokedAt);
+    return grantedChanged || revokedChanged ? 'updated' : 'unchanged';
+  }
+  return (await convergeGrantedAt()) ? 'updated' : 'unchanged';
 };
 
 const applyRow = async (host: CustodyOpHost, tx: AnyTx, row: IdentityReplicaSyncRowV1): Promise<Outcome> => {
