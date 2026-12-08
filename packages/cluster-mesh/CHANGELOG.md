@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.7
+## 0.30.1
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
   `_meta` carrier paths. Verification canonicalizes with NFC, but the
@@ -24,6 +24,22 @@
 - PIN-E1: the Engram memory peer floor moves to 0.29.1
   (`>=0.29.1 <0.30.0`, catalog and peer range; dev pin 0.29.1). Engram 0.29.1
   adds `parse5` 7.3.0 as a runtime dependency.
+
+## 0.30.0
+
+- `listThreadComments` now orders comments by `(createdAt, commentId)` where
+  `createdAt` is the comment's first revision `provenance.registration.registeredAt`,
+  tie broken by `commentId` in C collation. Previously it returned chain-key
+  (SHA-256) order, which is not chronological.
+- Thread listing pagination cursor now encodes that `(createdAt, commentId)` key
+  as a base64url JSON `{ v: 1, createdAt, commentId }` token. Old chain-key
+  cursors are refused with the existing `invalid comments query continuation`
+  error; callers must restart the listing from the beginning.
+- Thread listing `states` now carry optional `author` (first revision
+  `principal`), `createdAt` (first revision `registeredAt`), and `editedAt`
+  (head `registeredAt` when revision > 1, else `null`). `by-resource` and
+  `retained-headers` unchanged.
+
 
 ## 0.29.6
 
