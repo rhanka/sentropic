@@ -2,13 +2,13 @@ import { expect, it, vi } from 'vitest';
 import { createStatefulMcpNamespace, type VerifiedMcpRequest } from '../../src/compose/mcp-stateful.js';
 import { createClusterMeshModules } from '../../src/modules/registry.js';
 import { createArtifactsBuiltin, createArtifactsToolExecutor, type ArtifactsApp } from '../../src/integrations/mcp/artifacts.js';
-import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp';
+import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE as RS_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp';
 import { makeStatefulHost } from './stateful-host.mjs';
 import { fixture, makeRegistry, normalizeCorrelationId, openClient, optionsFor } from './stateful-fixture.mjs';
 
-it('wraps the selected Immo and artifacts tuple with verified authority', async () => {
+it('wraps the selected Acme and artifacts tuple with verified authority', async () => {
   const modules = createClusterMeshModules();
-  const profile = compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE);
+  const profile = compileArtifactsProfile(RS_ARTIFACTS_PROFILE);
   const execute = vi.fn<ArtifactsApp['execute']>(async () => ({ ok: true,
     result: { status: 200, body: { artifact: 'qualified' } }, invocationId: 'probe',
     commitState: 'not_committed', replayed: false }));
