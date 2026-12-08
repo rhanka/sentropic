@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MEMORY_PROVIDER_MANIFEST, type McpMemoryProviderOptions } from '@sentropic/engram/mcp-memory';
+import { MEMORY_PROVIDER_MANIFEST, type McpMemoryProviderOptions, type MemoryAccessBoundaryV1 } from '@sentropic/engram/mcp-memory';
 import { computeManifestDigest } from '@sentropic/mcp-platform/tool-configuration';
 import { createEngramMemoryBuiltin, createEngramMemoryWireManifest, type EngramMemoryDefinitionOptions } from '../../src/integrations/mcp/memory.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
@@ -13,7 +13,27 @@ import { mcpRecovery } from './mcp-recovery.js';
 import { mcpContext } from './mcp-context.js';
 export { captureInput } from './mcp-dependencies.js';
 
-export async function memoryMcpDefinition(tenant = 'tenant-a') {
+/**
+ * Engram 0.29.x requires a host `accessBoundary` to invoke any memory tool; without it every
+ * call is refused UNAUTHORIZED. The test boundary authenticates the memory identity from the
+ * verified binding and carries a structurally valid mandate covering the binding scope with all
+ * memory rights, and clears every Track write check.
+ */
+export function memoryAccessBoundary(): MemoryAccessBoundaryV1 {
+  return {
+    authenticate: async context => {
+      const binding = context.memory?.binding;
+      if (!binding) return { hasMemoryIdentity: false };
+      return { hasMemoryIdentity: true, workspaceScopeRef: binding.scope_ref,
+        verifiedMandate: { mandateId: 'mandate-memory-test', instance: binding.agent_id, role: 'AGENTS',
+          scope: binding.scope_ref, rights: ['memory:capture', 'memory:admit', 'memory:lifecycle', 'memory:read'],
+          envelopeDigest: D, signatures: [{ by: 'issuer-memory', alg: 'test-signature', value: 'signature-memory-test' }] } };
+    },
+    checkTrackWrite: async _write => 'clear' as const,
+  };
+}
+
+export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAccessBoundary?: boolean } = {}) {
   if (!process.env.CM_PG_URL) throw new Error('memory MCP qualification requires real PostgreSQL via CM_PG_URL');
   const pg = await memoryPgHost();
   const scope = { tenantId: tenant, workspaceId: 'workspace-memory' };
@@ -54,7 +74,8 @@ export async function memoryMcpDefinition(tenant = 'tenant-a') {
     storage: { kernel, binding, driver: pg.options.driver, schemaName: pg.name, scope },
     scopeBinding: { scope, store_id: storeId, resolveScope: ref => ref === scopeRef ? scope : null },
     scopeRef, deadlineAt: DEADLINE, engineId: `engine-${tenant}`, dependencies: mcpDependencies(scopeRef),
-    provider: { readHost, writeHost, plan, policyId: 'memory-test-policy', sourceId: 'mcp:engram-memory', generation: '1' },
+    provider: { readHost, writeHost, plan, policyId: 'memory-test-policy', sourceId: 'mcp:engram-memory', generation: '1',
+      ...(options.withAccessBoundary === false ? {} : { accessBoundary: memoryAccessBoundary() }) },
     hostBindings: { hostBindingRef: 'host-memory', invocation: { contractVersion: '1.0.0' }, authorization: { contractVersion: '1.0.0' },
       domainPolicy: { contractVersion: '1.0.0' }, mutationRecovery: { contractVersion: '1.0.0', digestProfile: 'sentropic.engram.memory-mutation/v1' },
       confirmation: { contractVersion: '1.0.0', enrolledOidcDomain: 'sent-tech.ca' }, audit: { contractVersion: '1.0.0' },
@@ -65,8 +86,8 @@ export async function memoryMcpDefinition(tenant = 'tenant-a') {
     confirm: (value: boolean) => { approved = value; }, close: () => pg.close() };
 }
 
-export async function memoryMcpHost(tenant = 'tenant-a') {
-  const host = await memoryMcpDefinition(tenant);
+export async function memoryMcpHost(tenant = 'tenant-a', options: { withAccessBoundary?: boolean } = {}) {
+  const host = await memoryMcpDefinition(tenant, options);
   const { definition } = host;
   const modules = createModuleRegistry();
   const builtin = createEngramMemoryBuiltin({ modules, definition });
