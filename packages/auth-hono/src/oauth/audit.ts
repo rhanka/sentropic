@@ -1,19 +1,29 @@
 import type { MiddlewareHandler } from 'hono';
 
+import { DEFAULT_SCOPES_SUPPORTED } from './wellknown-handler.js';
+
 /**
- * OAuth endpoint outcome audit. A single Hono middleware emits exactly one
- * JSON-safe event object per request on the audited endpoints (`token`,
- * `authorize`, `revoke`, `introspect`). The host (e.g. the standalone IdP)
- * serializes the event to one stdout line; auth-hono never writes output
- * itself.
+ * OAuth endpoint outcome audit. A Hono middleware snapshots allowlisted
+ * request fields, then emits one privacy-safe event object per EXECUTION on
+ * the audited endpoints (`token`, `authorize`, `revoke`, `introspect`).
+ * The host owns serialization (e.g. one JSON stdout line); auth-hono never
+ * writes output itself.
+ *
+ * Exactly-once per REQUEST is a host responsibility: the CM ingress
+ * re-executes the staged router per transaction attempt (serialization
+ * retries), so it must pass a `createOAuthAuditCapture()` sink into the
+ * router and flush `take()` once, after commit/publication — the last
+ * attempt wins and rolled-back attempts stay silent. Direct (single-run)
+ * hosts can pass their sink straight through: one execution is one request.
  *
  * Privacy: the event carries an explicit allowlist of fields only. Request
  * and response bodies are inspected for the presence/shape of allowlisted
  * protocol fields — never copied. In particular the event NEVER contains
  * tokens (access, refresh, subject, actor, id), authorization codes,
  * `code_verifier`, client secrets, assertion bodies, `Authorization`
- * headers, cookies, IPs, emails, subject ids, or `error_description`
- * (which can echo caller input back).
+ * headers, cookies, IPs, emails, subject ids, `error_description`
+ * (which can echo caller input), redirect targets, or authorization
+ * `code`/`state` values.
  */
 
 /** Endpoints covered by the outcome audit (redirect decision only on `authorize`). */
@@ -30,37 +40,72 @@ export interface OAuthAuditEvent {
   status: number;
   /** Token endpoint only: the requested grant type, allowlisted. */
   grant_type?: string;
-  /** Public client identifier (safe to log); decoded from Basic auth or the form/query. */
+  /**
+   * Public client identifier: strict-charset, length-bounded, and confirmed
+   * against the client store. The fixed marker `invalid` replaces any
+   * missing, malformed, off-charset, oversized, or unknown claimed id — the
+   * raw attacker-controlled value is never logged. Absent when no id was
+   * claimed at all.
+   */
   client_id?: string;
-  /** OAuth error code, restricted to the closed RFC 6749/8693 set (`unknown` fallback). */
+  /** OAuth error code, restricted to the closed RFC 6749/8707 set (`unknown` fallback). */
   error?: string;
-  /** Internal reason code, only when it exists and belongs to the closed safe set. */
-  reason?: string;
-  /** Requested (or granted, on introspect success) scopes, sorted and deduplicated. */
+  /**
+   * Requested scopes inside the router's configured `scopes_supported`
+   * allowlist (or the granted response scope on success), sorted and capped.
+   * Anything else collapses to `unknown_scope_count`, never the raw strings.
+   */
   scopes: string[];
+  /** Count of requested scope values outside the allowlist (omitted when zero). */
+  unknown_scope_count?: number;
   /** True when the JSON response carries a `refresh_token` (presence only, never the value). */
   refresh_issued: boolean;
-  /** TTL bucket of the issued refresh family (`short`/`standard`/`extended`), when issued. */
-  refresh_ttl_class?: string;
   /** Handler wall time in whole milliseconds. */
   duration_ms: number;
 }
 
-/** Host-owned sink: receives one event per audited request. Must never throw. */
+/** Host-owned sink: receives one event per audited execution. Must never throw. */
 export type OAuthAuditLogger = (event: OAuthAuditEvent) => void;
 
-const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 1296000;
+/**
+ * Per-request capture for hosts that execute the staged router more than
+ * once per request (CM transaction retries). Pass `sink` into the router so
+ * every attempt overwrites the pending event, then call `take()` exactly
+ * once after the final attempt commits — rolled-back attempts never reach
+ * the real sink, so the request logs exactly one line: the final outcome.
+ */
+export const createOAuthAuditCapture = (): {
+  sink: OAuthAuditLogger;
+  take: () => OAuthAuditEvent | undefined;
+} => {
+  let pending: OAuthAuditEvent | undefined;
+  return {
+    sink: (event) => {
+      pending = event;
+    },
+    take: () => {
+      const event = pending;
+      pending = undefined;
+      return event;
+    },
+  };
+};
 
 /**
- * Bucket a refresh-token TTL into a coarse class so the audit line carries
- * lifetime information without leaking exact deployment values.
+ * Strict public client-id shape: bounded, printable, URL-safe. Anything a
+ * client store would never issue (secrets, tokens, control characters,
+ * multi-KB blobs) fails and logs as `invalid` instead of verbatim.
  */
-export const classifyRefreshTtlClass = (ttlSeconds?: number): string | undefined => {
-  if (ttlSeconds == null || !Number.isFinite(ttlSeconds) || ttlSeconds <= 0) return undefined;
-  if (ttlSeconds <= 86400) return 'short';
-  if (ttlSeconds <= DEFAULT_REFRESH_TOKEN_TTL_SECONDS) return 'standard';
-  return 'extended';
-};
+const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/** Fixed marker logged in place of any unusable claimed client id. */
+const INVALID_CLIENT_ID = 'invalid';
+
+/** Pre-handler form snapshot cap: larger bodies skip the snapshot (fields stay absent). */
+const MAX_FORM_SNAPSHOT_BYTES = 16 * 1024;
+
+/** Hard cap on logged scope values; the excess collapses into the unknown count. */
+const MAX_LOGGED_SCOPES = 32;
 
 const OAUTH_ERROR_CODES = new Set([
   'invalid_request',
@@ -70,6 +115,7 @@ const OAUTH_ERROR_CODES = new Set([
   'invalid_target',
   'unauthorized_client',
   'unsupported_grant_type',
+  'unsupported_response_type',
   'access_denied',
   'invalid_dpop_proof',
   'login_required',
@@ -85,12 +131,6 @@ const GRANT_TYPES = new Set([
   'urn:ietf:params:oauth:grant-type:token-exchange',
 ]);
 
-/**
- * Internal reason codes that are safe to log: fixed host-side enum values,
- * never caller input. Anything else is dropped rather than echoed.
- */
-const INTERNAL_REASONS = new Set(['reuse_detected', 'policy_denied', 'explicit_revoke']);
-
 const sanitizeError = (value: unknown): string | undefined => {
   if (typeof value !== 'string' || value.length === 0) return undefined;
   return OAUTH_ERROR_CODES.has(value) ? value : 'unknown';
@@ -101,34 +141,118 @@ const sanitizeGrantType = (value: string | null): string | undefined => {
   return GRANT_TYPES.has(value) ? value : 'unknown';
 };
 
-const sanitizeReason = (value: unknown): string | undefined => {
-  if (typeof value !== 'string' || value.length === 0) return undefined;
-  return INTERNAL_REASONS.has(value) ? value : undefined;
-};
-
-const sanitizeScopes = (value: string | null | undefined): string[] =>
-  [...new Set((value ?? '').split(/\s+/).filter(Boolean))].sort();
-
 const sanitizeClientId = (value: string | null | undefined): string | undefined => {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return CLIENT_ID_PATTERN.test(value) ? value : undefined;
 };
 
-/** Extract the public `client_id` from a Basic `Authorization` header (value never logged). */
-const clientIdFromBasicAuth = (authorization: string | null | undefined): string | undefined => {
-  if (!authorization?.startsWith('Basic ')) return undefined;
+/** Request scopes filtered through the allowlist; outsiders collapse to a count. */
+const sanitizeRequestScopes = (
+  value: string | null | undefined,
+  allowlist: ReadonlySet<string>,
+): { scopes: string[]; unknownCount: number } => {
+  const requested = [...new Set((value ?? '').split(/\s+/).filter(Boolean))].sort();
+  const scopes: string[] = [];
+  let unknownCount = 0;
+  for (const scope of requested) {
+    if (allowlist.has(scope) && scopes.length < MAX_LOGGED_SCOPES) scopes.push(scope);
+    else unknownCount += 1;
+  }
+  return { scopes, unknownCount };
+};
+
+/**
+ * Granted response scope: server-validated (the handler checked it against
+ * the client/policy before issuing), so it is logged as-is, capped in count.
+ */
+const sanitizeGrantedScopes = (value: string): string[] =>
+  [...new Set(value.split(/\s+/).filter(Boolean))].sort().slice(0, MAX_LOGGED_SCOPES);
+
+interface BasicClientId {
+  /** A Basic credential was presented (well-formed or not). */
+  present: boolean;
+  /** Strict-validated client id; absent when malformed, off-charset, or oversized. */
+  clientId?: string;
+}
+
+/**
+ * Extract the public `client_id` from a Basic `Authorization` header. The
+ * secret half and any malformed value (undecodable, no colon) are never
+ * returned — the caller logs `invalid` for those instead.
+ */
+const clientIdFromBasicAuth = (authorization: string | null | undefined): BasicClientId => {
+  if (!authorization?.startsWith('Basic ')) return { present: false };
   try {
     const decoded = atob(authorization.slice('Basic '.length).trim());
     const separator = decoded.indexOf(':');
-    const rawId = separator >= 0 ? decoded.slice(0, separator) : decoded;
-    try {
-      return sanitizeClientId(decodeURIComponent(rawId));
-    } catch {
-      return undefined;
+    if (separator < 0) return { present: true };
+    return { present: true, clientId: sanitizeClientId(decodeURIComponent(decoded.slice(0, separator))) };
+  } catch {
+    return { present: true };
+  }
+};
+
+const isFormSnapshotEligible = (contentType: string | null | undefined): boolean => {
+  // Handlers parse the token body as a urlencoded form regardless of the
+  // header, and callers may post URLSearchParams with no content-type at
+  // all, so a missing header still snapshots. An explicit non-form media
+  // type (e.g. application/json) skips the snapshot; parameters (charset)
+  // and letter case are ignored when comparing.
+  if (contentType == null || contentType.trim() === '') return true;
+  const mediaType = contentType.split(';', 1).at(0) ?? '';
+  return mediaType.trim().toLowerCase() === 'application/x-www-form-urlencoded';
+};
+
+/**
+ * Snapshot a urlencoded form body without unbounded buffering: skip fast on
+ * a declared over-cap `content-length`, and stream-cap the read so a lying
+ * or missing header cannot blow memory either. Returns null when the body
+ * must not be inspected (over cap or unreadable) — the caller then leaves
+ * the snapshot fields absent. Never consumes the original request.
+ */
+const snapshotCappedForm = async (raw: Request, capBytes: number): Promise<string | null> => {
+  const declared = Number(raw.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > capBytes) return null;
+  let clone: Request;
+  try {
+    clone = raw.clone();
+  } catch {
+    return null;
+  }
+  if (!clone.body) return '';
+  const reader = clone.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > capBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancellation failures; the snapshot is skipped regardless.
+        }
+        return null;
+      }
+      chunks.push(part.value);
     }
   } catch {
-    return undefined;
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
   }
 };
 
@@ -146,16 +270,29 @@ const errorFromRedirect = (location: string | null, baseUrl: string): string | u
 export interface OAuthAuditMiddlewareOptions {
   endpoint: OAuthAuditEndpoint;
   logger: OAuthAuditLogger;
-  refreshTokenTtlSeconds?: number;
+  /**
+   * Scope values this router may grant (`scopes_supported`). Request scopes
+   * outside it collapse to `unknown_scope_count`. Defaults to the OIDC core
+   * plus `offline_access`.
+   */
+  scopesSupported?: readonly string[];
+  /**
+   * Client-store membership check wired by the router. A strict-valid id the
+   * store does not know (smuggled token/secret) logs as `invalid`; lookup
+   * failures fail closed the same way.
+   */
+  isKnownClient?: (clientId: string) => Promise<boolean>;
 }
 
 /**
- * Single audit middleware for one OAuth endpoint. Emits exactly one event per
- * request, including thrown (5xx) outcomes. Logging failures are swallowed so
- * auditing can never break authentication.
+ * Single audit middleware for one OAuth endpoint. Emits exactly one event
+ * per execution, including thrown (5xx) outcomes. Logging failures are
+ * swallowed so auditing can never break authentication.
  */
 export const createOAuthAuditMiddleware = (options: OAuthAuditMiddlewareOptions): MiddlewareHandler => {
   const { endpoint, logger } = options;
+  const allowlist = new Set(options.scopesSupported ?? [...DEFAULT_SCOPES_SUPPORTED, 'offline_access']);
+  const isKnownClient = options.isKnownClient;
   return async (c, next) => {
     const start = Date.now();
     const method = c.req.method;
@@ -165,21 +302,64 @@ export const createOAuthAuditMiddleware = (options: OAuthAuditMiddlewareOptions)
     // body. The raw body clone is parsed locally and never forwarded anywhere.
     let grantType: string | undefined;
     let clientId: string | undefined;
+    let clientIdInvalid = false;
     let scopes: string[] = [];
+    let unknownScopeCount = 0;
     try {
       if (endpoint === 'authorize') {
         const query = new URL(c.req.url).searchParams;
-        clientId = sanitizeClientId(query.get('client_id'));
-        scopes = sanitizeScopes(query.get('scope'));
-      } else if (method === 'POST') {
-        const form = new URLSearchParams(await c.req.raw.clone().text());
-        if (endpoint === 'token') {
-          grantType = sanitizeGrantType(form.get('grant_type'));
-          scopes = sanitizeScopes(form.get('scope'));
+        const claimed = query.get('client_id');
+        if (claimed !== null) {
+          const clean = sanitizeClientId(claimed);
+          if (clean === undefined) clientIdInvalid = true;
+          else clientId = clean;
         }
-        clientId = sanitizeClientId(form.get('client_id')) ?? clientIdFromBasicAuth(c.req.header('authorization'));
+        const requested = sanitizeRequestScopes(query.get('scope'), allowlist);
+        scopes = requested.scopes;
+        unknownScopeCount = requested.unknownCount;
+      } else if (method === 'POST' && isFormSnapshotEligible(c.req.header('content-type'))) {
+        const snapshot = await snapshotCappedForm(c.req.raw, MAX_FORM_SNAPSHOT_BYTES);
+        const form = snapshot !== null ? new URLSearchParams(snapshot) : null;
+        if (form && endpoint === 'token') {
+          grantType = sanitizeGrantType(form.get('grant_type'));
+          const requested = sanitizeRequestScopes(form.get('scope'), allowlist);
+          scopes = requested.scopes;
+          unknownScopeCount = requested.unknownCount;
+        }
+        // Handlers prefer Basic credentials over form fields, so the audit
+        // does too; a malformed Basic never falls back to the form value.
+        const basic = clientIdFromBasicAuth(c.req.header('authorization'));
+        if (basic.present) {
+          if (basic.clientId === undefined) clientIdInvalid = true;
+          else clientId = basic.clientId;
+        } else if (form) {
+          const claimed = form.get('client_id');
+          if (claimed !== null) {
+            const clean = sanitizeClientId(claimed);
+            if (clean === undefined) clientIdInvalid = true;
+            else clientId = clean;
+          }
+        }
       } else {
-        clientId = clientIdFromBasicAuth(c.req.header('authorization'));
+        const basic = clientIdFromBasicAuth(c.req.header('authorization'));
+        if (basic.present) {
+          if (basic.clientId === undefined) clientIdInvalid = true;
+          else clientId = basic.clientId;
+        }
+      }
+      // A strict-valid id the store does not know is attacker-controlled
+      // input (e.g. a pasted refresh token), not a client: never log it raw.
+      if (clientId !== undefined && isKnownClient) {
+        let known = false;
+        try {
+          known = await isKnownClient(clientId);
+        } catch {
+          known = false;
+        }
+        if (!known) {
+          clientId = undefined;
+          clientIdInvalid = true;
+        }
       }
     } catch {
       // Fall through with whatever was extracted; the request still runs.
@@ -190,14 +370,13 @@ export const createOAuthAuditMiddleware = (options: OAuthAuditMiddlewareOptions)
       await next();
       status = c.res.status;
     } catch (thrown) {
-      emit({ status, start, method, endpoint, grantType, clientId, scopes, logger, refreshTtlSeconds: options.refreshTokenTtlSeconds });
+      emit({ status, start, method, endpoint, grantType, clientId, clientIdInvalid, scopes, unknownScopeCount, logger });
       throw thrown;
     }
 
     // Inspect the OUTCOME only: error code (allowlisted), scope string, and
     // the presence of a refresh_token key. Secret values are never read out.
     let error: string | undefined;
-    let reason: string | undefined;
     let refreshIssued = false;
     try {
       if (status >= 300 && status < 400) {
@@ -206,11 +385,18 @@ export const createOAuthAuditMiddleware = (options: OAuthAuditMiddlewareOptions)
         const body = (await c.res.clone().json().catch(() => null)) as Record<string, unknown> | null;
         if (body && typeof body === 'object') {
           error = sanitizeError(body.error);
-          reason = sanitizeReason(body.reason ?? body.revokedReason);
           refreshIssued = typeof body.refresh_token === 'string';
           if (typeof body.scope === 'string') {
-            const granted = sanitizeScopes(body.scope);
-            if (granted.length > 0) scopes = granted;
+            scopes = sanitizeGrantedScopes(body.scope);
+          }
+          // The introspect response echoes the authenticated client id from
+          // server state: prefer it over the pre-handler claim when present.
+          if (endpoint === 'introspect' && typeof body.client_id === 'string') {
+            const echoed = sanitizeClientId(body.client_id);
+            if (echoed !== undefined) {
+              clientId = echoed;
+              clientIdInvalid = false;
+            }
           }
         }
       }
@@ -219,8 +405,8 @@ export const createOAuthAuditMiddleware = (options: OAuthAuditMiddlewareOptions)
     }
 
     emit({
-      status, start, method, endpoint, grantType, clientId, scopes,
-      error, reason, refreshIssued, logger, refreshTtlSeconds: options.refreshTokenTtlSeconds,
+      status, start, method, endpoint, grantType, clientId, clientIdInvalid, scopes,
+      unknownScopeCount, error, refreshIssued, logger,
     });
   };
 };
@@ -232,12 +418,12 @@ const emit = (input: {
   endpoint: OAuthAuditEndpoint;
   grantType?: string;
   clientId?: string;
+  clientIdInvalid: boolean;
   scopes: string[];
+  unknownScopeCount: number;
   error?: string;
-  reason?: string;
   refreshIssued?: boolean;
   logger: OAuthAuditLogger;
-  refreshTtlSeconds?: number;
 }): void => {
   const refreshIssued = input.refreshIssued === true;
   const event: OAuthAuditEvent = {
@@ -250,13 +436,10 @@ const emit = (input: {
     duration_ms: Date.now() - input.start,
   };
   if (input.grantType !== undefined) event.grant_type = input.grantType;
-  if (input.clientId !== undefined) event.client_id = input.clientId;
+  const clientId = input.clientId ?? (input.clientIdInvalid ? INVALID_CLIENT_ID : undefined);
+  if (clientId !== undefined) event.client_id = clientId;
   if (input.error !== undefined) event.error = input.error;
-  if (input.reason !== undefined) event.reason = input.reason;
-  if (refreshIssued) {
-    const ttlClass = classifyRefreshTtlClass(input.refreshTtlSeconds ?? DEFAULT_REFRESH_TOKEN_TTL_SECONDS);
-    if (ttlClass) event.refresh_ttl_class = ttlClass;
-  }
+  if (input.unknownScopeCount > 0) event.unknown_scope_count = input.unknownScopeCount;
   try {
     input.logger(event);
   } catch {
