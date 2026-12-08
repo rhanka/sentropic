@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.6
+
+- Identity replica sync: a consent whose id, tenant, user and client match the
+  source but whose `grantedAt` differs (an independent re-grant) is no longer
+  an `identity_sync_conflict`; the replica converges `grantedAt`, and
+  `revokedAt` when both sides are revoked, to the source value. Tenant, user or
+  client mismatches still conflict. A local revocation is never resurrected.
+
 ## 0.29.5
 
 - Accept `@sentropic/auth-hono` `^0.19.0` in the peer dependency range (the
