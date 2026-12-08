@@ -4,6 +4,20 @@
 
 import assert from 'node:assert/strict';
 import { expectCode, type Awaitable } from './atomic-corpus.js';
+import { isStorageError } from '../../src/storage/errors.js';
+
+/** The pin refusal stays a `denied` storage error and carries its typed reason. */
+export const expectReason = async (operation: () => unknown, reason: string, message: string): Promise<void> => {
+  try {
+    await operation();
+  } catch (error) {
+    assert.ok(isStorageError(error), message);
+    assert.equal(error.code, 'denied', message);
+    assert.equal((error as { readonly reason?: string }).reason, reason, message);
+    return;
+  }
+  assert.fail(`${message}: expected a refusal with reason ${reason}, but the operation succeeded`);
+};
 
 export interface GenerationBaseShape { readonly generation: string | null; readonly pointerVersion: number }
 export interface GenerationHandleShape { readonly view: string; readonly generation: string; readonly base: GenerationBaseShape }
@@ -35,6 +49,8 @@ export interface GenerationFixture {
   open(): GenerationTarget;
   advance(ms: number): void;
   failNextCommit(): void;
+  /** Test seam: drop a generation row, so a live pin names a generation the store no longer retains. */
+  dropGeneration(generation: string): void;
 }
 
 export const sealAll = async (g: GenerationTarget, handle: GenerationHandleShape): Promise<number> => {
@@ -164,6 +180,7 @@ export const leasedPinCase = async (f: GenerationFixture): Promise<void> => {
   assert.equal(current.generations['view-p'], g1.generation, 'a new pin captures the current generation, never the superseded one');
   f.advance(60_000);
   await expectCode(() => g.readPinned(pin, 'view-p', 'ref:main'), 'denied', 'an expired pin is neither readable nor renewed');
+  await expectReason(() => g.readPinned(pin, 'view-p', 'ref:main'), 'expired', 'an expired pin names its refusal reason');
   assert.deepEqual([...(await g.dispose('view-p'))], [g0.generation], 'expiry lets the superseded generation be disposed');
   const held = await g.pin(['view-p'], 60_000);
   await publishNew(g, 'view-p', { 'ref:main': 'c2' }, 'G2');
@@ -171,6 +188,12 @@ export const leasedPinCase = async (f: GenerationFixture): Promise<void> => {
   assert.deepEqual([...(await g.dispose('view-p'))], [], 'the held generation is retained');
   await g.release(held);
   await expectCode(() => g.readPinned(held, 'view-p', 'ref:main'), 'denied', 'a released pin is not readable');
+  await expectReason(() => g.readPinned(held, 'view-p', 'ref:main'), 'released', 'a released pin names its refusal reason');
   assert.deepEqual([...(await g.dispose('view-p'))], [g1.generation], 'release lets the superseded generation be disposed');
   assert.equal(await g.readRecord('view-p', 'ref:main'), 'c2');
+  // A live pin names a generation the store no longer retains.
+  const stale = await g.pin(['view-p'], 60_000);
+  assert.equal(stale.generations['view-p'], (await g.pointer('view-p')).generation, 'a pin captures the published generation');
+  f.dropGeneration(String(stale.generations['view-p']));
+  await expectReason(() => g.readPinned(stale, 'view-p', 'ref:main'), 'not-retained', 'a pin whose generation is gone names its refusal reason');
 };
