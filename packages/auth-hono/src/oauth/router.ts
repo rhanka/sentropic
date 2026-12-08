@@ -11,16 +11,40 @@ import { createOAuthLoginPolicyHandler } from './login-policy-handler.js';
 import { createOAuthRevokeHandler } from './revoke-handler.js';
 import { createOAuthTokenHandler } from './token-handler.js';
 import { createOAuthUserInfoHandler } from './userinfo-handler.js';
+import { createOAuthAuditMiddleware, type OAuthAuditEndpoint, type OAuthAuditLogger } from './audit.js';
 
 export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
   refreshTokenTtlSeconds?: number;
   authorizationCodeTtlSeconds?: number;
   routePrefix?: string;
+  /**
+   * Optional per-request OAuth outcome audit sink. When set, the router emits
+   * exactly one privacy-safe event object per request on `token`, `authorize`
+   * (redirect decision only), `revoke` and `introspect` — status, allowlisted
+   * grant/error/scopes, `client_id`, refresh-issuance flag and duration. The
+   * host owns serialization (e.g. one JSON stdout line). Additive and
+   * optional: absent means no audit lines, as before.
+   */
+  oauthAudit?: OAuthAuditLogger;
 }
 
 export const createOAuthRouter = (options: CreateOAuthRouterOptions): Hono => {
   const router = new Hono();
   const prefix = normalizeRoutePrefix(options.routePrefix ?? '/oauth');
+
+  if (options.oauthAudit) {
+    const audited: OAuthAuditEndpoint[] = ['token', 'authorize', 'revoke', 'introspect'];
+    for (const endpoint of audited) {
+      router.use(
+        joinRoutePath(prefix, `/${endpoint}`),
+        createOAuthAuditMiddleware({
+          endpoint,
+          logger: options.oauthAudit,
+          refreshTokenTtlSeconds: options.refreshTokenTtlSeconds,
+        })
+      );
+    }
+  }
 
   router.get(joinRoutePath(prefix, '/authorize'), createOAuthAuthorizeHandler(options));
   router.get(joinRoutePath(prefix, '/login-policy'), createOAuthLoginPolicyHandler(options));
