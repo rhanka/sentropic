@@ -71,10 +71,9 @@ export interface IdpOAuthAuditEvent {
   grant_type?: string;
   client_id?: string;
   error?: string;
-  reason?: string;
   scopes: string[];
+  unknown_scope_count?: number;
   refresh_issued: boolean;
-  refresh_ttl_class?: string;
   duration_ms: number;
 }
 

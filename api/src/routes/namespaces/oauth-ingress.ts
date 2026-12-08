@@ -1,4 +1,11 @@
-import { createOAuthRouter, createWellKnownRouter, TOKEN_EXCHANGE_GRANT_TYPE, type OAuthAuditLogger } from '@sentropic/auth-hono';
+import {
+  createOAuthAuditCapture,
+  createOAuthRouter,
+  createWellKnownRouter,
+  DEFAULT_SCOPES_SUPPORTED,
+  TOKEN_EXCHANGE_GRANT_TYPE,
+  type OAuthAuditLogger,
+} from '@sentropic/auth-hono';
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
 import { Hono, type Context } from 'hono';
 import { runCmAuthHttp } from './auth/cm-http';
@@ -21,14 +28,56 @@ const OAUTH_ROUTES = [
   ['GET', '/end_session'],
 ] as const;
 
+/**
+ * Scope values the OAuth audit allowlist grants: the discovery
+ * `scopes_supported` union plus `offline_access` (grantable but deliberately
+ * absent from the metadata base document). Request scopes outside this list
+ * collapse to `unknown_scope_count`, never the raw strings.
+ */
+const OAUTH_ADDITIONAL_SCOPES_SUPPORTED: readonly string[] = [
+  ...ALL_MCP_SCOPES,
+  'immo:read',
+  'immo:search',
+  'immo:documents:read',
+  'immo:artifacts:read',
+  'immo:artifacts:write',
+  'immo:signals:write',
+];
+
+const OAUTH_AUDIT_SCOPES_SUPPORTED: readonly string[] = [
+  ...DEFAULT_SCOPES_SUPPORTED,
+  'offline_access',
+  ...OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
+];
+
 export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAuthAuditLogger): Hono => {
   const ingress = new Hono();
-  const forward = (c: Context) => runCmAuthHttp(c, null, binding => createOAuthRouter({
-    ...createSentropicOAuthOptions(c.req.raw),
-    ports: binding.ports,
-    routePrefix: publicPath,
-    ...(oauthAudit ? { oauthAudit } : {}),
-  }), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
+  const forward = async (c: Context) => {
+    // The staged router below re-executes per CM transaction attempt
+    // (serialization retries), so its audit sink only CAPTURES: every attempt
+    // overwrites the pending event and this flushes exactly one line per
+    // request, after commit/publication. Rolled-back attempts (including
+    // phantom 200s that never commit) stay silent.
+    const capture = createOAuthAuditCapture();
+    const response = await runCmAuthHttp(c, null, binding => createOAuthRouter({
+      ...createSentropicOAuthOptions(c.req.raw),
+      ports: binding.ports,
+      routePrefix: publicPath,
+      scopesSupported: OAUTH_AUDIT_SCOPES_SUPPORTED,
+      ...(oauthAudit ? { oauthAudit: capture.sink } : {}),
+    }), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
+    if (oauthAudit) {
+      const event = capture.take();
+      if (event) {
+        try {
+          oauthAudit(event);
+        } catch {
+          // Auditing must never break authentication.
+        }
+      }
+    }
+    return response;
+  };
 
   for (const [method, path] of OAUTH_ROUTES) ingress.on(method, path, forward);
   return ingress;
@@ -58,15 +107,7 @@ export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono =
         // replaces client `allowedScopes`. The artifact scopes are granted by the
         // preprod immo-mcp client only (idp-identity-sync preprod divergence).
         additionalGrantTypesSupported: [TOKEN_EXCHANGE_GRANT_TYPE],
-        additionalScopesSupported: [
-          ...ALL_MCP_SCOPES,
-          'immo:read',
-          'immo:search',
-          'immo:documents:read',
-          'immo:artifacts:read',
-          'immo:artifacts:write',
-          'immo:signals:write',
-        ],
+        additionalScopesSupported: OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
       });
       const shell = new Hono();
       shell.all('*', () => wellKnown.fetch(target.clone()));
