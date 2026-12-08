@@ -58,6 +58,13 @@ describe('preprod sync replacement (a4-cm-gaps-r2 §9.2/§10.8)', () => {
     expect(script).not.toContain('preprod');
   });
 
+  it('the sync runner fails closed: a failed validation outcome sets the documented exit code', () => {
+    const script = read('api/src/scripts/identity-replica-sync.ts');
+    expect(script).toContain("if (result.outcome === 'failed') process.exitCode");
+    expect(script).toContain('identity_sync_conflict');
+    expect(script).not.toContain('exit 0 and let');
+  });
+
   it('the prod SQL export stays on the two app-protocol legs, never legacy identity', () => {
     const sql = prodSql();
     for (const leg of ['consents.csv', 'clients.csv', 'FROM oauth_consents',
