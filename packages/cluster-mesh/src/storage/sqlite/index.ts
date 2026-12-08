@@ -1,10 +1,12 @@
 // @sentropic/cluster-mesh/storage/sqlite — durable node:sqlite backend.
 // Lot 1 boundary: committed ordinary state persists per mutation in one
 // SQLite transaction that re-verifies ownership before COMMIT. Staged
-// attachment, boundary manifests, journal lanes, consumers and grant
-// issuance stay session-local: reopening replays ordinary reads and commits, while
+// attachment, boundary manifests, consumers and grant issuance stay
+// session-local: reopening replays ordinary reads and commits, while
 // staged-family calls on a reloaded populated scope refuse loudly until
-// restart recovery lands. No Python, no addon, no helper binary.
+// restart recovery lands. S1b makes the journal lanes and fence lanes of
+// the extended modules durable inside the scope's cm_scopes row. No Python,
+// no addon, no helper binary.
 
 import { createHash } from 'node:crypto';
 import type { ScopeGrant } from '../authority.js';
@@ -45,45 +47,53 @@ const SQLITE_MEANINGS = {
   'immutable-boundaries-v1':
     'exact head sequence allocation HMAC;owner scope incarnation root manifests;current coverage;no TTL;full page envelopes;owner-session manifests',
   'scope-outbox-v1':
-    'one committed segment in selected log;same-session append replay;contiguous fenced checkpoints;registered snapshot resync;poison retained;owner-session journal segments',
+    'one committed segment in selected log;durable contiguous replay across close and reopen;contiguous fenced checkpoints;registered snapshot resync;poison retained;durable journal lanes per owner',
   'visibility-barriers-v1':
     'persistent ancestry;atomic barrier and content publication;current getter/page denial;covered reparenting refused',
   'staged-units-v1':
     'comments framed SHA256 v1;owned ordinals and authenticated owner capabilities;portable bounded preparation;frozen root CAS;terminal recovery',
   'fenced-writers-v1':
-    'durable owner epoch incarnation lanes;host-clock leases;post-wait gate checks;explicit recovery and rotation;owner-session fence lanes',
+    'durable owner epoch incarnation lanes;host-clock leases surviving reopen;post-wait gate checks;explicit recovery and rotation;durable fence lanes per owner',
   'purge-jobs-v1':
     'durable bounded jobs;holds and shared references;canonical bytes and staged-item erasure;one verified outcome and notification;no archive restore claim',
 } as const;
 
 type TransactionalProfile = keyof typeof SQLITE_MEANINGS;
 
-// Lot 1 restart-durable subset: only state inside the persisted scope
-// snapshot (records, chains/heads, index, aggregates, idempotency commits)
-// survives close/reopen. Staged attachment, journal lanes, consumers,
-// barriers, fences, purge jobs and boundary manifests stay session-local,
-// so their profiles remain disabled until S2-S4 deliver and qualify them.
-// immutable-boundaries-v1 is withheld in particular: its manifest registry
-// and staged attachment are not persisted, so advertised manifests would
-// disappear on reopen.
+// Lot 1 restart-durable subset for the comments module: only state inside
+// the persisted scope snapshot (records, chains/heads, index, aggregates,
+// idempotency commits) survives close/reopen. Staged attachment, journal
+// lanes, consumers, barriers, fences, purge jobs and boundary manifests
+// stay session-local there, so their profiles remain disabled until S1b,
+// S2g and S3 deliver and qualify them. immutable-boundaries-v1 is withheld
+// in particular: its manifest registry and staged attachment are not
+// persisted, so advertised manifests would disappear on reopen.
 const LOT1_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
   'atomic-units-v1',
   'immutable-chains-v1',
 ]);
 
-// Row 18 (6A-S0b) extension: session-db and engram-memory additionally
-// provide the fenced-writer, boundary-manifest and scope-outbox profiles.
-// Fences, manifests and journal segments stay owner-session-local (no
-// sidecar table is added); only committed ordinary state, the owner epoch
-// lane and the module identity survive close/reopen. The trio is therefore
-// session-scoped: its meanings qualify the owner-session surfaces so the
-// claim digests never read as the durable postgres promises.
-const EXTENDED_SESSION_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
+// Row 18 (6A-S0b) extension, made durable by S1b: session-db and
+// engram-memory additionally provide the fenced-writer, boundary-manifest
+// and scope-outbox profiles. Their journal lanes, fences and consumer
+// checkpoints persist inside the scope's cm_scopes row (journal.ts,
+// fences.ts), so EXTENDED_DURABLE_PROFILES holds the durable claims. The
+// claims are advertised only while the backend runs its durable lane store
+// (lanesDurable, i.e. after the S1b durable corpus passed); before that the
+// two lane profiles stay withheld (EXTENDED_SESSION_PROFILES), so the claim
+// digests never read as the durable promises.
+const EXTENDED_DURABLE_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
   'atomic-units-v1',
   'immutable-chains-v1',
   'fenced-writers-v1',
   'immutable-boundaries-v1',
   'scope-outbox-v1',
+]);
+
+const EXTENDED_SESSION_PROFILES: ReadonlySet<TransactionalProfile> = new Set([
+  'atomic-units-v1',
+  'immutable-chains-v1',
+  'immutable-boundaries-v1',
 ]);
 
 const EXTENDED_PROFILE_MODULES: ReadonlySet<string> = new Set(['session-db', 'engram-memory']);
@@ -111,13 +121,14 @@ const SQLITE_CLAIMS: readonly ProfileClaim[] = Object.freeze(
   ),
 );
 
-export const sqliteProfileClaims = (module: string, resync: boolean): readonly ProfileClaim[] =>
+export const sqliteProfileClaims = (module: string, resync: boolean, lanesDurable = true): readonly ProfileClaim[] =>
   Object.freeze(
     SQLITE_CLAIMS.filter(
       (claim) =>
-        (EXTENDED_PROFILE_MODULES.has(module) ? EXTENDED_SESSION_PROFILES : LOT1_DURABLE_PROFILES).has(
-          claim.profile as TransactionalProfile,
-        ) &&
+        (EXTENDED_PROFILE_MODULES.has(module)
+          ? (lanesDurable ? EXTENDED_DURABLE_PROFILES : EXTENDED_SESSION_PROFILES)
+          : LOT1_DURABLE_PROFILES
+        ).has(claim.profile as TransactionalProfile) &&
         (module === 'comments' || claim.profile !== 'staged-units-v1') &&
         (resync || claim.profile !== 'scope-outbox-v1'),
     ),
@@ -135,7 +146,7 @@ const SYNC_METHODS = new Set(['requireOperation', 'capability']);
 const persistAfter = <T extends object>(bound: T, backend: SqliteStateBackend, engine: SqliteEngine, scope: StorageScope): T =>
   new Proxy(bound, {
     get(target, property, receiver) {
-      const claims = sqliteProfileClaims((target as RootScopedRuntime).moduleId, true);
+      const claims = sqliteProfileClaims((target as RootScopedRuntime).moduleId, true, backend.lanesDurable);
       if (property === 'profiles') return claims;
       if (property === 'capability') return (profile: ProfileId) => {
         engine.assertOwnership();
@@ -269,7 +280,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     throw new StorageInvalidCommandError('sqlite kernel requires a moduleId');
   }
   const engine = openSqliteEngine({ ...(open ?? {}), path, moduleId });
-  const backend = new SqliteStateBackend(engine);
+  const backend = new SqliteStateBackend(engine, { durableLanes: moduleId === 'session-db' || moduleId === 'engram-memory' });
   const staged = moduleId === 'comments';
   const extended = moduleId === 'session-db' || moduleId === 'engram-memory';
   let inner: StagedKernelRoot | KernelRoot;
@@ -287,6 +298,8 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   } else {
     inner = createKernel({ ...neutral, backend, moduleId });
   }
+  // S1b: bind the durable lanes to this store incarnation.
+  backend.noteIncarnation(inner.incarnation);
   const wrapScope = <T extends object>(bound: T, grant: ScopeGrant<unknown>): T =>
     persistAfter(bound, backend, engine, { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId });
   const kernel: SqliteKernel = {
@@ -320,7 +333,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       engine.assertOwnership();
       return (inner as StagedKernelRoot).recoveryEvidence(...args);
     },
-    profiles: (resync) => sqliteProfileClaims(moduleId, resync),
+    profiles: (resync) => sqliteProfileClaims(moduleId, resync, backend.lanesDurable),
     close: (): void => {
       backend.assertIdle();
       try {
