@@ -73,6 +73,9 @@ export type OAuthAuditLogger = (event: OAuthAuditEvent) => void;
  * every attempt overwrites the pending event, then call `take()` exactly
  * once after the final attempt commits — rolled-back attempts never reach
  * the real sink, so the request logs exactly one line: the final outcome.
+ * When the staged router is recreated per attempt, discard (`take()` and
+ * drop) before each attempt: overwrite alone leaves a previous attempt's
+ * event pending when the final attempt emits nothing.
  */
 export const createOAuthAuditCapture = (): {
   sink: OAuthAuditLogger;
@@ -229,11 +232,16 @@ const snapshotCappedForm = async (raw: Request, capBytes: number): Promise<strin
       if (part.done) break;
       size += part.value.byteLength;
       if (size > capBytes) {
-        try {
-          await reader.cancel();
-        } catch {
+        // Fire-and-forget: awaiting cancel() on this cloned tee branch can
+        // hang while the sibling branch (the downstream handler, the only
+        // other consumer) is still unconsumed, stalling the request before
+        // the handler runs. The snapshot is skipped regardless. No other
+        // await below can block on the sibling: the remaining reads pull
+        // from the tee source (which buffers for the unconsumed branch),
+        // and the decode/lookup steps touch no stream.
+        reader.cancel().catch(() => {
           // Ignore cancellation failures; the snapshot is skipped regardless.
-        }
+        });
         return null;
       }
       chunks.push(part.value);
