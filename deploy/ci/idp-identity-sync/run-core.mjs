@@ -41,13 +41,16 @@ export function failureSummary(raw) {
   const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
   try {
     const value = JSON.parse(raw);
-    if (!value || value.outcome !== 'failed' || !codes.includes(value.code) || Object.keys(value).some(k => !['outcome', 'code', 'rejected_rekey_pairs'].includes(k))) throw new Error();
+    if (!value || value.outcome !== 'failed' || !codes.includes(value.code) || Object.keys(value).some(k => !['outcome', 'code', 'sqlstate', 'rejected_rekey_pairs'].includes(k))) throw new Error();
+    // The importer adds the first SQL error's SQLSTATE to a generic sql_error
+    // termination: a five-character [0-9A-Z] code, never message text.
+    if (Object.hasOwn(value, 'sqlstate') && (typeof value.sqlstate !== 'string' || !/^[0-9A-Z]{5}$/.test(value.sqlstate))) throw new Error();
     if (value.code === 'rekey_not_allowed') {
       if (!Array.isArray(value.rejected_rekey_pairs) || value.rejected_rekey_pairs.some(p => typeof p !== 'string' || !new RegExp(`^${uuid}>${uuid}$`).test(p))) throw new Error();
       return { outcome: 'failed', code: value.code, rejected_rekey_pairs: [...value.rejected_rekey_pairs] };
     }
     if (Object.hasOwn(value, 'rejected_rekey_pairs')) throw new Error();
-    return { outcome: 'failed', code: value.code };
+    return { outcome: 'failed', code: value.code, ...(Object.hasOwn(value, 'sqlstate') ? { sqlstate: value.sqlstate } : {}) };
   } catch { throw new Error('invalid import failure message'); }
 }
 export function validateRun(env = process.env, now = new Date()) {
