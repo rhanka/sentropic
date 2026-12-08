@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
 
 - `listThreadComments` now orders comments by `(createdAt, commentId)` where
   `createdAt` is the comment's first revision `provenance.registration.registeredAt`,
@@ -14,6 +14,15 @@
   `principal`), `createdAt` (first revision `registeredAt`), and `editedAt`
   (head `registeredAt` when revision > 1, else `null`). `by-resource` and
   `retained-headers` unchanged.
+
+
+## 0.29.6
+
+- Identity replica sync: a consent whose id, tenant, user and client match the
+  source but whose `grantedAt` differs (an independent re-grant) is no longer
+  an `identity_sync_conflict`; the replica converges `grantedAt`, and
+  `revokedAt` when both sides are revoked, to the source value. Tenant, user or
+  client mismatches still conflict. A local revocation is never resurrected.
 
 ## 0.29.5
 
