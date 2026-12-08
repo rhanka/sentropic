@@ -378,7 +378,11 @@ export class CloudCodeRuntimeClient implements GeminiAdapterClient {
       };
       else if (event.kind === 'error') yield { type: 'error', data: {
         providerId: 'gemini', message: event.message, code: event.code,
-        retryable: event.statusCode === 429 || Boolean(event.statusCode && event.statusCode >= 500),
+        // A typed quota refusal (rate_limited) is retryable even when the HTTP
+        // status was a 403 carrying RESOURCE_EXHAUSTED.
+        retryable: event.code === 'rate_limited'
+          || event.statusCode === 429
+          || Boolean(event.statusCode && event.statusCode >= 500),
         ...(event.statusCode ? { statusCode: event.statusCode } : {}),
         ...(event.retryAfterMs ? { retryAfterMs: event.retryAfterMs } : {}),
       } };

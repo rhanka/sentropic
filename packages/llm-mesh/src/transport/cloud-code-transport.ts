@@ -11,6 +11,110 @@ export const CLOUD_CODE_STREAM_URL =
   'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse';
 export { CLOUD_CODE_USER_AGENT };
 
+/**
+ * google.rpc status values that mean an auth/permission refusal. They win
+ * over any quota evidence: a PERMISSION_DENIED body may legitimately mention
+ * "quota project" (x-goog-user-project) without being a quota refusal.
+ */
+const AUTH_REFUSAL_STATUSES = new Set(['PERMISSION_DENIED', 'UNAUTHENTICATED']);
+
+/**
+ * google.rpc error `status` value that means quota/rate-limit exhaustion.
+ * Google answers quota as HTTP 429 or as a 4xx carrying RESOURCE_EXHAUSTED.
+ */
+const QUOTA_EXHAUSTED_STATUS = 'RESOURCE_EXHAUSTED';
+
+/**
+ * Closed set of google.rpc ErrorInfo `reason` values that mean quota/rate-limit
+ * exhaustion (exact strings only — never matched against free message prose).
+ */
+const QUOTA_ERROR_REASONS = new Set([
+  'RATE_LIMIT_EXCEEDED',
+  'RESOURCE_EXHAUSTED',
+  'QUOTA_EXCEEDED',
+  'USAGE_LIMIT_EXCEEDED',
+  'TOO_MANY_REQUESTS',
+]);
+
+/** True when an error `details` array carries a quota ErrorInfo `reason`. */
+const hasQuotaErrorReason = (details: unknown): boolean => {
+  if (!Array.isArray(details)) return false;
+  for (const entry of details) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const reason = (entry as Record<string, unknown>).reason;
+    if (typeof reason === 'string' && QUOTA_ERROR_REASONS.has(reason)) return true;
+  }
+  return false;
+};
+
+/** Parse a JSON error body into its `error` record when present. */
+const readErrorRecord = (bodyText: string): Record<string, unknown> | undefined => {
+  if (!bodyText) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const nested = record.error;
+  return nested && typeof nested === 'object' && !Array.isArray(nested)
+    ? nested as Record<string, unknown>
+    : record;
+};
+
+/**
+ * Classify a refusal error record from structured evidence only: the
+ * google.rpc `status`, an ErrorInfo `details[].reason` from the closed quota
+ * set, or `code` 429. Free message prose is never quota evidence, and a
+ * PERMISSION_DENIED / UNAUTHENTICATED status is always an auth refusal —
+ * even when its message mentions quota.
+ */
+const classifyRefusalRecord = (
+  record: Record<string, unknown>,
+): 'quota' | 'auth' | undefined => {
+  const status = typeof record.status === 'string' ? record.status : undefined;
+  if (status !== undefined && AUTH_REFUSAL_STATUSES.has(status)) return 'auth';
+  if (status === QUOTA_EXHAUSTED_STATUS) return 'quota';
+  if (record.code === 429 || record.code === '429') return 'quota';
+  if (hasQuotaErrorReason(record.details)) return 'quota';
+  return undefined;
+};
+
+/**
+ * Classify a refusal body. A non-JSON body is never quota evidence, so it
+ * yields `undefined` and stays on the auth/failed path.
+ */
+const classifyRefusalBody = (bodyText: string): 'quota' | 'auth' | undefined => {
+  const record = readErrorRecord(bodyText);
+  return record ? classifyRefusalRecord(record) : undefined;
+};
+
+/** Retry-After header in seconds, converted to ms. */
+const parseRetryAfterHeaderMs = (header: string | null): number | undefined => {
+  if (!header) return undefined;
+  const parsedSeconds = Number.parseInt(header, 10);
+  return Number.isFinite(parsedSeconds) && parsedSeconds > 0 ? parsedSeconds * 1_000 : undefined;
+};
+
+/** google.rpc.RetryInfo `retryDelay` (e.g. "30s") from an error `details` array, in ms. */
+const parseRetryDelayMs = (details: unknown): number | undefined => {
+  if (!Array.isArray(details)) return undefined;
+  for (const entry of details) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const type = typeof record['@type'] === 'string' ? record['@type'] : '';
+    const delay = typeof record.retryDelay === 'string' ? record.retryDelay.trim() : '';
+    if (!type.includes('RetryInfo') || !delay) continue;
+    const match = /^(\d+(?:\.\d+)?)s$/.exec(delay);
+    if (!match) continue;
+    const seconds = Number.parseFloat(match[1]);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1_000);
+  }
+  return undefined;
+};
+
 export interface CloudCodeEnvelope {
   project: string;
   requestId: string;
@@ -105,7 +209,12 @@ export async function* parseCloudCodeSSE(
               finishReason?: string;
             }>;
             usageMetadata?: unknown;
-            error?: { message?: string; code?: number };
+            error?: {
+              message?: string;
+              code?: number;
+              status?: string;
+              details?: unknown;
+            };
           };
           const parsed = JSON.parse(dataStr) as CloudCodeStreamChunk & {
             response?: CloudCodeStreamChunk;
@@ -113,10 +222,23 @@ export async function* parseCloudCodeSSE(
           const payload = parsed.response ?? parsed;
 
           if (payload.error) {
+            const streamError = payload.error;
+            // An in-stream quota refusal is a rate limit, never an auth
+            // failure: it keeps the typed rate_limited code so the account
+            // cools down instead of flipping to reauth. Structured evidence
+            // only (code 429 / status RESOURCE_EXHAUSTED / a quota ErrorInfo
+            // reason) — message prose is never quota evidence.
+            const quota = streamError.code === 429
+              || streamError.status === QUOTA_EXHAUSTED_STATUS
+              || hasQuotaErrorReason(streamError.details);
+            const retryAfterMs = parseRetryDelayMs(streamError.details);
             yield {
               kind: 'error',
-              code: String(payload.error.code ?? 'sse_error'),
-              message: payload.error.message ?? 'Cloud Code SSE stream error',
+              code: quota ? 'rate_limited' : String(streamError.code ?? 'sse_error'),
+              message: streamError.message ?? 'Cloud Code SSE stream error',
+              ...(quota
+                ? { statusCode: 429, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) }
+                : {}),
             };
             return;
           }
@@ -209,45 +331,49 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
       return;
     }
 
-    if (response.status === 401 || response.status === 403) {
-      await acquisition.recordOutcome({
-        status: 'auth_failed',
-        providerStatusCode: response.status,
-      });
-      yield {
-        kind: 'error',
-        code: 'auth_failed',
-        message: `Cloud Code authentication failed (${response.status})`,
-        statusCode: response.status,
-      };
-      return;
-    }
-
-    if (response.status === 429) {
-      const retryAfterHeader = response.headers.get('Retry-After');
-      let retryAfterMs: number | undefined;
-      if (retryAfterHeader) {
-        const parsedSeconds = Number.parseInt(retryAfterHeader, 10);
-        if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) {
-          retryAfterMs = parsedSeconds * 1000;
-        }
-      }
-      await acquisition.recordOutcome({
-        status: 'rate_limited',
-        providerStatusCode: 429,
-        retryAfterMs,
-      });
-      yield {
-        kind: 'error',
-        code: 'rate_limited',
-        message: 'Cloud Code rate limit exceeded (429)',
-        statusCode: 429,
-        retryAfterMs,
-      };
-      return;
-    }
-
     if (!response.ok) {
+      // A provider quota refusal (HTTP 429, or another 4xx whose JSON body
+      // carries structured quota evidence: status RESOURCE_EXHAUSTED, a quota
+      // ErrorInfo reason, or code 429) must never be recorded as an auth
+      // failure: only a genuine credential/permission rejection (401/403
+      // without quota evidence, PERMISSION_DENIED, UNAUTHENTICATED) may flip
+      // the account toward reauth. Message prose and non-JSON bodies are
+      // never quota evidence.
+      const bodyText = await response.text().catch(() => '');
+      const errorRecord = readErrorRecord(bodyText);
+      const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After'))
+        ?? (errorRecord ? parseRetryDelayMs(errorRecord.details) : undefined);
+      const refusalClass = response.status >= 400 && response.status < 500
+        ? classifyRefusalBody(bodyText)
+        : undefined;
+      if (response.status === 429 || refusalClass === 'quota') {
+        await acquisition.recordOutcome({
+          status: 'rate_limited',
+          providerStatusCode: response.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        });
+        yield {
+          kind: 'error',
+          code: 'rate_limited',
+          message: `Cloud Code rate limit exceeded (${response.status})`,
+          statusCode: response.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        };
+        return;
+      }
+      if (response.status === 401 || response.status === 403) {
+        await acquisition.recordOutcome({
+          status: 'auth_failed',
+          providerStatusCode: response.status,
+        });
+        yield {
+          kind: 'error',
+          code: 'auth_failed',
+          message: `Cloud Code authentication failed (${response.status})`,
+          statusCode: response.status,
+        };
+        return;
+      }
       await acquisition.recordOutcome({
         status: 'failed',
         providerStatusCode: response.status,
@@ -268,6 +394,8 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
     }
 
     let hasError = false;
+    let quotaError = false;
+    let quotaRetryAfterMs: number | undefined;
     // P0-6: Wrap SSE iteration in try-catch to guarantee recordOutcome on network/stream exception
     try {
       for await (const event of parseCloudCodeSSE(response.body)) {
@@ -276,6 +404,10 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
         }
         if (event.kind === 'error') {
           hasError = true;
+          if (event.code === 'rate_limited') {
+            quotaError = true;
+            quotaRetryAfterMs ??= event.retryAfterMs;
+          }
         }
         yield event;
       }
@@ -297,7 +429,13 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
 
     if (!signal.aborted) {
       await acquisition.recordOutcome({
-        status: hasError ? 'failed' : 'success',
+        status: quotaError ? 'rate_limited' : hasError ? 'failed' : 'success',
+        ...(quotaError
+          ? {
+            providerStatusCode: 429,
+            ...(quotaRetryAfterMs !== undefined ? { retryAfterMs: quotaRetryAfterMs } : {}),
+          }
+          : {}),
       });
     }
   }
