@@ -413,6 +413,66 @@ describe.each(PROFILES.map((profileName) => ({ profileName })))('G5 replica sync
     expect(await readState(replica.uow, ['u-1'])).toEqual(state);
   });
 
+  it('consent revocation states converge grantedAt; both-revoked converges revokedAt to the source', async () => {
+    const replica = await openEnv();
+    const localRevokedAt = '2026-11-01T12:15:00.000Z';
+    const sourceRevokedAt = '2026-11-01T13:00:00.000Z';
+    await seedAccount(replica.uow, {
+      record: account('u-1', 'one@example.test'), tenantId: 't-1',
+      consents: [
+        // (a) local live, (b) local revoked, (c) both revoked.
+        consent('consent-1', 'u-1', 't-1', { grantedAt: NOW }),
+        consent('consent-2', 'u-1', 't-1', { grantedAt: NOW, revokedAt: localRevokedAt }),
+        consent('consent-3', 'u-1', 't-1', { grantedAt: NOW, revokedAt: localRevokedAt }),
+      ],
+    });
+    const sync = createIdentityReplicaSyncV1({ unitOfWork: replica.uow, clock: () => NOW, syncOptions: SYNC, validationOptions: READ });
+    const batch = makeBatch([
+      accountRow(account('u-1', 'one@example.test'), profile('u-1')),
+      consentRow(consent('consent-1', 'u-1', 't-1', { grantedAt: LATER, revokedAt: sourceRevokedAt })),
+      consentRow(consent('consent-2', 'u-1', 't-1', { grantedAt: LATER })),
+      consentRow(consent('consent-3', 'u-1', 't-1', { grantedAt: LATER, revokedAt: sourceRevokedAt })),
+    ]);
+    const receipt = await sync.syncBatch(batch);
+    // (a) revokedApplied, (b) revokedKept, (c) updated.
+    expect(receipt.counts.oauth_consent).toEqual({ inserted: 0, updated: 1, unchanged: 0, revokedApplied: 1, revokedKept: 1 });
+
+    const state = await readState(replica.uow, ['u-1']);
+    const byId = new Map(state.consents['u-1'].map((row) => [row.consentId, row]));
+    expect(byId.get('consent-1')).toEqual(consent('consent-1', 'u-1', 't-1', { grantedAt: LATER, revokedAt: sourceRevokedAt }));
+    expect(byId.get('consent-2')).toEqual(consent('consent-2', 'u-1', 't-1', { grantedAt: LATER, revokedAt: localRevokedAt }));
+    expect(byId.get('consent-3')).toEqual(consent('consent-3', 'u-1', 't-1', { grantedAt: LATER, revokedAt: sourceRevokedAt }));
+
+    const replay = await sync.syncBatch(batch);
+    expect(replay.counts.oauth_consent).toEqual({ inserted: 0, updated: 0, unchanged: 2, revokedApplied: 0, revokedKept: 1 });
+    expect(await readState(replica.uow, ['u-1'])).toEqual(state);
+  });
+
+  it('a grantedAt convergence before a conflicting consent rolls back with the whole batch', async () => {
+    const replica = await openEnv();
+    await seedAccount(replica.uow, {
+      record: account('u-1', 'one@example.test'), tenantId: 't-1',
+      consents: [
+        consent('consent-1', 'u-1', 't-1', { grantedAt: NOW }),
+        consent('consent-2', 'u-1', 't-1', { grantedAt: NOW }),
+      ],
+    });
+    const sync = createIdentityReplicaSyncV1({ unitOfWork: replica.uow, clock: () => NOW, syncOptions: SYNC, validationOptions: READ });
+    // consent-1 sorts before consent-2, so its grantedAt UPDATE is applied
+    // before consent-2 conflicts on clientId; the batch must undo it.
+    const batch = makeBatch([
+      accountRow(account('u-1', 'one@example.test'), profile('u-1')),
+      consentRow(consent('consent-1', 'u-1', 't-1', { grantedAt: LATER })),
+      consentRow(consent('consent-2', 'u-1', 't-1', { clientId: 'client-2' })),
+    ]);
+    await expect(sync.syncBatch(batch)).rejects.toMatchObject({ code: 'identity_sync_conflict' });
+
+    const state = await readState(replica.uow, ['u-1']);
+    const byId = new Map(state.consents['u-1'].map((row) => [row.consentId, row]));
+    expect(byId.get('consent-1')).toEqual(consent('consent-1', 'u-1', 't-1', { grantedAt: NOW }));
+    expect(byId.get('consent-2')).toEqual(consent('consent-2', 'u-1', 't-1', { grantedAt: NOW }));
+  });
+
   it('consent tenant, user or client mismatch on the same consent id stays a conflict', async () => {
     const replica = await openEnv();
     await seedAccount(replica.uow, {
