@@ -53,14 +53,14 @@ describe('module registry', () => {
     expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(false);
   });
 
-  it('should load Radar 0.19.2 mesh, facade and a gateway sharing that mesh', async () => {
-    tree.install('app', fakeMesh('radar', '0.19.2'));
+  it('should load Rs 0.19.2 mesh, facade and a gateway sharing that mesh', async () => {
+    tree.install('app', fakeMesh('rs', '0.19.2'));
     tree.install('app', fakeGateway('gw'));
     const modules = registry();
     for (const entry of ['llm-mesh', 'llm-mesh/facade', 'gateway'] as const) {
       await expect(modules.load(entry)).resolves.toBeDefined();
     }
-    expect(evaluations()).toEqual(['radar', 'radar/facade', 'gw']);
+    expect(evaluations()).toEqual(['rs', 'rs/facade', 'gw']);
   });
 
   it('should accept the current comments leaf version and still require its optional peer', async () => {
