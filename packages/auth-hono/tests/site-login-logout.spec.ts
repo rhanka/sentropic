@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+
+import type { SiteLoginHandle, SiteLoginSession } from '../src/site-login/index.js';
+import { createSiteLogin } from '../src/site-login/index.js';
+
+import { ACR, PUBLIC_ORIGIN, createFakeIdp, readSetCookie } from './__fixtures__/site-login/fake-idp.js';
+import { createTestClock, createTestPolicy } from './__fixtures__/site-login/policy.js';
+
+interface LoggedIn {
+  readonly cookie: string;
+  readonly login: SiteLoginHandle;
+  readonly logoutEvents: Array<{ siteSessionId: string; session: SiteLoginSession }>;
+  readonly session: SiteLoginSession;
+  readonly setup: Awaited<ReturnType<typeof boot>>;
+}
+
+const boot = async () => {
+  const idp = await createFakeIdp();
+  const clock = createTestClock();
+  const logoutEvents: Array<{ siteSessionId: string; session: SiteLoginSession }> = [];
+  const login = createSiteLogin(
+    createTestPolicy(idp, clock, {
+      onLogout: (siteSessionId, session) => void logoutEvents.push({ session, siteSessionId }),
+    }),
+  );
+  return { clock, idp, login, logoutEvents };
+};
+
+const login = async (): Promise<LoggedIn> => {
+  const setup = await boot();
+  const start = await setup.login.router.request('/auth/login');
+  const pending = await setup.login.readPendingAuthorization(start);
+  const preauth = readSetCookie(start, '__Host-remote_session_preauth') ?? '';
+  const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+  setup.idp.nextClaims = {
+    acr: ACR,
+    amr: ['hwk', 'user', 'mfa'],
+    auth_time: Math.floor(setup.clock.now() / 1000),
+    nonce: pending?.nonce,
+    tid: 'sentropic',
+  };
+  const response = await setup.login.router.request(
+    `/auth/callback?${new URLSearchParams({ code: 'c', state }).toString()}`,
+    { headers: { cookie: `__Host-remote_session_preauth=${preauth}` } },
+  );
+  const cookie = readSetCookie(response, '__Host-remote_session') ?? '';
+  const session = await setup.login.readSession(
+    new Request(`${PUBLIC_ORIGIN}/auth/session`, { headers: { cookie: `__Host-remote_session=${cookie}` } }),
+  );
+  if (!session) throw new Error('login failed');
+
+  return { cookie, login: setup.login, logoutEvents: setup.logoutEvents, session, setup };
+};
+
+const hostileOrigins: Array<[string, Record<string, string>]> = [
+  ['missing Origin', {}],
+  ['Origin: null', { origin: 'null' }],
+  ['parent origin', { origin: 'https://sent-tech.ca' }],
+  ['sibling site', { origin: 'https://pages.sent-tech.ca' }],
+  ['Sec-Fetch-Site only', { 'sec-fetch-site': 'same-origin' }],
+];
+
+describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
+  it.each(hostileOrigins)('refuses %s even with a valid cookie', async (_label, originHeaders) => {
+    const { login: handle, cookie, session, logoutEvents } = await login();
+    const headers = { ...originHeaders, cookie: `__Host-remote_session=${cookie}` };
+
+    const logout = await handle.router.request('/auth/logout', { headers, method: 'POST' });
+    expect(logout.status).toBe(403);
+    await expect(logout.json()).resolves.toEqual({ code: 'origin_mismatch' });
+    expect(logoutEvents).toHaveLength(0);
+    await expect(
+      handle.readSession(new Request(`${PUBLIC_ORIGIN}/auth/session`, { headers: { cookie: `__Host-remote_session=${cookie}` } })),
+    ).resolves.toEqual(session);
+    await expect(
+      handle.authorizeWebSocket(new Request(`${PUBLIC_ORIGIN}/ws/v1`, { headers })),
+    ).resolves.toBeNull();
+  });
+
+  it('accepts the exact Origin, clears the cookie and calls onLogout with the site session id', async () => {
+    const { login: handle, cookie, session, logoutEvents } = await login();
+    const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
+
+    await expect(handle.authorizeWebSocket(new Request(`${PUBLIC_ORIGIN}/ws/v1`, { headers }))).resolves.toEqual(session);
+
+    const logout = await handle.router.request('/auth/logout', { headers, method: 'POST' });
+
+    expect(logout.status).toBe(303);
+    expect(logout.headers.get('location')).toBe('/');
+    expect(logout.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([expect.stringContaining('__Host-remote_session=;')]),
+    );
+    expect(logoutEvents).toEqual([{ session, siteSessionId: session.siteSessionId }]);
+    await expect(
+      handle.readSession(new Request(`${PUBLIC_ORIGIN}/auth/session`, { headers: { cookie: `__Host-remote_session=${cookie}` } })),
+    ).resolves.toBeNull();
+  });
+
+  it('keeps the logout GET route state-free', async () => {
+    const { login: handle, cookie } = await login();
+
+    const response = await handle.router.request('/auth/logout', {
+      headers: { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN },
+    });
+
+    expect(response.status).toBe(405);
+  });
+
+  it('refuses an expired session on the WebSocket upgrade', async () => {
+    const { login: handle, cookie, setup } = await login();
+    setup.clock.advance(8 * 60 * 60 * 1000 + 1);
+
+    await expect(
+      handle.authorizeWebSocket(
+        new Request(`${PUBLIC_ORIGIN}/ws/v1`, {
+          headers: { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN },
+        }),
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it('returns the session over GET /auth/session without changing its expiry', async () => {
+    const { login: handle, cookie, session, setup } = await login();
+
+    const first = await handle.router.request('/auth/session', {
+      headers: { cookie: `__Host-remote_session=${cookie}` },
+    });
+    setup.clock.advance(60 * 60 * 1000);
+    const second = await handle.router.request('/auth/session', {
+      headers: { cookie: `__Host-remote_session=${cookie}` },
+    });
+
+    expect(await first.json()).toEqual(session);
+    expect(await second.json()).toEqual(session);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('mounts the router under a custom prefix and exposes readSession on the handle', async () => {
+    const { Hono } = await import('hono');
+    const { login: handle, cookie } = await login();
+    const root = new Hono();
+    handle.mount(root, { path: '/auth' });
+
+    const mounted = await root.request('/auth/session', {
+      headers: { cookie: `__Host-remote_session=${cookie}` },
+    });
+
+    expect(mounted.status).toBe(200);
+    expect(await handle.readSession(new Request(`${PUBLIC_ORIGIN}/x`))).toBeNull();
+  });
+});

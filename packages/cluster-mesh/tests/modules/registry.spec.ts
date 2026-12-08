@@ -5,6 +5,7 @@ import {
   isClusterMeshModuleUnavailableError,
 } from '../../src/modules/errors.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
+import { AUTH_HONO_RANGE } from '../../src/modules/catalog.js';
 import { satisfiesRange } from '../../src/modules/semver.js';
 import { isPrerelease, RESERVED_NEXT } from '../fixtures/reserved-versions.js';
 import { evaluations, fakeAuthHono, fakeGateway, fakeMesh, moduleSource, PackageTree } from '../fixtures/package-tree.js';
@@ -23,17 +24,33 @@ const registry = (disabled: readonly string[] = []) =>
   createModuleRegistry({ disabled: disabled as never }, { anchorDir });
 
 describe('module registry', () => {
-  it.each(['0.15.2', '0.16.0', '0.17.0', '0.18.0', '0.19.0'])('should enforce the qualified auth-hono boundary for %s', async (version) => {
+  it.each([
+    ['0.14.9', false],
+    ['0.15.2', true],
+    ['0.16.0', true],
+    ['0.17.0', true],
+    ['0.18.0', true],
+    ['0.19.0', true],
+    ['0.19.9', true],
+    ['0.20.0', false],
+  ] as const)('should enforce the qualified auth-hono boundary for %s (%s)', async (version, admitted) => {
     tree.install('app', fakeMesh('mesh'));
     tree.install('app', fakeGateway('gateway'));
     tree.install('app', fakeAuthHono('auth', version));
     const load = registry().load('gateway/auth-hono');
-    if (version === '0.19.0') {
+    if (!admitted) {
       await expect(load).rejects.toMatchObject({ reason: 'incompatible_version', packageName: '@sentropic/auth-hono' });
       expect(evaluations()).toEqual([]);
     } else {
       await expect(load).resolves.toHaveProperty('AuthHonoVerifyToken');
     }
+  });
+
+  it('should admit auth-hono 0.19.0 in the catalog range and refuse 0.14.x/0.20.0', () => {
+    expect(satisfiesRange('0.19.0', AUTH_HONO_RANGE)).toBe(true);
+    expect(satisfiesRange('0.14.9', AUTH_HONO_RANGE)).toBe(false);
+    expect(satisfiesRange('0.14.0', AUTH_HONO_RANGE)).toBe(false);
+    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(false);
   });
 
   it('should load Radar 0.19.2 mesh, facade and a gateway sharing that mesh', async () => {

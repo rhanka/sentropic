@@ -1,0 +1,48 @@
+# Remote v1 runs in sentropic-preprod / sentropic against the shared PostgreSQL 17
+# (audit.events writer role) behind Traefik websecure -> 8080. Admin/probe port 9090
+# is intentionally excluded from Ingress NetworkPolicy. Rollback: delete this file
+# and its entry in deploy/k8s/base/kustomization.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-remote-to-postgres
+  labels:
+    app.kubernetes.io/name: sentropic
+    app.kubernetes.io/component: postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sentropic
+      app.kubernetes.io/component: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: remote
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik-to-remote
+  labels:
+    app.kubernetes.io/name: remote
+    app.kubernetes.io/component: ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: remote
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - protocol: TCP
+          port: 8080

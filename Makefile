@@ -3072,7 +3072,7 @@ test-comments: ## Run @sentropic/comments tests
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/comments $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node >/dev/null; mkdir -p node_modules; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/@types" node_modules/@types; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run tests --environment node'
 
 .PHONY: test-auth-hono
-test-auth-hono: build-oauth-verify ## Run @sentropic/auth-hono tests
+test-auth-hono: build-auth-hono ## Run @sentropic/auth-hono tests (builds dist first; site-login package spec reads it)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/auth-hono $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/auth-hono $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/auth-hono/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node hono@4.13.17 @hono/zod-validator@0.7.5 zod@4.6.7 jose@5.10.0 @simplewebauthn/server@13.2.2 >/dev/null; mkdir -p node_modules/@hono node_modules/@simplewebauthn node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/@hono/zod-validator" node_modules/@hono/zod-validator; ln -sfn "$$tool_dir/node_modules/zod" node_modules/zod; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@simplewebauthn/server" node_modules/@simplewebauthn/server; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; trap "rm -rf node_modules" EXIT; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/auth-hono $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
@@ -4646,15 +4646,20 @@ RESTORE_PGDB ?= app_cm_restore
 RESTORE_PG_SECRET ?= postgres-restore
 RESTORE_READ_SECRET ?= app-cm-restore-backup-ro
 RESTORE_KEEP_DB ?= false
+# BR-PGS-EX1 (scope exception, PR #1140): the CronJob writes one object per
+# database at <db>/<ts>.sql.gz. `app` is the default so the everyday restore needs
+# no argument; the other two are named explicitly.
+PG_BACKUP_DB ?= app
+PG_BACKUP_KEY ?= $(PG_BACKUP_DB)/$(PG_BACKUP_TS).sql.gz
 PG_BACKUP_SHA256 ?=
 RESTORE_KUBECONFIG ?=
 
-k8s-pgbackup-restore: ## Restore a dump from S3 into the ISOLATED restore PG/DB and print the B03 manifest [PG_BACKUP_KEY=pg/<ts>.sql.gz, RESTORE_KUBECONFIG=<restore kubeconfig>]
+k8s-pgbackup-restore: ## Restore a dump from S3 into the ISOLATED restore PG/DB and print the B03 manifest [PG_BACKUP_KEY=<db>/<ts>.sql.gz, RESTORE_KUBECONFIG=<restore kubeconfig>]
 	@test -n "$(RESTORE_KUBECONFIG)" || { echo "ERROR: RESTORE_KUBECONFIG is required: set it to the dedicated restore-namespace kubeconfig (credential referenced by name only, never printed)" >&2; exit 1; }
 	@echo '$(RESTORE_KUBECONFIG)' | grep -Eq '^/[A-Za-z0-9._/-]+$$' || { echo "ERROR: RESTORE_KUBECONFIG must be an absolute path" >&2; exit 1; }
 	@test -f '$(RESTORE_KUBECONFIG)' || { echo "ERROR: RESTORE_KUBECONFIG file not found" >&2; exit 1; }
 	@test '$(RESTORE_KUBECONFIG)' != "$(HOME)/.kube/poc.yaml" || { echo "ERROR: refusing default kubeconfig: it carries the production admin identity" >&2; exit 1; }
-	@echo '$(PG_BACKUP_KEY)' | grep -Eq '^pg/[0-9]{8}T[0-9]{6}Z\.sql\.gz$$' || { echo "ERROR: PG_BACKUP_KEY must match ^pg/<YYYYMMDD>T<HHMMSS>Z.sql.gz (the CronJob object format)" >&2; exit 1; }
+	@echo '$(PG_BACKUP_KEY)' | grep -Eq '^(app|pages|remote)/[0-9]{8}T[0-9]{6}Z\.sql\.gz$$' || { echo "ERROR: PG_BACKUP_KEY must match ^(app|pages|remote)/<YYYYMMDD>T<HHMMSS>Z.sql.gz (the per-database CronJob object format; pass PG_BACKUP_DB=<db> with PG_BACKUP_TS=<ts>)" >&2; exit 1; }
 	@echo '$(RESTORE_NAMESPACE)' | grep -Eq '^[a-z0-9-]+$$' || { echo "ERROR: RESTORE_NAMESPACE must be a lowercase DNS name" >&2; exit 1; }
 	@test '$(RESTORE_NAMESPACE)' != '$(K8S_NAMESPACE)' || { echo "ERROR: refusing production namespace" >&2; exit 1; }
 	@test '$(RESTORE_NAMESPACE)' != '$(K8S_PREPROD_NAMESPACE)' || { echo "ERROR: refusing preprod namespace" >&2; exit 1; }

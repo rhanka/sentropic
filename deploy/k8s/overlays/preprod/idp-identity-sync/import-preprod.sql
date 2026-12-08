@@ -24,9 +24,23 @@ SELECT pg_advisory_xact_lock(799);   -- serialize any two runs (scheduled + trig
 SET LOCAL lock_timeout = '10s';
 SET LOCAL statement_timeout = '120s';
 
--- Acquire every client guard, including client creation races.
+-- The collected registration snapshot (verified by import-preprod.sh) is the
+-- only client-map source. A header-only map is a valid empty state: identity
+-- sync succeeds with zero consent mutations.
+CREATE TEMP TABLE client_map (prod_client_id text, preprod_client_id text) ON COMMIT DROP;
+\copy client_map FROM '/registration/client-map.csv' WITH (FORMAT csv, HEADER true)
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM client_map WHERE coalesce(prod_client_id, '') = '' OR coalesce(preprod_client_id, '') = '')
+     OR EXISTS (SELECT FROM client_map GROUP BY prod_client_id HAVING count(*) > 1)
+     OR EXISTS (SELECT FROM client_map GROUP BY preprod_client_id HAVING count(*) > 1)
+    THEN RAISE EXCEPTION 'consent client map target missing'; END IF;
+END $$;
+
+-- Acquire every client guard, including client creation races, from the
+-- already validated map.
 CREATE TEMP TABLE refresh_sync_map (prod_client_id text, preprod_client_id text) ON COMMIT DROP;
-\copy refresh_sync_map FROM '/sql/client-map.csv' WITH (FORMAT csv, HEADER true)
+INSERT INTO refresh_sync_map SELECT prod_client_id, preprod_client_id FROM client_map;
 DO $$ DECLARE c text; BEGIN
   FOR c IN SELECT client_id FROM oauth_clients UNION SELECT preprod_client_id FROM refresh_sync_map ORDER BY 1 LOOP
     PERFORM public.oauth_refresh_client_guard(c, true);
@@ -59,16 +73,6 @@ BEGIN
   IF (SELECT row(clients, clients_fp) FROM inv_before) IS DISTINCT FROM
      (SELECT row(count(*), md5(string_agg(t::text, '|' ORDER BY t.id))) FROM oauth_clients t)
     THEN RAISE EXCEPTION 'post: DV5 invariant changed (oauth_clients / signing keys)'; END IF;
-END $$;
-CREATE TEMP TABLE client_map (prod_client_id text, preprod_client_id text) ON COMMIT DROP;
-\copy client_map FROM '/sql/client-map.csv' WITH (FORMAT csv, HEADER true)
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT FROM client_map)
-     OR EXISTS (SELECT FROM client_map WHERE coalesce(prod_client_id, '') = '' OR coalesce(preprod_client_id, '') = '')
-     OR EXISTS (SELECT FROM client_map GROUP BY prod_client_id HAVING count(*) > 1)
-     OR EXISTS (SELECT FROM client_map GROUP BY preprod_client_id HAVING count(*) > 1)
-    THEN RAISE EXCEPTION 'consent client map target missing'; END IF;
 END $$;
 \i /sql/client-policy.sql
 \i /sql/sync-clients.sql

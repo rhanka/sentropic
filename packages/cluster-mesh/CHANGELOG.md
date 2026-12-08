@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.5
+## 0.29.7
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
   `_meta` carrier paths. Verification canonicalizes with NFC, but the
@@ -24,6 +24,22 @@
 - PIN-E1: the Engram memory peer floor moves to 0.29.1
   (`>=0.29.1 <0.30.0`, catalog and peer range; dev pin 0.29.1). Engram 0.29.1
   adds `parse5` 7.3.0 as a runtime dependency.
+
+## 0.29.6
+
+- Identity replica sync: a consent whose id, tenant, user and client match the
+  source but whose `grantedAt` differs (an independent re-grant) is no longer
+  an `identity_sync_conflict`; the replica converges `grantedAt`, and
+  `revokedAt` when both sides are revoked, to the source value. Tenant, user or
+  client mismatches still conflict. A local revocation is never resurrected.
+
+## 0.29.5
+
+- Accept `@sentropic/auth-hono` `^0.19.0` in the peer dependency range (the
+  `site-login` subpath with request-bound step-up). Peer-range-only change; no
+  source or API change. Bumped so the publishable-manifest guard does not
+  reject the changed manifest at the already-published `0.29.4`.
+- Admit `@sentropic/auth-hono@0.19.0` in the runtime catalog (`AUTH_HONO_RANGE` `>=0.15.0 <0.20.0`).
 
 ## 0.29.4
 
