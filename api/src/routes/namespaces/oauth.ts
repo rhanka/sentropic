@@ -1,4 +1,5 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
+import type { OAuthAuditLogger } from '@sentropic/auth-hono';
 import { Hono } from 'hono';
 
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
@@ -13,6 +14,12 @@ export type OAuthCompositionRoot = 'product' | 'auth-idp';
 export interface CreateOAuthNamespaceModuleOptions {
   readonly compositionRoot: OAuthCompositionRoot;
   readonly publicPath: string;
+  /**
+   * Optional per-request OAuth outcome audit sink, forwarded to the
+   * auth-hono router. The standalone IdP passes its JSON stdout logger;
+   * when absent no audit lines are emitted.
+   */
+  readonly oauthAudit?: OAuthAuditLogger;
 }
 
 const AUTHOR = 'auth-hono-oauth-module';
@@ -93,7 +100,7 @@ export const createOAuthNamespaceModule = (
   createRouter() {
     const router = new Hono();
     applyAuthorFence(router, options.compositionRoot, OAUTH_PATHS);
-    router.route('/', createSentropicOAuthIngress(options.publicPath));
+    router.route('/', createSentropicOAuthIngress(options.publicPath, options.oauthAudit));
     router.route('/s2s', createServiceS2sRouter({
       oauthPublicPath: options.publicPath,
       servicePublicPath: `${options.publicPath}/s2s`,

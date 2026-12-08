@@ -1,4 +1,4 @@
-import { createOAuthRouter, createWellKnownRouter, TOKEN_EXCHANGE_GRANT_TYPE } from '@sentropic/auth-hono';
+import { createOAuthRouter, createWellKnownRouter, TOKEN_EXCHANGE_GRANT_TYPE, type OAuthAuditLogger } from '@sentropic/auth-hono';
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
 import { Hono, type Context } from 'hono';
 import { runCmAuthHttp } from './auth/cm-http';
@@ -21,12 +21,13 @@ const OAUTH_ROUTES = [
   ['GET', '/end_session'],
 ] as const;
 
-export const createSentropicOAuthIngress = (publicPath: string): Hono => {
+export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAuthAuditLogger): Hono => {
   const ingress = new Hono();
   const forward = (c: Context) => runCmAuthHttp(c, null, binding => createOAuthRouter({
     ...createSentropicOAuthOptions(c.req.raw),
     ports: binding.ports,
     routePrefix: publicPath,
+    ...(oauthAudit ? { oauthAudit } : {}),
   }), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
 
   for (const [method, path] of OAUTH_ROUTES) ingress.on(method, path, forward);
