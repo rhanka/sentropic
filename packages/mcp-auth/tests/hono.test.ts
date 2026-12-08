@@ -5,7 +5,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 vi.mock('@sentropic/oauth-verify', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sentropic/oauth-verify')>();
   // Keep the real TokenVerifyError/DpopVerifyError classes so the real verifier
-  // used in the Immo-scoped test throws instanceof-compatible errors (R2-5).
+  // used in the Acme-scoped test throws instanceof-compatible errors (R2-5).
   // Only the verify primitives are mocked; error identity stays real.
   return {
     ...actual,
@@ -21,7 +21,7 @@ import { mcpAuthRoutes, requireMcpAuth, getMcpAuthContext } from '../src/hono.js
 
 const RESOURCE = 'https://mcp.example.com';
 const AS = 'https://auth.sent-tech.ca';
-const IMMO_RESOURCE = 'https://immo.sent-tech.ca/mcp';
+const ACME_RESOURCE = 'https://rs.example.test/mcp';
 
 const buildApp = () => {
   const mcp = createMcpAuth({
@@ -55,20 +55,20 @@ describe('@sentropic/mcp-auth/hono', () => {
 
   it('serves the RFC 9728 §3.1 canonical path + 308 shim for a path-ful resource (root mount)', async () => {
     const mcp = createMcpAuth({
-      resource: 'https://immo.sent-tech.ca/mcp',
+      resource: 'https://rs.example.test/mcp',
       authorizationServers: [AS],
     });
     const app = new Hono();
     app.route('/', mcpAuthRoutes(mcp));
 
-    const canonical = await app.request('https://immo.sent-tech.ca/.well-known/oauth-protected-resource/mcp');
+    const canonical = await app.request('https://rs.example.test/.well-known/oauth-protected-resource/mcp');
     expect(canonical.status).toBe(200);
-    expect((await canonical.json()).resource).toBe('https://immo.sent-tech.ca/mcp');
+    expect((await canonical.json()).resource).toBe('https://rs.example.test/mcp');
 
-    const shim = await app.request('https://immo.sent-tech.ca/mcp/.well-known/oauth-protected-resource');
+    const shim = await app.request('https://rs.example.test/mcp/.well-known/oauth-protected-resource');
     expect(shim.status).toBe(308);
     expect(shim.headers.get('location')).toBe(
-      'https://immo.sent-tech.ca/.well-known/oauth-protected-resource/mcp',
+      'https://rs.example.test/.well-known/oauth-protected-resource/mcp',
     );
   });
 
@@ -139,20 +139,20 @@ describe('@sentropic/mcp-auth/hono', () => {
     expect(res.headers.get('WWW-Authenticate')).toContain('error="insufficient_scope"');
   });
 
-  it('guards an Immo-scoped route with a real signed token', async () => {
+  it('guards an Acme-scoped route with a real signed token', async () => {
     const actual = await vi.importActual<typeof import('@sentropic/oauth-verify')>(
       '@sentropic/oauth-verify',
     );
     vi.mocked(verifyAccessToken).mockImplementation(actual.verifyAccessToken);
     const { privateKey, publicKey } = await generateKeyPair('EdDSA');
-    const publicJwk = { ...(await exportJWK(publicKey)), alg: 'EdDSA', kid: 'immo-hono-1', use: 'sig' };
+    const publicJwk = { ...(await exportJWK(publicKey)), alg: 'EdDSA', kid: 'acme-hono-1', use: 'sig' };
     const mcp = createMcpAuth({
-      resource: IMMO_RESOURCE,
+      resource: ACME_RESOURCE,
       authorizationServers: [AS],
-      scopesSupported: ['immo:read', 'immo:search', 'immo:documents:read'],
+      scopesSupported: ['acme:read', 'acme:search', 'acme:documents:read'],
       keySource: fromJwksPort({
         async findKeyByKid(kid: string) {
-          return kid === 'immo-hono-1' ? { alg: 'EdDSA', publicJwk } : null;
+          return kid === 'acme-hono-1' ? { alg: 'EdDSA', publicJwk } : null;
         },
         async getActiveKey() {
           return { alg: 'EdDSA', publicJwk };
@@ -161,19 +161,19 @@ describe('@sentropic/mcp-auth/hono', () => {
     });
     const app = new Hono();
     app.route('/', mcpAuthRoutes(mcp));
-    app.use('/mcp/*', requireMcpAuth(mcp, { requiredScopes: ['immo:read'] }));
+    app.use('/mcp/*', requireMcpAuth(mcp, { requiredScopes: ['acme:read'] }));
     app.post('/mcp/invoke', (c) => {
       const auth = getMcpAuthContext(c);
       return c.json({ ok: true, sub: auth.sub });
     });
     const sign = (scope: string) => {
       const nowSec = Math.floor(Date.now() / 1000);
-      return new SignJWT({ client_id: 'immo-mcp', scope })
-        .setProtectedHeader({ alg: 'EdDSA', kid: 'immo-hono-1' })
+      return new SignJWT({ client_id: 'acme-mcp', scope })
+        .setProtectedHeader({ alg: 'EdDSA', kid: 'acme-hono-1' })
         .setIssuedAt(nowSec)
         .setIssuer(AS)
-        .setAudience(IMMO_RESOURCE)
-        .setSubject('immo-user-1')
+        .setAudience(ACME_RESOURCE)
+        .setSubject('acme-user-1')
         .setExpirationTime(nowSec + 600)
         .sign(privateKey);
     };
@@ -181,7 +181,7 @@ describe('@sentropic/mcp-auth/hono', () => {
     const anonymous = await app.request('/mcp/invoke', { method: 'POST' });
     expect(anonymous.status).toBe(401);
 
-    const searchToken = await sign('immo:search');
+    const searchToken = await sign('acme:search');
     const denied = await app.request('/mcp/invoke', {
       method: 'POST',
       headers: { authorization: `Bearer ${searchToken}` },
@@ -189,12 +189,12 @@ describe('@sentropic/mcp-auth/hono', () => {
     expect(denied.status).toBe(403);
     expect(denied.headers.get('WWW-Authenticate')).toContain('error="insufficient_scope"');
 
-    const readToken = await sign('immo:read');
+    const readToken = await sign('acme:read');
     const allowed = await app.request('/mcp/invoke', {
       method: 'POST',
       headers: { authorization: `Bearer ${readToken}` },
     });
     expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toEqual({ ok: true, sub: 'immo-user-1' });
+    expect(await allowed.json()).toEqual({ ok: true, sub: 'acme-user-1' });
   });
 });
