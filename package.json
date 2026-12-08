@@ -39,6 +39,7 @@
     "vitest@4.1.0": "4.1.12",
     "@sentropic/engram@0.28.0": {
       "officeparser": "8.2.0"
-    }
+    },
+    "unzipper": "0.12.4"
   }
 }
