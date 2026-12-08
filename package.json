@@ -37,7 +37,7 @@
     "postcss-selector-parser": "^7.1.7",
     "cross-spawn@>=7 <7.1.2": "7.1.2",
     "vitest@4.1.0": "4.1.12",
-    "@sentropic/engram@0.28.0": {
+    "@sentropic/engram@0.29.1": {
       "officeparser": "8.2.0"
     },
     "unzipper": "0.12.4"

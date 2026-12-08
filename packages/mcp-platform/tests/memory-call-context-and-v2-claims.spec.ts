@@ -7,6 +7,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { expect, it, vi } from 'vitest';
+import { validateBinding } from '../src/memory/context-validation.js';
 import { MEMORY_TOOLS, MemoryTrustedContextError, projectMemoryContext, validateMemoryProjection } from '../src/memory/index.js';
 import { registerMcpWireTools, type McpWireRunner } from '../src/transport/bridge.js';
 import { compileMcpToolSchemas } from '../src/transport/tool-schemas.js';
@@ -213,4 +214,21 @@ it('the requiredClaims of the six tools are unchanged, no tool requires h2a_cont
     expect(projection).toStrictEqual(expected);
     expect(validateMemoryProjection(projection)).toEqual([]);
   }
+});
+
+it('compares the verified mandate fields by exact equality, so an NFC mandated scope is never normalized', () => {
+  const claimed = ['sub', 'tid', mandateClaim];
+  const binding = v2Host(claimed, structuredClone(mandate)).memory!.binding;
+  const { now } = v2Host(claimed).memory!;
+  expect(validateBinding(binding, binding.active_generation, binding.policy_epoch, now, true).failures).toEqual([]);
+
+  // The binding's scope_ref is `scope-1`: an NFD respelling of the mandate scope is the same text to a
+  // reader and different bytes to the exact-equality check, so the mandate no longer matches its binding.
+  const accentedScope = 'scope-1é';
+  const nfd = { ...mandate, scope: accentedScope.normalize('NFD') };
+  expect(nfd.scope).not.toBe(accentedScope);
+  const refused = v2Host(claimed, nfd, nfd);
+  expect(() => projectMemoryContext(refused, 'purpose-1')).toThrow(MemoryTrustedContextError);
+  expect(validateBinding(refused.memory!.binding, binding.active_generation, binding.policy_epoch, now, true).failures)
+    .toContain('binding.h2a_mandate: invalid claim or mandate');
 });
