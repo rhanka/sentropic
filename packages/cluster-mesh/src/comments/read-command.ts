@@ -19,8 +19,9 @@ import { commentsPgValue } from './postgres-records.js';
 import { canonicalRecordKey } from './storage-schema.js';
 import type { CommandCapability, ResourceRef } from '@sentropic/comments';
 import { assertCommentsReadAudience } from './read-audience.js';
-import { commentsPgQuery } from './postgres-queries.js';
+import { commentsPgQuery, COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES } from './postgres-queries.js';
 import { retainedHead } from './lifecycle-io.js';
+import { listThreadOrder } from './thread-order.js';
 export interface CommentsReadRequest {
   readonly scope: CanonicalStoreScope;
   readonly selection: CanonicalReadSelection;
@@ -62,6 +63,9 @@ export interface CommentsListByResourceRequest {
 /** Shared archive state of one listed object; personal archives never show here. */
 export interface CommentsListedState {
   readonly archived: boolean;
+  readonly author?: string;
+  readonly createdAt?: number;
+  readonly editedAt?: number | null;
 }
 export interface CommentsListingPage {
   readonly records: readonly CanonicalChainRecord[];
@@ -135,7 +139,7 @@ export const executeCommentsListByResource = async (
   const { limit, cursor } = listingBounds(request.page);
   const result = await commentsPgQuery('by-resource')(
     { resource: request.resource },
-    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
+    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES },
   );
   const listed = await readListedChains(options, context, result.records as readonly ListedHeader[]);
   context.replayed();
@@ -162,13 +166,22 @@ export const executeCommentsListThreadComments = async (
   }
   await authorizeComments(options, context, 'read', await readCommentsAuthorityTargets(context, selection, metadata.head));
   const { limit, cursor } = listingBounds(request.page);
-  const result = await commentsPgQuery('by-thread')(
-    { threadId: request.threadId },
-    { ...context, currentRoot: context.root, cursor, limit, maxEncodedBytes: 1048576 },
+  const order = await listThreadOrder(context, request.threadId, limit, cursor);
+  const listed = await readListedChains(
+    options,
+    context,
+    order.entries.map((e) => ({ chainId: e.chainId, selection: e.selection, availability: e.availability })),
   );
-  const listed = await readListedChains(options, context, result.records as readonly ListedHeader[]);
+  const byComment = new Map(order.entries.map((e) => [e.commentId, e]));
+  const states = listed.states.map((state, i) => {
+    const rec = listed.records[i] as { kind?: string; commentId?: string };
+    if (rec?.kind !== 'comment-revision' || typeof rec.commentId !== 'string') return state;
+    const ent = byComment.get(rec.commentId);
+    if (!ent) return state;
+    return { ...state, author: ent.author, createdAt: ent.createdAt, editedAt: ent.editedAt };
+  });
   context.replayed();
-  return { ...listed, nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null };
+  return { records: listed.records, states, nextCursor: order.nextCursor };
 };
 export const executeCommentsRead = async (
   options: CommentsServiceOptions,
