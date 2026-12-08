@@ -139,6 +139,18 @@ export interface ReplicaSyncResult {
   readonly conflict_subject_ids?: string[];
 }
 
+/**
+ * Exit code for a replica-sync result: 0 when the batch converged (or the
+ * dry-run rolled back), otherwise the documented fail code. Any failed
+ * outcome is non-zero so the initContainer fails the Job even if phase 2
+ * ever tolerated the state.
+ */
+export function exitCodeForResult(result: ReplicaSyncResult): number {
+  if (result.outcome !== 'failed') return 0;
+  if (result.code === 'identity_sync_invalid') return EXIT.identity_sync_invalid;
+  return EXIT.identity_sync_conflict;
+}
+
 export async function runReplicaSync(options: {
   readonly relayDir?: string;
   readonly commit?: boolean;
@@ -204,8 +216,10 @@ async function main(): Promise<void> {
     try {
       await writeFile('/dev/termination-log', `${JSON.stringify(termination)}\n`);
     } catch { /* no termination log outside a Job container */ }
-    // A failed batch is a business outcome, not an infra failure: exit 0 and let
-    // the job shell report the code (with conflict ids) in the merged log.
+    // A failed batch must fail the Job: the initContainer propagates this exit
+    // code, so the Job ends Failed even if phase 2 ever tolerated the state.
+    // The termination JSON (with conflict ids) is still written above for the watch.
+    if (result.outcome === 'failed') process.exitCode = exitCodeForResult(result);
   } catch (error) {
     if (error instanceof RunnerFailure) {
       console.error(error.message);
