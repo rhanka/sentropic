@@ -352,6 +352,14 @@ snap_space_date=${snap_space_base%%T*}; snap_space_rest=${snap_space_base#*T}
 printf '%s %s,8,18,1,4\n' "$snap_space_date" "$snap_space_rest" > snapshot.csv
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
 reject_wrapper invalid_timestamp
+# Calendar/fraction strictness: BusyBox normalizes day and second overflow
+# instead of rejecting it, and fractions are exactly .sss or absent.
+snap_sec60=${snap_base%??}60Z
+for bad_ts in '2023-02-29T00:00:00.000Z' '2026-02-30T00:00:00.000Z' '2026-04-31T00:00:00Z' "$snap_sec60" "$snap_base" "${snap_base}.1Z" "${snap_base}.123456Z" '$(id)'; do
+  printf '%s,8,18,1,4\n' "$bad_ts" > snapshot.csv
+  sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
+  reject_wrapper invalid_timestamp
+done
 mv snapshot.original snapshot.csv
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
 for code in empty_export sql_error; do

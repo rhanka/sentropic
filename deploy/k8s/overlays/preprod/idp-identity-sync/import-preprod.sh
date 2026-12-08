@@ -61,15 +61,17 @@ case "$snap_ts" in
   [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
     snap_date=${snap_ts%%T*}; snap_rest=${snap_ts#*T}; snap_time=${snap_rest%Z}
     snap_norm="$snap_date $snap_time" ;;
-  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].*Z)
-    snap_frac=${snap_ts#*.}; snap_frac=${snap_frac%Z}
-    case "$snap_frac" in ''|*[!0-9]*) fail invalid_timestamp ;; esac
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z)
     snap_notrail=${snap_ts%Z}; snap_notrail=${snap_notrail%%.*}
     snap_date=${snap_notrail%%T*}; snap_notrail_rest=${snap_notrail#*T}
     snap_norm="$snap_date $snap_notrail_rest" ;;
   *) fail invalid_timestamp ;;
 esac
 snapshot_epoch=$(date -u -d "$snap_norm" +%s 2>/work/date.log) || fail invalid_timestamp
+# BusyBox date -d normalizes overflowing calendar values (2023-02-29,
+# 2026-02-30, second 60) with exit 0 instead of rejecting them: require the
+# epoch to round-trip to the normalized input, else fail invalid_timestamp.
+[ "$(date -u -d "@$snapshot_epoch" +'%Y-%m-%d %H:%M:%S' 2>/dev/null)" = "$snap_norm" ] || fail invalid_timestamp
 age=$(( $(date -u +%s) - snapshot_epoch ))
 [ "$age" -ge 0 ] && [ "$age" -le "$MAX_SNAPSHOT_AGE_S" ] || fail stale_snapshot
 # SQL errors can contain row values: never forward raw stderr or unfiltered rows.

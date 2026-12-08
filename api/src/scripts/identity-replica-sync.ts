@@ -62,6 +62,26 @@ class DryRunRollback extends Error {
 
 const fail = (code: FailCode, detail?: string): never => { throw new RunnerFailure(code, detail); };
 
+const SNAPSHOT_EXPORTED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
+
+/**
+ * Strict canonical exported_at check: exactly the Date.toISOString shape (no
+ * fraction or exactly .sss), and the calendar values must be real. Date.parse
+ * normalizes overflowing values (2023-02-29, second 60) instead of rejecting
+ * them, so the epoch must round-trip to the stated instant (normalized to
+ * .000Z when the fraction is absent). Failures use the existing
+ * invalid_manifest path, like an unparseable timestamp today.
+ */
+export function parseSnapshotExportedAt(exportedAt: string): number {
+  if (!SNAPSHOT_EXPORTED_AT.test(exportedAt)) fail('invalid_manifest', 'snapshot exported_at must be ISO-8601 UTC');
+  const canonical = exportedAt.length === 20 ? `${exportedAt.slice(0, 19)}.000Z` : exportedAt;
+  const epoch = Date.parse(canonical);
+  if (Number.isNaN(epoch) || new Date(epoch).toISOString() !== canonical) {
+    fail('invalid_manifest', 'snapshot exported_at unparseable');
+  }
+  return epoch;
+}
+
 const countDataRows = (text: string, path: string): number => {
   const lines = text.split('\n').filter((line) => line.trim() !== '');
   if (lines.length === 0) fail('invalid_manifest', `empty relay file ${path}`);
@@ -105,8 +125,7 @@ async function readRelay(relayDir: string, maxSnapshotAgeS: number): Promise<{
   for (const [label, value] of [['accounts', accounts], ['credentials', credentials], ['consents', consents], ['clients', clients]] as const) {
     if (!/^\d+$/.test(value ?? '')) fail('manifest_mismatch', `snapshot ${label} not a count`);
   }
-  const epoch = Date.parse(exportedAt!);
-  if (Number.isNaN(epoch)) fail('invalid_manifest', 'snapshot exported_at unparseable');
+  const epoch = parseSnapshotExportedAt(exportedAt!);
   const ageS = (Date.now() - epoch) / 1000;
   if (ageS < 0 || ageS > maxSnapshotAgeS) fail('stale_snapshot', `age ${Math.round(ageS)}s`);
   if (accounts === '0') fail('empty_export', 'zero accounts');
