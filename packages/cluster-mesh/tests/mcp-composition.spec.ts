@@ -30,14 +30,14 @@ const kernelModules = (): ClusterMeshModules =>
 
 const MANIFEST = {
   appId: 'probe-app',
-  providerId: 'immo',
+  providerId: 'acme',
   version: '0.0.0',
-  displayName: 'Probe immo',
+  displayName: 'Probe Acme',
   resources: [],
   tools: [
     {
       kind: 'tool',
-      name: 'immo_search',
+      name: 'acme_search',
       description: 'Synthetic.',
       requiredScopes: ['probe:use'],
       requiredClaims: [],
@@ -81,20 +81,20 @@ async function compiledRegistry() {
     adapter: { appId: 'probe-app', connectorId: 'probe' },
     parameterSchema: { properties: {}, required: [] },
     handlers: {
-      'immo_search-handler': {
-        handlerId: 'immo_search-handler',
-        capabilityRef: 'immo_search',
+      'acme_search-handler': {
+        handlerId: 'acme_search-handler',
+        capabilityRef: 'acme_search',
         configSchema: LIMIT_SCHEMA,
       },
     },
     requiredPorts: [],
     provenance: { approvalRef: 'a', revision: 'r', manifestDigest: 'm', reviewedBy: ['probe-owner'] },
-    toolValues: { immo_search: { handlerId: 'immo_search-handler', values: { limit: 20 } } },
+    toolValues: { acme_search: { handlerId: 'acme_search-handler', values: { limit: 20 } } },
   } as never);
-  facade.select(['immo']);
+  facade.select(['acme']);
   const compiled = await facade.compile({
     bindings: {},
-    compatibility: { immo: { manifestDigest: computeManifestDigest(MANIFEST) } },
+    compatibility: { acme: { manifestDigest: computeManifestDigest(MANIFEST) } },
   });
   if (!compiled.ok) throw new Error('fixture must compile');
   return compiled.registry;
@@ -187,7 +187,7 @@ describe('mesh mcp composition', () => {
     let effects = 0;
     const module = await createMcpNamespaceModule(kernelModules(), {
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', description: 'Synthetic', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', description: 'Synthetic', schema: SCHEMA }],
       runner: {
         run: async (_tool, args, identity) => {
           seen.push(identity);
@@ -220,7 +220,7 @@ describe('mesh mcp composition', () => {
         jsonrpc: '2.0',
         id: 'call-1',
         method: 'tools/call',
-        params: { name: 'immo_search', arguments: { surface: 80 } },
+        params: { name: 'acme_search', arguments: { surface: 80 } },
       }, forged),
     );
     expect(called).toMatchObject({
@@ -234,7 +234,7 @@ describe('mesh mcp composition', () => {
     let effects = 0;
     const module = await createMcpNamespaceModule(kernelModules(), {
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', schema: SCHEMA }],
       runner: {
         run: async () => {
           effects += 1;
@@ -262,7 +262,7 @@ describe('mesh mcp composition', () => {
     let effects = 0;
     const module = await createMcpNamespaceModule(kernelModules(), {
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', schema: SCHEMA }],
       runner: {
         run: async () => {
           effects += 1;
@@ -288,7 +288,7 @@ describe('mesh mcp composition', () => {
         jsonrpc: '2.0',
         id: 'call-1',
         method: 'tools/call',
-        params: { name: 'immo_search', arguments: { surface: 80 } },
+        params: { name: 'acme_search', arguments: { surface: 80 } },
       }, forged),
     );
     expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'insufficient_scope' } } });
@@ -299,7 +299,7 @@ describe('mesh mcp composition', () => {
     let effects = 0;
     const module = await createMcpNamespaceModule(kernelModules(), {
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', schema: SCHEMA }],
       runner: {
         run: async () => {
           effects += 1;
@@ -319,7 +319,7 @@ describe('mesh mcp composition', () => {
         jsonrpc: '2.0',
         id: 'call-1',
         method: 'tools/call',
-        params: { name: 'immo_search', arguments: { surface: 80 } },
+        params: { name: 'acme_search', arguments: { surface: 80 } },
       }),
     );
     expect(called).toMatchObject({ result: { isError: true } });
@@ -330,7 +330,7 @@ describe('mesh mcp composition', () => {
     let effects = 0;
     const module = await createMcpNamespaceModule(kernelModules(), {
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', schema: SCHEMA }],
       runner: {
         run: async () => {
           effects += 1;
@@ -352,7 +352,7 @@ describe('mesh mcp composition', () => {
     const response = await router.request('/invoke', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ connectorId: 'mesh', capabilityRef: 'immo_search', input: {} }),
+      body: JSON.stringify({ connectorId: 'mesh', capabilityRef: 'acme_search', input: {} }),
     });
     expect(await response.json()).toMatchObject({ error: { code: 'insufficient_scope' } });
     expect(effects).toBe(0);
@@ -367,7 +367,7 @@ describe('mesh mcp composition', () => {
     };
     const module = await createMcpNamespaceModule(kernelModules(), {
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', schema: SCHEMA }],
       runner: {
         run: async () => {
           effects += 1;
@@ -393,7 +393,7 @@ describe('mesh mcp composition', () => {
     const response = await router.request('/invoke', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ connectorId: 'mesh', capabilityRef: 'immo_search', input: {} }),
+      body: JSON.stringify({ connectorId: 'mesh', capabilityRef: 'acme_search', input: {} }),
     });
     expect(response.status).toBe(200);
     expect(effects).toBe(1);
