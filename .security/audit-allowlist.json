@@ -1,9 +1,4 @@
 {
   "_comment": "Machine-readable allowlist for .security/audit-gate.mjs (the exception-aware npm-audit gate used in api/Dockerfile + ui/Dockerfile). Each entry allows ONE GHSA to not fail the HIGH/CRITICAL gate until review_due. Human record + full justification: .security/vulnerability-register.yaml. Keep the two in sync.",
-  "allow": [
-    {
-      "ghsa": "GHSA-2756-j7rr-9464",
-      "review_due": "2027-01-13"
-    }
-  ]
+  "allow": []
 }
