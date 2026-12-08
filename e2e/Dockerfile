@@ -40,8 +40,8 @@ COPY global.setup.ts ./
 # Security: pin libfontenc 1.1.10-r0 (CVE-2026-109908) and libxml2 2.13.9-r5
 # (CVE-2026-11979, CVE-2026-86138, CVE-2026-86139, CVE-2026-86140, CVE-2026-86142,
 # CVE-2026-86143, CVE-2026-86144) — fixes HIGH findings in Alpine v3.24.
-# libcrypto3/libssl3 3.5.10-r0 and chromium/chromium-headless-shell 158.0.8127.36-r0
-# replace removed 3.5.9-r0 / 156.0.8078.79-r0 pins in Alpine v3.24.
+# libcrypto3/libssl3 3.5.10-r0 and chromium/chromium-headless-shell 158.0.8127.107-r0
+# replace removed 3.5.9-r0 / 156.0.8078.79-r0 / 158.0.8127.36-r0 pins in Alpine v3.24.
 # 3.5.10-r0 fixes HIGH CVE-2026-107494 / CVE-2026-124709 and satisfies the
 # busybox 1.37.0-r32 dependency below (built against patched OpenSSL).
 # Security: pin busybox 1.37.0-r32 — fixes HIGH CVE-2026-140044
@@ -55,8 +55,8 @@ COPY global.setup.ts ./
 # Security: pin sqlite-libs 3.54.1-r0 — fixes HIGH CVE-2026-119373, -119374
 # and -119379 (FTS5 and session changeset parsing; FixedVersion 3.54.1-r0).
 RUN npm ci --legacy-peer-deps --ignore-scripts && \
-    apk add --no-cache musl=1.2.6-r3 musl-utils=1.2.6-r3 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 chromium=158.0.8127.36-r0 \
-      chromium-headless-shell=158.0.8127.36-r0 ffmpeg=8.1.4-r0 libexpat=2.11.0-r0 zlib=1.4-r0 libxslt=1.1.43-r4 \
+    apk add --no-cache musl=1.2.6-r3 musl-utils=1.2.6-r3 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 chromium=158.0.8127.107-r0 \
+      chromium-headless-shell=158.0.8127.107-r0 ffmpeg=8.1.4-r0 libexpat=2.11.0-r0 zlib=1.4-r0 libxslt=1.1.43-r4 \
       libfontenc=1.1.10-r0 libxml2=2.13.9-r5 busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
       sqlite-libs=3.54.1-r0 && \
     node -e 'const fs=require("node:fs"),path=require("node:path"); const {registry}=require("playwright-core/lib/coreBundle").registry; for(const [name,binary] of [["chromium","/usr/bin/chromium"],["chromium-headless-shell","/usr/bin/chromium-headless-shell"],["ffmpeg","/usr/bin/ffmpeg"]]){const executable=registry.findExecutable(name).executablePath(); fs.mkdirSync(path.dirname(executable),{recursive:true}); fs.symlinkSync(binary,executable); console.log(name,executable,"->",binary);}' && \
