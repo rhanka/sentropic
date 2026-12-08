@@ -26,6 +26,8 @@ export const JOSE_RANGE = '^5.10.0';
 export const AUTH_HONO_RANGE = '>=0.15.0 <0.20.0';
 export const COMMENTS_RANGE = '^0.3.0 || ^0.4.0';
 export const NOTIFICATIONS_RANGE = '>=0.21.0 <0.28.0';
+/** The /memory namespace module is delivered by this release itself (6A-S1c). */
+export const MEMORY_MODULE_RANGE = '>=0.29.6';
 
 export interface PeerRequirement {
   readonly packageName: string;
@@ -117,6 +119,13 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     subpath: './memory-substrate', range: ENGRAM_MEMORY_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['openModuleStorageCanonicalMemoryStoreV1', 'createMemoryPortV2'],
   },
+  // Graduated from GATED_OWNERS in 6A-S1c: the R12 /memory access port and its
+  // Point 6A write gate ship as the ./memory leaf of this package.
+  memory: {
+    id: 'memory', owner: 'memory', packageName: '@sentropic/cluster-mesh', subpath: './memory',
+    range: MEMORY_MODULE_RANGE, meshCoherence: false, authPeers: [],
+    requiredMembers: ['createMemoryAccessPort', 'guardTrackControlledWrite'], namespace: '/memory',
+  },
   comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.30.0',
     requiredMembers: ['createCommentsModule', 'createCommentsPostgresStorage'], namespace: '/comments', meshCoherence: false,
     authPeers: [{ packageName: '@sentropic/comments', subpath: '.', range: COMMENTS_RANGE, requiredMembers: ['createAnnotationRevision', 'validateCapacityDescriptor', 'hashRecord'] }] },
@@ -142,7 +151,6 @@ const GATED_OWNERS: Readonly<Record<ClusterMeshGatedModuleId, { owner: string; n
   flow: { owner: 'flow', namespace: '/workflows' },
   'connector-host': { owner: 'connector-host', namespace: '/connectors' },
   harness: { owner: 'harness' },
-  memory: { owner: 'memory', namespace: '/memory' },
   'track-http': { owner: 'track', namespace: '/track' },
   'mcp-broker': { owner: 'mcp-broker' },
   'mcp-connectors': { owner: 'mcp-connector-*' },
