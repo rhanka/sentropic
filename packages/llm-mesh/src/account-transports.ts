@@ -37,6 +37,11 @@ export interface AccountTransportAccount {
   enrollmentCompletedAt?: string;
   /** Classified last outcome note; never a secret. Mirrors API last_error. */
   lastError?: string | null;
+  /**
+   * Provider-asked retry delay (ms) of the last rate_limited outcome, or null
+   * when the provider gave none. Classified outcome note; never a secret.
+   */
+  lastRateLimitRetryAfterMs?: number | null;
 }
 
 export interface AccountTransportAcquireInput {
@@ -478,10 +483,17 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         return;
       }
       account.status = 'reauth_required';
+      account.lastRateLimitRetryAfterMs = undefined;
       return;
     }
 
     if (outcome.status === 'rate_limited') {
+      // Remember whether the provider asked for a specific retry delay so a
+      // route diagnostic can carry it; the cooldown itself still falls back
+      // to DEFAULT_COOLDOWN_MS when the provider gave none.
+      account.lastRateLimitRetryAfterMs = typeof outcome.retryAfterMs === 'number' && outcome.retryAfterMs > 0
+        ? outcome.retryAfterMs
+        : null;
       account.status = 'cooldown';
       const retryMs = typeof outcome.retryAfterMs === 'number' && outcome.retryAfterMs > 0
         ? outcome.retryAfterMs

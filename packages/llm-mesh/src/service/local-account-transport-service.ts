@@ -1252,12 +1252,42 @@ export class LocalAccountTransportService {
       });
     }
     for (const account of this.accountsMap.values()) {
+      if (account.ownerScopeRef !== subject.ownerScopeRef) {
+        continue;
+      }
       // A credential is reauth-required when its status has already flipped
       // (a refresh failed) or when it is expired with no refresh token to
       // mint a fresh access token silently — otherwise expiry dies silently
       // as no-eligible-account.
-      if (account.ownerScopeRef !== subject.ownerScopeRef
-        || !this.requiresReauth(account)) {
+      if (!this.requiresReauth(account)) {
+        // A provider quota/rate-limit refusal (HTTP 429 / RESOURCE_EXHAUSTED)
+        // only cools the account down; the credential itself is still valid,
+        // so the diagnostic is the rate-limit code — never reauth-required —
+        // carrying the provider-asked retry delay when known.
+        const cooldownUntilMs = account.cooldownUntil instanceof Date
+          ? account.cooldownUntil.getTime()
+          : typeof account.cooldownUntil === 'string' && account.cooldownUntil
+            ? Date.parse(account.cooldownUntil)
+            : Number.NaN;
+        if (account.status !== 'cooldown'
+          || !Number.isFinite(cooldownUntilMs)
+          || cooldownUntilMs <= this.nowMs()) {
+          continue;
+        }
+        const transport = account.transportProviderId;
+        const retryAfterMs = typeof account.lastRateLimitRetryAfterMs === 'number'
+          && account.lastRateLimitRetryAfterMs > 0
+          ? account.lastRateLimitRetryAfterMs
+          : undefined;
+        const retryAfter = retryAfterMs !== undefined ? Math.ceil(retryAfterMs / 1_000) : undefined;
+        diagnostics.push({
+          code: 'rate-limited',
+          transportProviderId: transport,
+          message: retryAfter !== undefined
+            ? `${transport} provider quota or rate limit exceeded; retry after ${retryAfter}s`
+            : `${transport} provider quota or rate limit exceeded; retry later`,
+          ...(retryAfterMs !== undefined ? { retryAfterMs, retryAfter } : {}),
+        });
         continue;
       }
       const transport = account.transportProviderId;
