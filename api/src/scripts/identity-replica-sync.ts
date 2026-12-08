@@ -62,6 +62,26 @@ class DryRunRollback extends Error {
 
 const fail = (code: FailCode, detail?: string): never => { throw new RunnerFailure(code, detail); };
 
+const SNAPSHOT_EXPORTED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
+
+/**
+ * Strict canonical exported_at check: exactly the Date.toISOString shape (no
+ * fraction or exactly .sss), and the calendar values must be real. Date.parse
+ * normalizes overflowing values (2023-02-29, second 60) instead of rejecting
+ * them, so the epoch must round-trip to the stated instant (normalized to
+ * .000Z when the fraction is absent). Failures use the existing
+ * invalid_manifest path, like an unparseable timestamp today.
+ */
+export function parseSnapshotExportedAt(exportedAt: string): number {
+  if (!SNAPSHOT_EXPORTED_AT.test(exportedAt)) fail('invalid_manifest', 'snapshot exported_at must be ISO-8601 UTC');
+  const canonical = exportedAt.length === 20 ? `${exportedAt.slice(0, 19)}.000Z` : exportedAt;
+  const epoch = Date.parse(canonical);
+  if (Number.isNaN(epoch) || new Date(epoch).toISOString() !== canonical) {
+    fail('invalid_manifest', 'snapshot exported_at unparseable');
+  }
+  return epoch;
+}
+
 const countDataRows = (text: string, path: string): number => {
   const lines = text.split('\n').filter((line) => line.trim() !== '');
   if (lines.length === 0) fail('invalid_manifest', `empty relay file ${path}`);
@@ -105,8 +125,7 @@ async function readRelay(relayDir: string, maxSnapshotAgeS: number): Promise<{
   for (const [label, value] of [['accounts', accounts], ['credentials', credentials], ['consents', consents], ['clients', clients]] as const) {
     if (!/^\d+$/.test(value ?? '')) fail('manifest_mismatch', `snapshot ${label} not a count`);
   }
-  const epoch = Date.parse(exportedAt!);
-  if (Number.isNaN(epoch)) fail('invalid_manifest', 'snapshot exported_at unparseable');
+  const epoch = parseSnapshotExportedAt(exportedAt!);
   const ageS = (Date.now() - epoch) / 1000;
   if (ageS < 0 || ageS > maxSnapshotAgeS) fail('stale_snapshot', `age ${Math.round(ageS)}s`);
   if (accounts === '0') fail('empty_export', 'zero accounts');
@@ -137,6 +156,18 @@ export interface ReplicaSyncResult {
   readonly code?: string;
   readonly counts: Record<string, number>;
   readonly conflict_subject_ids?: string[];
+}
+
+/**
+ * Exit code for a replica-sync result: 0 when the batch converged (or the
+ * dry-run rolled back), otherwise the documented fail code. Any failed
+ * outcome is non-zero so the initContainer fails the Job even if phase 2
+ * ever tolerated the state.
+ */
+export function exitCodeForResult(result: ReplicaSyncResult): number {
+  if (result.outcome !== 'failed') return 0;
+  if (result.code === 'identity_sync_invalid') return EXIT.identity_sync_invalid;
+  return EXIT.identity_sync_conflict;
 }
 
 export async function runReplicaSync(options: {
@@ -204,8 +235,10 @@ async function main(): Promise<void> {
     try {
       await writeFile('/dev/termination-log', `${JSON.stringify(termination)}\n`);
     } catch { /* no termination log outside a Job container */ }
-    // A failed batch is a business outcome, not an infra failure: exit 0 and let
-    // the job shell report the code (with conflict ids) in the merged log.
+    // A failed batch must fail the Job: the initContainer propagates this exit
+    // code, so the Job ends Failed even if phase 2 ever tolerated the state.
+    // The termination JSON (with conflict ids) is still written above for the watch.
+    if (result.outcome === 'failed') process.exitCode = exitCodeForResult(result);
   } catch (error) {
     if (error instanceof RunnerFailure) {
       console.error(error.message);

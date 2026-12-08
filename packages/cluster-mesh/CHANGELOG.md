@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.30.0
+
+- `listThreadComments` now orders comments by `(createdAt, commentId)` where
+  `createdAt` is the comment's first revision `provenance.registration.registeredAt`,
+  tie broken by `commentId` in C collation. Previously it returned chain-key
+  (SHA-256) order, which is not chronological.
+- Thread listing pagination cursor now encodes that `(createdAt, commentId)` key
+  as a base64url JSON `{ v: 1, createdAt, commentId }` token. Old chain-key
+  cursors are refused with the existing `invalid comments query continuation`
+  error; callers must restart the listing from the beginning.
+- Thread listing `states` now carry optional `author` (first revision
+  `principal`), `createdAt` (first revision `registeredAt`), and `editedAt`
+  (head `registeredAt` when revision > 1, else `null`). `by-resource` and
+  `retained-headers` unchanged.
+
+
 ## 0.29.6
 
 - Identity replica sync: a consent whose id, tenant, user and client match the

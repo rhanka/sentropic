@@ -4,7 +4,9 @@ import { StorageCapacityExceededError } from '../storage/errors.js';
 import { quotePgIdentifier, type PgQueryContext, type PgRegisteredQuery } from '../storage/postgres/protocol.js';
 import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/codec.js';
 import { chainIdentity, commentsResourceKey, invalid, sameScope } from './storage-schema.js';
-const mapValue = async <T,>(context: PgQueryContext, kind: string, id: string): Promise<T | null> => {
+export const COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES = 1048576;
+export type AvailabilityContext = Pick<PgQueryContext, 'layout' | 'session' | 'currentRoot'>;
+export const mapValue = async <T,>(context: AvailabilityContext, kind: string, id: string): Promise<T | null> => {
   const schema = quotePgIdentifier(context.layout.dataSchema);
   const value = (
     await context.session.execute({
@@ -14,7 +16,7 @@ const mapValue = async <T,>(context: PgQueryContext, kind: string, id: string): 
   ).rows[0]?.value;
   return value === null ? null : decodePgJson<T>(decodePgUtf8(value));
 };
-const available = async (context: PgQueryContext, target: string, seen = new Set<string>()): Promise<boolean> => {
+export const available = async (context: AvailabilityContext, target: string, seen = new Set<string>()): Promise<boolean> => {
   if (seen.has(target) || seen.size >= 128) return false;
   seen.add(target);
   if ((await mapValue(context, 'barrier', target)) || (await mapValue(context, 'disposed', target))) return false;
