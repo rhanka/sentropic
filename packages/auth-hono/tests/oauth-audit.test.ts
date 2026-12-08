@@ -1,15 +1,28 @@
 import { describe, expect, it } from 'vitest';
+import { Hono } from 'hono';
 
-import { createOAuthAuditCapture, TOKEN_EXCHANGE_GRANT_TYPE, type OAuthAuditEvent } from '../src/index.js';
+import {
+  createOAuthAuditCapture,
+  createOAuthAuditMiddleware,
+  TOKEN_EXCHANGE_GRANT_TYPE,
+  TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE,
+  type OAuthAuditEvent,
+} from '../src/index.js';
 import { authorizePath, createOauthClient, createOauthPorts, createOauthRouterForTest } from './__fixtures__/oauth-fixtures.js';
 import {
   basicAuth,
+  formBody,
   oauthRedirectUri,
   oauthVerifier,
   saveOAuthCode,
   tokenRequest,
 } from './__fixtures__/oauth-flow-fixtures.js';
-import { mintSubject, RADAR_AUDIENCE, workloadClient } from './__fixtures__/token-exchange-fixtures.js';
+import {
+  mintSubject,
+  publicImmoClient,
+  RADAR_AUDIENCE,
+  workloadClient,
+} from './__fixtures__/token-exchange-fixtures.js';
 import { refreshFixture } from './oauth/refresh-fixtures.js';
 
 const collect = (): { events: OAuthAuditEvent[]; sink: (event: OAuthAuditEvent) => void } => {
@@ -413,5 +426,219 @@ describe('OAuth outcome audit', () => {
     expect(pending).toBeDefined();
     expect(pending).toMatchObject({ endpoint: 'token', error: 'invalid_grant', status: 400 });
     expect(capture.take()).toBeUndefined();
+  });
+
+  it('does not hang on an over-cap chunked body and logs no form-derived fields', async () => {
+    const { ports } = await createOauthPorts();
+    const { events, sink } = collect();
+    const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
+    const pad = 'x'.repeat(20 * 1024);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(`grant_type=authorization_code&code=missing-code&pad=${pad}`),
+        );
+        controller.close();
+      },
+    });
+    const request = new Request('http://localhost/oauth/token', {
+      body: stream,
+      headers: {
+        authorization: basicAuth('example-rp', 'client-secret'),
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      method: 'POST',
+      ...({ duplex: 'half' } as { duplex: 'half' }),
+    });
+
+    // The pre-fix snapshot awaited cancel() on the cloned tee branch, which
+    // hangs while the handler side is unconsumed: fail fast with a clear
+    // message instead of the generic test timeout.
+    const response = await Promise.race([
+      router.request(request),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('over-cap chunked body hung the token endpoint')), 3000);
+      }),
+    ]);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'invalid_grant' });
+    expect(events).toHaveLength(1);
+    // Header-derived identity survives; every form-derived field is absent:
+    // the >16 KiB body skipped the snapshot but the handler still ran.
+    expect(events[0]).toMatchObject({
+      client_id: 'example-rp',
+      endpoint: 'token',
+      error: 'invalid_grant',
+      method: 'POST',
+      scopes: [],
+      status: 400,
+    });
+    expect(events[0]).not.toHaveProperty('grant_type');
+    expect(events[0]).not.toHaveProperty('unknown_scope_count');
+  });
+
+  it('skips the snapshot for an invalid-UTF-8 form body without breaking the handler', async () => {
+    const { ports } = await createOauthPorts();
+    const { events, sink } = collect();
+    const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
+    const prefix = new TextEncoder().encode('grant_type=authorization_code&client_id=example-rp&code=');
+    const bytes = new Uint8Array(prefix.length + 2);
+    bytes.set(prefix);
+    bytes.set([0xff, 0xfe], prefix.length);
+
+    const response = await router.request('/oauth/token', {
+      body: bytes,
+      headers: {
+        authorization: basicAuth('example-rp', 'client-secret'),
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'invalid_grant' });
+    expect(events).toHaveLength(1);
+    // The body is not fatal-decodable, so no form field is logged — but the
+    // Basic identity and the handler outcome still are.
+    expect(events[0]).toMatchObject({
+      client_id: 'example-rp',
+      endpoint: 'token',
+      error: 'invalid_grant',
+      method: 'POST',
+      scopes: [],
+      status: 400,
+    });
+    expect(events[0]).not.toHaveProperty('grant_type');
+  });
+
+  it('emits a 500 line when the handler throws', async () => {
+    const { events, sink } = collect();
+    const throwing = new Hono();
+    throwing.use('/oauth/token', createOAuthAuditMiddleware({ endpoint: 'token', logger: sink }));
+    throwing.post('/oauth/token', () => {
+      throw new Error('handler boom');
+    });
+
+    const response = await throwing.request('/oauth/token', {
+      body: 'grant_type=client_credentials',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(500);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      endpoint: 'token',
+      grant_type: 'client_credentials',
+      method: 'POST',
+      refresh_issued: false,
+      scopes: [],
+      status: 500,
+    });
+  });
+
+  it('emits one line for a revoke success', async () => {
+    const { ports, store } = await createOauthPorts();
+    const { events, sink } = collect();
+    const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
+    await saveOAuthCode(store, 'code-revoke-audit');
+    const issued = (await (await tokenRequest(router, { code: 'code-revoke-audit' })).json()) as {
+      access_token: string;
+    };
+    expect(events).toHaveLength(1);
+    events.length = 0;
+
+    const response = await router.request('/oauth/revoke', {
+      body: formBody({ token: issued.access_token }),
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(200);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      endpoint: 'revoke',
+      method: 'POST',
+      refresh_issued: false,
+      scopes: [],
+      status: 200,
+    });
+    expect(events[0]).not.toHaveProperty('error');
+    expect(events[0]).not.toHaveProperty('client_id');
+  });
+
+  it('emits one line for an introspect success with the server-echoed client', async () => {
+    const { ports, store } = await createOauthPorts();
+    const { events, sink } = collect();
+    const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
+    await saveOAuthCode(store, 'code-introspect-audit');
+    const issued = (await (await tokenRequest(router, { code: 'code-introspect-audit' })).json()) as {
+      access_token: string;
+    };
+    events.length = 0;
+
+    const response = await router.request('/oauth/introspect', {
+      body: formBody({ token: issued.access_token }),
+      headers: {
+        authorization: basicAuth('example-rp', 'client-secret'),
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(200);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      client_id: 'example-rp',
+      endpoint: 'introspect',
+      method: 'POST',
+      refresh_issued: false,
+      scopes: ['email', 'openid', 'profile'],
+      status: 200,
+    });
+    expect(events[0]).not.toHaveProperty('error');
+  });
+
+  it('emits one line for a token-exchange success with the granted scope', async () => {
+    const { ports, store } = await createOauthPorts({
+      clients: [publicImmoClient()],
+      serviceClients: [workloadClient()],
+    });
+    const { events, sink } = collect();
+    const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
+    const subject = await mintSubject(ports, store, {});
+
+    const response = await router.request('/oauth/token', {
+      body: new URLSearchParams({
+        audience: RADAR_AUDIENCE,
+        grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+        scope: 'immo:search',
+        subject_token: subject,
+        subject_token_type: TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE,
+      }).toString(),
+      headers: {
+        authorization: basicAuth('immo-mcp-workload', 'workload-secret'),
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(200);
+    expect(events).toHaveLength(1);
+    // The granted response scope is server-validated, so it is logged as-is;
+    // the immo scope is outside the test router's default request allowlist,
+    // so the requested value still collapses to the unknown count.
+    expect(events[0]).toMatchObject({
+      client_id: 'immo-mcp-workload',
+      endpoint: 'token',
+      grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+      method: 'POST',
+      refresh_issued: false,
+      scopes: ['immo:search'],
+      status: 200,
+      unknown_scope_count: 1,
+    });
+    expect(events[0]).not.toHaveProperty('error');
   });
 });
