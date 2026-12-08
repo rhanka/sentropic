@@ -10,7 +10,7 @@ describe('GitHub REST adapter', () => {
       calls.push({ url: String(url), init });
       if (String(url).endsWith('/conversions')) return Response.json({ id: 42, slug: 'test-app', pem: privateKey, webhook_secret: 'fake-secret' });
       if (String(url).endsWith('/access_tokens')) return Response.json({ token: 'fake-token', expires_at: '2026-11-05T13:00:00Z', permissions });
-      return Response.json({ total_count: 1, repositories: [{ id: 101, full_name: 'rhanka/radar-immobilier' }] });
+      return Response.json({ total_count: 1, repositories: [{ id: 101, full_name: 'rhanka/rs-estate' }] });
     } });
     const app = await api.exchange('fake-code');
     const token = await api.mint(app, '500', '101', permissions);
