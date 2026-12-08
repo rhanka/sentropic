@@ -175,7 +175,7 @@ refresh_relay() {
   export_bundle
   { echo id; echo "$OWNER"; echo "$FARID"; for n in 3 4 5 6 7 8; do echo "prod-user-$n"; done; } > replica-users.csv
   consents=$(($(wc -l < consents.csv) - 1)); clients=$(($(wc -l < clients.csv) - 1))
-  snap_ts=$(date -u +'%Y-%m-%d %H:%M:%S')
+  snap_ts=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
   printf '%s,8,18,%s,%s\n' "$snap_ts" "$consents" "$clients" > snapshot.csv
   printf '{}\n' > identity-replica-batch.json
   sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
@@ -228,6 +228,23 @@ grep -Fq '"clients_upserted":1' /dev/termination-log
 grep -Fq '"services_upserted":1' /dev/termination-log
 unchanged
 echo 'PASS: actual pod import wrapper emits safe rolled-back JSON audit'
+# Phase-1 fail-closed: a failed replica-sync outcome must fail the import with
+# the runner's code before any SQL runs, even when the relay files are valid.
+# (conflict ids ride along in the termination JSON, so the assertion is a
+# substring match, unlike the exact-match reject_wrapper above.)
+{ echo 'accounts|8'; echo 'credentials|18'; echo 'consents|1'; echo 'clients|4'
+  printf '{"outcome":"failed","code":"identity_sync_conflict","accounts":8,"credentials":18,"consents":1,"clients":4,"conflict_subject_ids":["subject-1"]}\n'; } > /work/cm-sync.log
+stage='pod wrapper phase-1 identity_sync_conflict'
+if wrapper; then echo "FAIL: $stage unexpectedly succeeded"; exit 1; fi
+grep -Fq '"code":"identity_sync_conflict"' /dev/termination-log
+grep -Fq 'subject-1' /dev/termination-log
+[ "$(cat /tmp/wrapper.log)" = 'identity_sync_conflict' ]
+unchanged
+echo "PASS: $stage"
+{ echo 'accounts|8'; echo 'credentials|18'; echo 'consents|1'; echo 'clients|4'
+  printf '{"outcome":"failed","code":"identity_sync_invalid","accounts":8,"credentials":18,"consents":1,"clients":4}\n'; } > /work/cm-sync.log
+reject_wrapper identity_sync_invalid
+refresh_relay
 cp /registration/client-map.csv map.original
 mv /registration/client-map.csv map.absent
 reject_wrapper registration_integrity_failed
@@ -306,11 +323,35 @@ printf '%s\r,8\r,18\r,1\r,4\r\n' "$snap_ts" > snapshot.csv
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
 wrapper; grep -Fq '"outcome":"rolled_back"' /dev/termination-log; unchanged
 echo 'PASS: snapshot EOF and trailing CR fields are accepted'
+# Runner ISO-8601 UTC coverage: the happy path above uses date -u
+# +%Y-%m-%dT%H:%M:%S.000Z (with fractional seconds, as Date.toISOString
+# writes); the same instant without fractional seconds must also succeed.
+snap_base=${snap_ts%Z}; snap_base=${snap_base%%.*}
+printf '%sZ,8,18,1,4\n' "$snap_base" > snapshot.csv
+sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
+wrapper; grep -Fq '"outcome":"rolled_back"' /dev/termination-log; unchanged
+echo 'PASS: runner ISO-8601 without fractional seconds accepted'
+printf '%s.123Z,8,18,1,4\n' "$snap_base" > snapshot.csv
+sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
+wrapper; grep -Fq '"outcome":"rolled_back"' /dev/termination-log; unchanged
+echo 'PASS: runner ISO-8601 with fractional seconds accepted'
 for code in invalid_counts invalid_timestamp; do
   if [ "$code" = invalid_counts ]; then printf '%s,8,18,invalid,4\n' "$snap_ts"; else printf 'invalid,8,18,1,4\n'; fi > snapshot.csv
   sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
   reject_wrapper "$code"
 done
+# A non-UTC offset must never be accepted silently, even when fresh.
+snap_offset=${snap_ts%Z}; snap_offset="${snap_offset}+00:00"
+printf '%s,8,18,1,4\n' "$snap_offset" > snapshot.csv
+sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
+reject_wrapper invalid_timestamp
+# The legacy space form has no producer left (export-prod.sql writes no
+# snapshot; the runner writes ISO-8601 Z); it must fail, not be parsed.
+snap_space_base=${snap_ts%Z}; snap_space_base=${snap_space_base%%.*}
+snap_space_date=${snap_space_base%%T*}; snap_space_rest=${snap_space_base#*T}
+printf '%s %s,8,18,1,4\n' "$snap_space_date" "$snap_space_rest" > snapshot.csv
+sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
+reject_wrapper invalid_timestamp
 mv snapshot.original snapshot.csv
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
 for code in empty_export sql_error; do
@@ -342,7 +383,7 @@ reject_wrapper integrity_failed
 mv replica-users.original replica-users.csv
 echo 'PASS: pod wrapper rejects checksum tampering'
 cp snapshot.csv snapshot.original
-printf '2000-01-01 00:00:00,8,18,1,4\n' > snapshot.csv
+printf '2000-01-01T00:00:00.000Z,8,18,1,4\n' > snapshot.csv
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
 reject_wrapper stale_snapshot
 mv snapshot.original snapshot.csv
