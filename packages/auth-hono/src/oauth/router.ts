@@ -16,14 +16,23 @@ import { createOAuthAuditMiddleware, type OAuthAuditEndpoint, type OAuthAuditLog
 export interface CreateOAuthRouterOptions extends OAuthAuthorizeHandlerOptions {
   refreshTokenTtlSeconds?: number;
   authorizationCodeTtlSeconds?: number;
+  /**
+   * Scope values this router may grant, mirrored from the
+   * `scopes_supported` discovery document. The audit middleware logs only
+   * listed request scopes; anything else collapses to `unknown_scope_count`.
+   */
+  scopesSupported?: readonly string[];
   routePrefix?: string;
   /**
    * Optional per-request OAuth outcome audit sink. When set, the router emits
-   * exactly one privacy-safe event object per request on `token`, `authorize`
-   * (redirect decision only), `revoke` and `introspect` — status, allowlisted
-   * grant/error/scopes, `client_id`, refresh-issuance flag and duration. The
-   * host owns serialization (e.g. one JSON stdout line). Additive and
-   * optional: absent means no audit lines, as before.
+   * exactly one privacy-safe event object per execution on `token`,
+   * `authorize` (redirect decision only), `revoke` and `introspect` —
+   * status, allowlisted grant/error, allowlisted scopes, strict-validated
+   * `client_id`, refresh-issuance flag and duration. The host owns
+   * serialization (e.g. one JSON stdout line). Hosts that re-execute the
+   * router per request (CM transaction retries) must pass a
+   * `createOAuthAuditCapture()` sink and flush it once after the final
+   * attempt. Additive and optional: absent means no audit lines, as before.
    */
   oauthAudit?: OAuthAuditLogger;
 }
@@ -34,13 +43,27 @@ export const createOAuthRouter = (options: CreateOAuthRouterOptions): Hono => {
 
   if (options.oauthAudit) {
     const audited: OAuthAuditEndpoint[] = ['token', 'authorize', 'revoke', 'introspect'];
+    // Membership check against both client stores: a strict-valid id no
+    // client owns (e.g. a pasted secret or token) logs as `invalid`, never
+    // verbatim. Workload (service) clients live in the service-client store,
+    // so it is checked too.
+    const isKnownClient = async (clientId: string): Promise<boolean> => {
+      try {
+        const store = options.ports.oauthStateStore;
+        if ((await store.findClient(clientId)) != null) return true;
+        return (await store.findServiceClient?.(clientId)) != null;
+      } catch {
+        return false;
+      }
+    };
     for (const endpoint of audited) {
       router.use(
         joinRoutePath(prefix, `/${endpoint}`),
         createOAuthAuditMiddleware({
           endpoint,
           logger: options.oauthAudit,
-          refreshTokenTtlSeconds: options.refreshTokenTtlSeconds,
+          ...(options.scopesSupported ? { scopesSupported: options.scopesSupported } : {}),
+          isKnownClient,
         })
       );
     }
