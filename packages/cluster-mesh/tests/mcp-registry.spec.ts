@@ -22,14 +22,14 @@ const modules = (): ClusterMeshModules =>
 
 const MANIFEST = {
   appId: 'probe-app',
-  providerId: 'immo',
+  providerId: 'acme',
   version: '0.0.0',
-  displayName: 'Probe immo',
+  displayName: 'Probe Acme',
   resources: [],
   tools: [
     {
       kind: 'tool',
-      name: 'immo_search',
+      name: 'acme_search',
       description: 'Synthetic.',
       requiredScopes: ['probe:use'],
       requiredClaims: [],
@@ -59,39 +59,39 @@ const LIMIT_SCHEMA = {
   additionalProperties: false,
 };
 
-const definition = (providerId = 'immo') => ({
+const definition = (providerId = 'acme') => ({
   manifest: { ...MANIFEST, providerId },
   adapter: { appId: 'probe-app', connectorId: 'probe' },
   parameterSchema: { properties: {}, required: [] },
   handlers: {
-    'immo_search-handler': {
-      handlerId: 'immo_search-handler',
-      capabilityRef: 'immo_search',
+    'acme_search-handler': {
+      handlerId: 'acme_search-handler',
+      capabilityRef: 'acme_search',
       configSchema: LIMIT_SCHEMA,
     },
   },
   requiredPorts: [],
   provenance: { approvalRef: 'a', revision: 'r', manifestDigest: 'm', reviewedBy: ['probe-owner'] },
-  toolValues: { immo_search: { handlerId: 'immo_search-handler', values: { limit: 20 } } },
+  toolValues: { acme_search: { handlerId: 'acme_search-handler', values: { limit: 20 } } },
 });
 
-const RECEIPTS = { immo: { manifestDigest: computeManifestDigest(MANIFEST) } };
+const RECEIPTS = { acme: { manifestDigest: computeManifestDigest(MANIFEST) } };
 
 describe('mesh registry facade', () => {
   it('registers, selects, configures and compiles a local provider', async () => {
     const registry = createMcpRegistry({ modules: modules() });
     registry.register(definition() as never);
-    registry.select(['immo']);
+    registry.select(['acme']);
     const compiled = await registry.compile({ bindings: {}, compatibility: RECEIPTS });
     expect(compiled.ok).toBe(true);
     if (!compiled.ok) return;
-    expect(compiled.registry.resolveTool('immo_search')?.providerId).toBe('immo');
+    expect(compiled.registry.resolveTool('acme_search')?.providerId).toBe('acme');
   });
 
   it('refuses an unavailable provider explicitly instead of stubbing it', async () => {
     const registry = createMcpRegistry({ modules: modules() });
     registry.register(definition() as never);
-    expect(() => registry.select(['immo', 'sentropic.artifacts'])).toThrow(/unknown provider/);
+    expect(() => registry.select(['acme', 'sentropic.artifacts'])).toThrow(/unknown provider/);
   });
 
   it('materializes selected builtins only, refusing loader failures atomically', async () => {
@@ -161,7 +161,7 @@ describe('mesh registry facade', () => {
     });
     registry.register(definition() as never);
     const catalog = registry.catalog();
-    expect(catalog.map((entry) => entry.providerId).sort()).toEqual(['builtin-pages', 'immo']);
+    expect(catalog.map((entry) => entry.providerId).sort()).toEqual(['acme', 'builtin-pages']);
     expect(calls).toEqual([]);
   });
 });

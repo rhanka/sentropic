@@ -91,7 +91,7 @@ TYPES
 mkdir -p tests/conformance
 cp "$source_root"/packages/cluster-mesh/tests/mcp-stateful*.spec.ts tests/
 cp "$source_root"/packages/cluster-mesh/tests/conformance/stateful-*.mjs tests/conformance/
-cp "$source_root"/packages/cluster-mesh/tests/conformance/immo-stateful-wrap.spec.ts tests/conformance/
+cp "$source_root"/packages/cluster-mesh/tests/conformance/acme-stateful-wrap.spec.ts tests/conformance/
 cp -R "$source_root"/packages/cluster-mesh/tests/conformance/fixtures tests/conformance/
 for file in tests/*.ts tests/conformance/*.ts tests/conformance/*.mjs; do
   sed -i -E "s#'\.\./(\.\./)?src/compose/mcp-stateful.js'#'@sentropic/cluster-mesh/compose/mcp-stateful'#g" "$file"
@@ -128,6 +128,6 @@ node --input-type=module -e '
   const artifacts = await import("@sentropic/cluster-mesh/mcp/artifacts");
   assert.equal(typeof artifacts.createArtifactsToolExecutor, "function");
 '
-cp "$source_root"/packages/cluster-mesh/tests/conformance/immo-stateful-artifacts.spec.ts tests/conformance/
-sed -i -E "s#'../../src/compose/mcp-stateful.js'#'@sentropic/cluster-mesh/compose/mcp-stateful'#g; s#'../../src/modules/registry.js'#'@sentropic/cluster-mesh'#g; s#'../../src/integrations/mcp/artifacts.js'#'@sentropic/cluster-mesh/mcp/artifacts'#g" tests/conformance/immo-stateful-artifacts.spec.ts
-/tmp/cm-tools/node_modules/.bin/vitest run tests/conformance/immo-stateful-artifacts.spec.ts --environment node --maxWorkers=1
+cp "$source_root"/packages/cluster-mesh/tests/conformance/acme-stateful-artifacts.spec.ts tests/conformance/
+sed -i -E "s#'../../src/compose/mcp-stateful.js'#'@sentropic/cluster-mesh/compose/mcp-stateful'#g; s#'../../src/modules/registry.js'#'@sentropic/cluster-mesh'#g; s#'../../src/integrations/mcp/artifacts.js'#'@sentropic/cluster-mesh/mcp/artifacts'#g" tests/conformance/acme-stateful-artifacts.spec.ts
+/tmp/cm-tools/node_modules/.bin/vitest run tests/conformance/acme-stateful-artifacts.spec.ts --environment node --maxWorkers=1

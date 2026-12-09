@@ -19,12 +19,12 @@ function createTestCryptoPort(): TokenExchangeCryptoPort {
   };
 }
 
-const SUBJECT_AUDIENCE = 'https://immo-test.example/mcp';
-const TARGET_AUDIENCE = 'https://radar-test.example';
-const SUBJECT_CLIENT = 'immo-mcp';
-const WORKLOAD_CLIENT = 'immo-mcp-workload';
+const SUBJECT_AUDIENCE = 'https://acme-test.example.test/mcp';
+const TARGET_AUDIENCE = 'https://rs-test.example.test';
+const SUBJECT_CLIENT = 'acme-mcp';
+const WORKLOAD_CLIENT = 'rs-workload-client';
 const WORKLOAD_SECRET = 'test-only-workload-secret';
-const WORKLOAD_ACTOR = 'immo-mcp-workload';
+const WORKLOAD_ACTOR = 'rs-workload-client';
 
 type Tamper = null | 'scope' | 'audience' | 'actor' | 'ttl' | 'token_type';
 
@@ -153,7 +153,7 @@ class FaithfulIssuerDouble {
     const expectedAuth = `Basic ${Buffer.from(`${WORKLOAD_CLIENT}:${WORKLOAD_SECRET}`, 'utf8').toString('base64')}`;
     if (this.lastAuth !== expectedAuth) return fail(401, 'invalid_client', 'Client authentication failed.');
     if (targets[0] !== TARGET_AUDIENCE) return fail(400, 'invalid_target', 'Requested audience is not allowed.');
-    const disallowed = requestedScopes.filter((scope) => !['immo:search', 'immo:read'].includes(scope));
+    const disallowed = requestedScopes.filter((scope) => !['acme:search', 'acme:read'].includes(scope));
     if (disallowed.length > 0) return fail(400, 'invalid_scope', 'Scope not allowed.');
 
     let payload: JWTPayload;
@@ -182,7 +182,7 @@ class FaithfulIssuerDouble {
 
     const nowSec = Math.floor(Date.now() / 1000);
     const ttl = Math.min(300, payload.exp - nowSec);
-    const tamperedScopes = this.tamper === 'scope' ? [...issued, 'immo:admin'] : issued;
+    const tamperedScopes = this.tamper === 'scope' ? [...issued, 'acme:admin'] : issued;
     const accessToken = await new SignJWT({
       ...(this.tamper === 'actor' ? {} : { act: { sub: WORKLOAD_ACTOR } }),
       client_id: WORKLOAD_CLIENT,
@@ -244,7 +244,7 @@ function baseRequest(subjectToken: string) {
     subjectToken,
     subjectTokenType: ACCESS_TOKEN_TYPE,
     audience: TARGET_AUDIENCE,
-    scope: ['immo:search'] as readonly string[],
+    scope: ['acme:search'] as readonly string[],
   };
 }
 
@@ -261,20 +261,20 @@ describe('token exchange integration against the #674 wire contract', () => {
   });
 
   it('should exchange over real HTTP with form, Basic, and a verified workload-bound token', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search immo:read' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search acme:read' });
     const client = clientFor(double, WORKLOAD_SECRET);
 
     const response = await client.exchange(baseRequest(subjectToken));
 
     expect(response.tokenType).toBe('Bearer');
     expect(response.issuedTokenType).toBe(ACCESS_TOKEN_TYPE);
-    expect(response.scope).toEqual(['immo:search']);
+    expect(response.scope).toEqual(['acme:search']);
     expect(response.expiresIn).toBeGreaterThan(0);
     expect(response.accessToken).not.toBe(subjectToken);
     expect(double.lastForm?.grant_type).toBe(RFC8693_GRANT_TYPE);
     expect(double.lastForm?.subject_token).toBe(subjectToken);
     expect(double.lastForm?.subject_token_type).toBe(ACCESS_TOKEN_TYPE);
-    expect(double.lastForm?.scope).toBe('immo:search');
+    expect(double.lastForm?.scope).toBe('acme:search');
     expect(double.lastForm?.resource).toBe(TARGET_AUDIENCE);
     expect(double.lastAuth).toBe(
       `Basic ${Buffer.from(`${WORKLOAD_CLIENT}:${WORKLOAD_SECRET}`, 'utf8').toString('base64')}`,
@@ -282,7 +282,7 @@ describe('token exchange integration against the #674 wire contract', () => {
   });
 
   it('should serve a warm repeat without hitting the token endpoint', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const client = clientFor(double, WORKLOAD_SECRET);
     const before = double.tokenHits;
 
@@ -293,7 +293,7 @@ describe('token exchange integration against the #674 wire contract', () => {
     expect(double.tokenHits - before).toBe(1);
   });
   it('should refuse a wrong workload secret without leaking it', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const client = clientFor(double, 'wrong-secret');
 
     const error = await client.exchange(baseRequest(subjectToken)).then(
@@ -306,16 +306,16 @@ describe('token exchange integration against the #674 wire contract', () => {
   });
 
   it('should map an issuer scope denial to scope_not_granted', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const client = clientFor(double, WORKLOAD_SECRET);
 
     await expect(
-      refusalReason(client.exchange({ ...baseRequest(subjectToken), scope: ['immo:documents:read'] })),
+      refusalReason(client.exchange({ ...baseRequest(subjectToken), scope: ['acme:documents:read'] })),
     ).resolves.toBe('scope_not_granted');
   });
 
   it('should map an issuer target denial to audience_not_allowed', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const issuer = new TokenExchangeHttpIssuer({
       tokenEndpoint: `${double.url}/oauth/token`,
       issuer: double.issuer(),
@@ -345,19 +345,19 @@ describe('token exchange integration against the #674 wire contract', () => {
     const before = double.tokenHits;
 
     await expect(
-      refusalReason(client.exchange({ ...baseRequest('forged-token'), scope: ['immo:search'] })),
+      refusalReason(client.exchange({ ...baseRequest('forged-token'), scope: ['acme:search'] })),
     ).resolves.toBe('subject_unverified');
     expect(double.tokenHits).toBe(before);
 });
   it('should answer a conflicting target with invalid_target like #674', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const form = new URLSearchParams({
       grant_type: RFC8693_GRANT_TYPE,
       subject_token: subjectToken,
       subject_token_type: ACCESS_TOKEN_TYPE,
       resource: TARGET_AUDIENCE,
       audience: 'https://other.example',
-      scope: 'immo:search',
+      scope: 'acme:search',
     });
     const response = await fetch(`${double.url}/oauth/token`, {
       method: 'POST',
@@ -398,7 +398,7 @@ describe('token exchange integration fault injection', () => {
   ] as const)('should refuse a tampered issuer response (%s)', async (_name, tamper, reason) => {
     double.tamper = tamper;
     try {
-      const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+      const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
       const client = clientFor(double, WORKLOAD_SECRET);
 
       await expect(refusalReason(client.exchange(baseRequest(subjectToken)))).resolves.toBe(reason);
@@ -408,14 +408,14 @@ describe('token exchange integration fault injection', () => {
   });
 
   it('should refuse an issuer redirect instead of following it', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const client = clientFor(double, WORKLOAD_SECRET, `${double.url}/oauth/redirect`);
 
     await expect(refusalReason(client.exchange(baseRequest(subjectToken)))).resolves.toBe('mint_failed');
   });
 
   it('should refuse an oversized issuer response', async () => {
-    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'immo:search' });
+    const subjectToken = await double.issueSubject({ subject: 'user-1', scope: 'acme:search' });
     const client = clientFor(double, WORKLOAD_SECRET, `${double.url}/oauth/oversized`);
 
     await expect(refusalReason(client.exchange(baseRequest(subjectToken)))).resolves.toBe('mint_failed');

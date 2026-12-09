@@ -11,7 +11,7 @@ const { createProviderRegistry } = await loadMcpPlatformRegistry(createClusterMe
 
 const bytes = readFileSync(new URL('./fixtures/immo-tools.v1.json', import.meta.url));
 if (createHash('sha256').update(bytes).digest('hex')
-  !== '31487e8fb9b85019fc707ed3a7296e33156c46fb5fd3071d456d6dae1b44d998') throw new Error('Immo fixture hash mismatch');
+  !== '31487e8fb9b85019fc707ed3a7296e33156c46fb5fd3071d456d6dae1b44d998') throw new Error('Acme fixture hash mismatch');
 export const fixture = JSON.parse(bytes);
 export const limits = {
   maxSchemaBytes: 2 ** 21, maxSchemaDepth: 128, maxRequestBytes: 2 ** 25,
@@ -23,7 +23,7 @@ const requiredScope = name => name.startsWith('search_') ? 'immo:search'
 
 export function makeRegistry(tools = fixture.tools, claims = [], additions = []) {
   const manifest = {
-    appId: 'immo-app', providerId: 'immo', version: '0.0.1', displayName: 'Immo',
+    appId: 'acme-app', providerId: 'acme', version: '0.0.1', displayName: 'Acme',
     resources: [], prompts: [], tools: tools.map(tool => ({
       kind: 'tool', name: tool.name, description: tool.description ?? tool.name,
       inputSchema: tool.inputSchema, outputSchema: { type: 'object' },
@@ -40,7 +40,7 @@ export function makeRegistry(tools = fixture.tools, claims = [], additions = [])
   const registry = createProviderRegistry();
   const digest = computeManifestDigest(manifest);
   registry.register({
-    manifest, adapter: { appId: 'immo-app' }, parameterSchema: { properties: {} },
+    manifest, adapter: { appId: 'acme-app' }, parameterSchema: { properties: {} },
     handlers: Object.fromEntries(tools.map(tool => [tool.name, {
       handlerId: tool.name, capabilityRef: tool.name,
       configSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -51,9 +51,9 @@ export function makeRegistry(tools = fixture.tools, claims = [], additions = [])
     toolValues: Object.fromEntries(tools.map(tool => [tool.name, { handlerId: tool.name, values: {} }])),
   });
   for (const { definition } of additions) registry.register(definition);
-  registry.select(['immo', ...additions.map(({ definition }) => definition.manifest.providerId)]);
-  registry.configure('immo', {});
-  const compatibility = { immo: { manifestDigest: digest } };
+  registry.select(['acme', ...additions.map(({ definition }) => definition.manifest.providerId)]);
+  registry.configure('acme', {});
+  const compatibility = { acme: { manifestDigest: digest } };
   for (const { definition, parameters } of additions) {
     registry.configure(definition.manifest.providerId, parameters);
     compatibility[definition.manifest.providerId] = { manifestDigest: computeManifestDigest(definition.manifest) };
