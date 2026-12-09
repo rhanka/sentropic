@@ -314,6 +314,8 @@ async function memoryComposition(overrides: {
   projection?: NonNullable<McpNamespaceOptions['connectorContext']>;
   auth?: ReturnType<typeof auth>;
   invocation?: McpNamespaceOptions['invocation'];
+  /** Simulates a host that projects no trusted context for memory dispatch. */
+  omitConnectorContext?: boolean;
 } = {}) {
   const manifest = createEngramMemoryWireManifest(MEMORY_PROVIDER_MANIFEST);
   const seen: { tool: string; args: unknown; identity: unknown; connectorContext: StpConnectorContext | undefined }[] = [];
@@ -335,10 +337,14 @@ async function memoryComposition(overrides: {
     },
     auth: (overrides.auth ?? auth()) as never,
     contextResolver: overrides.resolver ?? passthroughResolver,
-    connectorContext: async (input) => {
-      projections += 1;
-      return (overrides.projection ?? projectContext)(input);
-    },
+    ...(overrides.omitConnectorContext === true
+      ? {}
+      : {
+          connectorContext: async (input) => {
+            projections += 1;
+            return (overrides.projection ?? projectContext)(input);
+          },
+        }),
     invocation: overrides.invocation ?? { authorize: async () => ({ allowed: true as const }) },
     createTransport: () => new WebStandardStreamableHTTPServerTransport(),
     generationId: 'test-generation',
@@ -1026,5 +1032,46 @@ describe('mesh mcp composition', () => {
     expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'invocation_refused' } } });
     expect(effects()).toBe(0);
     expect(projections()).toBe(0);
+  });
+
+  it('refuses an admitted memory dispatch when no connector context is projected', async () => {
+    // The host projects no trusted context (no connectorContext hook): the
+    // memory adapter requires a host-projected context, so the dispatch
+    // fails closed before the runner — an unbound memory call must never
+    // reach the runner.
+    const { app, effects, projections } = await memoryComposition({ omitConnectorContext: true });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'missing_connector_context' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('refuses an admitted memory dispatch when the connector hook projects no context', async () => {
+    // Runtime defense: a broken hook that returns no context is treated
+    // exactly like an absent hook — no unbound memory call reaches the
+    // runner.
+    const { app, effects, projections } = await memoryComposition({
+      projection: async () => undefined as never,
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'missing_connector_context' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(1);
   });
 });

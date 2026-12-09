@@ -33,7 +33,9 @@
  * host `connectorContext` hook projects a trusted `StpConnectorContext`
  * for admitted dispatches only (memory composition: the host owns
  * binding, tenant and secrets; the runner receives the projected context
- * as its fourth argument).
+ * as its fourth argument), and an admitted memory dispatch without a
+ * projected context is refused (`missing_connector_context`) before the
+ * runner runs.
  * Per-request servers are required: a shared
  * server cannot bind per-request verified principals, so `stateful` mounts
  * are unsupported here (the platform host-owned mount keeps its own mode).
@@ -108,7 +110,9 @@ export interface McpNamespaceOptions {
    * principal; omit the hook when no integration needs one. The hook runs
    * only for dispatches the compiled-plan policy and the host invocation
    * guard admitted, and the runner receives the result as its fourth
-   * argument (undefined when absent).
+   * argument (undefined when absent). An admitted memory dispatch without
+   * a projected context is refused (`missing_connector_context`) before
+   * the runner runs.
    */
   connectorContext?(
     input: { verified: VerifiedInvocationContext; principal: McpPrincipal },
@@ -353,11 +357,17 @@ export async function createMcpNamespaceModule(
             run: async (tool, args) => {
               // Admitted dispatch: project the trusted connector context
               // from the verified facts and the resolved principal only —
-              // caller input is never part of the projection.
+              // caller input is never part of the projection. Memory
+              // dispatch fails closed without a projected context: the
+              // memory adapter requires a host-projected context, so an
+              // unbound memory call must never reach the runner.
               const connectorContext =
                 options.connectorContext === undefined
                   ? undefined
                   : await options.connectorContext({ verified, principal });
+              if (isMemoryToolName(tool) && connectorContext === undefined) {
+                return refused('missing_connector_context', 'Memory dispatch requires a projected connector context');
+              }
               return options.runner.run(tool, args, toRequestIdentity(principal), connectorContext);
             },
           },
