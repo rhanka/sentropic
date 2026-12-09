@@ -1,0 +1,119 @@
+// Row 26 (SJ-7c, SJ §2.6): the session binding at the hop. One builder of
+// SessionContextBindingV1 serves both transports, the memory tool call and the
+// journal call. cluster-mesh builds it at each call from what it verifies on
+// that call: never from the journal (SJ:246), never from a tool argument, and
+// never from what a model or a request body says.
+import type { SessionContextBindingV1 } from '@sentropic/mcp-platform/memory';
+import type { H2AMandateVerification } from '../runtime/h2a-mandate-verifier.js';
+
+/** Canonical JSON-RPC carrier key of the session ref, beside the mandate key (SJ:252). */
+export const H2A_SESSION_META_KEY = 'sentropic.h2a.session';
+/** The one right that gives a mandated caller its role and digest (S6A:394). */
+export const MEMORY_CONTEXT_ASSEMBLE_RIGHT = 'memory:context:assemble';
+
+/** Structurally identical to h2a `SessionCallerRefV1` (SJ §12 block E), written by h2a
+ * (row 54) and read here as JSON it validates: property names as written, the two
+ * fields only. A lookup key, trusted for nothing else (SJ:261). */
+export interface SessionCallerRefV1 {
+  readonly sessionPseudoId: string;
+  readonly derivedWorktreeId: string;
+}
+
+/** The verified memory identity of the caller: the token's tenant and workspace,
+ * resolved from authoritative membership (PLAT:37-48). Absent: no binding (D18, S6A:221). */
+export interface SessionMemoryIdentityV1 {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+}
+
+/** Reader facts verified from a launch receipt (SJ-7f, row 51). No receipt: closed defaults. */
+export interface SessionReaderFactsV1 {
+  readonly readerModelRef?: string;
+  readonly readerIsLocal: boolean;
+  readonly readerContentAuthorized: boolean;
+  readonly contentPolicyDigest?: SessionContextBindingV1['content_policy_digest'];
+}
+
+/** Where the call arrived. The memory tool call (stdio or HTTP MCP) carries the session
+ * ref in `params._meta` (SJ:252); the journal call carries the same two values as
+ * envelope members (S1:330, S1:333). `toolArguments` is the whole tool input: the
+ * builder never reads it — a model cannot set a carrier (SJ:246). */
+export type SessionBindingCallV1 =
+  | { readonly transport: 'mcp'; readonly meta: unknown; readonly toolArguments: unknown }
+  | { readonly transport: 'journal'; readonly envelope: unknown };
+
+export interface SessionBindingInputV1 {
+  readonly call: SessionBindingCallV1;
+  /** Verified memory identity of the caller. Absent: no binding. */
+  readonly identity?: SessionMemoryIdentityV1;
+  /** The row 20 verification of the mandate carrier, a refusal included: a mandate that
+   * fails a check is not an absent one (SJ:669 t3). */
+  readonly mandate?: H2AMandateVerification;
+  /** Verified reader facts. Absent: the reader is external and not authorized (SJ:262). */
+  readonly readerFacts?: SessionReaderFactsV1;
+  /** Workspace journal state (§2.4). Never a gate on this build: with the journal off a
+   * binding still exists, and the answer, not the binding, says journal_off (SJ:246). */
+  readonly journalEnabled?: boolean;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+/** The session carrier on the memory tool call: a closed record with exactly the two
+ * fields of `SessionCallerRefV1` (SJ:874). Anything else fails closed: no carrier. */
+export function readSessionCallerFromMcpMeta(meta: unknown): SessionCallerRefV1 | undefined {
+  if (!isRecord(meta)) return undefined;
+  const carrier = meta[H2A_SESSION_META_KEY];
+  if (!isRecord(carrier) || Object.keys(carrier).length !== 2 ||
+    !Object.keys(carrier).every((key) => key === 'sessionPseudoId' || key === 'derivedWorktreeId') ||
+    !isNonEmptyString(carrier.sessionPseudoId) || !isNonEmptyString(carrier.derivedWorktreeId)) {
+    return undefined;
+  }
+  return { sessionPseudoId: carrier.sessionPseudoId, derivedWorktreeId: carrier.derivedWorktreeId };
+}
+
+/** The same two values on the journal call: envelope members, property names as written
+ * (S1:330, S1:333). The envelope stays engram's contract: only the two members are read. */
+export function readSessionCallerFromJournalEnvelope(envelope: unknown): SessionCallerRefV1 | undefined {
+  if (!isRecord(envelope) || !isNonEmptyString(envelope.sessionPseudoId) ||
+    !isNonEmptyString(envelope.derivedWorktreeId)) {
+    return undefined;
+  }
+  return { sessionPseudoId: envelope.sessionPseudoId, derivedWorktreeId: envelope.derivedWorktreeId };
+}
+
+/** Build the binding from verified facts, on both transports. No carrier, no memory
+ * identity, or a mandate that fails a check or lacks `memory:context:assemble`:
+ * no binding. An absent mandate is the unassigned case of D16: a binding with neither
+ * `role_ref` nor `mandate_digest` (S6A:397). An absent value is an omitted property,
+ * never `null` (SJ §12). The journal state is never read: `journalEnabled` documents
+ * what the hop knows and gates nothing. */
+export function buildSessionContextBinding(input: SessionBindingInputV1): SessionContextBindingV1 | undefined {
+  const carrier = input.call.transport === 'mcp'
+    ? readSessionCallerFromMcpMeta(input.call.meta)
+    : readSessionCallerFromJournalEnvelope(input.call.envelope);
+  const identity = input.identity;
+  if (carrier === undefined || identity === undefined ||
+    !isNonEmptyString(identity.tenantId) || !isNonEmptyString(identity.workspaceId)) {
+    return undefined;
+  }
+  if (input.mandate !== undefined) {
+    if (!input.mandate.ok || !input.mandate.mandate.rights.includes(MEMORY_CONTEXT_ASSEMBLE_RIGHT)) return undefined;
+  }
+  const reader = input.readerFacts;
+  return {
+    tenant_id: identity.tenantId,
+    workspace_id: identity.workspaceId,
+    derived_worktree_id: carrier.derivedWorktreeId,
+    session_pseudo_id: carrier.sessionPseudoId,
+    ...(input.mandate === undefined ? {} : {
+      role_ref: input.mandate.mandate.role,
+      mandate_digest: input.mandate.mandate.envelopeDigest,
+    }),
+    ...(reader?.readerModelRef === undefined ? {} : { reader_model_ref: reader.readerModelRef }),
+    reader_is_local: reader?.readerIsLocal ?? false,
+    reader_content_authorized: reader?.readerContentAuthorized ?? false,
+    ...(reader?.contentPolicyDigest === undefined ? {} : { content_policy_digest: reader.contentPolicyDigest }),
+  };
+}
