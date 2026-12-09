@@ -76,6 +76,9 @@ export interface TrackGuardAuthority {
 
 export interface RefusedConcurrentTemplate {
   readonly templateRef: OntologyTemplateEnvelopeRef;
+  /** Canonical storage key of the refused registration record (decisions are
+   * bound to record keys, never to a ref-identity projection). */
+  readonly recordKey: string;
   readonly incumbentDigestSha256: Sha256Digest;
   readonly reason: 'divergent_digest_for_same_version' | 'concurrent_offline_template_head';
   readonly resolutionAuthority: 'track';
@@ -220,12 +223,6 @@ export const hasTrackAuthorityWitness = (
     && Array.isArray(mandateRecord['signatures']) && mandateRecord['signatures'].length > 0;
 };
 
-const refIdentity = (ref: OntologyTemplateEnvelopeRef): string =>
-  JSON.stringify([ref.lineage, ref.templateId, ref.templateVersion, ref.templateDigestSha256]);
-
-const refTarget = (ref: OntologyTemplateEnvelopeRef): string =>
-  JSON.stringify([ref.templateVersion, ref.templateDigestSha256]);
-
 /**
  * Point 6A guard over one write batch. Records are decided FIRST; template
  * heads advance only for registrations whose record the transaction accepts.
@@ -246,10 +243,8 @@ export const guardTrackControlledWrite = async (input: {
   readonly store: TrackGuardRecordStore;
   readonly authority?: TrackGuardAuthority | undefined;
 }): Promise<TrackControlWriteGuardResult> => {
-  const committed: string[] = [];
   const preserved: string[] = [];
   const staged: string[] = [];
-  const refused: RefusedConcurrentTemplate[] = [];
   const decisions: TrackRecordDecision[] = [];
 
   // Records pass FIRST: template participation is derived from the records the
@@ -290,9 +285,7 @@ export const guardTrackControlledWrite = async (input: {
       markerPresent: markerProtected,
       incumbentProtected: payloadProtected,
     });
-    if (commit) {
-      committed.push(record.recordId);
-    } else {
+    if (!commit) {
       preserved.push(record.recordId);
       staged.push(conflictProposalKey(record.recordId, record.idempotencyKey));
     }
@@ -303,18 +296,25 @@ export const guardTrackControlledWrite = async (input: {
   // participate; the rest are already staged as proposals by the record pass.
   const participating = (input.templates ?? []).filter((registration) =>
     decisionByKey.get(registration.recordKey)?.commit === true);
-  const refusedIdentities = new Set<string>();
+  // Refusals are bound to the registration MEMBER (its canonical record key),
+  // never to a ref-identity projection: later refusals cannot leak onto a
+  // distinct registration that merely shares a version and digest.
+  interface Member {
+    readonly ref: OntologyTemplateEnvelopeRef;
+    readonly recordKey: string;
+  }
+  const refusedMembers = new Map<Member, { incumbentDigestSha256: Sha256Digest; reason: RefusedConcurrentTemplate['reason'] }>();
   const refuse = (
-    ref: OntologyTemplateEnvelopeRef,
+    member: Member,
     incumbentDigestSha256: Sha256Digest,
     reason: RefusedConcurrentTemplate['reason'],
   ): void => {
-    refusedIdentities.add(refIdentity(ref));
-    refused.push({ templateRef: ref, incumbentDigestSha256, reason, resolutionAuthority: 'track' });
+    if (!refusedMembers.has(member)) refusedMembers.set(member, { incumbentDigestSha256, reason });
   };
+  const isRefused = (member: Member): boolean => refusedMembers.has(member);
 
   // Group the participating registrations by head key; each head is read once.
-  const members = new Map<string, { ref: OntologyTemplateEnvelopeRef; head: TrackTemplateHead | null; observedVersion: number }[]>();
+  const members = new Map<string, Member[]>();
   const heads = new Map<string, { head: TrackTemplateHead | null; observedVersion: number }>();
   for (const registration of participating) {
     if (registration.ref.lineage !== 'track') continue;
