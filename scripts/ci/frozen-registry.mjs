@@ -18,6 +18,14 @@ export function addLock(versions, lock) {
   }
 }
 
+// Exact versions required by the optional peers being qualified (e.g. an optional peer's own
+// exact peerDependency, like engram's "@sentropic/mcp-platform": "0.4.3"). The workspace lock only
+// links the current workspace version, so these pins are recorded here, by version + integrity.
+export function optionalPeerPins(root) {
+  const file = path.join(root, 'scripts/ci/optional-peer-pins.json');
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : null;
+}
+
 export function lockedVersions(root) {
   const versions = new Map();
   const stagedLock = path.join(root, 'scripts/ci/root-package-lock.json');
@@ -28,6 +36,9 @@ export function lockedVersions(root) {
   for (const profile of Object.values(JSON.parse(fs.readFileSync(path.join(root, 'scripts/ci/consumer-locks.json'))))) {
     addLock(versions, profile.lock);
   }
+  const pins = optionalPeerPins(root);
+  if (!pins) throw new Error('missing committed optional-peer pins: scripts/ci/optional-peer-pins.json');
+  addLock(versions, pins);
   const selected = path.join(root, 'packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json');
   if (fs.existsSync(selected)) addLock(versions, JSON.parse(fs.readFileSync(selected)));
   return versions;

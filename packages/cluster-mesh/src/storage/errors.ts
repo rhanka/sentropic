@@ -105,9 +105,12 @@ export class StorageInvalidCommandError extends Error {
   }
 }
 
+/** Why a leased pin refused a read; absent on every other denial. */
+export type StorageDeniedReason = 'expired' | 'released' | 'not-retained';
+
 export class StorageDeniedError extends Error {
   readonly code = 'denied' as const;
-  constructor(message = 'Denied') {
+  constructor(message = 'Denied', readonly reason?: StorageDeniedReason) {
     super(message);
     this.name = 'StorageDeniedError';
   }
