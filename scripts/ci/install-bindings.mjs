@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { scannedSources } from './ci-lockfile-installs.mjs';
-import { addLock } from './frozen-registry.mjs';
+import { addLock, optionalPeerPins } from './frozen-registry.mjs';
 
 const historical = ['@sentropic/auth-hono@0.15.0', '@sentropic/llm-mesh@0.19.2',
   '@sentropic/llm-mesh@0.21.2', '@sentropic/llm-gateway@0.18.0', '@sentropic/cluster-mesh@0.23.2'];
@@ -15,6 +15,8 @@ export function checkBindings(root, tools, consumers) {
   const rootLock = path.join(root, 'package-lock.json');
   if (fs.existsSync(rootLock)) addLock(versions, JSON.parse(fs.readFileSync(rootLock)));
   for (const profile of [...Object.values(tools), ...Object.values(consumers)]) addLock(versions, profile.lock);
+  const pins = optionalPeerPins(root);
+  if (pins) addLock(versions, pins);
   for (const spec of historical) if (!consumers[spec]) errors.push(`Missing historical consumer closure: ${spec}`);
   const tool = (file, args) => {
     const shallow = args.includes('--install-strategy=shallow');
