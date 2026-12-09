@@ -835,6 +835,86 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     }
   };
 
+  // --- Durable conflict notifications (B13/A8) ---
+  // Conflict events carry a deterministic auditId derived from the proposal
+  // identity, persist in the notification backlog INSIDE the proposal commit,
+  // and are delivered only after that commit succeeds — before any post-commit
+  // read that could fail (A8). Delivery is at-least-once in order; delivered
+  // ids are removed from the backlog in a follow-up commit, and a sink outage
+  // or restart redelivers the remainder exactly once per successful removal.
+
+  type ConflictNotificationEvent = Extract<MemoryAccessAuditEvent, { readonly event: 'track.control.conflict_routed' }>;
+
+  const conflictNotificationEvent = (recordId: string, proposalId: string): ConflictNotificationEvent => ({
+    event: 'track.control.conflict_routed',
+    auditId: `${options.storeId}/${options.fenceId}/${proposalId}`,
+    tenantId: options.tenantId,
+    workspaceId: options.workspaceId,
+    recordId,
+    proposalId,
+    resolutionAuthority: 'track',
+  });
+
+  const readNotificationBacklog = async (): Promise<{ readonly events: readonly ConflictNotificationEvent[]; readonly version: number }> => {
+    const key = notificationBacklogKey(options.storeId, options.fenceId);
+    const row = await options.store.readAggregate(key);
+    if (row === null) return { events: [], version: 0 };
+    try {
+      const parsed: unknown = JSON.parse(row.value.data);
+      return { events: Array.isArray(parsed) ? parsed as ConflictNotificationEvent[] : [], version: row.version };
+    } catch {
+      return { events: [], version: row.version };
+    }
+  };
+
+  const flushVolatileAuditBuffer = (): void => {
+    try {
+      while (auditBuffer.length > 0) {
+        const event = auditBuffer[0] as MemoryAccessAuditEvent;
+        options.audit(event);
+        auditBuffer.shift();
+      }
+    } catch {
+      // Retained in the volatile buffer; retried on the next emit.
+    }
+  };
+
+  const deliverNotifications = async (candidates: readonly ConflictNotificationEvent[]): Promise<void> => {
+    flushVolatileAuditBuffer(); // global order: volatile notices precede durable ones
+    const deliveredIds: string[] = [];
+    for (const event of candidates) {
+      try {
+        options.audit(event);
+        deliveredIds.push(event.auditId);
+      } catch {
+        break; // the remainder stays in the durable backlog for redelivery
+      }
+    }
+    if (deliveredIds.length === 0) return;
+    try {
+      const current = await readNotificationBacklog();
+      const remaining = current.events.filter((event) => !deliveredIds.includes(event.auditId));
+      const key = notificationBacklogKey(options.storeId, options.fenceId);
+      await commitLocally({
+        idempotencyKey: `notification-ack:${sha256Digest(deliveredIds.join('\n'))}`,
+        updates: [{
+          key,
+          version: current.version + 1,
+          value: { format: 'utf8', data: canonJson(remaining) },
+        }],
+        guards: [{ kind: 'aggregate-version', key, version: current.version }],
+      });
+    } catch {
+      // Removal failed: the events redeliver later (at-least-once), and the
+      // deterministic auditId lets sinks deduplicate.
+    }
+  };
+
+  const flushNotificationBacklog = async (): Promise<void> => {
+    const { events } = await readNotificationBacklog();
+    if (events.length > 0) await deliverNotifications(events);
+  };
+
   /** Verify the request's mandate carrier with the row-20 verifier and require
    * the rights (all, or any of) — the only path to a verified authority. */
   const verifyAuthority = async (
@@ -885,8 +965,29 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
   /** Durable drain-owner lease per (storeId, fenceId): a CAS claim through the
    * store's aggregate-version guard establishes one drain owner per scope;
    * an unexpired foreign lease blocks the drain (fail closed) and expires by
-   * the clock, so a crashed owner cannot wedge recovery forever. */
+   * the clock, so a crashed owner cannot wedge recovery forever. The owner
+   * RENEWS the lease inside every acknowledgement transaction (fenced by the
+   * observed lease version), verifies ownership before each delivery, and
+   * RELEASES the lease (ownerId null) when the drain completes (B5/A1). */
   let leaseClaimSeq = 0;
+  let leaseVersion = 0;
+  let leaseUntil = '';
+  let leaseHeld = false;
+
+  /** Continuing-ownership check (A1): the durable lease row must still name
+   * this port, unexpired, at delivery and terminal-reconciliation time. */
+  const verifyLeaseOwnership = async (): Promise<boolean> => {
+    if (!leaseHeld) return false;
+    const row = await options.store.readAggregate(drainLeaseKey(options.storeId, options.fenceId));
+    if (row === null) return false;
+    try {
+      const lease = JSON.parse(row.value.data) as { ownerId?: unknown; leaseUntil?: unknown };
+      return lease.ownerId === bootId && typeof lease.leaseUntil === 'string'
+        && Date.parse(lease.leaseUntil) > Date.parse(clock());
+    } catch {
+      return false;
+    }
+  };
   const claimDrainLease = (): Promise<boolean> => serialized(async (): Promise<boolean> => {
     const key = drainLeaseKey(options.storeId, options.fenceId);
     const row = await options.store.readAggregate(key);
@@ -901,7 +1002,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         // A malformed lease fails closed: treat as expired and reclaim via CAS.
       }
     }
-    const leaseUntil = new Date(Date.parse(clock()) + drainLeaseMs).toISOString();
+    leaseUntil = new Date(Date.parse(clock()) + drainLeaseMs).toISOString();
     leaseClaimSeq += 1;
     try {
       await options.store.commitAtomic({
@@ -909,7 +1010,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         updates: [{
           key,
           version: (row?.version ?? 0) + 1,
-          value: { format: 'utf8', data: JSON.stringify({ ownerId: bootId, leaseUntil }) },
+          value: { format: 'utf8', data: canonJson({ ownerId: bootId, leaseUntil }) },
         }],
         guards: [{ kind: 'aggregate-version', key, version: row?.version ?? 0 }],
       });
@@ -917,6 +1018,8 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       if (error instanceof MemoryCommitGuardError) return false; // a competing claim won the CAS
       throw classifyStoreError(error);
     }
+    leaseVersion = (row?.version ?? 0) + 1;
+    leaseHeld = true;
     return true;
   });
 
