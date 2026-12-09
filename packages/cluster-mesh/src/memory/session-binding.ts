@@ -154,10 +154,13 @@ export function readSessionCallerFromJournalEnvelope(envelope: unknown): Session
 /** The verification state of the mandate carrier on the memory tool call, read where the
  * call arrives: the `_meta` carrier (H2A_MANDATE_META_KEY) or the HTTP header
  * (H2A_MANDATE_HEADER) as `readSessionMandateHeader` read it, verified by the row 20
- * verifier against the trust root. No carrier at all is the confirmed absence; a
- * carrier nobody can verify is `unverified`, never absent; a carrier that fails a
- * check — or one whose header representation the transport could not decode — is
- * `refused`. */
+ * verifier against the trust root. No carrier at all is the confirmed absence. The
+ * classification of a carrier precedes its verification (R3-3): a header present in
+ * a representation the transport cannot decode, and a carrier whose structural read
+ * fails — a value that is not the base64url of JCS bytes, or a header that differs
+ * from `_meta` — are `refused` before and independently of trust-root availability.
+ * Only a structurally valid carrier the trust root never saw is `unverified`, and
+ * one the row 20 verifier ran on is `verified` or `refused` by what it found. */
 export async function mcpMandateVerificationState(input: {
   readonly meta?: unknown;
   readonly header?: SessionMandateHeaderV1;
@@ -167,9 +170,9 @@ export async function mcpMandateVerificationState(input: {
   const carrier = isRecord(input.meta) ? input.meta[H2A_MANDATE_META_KEY] : undefined;
   const header = input.header?.present === true ? input.header : undefined;
   if (carrier === undefined && header === undefined) return { state: 'absent' };
-  if (input.trustRoot === undefined) return { state: 'unverified' };
   // A present header the transport could not decode (N2): no verification of
-  // it can pass, and its presence is never a confirmed absence.
+  // it can pass, and the classification precedes everything downstream (R3-3)
+  // — the same header is refused on every configuration, trust root or not.
   if (header !== undefined && header.value === undefined) {
     return {
       state: 'refused',
@@ -177,11 +180,15 @@ export async function mcpMandateVerificationState(input: {
     };
   }
   try {
+    // The structural read is classification, never verification (R3-3): a
+    // carrier whose bytes no verification could pass is refused before the
+    // trust-root check, and only a carrier this read admits can be unverified.
     const read = readH2AMandateCarrier({
       ...(carrier === undefined ? {} : { meta: carrier }),
       ...(header?.value === undefined ? {} : { header: header.value }),
     });
     if (!read.ok) return { state: 'refused', verification: read };
+    if (input.trustRoot === undefined) return { state: 'unverified' };
     const verification = await verifyH2AMandateCarrier(read.carrier, input.trustRoot, { now: input.now });
     return verification.ok ? { state: 'verified', verification } : { state: 'refused', verification };
   } catch {
