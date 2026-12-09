@@ -65,22 +65,37 @@ export type SessionMandateHeaderV1 =
   | { readonly present: true; readonly value?: string };
 
 /** Read the HTTP mandate header (`H2A_MANDATE_HEADER`) from the transport's
- * raw headers: a web `Headers` instance or a header record. A string value —
- * the `Headers` spelling of repeated values included, which never decodes as
- * base64url — is the decoded carrier; any other present representation, an
- * SDK array of repeated values for instance, keeps the header present with
- * no value, and the state computation refuses it. A headers container that
- * is not an object at all, and a record without the header, carry no named
- * header: absence. */
+ * raw headers: a web `Headers` instance or a header record. HTTP header names
+ * are case-insensitive, and no SDK is trusted to have normalized a record's
+ * keys (R3-2): both representations are matched by name, modulo case, over
+ * their own keys — the transport boundary enforces the normalization itself.
+ * A string value — the `Headers` spelling of repeated values included, which
+ * never decodes as base64url — is the decoded carrier; any other present
+ * representation, an SDK array of repeated values for instance, keeps the
+ * header present with no value, and the state computation refuses it. Two
+ * differently-cased keys naming the header are conflicting representations of
+ * one header: present with no value, refused downstream, never an absence. A
+ * headers container that is not an object at all, and a record without the
+ * header, carry no named header: absence. */
 export function readSessionMandateHeader(headers: unknown): SessionMandateHeaderV1 {
   if (headers instanceof Headers) {
     const joined = headers.get(H2A_MANDATE_HEADER);
     return joined === null ? { present: false } : { present: true, value: joined };
   }
   if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) return { present: false };
-  const value = (headers as Record<string, unknown>)[H2A_MANDATE_HEADER];
-  if (value === undefined) return { present: false };
-  return typeof value === 'string' ? { present: true, value } : { present: true };
+  const wanted = H2A_MANDATE_HEADER.toLowerCase();
+  let value: unknown;
+  let found = false;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== wanted) continue;
+    // A second spelling of the same header: a conflicting representation,
+    // present with no value — the state computation refuses it.
+    if (found) return { present: true };
+    found = true;
+    value = (headers as Record<string, unknown>)[key];
+  }
+  if (!found) return { present: false };
+  return value === undefined ? { present: false } : typeof value === 'string' ? { present: true, value } : { present: true };
 }
 
 export interface SessionBindingInputV1 {
