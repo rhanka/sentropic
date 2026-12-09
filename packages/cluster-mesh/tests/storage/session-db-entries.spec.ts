@@ -918,4 +918,47 @@ describe('session-db session entries', () => {
     assert.equal(differing.memory.records.size, 1, 'the differing note left only the winner committed');
     assert.equal(differing.memory.index.size, 0, 'no index entry escaped the fenced-out writer');
   }, 60_000);
+
+  it('an optimistic-conflict loser recovers through a fenced transaction without losing the concurrent index addition', async () => {
+    const winner: SessionDbEntry = {
+      entryId: 'winner-entry',
+      sessionId: 'session-3',
+      scopeRef: 'workspace-a',
+      subjectRef: { kind: 'caller', id: 'cli-agent-7' },
+      worktreeRef: 'tmp/mem-row27b',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const indexKey = sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'));
+    const { port, memory } = createOptimisticRecoveryPort({
+      raceAtCommit: 2,
+      plant: (m) => {
+        // The concurrent winner noted session-3 between the loser's index
+        // read and its refused commit: the subject index lists it too.
+        m.records.set(sessionEntryRecordKey('workspace-a', winner.sessionId), {
+          bytes: { format: 'utf8', data: JSON.stringify(winner) }, contentHash: 'winner-content-hash',
+        });
+        const seeded = m.index.get(indexKey)!;
+        m.index.set(indexKey, { digest: seeded.digest, resultIds: [...seeded.resultIds, winner.sessionId], resultHash: 'winner-index-hash' });
+      },
+    });
+    const service = createSessionDbEntries(port, { now: () => new Date('2026-01-01T00:00:00.000Z'), newId: () => 'recovered-entry' });
+    await service.noteSessionEntry({
+      sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+    });
+    const recovered = await service.noteSessionEntry({
+      sessionId: 'session-2', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+    });
+    assert.equal(recovered.replayed, false, 'the racing loser recovers and commits its own note');
+    assert.equal(recovered.entry.sessionId, 'session-2');
+    assert.equal(memory.records.size, 3, 'all three session entries are committed');
+    const index = memory.index.get(indexKey);
+    assert.ok(index);
+    assert.deepEqual([...index.resultIds], ['session-1', 'session-3', 'session-2'],
+      "the concurrent winner's index addition survived the recovery");
+    assert.deepEqual(
+      (await service.listSessionEntries('workspace-a', caller('cli-agent-7'))).map((entry) => entry.sessionId),
+      ['session-1', 'session-3', 'session-2'],
+      'the listing reads the committed index through the public port',
+    );
+  }, 60_000);
 });
