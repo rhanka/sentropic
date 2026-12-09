@@ -21,7 +21,7 @@ import { getModelProfile, MUSE_REASONING_EFFORTS } from '../src/catalog.js';
 const auth = { auth: { material: { type: 'account-transport' as const, provider: 'muse' as const, accessToken: 'secret-muse-token', accountId: 'acct_muse_1' }, descriptor: { sourceType: 'account-transport' as const, accountProviderId: 'muse' as const } } };
 const LOW_TO_MAX = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const LOW_TO_XHIGH = ['low', 'medium', 'high', 'xhigh'] as const;
-const LOW_TO_MAX_MODELS = ['muse-spark-1.3', 'muse-wonder-1.0', 'muse-wonder-full-1.0', 'muse-ember-1.0'] as const;
+const LOW_TO_MAX_MODELS = ['muse-spark-1.3', 'muse-wonder-1.0', 'muse-wonder-full-1.0', 'muse-ember-1.0', 'muse-ember-1.1'] as const;
 const LOW_TO_XHIGH_MODELS = ['muse-spark-1.3-contributor', 'muse-spark-1.2', 'muse-spark-1.2-contributor'] as const;
 const ALL_MODELS = [...LOW_TO_MAX_MODELS, ...LOW_TO_XHIGH_MODELS] as const;
 const refusal = async (p: Promise<unknown>): Promise<Error> => p.catch((e: Error) => e) as Promise<Error>;

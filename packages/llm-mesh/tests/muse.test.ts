@@ -14,6 +14,7 @@ const MUSE_CATALOG_KEYS = [
   'muse-spark-1.3-contributor',
   'muse-wonder-1.0',
   'muse-ember-1.0',
+  'muse-ember-1.1',
   'muse-wonder-full-1.0',
 ] as const;
 
@@ -93,6 +94,16 @@ describe('muse provider package surface', () => {
     expect(ember?.capabilities.reasoning.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
   });
 
+  it('should expose Ember 1.1 as a vision model supporting low to max next to Ember 1.0', () => {
+    const ember = getModelProfile('muse', 'muse-ember-1.1');
+    expect(ember?.label).toBe('Muse Ember 1.1');
+    expect(ember?.reasoningTier).toBe('advanced');
+    expect(ember?.capabilities.contextWindowTokens).toBe(1_000_000);
+    expect(ember?.capabilities.modalities.input).toContain('image');
+    expect(ember?.capabilities.reasoning.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(getModelProfile('muse', 'muse-ember-1.0')?.modelId).toBe('muse-ember-1.0');
+  });
+
   it('declares one effort list per Muse model in the catalog (contributor capped at xhigh)', () => {
     // Official Meta docs: max "isn't available with muse-spark-1.3-contributor".
     const expected: Record<string, readonly string[]> = {
@@ -100,6 +111,7 @@ describe('muse provider package surface', () => {
       'muse-spark-1.3-contributor': ['low', 'medium', 'high', 'xhigh'],
       'muse-wonder-1.0': ['low', 'medium', 'high', 'xhigh', 'max'],
       'muse-ember-1.0': ['low', 'medium', 'high', 'xhigh', 'max'],
+      'muse-ember-1.1': ['low', 'medium', 'high', 'xhigh', 'max'],
       'muse-wonder-full-1.0': ['low', 'medium', 'high', 'xhigh', 'max'],
     };
     for (const [modelId, efforts] of Object.entries(expected)) {
