@@ -1263,6 +1263,10 @@ export class LocalAccountTransportService {
       transport: string;
       accountId: string;
     }> = [];
+    // One clock read for the whole scan: a per-account sampling would let a
+    // mid-loop clock tick bias tied cooldowns toward accountsMap insertion
+    // order.
+    const nowMs = this.nowMs();
     for (const account of this.accountsMap.values()) {
       if (account.ownerScopeRef !== subject.ownerScopeRef) {
         continue;
@@ -1286,7 +1290,6 @@ export class LocalAccountTransportService {
           : typeof account.cooldownUntil === 'string' && account.cooldownUntil
             ? Date.parse(account.cooldownUntil)
             : Number.NaN;
-        const nowMs = this.nowMs();
         if (!Number.isFinite(cooldownUntilMs) || cooldownUntilMs <= nowMs) {
           continue;
         }
@@ -1326,7 +1329,7 @@ export class LocalAccountTransportService {
       const parsedExpiry = typeof rawExpiry === 'string' && rawExpiry
         ? Date.parse(rawExpiry)
         : Number.NaN;
-      const expiredAt = Number.isFinite(parsedExpiry) && parsedExpiry <= this.nowMs()
+      const expiredAt = Number.isFinite(parsedExpiry) && parsedExpiry <= nowMs
         ? new Date(parsedExpiry).toISOString()
         : undefined;
       accountDiagnostics.push({
@@ -1345,10 +1348,14 @@ export class LocalAccountTransportService {
         accountId: account.accountId,
       });
     }
+    // Deterministic tie-breaks: code-unit comparison, never the host
+    // locale's collation (ICU orders "a" before "A").
+    const compareCodeUnit = (left: string, right: string): number =>
+      (left < right ? -1 : left > right ? 1 : 0);
     accountDiagnostics.sort((left, right) => left.rank - right.rank
       || left.remainingMs - right.remainingMs
-      || left.transport.localeCompare(right.transport)
-      || left.accountId.localeCompare(right.accountId));
+      || compareCodeUnit(left.transport, right.transport)
+      || compareCodeUnit(left.accountId, right.accountId));
     diagnostics.push(...accountDiagnostics.map((entry) => entry.diagnostic));
     return diagnostics;
   }
