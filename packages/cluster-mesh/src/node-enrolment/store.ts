@@ -350,6 +350,13 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       if (!locked) {
         return { ok: false as const, code: 'unknown-enrolment' as const };
       }
+      const ownerRows = await tx.all(
+        `SELECT status FROM ${this.table('enrolments')} WHERE enrolment_ref = ?`,
+        [enrolmentRef],
+      );
+      if (ownerRows.length > 0 && String(ownerRows[0].status) === 'revoked') {
+        return { ok: false as const, code: 'enrolment-revoked' as const };
+      }
       const existing = await tx.all(
         `SELECT status FROM ${this.table('enrolment_instances')}
          WHERE enrolment_ref = ? AND instance_id = ?`,

@@ -57,7 +57,8 @@ export type InstanceBindResult =
         | 'unknown-instance'
         | 'instance-quota-exceeded'
         | 'instance-already-bound'
-        | 'instance-revoked';
+        | 'instance-revoked'
+        | 'enrolment-revoked';
     };
 
 export type InstanceRevokeResult =

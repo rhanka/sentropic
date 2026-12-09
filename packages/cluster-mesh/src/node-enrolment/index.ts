@@ -65,6 +65,7 @@ export {
   EnrolmentAuthority,
   USAGE_OWNER_CLIENT,
   type AuthorityResult,
+  type AuthoritySyncImage,
   type CeremonyInstanceRequest,
   type CeremonyOpenInput,
   type EnrolmentAuthorityOptions,
