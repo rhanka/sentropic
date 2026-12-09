@@ -4,8 +4,11 @@
  *
  * Preflights the platform leaves (bridge + hono mount) before anything
  * binds, checks bridge/plan coherence (every bridge tool resolves by exact
- * name in the compiled registry), then serves `/mcp` through per-request
- * verified servers. B1: every `/mcp` request is verified through the mesh
+ * name in the compiled registry), then serves the namespace root through
+ * per-request verified servers (the module mounts at `/` under its
+ * `/mcp` namespace, so the SDK endpoint answers at `/mcp` — not at the
+ * doubled `/mcp/mcp` the old in-namespace `/mcp` route produced).
+ * B1: every root request is verified through the mesh
  * verified-invocation context port (401 when unverified); the per-request
  * runner chain uses the verified-derived identity only — client headers are
  * never authority (the bridge forwards the host mount identity only).
@@ -13,12 +16,17 @@
  * → compiled-plan `policy` (`authorizeDispatch`) → host `invocation` guard
  * → host `runner`. A refusal stops before any tool effect. The classic
  * `/invoke` path routes through the same policy-guarded chain with the
- * host-verified principal. Per-request servers are required: a shared
+ * host-verified principal. The plan policy projects the verified `sub`
+ * and `tid` claims into the dispatch principal, and the host
+ * `connectorContext` hook projects a trusted `StpConnectorContext` per
+ * request (memory composition: the host owns binding, tenant and secrets;
+ * the runner receives the projected context as its fourth argument).
+ * Per-request servers are required: a shared
  * server cannot bind per-request verified principals, so `stateful` mounts
  * are unsupported here (the platform host-owned mount keeps its own mode).
  */
 import '../modules/topology-guard-mcp.js';
-import type { Hono } from 'hono';
+import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
 import { Server as SdkServer } from '@modelcontextprotocol/sdk/server/index.js';
 import type {
@@ -45,6 +53,7 @@ import type {
   McpInvocation,
   McpPrincipal,
 } from '@sentropic/mcp-platform/hono';
+import type { StpConnectorContext } from '@sentropic/mcp-platform/memory';
 import type { AppToolResult } from '@sentropic/mcp-platform/transport/bridge';
 
 export interface McpInvocationGuard {
@@ -55,10 +64,24 @@ export interface McpInvocationGuard {
   }): Promise<{ allowed: true } | { allowed: false; reason: string; status?: 403 | 409 | 503 }>;
 }
 
+/**
+ * Bridge runner that can receive a host-projected trusted
+ * `StpConnectorContext` (memory composition). The fourth argument is
+ * optional, so plain `BridgeRunner` implementations remain compatible.
+ */
+export interface McpConnectorRunner extends BridgeRunner {
+  run(
+    tool: string,
+    args: Parameters<BridgeRunner['run']>[1],
+    identity: RequestIdentity | undefined,
+    connectorContext?: StpConnectorContext,
+  ): Promise<AppToolResult>;
+}
+
 export interface McpNamespaceOptions {
   registry: CompiledMcpRegistry;
   tools: readonly BridgeTool[];
-  runner: BridgeRunner;
+  runner: McpConnectorRunner;
   auth: McpHonoOptions['auth'];
   contextResolver(
     identity: RequestIdentity | undefined,
@@ -66,7 +89,17 @@ export interface McpNamespaceOptions {
   invocation: McpInvocationGuard;
   createTransport(): WebStandardStreamableHTTPServerTransport;
   /**
-   * Runtime generation id bound into every verified `/mcp` invocation
+   * Host projection of the trusted connector context for memory tools.
+   * The host owns binding, tenant and secrets, so it projects the full
+   * `StpConnectorContext` from the verified context and the resolved
+   * principal; omit the hook when no integration needs one. The runner
+   * receives the result as its fourth argument (undefined when absent).
+   */
+  connectorContext?(
+    input: { verified: VerifiedInvocationContext; principal: McpPrincipal },
+  ): StpConnectorContext | Promise<StpConnectorContext>;
+  /**
+   * Runtime generation id bound into every verified root invocation
    * (mirrors the mesh invocation context contract; host-supplied).
    */
   generationId: string;
@@ -103,7 +136,7 @@ export function createRegistryPolicy(registry: CompiledMcpRegistry): GuardedRunn
           sub: principal.sub,
           clientId: principal.clientId,
           scopes: [...principal.scopes],
-          claims: [],
+          claims: verifiedPrincipalClaims(principal),
         },
       });
       if (decision.allowed) return { allowed: true as const };
@@ -192,7 +225,7 @@ export async function createMcpNamespaceModule(
     namespace: '/mcp',
     enabled: true,
     createRouter: ({ context }): Hono => {
-      const router = hono.createMcpPlatformHono({
+      const platformApp = hono.createMcpPlatformHono({
         auth: options.auth,
         connector: {
           invoke: async (request: McpInvocation) =>
@@ -205,7 +238,13 @@ export async function createMcpNamespaceModule(
             refused('unsupported_operation', 'Resource reads are not served by this namespace'),
         },
       });
-      router.all('/mcp', async (c) => {
+      // The composition owns the namespace root: register the per-request
+      // verified SDK server before mounting the platform app, so it answers
+      // the bare `/mcp` prefix (the platform's own root JSON-RPC endpoint
+      // stays reachable only where nothing shadows it; the connector-intent
+      // surface keeps `/invoke`).
+      const router = new Hono();
+      router.all('/', async (c) => {
         const verified = await verifyMcpInvocation(context, options.generationId, c);
         if (verified === null) {
           return c.json(
@@ -219,11 +258,16 @@ export async function createMcpNamespaceModule(
           );
         }
         const principal = await options.contextResolver(identityFromVerified(verified));
+        const connectorContext =
+          options.connectorContext === undefined
+            ? undefined
+            : await options.connectorContext({ verified, principal });
         const requestRunner = createGuardedRunner({
           contextResolver: async () => principal,
           invocation: options.invocation,
           runner: {
-            run: (tool, args) => options.runner.run(tool, args, toRequestIdentity(principal)),
+            run: (tool, args) =>
+              options.runner.run(tool, args, toRequestIdentity(principal), connectorContext),
           },
           policy,
         });
@@ -236,6 +280,7 @@ export async function createMcpNamespaceModule(
         await server.connect(transport);
         return transport.handleRequest(c.req.raw);
       });
+      router.route('/', platformApp);
       return router;
     },
   };
@@ -249,6 +294,18 @@ function identityFromVerified(verified: VerifiedInvocationContext): RequestIdent
     scopes: [...verified.scopes],
     hasBearer: true,
   };
+}
+
+/**
+ * Project the plan-relevant claims from the resolved principal: `sub` when
+ * set, `tid` when set. Fail-closed: memory tools require both, so an absent
+ * claim is simply not asserted and the compiled plan refuses the dispatch.
+ */
+function verifiedPrincipalClaims(principal: McpPrincipal): string[] {
+  const claims: string[] = [];
+  if (principal.sub !== '') claims.push('sub');
+  if (principal.tid !== null && principal.tid !== '') claims.push('tid');
+  return claims;
 }
 
 /** Derive the runner identity from a host-verified principal (never client headers). */
