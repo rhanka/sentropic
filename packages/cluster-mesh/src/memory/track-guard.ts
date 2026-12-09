@@ -376,57 +376,108 @@ export const guardTrackControlledWrite = async (input: {
           inconsistent: false,
         });
       }
-      divergent.set(member.ref.templateVersion, list);
     }
-    for (const list of divergent.values()) {
-      if (list.length > 1) {
-        for (const { member } of list) {
-          refuse(member.ref, incumbentDigest, 'divergent_digest_for_same_version');
-        }
+    const eligible = [...nodes.values()].filter((node) => !node.inconsistent);
+    const dead = new Set<Node>([...nodes.values()].filter((node) => node.inconsistent));
+    const refuseNode = (node: Node, reason: RefusedConcurrentTemplate['reason']): void => {
+      dead.add(node);
+      for (const member of node.members) refuse(member, incumbentDigest, reason);
+    };
+    for (const node of dead) {
+      for (const member of node.members) refuse(member, incumbentDigest, 'concurrent_offline_template_head');
+    }
+
+    // Competing sets are computed over the ORIGINAL eligible lineage, before
+    // any candidate is removed, so an early conflict can never conceal a
+    // later competing successor (B9): (b) distinct nodes claiming the same
+    // predecessor — persisted head, intermediate node, or genesis — all refused.
+    const byParent = new Map<string, Node[]>();
+    for (const node of eligible) {
+      const parentKey = node.parent ?? '';
+      byParent.set(parentKey, [...(byParent.get(parentKey) ?? []), node]);
+    }
+    for (const siblings of byParent.values()) {
+      if (siblings.length > 1) for (const node of siblings) refuseNode(node, 'concurrent_offline_template_head');
+    }
+    // (a) same version with divergent digests — all refused; a node at the
+    // persisted version with a divergent digest likewise, and a stale node
+    // below the persisted version fails closed.
+    const byVersion = new Map<string, Node[]>();
+    for (const node of eligible) {
+      byVersion.set(node.version, [...(byVersion.get(node.version) ?? []), node]);
+    }
+    for (const sameVersion of byVersion.values()) {
+      if (sameVersion.length > 1) {
+        for (const node of sameVersion) refuseNode(node, 'divergent_digest_for_same_version');
       }
     }
-    const remaining = valid.filter((member) => !refusedIdentities.has(refIdentity(member.ref)));
-    // (b) distinct successors claiming the same incumbent predecessor — all refused.
-    const successorClaims = remaining.filter((member) => {
-      if (member.head === null) return true; // competing genesis registrations
-      return member.ref.parentTemplateDigestSha256 === member.head.templateDigestSha256
-        && member.ref.templateVersion !== member.head.templateVersion;
-    });
-    if (new Set(successorClaims.map((member) => refTarget(member.ref))).size > 1) {
-      for (const member of successorClaims) {
-        refuse(member.ref, incumbentDigest, 'concurrent_offline_template_head');
+    for (const node of eligible) {
+      if (persisted === null || persistedNumeric === null) break;
+      if (node.numeric === persistedNumeric && node.digest !== persisted.templateDigestSha256) {
+        refuseNode(node, 'divergent_digest_for_same_version');
+      } else if (node.numeric < persistedNumeric
+        && !(node.version === persisted.templateVersion && node.digest === persisted.templateDigestSha256)) {
+        refuseNode(node, 'concurrent_offline_template_head');
       }
     }
-    // Only members that survived every competing check may advance the
-    // simulation: a refused claim never moves the head, not even partially.
-    const survivors = remaining.filter((member) => !refusedIdentities.has(refIdentity(member.ref)));
-    // Sequential simulation of the non-competing survivors: a linear supersedes
-    // chain still advances head by head; everything else fails closed.
+
+    // Chain validation in predecessor order (topological), never input order:
+    // a node advances the head only when its claimed predecessor is the
+    // persisted head, an accepted lineage node with a strictly smaller
+    // version, or — with no persisted head — the single genesis node.
+    // Children of refused or unknown predecessors, cycles and competing
+    // genesis claims fail closed.
+    const byDigest = new Map<Sha256Digest, Node[]>();
+    for (const node of eligible) {
+      byDigest.set(node.digest, [...(byDigest.get(node.digest) ?? []), node]);
+    }
+    const accepted = new Set<Node>();
+    const pending = new Set<Node>(eligible.filter((node) => !dead.has(node)));
     let sim = persisted;
-    for (const member of survivors) {
-      const ref = member.ref;
-      const incoming = parseTemplateVersion(ref.templateVersion);
-      if (incoming === null) continue; // already refused above
-      if (sim === null) {
-        sim = { templateVersion: ref.templateVersion, templateDigestSha256: ref.templateDigestSha256 };
-        continue;
+    const accept = (node: Node): void => {
+      accepted.add(node);
+      if (!(persisted !== null && node.version === persisted.templateVersion
+        && node.digest === persisted.templateDigestSha256)) {
+        sim = { templateVersion: node.version, templateDigestSha256: node.digest };
       }
-      if (ref.templateVersion === sim.templateVersion) {
-        if (ref.templateDigestSha256 !== sim.templateDigestSha256) {
-          refuse(ref, sim.templateDigestSha256, 'divergent_digest_for_same_version');
+    };
+    let progress = true;
+    while (progress && pending.size > 0) {
+      progress = false;
+      for (const node of [...pending]) {
+        const isReplay = persisted !== null && node.version === persisted.templateVersion
+          && node.digest === persisted.templateDigestSha256;
+        if (isReplay) {
+          accept(node); pending.delete(node); progress = true; continue;
         }
-        continue; // identical replay of the current head: no advance
+        if (node.parent === undefined) {
+          if (persisted === null) accept(node);
+          else refuseNode(node, 'concurrent_offline_template_head');
+          pending.delete(node); progress = true; continue;
+        }
+        if (persisted !== null && node.parent === persisted.templateDigestSha256) {
+          if (persistedNumeric !== null && node.numeric > persistedNumeric) accept(node);
+          else refuseNode(node, 'concurrent_offline_template_head');
+          pending.delete(node); progress = true; continue;
+        }
+        const parents = byDigest.get(node.parent) ?? [];
+        if (parents.length !== 1) {
+          refuseNode(node, 'concurrent_offline_template_head');
+          pending.delete(node); progress = true; continue;
+        }
+        const parentNode = parents[0] as Node;
+        if (dead.has(parentNode)) {
+          refuseNode(node, 'concurrent_offline_template_head');
+          pending.delete(node); progress = true; continue;
+        }
+        if (accepted.has(parentNode)) {
+          if (node.numeric > parentNode.numeric) accept(node);
+          else refuseNode(node, 'concurrent_offline_template_head');
+          pending.delete(node); progress = true;
+        }
       }
-      const incumbentNumeric = parseTemplateVersion(sim.templateVersion);
-      if (incumbentNumeric === null || incoming < incumbentNumeric
-        || ref.parentTemplateDigestSha256 !== sim.templateDigestSha256) {
-        // Stale versions, malformed persisted heads and advances without a
-        // linear supersedes chain all fail closed as competing offline heads.
-        refuse(ref, sim.templateDigestSha256, 'concurrent_offline_template_head');
-        continue;
-      }
-      sim = { templateVersion: ref.templateVersion, templateDigestSha256: ref.templateDigestSha256 };
     }
+    for (const node of pending) refuseNode(node, 'concurrent_offline_template_head');
     simHeads.set(key, sim);
   }
   const headUpdates: TrackHeadUpdate[] = [];
