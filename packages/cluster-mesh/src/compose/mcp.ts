@@ -126,21 +126,23 @@ export interface McpNamespaceOptions {
 
 /**
  * Compiled-plan policy hook: runs after principal resolution, before the
- * host invocation guard. `claims` must be provenance-checked by the caller
- * (authoritative values only, never resolver defaults) and
- * `contextVerified` is the mesh-verified verdict memory dispatch requires
- * (frozen M4 literal-true rule). `scopeAuthority` is the mesh-verified
- * scope grant bounding memory dispatch: the resolved principal may carry
- * only scopes from that grant — a verified memory dispatch without
- * verified scope bounds fails closed. Reasons become stable wire error
- * codes, so they must be kebab-case plan codes (see `createRegistryPolicy`).
+ * host invocation guard. The input keeps the pre-branch public signature:
+ * the fields the branch added are optional and fail closed when a direct
+ * caller omits them — `claims` (authoritative values only, never
+ * resolver defaults) asserts no claim, `contextVerified` (the
+ * mesh-verified verdict memory dispatch requires, frozen M4 literal-true
+ * rule) refuses memory dispatch, and `scopeAuthority` (the mesh-verified
+ * scope grant) refuses a verified memory dispatch outside the verified
+ * bounds. The composition chain always supplies all three. Reasons become
+ * stable wire error codes, so they must be kebab-case plan codes (see
+ * `createRegistryPolicy`).
  */
 export interface GuardedRunnerPolicy {
   authorize(input: {
     tool: string;
     principal: McpPrincipal;
-    claims: string[];
-    contextVerified: boolean;
+    claims?: string[];
+    contextVerified?: boolean;
     scopeAuthority?: readonly string[];
   }): Promise<
     { allowed: true } | { allowed: false; reason: string; status?: 403 | 409 | 503 }
@@ -199,7 +201,9 @@ export function createRegistryPolicy(registry: CompiledMcpRegistry): GuardedRunn
         sub: principal.sub,
         clientId: principal.clientId,
         scopes: [...principal.scopes],
-        claims: [...claims],
+        // Absent claims assert nothing (fail closed, pre-branch behavior);
+        // the composition chain always passes provenance-checked claims.
+        claims: [...(claims ?? [])],
       };
       const decision = isMemoryToolName(tool)
         ? authorizeMemoryDispatch({
