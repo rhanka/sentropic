@@ -239,6 +239,10 @@
     "./loaders/mcp": {
       "types": "./dist/loaders/mcp/index.d.ts",
       "import": "./dist/loaders/mcp/index.js"
+    },
+    "./trunk": {
+      "types": "./dist/trunk/index.d.ts",
+      "import": "./dist/trunk/index.js"
     }
   },
   "files": [
