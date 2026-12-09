@@ -256,4 +256,39 @@ describe('cloud-code quota refusal end-to-end through the real runtime seam', ()
       vi.useRealTimers();
     }
   });
+
+  it('drops the stale retry note from the persisted record once the cooldown expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const respond = () => new Response(JSON.stringify({
+        error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' },
+      }), { status: 403, headers: { 'Retry-After': '12' } });
+      const fetchFn = cloudCodeFetch(respond);
+      const { keyring, planner } = setup(fetchFn as unknown as typeof fetch);
+      await seedPersistedAccount(keyring);
+
+      const attempt = await prepareQuotaAttempt(planner, 'req-e2e-5');
+      const error = await generateOnAttempt(attempt);
+      await attempt.recordOutcome({
+        reason: 'rate-limited', retryable: true, healthScope: 'provider-model',
+        ...(typeof error.retryAfterMs === 'number' ? { retryAfterMs: error.retryAfterMs } : {}),
+      });
+      const persistedDuringCooldown = await keyring.getSecret(`sentropic-llm-mesh:${ACCOUNT_ID}:public`);
+      expect(persistedDuringCooldown).toContain('"lastRateLimitRetryAfterMs":12000');
+
+      // Natural expiry with no outcome in between: the lifecycle sweep
+      // returns the seat to active and persists it — a stale provider delay
+      // must not survive into the recovered record (a restart would restore
+      // it and could misreport a later cooldown as rate-limited).
+      vi.setSystemTime(new Date('2026-12-08T12:00:13.000Z'));
+      const recovered = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      expect(recovered.candidateRefs.length).toBeGreaterThan(0);
+      const persistedAfterRecovery = await keyring.getSecret(`sentropic-llm-mesh:${ACCOUNT_ID}:public`);
+      expect(persistedAfterRecovery).toContain('"status":"active"');
+      expect(persistedAfterRecovery).not.toContain('lastRateLimitRetryAfterMs');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
