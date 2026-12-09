@@ -850,6 +850,9 @@ describe('cloud-code transport real Google 403 quota wire formats', () => {
     'QUOTA_EXCEEDED',
     'USAGE_LIMIT_EXCEEDED',
     'TOO_MANY_REQUESTS',
+    'USER_RATE_LIMIT_EXCEEDED',
+    'DAILY_LIMIT_EXCEEDED',
+    'SERVING_LIMIT_EXCEEDED',
   ] as const)(
     'classifies a 403 PERMISSION_DENIED with the ErrorInfo reason %s as rate_limited',
     async (reason) => {
