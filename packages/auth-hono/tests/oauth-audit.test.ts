@@ -19,8 +19,8 @@ import {
 } from './__fixtures__/oauth-flow-fixtures.js';
 import {
   mintSubject,
-  publicImmoClient,
-  RADAR_AUDIENCE,
+  publicAcmeClient,
+  RS_AUDIENCE,
   workloadClient,
 } from './__fixtures__/token-exchange-fixtures.js';
 import { refreshFixture } from './oauth/refresh-fixtures.js';
@@ -124,7 +124,7 @@ describe('OAuth outcome audit', () => {
     const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
     const subject = await mintSubject(ports, store, {});
     const form = new URLSearchParams({
-      audience: RADAR_AUDIENCE,
+      audience: RS_AUDIENCE,
       grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
       scope: 'rs:search',
       subject_token: subject,
@@ -602,7 +602,7 @@ describe('OAuth outcome audit', () => {
 
   it('emits one line for a token-exchange success with the granted scope', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { events, sink } = collect();
@@ -611,14 +611,14 @@ describe('OAuth outcome audit', () => {
 
     const response = await router.request('/oauth/token', {
       body: new URLSearchParams({
-        audience: RADAR_AUDIENCE,
+        audience: RS_AUDIENCE,
         grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
-        scope: 'immo:search',
+        scope: 'acme:search',
         subject_token: subject,
         subject_token_type: TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE,
       }).toString(),
       headers: {
-        authorization: basicAuth('immo-mcp-workload', 'workload-secret'),
+        authorization: basicAuth('rs-workload-client', 'workload-secret'),
         'content-type': 'application/x-www-form-urlencoded',
       },
       method: 'POST',
@@ -627,15 +627,15 @@ describe('OAuth outcome audit', () => {
     expect(response.status).toBe(200);
     expect(events).toHaveLength(1);
     // The granted response scope is server-validated, so it is logged as-is;
-    // the immo scope is outside the test router's default request allowlist,
+    // the acme scope is outside the test router's default request allowlist,
     // so the requested value still collapses to the unknown count.
     expect(events[0]).toMatchObject({
-      client_id: 'immo-mcp-workload',
+      client_id: 'rs-workload-client',
       endpoint: 'token',
       grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
       method: 'POST',
       refresh_issued: false,
-      scopes: ['immo:search'],
+      scopes: ['acme:search'],
       status: 200,
       unknown_scope_count: 1,
     });
