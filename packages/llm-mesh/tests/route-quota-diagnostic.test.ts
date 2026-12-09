@@ -1181,6 +1181,37 @@ describe('cloud-code transport SSE terminal-error outcome recording', () => {
       headers: { 'Content-Type': 'text/event-stream' },
     }));
 
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(events).toEqual([
+      { kind: 'content', delta: 'hi' },
+      {
+        kind: 'error',
+        code: 'rate_limited',
+        message: 'Quota exceeded',
+        statusCode: 429,
+        retryAfterMs: 30_000,
+      },
+    ]);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 429, retryAfterMs: 30_000,
+    }]);
+  });
+
+  it('keeps a single rate_limited error event when the stream resets after the error frame', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const sse = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+        controller.enqueue(new TextEncoder().encode(sseErrorFrame('30s')));
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
     const adapter = new CloudCodeProviderAdapter(mockFetch as unknown as typeof fetch);
     const iterator = adapter.execute(
       acquisition,
@@ -1190,13 +1221,16 @@ describe('cloud-code transport SSE terminal-error outcome recording', () => {
     const terminal = await iterator.next();
     expect(terminal.value).toMatchObject({ kind: 'error', code: 'rate_limited' });
 
-    // A socket teardown (RST_STREAM / premature close) racing the already
-    // delivered terminal error surfaces as an exception at the yield: it
-    // must not pollute the recorded rate limit with stream_error nor emit a
-    // second terminal error event.
-    const after = await iterator.throw?.(new Error('HTTP/2 stream reset'));
+    // A socket teardown (HTTP/2 RST_STREAM) racing the already delivered
+    // terminal error surfaces physically as controller.error() on the
+    // response body stream: it must not pollute the recorded rate limit
+    // with stream_error nor emit a second terminal error event. (The
+    // consumer-side iterator.throw() mock this replaces could not occur
+    // on a real fetch body.)
+    streamController!.error(new Error('HTTP/2 stream reset'));
+    const after = await iterator.next();
 
-    expect(after?.done).toBe(true);
+    expect(after.done).toBe(true);
     expect(outcomes).toEqual([{
       status: 'rate_limited',
       providerStatusCode: 429,
