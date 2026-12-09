@@ -13,6 +13,10 @@
 // additions, the rollback is pinned after the entry record was staged with
 // the journal (outbox) untouched, and subjectRef normalization captures
 // each validated value exactly once into detached JSON data.
+// Review round 3: the subjectRef carrier is validated before capture —
+// kind and id are read once and pinned into a fresh frozen plain object,
+// and caller toJSON hooks are refused instead of invoked, so no rider can
+// crash the request with a raw TypeError or replace the captured values.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1087,6 +1091,102 @@ describe('session-db session entries', () => {
       const index = await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
       assert.ok(index);
       assert.deepEqual([...index.resultIds], ['session-1'], 'the refused note added no index membership');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a null-producing toJSON hook is refused a typed invalid_request, never a raw TypeError', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1',
+          scopeRef: 'workspace-a',
+          subjectRef: { kind: 'caller', id: 'cli-agent-7', toJSON: () => null } as unknown as SubjectRef,
+          worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+          assert.equal(error.code, 'invalid_request');
+          return true;
+        },
+        'the null-producing hook never leaks a raw TypeError',
+      );
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), null,
+        'no entry of the refused note exists');
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
+        'the refusal added no index membership');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a substituting toJSON hook is refused instead of replacing the captured kind and id', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1',
+          scopeRef: 'workspace-a',
+          subjectRef: { kind: 'caller', id: 'cli-agent-7', toJSON: () => ({ kind: 'other', id: 'u2' }) } as unknown as SubjectRef,
+          worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+          assert.equal(error.code, 'invalid_request');
+          return true;
+        },
+        'the hook is refused before it runs, so the captured kind and id cannot be replaced',
+      );
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), null,
+        'no substituted entry was committed');
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
+        'the refusal added no index membership');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a rider getter cannot replace the captured kind: the stored entry keeps the validated value', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const mutating: SubjectRef & { readonly meta: string } = {
+        kind: 'caller',
+        id: 'cli-agent-7',
+        get meta() {
+          (this as unknown as Record<string, unknown>)['kind'] = 'other';
+          return 'first';
+        },
+      };
+      const service = entries(bindPort(kernel));
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1',
+        scopeRef: 'workspace-a',
+        subjectRef: mutating,
+        worktreeRef: 'tmp/mem-row27b',
+      });
+      assert.deepEqual(noted.entry.subjectRef, { kind: 'caller', id: 'cli-agent-7', meta: 'first' },
+        'the normalized subjectRef carries the captured kind, never the rider-mutated value');
+      assert.ok(Object.isFrozen(noted.entry.subjectRef), 'the normalized subjectRef is a fresh frozen plain object');
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(read!.subjectRef, { kind: 'caller', id: 'cli-agent-7', meta: 'first' },
+        'the stored entry keeps the validated kind');
+      assert.deepEqual(
+        (await service.listSessionEntries('workspace-a', { kind: 'caller', id: 'cli-agent-7' })).map((entry) => entry.sessionId),
+        ['session-1'],
+        'the listing rides the captured kind and id',
+      );
     } finally {
       kernel.close();
       rmSync(dir, { recursive: true, force: true });
