@@ -1123,4 +1123,121 @@ describe('mesh mcp composition', () => {
     expect(result.ok).toBe(true);
     expect(effects).toBe(1);
   });
+
+  it('refuses memory dispatch through a permissive custom policy when unverified', async () => {
+    // A pre-branch custom policy that ignores the added optional fields
+    // and admits everything must not admit memory dispatch on its own:
+    // createGuardedRunner enforces the mesh-verified verdict itself,
+    // before the policy runs.
+    let policyCalls = 0;
+    let effects = 0;
+    const principal = { sub: 'user-1', clientId: 'c-1', tid: 't-1', scopes: ['mcp:tools:invoke'] };
+    const runner = {
+      run: async () => {
+        effects += 1;
+        return { ok: true, output: {}, auditId: 'a', redactionClass: 'low' as const };
+      },
+    };
+    const invocation = { authorize: async () => ({ allowed: true as const }) };
+    const permissive = createGuardedRunner({
+      contextResolver: async () => principal,
+      invocation,
+      runner,
+      policy: {
+        authorize: async () => {
+          policyCalls += 1;
+          return { allowed: true as const };
+        },
+      },
+    });
+    const identity = { clientId: 'c-1', tenantRef: 't-1', scopes: ['mcp:tools:invoke'], hasBearer: true };
+    expect(await permissive.run('engram_memory_search', {}, identity)).toMatchObject({
+      ok: false,
+      error: { code: 'unverified_context' },
+    });
+    expect(policyCalls).toBe(0);
+    expect(effects).toBe(0);
+    // Without any policy the verdict is still enforced by the runner.
+    const policyLess = createGuardedRunner({
+      contextResolver: async () => principal,
+      invocation,
+      runner,
+    });
+    expect(await policyLess.run('engram_memory_search', {}, identity)).toMatchObject({
+      ok: false,
+      error: { code: 'unverified_context' },
+    });
+    expect(effects).toBe(0);
+  });
+
+  it('refuses scope-widened memory dispatch through a permissive custom policy', async () => {
+    // Verified, but the resolved principal carries scopes outside the
+    // verified grant: the runner refuses before the permissive policy,
+    // exactly like the registry policy does for direct callers.
+    let policyCalls = 0;
+    let effects = 0;
+    const guarded = createGuardedRunner({
+      contextResolver: async () => ({
+        sub: 'user-1',
+        clientId: 'c-1',
+        tid: 't-1',
+        scopes: ['mcp:tools:invoke', 'admin:*'],
+      }),
+      invocation: { authorize: async () => ({ allowed: true as const }) },
+      runner: {
+        run: async () => {
+          effects += 1;
+          return { ok: true, output: {}, auditId: 'a', redactionClass: 'low' as const };
+        },
+      },
+      policy: {
+        authorize: async () => {
+          policyCalls += 1;
+          return { allowed: true as const };
+        },
+      },
+      contextVerified: true,
+      scopeAuthority: ['mcp:discover'],
+    });
+    const identity = { clientId: 'c-1', tenantRef: 't-1', scopes: ['mcp:tools:invoke'], hasBearer: true };
+    expect(await guarded.run('engram_memory_search', {}, identity)).toMatchObject({
+      ok: false,
+      error: { code: 'unverified_scopes' },
+    });
+    expect(policyCalls).toBe(0);
+    expect(effects).toBe(0);
+  });
+
+  it('admits verified memory dispatch within scope bounds through a custom policy', async () => {
+    // The runner-side guard refuses only outside the verified bounds: a
+    // verified dispatch whose resolved scopes stay within the grant
+    // still reaches the policy and the runner.
+    let effects = 0;
+    const guarded = createGuardedRunner({
+      contextResolver: async () => ({
+        sub: 'user-1',
+        clientId: 'c-1',
+        tid: 't-1',
+        scopes: ['mcp:tools:invoke'],
+      }),
+      invocation: { authorize: async () => ({ allowed: true as const }) },
+      runner: {
+        run: async () => {
+          effects += 1;
+          return { ok: true, output: {}, auditId: 'a', redactionClass: 'low' as const };
+        },
+      },
+      policy: { authorize: async () => ({ allowed: true as const }) },
+      contextVerified: true,
+      scopeAuthority: ['mcp:tools:invoke', 'mcp:discover'],
+    });
+    const result = await guarded.run('engram_memory_search', {}, {
+      clientId: 'c-1',
+      tenantRef: 't-1',
+      scopes: ['mcp:tools:invoke'],
+      hasBearer: true,
+    });
+    expect(result.ok).toBe(true);
+    expect(effects).toBe(1);
+  });
 });
