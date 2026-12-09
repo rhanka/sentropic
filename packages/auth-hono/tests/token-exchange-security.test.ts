@@ -14,14 +14,14 @@ import {
 } from './__fixtures__/oauth-fixtures.js';
 import {
   MCP_AUDIENCE,
-  RADAR_AUDIENCE,
+  RS_AUDIENCE,
   basicAuth,
   mintSubject,
-  publicImmoClient,
+  publicAcmeClient,
   workloadClient,
 } from './__fixtures__/token-exchange-fixtures.js';
 
-const setup = async (serviceClients = [workloadClient()], clients = [publicImmoClient()]) => {
+const setup = async (serviceClients = [workloadClient()], clients = [publicAcmeClient()]) => {
   const { ports, store } = await createOauthPorts({ clients, serviceClients });
   const { router } = createOauthRouterForTest({ ports });
   const subject = await mintSubject(ports, store, {});
@@ -32,8 +32,8 @@ describe('OAuth token exchange security', () => {
   it('rejects a wrong subject_token_type', async () => {
     const { router, subject } = await setup();
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
       subjectType: 'urn:ietf:params:oauth:token-type:id_token',
     });
@@ -44,9 +44,9 @@ describe('OAuth token exchange security', () => {
   it('rejects an unsupported requested_token_type', async () => {
     const { router, subject } = await setup();
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
+      audience: RS_AUDIENCE,
       requestedType: 'urn:ietf:params:oauth:token-type:refresh_token',
-      scope: 'immo:search',
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -68,7 +68,7 @@ describe('OAuth token exchange security', () => {
     const response = await router.request('/oauth/token', {
       body: baseForm(subject).toString(),
       headers: {
-        authorization: basicAuth('immo-mcp-workload', 'workload-secret'),
+        authorization: basicAuth('rs-workload-client', 'workload-secret'),
         'content-type': 'application/x-www-form-urlencoded',
         dpop: 'proof',
       },
@@ -100,7 +100,7 @@ describe('OAuth token exchange security', () => {
     const { router, subject } = await setup();
     const response = await postExchange(router, {
       audience: 'https://evil.example/api',
-      scope: 'immo:search',
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -119,7 +119,7 @@ describe('OAuth token exchange security', () => {
   it('rejects a scope outside the workload policy', async () => {
     const { router, subject } = await setup();
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
+      audience: RS_AUDIENCE,
       scope: 'admin:write',
       subject,
     });
@@ -130,15 +130,15 @@ describe('OAuth token exchange security', () => {
   it('rejects a scope the subject was never granted', async () => {
     const { ports, store } = await (async () => {
       const created = await createOauthPorts({
-        clients: [publicImmoClient()],
+        clients: [publicAcmeClient()],
         serviceClients: [workloadClient()],
       });
       return created;
     })();
     const { router } = createOauthRouterForTest({ ports });
-    const narrow = await mintSubject(ports, store, { scope: 'immo:read' });
+    const narrow = await mintSubject(ports, store, { scope: 'acme:read' });
     const form = baseForm(narrow);
-    form.set('scope', 'immo:search');
+    form.set('scope', 'acme:search');
     const response = await postForm(router, form);
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'invalid_scope' });
@@ -149,9 +149,9 @@ describe('OAuth token exchange security', () => {
     // M5: a non-empty secret reaches the public-client branch instead of
     // stopping at generic authentication-required.
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      authorization: basicAuth('immo-mcp', 'not-a-secret'),
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      authorization: basicAuth('acme-mcp', 'not-a-secret'),
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(401);
@@ -161,9 +161,9 @@ describe('OAuth token exchange security', () => {
   it('rejects a wrong workload secret', async () => {
     const { router, subject } = await setup();
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      authorization: basicAuth('immo-mcp-workload', 'wrong-secret'),
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      authorization: basicAuth('rs-workload-client', 'wrong-secret'),
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(401);
@@ -174,9 +174,9 @@ describe('OAuth token exchange security', () => {
     const other = createServiceClient({ clientId: 'other-svc', clientSecretHash: 'hash:other' });
     const { router, subject } = await setup([workloadClient(), other]);
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
+      audience: RS_AUDIENCE,
       authorization: basicAuth('other-svc', 'other'),
-      scope: 'immo:search',
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -186,8 +186,8 @@ describe('OAuth token exchange security', () => {
   it('rejects a disabled exchange policy', async () => {
     const { router, subject } = await setup([workloadClient({ enabled: false })]);
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -196,14 +196,14 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a subject with the wrong audience', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
-    const subject = await mintRawSubject(ports, store, { audience: 'https://immo.sent-tech.ca' });
+    const subject = await mintRawSubject(ports, store, { audience: 'https://rs.example.test' });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -212,14 +212,14 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a subject from a non-allowed originating client', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintRawSubject(ports, store, { clientId: 'some-other-client' });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -228,14 +228,14 @@ describe('OAuth token exchange security', () => {
 
   it('rejects an already-exchanged subject carrying act', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
-    const subject = await mintRawSubject(ports, store, { extra: { act: { sub: 'immo-mcp-workload' } } });
+    const subject = await mintRawSubject(ports, store, { extra: { act: { sub: 'rs-workload-client' } } });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -244,14 +244,14 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a proof-bound subject carrying cnf', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintRawSubject(ports, store, { extra: { cnf: { jkt: 'thumbprint' } } });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -264,8 +264,8 @@ describe('OAuth token exchange security', () => {
     await store.revokeToken(jti);
     void ports;
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -274,13 +274,13 @@ describe('OAuth token exchange security', () => {
 
   it('rejects an unknown subject with no stored metadata', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const jwks = createJwksService({ clock: ports.clock, jwksPort: ports.jwks });
     const orphan = await jwks.signJwt(
-      { client_id: 'immo-mcp', scope: 'immo:search' },
+      { client_id: 'acme-mcp', scope: 'acme:search' },
       {
         audience: MCP_AUDIENCE,
         expiresAt: new Date(oauthNow.getTime() + 3600 * 1000),
@@ -292,8 +292,8 @@ describe('OAuth token exchange security', () => {
     );
     void store;
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject: orphan,
     });
     expect(response.status).toBe(400);
@@ -302,13 +302,13 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a subject without a token id', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const jwks = createJwksService({ clock: ports.clock, jwksPort: ports.jwks });
     const noJti = await jwks.signJwt(
-      { client_id: 'immo-mcp', scope: 'immo:search' },
+      { client_id: 'acme-mcp', scope: 'acme:search' },
       {
         audience: MCP_AUDIENCE,
         expiresAt: new Date(oauthNow.getTime() + 3600 * 1000),
@@ -319,8 +319,8 @@ describe('OAuth token exchange security', () => {
     );
     void store;
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject: noJti,
     });
     expect(response.status).toBe(400);
@@ -330,7 +330,7 @@ describe('OAuth token exchange security', () => {
   it('rejects duplicate identical target parameters', async () => {
     const { router, subject } = await setup();
     const form = baseForm(subject);
-    form.append('audience', RADAR_AUDIENCE);
+    form.append('audience', RS_AUDIENCE);
     const response = await postForm(router, form);
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'invalid_target' });
@@ -339,7 +339,7 @@ describe('OAuth token exchange security', () => {
   it('rejects form-only client authentication', async () => {
     const { router, subject } = await setup();
     const form = baseForm(subject);
-    form.set('client_id', 'immo-mcp-workload');
+    form.set('client_id', 'rs-workload-client');
     form.set('client_secret', 'workload-secret');
     const response = await router.request('/oauth/token', {
       body: form.toString(),
@@ -353,7 +353,7 @@ describe('OAuth token exchange security', () => {
   it('rejects dual Basic plus form credentials', async () => {
     const { router, subject } = await setup();
     const form = baseForm(subject);
-    form.set('client_id', 'immo-mcp-workload');
+    form.set('client_id', 'rs-workload-client');
     form.set('client_secret', 'workload-secret');
     const response = await postForm(router, form);
     expect(response.status).toBe(400);
@@ -378,8 +378,8 @@ describe('OAuth token exchange security', () => {
     const mismatched = workloadClient({ actorSub: 'someone-else' });
     const { router, subject } = await setup([mismatched]);
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -388,14 +388,14 @@ describe('OAuth token exchange security', () => {
 
   it('rejects an environment the host does not supply', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient({ environment: 'prod' })],
     });
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintSubject(ports, store, {});
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -407,8 +407,8 @@ describe('OAuth token exchange security', () => {
     revoked.revokedAt = new Date('2026-01-02T00:00:00.000Z');
     const { router, subject } = await setup([revoked]);
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(401);
@@ -417,14 +417,14 @@ describe('OAuth token exchange security', () => {
 
   it('caps an oversized policy TTL at 300 seconds', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient({ maxTtlSeconds: 900 })],
     });
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintSubject(ports, store, { subjectTtlSeconds: 3600 });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(200);
@@ -434,14 +434,14 @@ describe('OAuth token exchange security', () => {
 
   it('rejects an expired subject token', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintSubject(ports, store, { subjectTtlSeconds: -10 });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -450,13 +450,13 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a subject from an untrusted issuer', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const jwks = createJwksService({ clock: ports.clock, jwksPort: ports.jwks });
     const forged = await jwks.signJwt(
-      { client_id: 'immo-mcp', scope: 'immo:search' },
+      { client_id: 'acme-mcp', scope: 'acme:search' },
       {
         audience: MCP_AUDIENCE,
         expiresAt: new Date(oauthNow.getTime() + 3600 * 1000),
@@ -468,8 +468,8 @@ describe('OAuth token exchange security', () => {
     );
     void store;
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject: forged,
     });
     expect(response.status).toBe(400);
@@ -478,13 +478,13 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a multi-audience subject token', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     const { router } = createOauthRouterForTest({ ports });
     const jwks = createJwksService({ clock: ports.clock, jwksPort: ports.jwks });
     const multi = await jwks.signJwt(
-      { client_id: 'immo-mcp', scope: 'immo:search' },
+      { client_id: 'acme-mcp', scope: 'acme:search' },
       {
         audience: [MCP_AUDIENCE, 'https://other.example/api'],
         expiresAt: new Date(oauthNow.getTime() + 3600 * 1000),
@@ -496,8 +496,8 @@ describe('OAuth token exchange security', () => {
     );
     void store;
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject: multi,
     });
     expect(response.status).toBe(400);
@@ -506,15 +506,15 @@ describe('OAuth token exchange security', () => {
 
   it('rejects an unknown subject identity', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     ports.users.findById = async () => null;
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintSubject(ports, store, {});
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -523,15 +523,15 @@ describe('OAuth token exchange security', () => {
 
   it('rejects a disabled subject account', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     ports.users.findById = async () => ({ ...oauthUser, accountStatus: 'disabled_by_admin' });
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintSubject(ports, store, {});
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -540,7 +540,7 @@ describe('OAuth token exchange security', () => {
 
   it('rejects an unapproved tenant membership', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     ports.tenant = {
@@ -552,19 +552,19 @@ describe('OAuth token exchange security', () => {
     const jti = `tenant-${Math.random().toString(36).slice(2)}`;
     const expiresAt = new Date(oauthNow.getTime() + 3600 * 1000);
     const subject = await jwks.signJwt(
-      { client_id: 'immo-mcp', scope: 'immo:search', tid: 'tenant-a' },
+      { client_id: 'acme-mcp', scope: 'acme:search', tid: 'tenant-a' },
       { audience: MCP_AUDIENCE, expiresAt, issuer: 'http://localhost:9197', jti, subject: oauthUser.id, type: 'JWT' }
     );
     await store.saveTokenMeta(
       jti,
       {
         audience: MCP_AUDIENCE,
-        clientId: 'immo-mcp',
+        clientId: 'acme-mcp',
         createdAt: oauthNow,
         dpopJkt: null,
         expiresAt,
         jti,
-        scope: 'immo:search',
+        scope: 'acme:search',
         tenantId: 'tenant-a',
         tokenType: 'access_token',
         userId: oauthUser.id,
@@ -572,8 +572,8 @@ describe('OAuth token exchange security', () => {
       3600
     );
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -582,15 +582,15 @@ describe('OAuth token exchange security', () => {
 
   it('m4 refuses a tenant-claimed subject when no tenant port is configured', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     delete ports.tenant;
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintRawSubject(ports, store, { extra: { tid: 'tenant-a' } });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(400);
@@ -599,7 +599,7 @@ describe('OAuth token exchange security', () => {
 
   it('m4 honors a tenant claim when the tenant port approves the membership', async () => {
     const { ports, store } = await createOauthPorts({
-      clients: [publicImmoClient()],
+      clients: [publicAcmeClient()],
       serviceClients: [workloadClient()],
     });
     ports.tenant = {
@@ -610,8 +610,8 @@ describe('OAuth token exchange security', () => {
     const { router } = createOauthRouterForTest({ ports });
     const subject = await mintRawSubject(ports, store, { extra: { tid: 'tenant-a' } });
     const response = await postExchange(router, {
-      audience: RADAR_AUDIENCE,
-      scope: 'immo:search',
+      audience: RS_AUDIENCE,
+      scope: 'acme:search',
       subject,
     });
     expect(response.status).toBe(200);
@@ -620,9 +620,9 @@ describe('OAuth token exchange security', () => {
 
 const baseForm = (subject: string): URLSearchParams =>
   new URLSearchParams({
-    audience: RADAR_AUDIENCE,
+    audience: RS_AUDIENCE,
     grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
-    scope: 'immo:search',
+    scope: 'acme:search',
     subject_token: subject,
     subject_token_type: TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE,
   });
@@ -630,7 +630,7 @@ const baseForm = (subject: string): URLSearchParams =>
 const postForm = (
   router: ReturnType<typeof createOauthRouterForTest>['router'],
   form: URLSearchParams,
-  authorization = basicAuth('immo-mcp-workload', 'workload-secret')
+  authorization = basicAuth('rs-workload-client', 'workload-secret')
 ) =>
   router.request('/oauth/token', {
     body: form.toString(),
@@ -669,7 +669,7 @@ const mintRawSubject = async (
   const jti = `raw-${Math.random().toString(36).slice(2)}`;
   const expiresAt = new Date(oauthNow.getTime() + 3600 * 1000);
   const token = await jwks.signJwt(
-    { client_id: input.clientId ?? 'immo-mcp', scope: 'immo:search', ...(input.extra ?? {}) },
+    { client_id: input.clientId ?? 'acme-mcp', scope: 'acme:search', ...(input.extra ?? {}) },
     {
       audience: input.audience ?? MCP_AUDIENCE,
       expiresAt,
@@ -683,12 +683,12 @@ const mintRawSubject = async (
     jti,
     {
       audience: input.audience ?? MCP_AUDIENCE,
-      clientId: input.clientId ?? 'immo-mcp',
+      clientId: input.clientId ?? 'acme-mcp',
       createdAt: oauthNow,
       dpopJkt: null,
       expiresAt,
       jti,
-      scope: 'immo:search',
+      scope: 'acme:search',
       tenantId: null,
       tokenType: 'access_token',
       userId: oauthUser.id,
