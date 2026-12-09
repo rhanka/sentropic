@@ -680,6 +680,135 @@ describe('cloud-code transport quota classification', () => {
   });
 });
 
+describe('cloud-code transport SSE terminal-error outcome recording', () => {
+  const sseErrorFrame = (retryDelay?: string) => `data: ${JSON.stringify({
+    error: {
+      code: 429,
+      message: 'Quota exceeded',
+      status: 'RESOURCE_EXHAUSTED',
+      ...(retryDelay
+        ? { details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay }] }
+        : {}),
+    },
+  })}\n\n`;
+
+  it('records the rate_limited outcome when the consumer breaks at the error yield', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(sseErrorFrame()));
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"candidates":[{"content":{"parts":[{"text":"late"}]}}]}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const adapter = new CloudCodeProviderAdapter(mockFetch as unknown as typeof fetch);
+    const events: unknown[] = [];
+    for await (const event of adapter.execute(
+      acquisition,
+      { modelId: 'gemini-4-hydrogen', contents: [] } as ProviderRequest,
+      new AbortController().signal,
+    )) {
+      events.push(event);
+      if ((event as { kind?: string }).kind === 'error') break;
+    }
+
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: 'Quota exceeded',
+      statusCode: 429,
+    }]);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
+  });
+
+  it('records the rate_limited outcome when the signal aborts while the error frame is still in flight', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    let pull: ((chunk: string) => void) | undefined;
+    let finish: (() => void) | undefined;
+    const sse = new ReadableStream({
+      start(controller) {
+        pull = (chunk) => controller.enqueue(new TextEncoder().encode(chunk));
+        finish = () => controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    const controller = new AbortController();
+    const adapter = new CloudCodeProviderAdapter(mockFetch as unknown as typeof fetch);
+    const events: unknown[] = [];
+    const done = (async () => {
+      for await (const event of adapter.execute(
+        acquisition,
+        { modelId: 'gemini-4-hydrogen', contents: [] } as ProviderRequest,
+        controller.signal,
+      )) {
+        events.push(event);
+      }
+    })();
+
+    // The consumer aborts (client timeout) while the refusal frame is still
+    // in flight; the frame then arrives. The throttled account must still be
+    // suppressed — the abort must not drop the decoded rate limit.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    pull!(sseErrorFrame('30s'));
+    finish!();
+    await done;
+
+    expect(events).toEqual([]);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 429,
+      retryAfterMs: 30_000,
+    }]);
+  });
+
+  it('keeps a single rate_limited error event when the stream resets after the error frame', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(sseErrorFrame('30s')));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const adapter = new CloudCodeProviderAdapter(mockFetch as unknown as typeof fetch);
+    const iterator = adapter.execute(
+      acquisition,
+      { modelId: 'gemini-4-hydrogen', contents: [] } as ProviderRequest,
+      new AbortController().signal,
+    )[Symbol.asyncIterator]();
+    const terminal = await iterator.next();
+    expect(terminal.value).toMatchObject({ kind: 'error', code: 'rate_limited' });
+
+    // A socket teardown (RST_STREAM / premature close) racing the already
+    // delivered terminal error surfaces as an exception at the yield: it
+    // must not pollute the recorded rate limit with stream_error nor emit a
+    // second terminal error event.
+    const after = await iterator.throw?.(new Error('HTTP/2 stream reset'));
+
+    expect(after?.done).toBe(true);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 429,
+      retryAfterMs: 30_000,
+    }]);
+  });
+});
+
 describe('cloud-code transport real Google 403 quota wire formats', () => {
   // OnePlatform / Service Control answers quota as HTTP 403 with the
   // canonical 403 status PERMISSION_DENIED and the quota signal in an

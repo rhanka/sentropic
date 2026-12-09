@@ -533,15 +533,19 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
     // error yield, skipping any post-loop code).
     try {
       for await (const event of parseCloudCodeSSE(response.body)) {
-        if (signal.aborted) {
-          return;
-        }
+        // Capture the terminal error before the abort check: when the
+        // consumer aborts while the refusal frame is still in flight, the
+        // decoded rate limit must still be recorded — the abort must not
+        // leave a throttled account unsuppressed.
         if (event.kind === 'error') {
           hasError = true;
           if (event.code === 'rate_limited') {
             quotaError = true;
             quotaRetryAfterMs ??= event.retryAfterMs;
           }
+        }
+        if (signal.aborted) {
+          return;
         }
         yield event;
       }
@@ -557,7 +561,10 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
       // at the error yield: an unrecorded rate-limited refusal would leave
       // a throttled account unsuppressed. `recordOutcome` is idempotent on
       // the real coordinator (first outcome wins); this finally is the only
-      // recorder on the error paths.
+      // recorder on the error paths. A stream failure that only raced the
+      // terminal error (socket teardown after the error frame) must not
+      // pollute it: `stream_error` marks only failures without a terminal
+      // error event.
       if (quotaError || hasError || streamFailed) {
         await acquisition.recordOutcome({
           status: quotaError ? 'rate_limited' : 'failed',
@@ -567,12 +574,12 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
               ...(quotaRetryAfterMs !== undefined ? { retryAfterMs: quotaRetryAfterMs } : {}),
             }
             : {}),
-          ...(streamFailed ? { errorCode: 'stream_error' } : {}),
+          ...(streamFailed && !quotaError && !hasError ? { errorCode: 'stream_error' } : {}),
         });
       }
     }
 
-    if (streamFailed) {
+    if (streamFailed && !hasError) {
       yield {
         kind: 'error',
         code: 'stream_error',
