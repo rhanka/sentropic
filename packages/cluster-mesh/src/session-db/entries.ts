@@ -109,40 +109,43 @@ const requireSubjectRef = (value: unknown): SubjectRef => {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
   const source = value as Record<string, unknown>;
-  // kind and id are captured exactly once, before validation (M4): the
-  // normalized subjectRef and the stored entry carry the validated values,
-  // never a later accessor read, so a changing getter cannot make the
-  // stored entry disagree with the value that was validated.
+  // kind and id are read exactly once each and validated before any rider is
+  // captured (M4, NEW-1): the normalized subjectRef and the stored entry
+  // carry these pinned values, never a later accessor read, so no rider
+  // getter or hook can make the stored entry disagree with the value that
+  // was validated.
   const capturedKind = source['kind'];
   const capturedId = source['id'];
   if (!isSafeId(capturedKind) || !isSafeId(capturedId)) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
-  // Future own enumerable fields ride along through their property
-  // descriptors — a subjectRef carried by prototype getters keeps the
-  // captured kind and id instead of escaping a bare spread — and the JSON
-  // round-trip detaches every nested caller-owned object, so no later
+  // Future own enumerable fields ride along as plain values read once
+  // (NEW-1): no caller property descriptor is re-homed onto the normalized
+  // carrier, and a function-valued rider — a caller toJSON hook — is refused
+  // instead of invoked, so a rider can neither rewrite the payload while it
+  // is normalized nor substitute the captured kind or id afterwards. The
+  // JSON round-trip detaches every nested caller-owned object, so no later
   // mutation of the caller state can reach the stored entry.
-  const candidate: Record<string, unknown> = {};
-  for (const [field, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(source))) {
-    if (field === 'kind' || field === 'id' || !descriptor.enumerable) continue;
-    Object.defineProperty(candidate, field, descriptor);
+  const riders: Record<string, unknown> = {};
+  for (const field of Object.keys(source)) {
+    if (field === 'kind' || field === 'id') continue;
+    const rider = source[field];
+    if (typeof rider === 'function') {
+      throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
+    }
+    if (rider !== undefined) riders[field] = rider;
   }
-  candidate['kind'] = capturedKind;
-  candidate['id'] = capturedId;
-  let normalized: unknown;
+  let detachedRiders: Record<string, unknown>;
   try {
-    normalized = JSON.parse(JSON.stringify(candidate));
+    detachedRiders = JSON.parse(JSON.stringify(riders));
   } catch {
     throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
   }
-  const detached = normalized as Record<string, unknown>;
-  const kind = detached['kind'];
-  const id = detached['id'];
-  if (!isSafeId(kind) || !isSafeId(id)) {
-    throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
-  }
-  return { ...detached, kind, id } as SubjectRef;
+  // The final carrier is a fresh frozen plain object assembled from the
+  // captured values (NEW-1): the validated kind and id are pinned last, so
+  // no rider can shadow them, and the frozen result cannot be reshaped by
+  // any later caller state.
+  return Object.freeze({ ...detachedRiders, kind: capturedKind, id: capturedId });
 };
 
 /** Kernel record key of one session entry. */
