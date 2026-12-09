@@ -303,16 +303,20 @@ const passthroughResolver: McpNamespaceOptions['contextResolver'] = async (ident
 
 /**
  * Memory composition fixture for the row 23 negative and isolation cases:
- * counts runner effects and trusted-context projections per dispatch.
+ * counts runner effects and trusted-context projections per dispatch, and
+ * records each runner invocation — tool, arguments, identity and
+ * projected connector context — so tests can bind a request to everything
+ * the runner observed. `invocation` overrides the host invocation guard.
  */
 async function memoryComposition(overrides: {
   context?: VerifiedInvocationContextPort;
   resolver?: McpNamespaceOptions['contextResolver'];
   projection?: NonNullable<McpNamespaceOptions['connectorContext']>;
   auth?: ReturnType<typeof auth>;
+  invocation?: McpNamespaceOptions['invocation'];
 } = {}) {
   const manifest = createEngramMemoryWireManifest(MEMORY_PROVIDER_MANIFEST);
-  const seen: { tool: string; identity: unknown; connectorContext: StpConnectorContext | undefined }[] = [];
+  const seen: { tool: string; args: unknown; identity: unknown; connectorContext: StpConnectorContext | undefined }[] = [];
   let effects = 0;
   let projections = 0;
   const module = await createMcpNamespaceModule(kernelModules(), {
@@ -323,9 +327,9 @@ async function memoryComposition(overrides: {
       schema: tool.inputSchema,
     })),
     runner: {
-      run: async (tool, _args, identity, connectorContext) => {
+      run: async (tool, args, identity, connectorContext) => {
         effects += 1;
-        seen.push({ tool, identity, connectorContext });
+        seen.push({ tool, args, identity, connectorContext });
         return { ok: true, output: { echoed: true }, auditId: 'composition-audit', redactionClass: 'high' };
       },
     },
@@ -335,7 +339,7 @@ async function memoryComposition(overrides: {
       projections += 1;
       return (overrides.projection ?? projectContext)(input);
     },
-    invocation: { authorize: async () => ({ allowed: true as const }) },
+    invocation: overrides.invocation ?? { authorize: async () => ({ allowed: true as const }) },
     createTransport: () => new WebStandardStreamableHTTPServerTransport(),
     generationId: 'test-generation',
   });
@@ -814,6 +818,15 @@ describe('mesh mcp composition', () => {
   });
 
   it('keeps independent connector contexts across concurrent verified requests', async () => {
+    // Deterministic overlap: the first projection blocks until the second
+    // one enters, so both dispatches are in flight together without any
+    // timing dependence, and the peak counter proves they really did.
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let release: () => void = () => {};
+    const bothProjections = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const { app, seen, effects, projections } = await memoryComposition({
       context: verifiedContext({
         scopes: ['mcp:tools:invoke'],
@@ -823,8 +836,11 @@ describe('mesh mcp composition', () => {
         },
       }),
       projection: async (input) => {
-        // Stagger the projections so both requests are in flight together.
-        await new Promise((resolve) => setTimeout(resolve, input.principal.sub === 'user-a' ? 25 : 0));
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        if (inFlight === 2) release();
+        else await bothProjections;
+        inFlight -= 1;
         return projectContext(input);
       },
     });
@@ -846,21 +862,39 @@ describe('mesh mcp composition', () => {
     ]);
     expect(((await parseBody(callA)) as { result?: { isError?: boolean } }).result?.isError).toBe(false);
     expect(((await parseBody(callB)) as { result?: { isError?: boolean } }).result?.isError).toBe(false);
+    expect(peakInFlight).toBe(2);
     expect(effects()).toBe(2);
     expect(projections()).toBe(2);
-    const bySub = new Map(seen.map((entry) => [entry.connectorContext?.principal.sub ?? '', entry]));
-    expect([...bySub.keys()].sort()).toEqual(['user-a', 'user-b']);
-    for (const [sub, entry] of bySub) {
-      const tenant = sub === 'user-a' ? 'tenant-a' : 'tenant-b';
-      const invocation = sub === 'user-a' ? 'inv-a' : 'inv-b';
-      expect(entry.identity).toMatchObject({ clientId: sub, tenantRef: tenant });
-      expect(entry.connectorContext).toMatchObject({
-        requestId: invocation,
-        tenantRef: tenant,
-        principal: { sub, claims: { sub, tid: tenant }, tenantRef: tenant },
+    expect(seen).toHaveLength(2);
+    // Bind every original invocation to everything its runner call
+    // observed: the arguments it submitted, the identity it dispatched
+    // under, and the trusted context projected for it. No observation may
+    // mix facts from two requests.
+    const expectedByInvocation: Record<string, { query: string; sub: string; tenant: string }> = {
+      'inv-a': { query: 'a', sub: 'user-a', tenant: 'tenant-a' },
+      'inv-b': { query: 'b', sub: 'user-b', tenant: 'tenant-b' },
+    };
+    for (const entry of seen) {
+      const context = requireTrustedInvocationContext(entry.connectorContext);
+      const invocation = context.session.mcpSessionId;
+      const expected = expectedByInvocation[invocation];
+      expect(expected).toBeDefined();
+      expect(entry.tool).toBe('engram_memory_search');
+      expect(entry.args).toEqual({ query: expected.query, purpose_ref: `p${expected.query}` });
+      expect(entry.identity).toEqual({
+        clientId: expected.sub,
+        tenantRef: expected.tenant,
+        scopes: ['mcp:tools:invoke'],
+        hasBearer: true,
       });
-      expect(requireTrustedInvocationContext(entry.connectorContext)).toBe(entry.connectorContext);
+      expect(context).toMatchObject({
+        requestId: invocation,
+        tenantRef: expected.tenant,
+        workspaceRef: expected.tenant,
+        principal: { sub: expected.sub, claims: { sub: expected.sub, tid: expected.tenant }, tenantRef: expected.tenant },
+      });
     }
+    expect([...seen].map((entry) => entry.connectorContext?.session.mcpSessionId).sort()).toEqual(['inv-a', 'inv-b']);
   });
 
   it('refuses memory dispatch when verified scopes are insufficient and forged headers cannot compensate', async () => {
@@ -909,6 +943,33 @@ describe('mesh mcp composition', () => {
       params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '0' } },
     });
     expect(response.status).toBe(401);
+    // A rejected tools/call never reaches the plan policy, the host guards,
+    // the projection or the runner either.
+    const callResponse = await rpcMounted(app, {
+      jsonrpc: '2.0',
+      id: 'call-1',
+      method: 'tools/call',
+      params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+    });
+    expect(callResponse.status).toBe(401);
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('prevents the connector projection when the host invocation guard refuses an admitted memory dispatch', async () => {
+    const { app, effects, projections } = await memoryComposition({
+      invocation: { authorize: async () => ({ allowed: false as const, reason: 'host refuses this dispatch' }) },
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'invocation_refused' } } });
     expect(effects()).toBe(0);
     expect(projections()).toBe(0);
   });
