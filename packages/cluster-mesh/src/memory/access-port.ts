@@ -1401,10 +1401,22 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       // The canonical caller intent (the envelopes alone, never the
       // transaction-derived guards or effects) identifies the operation: an
       // identical retry returns the original authoritative receipt instead of
-      // re-deriving state-dependent guards (N6/M7).
+      // re-deriving state-dependent guards (N6/M7). The verified authority is
+      // part of that identity (A6): decisions depend on the caller's rights,
+      // so a receipt minted under one authority never replays under another.
       let canonicalIntent: string;
       try {
-        canonicalIntent = canonicalizeMemoryJcs(envelopes);
+        canonicalIntent = canonicalizeMemoryJcs({
+          envelopes,
+          authority: {
+            mandateId: verifiedAuthority.mandateId,
+            instance: verifiedAuthority.instance,
+            role: verifiedAuthority.role,
+            rights: [...verifiedAuthority.rights].sort(),
+            envelopeDigest: verifiedAuthority.envelopeDigest,
+            authorityKind: verifiedAuthority.authorityKind,
+          },
+        });
       } catch {
         throw new MemoryAccessInputError('record envelopes are not canonicalizable JSON intent');
       }
