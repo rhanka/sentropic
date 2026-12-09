@@ -17,7 +17,9 @@ import type {
   RouteModelInventoryEntry, RouteQuote, RouteQuoteInput,
 } from './routing-contracts.js';
 import { computeRouteQuoteRef, isQuotedRouteTarget, quoteRoute, resolveQuotePolicy } from './route-quote.js';
-import { InMemoryRoutePolicyProfiles, resolveRouteStrategy } from './routing-policy.js';
+import {
+  InMemoryRoutePolicyProfiles, resolveRouteStrategy, RoutePolicyError,
+} from './routing-policy.js';
 import { LaunchRoutingContractError } from './launch-routing-contract.js';
 import type { RouteAffinityStore, RouteAffinityKey } from './ports/route-affinity-store.js';
 
@@ -133,6 +135,18 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       !quote || isQuotedRouteTarget(quote, target);
     const inQuote = (candidate: RankedRouteCandidate): boolean => inQuoteTarget(candidate.target);
     const strategy = resolveRouteStrategy(policy, input);
+    if (policy.accountFailover === 'priority') {
+      if (strategy.kind !== 'last-enrolled') {
+        throw new RoutePolicyError([
+          'strategy must be last-enrolled with accountFailover priority',
+        ]);
+      }
+      if (input.affinityKey) {
+        throw new RoutePolicyError([
+          'affinityKey is incompatible with accountFailover priority',
+        ]);
+      }
+    }
     const affinityStoreKey = await this.readDurableAffinity(subject, input);
     let affinity = input.affinityKey
       ? this.affinities.get(affinityRef(subject, input.affinityKey, input.workspaceId))
@@ -216,6 +230,13 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       }
     } else {
       candidates = this.visibleCandidates(candidates, inQuote, policy);
+    }
+    if (policy.accountFailover === 'priority' && candidates.length > policy.maxAttempts) {
+      throw new RoutePlanError(
+        'Priority account failover attempt budget cannot accommodate all '
+        + 'eligible accounts in the selected group',
+        'invalid-plan',
+      );
     }
     if (candidates.length === 0) {
       const matching = await this.matchingAvailabilityDiagnostics(subject, input);
@@ -324,11 +345,19 @@ export class InMemoryRoutePlanner implements RoutePlanner {
    */
   private visibleCandidates(candidates: RankedRouteCandidate[],
     inQuote: (candidate: RankedRouteCandidate) => boolean,
-    policy: { readonly maxAttempts: number; readonly rotateEquivalentAccounts: boolean }): RankedRouteCandidate[] {
+    policy: {
+      readonly maxAttempts: number; readonly rotateEquivalentAccounts: boolean;
+      readonly accountFailover?: string;
+    }): RankedRouteCandidate[] {
     const quoted = this.keepQuoted(candidates, inQuote);
     const visible = quoted.filter((candidate) => !this.health.isSuppressed(candidate));
-    if (visible.length > 0) return (policy.rotateEquivalentAccounts
-      ? visible : visible.filter((candidate) => candidate.account.accountRef === visible[0]!.account.accountRef)).slice(0, policy.maxAttempts);
+    if (visible.length > 0) {
+      const kept = policy.rotateEquivalentAccounts
+        ? visible : visible.filter((candidate) => candidate.account.accountRef === visible[0]!.account.accountRef);
+      // Priority mode validates the attempt budget against the full
+      // eligible group instead of silently truncating it (design §4.3).
+      return policy.accountFailover === 'priority' ? kept : kept.slice(0, policy.maxAttempts);
+    }
     const [only] = quoted;
     if (quoted.length === 1 && only && this.health.suppressedDegradable(only)) return quoted;
     return [];
