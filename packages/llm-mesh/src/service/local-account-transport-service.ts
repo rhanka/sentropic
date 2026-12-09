@@ -1329,6 +1329,7 @@ export class LocalAccountTransportService {
       transportProviderId: account.transportProviderId,
       supportedModelIds: supportedModelIdsForAccount(account),
       enrollmentCompletedAt: account.enrollmentCompletedAt ?? '1970-01-01T00:00:00.000Z',
+      ...(account.priority !== undefined ? { priority: account.priority } : {}),
       readiness: this.requiresReauth(account)
         ? 'reauth-required'
         : account.status === 'active' || account.status === undefined
