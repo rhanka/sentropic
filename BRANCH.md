@@ -72,7 +72,9 @@ Implement lot RM-C of the Remote plan: the `@sentropic/cluster-mesh/trunk` wire 
   - [x] Increment 6 — enrolment lifecycle wire: `tests/remote/enrolment-lifecycle-wire.spec.ts` (§7.7 Suite 7 vectors)
     - [x] RED: `src/trunk/lifecycle.js` module not found (scoped run exit 2, 0 tests).
     - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/enrolment-lifecycle-wire.spec.ts ENV=test-remote` (11 tests).
-  - [ ] Increment 7 — terminal wire: `tests/remote/terminal-wire.spec.ts` (split UTF-8, sync replay, eviction, coalesced records)
+  - [x] Increment 7 — terminal wire: `tests/remote/terminal-wire.spec.ts` (split UTF-8, sync replay, eviction, coalesced records)
+    - [x] RED: `src/trunk/terminal.js` module not found (scoped run exit 2, 0 tests).
+    - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/terminal-wire.spec.ts ENV=test-remote` (15 tests).
 - [ ] **Lot 2 — Final gates**
   - [ ] `make test-cluster-mesh ENV=test-remote`
   - [ ] `make typecheck-cluster-mesh ENV=test-remote`

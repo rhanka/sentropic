@@ -9,3 +9,4 @@ export * from './credit.js';
 export * from './handshake.js';
 export * from './state-sync.js';
 export * from './lifecycle.js';
+export * from './terminal.js';
