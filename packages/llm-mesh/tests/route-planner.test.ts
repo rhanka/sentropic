@@ -81,6 +81,79 @@ describe('opaque route planner', () => {
     expect(directory.prepared).toHaveLength(0);
   });
 
+  it('marks a two-account priority plan and puts the primary first (T03)', async () => {
+    const planner = new InMemoryRoutePlanner({
+      directory: new FakeRouteDirectory(priorityAccounts()),
+    });
+    const plan = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    expect(plan.accountFailover).toBe('priority');
+    expect(plan.diagnostics.map((d) => d.diagnosticAccountRef))
+      .toEqual(['acct_primary', 'acct_secondary']);
+  });
+
+  it('keeps legacy execution for a single configured account (T02)', async () => {
+    const planner = new InMemoryRoutePlanner({
+      directory: new FakeRouteDirectory(priorityAccounts().slice(0, 1)),
+    });
+    const plan = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    expect(plan.accountFailover).toBeUndefined();
+    expect(plan.diagnostics.map((d) => d.diagnosticAccountRef)).toEqual(['acct_primary']);
+  });
+
+  it('selects the secondary while the primary cools down, marker active (T10)', async () => {
+    const planner = new InMemoryRoutePlanner({
+      directory: new FakeRouteDirectory(priorityAccounts('cooldown')),
+    });
+    const plan = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    expect(plan.accountFailover).toBe('priority');
+    expect(plan.diagnostics.map((d) => d.diagnosticAccountRef)).toEqual(['acct_secondary']);
+  });
+
+  it('restores the primary after its account suppression expires (T11)', async () => {
+    let now = Date.parse('2026-08-10T00:00:00Z');
+    const planner = new InMemoryRoutePlanner({
+      directory: new FakeRouteDirectory(priorityAccounts()),
+      clock: { now: () => new Date(now) },
+    });
+    const first = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    const attempt = await planner.prepareAttempt(
+      routingSubject(), first.planRef, first.candidateRefs[0]!, 'req-1', 0,
+    );
+    await attempt.recordOutcome({
+      reason: 'rate-limited', retryable: true, healthScope: 'account', retryAfterMs: 60_000,
+    });
+    const duringCooldown = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    expect(duringCooldown.diagnostics.map((d) => d.diagnosticAccountRef))
+      .toEqual(['acct_secondary']);
+    now += 61_000;
+    const afterCooldown = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    expect(afterCooldown.diagnostics.map((d) => d.diagnosticAccountRef))
+      .toEqual(['acct_primary', 'acct_secondary']);
+  });
+
+  it('keeps one exact route group per priority plan', async () => {
+    const accounts = priorityAccounts();
+    accounts[1] = { ...accounts[1]!, transportProviderId: 'antigravity' };
+    const planner = new InMemoryRoutePlanner({ directory: new FakeRouteDirectory(accounts) });
+    const plan = await planner.plan(routingSubject(), {
+      ...request, policyOverride: priorityPolicy,
+    });
+    expect(plan.diagnostics.map((d) => d.diagnosticAccountRef)).toEqual(['acct_primary']);
+    expect(plan.diagnostics[0]?.actualTransportProviderId).toBe('cloud-code');
+  });
+
   it('surfaces unknown models, unmet capabilities, and empty pools as distinct outcomes', async () => {
     const planner = new InMemoryRoutePlanner({ directory: new FakeRouteDirectory() });
     const emptyPoolPlanner = new InMemoryRoutePlanner({ directory: new FakeRouteDirectory([]) });

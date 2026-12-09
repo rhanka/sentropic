@@ -199,6 +199,21 @@ export class InMemoryRoutePlanner implements RoutePlanner {
         );
       }
     }
+    const priorityMode = policy.accountFailover === 'priority';
+    if (priorityMode && candidates.length > 0) {
+      // One exact route group per priority plan (design §3.2): the group of
+      // the first, highest-priority candidate. One candidate per account.
+      const first = candidates[0]!.target;
+      const seenAccounts = new Set<string>();
+      candidates = candidates.filter((candidate) => {
+        if (candidate.target.providerId !== first.providerId
+          || candidate.target.transportProviderId !== first.transportProviderId
+          || candidate.target.modelId !== first.modelId) return false;
+        if (seenAccounts.has(candidate.account.accountRef)) return false;
+        seenAccounts.add(candidate.account.accountRef);
+        return true;
+      });
+    }
     // With a quote, an affinity to an unquoted target is ignored for selection
     // (for example a sticky model the request no longer asks for).
     const stickyAccount = affinity
@@ -264,11 +279,20 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       this.affinities.set(affinity.affinityRef, affinity);
     }
     const effectiveAffinity = affinity;
+    // Active only when at least two accounts are configured for the exact
+    // group (ready or not); a single configured account stays legacy (T02).
+    const firstTarget = storedCandidates[0]!.target;
+    const configuredInGroup = priorityMode
+      ? accounts.filter((account) => account.targetProviderId === firstTarget.providerId
+        && account.transportProviderId === firstTarget.transportProviderId
+        && account.supportedModelIds.includes(firstTarget.modelId)).length
+      : 0;
     const plan: RoutePlan = {
       planRef,
       expiresAt: new Date(this.clock.now().getTime() + this.planTtlMs).toISOString(),
       candidateRefs: storedCandidates.map((candidate) => candidate.candidateRef),
       policy,
+      ...(priorityMode && configuredInGroup >= 2 ? { accountFailover: 'priority' as const } : {}),
       councilRevision: this.council.revision,
       diagnostics: storedCandidates.map((candidate) => ({
         candidateRef: candidate.candidateRef,
