@@ -26,6 +26,11 @@ export interface EligibleAccountDescriptor {
   readonly readiness: 'ready' | 'cooldown' | 'reauth-required' | 'disabled';
   readonly revision: string;
   /**
+   * Persisted account priority (higher wins) under priority failover.
+   * Absent means 0. Only finite safe integers are valid in that mode.
+   */
+  readonly priority?: number;
+  /**
    * Trusted runtime execution-feature declaration for this account (spec
    * §16.3): only controls the serving adapter actually forwards. Absent
    * means the mesh-known transport table applies; unknown support is not
@@ -151,6 +156,8 @@ export interface RoutePlan {
   readonly policy: RoutePolicy;
   readonly councilRevision: string;
   readonly diagnostics: readonly RouteDiagnostic[];
+  /** Present only on an active priority-failover plan (see route-planner). */
+  readonly accountFailover?: 'priority';
 }
 
 export interface RouteModelInventoryEntry {
