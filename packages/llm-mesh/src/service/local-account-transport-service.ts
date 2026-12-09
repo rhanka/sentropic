@@ -1251,6 +1251,18 @@ export class LocalAccountTransportService {
           + ' re-enroll the codex account to restore routing',
       });
     }
+    // Per-account diagnostics carry a deterministic sort key: never
+    // accountsMap insertion order. A rate-limited seat (rank 0, shortest
+    // remaining cooldown first) outranks a reauth-required seat (rank 1),
+    // so a transient quota refusal on a healthy account never pages the
+    // operator to reauthenticate while the credential is still valid.
+    const accountDiagnostics: Array<{
+      diagnostic: import('../routing-contracts.js').RouteAvailabilityDiagnostic;
+      rank: number;
+      remainingMs: number;
+      transport: string;
+      accountId: string;
+    }> = [];
     for (const account of this.accountsMap.values()) {
       if (account.ownerScopeRef !== subject.ownerScopeRef) {
         continue;
@@ -1260,33 +1272,46 @@ export class LocalAccountTransportService {
       // mint a fresh access token silently — otherwise expiry dies silently
       // as no-eligible-account.
       if (!this.requiresReauth(account)) {
-        // A provider quota/rate-limit refusal (HTTP 429 / RESOURCE_EXHAUSTED)
-        // only cools the account down; the credential itself is still valid,
-        // so the diagnostic is the rate-limit code — never reauth-required —
-        // carrying the provider-asked retry delay when known.
+        // A cooldown only claims the rate-limit code when it came from a
+        // rate_limited outcome, i.e. a classified retry-delay note exists
+        // (a number when the provider asked for a delay, null when it did
+        // not). A non-quota cooldown (5xx backoff, transient refresh
+        // cooldown, restored legacy record) is never reported as
+        // `rate-limited`; it stays a plain cooldown readiness state.
+        if (account.status !== 'cooldown' || account.lastRateLimitRetryAfterMs === undefined) {
+          continue;
+        }
         const cooldownUntilMs = account.cooldownUntil instanceof Date
           ? account.cooldownUntil.getTime()
           : typeof account.cooldownUntil === 'string' && account.cooldownUntil
             ? Date.parse(account.cooldownUntil)
             : Number.NaN;
-        if (account.status !== 'cooldown'
-          || !Number.isFinite(cooldownUntilMs)
-          || cooldownUntilMs <= this.nowMs()) {
+        const nowMs = this.nowMs();
+        if (!Number.isFinite(cooldownUntilMs) || cooldownUntilMs <= nowMs) {
           continue;
         }
         const transport = account.transportProviderId;
-        const retryAfterMs = typeof account.lastRateLimitRetryAfterMs === 'number'
-          && account.lastRateLimitRetryAfterMs > 0
-          ? account.lastRateLimitRetryAfterMs
+        // Decay the reported delay against the remaining cooldown so the
+        // wire Retry-After tracks the real recovery instant instead of the
+        // stale initial ask, and never floors below a retryable 1 second.
+        const storedRetryMs = account.lastRateLimitRetryAfterMs;
+        const retryAfterMs = typeof storedRetryMs === 'number' && storedRetryMs > 0
+          ? Math.max(1, Math.min(storedRetryMs, cooldownUntilMs - nowMs))
           : undefined;
         const retryAfter = retryAfterMs !== undefined ? Math.ceil(retryAfterMs / 1_000) : undefined;
-        diagnostics.push({
-          code: 'rate-limited',
-          transportProviderId: transport,
-          message: retryAfter !== undefined
-            ? `${transport} provider quota or rate limit exceeded; retry after ${retryAfter}s`
-            : `${transport} provider quota or rate limit exceeded; retry later`,
-          ...(retryAfterMs !== undefined ? { retryAfterMs, retryAfter } : {}),
+        accountDiagnostics.push({
+          diagnostic: {
+            code: 'rate-limited',
+            transportProviderId: transport,
+            message: retryAfter !== undefined
+              ? `${transport} provider quota or rate limit exceeded; retry after ${retryAfter}s`
+              : `${transport} provider quota or rate limit exceeded; retry later`,
+            ...(retryAfterMs !== undefined ? { retryAfterMs, retryAfter } : {}),
+          },
+          rank: 0,
+          remainingMs: cooldownUntilMs - nowMs,
+          transport,
+          accountId: account.accountId,
         });
         continue;
       }
@@ -1304,16 +1329,27 @@ export class LocalAccountTransportService {
       const expiredAt = Number.isFinite(parsedExpiry) && parsedExpiry <= this.nowMs()
         ? new Date(parsedExpiry).toISOString()
         : undefined;
-      diagnostics.push({
-        code: 'reauth-required',
-        transportProviderId: transport,
-        message: expiredAt
-          ? `${transport} credential expired at ${expiredAt};`
-            + ` reauthenticate the ${transport} account to restore routing`
-          : `${transport} authentication must be renewed;`
-            + ` reauthenticate the ${transport} account to restore routing`,
+      accountDiagnostics.push({
+        diagnostic: {
+          code: 'reauth-required',
+          transportProviderId: transport,
+          message: expiredAt
+            ? `${transport} credential expired at ${expiredAt};`
+              + ` reauthenticate the ${transport} account to restore routing`
+            : `${transport} authentication must be renewed;`
+              + ` reauthenticate the ${transport} account to restore routing`,
+        },
+        rank: 1,
+        remainingMs: Number.MAX_SAFE_INTEGER,
+        transport,
+        accountId: account.accountId,
       });
     }
+    accountDiagnostics.sort((left, right) => left.rank - right.rank
+      || left.remainingMs - right.remainingMs
+      || left.transport.localeCompare(right.transport)
+      || left.accountId.localeCompare(right.accountId));
+    diagnostics.push(...accountDiagnostics.map((entry) => entry.diagnostic));
     return diagnostics;
   }
 
@@ -1412,6 +1448,11 @@ export class LocalAccountTransportService {
         if (terminal) return;
         terminal = true;
         await acquisition.recordOutcome({ status: 'success' });
+        // A success clears the rate-limit retry-delay note in the
+        // coordinator; persist it so a restored record cannot resurface a
+        // stale provider delay from an earlier refusal.
+        const account = this.accountsMap.get(acquisition.lease.accountId);
+        if (account) await this.persistAccountState(account);
       },
       releaseCancelled: async () => {
         if (terminal) return;

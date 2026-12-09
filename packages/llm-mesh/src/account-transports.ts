@@ -135,8 +135,20 @@ interface StoredReservation extends AccountTransportReservation {
 }
 
 const DEFAULT_RESERVATION_TTL_MS = 5 * 60 * 1000;
-/** Default cooldown when rate_limited outcome has no retryAfterMs (60 seconds). */
-const DEFAULT_COOLDOWN_MS = 60_000;
+/**
+ * Default cooldown when rate_limited outcome has no retryAfterMs (60 seconds).
+ * Shared with the route health layer so a delay-less rate limit recovers on
+ * the same schedule everywhere.
+ */
+export const DEFAULT_COOLDOWN_MS = 60_000;
+/**
+ * Hard ceiling for a provider-asked cooldown. Outcomes can arrive from any
+ * caller (the gateway forwards upstream Retry-After values verbatim), so the
+ * coordinator bounds the requested delay itself: a non-finite or oversized
+ * retryAfterMs must never overflow `new Date(now + retryMs)` into an
+ * Invalid Date that wedges the account in cooldown permanently.
+ */
+export const MAX_ACCOUNT_COOLDOWN_MS = 15 * 60 * 1_000;
 
 const toDate = (value: Date | string | number | undefined): Date => {
   if (value instanceof Date) {
@@ -470,6 +482,30 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
   }
 
   private applyOutcome(account: StoredAccount, outcome: AccountTransportOutcome): void {
+    if (outcome.status === 'rate_limited') {
+      // Remember whether the provider asked for a specific retry delay so a
+      // route diagnostic can carry it; the cooldown itself still falls back
+      // to DEFAULT_COOLDOWN_MS when the provider gave none. The delay is
+      // validated and clamped: only finite positive values apply, capped at
+      // MAX_ACCOUNT_COOLDOWN_MS, so cooldownUntil is always a valid date and
+      // the account can never be stuck in cooldown.
+      const requestedRetryMs = typeof outcome.retryAfterMs === 'number'
+        && Number.isFinite(outcome.retryAfterMs) && outcome.retryAfterMs > 0
+        ? Math.min(Math.ceil(outcome.retryAfterMs), MAX_ACCOUNT_COOLDOWN_MS)
+        : null;
+      account.lastRateLimitRetryAfterMs = requestedRetryMs;
+      account.status = 'cooldown';
+      const finishedAt = toDate(outcome.finishedAt);
+      account.cooldownUntil = new Date(
+        finishedAt.getTime() + (requestedRetryMs ?? DEFAULT_COOLDOWN_MS),
+      ).toISOString();
+      return;
+    }
+
+    // Any non-quota outcome clears the rate-limit note: a stale provider
+    // delay from an earlier refusal must never leak into a later cooldown's
+    // diagnostic.
+    account.lastRateLimitRetryAfterMs = undefined;
     if (outcome.status === 'auth_failed') {
       // Externally custodied seats never flip to re-authentication: a 401
       // on served external access is classified access-unavailable, keeping
@@ -483,23 +519,7 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         return;
       }
       account.status = 'reauth_required';
-      account.lastRateLimitRetryAfterMs = undefined;
       return;
-    }
-
-    if (outcome.status === 'rate_limited') {
-      // Remember whether the provider asked for a specific retry delay so a
-      // route diagnostic can carry it; the cooldown itself still falls back
-      // to DEFAULT_COOLDOWN_MS when the provider gave none.
-      account.lastRateLimitRetryAfterMs = typeof outcome.retryAfterMs === 'number' && outcome.retryAfterMs > 0
-        ? outcome.retryAfterMs
-        : null;
-      account.status = 'cooldown';
-      const retryMs = typeof outcome.retryAfterMs === 'number' && outcome.retryAfterMs > 0
-        ? outcome.retryAfterMs
-        : DEFAULT_COOLDOWN_MS;
-      const finishedAt = toDate(outcome.finishedAt);
-      account.cooldownUntil = new Date(finishedAt.getTime() + retryMs).toISOString();
     }
   }
 }

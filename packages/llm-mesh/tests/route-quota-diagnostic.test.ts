@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountTransportAcquisition } from '../src/account-transports.js';
 import { InMemoryKeyring } from '../src/node/keyring/in-memory-keyring.js';
 import { InMemoryRoutePlanner } from '../src/route-planner.js';
@@ -55,19 +55,22 @@ describe('route diagnostic for a provider quota refusal', () => {
 
     const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
     expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).toEqual({
-      code: 'rate-limited',
-      transportProviderId: 'cloud-code',
-      message: expect.any(String),
-      retryAfterMs: 30_000,
-      retryAfter: 30,
-    });
+    // The reported delay decays against the remaining cooldown: right after
+    // the refusal it is the provider ask (bounded below by a retryable 1s).
+    expect(diagnostics[0]?.code).toBe('rate-limited');
+    expect(diagnostics[0]?.transportProviderId).toBe('cloud-code');
+    expect(diagnostics[0]?.retryAfterMs).toBeGreaterThan(0);
+    expect(diagnostics[0]?.retryAfterMs).toBeLessThanOrEqual(30_000);
+    expect(diagnostics[0]?.retryAfter).toBe(30);
     expect(diagnostics.some((entry) => entry.code === 'reauth-required')).toBe(false);
 
     // The planner's no-route diagnostic carries the quota code, not reauth-required.
     await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
       code: 'no-route',
-      diagnostic: { code: 'rate-limited', transportProviderId: 'cloud-code', retryAfterMs: 30_000 },
+      diagnostic: {
+        code: 'rate-limited', transportProviderId: 'cloud-code',
+        retryAfterMs: expect.any(Number), retryAfter: 30,
+      },
     });
   });
 
@@ -115,6 +118,210 @@ describe('route diagnostic for a provider quota refusal', () => {
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]?.code).toBe('reauth-required');
     expect(diagnostics[0]?.transportProviderId).toBe('cloud-code');
+  });
+
+  it('clamps an oversized coordinator retry delay so the account never wedges in cooldown', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const attempt = await planner.prepareAttempt(
+        SUBJECT, plan.planRef, plan.candidateRefs[0]!, 'req-clamp', 0,
+      );
+      // 9e15 ms overflows the ECMAScript Date range: an unclamped value
+      // would make cooldownUntil an Invalid Date and wedge the account.
+      await attempt.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 9e15, healthScope: 'provider-model',
+      });
+
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.code).toBe('rate-limited');
+      expect(diagnostics[0]?.retryAfterMs).toBe(15 * 60 * 1_000);
+      expect(diagnostics[0]?.retryAfter).toBe(900);
+
+      // The clamped cooldown expires and the account routes again.
+      vi.setSystemTime(new Date('2026-12-08T12:16:00.000Z'));
+      const recovered = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      expect(recovered.candidateRefs.length).toBeGreaterThan(0);
+      const diagnosticsAfterRecovery = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnosticsAfterRecovery.some((entry) => entry.code === 'rate-limited')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('decays the reported retry delay against the remaining cooldown and clears it on success', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const attempt = await planner.prepareAttempt(
+        SUBJECT, plan.planRef, plan.candidateRefs[0]!, 'req-decay', 0,
+      );
+      await attempt.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 600_000, healthScope: 'provider-model',
+      });
+
+      // One second before expiry the wire Retry-After tracks the remaining
+      // cooldown, not the stale initial 600s ask.
+      vi.setSystemTime(new Date('2026-12-08T12:09:59.000Z'));
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.code).toBe('rate-limited');
+      expect(diagnostics[0]?.retryAfterMs).toBe(1_000);
+      expect(diagnostics[0]?.retryAfter).toBe(1);
+
+      // After recovery a successful attempt clears the rate-limited note.
+      vi.setSystemTime(new Date('2026-12-08T12:10:01.000Z'));
+      const recovered = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const retry = await planner.prepareAttempt(
+        SUBJECT, recovered.planRef, recovered.candidateRefs[0]!, 'req-decay-2', 0,
+      );
+      await retry.complete();
+      const diagnosticsAfterSuccess = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnosticsAfterSuccess.some((entry) => entry.code === 'rate-limited')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never reports a non-quota cooldown as rate-limited', async () => {
+    const service = newService();
+    // A cooldown restored without a rate-limit note (5xx backoff, transient
+    // refresh cooldown, legacy record) must not claim the quota code.
+    service.registerAccount({
+      accountId: 'cc-backoff',
+      targetProviderId: 'gemini',
+      transportProviderId: 'cloud-code',
+      accessToken: 'secret-access-token',
+      status: 'cooldown',
+      cooldownUntil: new Date(Date.now() + 60_000).toISOString(),
+      modelIds: ['gemini-4-hydrogen'],
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+      ownerScopeRef: 'owner-a',
+    });
+    const directory = service.createRouteDirectory(noopRuntime());
+
+    const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+    expect(diagnostics).toHaveLength(0);
+  });
+
+  it('orders a transient rate-limited seat ahead of a long-dead reauth-required seat regardless of registration order', async () => {
+    for (const order of [['dead', 'throttled'], ['throttled', 'dead']] as const) {
+      const service = newService();
+      for (const accountId of order) {
+        service.registerAccount({
+          accountId,
+          targetProviderId: 'gemini',
+          transportProviderId: 'cloud-code',
+          accessToken: 'secret-access-token',
+          status: accountId === 'dead' ? 'reauth_required' : 'active',
+          modelIds: ['gemini-4-hydrogen'],
+          ...(accountId === 'dead'
+            ? { expiresAt: '2020-01-01T00:00:00.000Z' }
+            : { expiresAt: '2099-01-01T00:00:00.000Z' }),
+          enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+          ownerScopeRef: 'owner-a',
+        });
+      }
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const attempt = await planner.prepareAttempt(
+        SUBJECT, plan.planRef, plan.candidateRefs[0]!, `req-order-${order[0]}`, 0,
+      );
+      await attempt.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 30_000, healthScope: 'provider-model',
+      });
+
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics.map((entry) => entry.code)).toEqual(['rate-limited', 'reauth-required']);
+      await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
+        code: 'no-route',
+        diagnostic: { code: 'rate-limited', transportProviderId: 'cloud-code' },
+      });
+    }
+  });
+
+  it('supersedes a stale rate-limited diagnostic with a later auth failure on the same account', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const attempt = await planner.prepareAttempt(
+        SUBJECT, plan.planRef, plan.candidateRefs[0]!, 'req-supersede', 0,
+      );
+      await attempt.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 60_000, healthScope: 'provider-model',
+      });
+      const quotaDiagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(quotaDiagnostics[0]?.code).toBe('rate-limited');
+
+      vi.setSystemTime(new Date('2026-12-08T12:01:01.000Z'));
+      const recovered = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const retry = await planner.prepareAttempt(
+        SUBJECT, recovered.planRef, recovered.candidateRefs[0]!, 'req-supersede-2', 0,
+      );
+      await retry.recordOutcome({ reason: 'auth-failed', retryable: false, healthScope: 'account' });
+
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.code).toBe('reauth-required');
+      await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
+        code: 'no-route',
+        diagnostic: { code: 'reauth-required', transportProviderId: 'cloud-code' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a model-scoped rate limit recoverable after the default cooldown when no delay was given', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const attempt = await planner.prepareAttempt(
+        SUBJECT, plan.planRef, plan.candidateRefs[0]!, 'req-default', 0,
+      );
+      await attempt.recordOutcome({
+        reason: 'rate-limited', retryable: true, healthScope: 'provider-model',
+      });
+      await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
+        code: 'no-route',
+      });
+
+      // No provider delay means the 60s default cooldown; after it the
+      // account routes again — never a permanent wedge.
+      vi.setSystemTime(new Date('2026-12-08T12:01:00.000Z'));
+      const recovered = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      expect(recovered.candidateRefs.length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -392,5 +599,494 @@ describe('cloud-code transport quota classification', () => {
       message: 'quota project required for this caller',
     }]);
     expect(outcomes).toEqual([{ status: 'failed' }]);
+  });
+
+  it('classifies an in-stream SSE 403 ErrorInfo quota reason without a status as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"error":{"code":403,"message":"The request is being throttled",'
+          + '"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: 'The request is being throttled',
+      statusCode: 429,
+    }]);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
+  });
+
+  it('classifies an in-stream SSE code 429 without a status as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"error":{"code":429,"message":"Too Many Requests"}}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: 'Too Many Requests',
+      statusCode: 429,
+    }]);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
+  });
+
+  it('keeps an in-stream SSE UNAUTHENTICATED error non-quota even with stray quota metadata', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"error":{"code":401,"status":"UNAUTHENTICATED","message":"quota token expired"}}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(events).toEqual([{
+      kind: 'error',
+      code: '401',
+      message: 'quota token expired',
+    }]);
+    expect(outcomes).toEqual([{ status: 'failed' }]);
+  });
+});
+
+describe('cloud-code transport real Google 403 quota wire formats', () => {
+  // OnePlatform / Service Control answers quota as HTTP 403 with the
+  // canonical 403 status PERMISSION_DENIED and the quota signal in an
+  // ErrorInfo detail. The ErrorInfo reason must win over the 403 status.
+  it('classifies a 403 PERMISSION_DENIED carrying an ErrorInfo quota reason as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message: 'The request is being throttled for this caller',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+          reason: 'RATE_LIMIT_EXCEEDED',
+          domain: 'cloudcode-pa.googleapis.com',
+        }],
+      },
+    }), { status: 403, headers: { 'Retry-After': '12' } }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: expect.stringContaining('rate limit'),
+      statusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+  });
+
+  it.each([
+    'RATE_LIMIT_EXCEEDED',
+    'RESOURCE_EXHAUSTED',
+    'QUOTA_EXCEEDED',
+    'USAGE_LIMIT_EXCEEDED',
+    'TOO_MANY_REQUESTS',
+  ] as const)(
+    'classifies a 403 PERMISSION_DENIED with the ErrorInfo reason %s as rate_limited',
+    async (reason) => {
+      const { acquisition, outcomes } = createMockAcquisition();
+      const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+        error: {
+          code: 403,
+          status: 'PERMISSION_DENIED',
+          details: [{
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason,
+            domain: 'cloudcode-pa.googleapis.com',
+          }],
+        },
+      }), { status: 403 }));
+
+      await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+      expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+    },
+  );
+
+  it.each([
+    'rateLimitExceeded',
+    'userRateLimitExceeded',
+    'quotaExceeded',
+    'dailyLimitExceeded',
+    'servingLimitExceeded',
+  ] as const)(
+    'classifies a Google JSON REST 403 usageLimits errors[] reason %s as rate_limited',
+    async (reason) => {
+      const { acquisition, outcomes } = createMockAcquisition();
+      const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+        error: {
+          code: 403,
+          message: 'Rate limit exceeded',
+          errors: [{ domain: 'usageLimits', reason, message: 'Rate limit exceeded' }],
+        },
+      }), { status: 403, headers: { 'Retry-After': '5' } }));
+
+      await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+      expect(outcomes).toEqual([{
+        status: 'rate_limited',
+        providerStatusCode: 403,
+        retryAfterMs: 5_000,
+      }]);
+    },
+  );
+
+  it('classifies a 403 whose body carries code 429 without a status as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: { code: 429, message: 'Too many requests to this resource' },
+    }), { status: 403 }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+  });
+
+  it('classifies an array-wrapped 403 RESOURCE_EXHAUSTED body as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify([{
+      error: {
+        code: 403,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded for quota metric "GenerateRequests"',
+      },
+    }]), { status: 403, headers: { 'Retry-After': '12' } }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+  });
+
+  it('classifies an SSE-framed 403 RESOURCE_EXHAUSTED body as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(
+      `data: ${JSON.stringify({
+        error: {
+          code: 403,
+          status: 'RESOURCE_EXHAUSTED',
+          message: 'Quota exceeded for quota metric "GenerateRequests"',
+        },
+      })}\n\n`,
+      { status: 403, headers: { 'Retry-After': '12' } },
+    ));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+  });
+
+  it.each([
+    'USER_PROJECT_DENIED',
+    'CONSUMER_INVALID',
+    'SERVICE_DISABLED',
+    'IAM_PERMISSION_DENIED',
+    'BILLING_DISABLED',
+  ] as const)(
+    'keeps a 403 PERMISSION_DENIED with the non-quota ErrorInfo reason %s as auth_failed',
+    async (reason) => {
+      const { acquisition, outcomes } = createMockAcquisition();
+      const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+        error: {
+          code: 403,
+          status: 'PERMISSION_DENIED',
+          message: 'The caller does not have permission',
+          details: [{
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason,
+            domain: 'cloudcode-pa.googleapis.com',
+          }],
+        },
+      }), { status: 403 }));
+
+      await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+      expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 403 }]);
+    },
+  );
+
+  it('keeps a 401 whose body carries code 429 as auth_failed (401 always wins)', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Token expired' },
+    }), { status: 401 }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 401 }]);
+  });
+
+  it('keeps a 403 UNAUTHENTICATED body with a quota ErrorInfo reason as auth_failed', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'UNAUTHENTICATED',
+        message: 'Request had invalid authentication credentials',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+          reason: 'RATE_LIMIT_EXCEEDED',
+        }],
+      },
+    }), { status: 403 }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 403 }]);
+  });
+
+  it('ignores a quota reason on a details entry that is not a google.rpc.ErrorInfo', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.BadRequest',
+          reason: 'RATE_LIMIT_EXCEEDED',
+        }],
+      },
+    }), { status: 403 }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 403 }]);
+  });
+
+  it('ignores a camelCase quota reason on a non-usageLimits errors[] domain', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: {
+        code: 403,
+        errors: [{ domain: 'global', reason: 'rateLimitExceeded' }],
+      },
+    }), { status: 403 }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 403 }]);
+  });
+
+  it('keeps a non-JSON array-wrapped 403 without quota evidence as auth_failed', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response('[{"unrelated": true}]', { status: 403 }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 403 }]);
+  });
+});
+
+describe('cloud-code transport retry-delay bounds', () => {
+  const NOW_ISO = '2026-12-08T12:00:00.000Z';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW_ISO));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const quota403Fetch = (body: string, headers?: Record<string, string>) =>
+    vi.fn(async () => new Response(body, { status: 403, ...(headers ? { headers } : {}) }));
+
+  const quotaBody = JSON.stringify({
+    error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' },
+  });
+
+  it.each([
+    ['12', 12_000],
+    ['012', 12_000],
+    ['1', 1_000],
+  ])('parses a numeric Retry-After delay-seconds %s into ms', async (header, expectedMs) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: expectedMs,
+    }]);
+  });
+
+  it.each([
+    ['12.5'],
+    ['500ms'],
+    ['-5'],
+    ['0'],
+    ['abc'],
+    [''],
+  ])('rejects a malformed Retry-After %s so the default cooldown applies', async (header) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+  });
+
+  it.each([
+    ['99999999'],
+    ['9000000000000'],
+    ['123456789012345678901234567890'],
+  ])('clamps an oversized Retry-After %s to the 15-minute account cooldown ceiling', async (header) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 15 * 60 * 1_000,
+    }]);
+  });
+
+  it('parses a future IMF-fixdate Retry-After as the delay from now', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(
+      quota403Fetch(quotaBody, { 'Retry-After': 'Tue, 08 Dec 2026 12:05:00 GMT' }) as unknown as typeof fetch,
+      acquisition,
+    );
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 5 * 60 * 1_000,
+    }]);
+  });
+
+  it('rejects a past IMF-fixdate Retry-After (clock-skewed) so the default cooldown applies', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(
+      quota403Fetch(quotaBody, { 'Retry-After': 'Tue, 08 Dec 2026 11:00:00 GMT' }) as unknown as typeof fetch,
+      acquisition,
+    );
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+  });
+
+  it('parses a future ISO datetime Retry-After as a date, never prefix-digits', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(
+      quota403Fetch(quotaBody, { 'Retry-After': '2026-12-08T12:02:30Z' }) as unknown as typeof fetch,
+      acquisition,
+    );
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 150_000,
+    }]);
+  });
+
+  it.each([
+    ['12.5s', 12_500],
+    ['0.250000000s', 250],
+    ['0.0004s', 1],
+    ['30s', 30_000],
+  ])('parses a google.rpc.RetryInfo retryDelay %s from the body without a Retry-After header', async (delay, expectedMs) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: delay,
+        }],
+      },
+    })) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: expectedMs,
+    }]);
+  });
+
+  it.each([
+    ['0s'],
+    ['-1s'],
+    ['abc'],
+    ['12.5'],
+  ])('rejects a malformed RetryInfo retryDelay %s so the default cooldown applies', async (delay) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: delay,
+        }],
+      },
+    })) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+  });
+
+  it('clamps a daily RetryInfo retryDelay to the 15-minute account cooldown ceiling', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Daily quota exceeded',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '86400s',
+        }],
+      },
+    })) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 15 * 60 * 1_000,
+    }]);
+  });
+
+  it('prefers the Retry-After header over a RetryInfo retryDelay in the body', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '30s',
+        }],
+      },
+    }), { 'Retry-After': '20' }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 20_000,
+    }]);
   });
 });

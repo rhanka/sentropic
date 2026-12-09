@@ -438,6 +438,7 @@ export const toProviderShapedError = (
   const record = error && typeof error === 'object'
     ? (error as { diagnostic?: {
         code?: string; transportProviderId?: string; message?: unknown;
+        retryAfterMs?: unknown; retryAfter?: unknown;
       };
       diagnostics?: readonly {
         code?: string; transportProviderId?: string; message?: unknown;
@@ -456,6 +457,28 @@ export const toProviderShapedError = (
     return wire === 'anthropic-messages'
       ? anthropicError(503, 'authentication_error', message, headers)
       : openAiError(503, 'authentication_error', message, 'provider_auth_required', headers);
+  }
+  // PR #1171: a mesh rate-limit diagnostic is a retryable 429 carrying the
+  // provider-asked delay on the wire (Retry-After, ceil seconds, never
+  // floored below 1s) — never the generic known-model no-route 503 — so
+  // standard SDK clients back off instead of hammering the gateway. The
+  // mesh-authored message (transport + retry hint) wins; the fallback stays
+  // the frozen upstream-rate-limited wording. Non-finite or non-positive
+  // delay fields are ignored, leaving a bare 429 with no Retry-After.
+  if (diagnostic?.code === 'rate-limited') {
+    const message = typeof diagnostic.message === 'string' && diagnostic.message
+      ? diagnostic.message
+      : 'rate limit exceeded';
+    const wireRetryAfter = typeof diagnostic.retryAfter === 'number'
+      && Number.isFinite(diagnostic.retryAfter) && diagnostic.retryAfter > 0
+      ? diagnostic.retryAfter : undefined;
+    const msRetryAfter = typeof diagnostic.retryAfterMs === 'number'
+      && Number.isFinite(diagnostic.retryAfterMs) && diagnostic.retryAfterMs > 0
+      ? diagnostic.retryAfterMs / 1_000 : undefined;
+    const retry = retryAfterHeader(wireRetryAfter ?? msRetryAfter);
+    return wire === 'anthropic-messages'
+      ? anthropicError(429, 'rate_limit_error', message, retry)
+      : openAiError(429, 'rate_limit_error', message, 'rate_limit_exceeded', retry);
   }
   // Structural mesh failures (M2 precedence: GatewayError kind, enrollment
   // diagnostic, structural plan/quote, generic 503). Unknown-model becomes the
