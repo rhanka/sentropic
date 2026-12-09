@@ -5,3 +5,4 @@ export * from './wire.js';
 export * from './labels.js';
 export * from './records.js';
 export * from './catalogue.js';
+export * from './credit.js';

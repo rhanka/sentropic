@@ -63,7 +63,9 @@ Implement lot RM-C of the Remote plan: the `@sentropic/cluster-mesh/trunk` wire 
   - [x] Increment 3 — catalogue: `tests/remote/catalogue.spec.ts` (§7.7 JCS corpus, 513-row frontier, cat.snapshot.part/end/delta with catSeq and nodeId)
     - [x] RED: `src/trunk/catalogue.js` module not found.
     - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/catalogue.spec.ts ENV=test-remote` (15 tests).
-  - [ ] Increment 4 — credit: `tests/remote/credit.spec.ts` extension (two-node A→B zero-credit, next-ordinal, reconnect corpus)
+  - [x] Increment 4 — credit: `tests/remote/credit.spec.ts` extension (two-node A→B zero-credit, next-ordinal, reconnect corpus)
+    - [x] RED: `src/trunk/credit.js` module not found.
+    - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/credit.spec.ts ENV=test-remote` (10 tests).
   - [ ] Increment 5 — handshake and ports: `tests/remote/state-sync.spec.ts` (clause 17 signed binding, bounded `ready`, partial and maximum state images)
   - [ ] Increment 6 — enrolment lifecycle wire: `tests/remote/enrolment-lifecycle-wire.spec.ts` (§7.7 Suite 7 vectors)
   - [ ] Increment 7 — terminal wire: `tests/remote/terminal-wire.spec.ts` (split UTF-8, sync replay, eviction, coalesced records)

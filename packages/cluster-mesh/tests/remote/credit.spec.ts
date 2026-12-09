@@ -151,3 +151,225 @@ describe('RM-0 (d) credit proof: relay evaluator reuse and Remote two-node windo
     }
   });
 });
+
+// RM-C credit: the sender-side trunk credit lane for channel 1 (§7.4 rule 2,
+// §7.7 Suite 3). The lane queues catalogue records FIFO, stamps the
+// connection-wide catSeq and s at send time, refuses to send at zero credit,
+// resumes at the next ordinal when credit advances (across node boundaries),
+// restarts at catSeq = 1 with fresh slices on reconnect, and coalesces the
+// latest steady-state delta per node while credit is out.
+import {
+  buildTrunkCatalogueSnapshot,
+  createTrunkCatalogueStaging,
+  type TrunkCatalogueSourceRow,
+} from '../../src/trunk/catalogue.js';
+import { createTrunkCreditLane } from '../../src/trunk/credit.js';
+import { validateTrunkRecord } from '../../src/trunk/records.js';
+
+const creditRow = (sid: string): TrunkCatalogueSourceRow => ({
+  sid,
+  name: `name-${sid}`,
+  workspaceLabel: `ws-${sid}`,
+  cliHost: 'cli.example',
+  workStatus: 'running',
+  terminalHost: 'ws-01',
+  startedAt: '2025-06-01T12:00:00Z',
+});
+
+const creditRows = (count: number, prefix: string): TrunkCatalogueSourceRow[] => {
+  const width = String(count - 1).length;
+  return Array.from({ length: count }, (_, i) => creditRow(`${prefix}${String(i).padStart(width, '0')}`));
+};
+
+const grantFor = (
+  window: ReturnType<typeof createTrunkCreditLane>,
+  receivedThroughSeq: number,
+  receivedThroughBytes: number,
+): RemoteCreditGrant => ({
+  hopId: 'browser-sock-1',
+  direction: 'app-to-browser',
+  ch: 1,
+  linkGeneration: window.linkGeneration(),
+  creditRevision: window.creditRevision() + 1,
+  receivedThroughSeq,
+  receivedThroughBytes,
+  sendLimitSeq: receivedThroughSeq + REMOTE_CREDIT_MAX_RECORDS,
+  sendLimitBytes: receivedThroughBytes + REMOTE_CREDIT_MAX_BYTES,
+});
+
+describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and reconnect corpus', () => {
+  it('exhausts the shared window with node A and resumes node B at catSeq 9 across the boundary', () => {
+    const lane = createTrunkCreditLane({
+      hopId: 'browser-sock-1',
+      direction: 'app-to-browser',
+      ch: 1,
+      linkGeneration: 1,
+    });
+    const a = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a', rows: creditRows(112, 'a-'), catSeq: 1, s: 0 });
+    if (!a.ok) throw new Error('expected node A snapshot to build');
+    expect(a.records).toHaveLength(8); // 112 rows in 7 parts plus the end
+    for (const record of a.records) lane.push('node-A', record);
+    let cumulativeBytes = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const pulled = lane.pull();
+      if (!pulled) throw new Error(`expected record ${i + 1} to send`);
+      expect(pulled.catSeq).toBe(i + 1);
+      expect(pulled.record.catSeq).toBe(i + 1);
+      expect(validateTrunkRecord(pulled.record)).toEqual({ ok: true });
+      cumulativeBytes = pulled.cumulativeBytes;
+    }
+    const b = buildTrunkCatalogueSnapshot({ nodeId: 'node-B', snapId: 'snap-b', rows: creditRows(16, 'b-'), catSeq: 9, s: 8 });
+    if (!b.ok) throw new Error('expected node B snapshot to build');
+    lane.push('node-B', b.records[0]!);
+    expect(lane.pull()).toBeNull(); // zero credit: no send occurs
+    expect(lane.pendingCount()).toBe(1);
+
+    expect(lane.applyCredit(grantFor(lane, 8, cumulativeBytes))).toBe('allow');
+    const resumed = lane.pull();
+    expect(resumed?.catSeq).toBe(9);
+    expect(resumed?.record.nodeId).toBe('node-B');
+  });
+
+  it('pauses a longer snapshot after eight records and the visible slice changes only at its end', () => {
+    const lane = createTrunkCreditLane({
+      hopId: 'browser-sock-1',
+      direction: 'app-to-browser',
+      ch: 1,
+      linkGeneration: 1,
+    });
+    const staging = createTrunkCatalogueStaging();
+    const a = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
+    if (!a.ok) throw new Error('expected snapshot to build');
+    expect(a.records).toHaveLength(14); // 13 parts plus the end
+    for (const record of a.records) lane.push('node-A', record);
+    let cumulativeBytes = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const pulled = lane.pull();
+      if (!pulled) throw new Error('expected record to send');
+      expect(staging.stage(pulled.record).ok).toBe(true);
+      cumulativeBytes = pulled.cumulativeBytes;
+    }
+    expect(lane.pull()).toBeNull(); // out of credit mid-snapshot
+    expect(staging.slice('node-A')).toBeNull(); // unchanged until its end
+    expect(lane.applyCredit(grantFor(lane, 8, cumulativeBytes))).toBe('allow');
+    for (let i = 0; i < 6; i += 1) {
+      const pulled = lane.pull();
+      if (!pulled) throw new Error('expected resume to send');
+      expect(staging.stage(pulled.record).ok).toBe(true);
+    }
+    const slice = staging.slice('node-A');
+    expect(slice?.rows).toHaveLength(200);
+  });
+
+  it('reconnects with catSeq 1 and fresh slices after a mid-parts interrupt', () => {
+    const lane = createTrunkCreditLane({
+      hopId: 'browser-sock-1',
+      direction: 'app-to-browser',
+      ch: 1,
+      linkGeneration: 1,
+    });
+    const interrupted = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
+    if (!interrupted.ok) throw new Error('expected build');
+    for (const record of interrupted.records) lane.push('node-A', record);
+    for (let i = 0; i < 5; i += 1) {
+      if (!lane.pull()) throw new Error('expected send');
+    }
+    lane.reconnect(2);
+    expect(lane.pendingCount()).toBe(0);
+    expect(lane.linkGeneration()).toBe(2);
+
+    const fresh = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a2', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
+    if (!fresh.ok) throw new Error('expected build');
+    for (const record of fresh.records) lane.push('node-A', record);
+    const staging = createTrunkCatalogueStaging();
+    let cumulativeBytes = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const pulled = lane.pull();
+      if (!pulled) throw new Error('expected send');
+      expect(pulled.catSeq).toBe(i + 1);
+      expect(pulled.record.part).toBe(i);
+      expect(staging.stage(pulled.record).ok).toBe(true);
+      cumulativeBytes = pulled.cumulativeBytes;
+    }
+    expect(lane.pull()).toBeNull();
+    expect(lane.applyCredit({ ...grantFor(lane, 8, cumulativeBytes), linkGeneration: 2 })).toBe('allow');
+    for (let i = 0; i < 6; i += 1) {
+      const pulled = lane.pull();
+      if (!pulled) throw new Error('expected send');
+      expect(staging.stage(pulled.record).ok).toBe(true);
+    }
+    expect(staging.slice('node-A')?.rows).toHaveLength(200);
+  });
+
+  it('coalesces steady-state deltas while out of credit and keeps the next-ordinal across nodes', () => {
+    const lane = createTrunkCreditLane({
+      hopId: 'browser-sock-1',
+      direction: 'app-to-browser',
+      ch: 1,
+      linkGeneration: 1,
+    });
+    const a = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a', rows: creditRows(16, 'a-'), catSeq: 1, s: 0 });
+    if (!a.ok) throw new Error('expected build');
+    for (const record of a.records) lane.push('node-A', record);
+    let cumulativeBytes = 0;
+    for (let i = 0; i < 2; i += 1) {
+      const pulled = lane.pull();
+      if (!pulled) throw new Error('expected send');
+      cumulativeBytes = pulled.cumulativeBytes;
+    }
+    // Steady state, still inside the window: two projection changes for node B
+    // coalesce to the latest while queued, and node C queues behind them.
+    const firstB = { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-B', upserts: [{ ...creditRow('b-00'), workStatus: 'running' }], removes: [] };
+    const latestB = { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-B', upserts: [{ ...creditRow('b-00'), workStatus: 'idle' }], removes: [] };
+    const deltaC = { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-C', upserts: [], removes: ['c-00'] };
+    lane.push('node-B', firstB);
+    lane.push('node-B', latestB);
+    lane.push('node-C', deltaC);
+    expect(lane.pendingCount()).toBe(2); // node B coalesced to one record
+
+    let pulled = lane.pull();
+    if (!pulled) throw new Error('expected send');
+    expect(pulled.catSeq).toBe(3);
+    expect((pulled.record as { upserts: { workStatus: string }[] }).upserts[0]?.workStatus).toBe('idle');
+    expect(validateTrunkRecord(pulled.record)).toEqual({ ok: true });
+
+    pulled = lane.pull();
+    if (!pulled) throw new Error('expected send');
+    expect(pulled.catSeq).toBe(4);
+    expect(pulled.record.nodeId).toBe('node-C');
+
+    // Exhaust the record window one record at a time, then confirm the next
+    // eligible record (a different node's) resumes at the next catSeq.
+    for (let i = 5; i <= 8; i += 1) {
+      lane.push('node-A', {
+        v: 1,
+        t: 'cat.delta',
+        ch: 1,
+        s: 0,
+        catSeq: 0,
+        nodeId: 'node-A',
+        upserts: [{ ...creditRow('a-00'), workStatus: 'idle' }],
+        removes: [],
+      });
+      pulled = lane.pull();
+      if (!pulled) throw new Error(`expected record ${i} to send`);
+      expect(pulled.catSeq).toBe(i);
+      cumulativeBytes = pulled.cumulativeBytes;
+    }
+    expect(lane.pull()).toBeNull();
+    expect(lane.applyCredit(grantFor(lane, 8, cumulativeBytes))).toBe('allow');
+    lane.push('node-B', {
+      v: 1,
+      t: 'cat.delta',
+      ch: 1,
+      s: 0,
+      catSeq: 0,
+      nodeId: 'node-B',
+      upserts: [{ ...creditRow('b-01'), workStatus: 'idle' }],
+      removes: [],
+    });
+    const resumed = lane.pull();
+    expect(resumed?.catSeq).toBe(9);
+    expect(resumed?.record.nodeId).toBe('node-B');
+  });
+});
