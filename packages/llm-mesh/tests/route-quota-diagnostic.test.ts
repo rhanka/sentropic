@@ -1557,6 +1557,36 @@ describe('cloud-code transport retry-delay bounds', () => {
     }]);
   });
 
+  it.each([
+    ['Thursday, 01-Jan-70 00:00:00 GMT'],
+    ['Friday, 08-Dec-99 12:05:00 GMT'],
+    ['Tue, 31 Feb 2026 12:05:00 GMT'],
+    ['Tue, 08 Dec 2026 25:05:00 GMT'],
+    ['Tue, 08 Dec 2026 12:60:00 GMT'],
+  ])('rejects a past-year or calendar-invalid HTTP-date Retry-After %s', async (header) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+  });
+
+  it('parses an asctime-date Retry-After in UTC even on a UTC-negative host', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Montreal';
+    try {
+      const { acquisition, outcomes } = createMockAcquisition();
+      await runAdapter(
+        quota403Fetch(quotaBody, { 'Retry-After': 'Tue Dec  8 12:05:00 2026' }) as unknown as typeof fetch,
+        acquisition,
+      );
+      expect(outcomes).toEqual([{
+        status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 5 * 60 * 1_000,
+      }]);
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+  });
+
   it('clamps an IEEE-754 overflowing RetryInfo retryDelay to the 15-minute ceiling', async () => {
     const { acquisition, outcomes } = createMockAcquisition();
     await runAdapter(quota403Fetch(JSON.stringify({
