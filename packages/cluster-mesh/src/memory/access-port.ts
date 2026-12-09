@@ -755,12 +755,64 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
   };
   enterDegraded('remote_unreachable');
 
+  // A10/M6: every store failure — commit or read, in the decision phase
+  // included — crosses this boundary classified. A raw store error never
+  // escapes the port: transient faults are the retriable degraded error,
+  // anything unknown is permanent (fail closed), and the underlying reason
+  // is preserved for operators.
+  const classifyStoreError = (error: unknown, operation: 'commit' | 'read' = 'commit'): Error => {
+    if (error instanceof MemoryAccessInputError
+      || error instanceof MemoryAccessUnauthorizedError
+      || error instanceof MemoryCommitGuardError
+      || error instanceof MemorySessionDbError
+      || error instanceof MemoryStorePermanentError
+      || error instanceof ClusterMeshMemoryDegradedError) {
+      return error;
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof MemoryStoreTransientError) {
+      return new ClusterMeshMemoryDegradedError(`local fenced store refused the ${operation} (transient): ${reason}`);
+    }
+    return new MemoryStorePermanentError(`local fenced store refused the ${operation}: ${reason}`);
+  };
+
+  const storeReadRecord = async (key: string): Promise<MemoryStoreRecord | null> => {
+    try {
+      return await options.store.readRecord(key);
+    } catch (error) {
+      throw classifyStoreError(error, 'read');
+    }
+  };
+
+  const storeReadAggregate = async (key: string): Promise<Awaited<ReturnType<MemoryScopedStorePort['readAggregate']>>> => {
+    try {
+      return await options.store.readAggregate(key);
+    } catch (error) {
+      throw classifyStoreError(error, 'read');
+    }
+  };
+
+  const storeReadOutboxUnits = async (afterCausalSeq: number): Promise<readonly ScopedOutboxUnit[]> => {
+    try {
+      return await options.store.readOutboxUnits(afterCausalSeq);
+    } catch (error) {
+      throw classifyStoreError(error, 'read');
+    }
+  };
+
+  // The Track guard reads through the same classified boundary: its
+  // decision-phase reads are store reads like any other.
+  const classifiedGuardStore = {
+    readRecord: storeReadRecord,
+    readAggregate: storeReadAggregate,
+  };
+
   // Single-flight hydration: concurrent callers (the construction-time
   // prefetch and the first refresh/write) share one read sequence — the store
   // never sees overlapping hydrate operations from one port.
   /** Re-read the durable watermark and its aggregate version from the store. */
   const rehydrateWatermark = async (): Promise<void> => {
-    const row = await options.store.readAggregate(drainWatermarkKey(options.storeId, options.fenceId));
+    const row = await storeReadAggregate(drainWatermarkKey(options.storeId, options.fenceId));
     const parsed = row ? Number(row.value.data) : 0;
     // A malformed watermark fails safe: re-drain from zero, which the drain
     // contract makes idempotent (units are keyed by causal_seq + intent hash).
@@ -775,7 +827,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     if (hydrateInFlight !== null) return hydrateInFlight;
     hydrateInFlight = (async () => {
       await rehydrateWatermark();
-      pending = [...await options.store.readOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
+      pending = [...await storeReadOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
     })();
     try {
       await hydrateInFlight;
@@ -791,27 +843,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
   void hydrate().catch(() => undefined);
 
   const reloadPending = async (): Promise<void> => {
-    pending = [...await options.store.readOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
-  };
-
-  const classifyStoreError = (error: unknown): Error => {
-    if (error instanceof MemoryAccessInputError
-      || error instanceof MemoryAccessUnauthorizedError
-      || error instanceof MemoryCommitGuardError
-      || error instanceof MemorySessionDbError
-      || error instanceof MemoryStorePermanentError
-      || error instanceof ClusterMeshMemoryDegradedError) {
-      return error;
-    }
-    // The classified error keeps the underlying reason: an opaque "permanent"
-    // would hide the storage kernel's own refusal from operators.
-    const reason = error instanceof Error ? error.message : String(error);
-    if (error instanceof MemoryStoreTransientError) {
-      return new ClusterMeshMemoryDegradedError(`local fenced store refused the commit (transient): ${reason}`);
-    }
-    // Unknown store failures are permanent: never advertise a retry guarantee
-    // the port cannot establish (fail closed).
-    return new MemoryStorePermanentError(`local fenced store refused the commit: ${reason}`);
+    pending = [...await storeReadOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
   };
 
   const commitLocally = async (input: Parameters<MemoryScopedStorePort['commitAtomic']>[0]): Promise<{
@@ -857,7 +889,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
 
   const readNotificationBacklog = async (): Promise<{ readonly events: readonly ConflictNotificationEvent[]; readonly version: number }> => {
     const key = notificationBacklogKey(options.storeId, options.fenceId);
-    const row = await options.store.readAggregate(key);
+    const row = await storeReadAggregate(key);
     if (row === null) return { events: [], version: 0 };
     try {
       const parsed: unknown = JSON.parse(row.value.data);
@@ -978,7 +1010,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
    * this port, unexpired, at delivery and terminal-reconciliation time. */
   const verifyLeaseOwnership = async (): Promise<boolean> => {
     if (!leaseHeld) return false;
-    const row = await options.store.readAggregate(drainLeaseKey(options.storeId, options.fenceId));
+    const row = await storeReadAggregate(drainLeaseKey(options.storeId, options.fenceId));
     if (row === null) return false;
     try {
       const lease = JSON.parse(row.value.data) as { ownerId?: unknown; leaseUntil?: unknown };
@@ -990,7 +1022,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
   };
   const claimDrainLease = (): Promise<boolean> => serialized(async (): Promise<boolean> => {
     const key = drainLeaseKey(options.storeId, options.fenceId);
-    const row = await options.store.readAggregate(key);
+    const row = await storeReadAggregate(key);
     if (row !== null) {
       try {
         const lease = JSON.parse(row.value.data) as { ownerId?: unknown; leaseUntil?: unknown };
@@ -1026,7 +1058,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
   const deliverPendingUnits = async (): Promise<number> => {
     let drained = 0;
     for (;;) {
-      const units = [...await options.store.readOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
+      const units = [...await storeReadOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
       if (units.length === 0) return drained;
       for (const unit of units) {
         validateDrainUnit(unit);
@@ -1106,7 +1138,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
           // after the last empty read blocks the completion here and re-enters
           // the drain; the healthy transition happens inside the mutex.
           const quiescent = await serialized(async (): Promise<boolean> => {
-            const fresh = await options.store.readOutboxUnits(watermark);
+            const fresh = await storeReadOutboxUnits(watermark);
             if (fresh.length > 0) return false;
             await reloadPending();
             if (pending.length > 0) return false;
@@ -1278,7 +1310,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       // anchor wins; a concurrent identical seal reuses its exact bytes
       // (identical rewrite) instead of conflicting on a divergent caller
       // payload-digest claim, and a divergent anchor citation is refused.
-      const existingAnchor = await options.store.readRecord(recordKey);
+      const existingAnchor = await storeReadRecord(recordKey);
       if (existingAnchor !== null) {
         let anchorCitation: unknown;
         try {
@@ -1378,7 +1410,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       }
       const canonicalIntentHash = sha256Digest(canonicalIntent);
       const replayKey = writeReceiptKey(canonicalIntentHash);
-      const replayRow = await options.store.readRecord(replayKey);
+      const replayRow = await storeReadRecord(replayKey);
       if (replayRow !== null) {
         // A replayed receipt never re-emits its notifications (they were
         // delivered or durably backlogged at commit time); flush any
@@ -1413,7 +1445,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         const guard = await guardTrackControlledWrite({
           records,
           templates,
-          store: options.store,
+          store: classifiedGuardStore,
           authority: { hasTrackControlRight },
         });
         const decisionByKey = new Map(guard.recordDecisions.map((decision) => [decision.key, decision]));
@@ -1552,7 +1584,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         let notificationEvents: readonly ConflictNotificationEvent[] = [];
         if (stagedProposals.length > 0) {
           for (const staged of stagedProposals) {
-            const existing = await options.store.readRecord(staged.key);
+            const existing = await storeReadRecord(staged.key);
             if (existing === null) {
               commitGuards.push({ kind: 'incumbent-hash', key: staged.key, contentHash: null });
             } else if (existing.bytes.data === staged.value) {
