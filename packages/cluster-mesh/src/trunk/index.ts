@@ -9,4 +9,9 @@ export * from './credit.js';
 export * from './handshake.js';
 export * from './state-sync.js';
 export * from './lifecycle.js';
+// TRUNK_TERM_IN_MAX_RAW_BYTES is defined with the same value (4096) in
+// both wire.ts (the codec enforcing the limit) and terminal.ts; name
+// the wire definition explicitly so the star re-export of terminal.ts
+// does not make the public surface ambiguous (TS2308).
+export { TRUNK_TERM_IN_MAX_RAW_BYTES } from './wire.js';
 export * from './terminal.js';
