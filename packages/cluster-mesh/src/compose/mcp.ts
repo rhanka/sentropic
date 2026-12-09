@@ -133,9 +133,12 @@ export interface McpNamespaceOptions {
  * mesh-verified verdict memory dispatch requires, frozen M4 literal-true
  * rule) refuses memory dispatch, and `scopeAuthority` (the mesh-verified
  * scope grant) refuses a verified memory dispatch outside the verified
- * bounds. The composition chain always supplies all three. Reasons become
- * stable wire error codes, so they must be kebab-case plan codes (see
- * `createRegistryPolicy`).
+ * bounds. The composition chain always supplies all three.
+ * `createGuardedRunner` enforces the memory verdict and scope bounds
+ * itself before delegating, so a policy implementation that ignores the
+ * optional fields cannot admit an unverified or scope-widened memory
+ * dispatch. Reasons become stable wire error codes, so they must be
+ * kebab-case plan codes (see `createRegistryPolicy`).
  */
 export interface GuardedRunnerPolicy {
   authorize(input: {
@@ -160,7 +163,9 @@ export interface GuardedRunnerOptions {
    * Mesh-verified verdict for memory dispatch: `true` only on a chain the
    * caller established through the mesh verified-invocation context port.
    * Anything else — including the default — fails memory dispatch closed
-   * with `unverified_context` before plan resolution.
+   * with `unverified_context` before plan resolution. Enforced by
+   * `createGuardedRunner` itself, before any policy runs — including
+   * with a custom or absent policy.
    */
   contextVerified?: boolean;
   /**
@@ -178,6 +183,7 @@ export interface GuardedRunnerOptions {
    * never widen it. Omitted on chains that carry no memory verdict (the
    * classic surface, direct stdio use); a verified memory dispatch
    * without verified scope bounds fails closed with `unverified_scopes`.
+   * Enforced by `createGuardedRunner` itself, before any policy runs.
    */
   scopeAuthority?: readonly string[];
 }
@@ -243,6 +249,19 @@ export function createGuardedRunner(options: GuardedRunnerOptions): BridgeRunner
   return {
     run: async (tool, args, identity) => {
       const principal = await options.contextResolver(identity);
+      // Memory dispatch is bounded here, not only in the policy: a
+      // custom or pre-branch policy that ignores the added optional
+      // fields must never admit an unverified or scope-widened memory
+      // call. The registry policy keeps the same checks for direct
+      // authorize callers.
+      if (isMemoryToolName(tool)) {
+        if (options.contextVerified !== true) {
+          return refused('unverified_context', 'unverified_context');
+        }
+        if (!withinVerifiedScopes(principal.scopes, options.scopeAuthority)) {
+          return refused('unverified_scopes', 'unverified_scopes');
+        }
+      }
       if (options.policy !== undefined) {
         const policy = await options.policy.authorize({
           tool,
