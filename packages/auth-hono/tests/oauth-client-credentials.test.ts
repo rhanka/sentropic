@@ -139,7 +139,7 @@ describe('OAuth client_credentials grant (stateless service tokens)', () => {
 
   it('requires resource when the client has multiple indicators (invalid_target)', async () => {
     const multi = createServiceClient({
-      resourceIndicators: ['https://api.sentropic.test', 'https://immo.sentropic.test'],
+      resourceIndicators: ['https://api.sentropic.test', 'https://acme.example.test'],
     });
     const { ports } = await createOauthPorts({ serviceClients: [multi] });
     const { router } = createOauthRouterForTest({ ports });

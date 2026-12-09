@@ -6,18 +6,33 @@ fail() {
   exit 1
 }
 sql_failure() {
+  # Phase 2 runs psql with VERBOSITY=verbose, so every error line reads
+  #   psql:<file>:<line>: ERROR:  <SQLSTATE>: <message>
+  # (the psql:<file>:<line>: prefix comes from -f, not from verbosity). The
+  # optional five-character group keeps each classification matching whether
+  # or not a SQLSTATE sits between the severity and the message.
+  classify() { printf 'ERROR:  ([0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]: )?%s' "$1"; }
   code=sql_error
-  if grep -Fq 'ERROR:  export row count does not match manifest' /work/import-error.log; then code=manifest_mismatch
-  elif grep -Fq 'ERROR:  empty identity replica export' /work/import-error.log; then code=empty_export
-  elif grep -Fq 'ERROR:  consent client map target missing' /work/import-error.log; then code=consent_client_missing
-  elif grep -Fq 'ERROR:  consent post-condition failed' /work/import-error.log; then code=consent_postcondition_failed
-  elif grep -Fq 'ERROR:  client source missing' /work/import-error.log; then code=client_source_missing
-  elif grep -Fq 'ERROR:  client policy invalid' /work/import-error.log; then code=client_policy_invalid
-  elif grep -Fq 'ERROR:  client post-condition failed' /work/import-error.log; then code=client_postcondition_failed
-  elif grep -Fq 'ERROR:  post: DV5 invariant changed (oauth_clients / signing keys)' /work/import-error.log; then code=dv5_invariant_changed
-  elif grep -Fq 'ERROR:  canceling statement due to lock timeout' /work/import-error.log; then code=lock_timeout
+  if grep -Eq "$(classify 'export row count does not match manifest')" /work/import-error.log; then code=manifest_mismatch
+  elif grep -Eq "$(classify 'empty identity replica export')" /work/import-error.log; then code=empty_export
+  elif grep -Eq "$(classify 'consent client map target missing')" /work/import-error.log; then code=consent_client_missing
+  elif grep -Eq "$(classify 'consent post-condition failed')" /work/import-error.log; then code=consent_postcondition_failed
+  elif grep -Eq "$(classify 'client source missing')" /work/import-error.log; then code=client_source_missing
+  elif grep -Eq "$(classify 'client policy invalid')" /work/import-error.log; then code=client_policy_invalid
+  elif grep -Eq "$(classify 'client post-condition failed')" /work/import-error.log; then code=client_postcondition_failed
+  elif grep -Eq "$(classify 'post: DV5 invariant changed \(oauth_clients / signing keys\)')" /work/import-error.log; then code=dv5_invariant_changed
+  elif grep -Eq "$(classify 'canceling statement due to lock timeout')" /work/import-error.log; then code=lock_timeout
   fi
-  fail "$code"
+  # SQLSTATE of the first error, exactly five [0-9A-Z] characters; empty when
+  # the log carries none. Only the code and this SQLSTATE ever leave the log:
+  # never the message text, DETAIL or row values it may hold.
+  sqlstate=$(sed -n 's/^.*ERROR:  \([0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\): .*/\1/p' /work/import-error.log | head -1)
+  extra=
+  if [ "$code" = sql_error ] && [ -n "$sqlstate" ]; then
+    printf 'sql_error sqlstate=%s\n' "$sqlstate" >&2
+    extra=",\"sqlstate\":\"$sqlstate\""
+  fi
+  fail "$code" "$extra"
 }
 sync_outcome() {
   # Phase 1 ran in the api runner initContainer (non-zero exit on a failed
@@ -83,7 +98,10 @@ prepare_workload_credential || fail workload_credential_invalid
 grep '^{' /work/cm-sync.log | tail -1 > /work/cm-result.json || fail invalid_audit
 sync_outcome
 # Phase 2: app protocol convergence (psql, same transaction discipline as before).
-psql -XAtq -v ON_ERROR_STOP=1 -v dry_run="$DRY_RUN" \
+# VERBOSITY=verbose makes psql prefix each error with its SQLSTATE
+# (ERROR:  <SQLSTATE>: <message>) so sql_failure can report the code without
+# ever forwarding the message text.
+psql -XAtq -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -v dry_run="$DRY_RUN" \
   -v expected_accounts="$na" -v expected_consents="$nc" -v expected_clients="$nclients" \
   -v allowed_clients="${ALLOWED_CLIENTS:-}" \
   > /work/audit.log 2>/work/import-error.log \
