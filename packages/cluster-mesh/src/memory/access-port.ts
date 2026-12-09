@@ -495,6 +495,13 @@ const notificationBacklogKey = (storeId: string, fenceId: string): string =>
 const writeReceiptKey = (canonicalIntentHash: Sha256Digest): string =>
   JSON.stringify(['memory-write-receipt-v1', canonicalIntentHash]);
 
+/** Mutable companion of the immutable receipt record (A9): records are
+ * insert-or-confirm at the kernel, so the real storage commit identity —
+ * only known after the commit — persists in this versioned aggregate and
+ * merges into every replayed receipt. */
+const writeReceiptCommitKey = (canonicalIntentHash: Sha256Digest): string =>
+  JSON.stringify(['memory-write-receipt-commit-v1', canonicalIntentHash]);
+
 const METAMODEL_FAMILY: Readonly<Record<MemoryMetamodelClass, string>> = {
   raw_event: 'memory-record-v1',
   turn_text: 'memory-record-v1',
@@ -1432,7 +1439,13 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         } catch {
           // Best effort: the backlog remains durable for the next flush.
         }
-        return JSON.parse(replayRow.bytes.data) as MemoryWriteReceipt;
+        const persisted = JSON.parse(replayRow.bytes.data) as MemoryWriteReceipt;
+        const commitIdsRow = await storeReadAggregate(writeReceiptCommitKey(canonicalIntentHash));
+        if (commitIdsRow !== null) {
+          const ids = JSON.parse(commitIdsRow.value.data) as { commitId: string; journalCursor: string };
+          return { ...persisted, commitId: ids.commitId, journalCursor: ids.journalCursor };
+        }
+        return persisted;
       }
 
       // Decide, then re-enforce every decision inside the commit transaction.
@@ -1643,11 +1656,12 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         // The receipt of this exact operation persists atomically with the
         // effects, so an identical retry replays the original authoritative
         // receipt (N6/M7) instead of deriving divergent transaction guards.
-        // The receipt's identity is the operation identity itself — derived
-        // from the canonical caller intent — because a receipt record written
-        // inside the commit cannot carry a commit id that only exists after the
-        // commit; an identical retry therefore replays byte-identical fields.
-        const operationCommitId = `write-${canonicalIntentHash.slice(0, 32)}`;
+        // A receipt record written inside the commit cannot carry the commit
+        // id that only exists after the commit (A9), so the persisted bytes
+        // carry an explicit pending sentinel — never a fabricated identity —
+        // and the real storage commit and cursor persist immediately after
+        // the commit lands in the versioned companion aggregate (below),
+        // merged into this return value and every replay.
         // Every receipt field is built from the same finalized transactional
         // decisions (M2/A11): guard.recordDecisions already reflects the
         // template-pass refusals, so a refused template reads commit:false
@@ -1659,18 +1673,19 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
           refusedConcurrentTemplates: guard.refusedConcurrentTemplates,
           recordDecisions: guard.recordDecisions,
           templateHeadUpdates: guard.templateHeadUpdates,
-          commitId: operationCommitId,
-          journalCursor: operationCommitId,
+          commitId: 'uncommitted',
+          journalCursor: 'uncommitted',
         };
         const receiptValue = canonJson(finalizedReceipt);
+        const receiptHash = sha256Digest(receiptValue);
         memoryRecords.push({
           key: replayKey,
           bytes: { format: 'utf8', data: receiptValue },
-          contentHash: sha256Digest(receiptValue),
+          contentHash: receiptHash,
         });
 
         try {
-          await commitLocally({
+          const committed = await commitLocally({
             records: memoryRecords,
             outboxUnits: outboxDrafts,
             updates,
@@ -1679,12 +1694,42 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             // caller intent, never a comma join.
             idempotencyKey: `write:${canonicalIntentHash}`,
           });
+          // A9: bind the receipt to the real storage commit. Records are
+          // immutable, so the ids persist in the versioned companion
+          // aggregate, insert-guarded by its absence: a concurrent identical
+          // operation that landed first wins, and this caller returns the
+          // winner's ids instead of its own view.
+          let receiptToReturn: MemoryWriteReceipt = {
+            ...finalizedReceipt,
+            commitId: committed.commitId,
+            journalCursor: committed.journalCursor,
+          };
+          const receiptCommitKey = writeReceiptCommitKey(canonicalIntentHash);
+          try {
+            await commitLocally({
+              updates: [{
+                key: receiptCommitKey,
+                version: 1,
+                value: { format: 'utf8', data: canonJson({ commitId: committed.commitId, journalCursor: committed.journalCursor }) },
+              }],
+              guards: [{ kind: 'aggregate-version', key: receiptCommitKey, version: 0 }],
+              idempotencyKey: `write-receipt:${canonicalIntentHash}`,
+            });
+          } catch (bindError) {
+            if (bindError instanceof MemoryCommitGuardError) {
+              const winner = await storeReadAggregate(receiptCommitKey);
+              if (winner !== null) {
+                const ids = JSON.parse(winner.value.data) as { commitId: string; journalCursor: string };
+                receiptToReturn = { ...receiptToReturn, commitId: ids.commitId, journalCursor: ids.journalCursor };
+              }
+            }
+          }
           // A8: deliver durable notifications immediately after the commit,
           // BEFORE the post-commit backlog reload — a reload failure can
           // reject this write but can never lose a committed notification.
           await deliverNotifications(notificationEvents);
           await reloadPending();
-          return finalizedReceipt;
+          return receiptToReturn;
         } catch (error) {
           if (error instanceof MemoryCommitGuardError && attempt === 0) continue;
           throw error;
