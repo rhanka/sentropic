@@ -112,7 +112,10 @@ export interface McpNamespaceOptions {
    * guard admitted, and the runner receives the result as its fourth
    * argument (undefined when absent). An admitted memory dispatch without
    * a projected context is refused (`missing_connector_context`) before
-   * the runner runs.
+   * the runner runs. The policy and invocation checks run before the
+   * projection check by design, so on a mount without this hook an
+   * authorization refusal still takes precedence over the missing-context
+   * refusal; a null or non-object hook result is refused the same way.
    */
   connectorContext?(
     input: { verified: VerifiedInvocationContext; principal: McpPrincipal },
@@ -388,7 +391,10 @@ export async function createMcpNamespaceModule(
                 options.connectorContext === undefined
                   ? undefined
                   : await options.connectorContext({ verified, principal });
-              if (isMemoryToolName(tool) && connectorContext === undefined) {
+              if (
+                isMemoryToolName(tool) &&
+                (connectorContext == null || typeof connectorContext !== 'object')
+              ) {
                 return refused('missing_connector_context', 'Memory dispatch requires a projected connector context');
               }
               return options.runner.run(tool, args, toRequestIdentity(principal), connectorContext);
