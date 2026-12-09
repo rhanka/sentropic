@@ -9,7 +9,9 @@
 // An existing entry is classified inside the same fenced kernel transaction
 // as the write: a replay or an entry_conflict never bypasses the writer
 // admission, and a concurrent winner is read before the entry or the index
-// is touched.
+// is touched. A commit refused by an optimistic race is recovered only
+// through another fenced transaction, so a fenced-out writer is answered by
+// the fencing refusal and never by an unfenced read.
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { AtomicUnit, CommitOptions, CommitReceipt, IdempotencyEntry } from '../storage/atomic.js';
@@ -79,6 +81,10 @@ export interface SessionDbEntryOptions {
 }
 
 const MAX_ID_LENGTH = 256;
+
+// Bounded optimistic-conflict recovery: one fenced note attempt plus at
+// most two fenced retries after a commit refused by a concurrent winner.
+const MAX_CONFLICT_ATTEMPTS = 3;
 
 const isSafeId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH && !value.includes('\0');
@@ -191,9 +197,6 @@ export const createSessionDbEntries = (
     throw new SessionDbEntryError('entry_conflict', 'the session is already noted in this scopeRef');
   };
 
-  const replayOutcome = (outcome: ExistingEntryOutcome): NotedSessionEntry =>
-    outcome.kind === 'conflict' ? refuseConflict() : { entry: outcome.entry, replayed: true };
-
   const noteSessionEntry = async (input: NoteSessionEntryInput, commit: { readonly fence?: WriterFence } = {}): Promise<NotedSessionEntry> => {
     const note: NoteSessionEntryInput = {
       sessionId: requireId(input?.sessionId, 'sessionId'),
@@ -206,15 +209,14 @@ export const createSessionDbEntries = (
     type NoteOutcome =
       | { readonly kind: 'created'; readonly entry: SessionDbEntry }
       | ExistingEntryOutcome;
-    let outcome: NoteOutcome;
-    try {
-      // One kernel transaction carries the classification and the write
-      // under the caller's writer fence: a fenced-out or stale writer is
-      // refused before anything is staged, the entry is read inside the
-      // transaction so a concurrent winner is classified there (M1), and
-      // the classification is answered only after the fenced commit
-      // admitted the writer (B1).
-      ({ value: outcome } = await port.transact({ fence: commit.fence }, async (tx): Promise<NoteOutcome> => {
+    // One kernel transaction carries the classification and the write under
+    // the caller's writer fence: a fenced-out or stale writer is refused
+    // before anything is staged, the entry is read inside the transaction
+    // so a concurrent winner is classified there (M1), and the
+    // classification is answered only after the fenced commit admitted the
+    // writer (B1).
+    const attemptNote = (): Promise<NoteOutcome> =>
+      port.transact({ fence: commit.fence }, async (tx): Promise<NoteOutcome> => {
         const stored = await tx.readRecord(entryKey);
         if (stored !== null) {
           // The committed record is re-asserted verbatim: identical bytes
@@ -260,17 +262,26 @@ export const createSessionDbEntries = (
           }],
         });
         return { kind: 'created', entry };
-      }));
-    } catch (error) {
-      // A kernel that admits the transactions optimistically can refuse the
-      // loser at commit: the committed winner then classifies the loser's
-      // note as the promised replay or entry_conflict.
-      if (error instanceof StorageIdempotencyConflictError) {
-        const raced = await readStoredEntry(entryKey);
-        if (raced !== null) return replayOutcome(classifyExisting(raced, note));
+      }).then((committed) => committed.value);
+
+    // A kernel that admits transactions optimistically can refuse the loser
+    // at commit (B1): recovery is another fenced transaction, never an
+    // external read. The retried transaction re-reads the entry and the
+    // index inside the writer's fence, so the committed winner classifies
+    // the loser's note as the promised replay or entry_conflict and an
+    // index replacement keeps the winner's additions (M1). Fence refusals
+    // and every other error propagate untouched, and the retries are
+    // bounded so a continuously racing scope cannot loop forever.
+    const noteWithBoundedRecovery = async (): Promise<NoteOutcome> => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await attemptNote();
+        } catch (error) {
+          if (!(error instanceof StorageIdempotencyConflictError) || attempt >= MAX_CONFLICT_ATTEMPTS) throw error;
+        }
       }
-      throw error;
-    }
+    };
+    const outcome = await noteWithBoundedRecovery();
     return outcome.kind === 'conflict' ? refuseConflict() : outcome.kind === 'replay'
       ? { entry: outcome.entry, replayed: true }
       : { entry: outcome.entry, replayed: false };
