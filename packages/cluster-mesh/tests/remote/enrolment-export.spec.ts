@@ -36,7 +36,10 @@ describe('cluster-mesh ./node-enrolment subpath export', () => {
     expect(typeof entry.enrolmentFingerprint).toBe('function');
     expect(typeof entry.clientFamilyOf).toBe('function');
     expect(typeof entry.parseEnrolmentSecurityConfig).toBe('function');
-    expect(entry.ENROLMENT_SCHEMA_VERSION).toBe(2);
+    expect(entry.ENROLMENT_SCHEMA_VERSION).toBe(3);
+    expect(typeof entry.EnrolmentAuthority).toBe('function');
+    expect(typeof entry.signEnrolmentPayload).toBe('function');
+    expect(typeof entry.createMemoryAuditPort).toBe('function');
     expect(entry.ENROLMENT_MAX_INSTANCES_PER_RECORD).toBe(4096);
     expect(entry.PROPAGATION_MAX_GRANT_TUPLES).toBe(256);
     expect(entry.DEFAULT_ENROLMENT_SECURITY_CONFIG).toMatchObject({

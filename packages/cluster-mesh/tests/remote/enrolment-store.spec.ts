@@ -447,7 +447,7 @@ describe('WET-2.2 clause 24 fingerprint and clause 17 clientFamily', () => {
 
   it('pins the migration chain and schema version', () => {
     expect(ENROLMENT_SCHEMA_VERSION).toBe(ENROLMENT_MIGRATIONS.length);
-    expect(ENROLMENT_MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2]);
+    expect(ENROLMENT_MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3]);
     expect(DEFAULT_ENROLMENT_SECURITY_CONFIG.maxEnrolmentAgeDays).toBe(90);
     expect(DEFAULT_ENROLMENT_SECURITY_CONFIG.refreshIntervalHours).toBe(24);
     expect(DEFAULT_ENROLMENT_SECURITY_CONFIG.refreshWindowDays).toBe(14);
