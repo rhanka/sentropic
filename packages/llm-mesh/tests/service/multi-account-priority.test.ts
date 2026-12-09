@@ -1,0 +1,81 @@
+import { describe, expect, it, vi } from 'vitest';
+import { LocalAccountTransportService } from '../../src/service/local-account-transport-service.js';
+import { InMemoryKeyring } from '../../src/node/keyring/in-memory-keyring.js';
+import type { EnrollmentProvider } from '../../src/enrollment/contracts.js';
+
+const subject = { principalRef: 'session-a', ownerScopeRef: 'owner-a' };
+const runtime = {
+  async generate() { throw new Error('unused'); },
+  async stream() { return { async *[Symbol.asyncIterator]() {} }; },
+};
+
+const museAccount = (accountId: string, priority?: number) => ({
+  accountId,
+  ownerScopeRef: 'owner-a',
+  targetProviderId: 'muse',
+  transportProviderId: 'muse-code',
+  accessToken: `token-${accountId}`,
+  status: 'active' as const,
+  modelIds: ['muse-spark-1.3'],
+  enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+  ...(priority !== undefined ? { priority } : {}),
+});
+
+describe('multi-account priority propagation', () => {
+  it('exposes persisted priority on eligible descriptors (T07)', async () => {
+    const service = new LocalAccountTransportService(
+      new InMemoryKeyring(), new Map(), { async resolveConfig() { return {}; } },
+    );
+    service.registerAccount(museAccount('acct_primary', 100));
+    service.registerAccount(museAccount('acct_secondary', 50));
+    service.registerAccount(museAccount('acct_unprioritized'));
+
+    const eligible = await service.createRouteDirectory(runtime).listEligible(subject);
+    expect(eligible.find((a) => a.accountRef === 'acct_primary')?.priority).toBe(100);
+    expect(eligible.find((a) => a.accountRef === 'acct_secondary')?.priority).toBe(50);
+    // The coordinator normalizes an absent priority to 0 (design §3.1).
+    expect(eligible.find((a) => a.accountRef === 'acct_unprioritized')?.priority ?? 0).toBe(0);
+  });
+
+  it('excludes accounts of another owner scope (T12)', async () => {
+    const service = new LocalAccountTransportService(
+      new InMemoryKeyring(), new Map(), { async resolveConfig() { return {}; } },
+    );
+    service.registerAccount(museAccount('acct_mine', 100));
+    service.registerAccount({ ...museAccount('acct_theirs', 200), ownerScopeRef: 'owner-b' });
+
+    const eligible = await service.createRouteDirectory(runtime).listEligible(subject);
+    expect(eligible.map((a) => a.accountRef)).toEqual(['acct_mine']);
+  });
+
+  it('retains priority across a token refresh and a restore (T07, T08)', async () => {
+    const keyring = new InMemoryKeyring();
+    const refresh = vi.fn(async (input: { accountId: string }) => ({
+      accountId: input.accountId, accessToken: 'fresh-access',
+      refreshToken: 'rotated-refresh', expiresAt: '2099-01-01T00:00:00.000Z',
+      authClientConfigVersion: 'v1.0.0',
+    }));
+    const providers = new Map<string, EnrollmentProvider>([
+      ['codex', { refresh } as unknown as EnrollmentProvider],
+    ]);
+    const config = { async resolveConfig() { return {}; } };
+    const service = new LocalAccountTransportService(keyring, providers, config);
+    service.registerAccount({
+      accountId: 'refreshable-priority', ownerScopeRef: 'owner-a',
+      targetProviderId: 'openai', transportProviderId: 'codex',
+      accessToken: 'stale-access', refreshToken: 'valid-refresh', status: 'active',
+      modelIds: ['gpt-6.1-sol'], expiresAt: '2000-01-01T00:00:00.000Z',
+      enrollmentCompletedAt: '1999-12-31T00:00:00Z', priority: 42,
+    });
+
+    await service.acquire({
+      accountId: 'refreshable-priority', ownerScopeRef: 'owner-a',
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-6.1-sol',
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    const restored = new LocalAccountTransportService(keyring, providers, config);
+    const eligible = await restored.createRouteDirectory(runtime).listEligible(subject);
+    expect(eligible.find((a) => a.accountRef === 'refreshable-priority')?.priority).toBe(42);
+  });
+});
