@@ -1,0 +1,318 @@
+// RM-E increment 6 — public mount, bootstrap and audit: the single
+// enabled `/apps` module mounted at `/` carrying ceremony open/poll,
+// browser approval, `/refresh/*`, `/step-up/confirm`, `/habit/reset`,
+// revoke and first-login bootstrap; non-browser header refusal, exact
+// origin + site-login session gates, no token/cookie issuance, failing
+// audit writer fencing the approval transaction, and no renewal route.
+import { Hono } from 'hono';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CLIENT_META,
+  SESSION,
+  USER_ID,
+  doRefresh,
+  enrolNode,
+  makeAuthority,
+  makeKey,
+  makeProof,
+  type AuthorityFixture,
+  type TestKey,
+} from './enrolment-testkit.js';
+import {
+  createClusterMeshPlugin,
+  createClusterMeshRuntime,
+} from '../../src/index.js';
+import {
+  createEnrolmentNamespaceModule,
+  signEnrolmentPayload,
+  type EnrolmentAuthority,
+} from '../../src/node-enrolment/index.js';
+
+const ORIGIN = 'https://remote.sent-tech.ca';
+
+const resolveSession = (request: Request) => {
+  const cookie = request.headers.get('cookie') ?? '';
+  if (cookie.includes('__Host-remote_session=other')) {
+    return { userId: 'user-2', siteSessionId: 'site-other', via: 'site-login' };
+  }
+  if (cookie.includes('__Host-remote_session=ok')) {
+    return { userId: USER_ID, siteSessionId: SESSION.siteSessionId, via: 'site-login' };
+  }
+  if (cookie.includes('session=legacy')) {
+    return { userId: USER_ID, siteSessionId: SESSION.siteSessionId, via: 'legacy-session' };
+  }
+  return null;
+};
+
+const mountApp = (authority: EnrolmentAuthority) => {
+  const runtime = createClusterMeshRuntime({
+    generationId: 'rme-http-gen',
+    config: { capacity: { poolSize: 1 } },
+    context: { async verify() { throw new Error('not invoked'); } },
+    registration: { async authorize() { return { ok: false, reason: 'missing_registration' } as const; } },
+    receipts: { append: vi.fn(async () => undefined) },
+  });
+  const module = createEnrolmentNamespaceModule({
+    authority,
+    publicOrigin: ORIGIN,
+    resolveSiteSession: resolveSession,
+  });
+  expect(module.namespace).toBe('/apps');
+  expect(module.enabled).toBe(true);
+  const plugin = createClusterMeshPlugin({ runtime, namespaces: [module], mounts: { '/apps': '/' } });
+  const app = new Hono();
+  app.route('/', plugin);
+  return app;
+};
+
+const postJson = (app: Hono, path: string, body: unknown, headers: Record<string, string> = {}) =>
+  app.request(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+
+const signedOpenBody = (fixture: AuthorityFixture, key: TestKey, nodeId = 'node-http') => {
+  const authority = fixture.authority;
+  const core = {
+    meshId: 'remote-prod',
+    endpoint: 'wss://remote.sent-tech.ca/trunk/v1',
+    tenantId: 'sentropic',
+    userId: USER_ID,
+    nodeId,
+    publicKey: key.publicKey,
+    deviceName: 'http-laptop',
+    clientMeta: CLIENT_META,
+    usages: ['sessions.observe', 'sessions.operate'],
+    workspaceScope: 'personal',
+    instances: [],
+  };
+  return {
+    ...core,
+    sig: signEnrolmentPayload(key.privateKey, authority.ceremonyOpenPayload(core)),
+  };
+};
+
+describe('RM-E public HTTP mount (one /apps module)', () => {
+  it('runs ceremony open, poll and approve over HTTP with no token issued', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const key = makeKey();
+      // Non-browser routes refuse Cookie and Origin outright.
+      const withCookie = await postJson(app, '/enrolment/v1/ceremony/open', signedOpenBody(fixture, key), {
+        cookie: '__Host-remote_session=ok',
+      });
+      expect(withCookie.status).toBe(400);
+      expect((await withCookie.json()).code).toBe('non-browser-header-forbidden');
+      const withOrigin = await postJson(app, '/enrolment/v1/ceremony/open', signedOpenBody(fixture, key), {
+        origin: ORIGIN,
+      });
+      expect(withOrigin.status).toBe(400);
+
+      const opened = await postJson(app, '/enrolment/v1/ceremony/open', signedOpenBody(fixture, key));
+      expect(opened.status).toBe(200);
+      expect(opened.headers.get('set-cookie')).toBeNull();
+      const openedBody = await opened.json() as { ceremonyRef: string; code: string; pollNonce: string };
+      expect(JSON.stringify(openedBody)).not.toContain('token');
+      const pollBad = await postJson(app, '/enrolment/v1/ceremony/poll', {
+        ceremonyRef: openedBody.ceremonyRef, pollNonce: openedBody.pollNonce, sig: 'AAAA',
+      });
+      expect((await pollBad.json()).status).toBe('unknown');
+      const pollBody = {
+        ceremonyRef: openedBody.ceremonyRef,
+        pollNonce: openedBody.pollNonce,
+        sig: signEnrolmentPayload(key.privateKey, {
+          action: 'enrol.ceremony-poll',
+          ceremonyRef: openedBody.ceremonyRef,
+          pollNonce: openedBody.pollNonce,
+        }),
+      };
+      const polled = await postJson(app, '/enrolment/v1/ceremony/poll', pollBody);
+      const polledJson = await polled.json() as { status: string; pollNonce: string };
+      expect(polledJson.status).toBe('pending');
+
+      // Browser approval gates: session, legacy cookie, exact origin.
+      const view = (headers: Record<string, string>) => postJson(app, '/enrolment/v1/ceremony/approve-view', {
+        ceremonyRef: openedBody.ceremonyRef, code: openedBody.code,
+      }, headers);
+      expect((await view({ origin: ORIGIN })).status).toBe(401);
+      expect(((await (await view({ origin: ORIGIN, cookie: 'session=legacy' })).json()).code)).toBe('legacy-session-refused');
+      expect(((await (await view({ origin: 'https://evil.example', cookie: '__Host-remote_session=ok' })).json()).code)).toBe('origin-refused');
+      const goodView = await view({ origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(goodView.status).toBe(200);
+      const viewJson = await goodView.json() as { usages: string[]; maxEnrolmentAgeDays: number };
+      expect(viewJson.usages).toEqual(['sessions.observe', 'sessions.operate']);
+      expect(viewJson.maxEnrolmentAgeDays).toBe(90);
+
+      const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
+        ceremonyRef: openedBody.ceremonyRef,
+        code: openedBody.code,
+        proof: makeProof(fixture, { targetId: openedBody.ceremonyRef }),
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(approved.status).toBe(200);
+      expect(approved.headers.get('set-cookie')).toBeNull();
+      const approvedJson = await approved.json() as { enrolmentRef: string; status: string };
+      expect(approvedJson.status).toBe('live');
+      const enrolledPoll = await postJson(app, '/enrolment/v1/ceremony/poll', {
+        ceremonyRef: openedBody.ceremonyRef,
+        pollNonce: polledJson.pollNonce,
+        sig: signEnrolmentPayload(key.privateKey, {
+          action: 'enrol.ceremony-poll',
+          ceremonyRef: openedBody.ceremonyRef,
+          pollNonce: polledJson.pollNonce,
+        }),
+      });
+      const enrolledJson = await enrolledPoll.json() as { status: string; enrolmentRef: string };
+      expect(enrolledJson.status).toBe('enrolled');
+      expect(enrolledJson.enrolmentRef).toBe(approvedJson.enrolmentRef);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('serves stateless refresh challenge and signed refresh, refusing browser headers', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const forbidden = await postJson(app, '/enrolment/v1/refresh/challenge', {
+        meshId: 'remote-prod', endpoint: 'wss://remote.sent-tech.ca/trunk/v1',
+        tenantId: 'sentropic', enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+      }, { cookie: 'anything=1' });
+      expect(forbidden.status).toBe(400);
+      const challengeResponse = await postJson(app, '/enrolment/v1/refresh/challenge', {
+        meshId: 'remote-prod', endpoint: 'wss://remote.sent-tech.ca/trunk/v1',
+        tenantId: 'sentropic', enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+      });
+      expect(challengeResponse.status).toBe(200);
+      const challenge = await challengeResponse.json() as { refreshNonce: string; serverTime: string };
+      const core = {
+        meshId: 'remote-prod', endpoint: 'wss://remote.sent-tech.ca/trunk/v1',
+        tenantId: 'sentropic', enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+        refreshNonce: challenge.refreshNonce, clientMeta: CLIENT_META,
+        clientTime: fixture.clock.nowIso(),
+      };
+      const refreshed = await postJson(app, '/enrolment/v1/refresh', {
+        ...core,
+        sig: signEnrolmentPayload(key.privateKey, fixture.authority.refreshCore(core)),
+      });
+      expect(refreshed.status).toBe(200);
+      const refreshedJson = await refreshed.json() as { serverTime: string; hardExpiresAt: string };
+      expect(refreshedJson.serverTime).toBeTruthy();
+      expect(refreshedJson.hardExpiresAt).toBe('2027-03-09T10:00:00.000Z');
+      // Oversize refresh bodies are refused before parsing.
+      const oversize = await postJson(app, '/enrolment/v1/refresh', { blob: 'x'.repeat(5000) });
+      expect(oversize.status).toBe(413);
+      void doRefresh;
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('confirms anomaly step-up and resets habits over HTTP behind session gates', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+      });
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(pending?.stepUpRequired).toBe(true);
+      const proof = makeProof(fixture, {
+        purpose: 'anomaly-step-up',
+        targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
+        stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
+      });
+      fixture.clock.advanceMs(1000);
+      const unauthenticated = await postJson(app, '/enrolment/v1/step-up/confirm', {
+        enrolmentRef: record.enrolmentRef, proof,
+      }, { origin: ORIGIN });
+      expect(unauthenticated.status).toBe(401);
+      const confirmed = await postJson(app, '/enrolment/v1/step-up/confirm', {
+        enrolmentRef: record.enrolmentRef, proof, heldAction: 'sessions.operate',
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(confirmed.status).toBe(200);
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.stepUpRequired).toBe(false);
+      const otherReset = await postJson(app, '/enrolment/v1/habit/reset', {
+        enrolmentRef: record.enrolmentRef,
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=other' });
+      expect(otherReset.status).toBe(403);
+      const reset = await postJson(app, '/enrolment/v1/habit/reset', {
+        enrolmentRef: record.enrolmentRef,
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(reset.status).toBe(200);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('revokes through HTTP and mounts no ceremony-free renewal route', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const { approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const renewal = await postJson(app, '/enrolment/v1/renew', { enrolmentRef: record.enrolmentRef },
+        { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(renewal.status).toBe(404);
+      const revoked = await postJson(app, '/enrolment/v1/revoke', { enrolmentRef: record.enrolmentRef },
+        { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(revoked.status).toBe(200);
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.status).toBe('revoked');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('bootstraps first login on an empty store exactly once', async () => {
+    const fixture = await makeAuthority();
+    try {
+      // Bootstrap a second tenant through the mounted module.
+      const app = mountApp(fixture.authority);
+      const headers = { origin: ORIGIN, cookie: '__Host-remote_session=ok' };
+      const first = await postJson(app, '/enrolment/v1/bootstrap/first-login', { tenantId: 'second-tenant' }, headers);
+      expect(first.status).toBe(200);
+      expect((await first.json()).created).toBe(true);
+      const repeat = await postJson(app, '/enrolment/v1/bootstrap/first-login', { tenantId: 'second-tenant' }, headers);
+      expect((await repeat.json()).created).toBe(false);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('fences approval when the audit writer fails and persists nothing', async () => {
+    const failingAudit = {
+      async append(): Promise<void> {
+        throw new Error('sink unavailable');
+      },
+    };
+    const fixture = await makeAuthority({ audit: failingAudit });
+    try {
+      const app = mountApp(fixture.authority);
+      const key = makeKey();
+      const opened = await postJson(app, '/enrolment/v1/ceremony/open', signedOpenBody(fixture, key));
+      expect(opened.status).toBe(200);
+      const openedBody = await opened.json() as { ceremonyRef: string; code: string };
+      const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
+        ceremonyRef: openedBody.ceremonyRef,
+        code: openedBody.code,
+        proof: makeProof(fixture, { targetId: openedBody.ceremonyRef }),
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(approved.status).toBe(503);
+      expect((await approved.json()).code).toBe('audit-unavailable');
+      expect(await fixture.authority.store.findEnrolmentByTuple({
+        meshId: 'remote-prod', tenantId: 'sentropic', userId: USER_ID, nodeId: 'node-http',
+      })).toBeNull();
+      const ceremony = await fixture.authority.store.findCeremony(openedBody.ceremonyRef);
+      expect(ceremony?.status).toBe('pending');
+    } finally {
+      fixture.close();
+    }
+  });
+});

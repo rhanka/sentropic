@@ -55,6 +55,13 @@ export {
 } from './store-contract.js';
 export { createEnrolmentStore } from './store.js';
 export {
+  ENROLMENT_HTTP_ROUTES,
+  createEnrolmentNamespaceModule,
+  createEnrolmentRouter,
+  type EnrolmentHttpOptions,
+  type EnrolmentSiteSession,
+} from './http.js';
+export {
   EnrolmentAuditError,
   createMemoryAuditPort,
   sanitizeAuditEvent,
