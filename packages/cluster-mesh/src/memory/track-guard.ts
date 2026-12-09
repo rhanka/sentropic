@@ -1,0 +1,429 @@
+// Row 21 (6A-S1c): the Point 6A write gate at the /memory access port.
+// cluster-mesh never overwrites a Track-controlled record on collision (the
+// incumbent bytes stay and the incoming payload is staged as a non-authoritative
+// proposal), and concurrent offline Track template versions are refused and
+// routed to Track instead of picking a winner. Domain-blind (T-M-C): protection
+// is read from the persisted marker aggregate and the record key only, never
+// from a closed list of Track domain types, and it is enforced for every record
+// key family, not only keys that parse as metamodel keys.
+//
+// Authority scope note: the witness checked here is structural (an embedded
+// sentropic.h2a MANDATE envelope carrying the track:control right and the exact
+// predecessor digest). A structural witness alone never authorizes a
+// Track-controlled transition: the gate additionally requires the caller's
+// cryptographically verified mandate (the row-20 H2AMandateTrustRootPort
+// verification) to carry the track:control right — caller-supplied mandate data
+// alone is never sufficient. The same requirement is re-enforced at
+// storage-commit time inside the kernel transaction (assertMemoryTrackOverwrite
+// in engram-memory, wired through the neutral handle), so a forged
+// caller-controlled flag alone never authorizes a Track-lineage overwrite.
+
+export type Sha256Digest = `sha256:${string}`;
+
+const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
+
+export const isSha256Digest = (value: unknown): value is Sha256Digest =>
+  typeof value === 'string' && SHA256_DIGEST_RE.test(value);
+
+export interface OntologyTemplateEnvelopeRef {
+  readonly lineage: string;
+  readonly templateId: string;
+  readonly templateVersion: string;
+  readonly templateDigestSha256: Sha256Digest;
+  readonly parentTemplateDigestSha256?: Sha256Digest;
+}
+
+/** One stored key/value row, as the guard reads it. */
+export interface GuardRecordRow {
+  readonly bytes: { readonly format: string; readonly data: string };
+  readonly contentHash: string;
+}
+
+export interface GuardAggregateRow {
+  readonly version: number;
+  readonly value: { readonly format: string; readonly data: string };
+}
+
+/** Read-only store view the guard needs; satisfied by the scoped memory store. */
+export interface TrackGuardRecordStore {
+  readRecord(key: string): Promise<GuardRecordRow | null>;
+  readAggregate(key: string): Promise<GuardAggregateRow | null>;
+}
+
+export interface GuardedWriteRecord {
+  readonly recordId: string;
+  readonly key: string;
+  readonly payloadBytesUtf8Jcs: string;
+  readonly payloadDigestSha256: Sha256Digest;
+  readonly trackControlled: boolean;
+  readonly idempotencyKey: string;
+}
+
+/** One template registration in the batch: the ref plus the canonical storage
+ * key of the ontology_template record that carries it, so head advances are
+ * derived exclusively from records the transaction actually accepts. */
+export interface TemplateRegistration {
+  readonly ref: OntologyTemplateEnvelopeRef;
+  readonly recordKey: string;
+}
+
+/** The cryptographically verified authority of the caller (from the row-20
+ * mandate verifier); the gate consumes only the verified right, never the
+ * caller-supplied envelope. */
+export interface TrackGuardAuthority {
+  readonly hasTrackControlRight: boolean;
+}
+
+export interface RefusedConcurrentTemplate {
+  readonly templateRef: OntologyTemplateEnvelopeRef;
+  readonly incumbentDigestSha256: Sha256Digest;
+  readonly reason: 'divergent_digest_for_same_version' | 'concurrent_offline_template_head';
+  readonly resolutionAuthority: 'track';
+}
+
+/** One record's transactional decision, bound to its canonical storage key. */
+export interface TrackRecordDecision {
+  readonly key: string;
+  readonly recordId: string;
+  readonly commit: boolean;
+  /** Incumbent content hash observed for the key (null when absent); re-checked inside the commit transaction. */
+  readonly incumbentContentHash: string | null;
+  /** Observed version of the persisted protection marker aggregate for the key. */
+  readonly markerVersion: number;
+  /** A persisted protection marker exists for the key (authoritative protection). */
+  readonly markerPresent: boolean;
+  /** The incumbent payload itself is protected (or unparseable: fail closed). */
+  readonly incumbentProtected: boolean;
+}
+
+/** One durable template-head advance for an accepted registration. */
+export interface TrackHeadUpdate {
+  readonly key: string;
+  readonly observedVersion: number;
+  readonly templateVersion: string;
+  readonly templateDigestSha256: Sha256Digest;
+}
+
+export interface TrackControlWriteGuardResult {
+  readonly committedRecordIds: readonly string[];
+  /** Point 6A: authoritative Track-controlled records left untouched on collision/conflict. */
+  readonly preservedTrackControlledIds: readonly string[];
+  /** Canonical storage identities of the staged proposals (never a colon join). */
+  readonly stagedConflictProposalIds: readonly string[];
+  /** Point 6A: concurrent offline template versions refused and routed to Track. */
+  readonly refusedConcurrentTemplates: readonly RefusedConcurrentTemplate[];
+  /** Per-record decisions keyed by canonical storage key, so batch filtering can never mix identities. */
+  readonly recordDecisions: readonly TrackRecordDecision[];
+  /** Durable template-head advances with the observed aggregate version (in-transaction CAS). */
+  readonly templateHeadUpdates: readonly TrackHeadUpdate[];
+}
+
+/** Durable template-head aggregate key for one (lineage, templateId). */
+export const templateHeadKey = (lineage: string, templateId: string): string =>
+  JSON.stringify(['memory-ontology-template-head-v1', lineage, templateId]);
+
+/** Durable protection-marker aggregate key for one record key. The marker is
+ * persisted independently of the caller-controlled payload bytes, so an
+ * envelope with trackControlled: true is protected even when its payload omits
+ * the property. */
+export const trackControlMarkerKey = (recordKey: string): string =>
+  JSON.stringify(['memory-track-control-marker-v1', recordKey]);
+
+/** Canonical storage identity of a staged conflict proposal (a JSON tuple,
+ * never a colon join: record ids and idempotency keys may contain ':'). */
+export const conflictProposalKey = (recordId: string, idempotencyKey: string): string =>
+  JSON.stringify(['memory-record-v1', 'proposal', recordId, idempotencyKey]);
+
+export interface TrackTemplateHead {
+  readonly templateVersion: string;
+  readonly templateDigestSha256: Sha256Digest;
+}
+
+/** Persisted protection metadata is malformed: protection cannot be
+ * established, so callers fail closed (treat the record as protected). */
+export class TrackGuardError extends Error {
+  readonly code = 'track_guard_invalid_state' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'TrackGuardError';
+  }
+}
+
+const parseJsonObject = (data: string): Record<string, unknown> | null => {
+  try {
+    const value: unknown = JSON.parse(data);
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const parseTemplateHead = (data: string, lineage: string, templateId: string): TrackTemplateHead => {
+  const value = parseJsonObject(data);
+  if (value === null
+    || typeof value['templateVersion'] !== 'string' || value['templateVersion'].length === 0
+    || !isSha256Digest(value['templateDigestSha256'])) {
+    throw new TrackGuardError(`malformed persisted template head for ${lineage}/${templateId}`);
+  }
+  return { templateVersion: value['templateVersion'], templateDigestSha256: value['templateDigestSha256'] };
+};
+
+/** Read the incumbent template head. Absent aggregate -> null; a malformed
+ * persisted head throws TrackGuardError (fail closed, never treated as absent). */
+export const readTrackTemplateHead = async (
+  store: TrackGuardRecordStore,
+  lineage: string,
+  templateId: string,
+): Promise<TrackTemplateHead | null> => {
+  const row = await store.readAggregate(templateHeadKey(lineage, templateId));
+  if (!row) return null;
+  return parseTemplateHead(row.value.data, lineage, templateId);
+};
+
+/** Template version grammar (M1/N13): canonical decimal, no leading zeros, no
+ * signs, within the safe integer range. Numerically equivalent spellings
+ * ('01', '1.0', ' 1') are malformed and fail closed; comparison is numeric over
+ * the canonical spellings only. */
+const TEMPLATE_VERSION_RE = /^(0|[1-9][0-9]*)$/u;
+export const parseTemplateVersion = (version: string): number | null => {
+  if (!TEMPLATE_VERSION_RE.test(version)) return null;
+  const numeric = Number(version);
+  return Number.isSafeInteger(numeric) ? numeric : null;
+};
+
+/** Structural authority witness (Point 6A): the incoming payload must embed a
+ * sentropic.h2a MANDATE envelope carrying the track:control right, a non-empty
+ * signature list and the exact incumbent predecessor digest. This structure
+ * alone is NOT sufficient: the caller must also present the cryptographically
+ * verified mandate with the track:control right (see TrackGuardAuthority). */
+export const hasTrackAuthorityWitness = (
+  payload: Record<string, unknown>,
+  incumbentContentHash: string,
+): boolean => {
+  if (payload['trackControlled'] !== true) return false;
+  const control = payload['trackControl'];
+  if (typeof control !== 'object' || control === null) return false;
+  const controlRecord = control as Record<string, unknown>;
+  if (controlRecord['expectedRevisionDigestSha256'] !== incumbentContentHash) return false;
+  const mandate = controlRecord['mandate'];
+  if (typeof mandate !== 'object' || mandate === null) return false;
+  const mandateRecord = mandate as Record<string, unknown>;
+  const body = mandateRecord['body'];
+  const rights = typeof body === 'object' && body !== null
+    ? (body as Record<string, unknown>)['rights']
+    : undefined;
+  return mandateRecord['protocol'] === 'sentropic.h2a'
+    && mandateRecord['artifactKind'] === 'MANDATE'
+    && Array.isArray(rights) && rights.includes('track:control')
+    && Array.isArray(mandateRecord['signatures']) && mandateRecord['signatures'].length > 0;
+};
+
+const refIdentity = (ref: OntologyTemplateEnvelopeRef): string =>
+  JSON.stringify([ref.lineage, ref.templateId, ref.templateVersion, ref.templateDigestSha256]);
+
+const refTarget = (ref: OntologyTemplateEnvelopeRef): string =>
+  JSON.stringify([ref.templateVersion, ref.templateDigestSha256]);
+
+/**
+ * Point 6A guard over one write batch. Records are decided FIRST; template
+ * heads advance only for registrations whose record the transaction accepts.
+ * Every record is inspected through the persisted protection marker (any key
+ * family) and the incumbent row: a Track-controlled incumbent colliding with an
+ * incoming write is preserved byte-for-byte unless the incoming operation
+ * carries BOTH the structural Track authority witness with an exact causal
+ * predecessor match AND the cryptographically verified track:control right.
+ * Competing template successors are detected BEFORE any simulated head
+ * advance, so the batch never picks a first-candidate winner: same version with
+ * divergent digests, or distinct successors claiming the same incumbent
+ * predecessor, are ALL refused and routed to Track. Malformed or stale versions
+ * and advances without a linear supersedes chain fail closed the same way.
+ */
+export const guardTrackControlledWrite = async (input: {
+  readonly records: readonly GuardedWriteRecord[];
+  readonly templates?: readonly TemplateRegistration[];
+  readonly store: TrackGuardRecordStore;
+  readonly authority?: TrackGuardAuthority | undefined;
+}): Promise<TrackControlWriteGuardResult> => {
+  const committed: string[] = [];
+  const preserved: string[] = [];
+  const staged: string[] = [];
+  const refused: RefusedConcurrentTemplate[] = [];
+  const decisions: TrackRecordDecision[] = [];
+
+  // Records pass FIRST: template participation is derived from the records the
+  // transaction accepts, so a refused registration can never advance a head and
+  // a dependent advance whose predecessor was refused dies with it.
+  for (const record of input.records) {
+    const markerRow = await input.store.readAggregate(trackControlMarkerKey(record.key));
+    const markerProtected = markerRow !== null; // present => protected; malformed => fail closed
+    const incumbentRow = await input.store.readRecord(record.key);
+    let payloadProtected = false;
+    if (incumbentRow) {
+      const incumbentPayload = parseJsonObject(incumbentRow.bytes.data);
+      payloadProtected = incumbentPayload === null || incumbentPayload['trackControlled'] === true;
+    }
+    const incumbentContentHash = incumbentRow?.contentHash ?? null;
+    let commit = false;
+    if (!incumbentRow) {
+      commit = true; // creation (absence is re-enforced by the in-transaction guard)
+    } else if (!markerProtected && !payloadProtected) {
+      commit = true; // unprotected incumbent
+    } else if (incumbentRow.contentHash === record.payloadDigestSha256
+      && incumbentRow.bytes.data === record.payloadBytesUtf8Jcs) {
+      commit = true; // identical replay
+    } else {
+      const payload = parseJsonObject(record.payloadBytesUtf8Jcs);
+      // The witness path requires the cryptographically verified track:control
+      // right in addition to the structural witness (B6: fail closed).
+      commit = record.trackControlled === true && payload !== null
+        && hasTrackAuthorityWitness(payload, incumbentRow.contentHash)
+        && input.authority?.hasTrackControlRight === true;
+    }
+    decisions.push({
+      key: record.key,
+      recordId: record.recordId,
+      commit,
+      incumbentContentHash,
+      markerVersion: markerRow?.version ?? 0,
+      markerPresent: markerProtected,
+      incumbentProtected: payloadProtected,
+    });
+    if (commit) {
+      committed.push(record.recordId);
+    } else {
+      preserved.push(record.recordId);
+      staged.push(conflictProposalKey(record.recordId, record.idempotencyKey));
+    }
+  }
+  const decisionByKey = new Map(decisions.map((decision) => [decision.key, decision]));
+
+  // Template pass: only registrations whose record the transaction accepts may
+  // participate; the rest are already staged as proposals by the record pass.
+  const participating = (input.templates ?? []).filter((registration) =>
+    decisionByKey.get(registration.recordKey)?.commit === true);
+  const refusedIdentities = new Set<string>();
+  const refuse = (
+    ref: OntologyTemplateEnvelopeRef,
+    incumbentDigestSha256: Sha256Digest,
+    reason: RefusedConcurrentTemplate['reason'],
+  ): void => {
+    refusedIdentities.add(refIdentity(ref));
+    refused.push({ templateRef: ref, incumbentDigestSha256, reason, resolutionAuthority: 'track' });
+  };
+
+  // Group the participating registrations by head key; each head is read once.
+  const members = new Map<string, { ref: OntologyTemplateEnvelopeRef; head: TrackTemplateHead | null; observedVersion: number }[]>();
+  const heads = new Map<string, { head: TrackTemplateHead | null; observedVersion: number }>();
+  for (const registration of participating) {
+    if (registration.ref.lineage !== 'track') continue;
+    const key = templateHeadKey(registration.ref.lineage, registration.ref.templateId);
+    if (!heads.has(key)) {
+      const row = await input.store.readAggregate(key);
+      const head = row === null ? null : parseTemplateHead(row.value.data, registration.ref.lineage, registration.ref.templateId);
+      heads.set(key, { head, observedVersion: row?.version ?? 0 });
+    }
+    const entry = heads.get(key) as { head: TrackTemplateHead | null; observedVersion: number };
+    if (!members.has(key)) members.set(key, []);
+    (members.get(key) as { ref: OntologyTemplateEnvelopeRef; head: TrackTemplateHead | null; observedVersion: number }[])
+      .push({ ref: registration.ref, head: entry.head, observedVersion: entry.observedVersion });
+  }
+
+  const simHeads = new Map<string, TrackTemplateHead | null>();
+  for (const [key, group] of members) {
+    const persisted = group[0]!.head;
+    const incumbentDigest = persisted?.templateDigestSha256 ?? `sha256:${'0'.repeat(64)}`;
+    simHeads.set(key, persisted);
+    // Malformed versions fail closed first (M1/N13), genesis included.
+    for (const member of group) {
+      if (parseTemplateVersion(member.ref.templateVersion) === null) {
+        refuse(member.ref, incumbentDigest, 'concurrent_offline_template_head');
+      }
+    }
+    const valid = group.filter((member) => !refusedIdentities.has(refIdentity(member.ref)));
+    // Competing detection BEFORE any simulated advance (N3): never pick a
+    // first-candidate winner.
+    // (a) same version with divergent digests — all refused.
+    const divergent = new Map<string, { digest: Sha256Digest; member: typeof valid[number] }[]>();
+    for (const member of valid) {
+      const list = divergent.get(member.ref.templateVersion) ?? [];
+      if (!list.some((entry) => entry.digest === member.ref.templateDigestSha256)) {
+        list.push({ digest: member.ref.templateDigestSha256, member });
+      }
+      divergent.set(member.ref.templateVersion, list);
+    }
+    for (const list of divergent.values()) {
+      if (list.length > 1) {
+        for (const { member } of list) {
+          refuse(member.ref, incumbentDigest, 'divergent_digest_for_same_version');
+        }
+      }
+    }
+    const remaining = valid.filter((member) => !refusedIdentities.has(refIdentity(member.ref)));
+    // (b) distinct successors claiming the same incumbent predecessor — all refused.
+    const successorClaims = remaining.filter((member) => {
+      if (member.head === null) return true; // competing genesis registrations
+      return member.ref.parentTemplateDigestSha256 === member.head.templateDigestSha256
+        && member.ref.templateVersion !== member.head.templateVersion;
+    });
+    if (new Set(successorClaims.map((member) => refTarget(member.ref))).size > 1) {
+      for (const member of successorClaims) {
+        refuse(member.ref, incumbentDigest, 'concurrent_offline_template_head');
+      }
+    }
+    // Only members that survived every competing check may advance the
+    // simulation: a refused claim never moves the head, not even partially.
+    const survivors = remaining.filter((member) => !refusedIdentities.has(refIdentity(member.ref)));
+    // Sequential simulation of the non-competing survivors: a linear supersedes
+    // chain still advances head by head; everything else fails closed.
+    let sim = persisted;
+    for (const member of survivors) {
+      const ref = member.ref;
+      const incoming = parseTemplateVersion(ref.templateVersion);
+      if (incoming === null) continue; // already refused above
+      if (sim === null) {
+        sim = { templateVersion: ref.templateVersion, templateDigestSha256: ref.templateDigestSha256 };
+        continue;
+      }
+      if (ref.templateVersion === sim.templateVersion) {
+        if (ref.templateDigestSha256 !== sim.templateDigestSha256) {
+          refuse(ref, sim.templateDigestSha256, 'divergent_digest_for_same_version');
+        }
+        continue; // identical replay of the current head: no advance
+      }
+      const incumbentNumeric = parseTemplateVersion(sim.templateVersion);
+      if (incumbentNumeric === null || incoming < incumbentNumeric
+        || ref.parentTemplateDigestSha256 !== sim.templateDigestSha256) {
+        // Stale versions, malformed persisted heads and advances without a
+        // linear supersedes chain all fail closed as competing offline heads.
+        refuse(ref, sim.templateDigestSha256, 'concurrent_offline_template_head');
+        continue;
+      }
+      sim = { templateVersion: ref.templateVersion, templateDigestSha256: ref.templateDigestSha256 };
+    }
+    simHeads.set(key, sim);
+  }
+  const headUpdates: TrackHeadUpdate[] = [];
+  for (const [key, sim] of simHeads) {
+    const persisted = heads.get(key)?.head ?? null;
+    if (sim && (!persisted || persisted.templateVersion !== sim.templateVersion
+      || persisted.templateDigestSha256 !== sim.templateDigestSha256)) {
+      headUpdates.push({
+        key,
+        observedVersion: heads.get(key)?.observedVersion ?? 0,
+        templateVersion: sim.templateVersion,
+        templateDigestSha256: sim.templateDigestSha256,
+      });
+    }
+  }
+
+  return Object.freeze({
+    committedRecordIds: Object.freeze(committed),
+    preservedTrackControlledIds: Object.freeze(preserved),
+    stagedConflictProposalIds: Object.freeze(staged),
+    refusedConcurrentTemplates: Object.freeze(refused),
+    recordDecisions: Object.freeze(decisions),
+    templateHeadUpdates: Object.freeze(headUpdates),
+  });
+};

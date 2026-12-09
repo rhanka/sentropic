@@ -115,6 +115,166 @@ describe.skipIf(!enabled)('packed declarations and bundlers', () => {
       .toMatch(/export function createEngramMemoryWireManifest/u);
   });
 
+  it('should graduate the /memory module into the packed provider catalogue (6A-S1c)', () => {
+    // The R12 /memory access port ships as the ./memory leaf of this package:
+    // the packed catalogue lists `memory` as a delivered provider with the
+    // /memory namespace (no longer a gated source_unavailable owner), and the
+    // packed leaves exist without embedding any optional peer.
+    const dir = fixtureDir('bare');
+    const run = runNode(dir, [
+      "import { isProviderModuleId, isGatedModuleId, MODULE_CATALOG_INFO, PROVIDER_CATALOG } from './node_modules/@sentropic/cluster-mesh/dist/modules/catalog.js';",
+      "const entry = MODULE_CATALOG_INFO.find((item) => item.id === 'memory') ?? null;",
+      "console.log(JSON.stringify({ provider: isProviderModuleId('memory'), gated: isGatedModuleId('memory'), entry, descriptor: PROVIDER_CATALOG['memory'] ?? null }));",
+    ].join('\n'));
+    expect(run.stderr, run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    const report = JSON.parse(run.stdout.trim().split('\n').pop()!) as {
+      readonly provider: boolean;
+      readonly gated: boolean;
+      readonly entry: Record<string, unknown> | null;
+      readonly descriptor: Record<string, unknown> | null;
+    };
+    expect(report.provider).toBe(true);
+    expect(report.gated).toBe(false);
+    expect(report.entry).toMatchObject({ status: 'delivered', entry: '@sentropic/cluster-mesh/memory', namespace: '/memory' });
+    expect(report.descriptor).toMatchObject({
+      subpath: './memory',
+      namespace: '/memory',
+      requiredMembers: ['createMemoryAccessPort', 'guardTrackControlledWrite'],
+    });
+    const pkg = packageDir('bare');
+    const accessPort = read(join(pkg, 'dist/memory/access-port.js'));
+    expect(accessPort).toMatch(/export const createMemoryAccessPort/u);
+    const externals = [...accessPort.matchAll(/from\s+["']([^"']+)["']/gu)].map((match) => match[1]);
+    expect(externals.filter((specifier) => specifier.startsWith('@sentropic/')), 'memory leaves embed no peer').toEqual([]);
+    expect(read(join(pkg, 'dist/memory/track-guard.js'))).toMatch(/export const guardTrackControlledWrite/u);
+    expect(read(join(pkg, 'dist/compose/memory.js'))).toMatch(/export const createMemoryNamespaceModule/u);
+    // compose/disabled admits the intentionally disabled /memory preparation.
+    expect(read(join(pkg, 'dist/compose/disabled.d.ts'))).toMatch(/'\/memory'/u);
+  });
+
+  it('should resolve and execute the packed /memory subpaths with mounted namespace routing (6A-S1c)', () => {
+    // Regexes on emitted bytes do not prove resolvability: import the public
+    // subpaths through the packed package exports, execute the access port and
+    // the namespace module against the packed storage kernel, and route real
+    // requests through the normative /memory/v1/* mount — including the
+    // fail-closed rules: fresh ports degrade until a proven probe+drain, the
+    // compose refuses without the kernel outbox capability, and the public
+    // router executes no write without a verified mandate.
+    const dir = fixtureDir('selected');
+    const run = runNode(dir, [
+      "import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';",
+      "import { mkdtempSync, rmSync } from 'node:fs';",
+      "import { tmpdir } from 'node:os';",
+      "import { join } from 'node:path';",
+      "import { createMemoryAccessPort, guardTrackControlledWrite, MEMORY_ACCESS_NAMESPACE } from '@sentropic/cluster-mesh/memory';",
+      "import { createMemoryNamespaceModule } from '@sentropic/cluster-mesh/compose/memory';",
+      "import { createSqliteKernel } from '@sentropic/cluster-mesh/storage/sqlite';",
+      "import { Hono } from 'hono';",
+      "const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');",
+      "const dbDir = mkdtempSync(join(tmpdir(), 'cm-pkg-memory-'));",
+      "try {",
+      "  const kernel = createSqliteKernel({ path: join(dbDir, 'engram.db'), moduleId: 'engram-memory' });",
+      "  const grant = {",
+      "    token: 'token-pkg-1', moduleId: 'engram-memory',",
+      "    scope: { tenantId: 'tenant-x', workspaceId: 'workspace-x' },",
+      "    principalId: 'user-x', operations: ['read', 'write', 'maintain'],",
+      "    issuer: 'pkg-test', authorityRevision: '1', policyRevision: '1', moduleAuthority: null,",
+      "    lifetime: { kind: 'invocation', invocationId: 'inv-pkg-1' },",
+      "  };",
+      "  const outbox = kernel.bindNew(grant).capability('scope-outbox-v1');",
+      "  const seed = createHash('sha256').update('sentropic pkg mandate seed', 'utf8').digest();",
+      "  const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });",
+      "  const publicKeyPem = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });",
+      "  const trustRoot = {",
+      "    trustDomain: 'example.test',",
+      "    keys: async (spiffeId) => spiffeId === 'spiffe://example.test/pkg.principal'",
+      "      ? [{ kid: 'k1', publicKeyPem, status: 'active', revocationEpoch: 0 }]",
+      "      : [],",
+      "    authority: async () => undefined,",
+      "  };",
+      "  const sealed = new Map();",
+      "  const store = {",
+      "    commitAtomic: async (input) => ({ commitId: `c-${input.idempotencyKey}`, journalCursor: 'cursor', units: [] }),",
+      "    readRecord: async () => null, readAggregate: async () => null, readOutboxUnits: async () => [],",
+      "  };",
+      "  const port = createMemoryAccessPort({",
+      "    mode: 'embedded-local', store,",
+      "    sessionDb: {",
+      "      writeEntry: async (entry) => { sealed.set(`${entry.sessionId}/${entry.entryId}`, entry); },",
+      "      readEntry: async (sessionId, entryId) => sealed.get(`${sessionId}/${entryId}`) ?? null,",
+      "    },",
+      "    remote: { probe: async () => {} },",
+      "    trustRoot,",
+      "    storeId: 'store-x', fenceId: 'fence-x', tenantId: 'tenant-x', workspaceId: 'workspace-x',",
+      "    clock: () => '2026-11-14T20:00:00.000Z',",
+      "    audit: () => {}, drainUnit: async () => {},",
+      "  });",
+      "  const fresh = port.status();",
+      "  const status = await port.refreshHealth();",
+      "  let composeRefused = false;",
+      "  try { createMemoryNamespaceModule({ enabled: true, port }); } catch { composeRefused = true; }",
+      "  const mod = createMemoryNamespaceModule({ enabled: true, port, outbox });",
+      "  const app = new Hono().route('/memory', mod.createRouter({ context: {}, receipts: {} }));",
+      "  const res = await app.request('/memory/v1/health');",
+      "  const body = await res.json();",
+      "  const transcript = 'pkg turn body';",
+      "  const ingest = {",
+      "    citation: { sessionId: 's1', entryId: 'e1', ordinal: 1, contentDigest: `sha256:${sha256(transcript)}` },",
+      "    metamodelClass: 'turn_text',",
+      "    payloadDigestSha256: `sha256:${sha256('payload')}`,",
+      "    idempotencyKey: 'pkg-ing-1',",
+      "    transcriptUtf8: transcript,",
+      "  };",
+      "  const refused = await app.request('/memory/v1/session-front/ingest', {",
+      "    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ingest),",
+      "  });",
+      // The mandate carrier is signed over the RFC 8785 JCS bytes of the
+      // envelope view; for this ASCII-only literal, sorted-key JSON.stringify
+      // is the JCS bytes.
+      "  const actor = { instance: 'pkg:principal', role: 'PRINCIPAL', scope: 'workspace:pkg' };",
+      "  const mandate = { expiresAt: '2099-01-01T00:00:00.000Z', id: 'mandate:pkg-1', instance: 'pkg:worker', kind: 'MANDATE', rights: ['memory:read', 'memory:capture'], role: 'AGENTS', scope: 'workspace:pkg' };",
+      "  const view = { actor, artifactKind: 'MANDATE', body: mandate, createdAt: '2026-12-01T00:00:00.000Z', id: 'envelope:pkg-1', protocol: 'sentropic.h2a', type: 'event', version: '0.1' };",
+      "  const bytes = JSON.stringify(view);",
+      "  const value = sign(null, Buffer.from(bytes, 'utf8'), privateKey).toString('base64');",
+      "  const wireEnvelope = { actor, artifactKind: 'MANDATE', body: mandate, createdAt: '2026-12-01T00:00:00.000Z', id: 'envelope:pkg-1', protocol: 'sentropic.h2a', signatures: [{ alg: 'ed25519', by: 'pkg:principal', value }], type: 'event', version: '0.1' };",
+      "  const carrier = { envelopeDigest: `sha256:${sha256(bytes)}`, wireEnvelope };",
+      "  const authorized = await app.request('/memory/v1/session-front/ingest', {",
+      "    method: 'POST',",
+      "    headers: { 'content-type': 'application/json', 'x-sentropic-h2a-mandate': Buffer.from(JSON.stringify(carrier), 'utf8').toString('base64url') },",
+      "    body: JSON.stringify(ingest),",
+      "  });",
+      "  const authorizedBody = await authorized.json();",
+      "  console.log(JSON.stringify({",
+      "    namespace: MEMORY_ACCESS_NAMESPACE,",
+      "    freshState: fresh.state, freshBanner: fresh.userVisibleBanner !== null,",
+      "    state: status.state, banner: status.userVisibleBanner,",
+      "    fence: status.localFenceId, pending: status.pendingOutboxUnits,",
+      "    route: res.status, routeState: body.state, routeBanner: body.userVisibleBanner,",
+      "    guard: typeof guardTrackControlledWrite, moduleNamespace: mod.namespace, enabled: mod.enabled,",
+      "    composeRefused, refused: refused.status, authorized: authorized.status, authorizedOk: authorizedBody.ok,",
+      "  }));",
+      "  kernel.close();",
+      "} finally {",
+      "  rmSync(dbDir, { recursive: true, force: true });",
+      "}",
+    ].join('\n'));
+    expect(run.stderr, run.stderr).toBe('');
+    expect(run.status, run.stderr).toBe(0);
+    const report = JSON.parse(run.stdout.trim().split('\n').pop()!) as Record<string, unknown>;
+    expect(report).toMatchObject({
+      namespace: '/memory',
+      freshState: 'degraded', freshBanner: true,
+      state: 'healthy', banner: null, fence: 'fence-x', pending: 0,
+      route: 200, routeState: 'healthy', routeBanner: null,
+      guard: 'function', moduleNamespace: '/memory', enabled: true,
+      composeRefused: true, refused: 401, authorized: 200, authorizedOk: true,
+    });
+    // Spawns a real node process that imports the packed dist, opens a fenced
+    // SQLite kernel and verifies a signed mandate: the 5 s default is too tight
+    // for a loaded qualification runner, so the case carries its own bound.
+  }, 60_000);
+
   it('should keep the emitted root declaration graph free of optional peers', () => {
     const peer = /["'](@sentropic\/(comments|llm-mesh|llm-gateway|mcp-auth|auth-hono|oauth-verify)|jose)(\/[^"']*)?["']/u;
     const seen = new Set<string>();
