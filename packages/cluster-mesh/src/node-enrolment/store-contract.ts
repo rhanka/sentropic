@@ -337,6 +337,8 @@ export interface EnrolmentStore {
 
   // -- record mutation (clauses 17-18, 25-27) ----------------------------------
   updateEnrolmentFields(enrolmentRef: string, patch: EnrolmentFieldPatch): Promise<boolean>;
+  /** Row-lock serialization point for concurrent writers; false when unknown. */
+  lockEnrolment(enrolmentRef: string): Promise<boolean>;
   revokeEnrolmentRecord(
     enrolmentRef: string,
     input: { readonly revokedAt: string; readonly revokedBy: string; readonly reason: string },

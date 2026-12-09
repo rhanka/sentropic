@@ -69,6 +69,9 @@ export {
   type CeremonyOpenInput,
   type EnrolmentAuthorityOptions,
   type EnrolmentBinding,
+  type HandshakeOutcome,
+  type RefreshInput,
+  type RefreshOutcome,
   type SiteSessionContext,
   type StepUpProof,
 } from './authority.js';

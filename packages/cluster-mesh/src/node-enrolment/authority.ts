@@ -5,7 +5,13 @@
 // consumed through the minimal local signing interface in ./signing.js;
 // RM-C's ./trunk verifier joins at publication time.
 import { Buffer } from 'node:buffer';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { jcsCanonicalize } from '../sessions/relay-wire.js';
+import {
+  classifySoftSignals,
+  evaluateDisplacementProbe,
+  resolveCoarseNetwork,
+} from './anomaly.js';
 import {
   EnrolmentAuditError,
   sanitizeAuditEvent,
@@ -868,4 +874,686 @@ export class EnrolmentAuthority {
   }> {
     return this.handshakeChallenges;
   }
+
+  // -- clause 25 HTTPS refresh ---------------------------------------------------
+
+  refreshTuple(): { readonly meshId: string; readonly endpoint: string } {
+    return this.binding;
+  }
+
+  issueRefreshChallenge(tuple: {
+    readonly meshId: string; readonly endpoint: string; readonly tenantId: string;
+    readonly enrolmentRef: string; readonly nodeId: string;
+  }): { refreshNonce: string; serverTime: string; expiresAt: string } {
+    const key = this.refreshNonceKeyOrThrow();
+    const id = randomBytes(16).toString('base64url');
+    const issuedAtSec = Math.floor(this.nowMs() / 1000);
+    const mac = createHmac('sha256', key)
+      .update(Buffer.from(jcsCanonicalize([
+        'wet-2.2/refresh-nonce/v1', tuple.meshId, tuple.endpoint, tuple.tenantId,
+        tuple.enrolmentRef, tuple.nodeId, id, issuedAtSec,
+      ]), 'utf8'))
+      .digest('base64url');
+    return {
+      refreshNonce: `${id}.${issuedAtSec}.${mac}`,
+      serverTime: this.nowIso(),
+      expiresAt: new Date((issuedAtSec + 60) * 1000).toISOString(),
+    };
+  }
+
+  private verifyRefreshNonce(nonce: string, tuple: {
+    readonly meshId: string; readonly endpoint: string; readonly tenantId: string;
+    readonly enrolmentRef: string; readonly nodeId: string;
+  }): boolean {
+    const key = this.refreshNonceKeyOrThrow();
+    const match = /^([A-Za-z0-9_-]{22})\.(\d+)\.([A-Za-z0-9_-]{43})$/.exec(nonce);
+    if (!match) {
+      return false;
+    }
+    const [, id, issuedRaw, mac] = match;
+    const issuedAtSec = Number(issuedRaw);
+    const nowSec = Math.floor(this.nowMs() / 1000);
+    if (issuedAtSec > nowSec || nowSec - issuedAtSec > 60) {
+      return false;
+    }
+    const expected = createHmac('sha256', key)
+      .update(Buffer.from(jcsCanonicalize([
+        'wet-2.2/refresh-nonce/v1', tuple.meshId, tuple.endpoint, tuple.tenantId,
+        tuple.enrolmentRef, tuple.nodeId, id, issuedAtSec,
+      ]), 'utf8'))
+      .digest();
+    let presented: Buffer;
+    try {
+      presented = Buffer.from(mac, 'base64url');
+    } catch {
+      return false;
+    }
+    return presented.length === expected.length && timingSafeEqual(presented, expected);
+  }
+
+  refreshCore(input: RefreshInput): Record<string, unknown> {
+    return {
+      action: 'enrol.refresh',
+      meshId: input.meshId,
+      endpoint: input.endpoint,
+      tenantId: input.tenantId,
+      enrolmentRef: input.enrolmentRef,
+      nodeId: input.nodeId,
+      refreshNonce: input.refreshNonce,
+      clientMeta: input.clientMeta,
+      clientTime: input.clientTime,
+    };
+  }
+
+  /** Coarse network for one verified event; raw IP never escapes. */
+  coarseNetworkFor(peerIp?: string, xffHeader?: string | null): import('./anomaly.js').CoarseNetwork | undefined {
+    return resolveCoarseNetwork({
+      mode: this.config.edgeClientIpMode,
+      peerIp,
+      xffHeader: xffHeader ?? null,
+      trustedProxyCidrs: this.trustedProxyCidrs,
+      lookup: this.networkLookup,
+    });
+  }
+
+  async refresh(
+    input: RefreshInput,
+    network?: import('./anomaly.js').CoarseNetwork,
+  ): Promise<AuthorityResult<RefreshOutcome>> {
+    if (input.meshId !== this.binding.meshId || input.endpoint !== this.binding.endpoint) {
+      return { ok: false, code: 'binding-mismatch', retryable: false };
+    }
+    if (!this.noteRefreshEnter()) {
+      return { ok: false, code: 'refresh-busy', retryable: true, retryAfterSec: 1 };
+    }
+    try {
+      return await this.refreshInner(input, network);
+    } finally {
+      this.noteRefreshExit();
+    }
+  }
+
+  private async refreshInner(
+    input: RefreshInput,
+    network?: import('./anomaly.js').CoarseNetwork,
+  ): Promise<AuthorityResult<RefreshOutcome>> {
+    if (!this.verifyRefreshNonce(input.refreshNonce, input)) {
+      return { ok: false, code: 'refresh-nonce-invalid', retryable: true };
+    }
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment', retryable: false };
+    }
+    if (record.nodeId !== input.nodeId || record.tenantId !== input.tenantId) {
+      return { ok: false, code: 'refresh-nonce-invalid', retryable: true };
+    }
+    if (!isBoundedClientMeta(input.clientMeta)) {
+      return { ok: false, code: 'refresh-bad-signature', retryable: false };
+    }
+    if (!verifyEnrolmentPayload(record.publicKey, this.refreshCore(input), input.sig)) {
+      await this.noteSignatureRejected({
+        meshId: record.meshId, tenantId: record.tenantId,
+        enrolmentRef: record.enrolmentRef, fingerprint: record.fingerprint,
+        code: 'refresh-bad-signature',
+      });
+      return { ok: false, code: 'refresh-bad-signature', retryable: false };
+    }
+    // clientTime is a signed diagnostic only: never skew-refused (clause 25).
+    const nowIso = this.nowIso();
+    const nowMsPending = this.nowMs();
+    void nowMsPending;
+    let hardExpiredNow = false;
+    let newlyStepUp: EnrolmentRecord | null = null;
+    const result = await this.store.transaction(async (tx) => {
+      if (!(await tx.lockEnrolment(input.enrolmentRef))) {
+        return { ok: false as const, code: 'unknown-enrolment', retryable: false };
+      }
+      await tx.sweepExpiredRefreshNonces(nowIso);
+      const committed = await tx.countCommittedRefreshes(
+        input.enrolmentRef,
+        new Date(Date.parse(nowIso) - 3_600_000).toISOString(),
+      );
+      if (committed >= 6) {
+        await this.auditBestEffort({
+          kind: 'enrolment.refresh_refused', meshId: record.meshId, tenantId: record.tenantId,
+          enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+          fingerprint: record.fingerprint, code: 'refresh-rate-limited',
+        });
+        return { ok: false as const, code: 'refresh-rate-limited', retryable: true, retryAfterSec: 60 };
+      }
+      const current = await tx.findEnrolment(input.enrolmentRef);
+      if (!current) {
+        return { ok: false as const, code: 'unknown-enrolment', retryable: false };
+      }
+      if (current.status === 'revoked') {
+        await this.auditBestEffort({
+          kind: 'enrolment.refresh_refused', meshId: current.meshId, tenantId: current.tenantId,
+          enrolmentRef: current.enrolmentRef, nodeId: current.nodeId,
+          fingerprint: current.fingerprint, code: 'enrolment-revoked',
+        });
+        return { ok: false as const, code: 'enrolment-revoked', retryable: false };
+      }
+      const effectiveHard = this.effectiveHard(current);
+      if (current.status === 'hard-expired' || Date.parse(nowIso) >= Date.parse(effectiveHard)) {
+        if (current.status !== 'hard-expired') {
+          await tx.updateEnrolmentFields(current.enrolmentRef, { status: 'hard-expired' });
+          hardExpiredNow = true;
+        }
+        await this.auditBestEffort({
+          kind: 'enrolment.refresh_refused', meshId: current.meshId, tenantId: current.tenantId,
+          enrolmentRef: current.enrolmentRef, nodeId: current.nodeId,
+          fingerprint: current.fingerprint, code: 'enrolment-hard-expired',
+        });
+        return { ok: false as const, code: 'enrolment-hard-expired', retryable: false };
+      }
+      if (Date.parse(nowIso) >= Date.parse(current.refreshExpiresAt)) {
+        await this.auditBestEffort({
+          kind: 'enrolment.refresh_refused', meshId: current.meshId, tenantId: current.tenantId,
+          enrolmentRef: current.enrolmentRef, nodeId: current.nodeId,
+          fingerprint: current.fingerprint, code: 'enrolment-refresh-expired',
+        });
+        return { ok: false as const, code: 'enrolment-refresh-expired', retryable: false };
+      }
+      const nonceId = input.refreshNonce.split('.')[0];
+      const nonceInserted = await tx.insertRefreshNonce({
+        enrolmentRef: current.enrolmentRef,
+        nonceId,
+        expiresAt: isoAddMs(input.refreshNonce.split('.')[1]
+          ? new Date(Number(input.refreshNonce.split('.')[1]) * 1000).toISOString()
+          : nowIso, 60_000),
+        consumedAt: nowIso,
+      });
+      if (!nonceInserted.ok) {
+        return { ok: false as const, code: 'refresh-nonce-invalid', retryable: true };
+      }
+      const observation: import('./anomaly.js').VerifiedObservation = {
+        source: 'refresh',
+        clientMeta: input.clientMeta,
+        asn: network?.asn,
+        country: network?.country,
+        observedAt: nowIso,
+      };
+      const anomaly = await this.applyAnomalyEvent(tx, current, observation);
+      if (anomaly.newlySet) {
+        newlyStepUp = current;
+      }
+      const refreshExpiresAt = isoMin(isoAddDays(nowIso, this.config.refreshWindowDays), effectiveHard);
+      const linkAuthExpiresAt = isoMin(
+        isoAddMs(nowIso, this.config.refreshIntervalHours * 3_600_000),
+        effectiveHard,
+      );
+      await tx.updateEnrolmentFields(current.enrolmentRef, {
+        lastRefreshedAt: nowIso,
+        refreshExpiresAt,
+        linkAuthExpiresAt,
+      });
+      await this.audit({
+        kind: 'enrolment.refreshed', meshId: current.meshId, tenantId: current.tenantId,
+        enrolmentRef: current.enrolmentRef, nodeId: current.nodeId,
+        fingerprint: current.fingerprint,
+      });
+      const stepUpRequired = current.stepUpRequired || anomaly.newlySet;
+      return {
+        ok: true as const,
+        value: {
+          serverTime: nowIso,
+          lastRefreshedAt: nowIso,
+          linkAuthExpiresAt,
+          refreshExpiresAt,
+          hardExpiresAt: effectiveHard,
+          stepUpRequired,
+        },
+      };
+    });
+    if (hardExpiredNow && result.ok === false && result.code === 'enrolment-hard-expired') {
+      const expiredRecord = await this.store.findEnrolment(input.enrolmentRef);
+      if (expiredRecord) {
+        try {
+          await this.audit({
+            kind: 'enrolment.hard_expired', meshId: expiredRecord.meshId,
+            tenantId: expiredRecord.tenantId, enrolmentRef: expiredRecord.enrolmentRef,
+            nodeId: expiredRecord.nodeId, fingerprint: expiredRecord.fingerprint,
+            code: 'enrolment-hard-expired',
+          });
+        } catch {
+          // The refusal already landed; lifecycle emission below still runs.
+        }
+        await this.emitLifecycle({
+          enrolmentRef: expiredRecord.enrolmentRef, kind: 'hard-expired',
+          hardExpiresAt: this.effectiveHard(expiredRecord),
+        });
+        await this.emitLinkClose(expiredRecord.enrolmentRef, 'hard-expired');
+      }
+    }
+    if (result.ok && this.liveLinks.has(input.enrolmentRef)) {
+      await this.emitLinkRefresh(input.enrolmentRef, result.value.linkAuthExpiresAt);
+    }
+    if (result.ok && newlyStepUp) {
+      await this.emitLifecycle({
+        enrolmentRef: newlyStepUp.enrolmentRef, kind: 'step-up-required',
+        hardExpiresAt: this.effectiveHard(newlyStepUp),
+      });
+    }
+    return result;
+  }
+
+  // -- clause 17 handshake (reconnect refresh, exempt from the 6/h cap) -----------
+
+  issueHandshakeChallenge(binding: { meshId: string; endpoint: string; tenantId: string }): Record<string, unknown> {
+    const serverTime = this.nowIso();
+    const nonce = randomBytes(16).toString('base64url');
+    this.handshakeChallenges.set(nonce, {
+      ...binding, serverTime, issuedAtMs: this.nowMs(), consumed: false,
+    });
+    if (this.handshakeChallenges.size > 1024) {
+      const oldest = this.handshakeChallenges.keys().next().value;
+      if (oldest !== undefined) {
+        this.handshakeChallenges.delete(oldest);
+      }
+    }
+    return {
+      v: 1, t: 'hello', ch: 0, s: 0, nonce,
+      meshId: binding.meshId, endpoint: binding.endpoint, tenantId: binding.tenantId,
+      serverTime, protocolVersions: ['trunk/1'],
+    };
+  }
+
+  async verifyLinkHandshake(input: {
+    readonly enrolmentRef: string;
+    readonly authCore: {
+      readonly nonce: string;
+      readonly meshId: string;
+      readonly endpoint: string;
+      readonly tenantId: string;
+      readonly serverTime: string;
+      readonly nodeId: string;
+      readonly enrolmentRef: string;
+      readonly protocolVersions: readonly string[];
+      readonly clientMeta: ClientMetaTuple;
+      readonly clientTime: string;
+    };
+    readonly sig: string;
+    readonly network?: import('./anomaly.js').CoarseNetwork;
+    readonly displacement?: {
+      readonly probeId: string;
+      readonly pongProbeId?: string | null;
+      readonly pongAfterNewSocketOpened: boolean;
+    };
+  }): Promise<AuthorityResult<HandshakeOutcome>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'auth-bad-signature' };
+    }
+    // Signature first: an invalid signature mutates nothing (clause 17/23).
+    if (!verifyEnrolmentPayload(record.publicKey, input.authCore, input.sig)) {
+      await this.noteSignatureRejected({
+        meshId: record.meshId, tenantId: record.tenantId,
+        enrolmentRef: record.enrolmentRef, fingerprint: record.fingerprint,
+        code: 'auth-bad-signature',
+      });
+      return { ok: false, code: 'auth-bad-signature' };
+    }
+    const challenge = this.handshakeChallenges.get(input.authCore.nonce);
+    const wasConsumed = challenge ? challenge.consumed : false;
+    if (challenge) {
+      challenge.consumed = true;
+    }
+    if (
+      !challenge || wasConsumed
+      || input.authCore.meshId !== challenge.meshId
+      || input.authCore.endpoint !== challenge.endpoint
+      || input.authCore.tenantId !== challenge.tenantId
+      || input.authCore.serverTime !== challenge.serverTime
+      || this.nowMs() - challenge.issuedAtMs > 60_000
+      || input.authCore.enrolmentRef !== input.enrolmentRef
+      || input.authCore.nodeId !== record.nodeId
+    ) {
+      return { ok: false, code: 'auth-bad-challenge' };
+    }
+    if (!isBoundedClientMeta(input.authCore.clientMeta)) {
+      return { ok: false, code: 'auth-bad-signature' };
+    }
+    const priorLink = this.liveLinks.get(input.enrolmentRef);
+    const nowIso = this.nowIso();
+    if (priorLink && input.displacement) {
+      const proven = evaluateDisplacementProbe(input.displacement);
+      if (proven) {
+        const outcome = await this.revokeProvenCustody(record, priorLink.generation);
+        return outcome;
+      }
+    }
+    const effectiveHard = this.effectiveHard(record);
+    if (record.status === 'revoked') {
+      return { ok: false, code: 'enrolment-revoked', retryable: false };
+    }
+    if (record.status === 'hard-expired' || Date.parse(nowIso) >= Date.parse(effectiveHard)) {
+      await this.markHardExpired(record.enrolmentRef);
+      return { ok: false, code: 'enrolment-hard-expired', retryable: false };
+    }
+    if (Date.parse(nowIso) >= Date.parse(record.refreshExpiresAt)) {
+      return { ok: false, code: 'enrolment-refresh-expired', retryable: false };
+    }
+    const newGeneration = (priorLink?.generation ?? 0) + 1;
+    let newlyStepUp = false;
+    const result = await this.store.transaction(async (tx) => {
+      await tx.lockEnrolment(record.enrolmentRef);
+      const current = await tx.findEnrolment(record.enrolmentRef);
+      if (!current || current.status === 'revoked') {
+        return { ok: false as const, code: 'enrolment-revoked', retryable: false };
+      }
+      const effHard = this.effectiveHard(current);
+      if (Date.parse(nowIso) >= Date.parse(effHard)) {
+        return { ok: false as const, code: 'enrolment-hard-expired', retryable: false };
+      }
+      if (Date.parse(nowIso) >= Date.parse(current.refreshExpiresAt)) {
+        return { ok: false as const, code: 'enrolment-refresh-expired', retryable: false };
+      }
+      const observation: import('./anomaly.js').VerifiedObservation = {
+        source: 'handshake',
+        clientMeta: input.authCore.clientMeta,
+        asn: input.network?.asn,
+        country: input.network?.country,
+        linkGeneration: newGeneration,
+        observedAt: nowIso,
+      };
+      const anomaly = await this.applyAnomalyEvent(tx, current, observation);
+      newlyStepUp = anomaly.newlySet;
+      const refreshExpiresAt = isoMin(isoAddDays(nowIso, this.config.refreshWindowDays), effHard);
+      const linkAuthExpiresAt = isoMin(
+        isoAddMs(nowIso, this.config.refreshIntervalHours * 3_600_000),
+        effHard,
+      );
+      await tx.updateEnrolmentFields(current.enrolmentRef, {
+        lastRefreshedAt: nowIso,
+        refreshExpiresAt,
+        linkAuthExpiresAt,
+      });
+      this.setLiveLink(current.enrolmentRef, { generation: newGeneration, observation });
+      return {
+        ok: true as const,
+        value: {
+          serverTime: nowIso,
+          linkGeneration: newGeneration,
+          linkAuthExpiresAt,
+          refreshExpiresAt,
+          hardExpiresAt: effHard,
+          stepUpRequired: current.stepUpRequired || anomaly.newlySet,
+        },
+      };
+    });
+    if (result.ok) {
+      if (priorLink) {
+        await this.emitLinkCloseSoon(input.enrolmentRef, 'superseded', newGeneration);
+      }
+      if (newlyStepUp) {
+        await this.emitLifecycle({
+          enrolmentRef: input.enrolmentRef, kind: 'step-up-required',
+          hardExpiresAt: result.value.hardExpiresAt,
+        });
+      }
+    } else if (result.code === 'enrolment-hard-expired') {
+      await this.markHardExpired(input.enrolmentRef);
+    }
+    return result;
+  }
+
+  private async emitLinkCloseSoon(
+    enrolmentRef: string,
+    reason: 'superseded',
+    currentGeneration: number,
+  ): Promise<void> {
+    // The new link is already registered; only the prior generation closes.
+    // RM-S owns socket teardown; RM-E reports the supersession for it.
+    if (this.onLinkClose) {
+      const link = this.liveLinks.get(enrolmentRef);
+      if (link && link.generation === currentGeneration) {
+        await this.onLinkClose({ enrolmentRef, reason });
+      }
+    }
+  }
+
+  // -- hard expiry lifecycle (clause 26) -------------------------------------------
+
+  async markHardExpired(enrolmentRef: string): Promise<boolean> {
+    const record = await this.store.findEnrolment(enrolmentRef);
+    if (!record || record.status === 'revoked' || record.status === 'hard-expired') {
+      return false;
+    }
+    const nowIso = this.nowIso();
+    const effectiveHard = this.effectiveHard(record);
+    if (Date.parse(nowIso) < Date.parse(effectiveHard)) {
+      return false;
+    }
+    const updated = await this.store.transaction(async (tx) => {
+      await tx.lockEnrolment(enrolmentRef);
+      const current = await tx.findEnrolment(enrolmentRef);
+      if (!current || current.status === 'revoked' || current.status === 'hard-expired') {
+        return false;
+      }
+      if (Date.parse(nowIso) < Date.parse(this.effectiveHard(current))) {
+        return false;
+      }
+      await tx.updateEnrolmentFields(enrolmentRef, { status: 'hard-expired' });
+      await this.audit({
+        kind: 'enrolment.hard_expired', meshId: current.meshId, tenantId: current.tenantId,
+        enrolmentRef, nodeId: current.nodeId, fingerprint: current.fingerprint,
+        code: 'enrolment-hard-expired',
+      });
+      return true;
+    });
+    if (updated) {
+      await this.emitLifecycle({
+        enrolmentRef, kind: 'hard-expired', hardExpiresAt: effectiveHard,
+      });
+      await this.emitLinkClose(enrolmentRef, 'hard-expired');
+    }
+    return updated;
+  }
+
+  async sweepHardExpiries(): Promise<number> {
+    const records = await this.store.listNonRevokedEnrolments();
+    let swept = 0;
+    for (const record of records) {
+      if (await this.markHardExpired(record.enrolmentRef)) {
+        swept += 1;
+      }
+    }
+    return swept;
+  }
+
+  /**
+   * Clause 26 startup rewrite: hard_expires_at = LEAST(stored, approved_at +
+   * activeMaxEnrolmentAge) for every non-revoked record. Never lengthens.
+   * Every predicate also computes the LEAST form, so a lowered config bites
+   * even before this rewrite runs.
+   */
+  async applyStartupHardExpiryRewrite(): Promise<number> {
+    let rewritten = 0;
+    await this.store.transaction(async (tx) => {
+      const records = await tx.listNonRevokedEnrolments();
+      for (const record of records) {
+        const effective = this.effectiveHard(record);
+        if (Date.parse(effective) < Date.parse(record.hardExpiresAt)) {
+          await tx.updateEnrolmentFields(record.enrolmentRef, { hardExpiresAt: effective });
+          rewritten += 1;
+        }
+      }
+    });
+    return rewritten;
+  }
+
+  async evaluateExpiryWarnings(): Promise<Array<{ enrolmentRef: string; thresholdDays: number }>> {
+    const records = await this.store.listNonRevokedEnrolments();
+    const nowIso = this.nowIso();
+    const fired: Array<{ enrolmentRef: string; thresholdDays: number }> = [];
+    for (const record of records) {
+      const effectiveHard = this.effectiveHard(record);
+      for (const thresholdDays of this.config.expiryWarningThresholdsDays) {
+        const thresholdAt = isoAddDays(effectiveHard, -thresholdDays);
+        if (Date.parse(nowIso) < Date.parse(thresholdAt)) {
+          continue;
+        }
+        const inserted = await this.store.markExpiryWarningFired(
+          record.enrolmentRef, thresholdDays, nowIso,
+        );
+        if (!inserted) {
+          continue;
+        }
+        fired.push({ enrolmentRef: record.enrolmentRef, thresholdDays });
+        await this.auditBestEffort({
+          kind: 'enrolment.expiry_warning', meshId: record.meshId, tenantId: record.tenantId,
+          enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+          fingerprint: record.fingerprint, thresholdDays,
+        });
+        await this.emitLifecycle({
+          enrolmentRef: record.enrolmentRef, kind: 'expiry-warning',
+          hardExpiresAt: effectiveHard, thresholdDays,
+        });
+      }
+    }
+    return fired;
+  }
+
+  // -- anomaly application (clause 27; confirmation in increment 4) -----------------
+
+  async applyAnomalyEvent(
+    tx: EnrolmentStore,
+    record: EnrolmentRecord,
+    observation: import('./anomaly.js').VerifiedObservation,
+  ): Promise<{ signals: string[]; newlySet: boolean; stepUpRequired: boolean }> {
+    const scope = { meshId: record.meshId, tenantId: record.tenantId, enrolmentRef: record.enrolmentRef };
+    const profile = await tx.readHabitProfile(scope);
+    const signals = classifySoftSignals(profile, observation);
+    const nowIso = observation.observedAt;
+    await tx.updateEnrolmentFields(record.enrolmentRef, {
+      anomalyAction: record.stepUpRequired ? 'step-up-2fa' : (signals.length > 0 ? 'step-up-2fa' : record.anomalyAction ?? null),
+      anomalySignalCodes: signals.length > 0 ? signals : (record.anomalySignalCodes ?? null),
+      anomalyLastEvaluatedAt: nowIso,
+    });
+    if (record.stepUpRequired) {
+      // Idempotent while pending: zero habit updates, snapshot untouched.
+      await tx.recordLastObserved(scope, {
+        observedAt: observation.observedAt,
+        asn: observation.asn,
+        country: observation.country,
+        clientMeta: observation.clientMeta,
+      });
+      return { signals, newlySet: false, stepUpRequired: true };
+    }
+    if (signals.length > 0) {
+      const snapshot: import('./types.js').StepUpSnapshot = {
+        source: observation.source,
+        signalCodes: signals,
+        asn: observation.asn,
+        country: observation.country,
+        clientMeta: observation.clientMeta,
+        ...(observation.source === 'handshake' ? { linkGeneration: observation.linkGeneration } : {}),
+        observedAt: observation.observedAt,
+      };
+      await tx.updateEnrolmentFields(record.enrolmentRef, {
+        status: 'step-up-required',
+        stepUpRequired: true,
+        stepUpChallengeId: randomBytes(16).toString('base64url'),
+        stepUpSetAt: nowIso,
+        stepUpSnapshot: snapshot,
+        anomalyAction: 'step-up-2fa',
+        anomalySignalCodes: signals,
+        anomalyLastEvaluatedAt: nowIso,
+      });
+      await this.audit({
+        kind: 'enrolment.anomaly.step_up_required', meshId: record.meshId,
+        tenantId: record.tenantId, enrolmentRef: record.enrolmentRef,
+        nodeId: record.nodeId, fingerprint: record.fingerprint,
+        action: 'step-up-2fa', signalCodes: signals,
+        networkSignalsMode: this.config.edgeClientIpMode,
+      });
+      await tx.recordLastObserved(scope, {
+        observedAt: observation.observedAt,
+        asn: observation.asn,
+        country: observation.country,
+        clientMeta: observation.clientMeta,
+      });
+      return { signals, newlySet: true, stepUpRequired: true };
+    }
+    // Clear event: only already-matching habit entries may be touched.
+    const family = clientFamilyOf(observation.clientMeta);
+    await tx.touchKnownFingerprint(scope, {
+      clientFamily: family,
+      platform: observation.clientMeta.platform,
+      arch: observation.clientMeta.arch,
+    }, nowIso);
+    if (observation.asn !== undefined && observation.country !== undefined) {
+      await tx.touchKnownNetwork(scope, { asn: observation.asn, country: observation.country }, nowIso);
+    }
+    await tx.recordLastObserved(scope, {
+      observedAt: observation.observedAt,
+      asn: observation.asn,
+      country: observation.country,
+      clientMeta: observation.clientMeta,
+    });
+    return { signals, newlySet: false, stepUpRequired: false };
+  }
+
+  async revokeProvenCustody(
+    record: EnrolmentRecord,
+    priorGeneration: number,
+  ): Promise<AuthorityResult<never>> {
+    const nowIso = this.nowIso();
+    const newGeneration = priorGeneration + 1;
+    const revoked = await this.store.revokeEnrolmentRecord(record.enrolmentRef, {
+      revokedAt: nowIso, revokedBy: 'anomaly-engine', reason: 'proven-custody',
+    });
+    if (!revoked.ok) {
+      return { ok: false, code: revoked.code };
+    }
+    await this.auditBestEffort({
+      kind: 'enrolment.anomaly.revoked', meshId: record.meshId, tenantId: record.tenantId,
+      enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+      fingerprint: record.fingerprint, action: 'revoke-proven-custody',
+      signalCodes: ['link.active_supersede'],
+      networkSignalsMode: this.config.edgeClientIpMode,
+      linkGenerations: [priorGeneration, newGeneration],
+    });
+    await this.auditBestEffort({
+      kind: 'enrolment.revoked', meshId: record.meshId, tenantId: record.tenantId,
+      enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+      fingerprint: record.fingerprint, actor: 'anomaly-engine',
+      code: 'proven-custody', linkGenerations: [priorGeneration, newGeneration],
+    });
+    this.dropLiveLink(record.enrolmentRef);
+    if (this.onLinkClose) {
+      await this.onLinkClose({ enrolmentRef: record.enrolmentRef, reason: 'proven-custody' });
+    }
+    return { ok: false, code: 'proven-custody', retryable: false };
+  }
+}
+
+export interface RefreshInput {
+  readonly meshId: string;
+  readonly endpoint: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+  readonly nodeId: string;
+  readonly refreshNonce: string;
+  readonly clientMeta: ClientMetaTuple;
+  readonly clientTime: string;
+  readonly sig: string;
+}
+
+export interface RefreshOutcome {
+  readonly serverTime: string;
+  readonly lastRefreshedAt: string;
+  readonly linkAuthExpiresAt: string;
+  readonly refreshExpiresAt: string;
+  readonly hardExpiresAt: string;
+  readonly stepUpRequired: boolean;
+}
+
+export interface HandshakeOutcome {
+  readonly serverTime: string;
+  readonly linkGeneration: number;
+  readonly linkAuthExpiresAt: string;
+  readonly refreshExpiresAt: string;
+  readonly hardExpiresAt: string;
+  readonly stepUpRequired: boolean;
 }

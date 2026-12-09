@@ -1266,6 +1266,10 @@ class EnrolmentStoreImpl implements EnrolmentStore {
     return { ok: true, record: { ...record, status: 'revoked', revokedAt, revokedBy: revokedBy as EnrolmentRecord['revokedBy'], stepUpRequired: false } };
   }
 
+  async lockEnrolment(enrolmentRef: string): Promise<boolean> {
+    return this.lockEnrolmentRow(this.session, enrolmentRef);
+  }
+
   async revokeEnrolmentRecord(enrolmentRef: string, input: { readonly revokedAt: string; readonly revokedBy: string; readonly reason: string }) {
     return this.adapter.withTransaction((tx) =>
       this.revokeRecordInside(tx, enrolmentRef, input.revokedAt, input.revokedBy, input.reason));
