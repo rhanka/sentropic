@@ -1962,6 +1962,54 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
     }
   }, 120_000);
 
+  it('binds replay identity to the verified authority (A6), including under concurrent identical retries (A5/M7)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-a6-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      const envelope: DomainBlindRecordEnvelope = {
+        recordId: 'a6-1',
+        metamodelClass: 'context_log',
+        templateRef: null,
+        entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'context_log', note: 'a6' }),
+        payloadDigestSha256: digest(canon({ kind: 'context_log', note: 'a6' })),
+        trackControlled: true,
+        idempotencyKey: 'a6-k1',
+      };
+      const committed = await h.port.writeRecords([envelope], TRACK_AUTHORITY);
+      expect(committed.committedRecordIds).toEqual(['a6-1']);
+
+      // A6: the identical envelopes under a DIFFERENT verified authority
+      // (no track:control right) never replay the first authority's receipt:
+      // the operation identity includes the verified authority, so the
+      // foreign call re-decides under its own rights and mints its own
+      // receipt identity instead of returning the first caller's.
+      const foreign = await h.port.writeRecords([envelope], AUTHORITY);
+      expect(foreign.commitId).not.toBe(committed.commitId);
+
+      // A5/M7: concurrent identical retries under the same authority both
+      // resolve to the same receipt (serialized replay), with single effects.
+      const concurrentEnvelope: DomainBlindRecordEnvelope = {
+        ...envelope,
+        recordId: 'a6-2',
+        payloadBytesUtf8Jcs: canon({ kind: 'context_log', note: 'a6 concurrent' }),
+        payloadDigestSha256: digest(canon({ kind: 'context_log', note: 'a6 concurrent' })),
+        trackControlled: false,
+        idempotencyKey: 'a6-k2',
+      };
+      const [first, second] = await Promise.all([
+        h.port.writeRecords([concurrentEnvelope], AUTHORITY),
+        h.port.writeRecords([concurrentEnvelope], AUTHORITY),
+      ]);
+      expect(first).toEqual(second);
+      expect(first.committedRecordIds).toEqual(['a6-2']);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('enforces the scoped causal sequence contract before delivery and acknowledgement', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-seq-'));
     let h: Harness | undefined;
