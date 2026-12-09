@@ -249,6 +249,78 @@ const HTTP_DATE_PATTERN = new RegExp(
 );
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
+const MONTH_BY_NAME: Record<string, number> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+const HTTP_MONTH = '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+const IMF_FIXDATE_PATTERN = new RegExp(
+  `^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\\d{2}) ${HTTP_MONTH} (\\d{4}) (\\d{2}):(\\d{2}):(\\d{2}) GMT$`,
+);
+const RFC850_DATE_PATTERN = new RegExp(
+  `^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\\d{2})-${HTTP_MONTH}-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2}) GMT$`,
+);
+const ASCTIME_DATE_PATTERN = new RegExp(
+  `^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ${HTTP_MONTH} ( ?\\d|\\d{2}) (\\d{2}):(\\d{2}):(\\d{2}) (\\d{4})$`,
+);
+
+/**
+ * Parse an RFC 9110 HTTP-date by its fields in UTC — never `Date.parse`:
+ * the asctime form carries no timezone token and V8 reads it in host local
+ * time (a 5s delay becomes 5h05 ahead of UTC-negative hosts, clamped to
+ * the 15-minute ceiling), and a lenient parser may roll calendar-invalid
+ * fields over instead of rejecting them. The round-trip component check
+ * rejects overflow (Feb 31, hour 25) that `Date.UTC` would roll forward.
+ * Two-digit rfc850 years use the RFC pivot: 00-49 in the 2000s, 50-99 in
+ * the 1900s.
+ */
+const parseHttpDateMs = (trimmed: string): number | undefined => {
+  let year: number;
+  let month: number;
+  let day: number;
+  let hour: number;
+  let minute: number;
+  let second: number;
+  const imf = IMF_FIXDATE_PATTERN.exec(trimmed);
+  const rfc850 = imf ? null : RFC850_DATE_PATTERN.exec(trimmed);
+  const asctime = imf || rfc850 ? null : ASCTIME_DATE_PATTERN.exec(trimmed);
+  if (imf) {
+    month = MONTH_BY_NAME[imf[2]] ?? -1;
+    day = Number(imf[1]);
+    year = Number(imf[3]);
+    hour = Number(imf[4]);
+    minute = Number(imf[5]);
+    second = Number(imf[6]);
+  } else if (rfc850) {
+    const twoDigitYear = Number(rfc850[3]);
+    year = twoDigitYear <= 49 ? 2000 + twoDigitYear : 1900 + twoDigitYear;
+    month = MONTH_BY_NAME[rfc850[2]] ?? -1;
+    day = Number(rfc850[1]);
+    hour = Number(rfc850[4]);
+    minute = Number(rfc850[5]);
+    second = Number(rfc850[6]);
+  } else if (asctime) {
+    month = MONTH_BY_NAME[asctime[1]] ?? -1;
+    day = Number(asctime[2]);
+    hour = Number(asctime[3]);
+    minute = Number(asctime[4]);
+    second = Number(asctime[5]);
+    year = Number(asctime[6]);
+  } else {
+    return undefined;
+  }
+  const ms = Date.UTC(year, month, day, hour, minute, second);
+  const parsed = new Date(ms);
+  const valid = month >= 0
+    && parsed.getUTCFullYear() === year
+    && parsed.getUTCMonth() === month
+    && parsed.getUTCDate() === day
+    && parsed.getUTCHours() === hour
+    && parsed.getUTCMinutes() === minute
+    && parsed.getUTCSeconds() === second;
+  return valid ? ms : undefined;
+};
+
 const parseRetryAfterHeaderMs = (
   header: string | null,
   nowMs: number = Date.now(),
@@ -267,8 +339,12 @@ const parseRetryAfterHeaderMs = (
   if (!HTTP_DATE_PATTERN.test(trimmed) && !ISO_DATE_PATTERN.test(trimmed)) {
     return undefined;
   }
-  const dateMs = Date.parse(trimmed);
-  return Number.isFinite(dateMs) ? clampRetryMs(dateMs - nowMs) : undefined;
+  // HTTP-date forms parse by UTC fields (see parseHttpDateMs); only the
+  // strict ISO shape reaches Date.parse, where the timezone is explicit.
+  const dateMs = HTTP_DATE_PATTERN.test(trimmed)
+    ? parseHttpDateMs(trimmed)
+    : Date.parse(trimmed);
+  return dateMs !== undefined && Number.isFinite(dateMs) ? clampRetryMs(dateMs - nowMs) : undefined;
 };
 
 /**
