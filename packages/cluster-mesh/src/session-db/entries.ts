@@ -137,10 +137,12 @@ const requireSubjectRef = (value: unknown): SubjectRef => {
     throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
   }
   const detached = normalized as Record<string, unknown>;
-  if (!isSafeId(detached['kind']) || !isSafeId(detached['id'])) {
+  const kind = detached['kind'];
+  const id = detached['id'];
+  if (!isSafeId(kind) || !isSafeId(id)) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
-  return detached as SubjectRef;
+  return { ...detached, kind, id } as SubjectRef;
 };
 
 /** Kernel record key of one session entry. */
