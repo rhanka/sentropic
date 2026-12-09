@@ -353,8 +353,8 @@ describe('route diagnostic for a provider quota refusal', () => {
       const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
       expect(diagnostics).toHaveLength(1);
       expect(diagnostics[0]?.code).toBe('rate-limited');
-      expect(diagnostics[0]?.retryAfterMs).toBeGreaterThan(0);
-      expect(diagnostics[0]?.retryAfterMs).toBeLessThanOrEqual(60_000);
+      expect(diagnostics[0]?.retryAfterMs).toBe(60_000);
+      expect(diagnostics[0]?.retryAfter).toBe(60);
       await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
         code: 'no-route',
         diagnostic: { code: 'rate-limited', transportProviderId: 'cloud-code' },
@@ -392,7 +392,84 @@ describe('route diagnostic for a provider quota refusal', () => {
       const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
       expect(diagnostics).toHaveLength(1);
       expect(diagnostics[0]?.code).toBe('rate-limited');
-      expect(diagnostics[0]?.retryAfterMs).toBeGreaterThan(0);
+      expect(diagnostics[0]?.retryAfterMs).toBe(60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the explicit provider delay when a late headerless sibling extends the rate window', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan1 = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const throttled = await planner.prepareAttempt(
+        SUBJECT, plan1.planRef, plan1.candidateRefs[0]!, 'req-cc-hdr-1', 0,
+      );
+      const plan2 = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const sibling = await planner.prepareAttempt(
+        SUBJECT, plan2.planRef, plan2.candidateRefs[0]!, 'req-cc-hdr-2', 0,
+      );
+
+      await throttled.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 120_000, healthScope: 'provider-model',
+      });
+      // 65s later the headerless sibling refusal extends the window by
+      // the 60s default; the provider's explicit 120s ask must still
+      // govern the reported Retry-After (54s remaining at +66s).
+      vi.setSystemTime(new Date('2026-12-08T12:01:05.000Z'));
+      await sibling.recordOutcome({
+        reason: 'rate-limited', retryable: true, healthScope: 'provider-model',
+      });
+
+      vi.setSystemTime(new Date('2026-12-08T12:01:06.000Z'));
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.code).toBe('rate-limited');
+      expect(diagnostics[0]?.retryAfterMs).toBe(54_000);
+      expect(diagnostics[0]?.retryAfter).toBe(54);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops reporting rate-limited once the quota window ends inside a longer non-quota cooldown', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      // State a short sibling rate limit leaves inside a 600s non-quota
+      // cooldown: the quota window ends at +2s, the cooldown at +600s.
+      service.registerAccount({
+        accountId: 'cc-backoff',
+        targetProviderId: 'gemini',
+        transportProviderId: 'cloud-code',
+        accessToken: 'secret-access-token',
+        status: 'cooldown',
+        cooldownUntil: '2026-12-08T12:10:00.000Z',
+        rateLimitUntil: '2026-12-08T12:00:02.000Z',
+        explicitRetryUntil: '2026-12-08T12:00:02.000Z',
+        lastRateLimitRetryAfterMs: 2_000,
+        modelIds: ['gemini-4-hydrogen'],
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+        ownerScopeRef: 'owner-a',
+      });
+      const directory = service.createRouteDirectory(noopRuntime());
+
+      const duringQuota = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(duringQuota).toHaveLength(1);
+      expect(duringQuota[0]?.code).toBe('rate-limited');
+      expect(duringQuota[0]?.retryAfterMs).toBe(2_000);
+
+      vi.setSystemTime(new Date('2026-12-08T12:00:03.000Z'));
+      const afterQuota = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(afterQuota).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
