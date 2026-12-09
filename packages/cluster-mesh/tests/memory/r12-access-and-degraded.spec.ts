@@ -1906,6 +1906,62 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
     }
   }, 120_000);
 
+  it('classifies non-commit store read failures in the decision phase (A10/M6)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-a10-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      const envelope = (recordId: string, idempotencyKey: string): DomainBlindRecordEnvelope => ({
+        recordId,
+        metamodelClass: 'context_log',
+        templateRef: null,
+        entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'context_log', note: recordId }),
+        payloadDigestSha256: digest(canon({ kind: 'context_log', note: recordId })),
+        trackControlled: false,
+        idempotencyKey,
+      });
+      const portWithFailingReads = (patch: Partial<MemoryScopedStorePort>): MemoryAccessPort => createMemoryAccessPort(
+        portOptions(h!, { store: { ...h!.memory.store, ...patch } }),
+      );
+
+      // Decision phase replay read: a transient read failure is the retriable
+      // degraded error, never the raw store error.
+      const transientReplay = portWithFailingReads({
+        readRecord: async () => { throw new MemoryStoreTransientError('read lock contention'); },
+      });
+      await expect(transientReplay.writeRecords([envelope('a10-1', 'a10-k1')], AUTHORITY))
+        .rejects.toThrow(ClusterMeshMemoryDegradedError);
+
+      // Decision phase replay read: an unknown read failure is permanent.
+      const brokenReplay = portWithFailingReads({
+        readRecord: async () => { throw new Error('corrupted page'); },
+      });
+      await expect(brokenReplay.writeRecords([envelope('a10-2', 'a10-k2')], AUTHORITY))
+        .rejects.toThrow(MemoryStorePermanentError);
+
+      // Hydration aggregate read: failures classify the same way instead of
+      // escaping raw from the first write.
+      const transientHydrate = portWithFailingReads({
+        readAggregate: async () => { throw new MemoryStoreTransientError('read lock contention'); },
+      });
+      await expect(transientHydrate.writeRecords([envelope('a10-3', 'a10-k3')], AUTHORITY))
+        .rejects.toThrow(ClusterMeshMemoryDegradedError);
+
+      const brokenOutboxRead = portWithFailingReads({
+        readOutboxUnits: async () => { throw new Error('corrupted page'); },
+      });
+      await expect(brokenOutboxRead.writeRecords([envelope('a10-4', 'a10-k4')], AUTHORITY))
+        .rejects.toThrow(MemoryStorePermanentError);
+
+      // No failed decision leaked any effect into the underlying store.
+      expect(await h.memory.store.readOutboxUnits(0)).toEqual([]);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('enforces the scoped causal sequence contract before delivery and acknowledgement', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-seq-'));
     let h: Harness | undefined;
