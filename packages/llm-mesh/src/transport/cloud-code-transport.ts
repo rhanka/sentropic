@@ -31,11 +31,17 @@ const PERMISSION_DENIED_STATUS = 'PERMISSION_DENIED';
 /**
  * Closed set of google.rpc ErrorInfo `reason` values that mean quota/rate-limit
  * exhaustion (exact strings only — never matched against free message prose).
+ * Mirrors `QUOTA_USAGE_LIMIT_REASONS` in UPPER_SNAKE_CASE so a proto3-only
+ * ErrorInfo refusal classifies exactly like the legacy camelCase
+ * `usageLimits` body it replaces.
  */
 const QUOTA_ERROR_REASONS = new Set([
   'RATE_LIMIT_EXCEEDED',
+  'USER_RATE_LIMIT_EXCEEDED',
   'RESOURCE_EXHAUSTED',
   'QUOTA_EXCEEDED',
+  'DAILY_LIMIT_EXCEEDED',
+  'SERVING_LIMIT_EXCEEDED',
   'USAGE_LIMIT_EXCEEDED',
   'TOO_MANY_REQUESTS',
 ]);
