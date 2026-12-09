@@ -33,6 +33,7 @@ import {
   ClusterMeshMemoryDegradedError,
   MAX_PROBE_BUDGET_MS,
   MEMORY_PROJECTION_OUTBOX_KIND,
+  MemoryAccessInputError,
   MemoryAccessUnauthorizedError,
   MemoryCommitGuardError,
   MemorySessionDbError,
@@ -48,6 +49,7 @@ import {
   type MemoryCommitGuard,
   type MemoryScopedStorePort,
   type MemoryAccessPortOptions,
+  type OntologyTemplateEnvelopeRef,
   type OutboxMutationIntent,
   type ScopedOutboxUnit,
   type SessionDbEntry,
@@ -330,6 +332,7 @@ const portOptions = (
   overrides: Partial<MemoryAccessPortOptions> & { readonly store?: MemoryScopedStorePort; readonly sessionDb?: SessionDbPort },
 ): MemoryAccessPortOptions => ({
   mode: 'embedded-local',
+  outbox: h.memory.outbox,
   store: h.memory.store,
   sessionDb: h.sessionDb.port,
   remote: {
@@ -387,6 +390,12 @@ const ingestInput = (overrides: Partial<SessionFrontIngestInput> = {}): SessionF
     ...overrides,
   };
 };
+
+/** Distinct per-unit ingest for the drain-ownership scenarios (units 1..n). */
+const fenceIngestN = (n: number): SessionFrontIngestInput => ingestInput({
+  citation: { sessionId: 'sb', entryId: `eb-${n}`, ordinal: n, contentDigest: digest(`raw turn ${n}`) },
+  idempotencyKey: `f-${n}`, transcriptUtf8: `raw turn ${n}`, payloadDigestSha256: digest(`payload-${n}`),
+});
 
 /** POST /memory/v1/session-front/ingest with a verified mandate header. */
 const postIngest = (
@@ -715,6 +724,11 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
         rights: ['memory:read', 'memory:capture'],
       });
       expect(typeof intent.verifiedAuthority!.envelopeDigest).toBe('string');
+      // B12/A7: every persisted byte payload is RFC 8785 canonical JSON — the
+      // outbox unit and the engram-memory record anchor round-trip through
+      // the JCS codec without a single byte changing.
+      expect(outbox[0]!.payloadUtf8Jcs).toBe(canon(JSON.parse(outbox[0]!.payloadUtf8Jcs)));
+      expect(record!.bytes.data).toBe(canon(JSON.parse(record!.bytes.data)));
 
       // Idempotent retry: same idempotency key replays the original commit,
       // allocates no new causal sequence, and never rewrites the sealed entry.
@@ -784,6 +798,51 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       expect(await tampered.memory.store.readRecord(JSON.stringify(['memory-record-v1', 'session-front', 'st', 'et', '9']))).toBeNull();
       expect(await tampered.memory.store.readOutboxUnits(0)).toEqual([]);
 
+      // B11 (stated contract): session-db writeEntry is an ATOMIC
+      // insert-or-confirm on the (session, entry, ordinal) identity — two
+      // ports sealing the same tuple concurrently end with exactly one
+      // sealed entry; divergent content loses with zero engram-memory
+      // effects, and identical content confirms (both fulfilled, one entry).
+      const portOne = createMemoryAccessPort(portOptions(h, {}));
+      const portTwo = createMemoryAccessPort(portOptions(h, {}));
+      const divergentOne: SessionFrontIngestInput = {
+        citation: { sessionId: 'sc', entryId: 'ec', ordinal: 1, contentDigest: digest('conflict-one') },
+        metamodelClass: 'raw_event', payloadDigestSha256: digest('pc-1'), idempotencyKey: 'cc-1',
+        transcriptUtf8: 'conflict-one',
+      };
+      const divergentTwo: SessionFrontIngestInput = {
+        citation: { sessionId: 'sc', entryId: 'ec', ordinal: 1, contentDigest: digest('conflict-two') },
+        metamodelClass: 'raw_event', payloadDigestSha256: digest('pc-2'), idempotencyKey: 'cc-2',
+        transcriptUtf8: 'conflict-two',
+      };
+      const divergentResults = await Promise.allSettled([
+        portOne.ingestSessionTurn(divergentOne, AUTHORITY),
+        portTwo.ingestSessionTurn(divergentTwo, AUTHORITY),
+      ]);
+      expect(divergentResults.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      const sealed = await h.sessionDb.port.readEntry('sc', 'ec');
+      expect(sealed).not.toBeNull();
+      expect([digest('conflict-one'), digest('conflict-two')]).toContain(sealed!.contentDigest);
+      expect(await h.memory.store.readRecord(JSON.stringify(['memory-record-v1', 'session-front', 'sc', 'ec', '1']))).not.toBeNull();
+      expect((await h.memory.store.readOutboxUnits(0))
+        .filter((unit) => unit.idempotencyKey === 'cc-1' || unit.idempotencyKey === 'cc-2')).toHaveLength(1);
+      const identicalOne: SessionFrontIngestInput = {
+        citation: { sessionId: 'sd', entryId: 'ed', ordinal: 1, contentDigest: digest('same transcript') },
+        metamodelClass: 'raw_event', payloadDigestSha256: digest('pd-1'), idempotencyKey: 'ci-1',
+        transcriptUtf8: 'same transcript',
+      };
+      const identicalTwo: SessionFrontIngestInput = {
+        citation: { sessionId: 'sd', entryId: 'ed', ordinal: 1, contentDigest: digest('same transcript') },
+        metamodelClass: 'raw_event', payloadDigestSha256: digest('pd-2'), idempotencyKey: 'ci-2',
+        transcriptUtf8: 'same transcript',
+      };
+      const identicalResults = await Promise.allSettled([
+        portOne.ingestSessionTurn(identicalOne, AUTHORITY),
+        portTwo.ingestSessionTurn(identicalTwo, AUTHORITY),
+      ]);
+      expect(identicalResults.every((result) => result.status === 'fulfilled')).toBe(true);
+      expect((await h.sessionDb.port.readEntry('sd', 'ed'))!.contentDigest).toBe(digest('same transcript'));
+
       // Malformed fork metadata and non-first-rank classes are refused 400.
       const badFork = await postIngest(h, {
         citation: { sessionId: 'sf', entryId: 'ef', ordinal: 1, contentDigest: digest('tf'), branchEpoch: 2 },
@@ -850,6 +909,11 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       const marker = await h.memory.store.readAggregate(trackControlMarkerKey(templateRecordKey));
       expect(marker).not.toBeNull();
       expect(JSON.parse(marker!.value.data)).toMatchObject({ recordId: 'tpl-1', trackControlled: true });
+      // B12/A7: the registration's outbox intent is persisted as canonical JCS
+      // bytes — round-tripping through the codec changes nothing.
+      const registrationUnits = await h.memory.store.readOutboxUnits(0);
+      const registrationUnit = registrationUnits[registrationUnits.length - 1]!;
+      expect(registrationUnit.payloadUtf8Jcs).toBe(canon(JSON.parse(registrationUnit.payloadUtf8Jcs)));
 
       // An incumbent Track-controlled typed node.
       const trackKey = JSON.stringify(['memory-metamodel-node-v1', 'track', 'wp-template', '1', templateRef.templateDigestSha256, 'rec-1']);
@@ -1186,6 +1250,214 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
     }
   }, 120_000);
 
+  it('detects divergent successors across the whole proposed lineage, order-independently', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-lineage-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      const ref = (templateId: string, version: string, dig: string, parent?: string): OntologyTemplateEnvelopeRef => ({
+        lineage: 'track', templateId, templateVersion: version, templateDigestSha256: digest(dig),
+        ...(parent !== undefined ? { parentTemplateDigestSha256: digest(parent) } : {}),
+      });
+      const envelope = (recordId: string, templateRef: OntologyTemplateEnvelopeRef, idempotencyKey: string): DomainBlindRecordEnvelope => ({
+        recordId, metamodelClass: 'ontology_template', templateRef, entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'ontology_template', note: recordId }),
+        payloadDigestSha256: digest(canon({ kind: 'ontology_template', note: recordId })),
+        trackControlled: false, idempotencyKey,
+      });
+      const seedHead = (templateId: string, version: string, dig: string): Promise<unknown> =>
+        h!.memory.store.commitAtomic({
+          updates: [{
+            key: templateHeadKey('track', templateId), version: 1,
+            value: {
+              format: 'utf8',
+              data: JSON.stringify({ templateVersion: version, templateDigestSha256: digest(dig) }),
+            },
+          }],
+          idempotencyKey: `seed-${templateId}`,
+        });
+      const headOf = async (templateId: string): Promise<{ templateVersion: string; templateDigestSha256: string } | null> => {
+        const row = await h!.memory.store.readAggregate(templateHeadKey('track', templateId));
+        return row === null ? null : JSON.parse(row.value.data);
+      };
+
+      // B9: successors of an INTERMEDIATE head diverge — the refusal is
+      // computed over the whole proposed lineage, never first-come-first-
+      // served, so both input orders refuse C and D and commit only B.
+      for (const [order, templateId] of [[['B', 'C', 'D'], 'tpl-inter-1'], [['D', 'C', 'B'], 'tpl-inter-2']] as const) {
+        await seedHead(templateId, '1', 'A');
+        const refs = {
+          B: ref(templateId, '2', 'B', 'A'),
+          C: ref(templateId, '3', 'C', 'B'),
+          D: ref(templateId, '4', 'D', 'B'),
+        };
+        const result = await h.port.writeRecords(
+          order.map((name, index) => envelope(`b9-inter-${templateId}-${name}`, refs[name], `k-${templateId}-${index}`)),
+          AUTHORITY,
+        );
+        expect(result.refusedConcurrentTemplates.map((entry) => entry.templateRef.templateDigestSha256).sort())
+          .toEqual([digest('C'), digest('D')].sort());
+        expect(result.refusedConcurrentTemplates.every((entry) => entry.reason === 'concurrent_offline_template_head')).toBe(true);
+        expect(result.committedRecordIds).toEqual([`b9-inter-${templateId}-B`]);
+        expect(await headOf(templateId)).toEqual({ templateVersion: '2', templateDigestSha256: digest('B') });
+      }
+
+      // B9: concealed competitors — two successors at the same version with
+      // divergent digests make a LATER advance on the same predecessor refuse
+      // too: the whole competing set fails closed, whichever order it arrives.
+      await seedHead('tpl-conceal', '1', 'A');
+      const concealed = await h.port.writeRecords([
+        envelope('b9-conceal-B', ref('tpl-conceal', '2', 'Bc', 'A'), 'k-conceal-0'),
+        envelope('b9-conceal-C', ref('tpl-conceal', '2', 'Cc', 'A'), 'k-conceal-1'),
+        envelope('b9-conceal-D', ref('tpl-conceal', '3', 'Dc', 'A'), 'k-conceal-2'),
+      ], AUTHORITY);
+      expect(concealed.refusedConcurrentTemplates).toHaveLength(3);
+      expect(concealed.committedRecordIds).toEqual([]);
+      expect(await headOf('tpl-conceal')).toEqual({ templateVersion: '1', templateDigestSha256: digest('A') });
+
+      // B9: a linear chain commits in any input order.
+      for (const [order, templateId] of [[['B', 'C'], 'tpl-linear-1'], [['C', 'B'], 'tpl-linear-2']] as const) {
+        await seedHead(templateId, '1', 'A');
+        const refs = {
+          B: ref(templateId, '2', `B${templateId}`, 'A'),
+          C: ref(templateId, '3', `C${templateId}`, `B${templateId}`),
+        };
+        const result = await h.port.writeRecords(
+          order.map((name, index) => envelope(`b9-linear-${templateId}-${name}`, refs[name], `k-${templateId}-${index}`)),
+          AUTHORITY,
+        );
+        expect(result.refusedConcurrentTemplates).toEqual([]);
+        expect([...result.committedRecordIds].sort())
+          .toEqual([`b9-linear-${templateId}-B`, `b9-linear-${templateId}-C`].sort());
+        expect(await headOf(templateId)).toEqual({ templateVersion: '3', templateDigestSha256: digest(`C${templateId}`) });
+      }
+
+      // B9: a genesis registration plus its immediate successor commits in
+      // any input order (no competing genesis, no phantom predecessor).
+      for (const [order, templateId] of [[['G', 'B'], 'tpl-genesis-1'], [['B', 'G'], 'tpl-genesis-2']] as const) {
+        const refs = {
+          G: ref(templateId, '1', `G${templateId}`),
+          B: ref(templateId, '2', `B${templateId}`, `G${templateId}`),
+        };
+        const result = await h.port.writeRecords(
+          order.map((name, index) => envelope(`b9-genesis-${templateId}-${name}`, refs[name], `k-${templateId}-${index}`)),
+          AUTHORITY,
+        );
+        expect(result.refusedConcurrentTemplates).toEqual([]);
+        expect([...result.committedRecordIds].sort())
+          .toEqual([`b9-genesis-${templateId}-G`, `b9-genesis-${templateId}-B`].sort());
+        expect(await headOf(templateId)).toEqual({ templateVersion: '2', templateDigestSha256: digest(`B${templateId}`) });
+      }
+
+      // B9: the same (version, digest) identity with DISTINCT predecessor
+      // claims is an inconsistent duplicate — both are refused, no winner.
+      await seedHead('tpl-dup', '1', 'A');
+      const dupResult = await h.port.writeRecords([
+        envelope('b9-dup-X', ref('tpl-dup', '2', 'X', 'A'), 'k-dup-0'),
+        envelope('b9-dup-Y', ref('tpl-dup', '2', 'X', 'Z'), 'k-dup-1'),
+      ], AUTHORITY);
+      expect(dupResult.refusedConcurrentTemplates).toHaveLength(2);
+      expect(dupResult.committedRecordIds).toEqual([]);
+      expect(await headOf('tpl-dup')).toEqual({ templateVersion: '1', templateDigestSha256: digest('A') });
+
+      // M1/N13: a malformed PERSISTED head version fails closed for every
+      // member of the group — no successor is accepted against a head the
+      // guard cannot interpret.
+      await seedHead('tpl-poison', '01', 'P');
+      const poisoned = await h.port.writeRecords([
+        envelope('b9-poison-B', ref('tpl-poison', '2', 'Pb', 'P'), 'k-poison-0'),
+      ], AUTHORITY);
+      expect(poisoned.refusedConcurrentTemplates).toHaveLength(1);
+      expect(poisoned.refusedConcurrentTemplates[0]).toMatchObject({ reason: 'concurrent_offline_template_head' });
+      expect(poisoned.committedRecordIds).toEqual([]);
+      expect(await headOf('tpl-poison')).toEqual({ templateVersion: '01', templateDigestSha256: digest('P') });
+
+      // M10: an incumbent record whose bytes are not parseable JSON is
+      // treated as protected when the persisted marker says so — the write is
+      // staged as a proposal, never an overwrite of the unparseable bytes.
+      const m10Key = JSON.stringify(['memory-record-v1', 'rec-m10']);
+      const m10Bytes = '{"broken": true';
+      await h.memory.store.commitAtomic({
+        records: [{ key: m10Key, bytes: { format: 'utf8', data: m10Bytes }, contentHash: digest(m10Bytes) }],
+        updates: [{
+          key: trackControlMarkerKey(m10Key), version: 1,
+          value: {
+            format: 'utf8',
+            data: JSON.stringify({ recordId: 'rec-m10', contentHash: digest(m10Bytes), trackControlled: true }),
+          },
+        }],
+        idempotencyKey: 'm10-incumbent',
+      });
+      const m10 = await h.port.writeRecords([{
+        recordId: 'rec-m10', metamodelClass: 'context_log', templateRef: null, entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'context_log', note: 'over an unparseable incumbent' }),
+        payloadDigestSha256: digest(canon({ kind: 'context_log', note: 'over an unparseable incumbent' })),
+        trackControlled: false, idempotencyKey: 'w-m10',
+      }], AUTHORITY);
+      expect(m10.committedRecordIds).toEqual([]);
+      expect(m10.preservedTrackControlledIds).toEqual(['rec-m10']);
+      expect((await h.memory.store.readRecord(m10Key))!.bytes.data).toBe(m10Bytes);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('finalizes every receipt field from the same transactional decisions (M2/A11)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-m2-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      await h.memory.store.commitAtomic({
+        updates: [{
+          key: templateHeadKey('track', 'tpl-m2'), version: 1,
+          value: {
+            format: 'utf8',
+            data: JSON.stringify({ templateVersion: '1', templateDigestSha256: digest('A') }),
+          },
+        }],
+        idempotencyKey: 'seed-tpl-m2',
+      });
+      const ref = (version: string, dig: string, parent: string): OntologyTemplateEnvelopeRef => ({
+        lineage: 'track', templateId: 'tpl-m2', templateVersion: version,
+        templateDigestSha256: digest(dig), parentTemplateDigestSha256: digest(parent),
+      });
+      const envelope = (recordId: string, templateRef: OntologyTemplateEnvelopeRef, idempotencyKey: string): DomainBlindRecordEnvelope => ({
+        recordId, metamodelClass: 'ontology_template', templateRef, entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'ontology_template', note: recordId }),
+        payloadDigestSha256: digest(canon({ kind: 'ontology_template', note: recordId })),
+        trackControlled: false, idempotencyKey,
+      });
+      // M2/A11: C and D are refused as competing successors of B in the
+      // template pass — after the record pass provisionally accepted them.
+      // Every receipt field must tell the same story: excluded from
+      // committedRecordIds AND recordDecisions.commit === false, in the
+      // returned receipt and in the persisted replay alike.
+      const batch = [
+        envelope('m2-B', ref('2', 'B', 'A'), 'k-m2-0'),
+        envelope('m2-C', ref('3', 'C', 'B'), 'k-m2-1'),
+        envelope('m2-D', ref('4', 'D', 'B'), 'k-m2-2'),
+      ];
+      const result = await h.port.writeRecords(batch, AUTHORITY);
+      expect(result.committedRecordIds).toEqual(['m2-B']);
+      expect(result.refusedConcurrentTemplates.map((entry) => entry.templateRef.templateDigestSha256).sort())
+        .toEqual([digest('C'), digest('D')].sort());
+      const decisionOf = (recordId: string): boolean | undefined =>
+        result.recordDecisions.find((decision) => decision.recordId === recordId)?.commit;
+      expect(decisionOf('m2-B')).toBe(true);
+      expect(decisionOf('m2-C')).toBe(false);
+      expect(decisionOf('m2-D')).toBe(false);
+      expect(result.recordDecisions.filter((decision) => decision.commit).map((decision) => decision.recordId))
+        .toEqual(result.committedRecordIds);
+      const retry = await h.port.writeRecords(batch, AUTHORITY);
+      expect(retry.recordDecisions).toEqual(result.recordDecisions);
+      expect(retry.committedRecordIds).toEqual(['m2-B']);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('returns the original receipt for an identical write retry, never overwrites a concurrently created incumbent, and notifies conflicts exactly once', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-replay-'));
     let h: Harness | undefined;
@@ -1288,6 +1560,121 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
     }
   }, 120_000);
 
+  it('stages immutable proposals and delivers conflict notifications durably across restarts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-proposal-'));
+    let h: Harness | undefined;
+    let reopened: SqliteBacked | undefined;
+    try {
+      h = harness(dir);
+      // An incumbent controlled record to collide with.
+      const incumbentPayload = canon({ kind: 'context_log', trackControlled: true, note: 'incumbent p' });
+      await h.memory.store.commitAtomic({
+        records: [{
+          key: JSON.stringify(['memory-record-v1', 'rec-p']),
+          bytes: { format: 'utf8', data: incumbentPayload }, contentHash: digest(incumbentPayload),
+        }],
+        updates: [{
+          key: trackControlMarkerKey(JSON.stringify(['memory-record-v1', 'rec-p'])), version: 1,
+          value: {
+            format: 'utf8',
+            data: JSON.stringify({ recordId: 'rec-p', contentHash: digest(incumbentPayload), trackControlled: true }),
+          },
+        }],
+        idempotencyKey: 'p-incumbent',
+      });
+      const envelope = (note: string, idempotencyKey: string): DomainBlindRecordEnvelope => ({
+        recordId: 'rec-p', metamodelClass: 'context_log', templateRef: null, entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'context_log', note }),
+        payloadDigestSha256: digest(canon({ kind: 'context_log', note })),
+        trackControlled: false, idempotencyKey,
+      });
+      const proposalKeyOne = conflictProposalKey('rec-p', 'wp-1');
+      const proposalKeyTwo = conflictProposalKey('rec-p', 'wp-2');
+
+      // A8: the notification is delivered AFTER the commit but BEFORE the
+      // post-commit backlog reload — even when that reload fails, the write
+      // rejects and the routed conflict does not disappear.
+      let armedReloadFailure = false;
+      const reloadFailingStore: MemoryScopedStorePort = {
+        ...h.memory.store,
+        commitAtomic: async (input) => {
+          const receipt = await h.memory.store.commitAtomic(input);
+          if ((input.records ?? []).some((record) => record.key === proposalKeyOne)) armedReloadFailure = true;
+          return receipt;
+        },
+        readOutboxUnits: async (afterCausalSeq) => {
+          if (armedReloadFailure) {
+            armedReloadFailure = false;
+            throw new Error('backlog reload failed');
+          }
+          return h.memory.store.readOutboxUnits(afterCausalSeq);
+        },
+      };
+      const windowEvents: MemoryAccessAuditEvent[] = [];
+      const windowPort = createMemoryAccessPort(portOptions(h, {
+        store: reloadFailingStore,
+        audit: (event) => { windowEvents.push(event); },
+      }));
+      await expect(windowPort.writeRecords([envelope('window write', 'wp-1')], AUTHORITY)).rejects.toThrow();
+      expect(windowEvents.some((event) => event.event === 'track.control.conflict_routed'
+        && event.recordId === 'rec-p' && event.proposalId === proposalKeyOne)).toBe(true);
+
+      // B13/A4: the proposal identity (recordId, idempotencyKey) is IMMUTABLE —
+      // a reuse with divergent content is refused as an input error with
+      // zero new effects and the staged bytes unchanged.
+      const unitsBeforeReuse = (await h.memory.store.readOutboxUnits(0)).length;
+      await expect(h.port.writeRecords([envelope('reused identity', 'wp-1')], AUTHORITY))
+        .rejects.toThrow(MemoryAccessInputError);
+      const storedProposal = await h.memory.store.readRecord(proposalKeyOne);
+      expect(storedProposal).not.toBeNull();
+      expect(JSON.parse(storedProposal!.bytes.data).original.payloadBytesUtf8Jcs)
+        .toBe(canon({ kind: 'context_log', note: 'window write' }));
+      expect((await h.memory.store.readOutboxUnits(0)).length).toBe(unitsBeforeReuse);
+
+      // B13/N9/N10/A8: the notification is DURABLE — a sink that is down at
+      // commit time does not lose the event; it is redelivered exactly once,
+      // with a deterministic identity, after a full kernel restart.
+      const durableReceived: MemoryAccessAuditEvent[] = [];
+      let sinkBroken = true;
+      const durablePort = createMemoryAccessPort(portOptions(h, {
+        audit: (event) => {
+          if (event.event === 'track.control.conflict_routed' && sinkBroken) throw new Error('sink unavailable');
+          durableReceived.push(event);
+        },
+      }));
+      const routedDurable = await durablePort.writeRecords([envelope('durable write', 'wp-2')], AUTHORITY);
+      expect(routedDurable.preservedTrackControlledIds).toEqual(['rec-p']);
+      const backlogKey = JSON.stringify(['memory-notification-backlog-v1', STORE_ID, FENCE_ID]);
+      expect(await h.memory.store.readAggregate(backlogKey)).not.toBeNull();
+      h.memory.kernel.close();
+      reopened = openScopedStore(join(dir, 'engram-memory.db'), 'engram-memory');
+      sinkBroken = false;
+      const restartedReceived: MemoryAccessAuditEvent[] = [];
+      const restartedPort = createMemoryAccessPort(portOptions(h, {
+        store: reopened.store,
+        audit: (event) => { restartedReceived.push(event); },
+      }));
+      h.remoteState.mode = 'ok'; // a healthy refresh awaits hydration, no sleeps
+      expect((await restartedPort.refreshHealth()).state).toBe('healthy');
+      const redelivered = restartedReceived.filter((event) => event.event === 'track.control.conflict_routed');
+      expect(redelivered).toHaveLength(1);
+      expect(redelivered[0]).toMatchObject({
+        recordId: 'rec-p',
+        proposalId: proposalKeyTwo,
+        resolutionAuthority: 'track',
+        auditId: `${STORE_ID}/${FENCE_ID}/${proposalKeyTwo}`,
+        tenantId: SCOPE.tenantId,
+        workspaceId: SCOPE.workspaceId,
+      });
+      expect(JSON.parse((await reopened.store.readAggregate(backlogKey))!.value.data)).toEqual([]);
+      // never double-delivered to the broken sink's port
+      expect(durableReceived.some((event) => event.event === 'track.control.conflict_routed')).toBe(false);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel, reopened?.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('refuses construction without the mandatory handoffs and composes only with the storage kernel outbox capability', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-d-'));
     let h: Harness | undefined;
@@ -1315,6 +1702,26 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       expect(module).toMatchObject({ namespace: '/memory', enabled: true });
       const disabled = createMemoryNamespaceModule({ enabled: false, port: h.port, outbox: h.memory.outbox });
       expect(disabled).toMatchObject({ namespace: '/memory', enabled: false });
+
+      // B2 (construction invariant): the access port refuses to construct
+      // without the storage kernel's own bound scope-outbox-v1 capability —
+      // provenance is bound at construction, not re-checked from structure.
+      const { outbox: omitted, ...withoutOutbox } = portOptions(h, {}) as MemoryAccessPortOptions & { readonly outbox?: unknown };
+      expect(() => createMemoryAccessPort(withoutOutbox as unknown as MemoryAccessPortOptions)).toThrow(/outbox capability/);
+
+      // B2 (identity binding at composition): a structurally identical
+      // capability from ANOTHER storage runtime is refused — composition
+      // accepts only the artifact the port itself was constructed with.
+      const foreign = openScopedStore(join(dir, 'engram-memory-foreign.db'), 'engram-memory');
+      try {
+        const boundPort = createMemoryAccessPort(portOptions(h, {}));
+        expect(() => createMemoryNamespaceModule({ enabled: true, port: boundPort, outbox: foreign.outbox }))
+          .toThrow(/refuses to compose/);
+        expect(createMemoryNamespaceModule({ enabled: true, port: boundPort, outbox: h.memory.outbox }).enabled)
+          .toBe(true);
+      } finally {
+        closeAll(foreign.kernel);
+      }
     } finally {
       closeAll(h?.memory.kernel, h?.sessionDb.kernel);
       rmSync(dir, { recursive: true, force: true });
@@ -1659,15 +2066,149 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       const [statusA, statusB] = await Promise.all([ownerA.refreshHealth(), ownerB.refreshHealth()]);
       expect([...ownerADrained, ...ownerBDrained].sort()).toEqual([5]); // delivered exactly once overall
       expect([statusA.state, statusB.state].filter((state) => state === 'healthy')).toHaveLength(1);
-      // The drain lease is visible in the durable store.
+      // The drain lease is visible in the durable store, and the winner
+      // RELEASED it on completion: the row persists (durable CAS history)
+      // but no longer names an owner.
       const lease = await h.memory.store.readAggregate(leaseKey());
       expect(lease).not.toBeNull();
-      expect(JSON.parse(lease!.value.data)).toMatchObject({ ownerId: expect.any(String), leaseUntil: expect.any(String) });
+      expect(JSON.parse(lease!.value.data)).toMatchObject({ ownerId: null, leaseUntil: expect.any(String) });
       // Once the winner's lease expires, the loser claims the (empty) drain and recovers.
       h.clockState.now = '2026-11-14T20:03:00.000Z';
       const loserRecovery = await (statusA.state === 'healthy' ? ownerB : ownerA).refreshHealth();
       expect(loserRecovery.state).toBe('healthy');
       expect(loserRecovery.pendingOutboxUnits).toBe(0);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('rehydrates the durable watermark on every drain lease acquisition and never redelivers another owner acknowledged units', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-rehydrate-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      h.remoteState.mode = 'reject';
+      await h.port.refreshHealth();
+      await h.port.ingestSessionTurn(fenceIngestN(1), AUTHORITY);
+      await h.port.ingestSessionTurn(fenceIngestN(2), AUTHORITY);
+
+      // Port B drains the backlog and advances the durable watermark to 2.
+      const bDrained: number[] = [];
+      const portB = createMemoryAccessPort(portOptions(h, { drainUnit: async (unit) => { bDrained.push(unit.causalSeq); } }));
+      h.remoteState.mode = 'ok';
+      expect((await portB.refreshHealth()).state).toBe('healthy');
+      expect(bDrained).toEqual([1, 2]);
+      expect((await h.memory.store.readAggregate(watermarkKey()))!.value.data).toBe('2');
+
+      // B4/A2: a port hydrated BEFORE the watermark advanced must re-read the
+      // durable watermark after acquiring the drain lease — it never
+      // redelivers the units another owner already acknowledged.
+      h.remoteState.mode = 'reject';
+      await h.port.refreshHealth();
+      await h.port.ingestSessionTurn(fenceIngestN(3), AUTHORITY);
+      h.clockState.now = '2026-11-14T20:01:00.000Z'; // port B's lease expires
+      h.remoteState.mode = 'ok';
+      const aStatus = await h.port.refreshHealth();
+      expect(aStatus.state).toBe('healthy');
+      expect(h.drained).toEqual([3]); // units 1 and 2 were never redelivered
+      expect(aStatus.pendingOutboxUnits).toBe(0);
+      expect((await h.memory.store.readAggregate(watermarkKey()))!.value.data).toBe('3');
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('renews the drain lease on every acknowledgement and releases it on completion', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-renew-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      h.remoteState.mode = 'reject';
+      await h.port.refreshHealth();
+      await h.port.ingestSessionTurn(fenceIngestN(1), AUTHORITY);
+      await h.port.ingestSessionTurn(fenceIngestN(2), AUTHORITY);
+
+      // B5/A1: the owner RENEWS the durable lease on every acknowledgement — a
+      // multi-unit drain with a live clock never outlives its own lease. The
+      // mid-drain lease is read after unit 1's acknowledgement, before
+      // unit 2's delivery: claimed at 20:00:00 (+15 s), renewed at 20:00:10
+      // to 20:00:25 by the first ack.
+      const ownerDrained: number[] = [];
+      let leaseSeenMidDrain: { ownerId: unknown; leaseUntil: string } | null = null;
+      const ownerPort = createMemoryAccessPort(portOptions(h, {
+        drainLeaseMs: 15_000,
+        drainUnit: async (unit) => {
+          ownerDrained.push(unit.causalSeq);
+          h.clockState.now = '2026-11-14T20:00:10.000Z';
+          if (unit.causalSeq === 2) {
+            leaseSeenMidDrain = JSON.parse((await h.memory.store.readAggregate(leaseKey()))!.value.data) as { ownerId: unknown; leaseUntil: string };
+          }
+        },
+      }));
+      h.remoteState.mode = 'ok';
+      expect((await ownerPort.refreshHealth()).state).toBe('healthy');
+      expect(ownerDrained).toEqual([1, 2]);
+      expect(leaseSeenMidDrain).toMatchObject({
+        leaseUntil: '2026-11-14T20:00:25.000Z', ownerId: expect.any(String),
+      });
+
+      // B5/A1: ...and RELEASES the lease on completion — the row no longer names
+      // an owner, and a fresh port recovers immediately, without waiting for
+      // the claim-time lease clock (still 20:00:10 here).
+      const released = JSON.parse((await h.memory.store.readAggregate(leaseKey()))!.value.data) as { ownerId: unknown };
+      expect(released.ownerId).toBeNull();
+      const followerDrained: number[] = [];
+      const follower = createMemoryAccessPort(portOptions(h, { drainUnit: async (unit) => { followerDrained.push(unit.causalSeq); } }));
+      expect((await follower.refreshHealth()).state).toBe('healthy');
+      expect(followerDrained).toEqual([]);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('fences a stalled drain owner through the durable lease and advances the watermark exactly once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-stall-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      h.remoteState.mode = 'reject';
+      await h.port.refreshHealth();
+      await h.port.ingestSessionTurn(fenceIngestN(1), AUTHORITY);
+      let releaseStalled: (() => void) | null = null;
+      const stalledDrained: number[] = [];
+      const stalledPort = createMemoryAccessPort(portOptions(h, {
+        drainUnit: (unit) => new Promise<void>((resolve) => { stalledDrained.push(unit.causalSeq); releaseStalled = resolve; }),
+      }));
+      h.remoteState.mode = 'ok';
+      const stalledRefresh = stalledPort.refreshHealth(); // claims the lease, stalls inside unit 1
+      const stalledClaimed = await new Promise<boolean>((resolve) => {
+        const deadline = Date.now() + 10_000;
+        const poll = setInterval(() => {
+          if (releaseStalled !== null) { clearInterval(poll); resolve(true); }
+          else if (Date.now() > deadline) { clearInterval(poll); resolve(false); }
+        }, 5);
+      });
+      expect(stalledClaimed).toBe(true);
+      expect(stalledDrained).toEqual([1]);
+
+      // B5/A1 (fence): the stalled owner's lease expires; the takeover port
+      // delivers and acknowledges; the stalled owner's LATE acknowledgement
+      // is refused by the lease guard and its pass fails closed into
+      // degraded — never a phantom second advance.
+      h.clockState.now = '2026-11-14T20:00:31.000Z'; // the stalled lease (20:00:30) expires
+      const takeoverDrained: number[] = [];
+      const takeoverPort = createMemoryAccessPort(portOptions(h, { drainUnit: async (unit) => { takeoverDrained.push(unit.causalSeq); } }));
+      const takeoverStatus = await takeoverPort.refreshHealth();
+      expect(takeoverStatus.state).toBe('healthy');
+      expect(takeoverDrained).toEqual([1]);
+      expect((await h.memory.store.readAggregate(watermarkKey()))!.value.data).toBe('1');
+      (releaseStalled as () => void)(); // the stalled delivery completes — late
+      const stalledStatus = await stalledRefresh;
+      expect(stalledStatus.state).toBe('degraded');
+      expect((await h.memory.store.readAggregate(watermarkKey()))!.value.data).toBe('1'); // advanced exactly once
     } finally {
       closeAll(h?.memory.kernel, h?.sessionDb.kernel);
       rmSync(dir, { recursive: true, force: true });
