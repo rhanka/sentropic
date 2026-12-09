@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.6
+
+- RM-C: add the `./trunk` subpath export with trunk protocol v1: JCS framing
+  at `TRUNK_RECORD_MAX_BYTES = 32768`, deterministic 64-UTF-8-byte and
+  64-JCS-escaped-byte truncation of `name` and `workspaceLabel`, the closed
+  section 7.2 record schemas (unknown fields refused), the node-scoped
+  catalogue snapshot and delta projection, the per-link credit ledger, the
+  clause 17 handshake sign and verify ports, the enrolment lifecycle wire
+  records and the terminal wire records. Versions 0.30.4 and 0.30.5 are
+  taken by other rows, so this row ships at 0.30.6.
+
 ## 0.30.1
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
