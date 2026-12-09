@@ -17,6 +17,8 @@
 // kind and id are read once and pinned into a fresh frozen plain object,
 // and caller toJSON hooks are refused instead of invoked, so no rider can
 // crash the request with a raw TypeError or replace the captured values.
+// Array carriers and non-JSON rider values are refused rather than coerced
+// or stripped, and storable riders ride along as detached data.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1218,6 +1220,53 @@ describe('session-db session entries', () => {
         'no entry of the refused carrier exists');
       assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
         'the refusal added no index membership');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('non-JSON rider values are refused, never coerced or stripped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const refused: readonly { readonly label: string; readonly rider: unknown }[] = [
+        { label: 'NaN', rider: Number.NaN },
+        { label: 'Infinity', rider: Number.POSITIVE_INFINITY },
+        { label: 'a function', rider: () => 'hook' },
+        { label: 'a symbol', rider: Symbol('row27b') },
+        { label: 'a bigint', rider: 1n },
+        { label: 'a Map', rider: new Map([['k', 'v']]) },
+        { label: 'a Set', rider: new Set(['v']) },
+        { label: 'a RegExp', rider: /row27b/u },
+        { label: 'a Date', rider: new Date('2026-01-01T00:00:00.000Z') },
+        { label: 'an undefined array element', rider: { deep: ['kept', undefined] } },
+        { label: 'a nested NaN', rider: { deep: [Number.NaN] } },
+      ];
+      for (const [index, refusal] of refused.entries()) {
+        await assert.rejects(
+          service.noteSessionEntry({
+            sessionId: `session-${index + 1}`,
+            scopeRef: 'workspace-a',
+            subjectRef: { kind: 'caller', id: 'cli-agent-7', rider: refusal.rider } as unknown as SubjectRef,
+            worktreeRef: 'tmp/mem-row27b',
+          }),
+          (error: unknown) => {
+            assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+            assert.equal(error.code, 'invalid_request');
+            return true;
+          },
+          `the rider value ${refusal.label} is refused instead of coerced or stripped`,
+        );
+      }
+      const raw = bindPort(kernel);
+      for (const [index] of refused.entries()) {
+        assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', `session-${index + 1}`)), null,
+          'no entry of any refused rider exists');
+      }
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
+        'no index membership escaped any refusal');
     } finally {
       kernel.close();
       rmSync(dir, { recursive: true, force: true });

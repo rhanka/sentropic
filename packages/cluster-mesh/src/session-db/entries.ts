@@ -104,6 +104,47 @@ const requireIsoTimestamp = (value: Date, field: string): string => {
   return generated;
 };
 
+// A rider value that JSON cannot represent faithfully is refused (NEW-2):
+// never coerced to null (NaN, Infinity), never stripped (functions,
+// symbols), never collapsed (Map, Set, RegExp, Date) — a typed refusal.
+const refuseRider = (): never => {
+  throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
+};
+
+// Storable-JSON rider data: strings, finite numbers, booleans, null,
+// arrays and plain objects. The clone is the detachment itself — every
+// nested value is read once and rebuilt into fresh data, so no later
+// mutation of the caller state can reach the stored entry — and a cyclic
+// reference is refused instead of overflowing the stack.
+const cloneRiderValue = (value: unknown, ancestors: ReadonlySet<object>): unknown => {
+  if (value === null) return null;
+  if (typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : refuseRider();
+  }
+  if (typeof value !== 'object') return refuseRider();
+  if (ancestors.has(value)) return refuseRider();
+  const nested = new Set(ancestors);
+  nested.add(value);
+  if (Array.isArray(value)) {
+    const cloned: unknown[] = [];
+    for (const element of value) {
+      if (element === undefined) return refuseRider();
+      cloned.push(cloneRiderValue(element, nested));
+    }
+    return cloned;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return refuseRider();
+  const cloned: Record<string, unknown> = {};
+  for (const field of Object.keys(value)) {
+    const rider = (value as Record<string, unknown>)[field];
+    if (rider === undefined) continue;
+    cloned[field] = cloneRiderValue(rider, nested);
+  }
+  return cloned;
+};
+
 const requireSubjectRef = (value: unknown): SubjectRef => {
   if (typeof value !== 'object' || value === null) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
@@ -125,32 +166,30 @@ const requireSubjectRef = (value: unknown): SubjectRef => {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
   // Future own enumerable fields ride along as plain values read once
-  // (NEW-1): no caller property descriptor is re-homed onto the normalized
-  // carrier, and a function-valued rider — a caller toJSON hook — is refused
-  // instead of invoked, so a rider can neither rewrite the payload while it
-  // is normalized nor substitute the captured kind or id afterwards. The
-  // JSON round-trip detaches every nested caller-owned object, so no later
-  // mutation of the caller state can reach the stored entry.
+  // (NEW-1, NEW-2): no caller property descriptor is re-homed onto the
+  // normalized carrier, a function-valued rider — a caller toJSON hook —
+  // is refused instead of invoked, and every rider value is validated and
+  // cloned as storable JSON data in one pass, so no later mutation of the
+  // caller state can reach the stored entry.
   const riders: Record<string, unknown> = {};
-  for (const field of Object.keys(source)) {
-    if (field === 'kind' || field === 'id') continue;
-    const rider = source[field];
-    if (typeof rider === 'function') {
-      throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
-    }
-    if (rider !== undefined) riders[field] = rider;
-  }
-  let detachedRiders: Record<string, unknown>;
   try {
-    detachedRiders = JSON.parse(JSON.stringify(riders));
-  } catch {
+    for (const field of Object.keys(source)) {
+      if (field === 'kind' || field === 'id') continue;
+      const rider = source[field];
+      if (rider === undefined) continue;
+      riders[field] = cloneRiderValue(rider, new Set());
+    }
+  } catch (error) {
+    // Every clone refusal is already typed; the backstop keeps an absurdly
+    // nested rider a typed refusal too, never a raw stack overflow.
+    if (error instanceof SessionDbEntryError) throw error;
     throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
   }
   // The final carrier is a fresh frozen plain object assembled from the
   // captured values (NEW-1): the validated kind and id are pinned last, so
   // no rider can shadow them, and the frozen result cannot be reshaped by
   // any later caller state.
-  return Object.freeze({ ...detachedRiders, kind: capturedKind, id: capturedId });
+  return Object.freeze({ ...riders, kind: capturedKind, id: capturedId });
 };
 
 /** Kernel record key of one session entry. */
