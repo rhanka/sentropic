@@ -151,7 +151,13 @@ export function readSessionCallerFromMcpMeta(meta: unknown): SessionCallerRefV1 
  * `journal` call shape is the engram journal HTTP handler, which lands with the
  * engram journal API row (S1:330, S1:333). It does not exist at this base, nothing
  * may wire a journal binding before it lands, and t7 in the spec holds the case
- * open until that row routes the handler through this builder. */
+ * open until that row routes the handler through this builder. Until then this
+ * gate, not the builder, accounts for the journal envelope producer/consumer
+ * verification: the producer's carrier bytes are pinned by the shared V-session
+ * vector (t5, written by h2a row 54), the consumer's wiring is that row's to
+ * build, and this package verifies the journal shape only at the builder level
+ * (t5, t6) — no numbered issue for that row exists at this base, so the gate is
+ * this contract plus the t7 todo. */
 export function readSessionCallerFromJournalEnvelope(envelope: unknown): SessionCallerRefV1 | undefined {
   if (!isRecord(envelope) || !isNonEmptyString(envelope.sessionPseudoId) ||
     !isNonEmptyString(envelope.derivedWorktreeId)) {
