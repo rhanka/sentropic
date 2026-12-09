@@ -1306,6 +1306,68 @@ describe('cloud-code transport real Google 403 quota wire formats', () => {
     }]);
   });
 
+  it('finds the quota error frame after a leading non-error metadata frame in a CRLF SSE body', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const body = ': keep-alive\r\n'
+      + 'event: metadata\r\n'
+      + 'data: {"metadata":{}}\r\n'
+      + '\r\n'
+      + 'event: error\r\n'
+      + 'data: {"error":{"code":403,"status":"PERMISSION_DENIED",'
+      + '"message":"The request is being throttled for this caller","details":\r\n'
+      + 'data: [{"@type":"type.googleapis.com/google.rpc.ErrorInfo",'
+      + '"reason":"RATE_LIMIT_EXCEEDED"}]}}\r\n'
+      + '\r\n'
+      + 'data: [DONE]\r\n\r\n';
+    const mockFetch = vi.fn(async () => new Response(body, {
+      status: 403, headers: { 'Retry-After': '12' },
+    }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 12_000,
+    }]);
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: expect.stringContaining('rate limit'),
+      statusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+  });
+
+  it('scans a multi-element array body for the quota error record', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify([
+      { metadata: {} },
+      {
+        error: {
+          code: 403,
+          status: 'RESOURCE_EXHAUSTED',
+          message: 'Quota exceeded for quota metric "GenerateRequests"',
+        },
+      },
+    ]), { status: 403, headers: { 'Retry-After': '12' } }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 12_000,
+    }]);
+  });
+
+  it('rejects a nested array body instead of unwrapping it twice', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify([[{
+      error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' },
+    }]]), { status: 403, headers: { 'Retry-After': '12' } }));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 403 }]);
+  });
+
   it.each([
     'USER_PROJECT_DENIED',
     'CONSUMER_INVALID',

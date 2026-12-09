@@ -103,21 +103,46 @@ const parseErrorJson = (text: string): unknown => {
 };
 
 /**
+ * Recognized google.rpc / OnePlatform error fields. A payload without any
+ * of them (a leading `{"metadata":{}}` frame, a candidates chunk) is not an
+ * error record and must never short-circuit the scan for the real refusal.
+ */
+const hasErrorFields = (record: Record<string, unknown>): boolean =>
+  'status' in record || 'details' in record || 'errors' in record || 'code' in record;
+
+/**
+ * Extract the error record from one parsed payload when it actually carries
+ * one: either a valid nested `error` object or recognized top-level error
+ * fields. Nested arrays are rejected, never unwrapped twice.
+ */
+const asErrorRecord = (value: unknown): Record<string, unknown> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const nested = record.error;
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    const nestedRecord = nested as Record<string, unknown>;
+    return hasErrorFields(nestedRecord) || typeof nestedRecord.message === 'string'
+      ? nestedRecord
+      : undefined;
+  }
+  return hasErrorFields(record) ? record : undefined;
+};
+
+/**
  * Unwrap a parsed JSON payload into its `error` record when present: a
- * OnePlatform streaming endpoint can wrap the HTTP JSON error in a
- * one-element array, and the record itself may nest the error under `error`.
+ * OnePlatform streaming endpoint can wrap the HTTP JSON error in an array,
+ * scanned item by item for the first entry that carries an error, and the
+ * record itself may nest the error under `error`.
  */
 const unwrapErrorRecord = (parsed: unknown): Record<string, unknown> | undefined => {
   if (Array.isArray(parsed)) {
-    if (parsed.length !== 1) return undefined;
-    parsed = parsed[0];
+    for (const item of parsed) {
+      const record = asErrorRecord(item);
+      if (record) return record;
+    }
+    return undefined;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-  const record = parsed as Record<string, unknown>;
-  const nested = record.error;
-  return nested && typeof nested === 'object' && !Array.isArray(nested)
-    ? nested as Record<string, unknown>
-    : record;
+  return asErrorRecord(parsed);
 };
 
 /**
