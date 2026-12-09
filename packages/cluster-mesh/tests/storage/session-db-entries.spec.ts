@@ -1032,4 +1032,64 @@ describe('session-db session entries', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('a changing accessor is captured once: the validated value is the stored value', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      let idReads = 0;
+      const shifting: SubjectRef = {
+        get kind() { return 'caller'; },
+        get id() { idReads += 1; return `read-${idReads}`; },
+      };
+      const service = entries(bindPort(kernel));
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: shifting, worktreeRef: 'tmp/mem-row27b',
+      });
+      assert.equal(idReads, 1, 'the subjectRef id was read exactly once');
+      assert.deepEqual(noted.entry.subjectRef, { kind: 'caller', id: 'read-1' },
+        'the normalized subjectRef carries the validated value, never a later accessor value');
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(read!.subjectRef, { kind: 'caller', id: 'read-1' }, 'the stored entry carries the validated value');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('the normalized subjectRef is detached from caller-owned state and refuses unserializable fields', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const lane = { lane: 'first' };
+      const owned: SubjectRef & { readonly lane: unknown } = { kind: 'caller', id: 'cli-agent-7', lane };
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: owned, worktreeRef: 'tmp/mem-row27b',
+      });
+      lane.lane = 'mutated';
+      assert.deepEqual((noted.entry.subjectRef as unknown as { readonly lane: unknown }).lane, { lane: 'first' },
+        'mutating the caller state cannot change the normalized subjectRef');
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual((read!.subjectRef as unknown as { readonly lane: unknown }).lane, { lane: 'first' },
+        'the stored entry keeps the detached value');
+      const circular: Record<string, unknown> = { kind: 'caller', id: 'cli-agent-7' };
+      circular.self = circular;
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-2', scopeRef: 'workspace-a', subjectRef: circular as unknown as SubjectRef, worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => error instanceof SessionDbEntryError && error.code === 'invalid_request',
+        'a subjectRef that cannot be stored as JSON is refused before any transaction',
+      );
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-2')), null, 'no entry of the refused note exists');
+      const index = await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], ['session-1'], 'the refused note added no index membership');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
