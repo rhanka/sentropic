@@ -271,33 +271,48 @@ describe('route diagnostic for a provider quota refusal', () => {
 
   it('breaks rate-limited ties on code-unit account order, never locale collation', async () => {
     // Two seats on the same transport with the identical cooldown horizon:
-    // the tie-break must be the account id by code-unit order, not the host
-    // locale's collation (which orders "cc-a" before "cc-A") and not the
-    // accountsMap insertion order.
-    const until = new Date(Date.now() + 60_000).toISOString();
-    const service = newService();
-    for (const [accountId, retryAfterMs] of [['cc-a', 30_000], ['cc-A', 45_000]] as const) {
-      service.registerAccount({
-        accountId,
-        targetProviderId: 'gemini',
-        transportProviderId: 'cloud-code',
-        accessToken: 'secret-access-token',
-        status: 'cooldown',
-        cooldownUntil: until,
-        lastRateLimitRetryAfterMs: retryAfterMs,
-        modelIds: ['gemini-4-hydrogen'],
-        expiresAt: '2099-01-01T00:00:00.000Z',
-        enrollmentCompletedAt: '2026-08-01T00:00:00Z',
-        ownerScopeRef: 'owner-a',
-      });
+    // the tie-break must be the account id by code-unit order ("cc-A"
+    // before "cc-a"), not the host locale's collation (which orders
+    // "cc-a" before "cc-A"), not the accountsMap insertion order, and not
+    // the retry delay. The symmetric assignment proves it: whichever
+    // delay cc-A carries, cc-A sorts first. A frozen fake clock keeps
+    // both horizons exactly tied with no live wall-clock dependency.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const until = '2026-12-08T12:01:00.000Z';
+      const assignments = [
+        [['cc-a', 30_000], ['cc-A', 45_000]],
+        [['cc-a', 45_000], ['cc-A', 30_000]],
+      ] as const;
+      const expected = [[45_000, 30_000], [30_000, 45_000]] as const;
+      for (let index = 0; index < assignments.length; index += 1) {
+        const service = newService();
+        for (const [accountId, retryAfterMs] of assignments[index]!) {
+          service.registerAccount({
+            accountId,
+            targetProviderId: 'gemini',
+            transportProviderId: 'cloud-code',
+            accessToken: 'secret-access-token',
+            status: 'cooldown',
+            cooldownUntil: until,
+            lastRateLimitRetryAfterMs: retryAfterMs,
+            modelIds: ['gemini-4-hydrogen'],
+            expiresAt: '2099-01-01T00:00:00.000Z',
+            enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+            ownerScopeRef: 'owner-a',
+          });
+        }
+        const directory = service.createRouteDirectory(noopRuntime());
+
+        const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+        expect(diagnostics).toHaveLength(2);
+        expect(diagnostics.map((entry) => entry.retryAfterMs)).toEqual([...expected[index]!]);
+      }
+    } finally {
+      vi.useRealTimers();
     }
-    const directory = service.createRouteDirectory(noopRuntime());
-
-    const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
-    expect(diagnostics).toHaveLength(2);
-    expect(diagnostics.map((entry) => entry.retryAfterMs)).toEqual([45_000, 30_000]);
   });
-
 
   it('never lets the pre-loop reenrollment diagnostic shadow a ranked rate-limited entry', async () => {
     vi.useFakeTimers();
