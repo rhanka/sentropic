@@ -190,6 +190,63 @@ export interface NetworkLookupPort {
 
 export const NETWORK_SNAPSHOT_MAX_AGE_DAYS = 90;
 
+// -- clause 27 reader rules ----------------------------------------------------
+
+export type AnomalyViewerRole = 'tenant-admin' | 'workspace-admin' | 'org-admin' | 'member';
+
+export interface AnomalyViewer {
+  readonly userId: string;
+  readonly tenantId: string;
+  readonly role: AnomalyViewerRole;
+}
+
+export interface AnomalyRecordRef {
+  readonly userId: string;
+  readonly tenantId: string;
+}
+
+/** Detailed habit data (sets, snapshot, lastObserved): owning user only. */
+export function canReadHabitDetail(record: AnomalyRecordRef, viewer: AnomalyViewer): boolean {
+  return viewer.userId === record.userId;
+}
+
+/** Anomaly sink rows (no coarse location): owner and tenant administrator. */
+export function canReadAnomalySink(record: AnomalyRecordRef, viewer: AnomalyViewer): boolean {
+  if (viewer.userId === record.userId) {
+    return true;
+  }
+  return viewer.role === 'tenant-admin' && viewer.tenantId === record.tenantId;
+}
+
+export function habitDetailForViewer(
+  profile: HabitProfile,
+  record: AnomalyRecordRef,
+  viewer: AnomalyViewer,
+): HabitProfile | null {
+  return canReadHabitDetail(record, viewer) ? profile : null;
+}
+
+/** Workspace/organisation admins see anomaly action counts only. */
+export function anomalyCountsView(events: readonly { readonly kind: string; readonly action?: string }[]): {
+  readonly stepUpRequired: number;
+  readonly stepUpCleared: number;
+  readonly revoked: number;
+} {
+  let stepUpRequired = 0;
+  let stepUpCleared = 0;
+  let revoked = 0;
+  for (const event of events) {
+    if (event.kind === 'enrolment.anomaly.step_up_required' || event.action === 'step-up-2fa' && event.kind === 'enrolment.anomaly.step_up_required') {
+      stepUpRequired += 1;
+    } else if (event.kind === 'enrolment.anomaly.step_up_cleared') {
+      stepUpCleared += 1;
+    } else if (event.kind === 'enrolment.anomaly.revoked') {
+      revoked += 1;
+    }
+  }
+  return { stepUpRequired, stepUpCleared, revoked };
+}
+
 /**
  * Resolves the coarse network for one event. Fails closed to undefined
  * (net.* absent, no step-up) in unavailable mode, on an untrusted peer, and

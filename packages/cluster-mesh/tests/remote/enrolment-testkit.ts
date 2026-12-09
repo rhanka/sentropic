@@ -245,6 +245,7 @@ export const doRefresh = async (
     readonly clientTime?: string;
     readonly signWith?: TestKey;
     readonly nonceOverride?: string;
+    readonly network?: { asn: string; country: string };
   } = {},
 ) => {
   const authority = fixture.authority;
@@ -268,7 +269,7 @@ export const doRefresh = async (
   return authority.refresh({
     ...core,
     sig: signEnrolmentPayload((options.signWith ?? key).privateKey, authority.refreshCore(core)),
-  });
+  }, options.network);
 };
 
 export const doHandshake = async (
@@ -284,6 +285,7 @@ export const doHandshake = async (
       pongProbeId?: string | null;
       pongAfterNewSocketOpened: boolean;
     };
+    readonly network?: { asn: string; country: string };
   } = {},
 ) => {
   const authority = fixture.authority;
@@ -309,6 +311,7 @@ export const doHandshake = async (
     authCore,
     sig: signEnrolmentPayload((options.signWith ?? key).privateKey, authCore),
     displacement: options.displacement,
+    network: options.network,
   });
 };
 

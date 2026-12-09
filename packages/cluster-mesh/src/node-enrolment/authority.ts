@@ -1494,6 +1494,203 @@ export class EnrolmentAuthority {
     return { signals, newlySet: false, stepUpRequired: false };
   }
 
+  /** Clause 27 held-action gate: step-up-required fences every usage but observe. */
+  usageGate(record: EnrolmentRecord, usage: EnrolmentUsage): AuthorityResult<{ allowed: true }> {
+    if (!record.usages.includes(usage)) {
+      return { ok: false, code: 'usage-not-granted' };
+    }
+    if (record.stepUpRequired && usage !== 'sessions.observe') {
+      return { ok: false, code: 'refused-step-up-required' };
+    }
+    return { ok: true, value: { allowed: true } };
+  }
+
+  /**
+   * Snapshot-bound step-up confirmation (clauses 12/27): a NEW post-step-up
+   * 2FA proof promotes exactly the displayed snapshot, then the current
+   * link's retained handshake observation is re-classified before any held
+   * action is released.
+   */
+  async confirmAnomalyStepUp(input: {
+    readonly enrolmentRef: string;
+    readonly session: SiteSessionContext;
+    readonly proof: StepUpProof | null;
+    readonly heldAction?: string;
+  }): Promise<AuthorityResult<{
+    readonly cleared: true;
+    readonly heldActionReleased: boolean;
+    readonly freshStepUp: boolean;
+  }>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (!record.stepUpRequired || !record.stepUpChallengeId || !record.stepUpSnapshot) {
+      return { ok: false, code: 'step-up-not-pending' };
+    }
+    if (record.userId !== input.session.userId) {
+      return { ok: false, code: 'step-up-target-mismatch' };
+    }
+    const proofCheck = this.validateStepUpProof({
+      proof: input.proof,
+      expectedPurpose: 'anomaly-step-up',
+      expectedTargetId: `${input.enrolmentRef}:${record.stepUpChallengeId}`,
+      session: input.session,
+    });
+    if (!proofCheck.ok) {
+      return proofCheck;
+    }
+    const proof = proofCheck.value;
+    if (!record.stepUpSetAt || Date.parse(proof.stepUpIssuedAt) <= Date.parse(record.stepUpSetAt)) {
+      return { ok: false, code: 'step-up-proof-stale' };
+    }
+    const nowIso = this.nowIso();
+    let freshStepUp = false;
+    try {
+      return await this.store.transaction(async (tx) => {
+        await tx.lockEnrolment(input.enrolmentRef);
+        const current = await tx.findEnrolment(input.enrolmentRef);
+        if (!current || !current.stepUpRequired || !current.stepUpChallengeId || !current.stepUpSnapshot) {
+          return { ok: false as const, code: 'step-up-not-pending' };
+        }
+        if (`${current.enrolmentRef}:${current.stepUpChallengeId}` !== proof.targetId) {
+          return { ok: false as const, code: 'step-up-target-mismatch' };
+        }
+        const consumed = await tx.consumeStepUpJti({
+          jti: proof.jti,
+          purpose: proof.purpose,
+          targetId: proof.targetId,
+          siteSessionId: proof.siteSessionId,
+          userId: proof.userId,
+          consumedAt: nowIso,
+          expiresAt: isoAddMs(proof.authTime, this.config.maxStepUpProofAgeSec * 1000 + 600_000),
+        });
+        if (!consumed.ok) {
+          return consumed;
+        }
+        const snapshot = current.stepUpSnapshot;
+        const scope = { meshId: current.meshId, tenantId: current.tenantId, enrolmentRef: current.enrolmentRef };
+        // Promote exactly the displayed snapshot — never lastObserved.
+        await tx.insertKnownFingerprint(scope, {
+          clientFamily: clientFamilyOf(snapshot.clientMeta),
+          platform: snapshot.clientMeta.platform,
+          arch: snapshot.clientMeta.arch,
+          firstSeenAt: snapshot.observedAt,
+          lastSeenAt: nowIso,
+        });
+        if (snapshot.asn !== undefined && snapshot.country !== undefined) {
+          await tx.insertKnownNetwork(scope, {
+            asn: snapshot.asn, country: snapshot.country,
+            firstSeenAt: snapshot.observedAt, lastSeenAt: nowIso,
+          });
+        }
+        await tx.updateEnrolmentFields(current.enrolmentRef, {
+          status: 'live',
+          stepUpRequired: false,
+          stepUpChallengeId: null,
+          stepUpSetAt: null,
+          stepUpSnapshot: null,
+        });
+        await this.audit({
+          kind: 'enrolment.anomaly.step_up_cleared', meshId: current.meshId,
+          tenantId: current.tenantId, enrolmentRef: current.enrolmentRef,
+          nodeId: current.nodeId, fingerprint: current.fingerprint,
+          action: 'step-up-2fa', signalCodes: snapshot.signalCodes,
+          networkSignalsMode: this.config.edgeClientIpMode, jti: proof.jti,
+        });
+        // Confirmation-time re-classification of the current link.
+        const link = this.liveLinks.get(current.enrolmentRef);
+        let heldActionReleased = false;
+        if (link?.observation) {
+          const profile = await tx.readHabitProfile(scope);
+          const remaining = classifySoftSignals(profile, link.observation);
+          if (remaining.length > 0) {
+            freshStepUp = true;
+            const freshSnapshot: import('./types.js').StepUpSnapshot = {
+              source: link.observation.source,
+              signalCodes: remaining,
+              asn: link.observation.asn,
+              country: link.observation.country,
+              clientMeta: link.observation.clientMeta,
+              ...(link.observation.source === 'handshake'
+                ? { linkGeneration: link.observation.linkGeneration }
+                : {}),
+              observedAt: link.observation.observedAt,
+            };
+            await tx.updateEnrolmentFields(current.enrolmentRef, {
+              status: 'step-up-required',
+              stepUpRequired: true,
+              stepUpChallengeId: randomBytes(16).toString('base64url'),
+              stepUpSetAt: nowIso,
+              stepUpSnapshot: freshSnapshot,
+              anomalyAction: 'step-up-2fa',
+              anomalySignalCodes: remaining,
+              anomalyLastEvaluatedAt: nowIso,
+            });
+            await this.audit({
+              kind: 'enrolment.anomaly.step_up_required', meshId: current.meshId,
+              tenantId: current.tenantId, enrolmentRef: current.enrolmentRef,
+              nodeId: current.nodeId, fingerprint: current.fingerprint,
+              action: 'step-up-2fa', signalCodes: remaining,
+              networkSignalsMode: this.config.edgeClientIpMode,
+            });
+          } else {
+            heldActionReleased = true;
+          }
+        }
+        return {
+          ok: true as const,
+          value: { cleared: true as const, heldActionReleased, freshStepUp },
+        };
+      });
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
+      }
+      throw error;
+    }
+  }
+
+  /** Owner habit reset: wipes sets, snapshot and lastObserved (clause 27). */
+  async resetHabits(input: {
+    readonly enrolmentRef: string;
+    readonly session: SiteSessionContext;
+  }): Promise<AuthorityResult<{ reset: true }>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (record.userId !== input.session.userId) {
+      return { ok: false, code: 'habit-reader-refused' };
+    }
+    try {
+      return await this.store.transaction(async (tx) => {
+        await tx.lockEnrolment(input.enrolmentRef);
+        await tx.wipeHabitProfile({
+          meshId: record.meshId, tenantId: record.tenantId, enrolmentRef: input.enrolmentRef,
+        });
+        await tx.updateEnrolmentFields(input.enrolmentRef, {
+          ...(record.stepUpRequired ? { status: 'live' as const } : {}),
+          stepUpRequired: false,
+          stepUpChallengeId: null,
+          stepUpSetAt: null,
+          stepUpSnapshot: null,
+        });
+        await this.audit({
+          kind: 'enrolment.habit_reset', meshId: record.meshId, tenantId: record.tenantId,
+          enrolmentRef: input.enrolmentRef, nodeId: record.nodeId,
+          fingerprint: record.fingerprint, actor: 'user',
+        });
+        return { ok: true as const, value: { reset: true as const } };
+      });
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
+      }
+      throw error;
+    }
+  }
+
   async revokeProvenCustody(
     record: EnrolmentRecord,
     priorGeneration: number,
