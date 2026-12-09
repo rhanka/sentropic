@@ -378,6 +378,37 @@ describe('session binding at the hop', () => {
     }
   });
 
+  it('R3-3: a malformed header is refused before and independently of trust-root availability, and a structurally valid carrier nobody can verify stays unverified', async () => {
+    const vector = await loadVector();
+    const carrier = mandateCarrier('r33', ['memory:context:assemble']);
+    const wire = Buffer.from(canonicalizeMemoryJcs(carrier), 'utf8').toString('base64url');
+    // No trust root rides the state computation: whatever it classifies, it
+    // classifies before any verification could have run.
+    const bare = (header?: SessionMandateHeaderV1) => mcpMandateVerificationState({ header, now: NOW });
+    // A representation the transport cannot decode, with no trust root:
+    // refused, never unverified (R3-3).
+    const undecodable = await bare(readSessionMandateHeader({ [H2A_MANDATE_HEADER]: [wire] }));
+    expect(undecodable.state).toBe('refused');
+    if (undecodable.state === 'refused') expect(undecodable.verification.code).toBe('INVALID_CARRIER');
+    // A header value that is not the base64url of JCS bytes, with no trust
+    // root: structurally undecodable, so refused, never unverified.
+    const malformed = await bare(readSessionMandateHeader(new Headers({ [H2A_MANDATE_HEADER]: 'not-base64url!' })));
+    expect(malformed.state).toBe('refused');
+    if (malformed.state === 'refused') expect(malformed.verification.code).toBe('INVALID_CARRIER');
+    // The state distinction (B2): a structurally valid carrier with no trust
+    // root is the one case that stays unverified — malformed is refused,
+    // verifiable is unverified, and never the other way around.
+    const valid = await bare(readSessionMandateHeader(new Headers({ [H2A_MANDATE_HEADER]: wire })));
+    expect(valid.state).toBe('unverified');
+    // All three states attach no binding: refusal and unverifiability differ
+    // as states, not as outcomes.
+    for (const mandateVerification of [undecodable, malformed, valid]) {
+      expect(buildSessionContextBinding({
+        call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification,
+      })).toBeUndefined();
+    }
+  });
+
   it('m1: malformed carriers and a missing identity fail closed: no carrier, no binding', async () => {
     const vector = await loadVector();
     // The MCP carrier is a closed record with exactly the two fields (SJ:874):
