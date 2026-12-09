@@ -7,26 +7,26 @@ import {
   oauthUser,
 } from './oauth-fixtures.js';
 
-export const MCP_AUDIENCE = 'https://immo.sent-tech.ca/mcp';
-export const RADAR_AUDIENCE = 'https://immo.sent-tech.ca';
+export const MCP_AUDIENCE = 'https://rs.example.test/mcp';
+export const RS_AUDIENCE = 'https://rs.example.test';
 export const ISSUER = 'http://localhost:9197';
 
 export const workloadPolicy = {
-  actorSub: 'immo-mcp-workload',
+  actorSub: 'rs-workload-client',
   allowClientCredentials: false,
-  allowedScopes: ['immo:search'],
+  allowedScopes: ['acme:search'],
   allowedSubjectAudiences: [MCP_AUDIENCE],
-  allowedSubjectClients: ['immo-mcp'],
-  allowedTargetAudiences: [RADAR_AUDIENCE],
+  allowedSubjectClients: ['acme-mcp'],
+  allowedTargetAudiences: [RS_AUDIENCE],
   enabled: true,
   environment: null,
   maxTtlSeconds: 300,
 };
 
-export const publicImmoClient = () =>
+export const publicAcmeClient = () =>
   createOauthClient({
-    allowedScopes: ['immo:read', 'immo:search', 'immo:documents:read'],
-    clientId: 'immo-mcp',
+    allowedScopes: ['acme:read', 'acme:search', 'acme:documents:read'],
+    clientId: 'acme-mcp',
     clientSecretHash: null,
     redirectUris: ['https://claude.ai/api/mcp/auth_callback'],
     resourceIndicators: [MCP_AUDIENCE],
@@ -35,11 +35,11 @@ export const publicImmoClient = () =>
 
 export const workloadClient = (overrides = {}) =>
   createServiceClient({
-    allowedScopes: ['immo:search'],
-    clientId: 'immo-mcp-workload',
+    allowedScopes: ['acme:search'],
+    clientId: 'rs-workload-client',
     clientSecretHash: 'hash:workload-secret',
     exchangePolicy: { ...workloadPolicy, ...overrides },
-    resourceIndicators: [RADAR_AUDIENCE],
+    resourceIndicators: [RS_AUDIENCE],
   });
 
 export const mintSubject = async (
@@ -47,20 +47,20 @@ export const mintSubject = async (
   store: Awaited<ReturnType<typeof createOauthPorts>>['store'],
   input: { scope?: string; subjectTtlSeconds?: number } = {}
 ): Promise<string> => {
-  const scope = input.scope ?? 'immo:read immo:search';
+  const scope = input.scope ?? 'acme:read acme:search';
   const ttl = input.subjectTtlSeconds ?? 3600;
   const jwks = createJwksService({ clock: ports.clock, jwksPort: ports.jwks });
   const jti = `subject-${Math.random().toString(36).slice(2)}`;
   const expiresAt = new Date(oauthNow.getTime() + ttl * 1000);
   const token = await jwks.signJwt(
-    { client_id: 'immo-mcp', scope },
+    { client_id: 'acme-mcp', scope },
     { audience: MCP_AUDIENCE, expiresAt, issuer: ISSUER, jti, subject: oauthUser.id, type: 'JWT' }
   );
   await store.saveTokenMeta(
     jti,
     {
       audience: MCP_AUDIENCE,
-      clientId: 'immo-mcp',
+      clientId: 'acme-mcp',
       createdAt: oauthNow,
       dpopJkt: null,
       expiresAt,
