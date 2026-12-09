@@ -56,6 +56,7 @@ describe('published decision boundaries', () => {
       symlinkSync(resolve('.'), join(directory, 'node_modules/@sentropic/llm-mesh'));
       const file = join(directory, 'consumer.mts');
       writeFileSync(file, `import type { ProviderAdapter } from '@sentropic/llm-mesh';
+import type { RouteAvailabilityDiagnostic } from '@sentropic/llm-mesh';
 import type { EvaluatorRef, DecisionRequest, DecisionAdapterResult, DecisionResult } from '@sentropic/llm-mesh/decision';
 import { createRemoteDecisionClient } from '@sentropic/llm-mesh/decision';
 import { createDecisionService, createJevAdapter, createOpenAiDecisionsAdapter, createOpenAiDecisionsTransport,
@@ -69,7 +70,17 @@ declare const request: DecisionRequest;
 const argument: Parameters<NonNullable<typeof adapter.decision>>[0] = request;
 const evaluator: EvaluatorRef = argument.evaluator;
 declare const receipt: DecisionResult;
+// PR #1171: the rate-limit route diagnostic is part of the public surface —
+// an external consumer can name the union member and its retry fields.
+const quotaRouteDiagnostic: RouteAvailabilityDiagnostic = {
+  code: 'rate-limited',
+  transportProviderId: 'cloud-code',
+  message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
+  retryAfterMs: 30_000,
+  retryAfter: 30,
+};
 void [evidence, evaluator, receipt, createDecisionService, createJevAdapter, createJevTransport, createRemoteDecisionClient];
+void [quotaRouteDiagnostic];
 void [createOpenAiDecisionsAdapter, createOpenAiDecisionsTransport, openAiDecisionsDescriptor, openAiDecisionsPrice];
 void [discoverDecisionEvaluator, assessDecisionCalibration, decisionExecutionDigest, decisionQualificationScope];
 // @ts-expect-error Consumer contracts must not expose host custody.
