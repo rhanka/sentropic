@@ -182,15 +182,49 @@ export interface ComposeRemoteRootOptions {
   readonly binding: RemoteAuthorityBinding;
   readonly enrolmentModule: ClusterMeshHonoNamespaceModule;
   readonly authRouter: Hono;
+  readonly authRouterPaths?: 'relative' | 'absolute';
   readonly uiRouter: Hono;
   readonly upgradeAdapter: RemoteUpgradeAdapter;
   readonly mounts?: Partial<Record<ClusterMeshNamespace, string>>;
   readonly extraPluginNamespaces?: readonly ClusterMeshHonoNamespaceModule[];
 }
 
+// IN-3 F1 (RM-0 A2): absent keeps the legacy /auth mount with no inspection.
+function assertAuthRouterPaths(
+  authRouter: Hono,
+  authRouterPaths: ComposeRemoteRootOptions['authRouterPaths'],
+): void {
+  if (authRouterPaths === undefined) return;
+  if (authRouterPaths !== 'relative' && authRouterPaths !== 'absolute') {
+    throw new RemoteAssemblyError(
+      'invalid_auth_router_paths',
+      `authRouterPaths must be 'relative' or 'absolute', got ${String(authRouterPaths)}`,
+    );
+  }
+  const underAuth = (path: string): boolean =>
+    path === REMOTE_MOUNT_MAP_V1.authBase || path.startsWith(`${REMOTE_MOUNT_MAP_V1.authBase}/`);
+  const paths = authRouter.routes.map((route) => route.path);
+  if (authRouterPaths === 'relative') {
+    if (paths.some(underAuth)) {
+      throw new RemoteAssemblyError(
+        'invalid_auth_router_paths',
+        'relative auth router must not declare /auth route paths',
+      );
+    }
+    return;
+  }
+  if (paths.length === 0 || paths.some((path) => !underAuth(path))) {
+    throw new RemoteAssemblyError(
+      'invalid_auth_router_paths',
+      'absolute auth router must declare only non-empty /auth route paths',
+    );
+  }
+}
+
 export function composeRemoteRoot(options: ComposeRemoteRootOptions) {
   const validated = validateRemoteAuthorityBinding(options.binding);
   if (!validated.ok) throw new RemoteAssemblyError(validated.code, validated.reason);
+  assertAuthRouterPaths(options.authRouter, options.authRouterPaths);
   if (options.enrolmentModule.namespace !== REMOTE_MOUNT_MAP_V1.pluginNamespace) {
     throw new RemoteAssemblyError('invalid_plugin_namespace', 'Remote root permits only the /apps namespace module');
   }
@@ -205,7 +239,7 @@ export function composeRemoteRoot(options: ComposeRemoteRootOptions) {
   const plugin = createClusterMeshPlugin({ runtime: options.runtime, namespaces, mounts });
 
   const app = new Hono();
-  app.route(REMOTE_MOUNT_MAP_V1.authBase, options.authRouter);
+  app.route(options.authRouterPaths === 'absolute' ? '/' : REMOTE_MOUNT_MAP_V1.authBase, options.authRouter);
   app.get(REMOTE_MOUNT_MAP_V1.trunkUpgradePath, async (c) => {
     const decision = await options.upgradeAdapter.handleTrunkUpgrade(c.req.raw);
     return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
