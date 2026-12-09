@@ -200,7 +200,14 @@ describe('session binding at the hop', () => {
   // wire a journal binding before that row lands. This case blocks the
   // journal-integration claim of this row: it flips from todo exactly when
   // that row wires the handler through this builder, with the same ownership
-  // activation and row 20 verification as the MCP hop below.
+  // activation and row 20 verification as the MCP hop below. The round-4
+  // disposition of the dependency it holds open: the producer's carrier bytes
+  // are pinned by the shared V-session vector above (written by h2a row 54),
+  // the consumer's wiring belongs to the engram journal API row — no numbered
+  // issue for that row exists at this base — and until it lands this todo and
+  // the reader's contract (`readSessionCallerFromJournalEnvelope`) are the
+  // tracked gate, with the journal shape verified only at the builder level
+  // (t5, t6).
   it.todo('t7: the journal HTTP handler builds its binding through this builder (S1:330, S1:333)');
 
   it('t5: the worktree and the session come from the session carrier or from the envelope, and a tool argument that names them is ignored', async () => {
