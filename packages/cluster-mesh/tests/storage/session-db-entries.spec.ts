@@ -7,6 +7,12 @@
 // semantics are pinned deterministically, generated ids and clocks are
 // validated before persistence, and subjectRef normalization survives
 // prototype getters and separator-laden identifiers.
+// Review round 2: an optimistic-conflict loser is recovered only through
+// another fenced transaction (a stale fence receives the fencing refusal,
+// retries are bounded), the recovery keeps the concurrent winner's index
+// additions, the rollback is pinned after the entry record was staged with
+// the journal (outbox) untouched, and subjectRef normalization captures
+// each validated value exactly once into detached JSON data.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -159,37 +165,70 @@ const createQueuedPort = (): { port: SessionDbEntryKernelPort; memory: PortMemor
   return { port, memory };
 };
 
-/** Optimistic port for the race-handling branch: the transaction reads
- * absence, and its commit is then refused with the kernel's immutable-record
- * conflict once the concurrent winner's record is planted — the loser must
- * still receive the promised replay or entry_conflict. */
-const createOptimisticPort = (winner: SessionDbEntry): SessionDbEntryKernelPort => {
+/** Optimistic-recovery port for the race-handling branch: the racing
+ * transaction is admitted against the pre-race state (its entry reads see
+ * absence), and its commit is refused with the kernel's immutable-record
+ * conflict after the concurrent winner's effects are planted — and possibly
+ * a fence lane rotated on, exactly as the world moves under a racing writer.
+ * Every other transaction commits honestly, so a refused loser must recover
+ * through another fenced transaction that re-reads the committed winner. */
+interface OptimisticRecoveryHooks {
+  /** Commits the concurrent winner's effects in the loser's refused commit. */
+  readonly plant?: (memory: PortMemory) => void;
+  /** Rotates a fence lane at the moment the racing commit is refused. */
+  readonly rotateFence?: { readonly fenceId: string; readonly epoch: string };
+  /** The 1-based transact call that races; every other call commits honestly. */
+  readonly raceAtCommit?: number;
+}
+
+const createOptimisticRecoveryPort = (
+  hooks: OptimisticRecoveryHooks,
+  fences: Readonly<Record<string, string>> = {},
+): { readonly port: SessionDbEntryKernelPort; readonly memory: PortMemory } => {
   const memory: PortMemory = { records: new Map(), index: new Map() };
-  const winnerKey = sessionEntryRecordKey(winner.scopeRef, winner.sessionId);
-  const port: SessionDbEntryKernelPort = {
-    transact: async <T,>(_options: CommitOptions, operation: (tx: SessionDbEntryTransaction) => Promise<T>):
-      Promise<{ readonly value: T; readonly receipt: CommitReceipt }> => {
-      let applied = false;
-      const tx: SessionDbEntryTransaction = {
-        findIdempotency: async () => null,
-        readRecord: async (key) => {
-          const stored = memory.records.get(key) ?? null;
-          return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
-        },
-        apply: async () => { applied = true; },
-      };
-      await operation(tx);
-      if (!applied) throw new StorageInvalidCommandError('empty transaction commits nothing');
-      memory.records.set(winnerKey, { bytes: { format: 'utf8', data: JSON.stringify(winner) }, contentHash: 'winner-content-hash' });
-      throw new StorageIdempotencyConflictError('immutable record representation conflict');
-    },
-    readRecord: async (key) => {
-      const stored = memory.records.get(key) ?? null;
-      return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
-    },
-    indexGet: async () => null,
+  const lanes = new Map(Object.entries(fences));
+  const findIdempotency = async (selector: { readonly key: string }): Promise<IdempotencyEntry | null> => {
+    const stored = memory.index.get(selector.key) ?? null;
+    return stored === null ? null : { ...stored, resultIds: [...stored.resultIds] };
   };
-  return port;
+  const readRecord = async (key: string): Promise<{ readonly bytes: EncodedValue; readonly contentHash: string } | null> => {
+    const stored = memory.records.get(key) ?? null;
+    return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
+  };
+  let calls = 0;
+  const port: SessionDbEntryKernelPort = {
+    transact: async <T,>(options: CommitOptions, operation: (tx: SessionDbEntryTransaction) => Promise<T>):
+      Promise<{ readonly value: T; readonly receipt: CommitReceipt }> => {
+      if (options.fence !== undefined && lanes.get(options.fence.fenceId) !== options.fence.epoch) {
+        throw new StorageInvalidCommandError('writer fence is not current for this owner');
+      }
+      calls += 1;
+      if (calls === (hooks.raceAtCommit ?? 1)) {
+        const racing: SessionDbEntryTransaction = {
+          findIdempotency,
+          readRecord: async () => null,
+          apply: async () => undefined,
+        };
+        await operation(racing);
+        hooks.plant?.(memory);
+        if (hooks.rotateFence !== undefined) lanes.set(hooks.rotateFence.fenceId, hooks.rotateFence.epoch);
+        throw new StorageIdempotencyConflictError('immutable record representation conflict');
+      }
+      const honest: SessionDbEntryTransaction = {
+        findIdempotency,
+        readRecord,
+        apply: async (unit) => { stageUnitInMemory(memory.records, memory.index, unit); },
+      };
+      const value = await operation(honest);
+      return { value, receipt: portReceipt() };
+    },
+    readRecord,
+    indexGet: async (key) => {
+      const stored = memory.index.get(key) ?? null;
+      return stored === null ? null : { ...stored, resultIds: [...stored.resultIds] };
+    },
+  };
+  return { port, memory };
 };
 
 // ------------------------------------------------------------------------------
@@ -813,13 +852,18 @@ describe('session-db session entries', () => {
       worktreeRef: 'tmp/mem-row27b',
       createdAt: '2026-01-01T00:00:00.000Z',
     };
-    const identical = createSessionDbEntries(createOptimisticPort(winner));
+    const plantWinner = (memory: PortMemory): void => {
+      memory.records.set(sessionEntryRecordKey(winner.scopeRef, winner.sessionId), {
+        bytes: { format: 'utf8', data: JSON.stringify(winner) }, contentHash: 'winner-content-hash',
+      });
+    };
+    const identical = createSessionDbEntries(createOptimisticRecoveryPort({ plant: plantWinner }).port);
     const replayed = await identical.noteSessionEntry({
       sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
     });
     assert.equal(replayed.replayed, true, 'the identical racing note replays the committed winner');
     assert.equal(replayed.entry.entryId, 'winner-entry', 'the committed winner answers the loser');
-    const differing = createSessionDbEntries(createOptimisticPort(winner));
+    const differing = createSessionDbEntries(createOptimisticRecoveryPort({ plant: plantWinner }).port);
     await assert.rejects(
       differing.noteSessionEntry({
         sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('web-agent-2'), worktreeRef: 'tmp/other-wt',
@@ -827,5 +871,51 @@ describe('session-db session entries', () => {
       (error: unknown) => error instanceof SessionDbEntryError && error.code === 'entry_conflict',
       'the differing racing note receives the explicit conflict',
     );
+  }, 60_000);
+
+  it('optimistic-conflict recovery with a stale fence is refused the fencing error, never a replay', async () => {
+    const winner: SessionDbEntry = {
+      entryId: 'winner-entry',
+      sessionId: 'session-1',
+      scopeRef: 'workspace-a',
+      subjectRef: { kind: 'caller', id: 'cli-agent-7' },
+      worktreeRef: 'tmp/mem-row27b',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const plantWinner = (memory: PortMemory): void => {
+      memory.records.set(sessionEntryRecordKey('workspace-a', 'session-1'), {
+        bytes: { format: 'utf8', data: JSON.stringify(winner) }, contentHash: 'winner-content-hash',
+      });
+    };
+    const raceWithRotation = (): { readonly port: SessionDbEntryKernelPort; readonly memory: PortMemory } =>
+      createOptimisticRecoveryPort({ plant: plantWinner, rotateFence: { fenceId: 'lane-27b', epoch: '2' } }, { 'lane-27b': '1' });
+    const fenceRefusal = (error: unknown): boolean =>
+      error instanceof StorageInvalidCommandError && /writer fence is not current for this owner/.test(error.message);
+    const identical = raceWithRotation();
+    await assert.rejects(
+      createSessionDbEntries(identical.port).noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      }, { fence: { fenceId: 'lane-27b', epoch: '1' } }),
+      fenceRefusal,
+      'the fenced-out racing writer is refused the replay',
+    );
+    assert.equal(identical.memory.records.size, 1, 'only the concurrent winner is committed');
+    assert.equal(identical.memory.index.size, 0, 'the fenced-out writer committed no index entry');
+    // The same port still admits a writer holding the rotated fence: the
+    // refusal came from the stale epoch, not from a blanket port failure.
+    const replayed = await createSessionDbEntries(identical.port).noteSessionEntry({
+      sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+    }, { fence: { fenceId: 'lane-27b', epoch: '2' } });
+    assert.equal(replayed.replayed, true, 'a writer with the current fence replays the committed winner');
+    const differing = raceWithRotation();
+    await assert.rejects(
+      createSessionDbEntries(differing.port).noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('web-agent-2'), worktreeRef: 'tmp/other-wt',
+      }, { fence: { fenceId: 'lane-27b', epoch: '1' } }),
+      fenceRefusal,
+      'the fenced-out racing writer is refused the conflict classification too',
+    );
+    assert.equal(differing.memory.records.size, 1, 'the differing note left only the winner committed');
+    assert.equal(differing.memory.index.size, 0, 'no index entry escaped the fenced-out writer');
   }, 60_000);
 });
