@@ -220,6 +220,26 @@ reject_wrapper() {
   unchanged
   echo "PASS: $stage"
 }
+# Generic SQL failure: psql runs with VERBOSITY=verbose, so the termination
+# JSON carries the first error's SQLSTATE (exactly five [0-9A-Z] characters)
+# and nothing else from the error log — never the message or row values. When
+# the log carries no SQLSTATE the field is omitted.
+reject_wrapper_sqlstate() {
+  stage="pod wrapper $1"
+  if wrapper; then exit 1; fi
+  state=$(sed -n 's/.*"sqlstate":"\([0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\)".*/\1/p' /dev/termination-log | head -1)
+  if [ -n "$state" ]; then
+    [ "${#state}" -eq 5 ]
+    grep -Fqx "{\"outcome\":\"failed\",\"code\":\"sql_error\",\"sqlstate\":\"$state\"}" /dev/termination-log
+    grep -Fxq "sql_error sqlstate=$state" /tmp/wrapper.log
+  else
+    grep -Fqx '{"outcome":"failed","code":"sql_error"}' /dev/termination-log
+    [ "$(cat /tmp/wrapper.log)" = 'sql_error' ]
+  fi
+  if grep -Eq 'ERROR|DETAIL|HINT|CONTEXT|STATEMENT' /dev/termination-log; then echo "FAIL: $stage leaked psql output into the termination JSON"; exit 1; fi
+  unchanged
+  echo "PASS: $stage (sqlstate=${state:-omitted})"
+}
 wrapper
 grep -Fq '"outcome":"rolled_back"' /dev/termination-log
 grep -Fq '"consents_upserted":1' /dev/termination-log
@@ -371,7 +391,15 @@ for code in empty_export sql_error; do
     printf 'private@example.invalid\n' >> consents.csv
   fi
   sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
-  reject_wrapper "$code"
+  if [ "$code" = empty_export ]; then
+    reject_wrapper "$code"
+  else
+    # (a) Generic SQL failure under VERBOSITY=verbose: code sql_error plus a
+    # five-character sqlstate, with no message text or row values anywhere in
+    # the termination JSON or the wrapper stderr.
+    reject_wrapper_sqlstate "$code"
+    if grep -Fq 'private@example.invalid' /dev/termination-log /tmp/wrapper.log; then echo "FAIL: $code leaked row values"; exit 1; fi
+  fi
   if [ "$code" = empty_export ]; then mv replica-users.original replica-users.csv; else mv consents.original consents.csv; fi
 done
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
@@ -383,7 +411,17 @@ printf '%s\n' "${MOCK_STDERR:-}" >&2
 [ "${MOCK_SUCCESS:-0}" = 1 ]
 MOCK
 chmod +x /tmp/mock-bin/psql
+# (b) VERBOSITY=verbose inserts the SQLSTATE between "ERROR:  " and the
+# message: every specific mapping must still match in that form (and in the
+# plain form), the generic case must report only the SQLSTATE — never the
+# message text the mock deliberately carries — and a log without a SQLSTATE
+# must omit the field.
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  55P03: canceling statement due to lock timeout' reject_wrapper lock_timeout
 WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  canceling statement due to lock timeout' reject_wrapper lock_timeout
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  P0001: consent client map target missing' reject_wrapper consent_client_missing
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  23505: duplicate key value violates unique constraint "src_consents_pkey" on row (private@example.invalid)' reject_wrapper_sqlstate sql_error
+if grep -Fq -e 'duplicate key' -e 'private@example.invalid' -e 'src_consents_pkey' /dev/termination-log /tmp/wrapper.log; then echo 'FAIL: sqlstate path leaked message text'; exit 1; fi
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  forced failure without a sqlstate' reject_wrapper_sqlstate sql_error
 WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_SUCCESS=1 reject_wrapper invalid_audit
 cp replica-users.csv replica-users.original
 printf 'tampered\n' >> replica-users.csv
