@@ -18,7 +18,9 @@
 // and caller toJSON hooks are refused instead of invoked, so no rider can
 // crash the request with a raw TypeError or replace the captured values.
 // Array carriers and non-JSON rider values are refused rather than coerced
-// or stripped, and storable riders ride along as detached data.
+// or stripped, and storable riders ride along as detached data. A carrier
+// whose accessors throw, symbol-keyed fields and array riders carrying
+// extra keys are refused typed as well, never with a raw accessor error.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1264,6 +1266,56 @@ describe('session-db session entries', () => {
       for (const [index] of refused.entries()) {
         assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', `session-${index + 1}`)), null,
           'no entry of any refused rider exists');
+      }
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
+        'no index membership escaped any refusal');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('non-conforming carriers and rider shapes are refused typed, never raw or stripped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const throwingKind = Object.defineProperty({ id: 'cli-agent-7' }, 'kind', {
+        enumerable: true,
+        get(): string { throw new TypeError('kind getter boom'); },
+      }) as unknown as SubjectRef;
+      const refused: readonly { readonly label: string; readonly subjectRef: SubjectRef }[] = [
+        { label: 'a throwing kind getter', subjectRef: throwingKind },
+        { label: 'a symbol-keyed carrier field', subjectRef: { kind: 'caller', id: 'cli-agent-7', [Symbol('row27b')]: 'x' } as unknown as SubjectRef },
+        {
+          label: 'a symbol-keyed rider field',
+          subjectRef: { kind: 'caller', id: 'cli-agent-7', rider: { [Symbol('row27b')]: 1, ok: 2 } } as unknown as SubjectRef,
+        },
+        {
+          label: 'an array rider with an extra key',
+          subjectRef: { kind: 'caller', id: 'cli-agent-7', rider: Object.assign(['a'], { extra: 'x' }) } as unknown as SubjectRef,
+        },
+      ];
+      for (const [index, refusal] of refused.entries()) {
+        await assert.rejects(
+          service.noteSessionEntry({
+            sessionId: `session-${index + 1}`,
+            scopeRef: 'workspace-a',
+            subjectRef: refusal.subjectRef,
+            worktreeRef: 'tmp/mem-row27b',
+          }),
+          (error: unknown) => {
+            assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+            assert.equal(error.code, 'invalid_request');
+            return true;
+          },
+          `${refusal.label} is refused typed instead of crashing raw or being stripped`,
+        );
+      }
+      const raw = bindPort(kernel);
+      for (const [index] of refused.entries()) {
+        assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', `session-${index + 1}`)), null,
+          'no entry of any refused carrier exists');
       }
       assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
         'no index membership escaped any refusal');

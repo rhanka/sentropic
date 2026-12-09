@@ -111,6 +111,11 @@ const refuseRider = (): never => {
   throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
 };
 
+// Enumerable symbol fields have no JSON form: they are refused rather than
+// silently stripped (NEW-2 hardening), at the carrier and at every rider.
+const hasEnumerableSymbolField = (value: object): boolean =>
+  Object.getOwnPropertySymbols(value).some((symbol) => Object.prototype.propertyIsEnumerable.call(value, symbol));
+
 // Storable-JSON rider data: strings, finite numbers, booleans, null,
 // arrays and plain objects. The clone is the detachment itself — every
 // nested value is read once and rebuilt into fresh data, so no later
@@ -127,6 +132,13 @@ const cloneRiderValue = (value: unknown, ancestors: ReadonlySet<object>): unknow
   const nested = new Set(ancestors);
   nested.add(value);
   if (Array.isArray(value)) {
+    // An array rider carrying extra string or symbol fields would lose
+    // them silently, exactly like an array carrier (NEW-2 hardening).
+    if (hasEnumerableSymbolField(value)) return refuseRider();
+    for (const field of Object.keys(value)) {
+      const index = Number(field);
+      if (!Number.isInteger(index) || index < 0 || index >= value.length || String(index) !== field) return refuseRider();
+    }
     const cloned: unknown[] = [];
     for (const element of value) {
       if (element === undefined) return refuseRider();
@@ -134,6 +146,7 @@ const cloneRiderValue = (value: unknown, ancestors: ReadonlySet<object>): unknow
     }
     return cloned;
   }
+  if (hasEnumerableSymbolField(value)) return refuseRider();
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) return refuseRider();
   const cloned: Record<string, unknown> = {};
@@ -149,19 +162,30 @@ const requireSubjectRef = (value: unknown): SubjectRef => {
   if (typeof value !== 'object' || value === null) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
-  if (Array.isArray(value)) {
-    // An array is not a subjectRef carrier (NEW-2): its indexed elements
-    // would otherwise ride along as numbered object keys.
-    throw new SessionDbEntryError('invalid_request', 'subjectRef cannot be carried by an array');
-  }
   const source = value as Record<string, unknown>;
   // kind and id are read exactly once each and validated before any rider is
   // captured (M4, NEW-1): the normalized subjectRef and the stored entry
   // carry these pinned values, never a later accessor read, so no rider
   // getter or hook can make the stored entry disagree with the value that
-  // was validated.
-  const capturedKind = source['kind'];
-  const capturedId = source['id'];
+  // was validated. A carrier whose accessors throw (or a revoked proxy) is
+  // refused typed, never with the raw accessor error (NEW-1 hardening).
+  let capturedKindRaw: unknown;
+  let capturedIdRaw: unknown;
+  try {
+    if (Array.isArray(value)) {
+      // An array is not a subjectRef carrier (NEW-2): its indexed elements
+      // would otherwise ride along as numbered object keys.
+      throw new SessionDbEntryError('invalid_request', 'subjectRef cannot be carried by an array');
+    }
+    if (hasEnumerableSymbolField(value)) refuseRider();
+    capturedKindRaw = source['kind'];
+    capturedIdRaw = source['id'];
+  } catch (error) {
+    if (error instanceof SessionDbEntryError) throw error;
+    throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
+  }
+  const capturedKind = capturedKindRaw;
+  const capturedId = capturedIdRaw;
   if (!isSafeId(capturedKind) || !isSafeId(capturedId)) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
