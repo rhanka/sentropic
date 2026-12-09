@@ -1282,26 +1282,47 @@ export class LocalAccountTransportService {
         // not). A non-quota cooldown (5xx backoff, transient refresh
         // cooldown, restored legacy record) is never reported as
         // `rate-limited`; it stays a plain cooldown readiness state.
-        if (account.status !== 'cooldown' || account.lastRateLimitRetryAfterMs === undefined) {
+        if (account.status !== 'cooldown') {
           continue;
         }
-        const cooldownUntilMs = account.cooldownUntil instanceof Date
-          ? account.cooldownUntil.getTime()
-          : typeof account.cooldownUntil === 'string' && account.cooldownUntil
-            ? Date.parse(account.cooldownUntil)
-            : Number.NaN;
-        if (!Number.isFinite(cooldownUntilMs) || cooldownUntilMs <= nowMs) {
+        const parseInstant = (value: Date | string | null | undefined): number =>
+          value instanceof Date
+            ? value.getTime()
+            : typeof value === 'string' && value
+              ? Date.parse(value)
+              : Number.NaN;
+        const cooldownUntilMs = parseInstant(account.cooldownUntil);
+        // The quota window ends at rateLimitUntil when the coordinator
+        // tracked one; legacy records (note + cooldown only) fall back to
+        // the overall cooldown horizon. A short sibling rate limit inside
+        // a longer non-quota cooldown therefore stops reporting here
+        // while the seat remains in cooldown.
+        const rateLimitUntilMs = parseInstant(account.rateLimitUntil);
+        const windowUntilMs = Number.isFinite(rateLimitUntilMs)
+          ? rateLimitUntilMs
+          : (account.lastRateLimitRetryAfterMs === undefined ? Number.NaN : cooldownUntilMs);
+        if (!Number.isFinite(windowUntilMs) || windowUntilMs <= nowMs) {
           continue;
         }
         const transport = account.transportProviderId;
-        // Decay the reported delay against the remaining cooldown so the
-        // wire Retry-After tracks the real recovery instant instead of the
-        // stale initial ask, and never floors below a retryable 1 second.
+        // Decay the reported delay against the explicit provider ask when
+        // one is tracked (a headerless extension must not erase it);
+        // otherwise fall back to the legacy note decayed against the
+        // window. Never floored below a retryable 1 second while active.
+        const explicitRetryUntilMs = parseInstant(account.explicitRetryUntil);
         const storedRetryMs = account.lastRateLimitRetryAfterMs;
-        const retryAfterMs = typeof storedRetryMs === 'number' && storedRetryMs > 0
-          ? Math.max(1, Math.min(storedRetryMs, cooldownUntilMs - nowMs))
+        const legacyRetryMs = typeof storedRetryMs === 'number' && storedRetryMs > 0
+          ? Math.min(storedRetryMs, windowUntilMs - nowMs)
           : undefined;
-        const retryAfter = retryAfterMs !== undefined ? Math.ceil(retryAfterMs / 1_000) : undefined;
+        const retryAfterMs = Number.isFinite(explicitRetryUntilMs) && explicitRetryUntilMs > nowMs
+          ? Math.min(explicitRetryUntilMs - nowMs, windowUntilMs - nowMs)
+          : legacyRetryMs;
+        const effectiveRetryAfterMs = retryAfterMs !== undefined
+          ? Math.max(1, Math.ceil(retryAfterMs))
+          : undefined;
+        const retryAfter = effectiveRetryAfterMs !== undefined
+          ? Math.ceil(effectiveRetryAfterMs / 1_000)
+          : undefined;
         accountDiagnostics.push({
           diagnostic: {
             code: 'rate-limited',
@@ -1309,10 +1330,12 @@ export class LocalAccountTransportService {
             message: retryAfter !== undefined
               ? `${transport} provider quota or rate limit exceeded; retry after ${retryAfter}s`
               : `${transport} provider quota or rate limit exceeded; retry later`,
-            ...(retryAfterMs !== undefined ? { retryAfterMs, retryAfter } : {}),
+            ...(effectiveRetryAfterMs !== undefined
+              ? { retryAfterMs: effectiveRetryAfterMs, retryAfter }
+              : {}),
           },
           rank: 0,
-          remainingMs: cooldownUntilMs - nowMs,
+          remainingMs: windowUntilMs - nowMs,
           transport,
           accountId: account.accountId,
         });
