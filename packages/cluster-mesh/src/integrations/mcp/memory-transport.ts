@@ -27,9 +27,11 @@ export interface EngramMemorySessionBindingActivation {
    * noting-caller check of row 27b (#1174) — the real implementation is the session
    * entries reader that row supplies, and the production activation refuses to build
    * without it (B1, `createEngramMemorySessionBindingActivation`): fail closed, never
-   * a silently permissive check. A refusal or a throw gives no binding. The decision
-   * is bound to the caller it is about (N3): the check receives the session and the
-   * authoritative caller below, never a request-scoped closure. */
+   * a silently permissive check. A refusal and a throw give no binding, and the
+   * admission compares two non-empty identifiers (R4-1): an empty or missing subject
+   * or principal is a refusal, never an accidental equality of two unknowns. The
+   * decision is bound to the caller it is about (N3): the check receives the session
+   * and the authoritative caller below, never a request-scoped closure. */
   assertSessionOwnership(check: EngramMemorySessionOwnershipCheckV1): Promise<boolean>;
 }
 
@@ -52,29 +54,41 @@ export interface EngramMemorySessionEntriesReaderV1 {
   getSessionEntry(session: SessionCallerRefV1): Promise<{ readonly subjectRef: string } | undefined>;
 }
 
+/** A non-empty identifier: the t4 admission compares two identifiers with
+ * content, never two unknowns that happen to be equal (R4-1) — an empty or
+ * whitespace subject or principal admits nobody. */
+const isIdentifier = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length !== 0;
+
 /** The production activation of the session binding (B1): the session-entries
  * reader is a required input, an enforced dependency rather than a documented
  * hope. Without it no caller-noted session can be established, and the
  * activation is refused with an explicit error — fail closed, never a silently
  * permissive activation. The ownership check it wires admits only the caller
- * whose session entry named it, and a reader that throws is refused by the
- * attach; the cross-caller case stays t4, held open until the row 27b
- * session-db lands and supplies this reader. */
+ * whose session entry named it — the entry and the principal must both be
+ * non-empty identifiers before they are compared — and a reader that throws is
+ * refused by the attach; the cross-caller case stays t4, held open until the
+ * row 27b session-db lands and supplies this reader. */
 export function createEngramMemorySessionBindingActivation(input: {
   readonly sessionEntries: EngramMemorySessionEntriesReaderV1;
   readonly mandateTrustRoot?: H2AMandateTrustRootPort;
 }): EngramMemorySessionBindingActivation {
-  if (input === undefined || typeof input.sessionEntries?.getSessionEntry !== 'function') {
+  if (input === null || typeof input !== 'object' || typeof input.sessionEntries?.getSessionEntry !== 'function') {
     throw new Error('session binding activation requires the session-entries reader (the row 27b session-db noting-caller record): without it the ownership check cannot run, and the activation fails closed');
   }
   const { sessionEntries, mandateTrustRoot } = input;
   return {
     ...(mandateTrustRoot === undefined ? {} : { mandateTrustRoot }),
     assertSessionOwnership: async (check) => {
-      // Fail closed on every unknown: no entry, an entry that names another
-      // caller, or a reader that throws (the attach refuses on the throw).
+      // Fail closed on every unknown: no entry, an entry that is not a
+      // record, an empty or malformed subject or principal, an entry that
+      // names another caller, or a reader that throws (the attach refuses
+      // on the throw). An accidental equality of two unknowns — an
+      // untyped adapter's `undefined === undefined`, or `'' === ''` —
+      // admits nobody (R4-1).
       const entry = await sessionEntries.getSessionEntry(check.session);
-      return entry !== undefined && entry.subjectRef === check.principalRef;
+      if (entry === null || typeof entry !== 'object') return false;
+      return isIdentifier(entry.subjectRef) && isIdentifier(check.principalRef) && entry.subjectRef === check.principalRef;
     },
   };
 }

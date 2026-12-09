@@ -801,4 +801,45 @@ describe('session binding at the transport: the hop wires the builder into the m
     expect(refused.result.isError).not.toBe(true);
     expect('session_binding' in refused.captured[0]!.memory!.binding).toBe(false);
   });
+
+  it('R4-1: the production activation fails closed on every unknown: a null factory input, no entry, a non-record entry, an empty or malformed subject or principal is never admitted', async () => {
+    const vector = await loadVector();
+    const session: SessionCallerRefV1 = { sessionPseudoId: vector.sessionPseudoId, derivedWorktreeId: vector.derivedWorktreeId };
+    // The threat model of B1: an untyped or mis-mapped runtime adapter behind
+    // the reader. An accidental equality of two unknowns (`undefined ===
+    // undefined`, `'' === ''`) admits nobody — the admission is a compared
+    // pair of non-empty identifiers, never whatever two gaps happen to share.
+    const check = (principalRef: unknown): EngramMemorySessionOwnershipCheckV1 => ({
+      session, principalRef: principalRef as string, identity: IDENTITY,
+    });
+    const activationOver = (returned: unknown) => createEngramMemorySessionBindingActivation({
+      sessionEntries: { getSessionEntry: async () => returned } as EngramMemorySessionEntriesReaderV1,
+    });
+    // A null factory input is the activation's own error, never a raw TypeError.
+    expect(() => createEngramMemorySessionBindingActivation(null as never)).toThrow(/session-entries reader/);
+    // The admit control: the entry names the authenticated principal.
+    await expect(activationOver({ subjectRef: 'user-sj7c' }).assertSessionOwnership(check('user-sj7c'))).resolves.toBe(true);
+    // No entry (unknown session), a null entry and a non-record entry: false,
+    // never a thrown TypeError and never an admission.
+    await expect(activationOver(undefined).assertSessionOwnership(check('user-sj7c'))).resolves.toBe(false);
+    await expect(activationOver(null).assertSessionOwnership(check('user-sj7c'))).resolves.toBe(false);
+    await expect(activationOver('user-sj7c').assertSessionOwnership(check('user-sj7c'))).resolves.toBe(false);
+    // A mis-mapped adapter: a snake_case entry and a missing principal are
+    // two unknowns, and their equality admits nobody.
+    await expect(activationOver({ subject_ref: 'user-sj7c' }).assertSessionOwnership(check(undefined))).resolves.toBe(false);
+    // An entry that names another caller: false.
+    await expect(activationOver({ subjectRef: 'user:elsewhere' }).assertSessionOwnership(check('user-sj7c'))).resolves.toBe(false);
+    // Empty and whitespace identifiers on either side of the comparison: false.
+    await expect(activationOver({ subjectRef: '' }).assertSessionOwnership(check(''))).resolves.toBe(false);
+    await expect(activationOver({ subjectRef: ' ' }).assertSessionOwnership(check(' '))).resolves.toBe(false);
+    await expect(activationOver({ subjectRef: '' }).assertSessionOwnership(check('user-sj7c'))).resolves.toBe(false);
+    await expect(activationOver({ subjectRef: 'user-sj7c' }).assertSessionOwnership(check(''))).resolves.toBe(false);
+    // The same refusal rides the real hop: an entry that names another caller
+    // attaches no session binding, exactly as any ownership refusal.
+    const refused = await hopTransport(hopDefinition(createEngramMemorySessionBindingActivation({
+      sessionEntries: { getSessionEntry: async () => ({ subjectRef: 'user:elsewhere' }) },
+    })), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(refused.result.isError).not.toBe(true);
+    expect('session_binding' in refused.captured[0]!.memory!.binding).toBe(false);
+  });
 });
