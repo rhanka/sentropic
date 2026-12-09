@@ -130,6 +130,80 @@ export interface UserGrantInput {
   readonly updatedAt: string;
 }
 
+export interface CeremonyInstanceInput {
+  readonly instanceId: string;
+  readonly instancePublicKey: string;
+  readonly instanceFingerprint: string;
+}
+
+export interface NewCeremonyRecord {
+  readonly ceremonyRef: string;
+  readonly meshId: string;
+  readonly endpoint: string;
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly nodeId: string;
+  readonly publicKey: string;
+  readonly fingerprint: string;
+  readonly deviceName: string;
+  readonly clientMeta: import('./types.js').ClientMetaTuple;
+  readonly requestedUsages: readonly string[];
+  readonly workspaceScope: string;
+  readonly instances: readonly CeremonyInstanceInput[];
+  readonly codeHash: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly pollNonce: string;
+  readonly asn?: string;
+  readonly country?: string;
+}
+
+export interface CeremonyRecord extends NewCeremonyRecord {
+  readonly wrongAttempts: number;
+  readonly status: 'pending' | 'approved' | 'denied';
+  readonly approvedEnrolmentRef?: string;
+}
+
+export interface EnrolmentFieldPatch {
+  readonly status?: import('./types.js').EnrolmentStatus;
+  readonly stepUpRequired?: boolean;
+  readonly stepUpChallengeId?: string | null;
+  readonly stepUpSetAt?: string | null;
+  readonly stepUpSnapshot?: import('./types.js').StepUpSnapshot | null;
+  readonly anomalyAction?: string | null;
+  readonly anomalySignalCodes?: readonly string[] | null;
+  readonly anomalyLastEvaluatedAt?: string | null;
+  readonly lastRefreshedAt?: string;
+  readonly refreshExpiresAt?: string;
+  readonly linkAuthExpiresAt?: string;
+  readonly hardExpiresAt?: string;
+  readonly revokedAt?: string | null;
+  readonly revokedBy?: string | null;
+}
+
+export type RevokeRecordResult =
+  | { ok: true; record: EnrolmentRecord }
+  | { ok: false; code: 'unknown-enrolment' | 'already-revoked' };
+
+export interface TenantBootstrapInput {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly subjectUserId: string;
+  readonly nowIso: string;
+  readonly personalWorkspaceId: string;
+  readonly maxNodesPerUser?: number;
+  readonly usagesEnabled?: readonly string[];
+}
+
+export interface TenantBootstrapResult {
+  readonly created: boolean;
+}
+
+export interface TenantPolicy {
+  readonly usagesEnabled: readonly string[];
+  readonly maxNodesPerUser: number;
+}
+
 export interface FirstEnrolmentClock {
   readonly created: boolean;
   readonly firstEnrolledAt: string;
@@ -244,6 +318,43 @@ export interface EnrolmentStore {
 
   recordFirstEnrolment(nowIso: string): Promise<FirstEnrolmentClock>;
   readReviewClock(): Promise<ReviewClock | null>;
+
+  // -- ceremonies (clauses 9-12) ----------------------------------------------
+  insertCeremony(record: NewCeremonyRecord): Promise<{ ok: true } | { ok: false; code: 'duplicate-ref' }>;
+  findCeremony(ceremonyRef: string): Promise<CeremonyRecord | null>;
+  countPendingCeremonies(scope: {
+    readonly nowIso: string;
+    readonly meshId?: string;
+    readonly publicKey?: string;
+    readonly userId?: string;
+  }): Promise<number>;
+  sweepExpiredCeremonies(nowIso: string): Promise<number>;
+  recordCeremonyWrongAttempt(ceremonyRef: string): Promise<number>;
+  setCeremonyPollNonce(ceremonyRef: string, pollNonce: string): Promise<void>;
+  markCeremonyApproved(ceremonyRef: string, enrolmentRef: string): Promise<void>;
+  markCeremonyDenied(ceremonyRef: string): Promise<void>;
+  deleteCeremony(ceremonyRef: string): Promise<void>;
+
+  // -- record mutation (clauses 17-18, 25-27) ----------------------------------
+  updateEnrolmentFields(enrolmentRef: string, patch: EnrolmentFieldPatch): Promise<boolean>;
+  revokeEnrolmentRecord(
+    enrolmentRef: string,
+    input: { readonly revokedAt: string; readonly revokedBy: string; readonly reason: string },
+  ): Promise<RevokeRecordResult>;
+  supersedeEnrolmentRecord(
+    enrolmentRef: string,
+    input: { readonly revokedAt: string; readonly revokedBy: string },
+  ): Promise<RevokeRecordResult>;
+  listEnrolmentsForUser(meshId: string, tenantId: string, userId: string): Promise<EnrolmentRecord[]>;
+  listNonRevokedEnrolments(): Promise<EnrolmentRecord[]>;
+  markExpiryWarningFired(enrolmentRef: string, thresholdDays: number, firedAt: string): Promise<boolean>;
+
+  // -- tenant bootstrap and policy (clauses 1, 13-16, §5.2) ---------------------
+  bootstrapTenant(input: TenantBootstrapInput): Promise<TenantBootstrapResult>;
+  hasTenant(meshId: string, tenantId: string): Promise<boolean>;
+  findTenantMemberRole(meshId: string, tenantId: string, userId: string): Promise<string | null>;
+  readTenantPolicy(meshId: string, tenantId: string): Promise<TenantPolicy | null>;
+  setTenantUsageEnabled(meshId: string, tenantId: string, usage: string, enabled: boolean, nowIso: string): Promise<void>;
 }
 
 export interface EnrolmentStoreOptions {

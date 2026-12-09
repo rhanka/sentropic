@@ -26,6 +26,14 @@ export {
 } from './store-schema.js';
 export {
   EnrolmentSchemaError,
+  type CeremonyInstanceInput,
+  type CeremonyRecord,
+  type EnrolmentFieldPatch,
+  type NewCeremonyRecord,
+  type RevokeRecordResult,
+  type TenantBootstrapInput,
+  type TenantBootstrapResult,
+  type TenantPolicy,
   type AllowRuleInput,
   type BlacklistInput,
   type EnrolmentSqlAdapter,
@@ -46,6 +54,51 @@ export {
   type UserGrantInput,
 } from './store-contract.js';
 export { createEnrolmentStore } from './store.js';
+export {
+  EnrolmentAuditError,
+  createMemoryAuditPort,
+  sanitizeAuditEvent,
+  type EnrolmentAuditEvent,
+  type EnrolmentAuditPort,
+} from './audit.js';
+export {
+  EnrolmentAuthority,
+  USAGE_OWNER_CLIENT,
+  type AuthorityResult,
+  type CeremonyInstanceRequest,
+  type CeremonyOpenInput,
+  type EnrolmentAuthorityOptions,
+  type EnrolmentBinding,
+  type SiteSessionContext,
+  type StepUpProof,
+} from './authority.js';
+export {
+  NETWORK_SNAPSHOT_MAX_AGE_DAYS,
+  PROBE_ID_PATTERN,
+  classifySoftSignals,
+  evaluateDisplacementProbe,
+  ipInCidr,
+  isProbeId,
+  resolveCoarseNetwork,
+  resolveTrustedClientIp,
+  type CoarseNetwork,
+  type NetworkLookupPort,
+  type NetworkSignalsMode,
+  type TrustedClientIpResult,
+  type VerifiedObservation,
+} from './anomaly.js';
+export {
+  decodePublicKey,
+  effectiveHardExpiresAt,
+  isBoundedClientMeta,
+  isoAddMs,
+  isoMin,
+  publicKeyObject,
+  rawPublicKeyBase64,
+  rawPublicKeyBytes,
+  signEnrolmentPayload,
+  verifyEnrolmentPayload,
+} from './signing.js';
 export {
   ENROLMENT_MAX_INSTANCES_PER_RECORD,
   ENROLMENT_USAGES,

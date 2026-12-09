@@ -8,6 +8,13 @@ import {
 } from './store-schema.js';
 import {
   EnrolmentSchemaError,
+  type CeremonyRecord,
+  type EnrolmentFieldPatch,
+  type NewCeremonyRecord,
+  type RevokeRecordResult,
+  type TenantBootstrapInput,
+  type TenantBootstrapResult,
+  type TenantPolicy,
   type AllowRuleInput,
   type BlacklistInput,
   type EnrolmentSqlAdapter,
@@ -160,7 +167,8 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       }
       const byTuple = await tx.all(
         `SELECT enrolment_ref FROM ${this.table('enrolments')}
-         WHERE mesh_id = ? AND tenant_id = ? AND user_id = ? AND node_id = ?`,
+         WHERE mesh_id = ? AND tenant_id = ? AND user_id = ? AND node_id = ?
+           AND status <> 'revoked'`,
         [record.meshId, record.tenantId, record.userId, record.nodeId],
       );
       if (byTuple.length > 0) {
@@ -276,7 +284,9 @@ class EnrolmentStoreImpl implements EnrolmentStore {
     if (rows.length === 0) {
       return null;
     }
-    return this.mapEnrolment(rows[0]);
+    // Prefer the live (non-revoked) record when a revoked predecessor exists.
+    const row = rows.find((entry) => String(entry.status) !== 'revoked') ?? rows[0];
+    return this.mapEnrolment(row);
   }
 
   private async mapEnrolment(row: Record<string, unknown>): Promise<EnrolmentRecord> {
@@ -1016,6 +1026,375 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       firstEnrolledAt: String(rows[0].first_enrolled_at),
       writeReviewAt: String(rows[0].write_review_at),
     };
+  }
+
+  // -- ceremonies (clauses 9-12) ----------------------------------------------
+
+  private mapCeremony(row: Record<string, unknown>): CeremonyRecord {
+    return {
+      ceremonyRef: String(row.ceremony_ref),
+      meshId: String(row.mesh_id),
+      endpoint: String(row.endpoint),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      nodeId: String(row.node_id),
+      publicKey: String(row.public_key),
+      fingerprint: String(row.fingerprint),
+      deviceName: String(row.device_name),
+      clientMeta: parseJson(row.client_meta),
+      requestedUsages: parseJson<string[]>(row.requested_usages) ?? [],
+      workspaceScope: String(row.workspace_scope),
+      instances: parseJson<CeremonyRecord['instances']>(row.instances) ?? [],
+      codeHash: String(row.code_hash),
+      createdAt: String(row.created_at),
+      expiresAt: String(row.expires_at),
+      pollNonce: String(row.poll_nonce),
+      asn: text(row.asn),
+      country: text(row.country),
+      wrongAttempts: number(row.wrong_attempts),
+      status: String(row.status) as CeremonyRecord['status'],
+      approvedEnrolmentRef: text(row.approved_enrolment_ref),
+    };
+  }
+
+  async insertCeremony(record: NewCeremonyRecord) {
+    try {
+      await this.run(
+        `INSERT INTO ${this.table('ceremonies')} (
+           ceremony_ref, mesh_id, endpoint, tenant_id, user_id, node_id,
+           public_key, fingerprint, device_name, client_meta, requested_usages,
+           workspace_scope, instances, code_hash, created_at, expires_at,
+           poll_nonce, status, asn, country
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          record.ceremonyRef, record.meshId, record.endpoint, record.tenantId,
+          record.userId, record.nodeId, record.publicKey, record.fingerprint,
+          record.deviceName, jsonText(record.clientMeta),
+          jsonText(record.requestedUsages), record.workspaceScope,
+          jsonText(record.instances), record.codeHash, record.createdAt,
+          record.expiresAt, record.pollNonce, 'pending',
+          record.asn ?? null, record.country ?? null,
+        ],
+      );
+      return { ok: true as const };
+    } catch (error) {
+      if (this.adapter.isUniqueViolation(error)) {
+        return { ok: false as const, code: 'duplicate-ref' as const };
+      }
+      throw error;
+    }
+  }
+
+  async findCeremony(ceremonyRef: string): Promise<CeremonyRecord | null> {
+    const rows = await this.all(
+      `SELECT * FROM ${this.table('ceremonies')} WHERE ceremony_ref = ?`,
+      [ceremonyRef],
+    );
+    return rows.length === 0 ? null : this.mapCeremony(rows[0]);
+  }
+
+  async countPendingCeremonies(scope: {
+    readonly nowIso: string;
+    readonly meshId?: string;
+    readonly publicKey?: string;
+    readonly userId?: string;
+  }): Promise<number> {
+    const clauses = [`status = 'pending'`, 'expires_at > ?'];
+    const params: unknown[] = [scope.nowIso];
+    if (scope.meshId !== undefined) { clauses.push('mesh_id = ?'); params.push(scope.meshId); }
+    if (scope.publicKey !== undefined) { clauses.push('public_key = ?'); params.push(scope.publicKey); }
+    if (scope.userId !== undefined) { clauses.push('user_id = ?'); params.push(scope.userId); }
+    const rows = await this.all(
+      `SELECT COUNT(*) AS total FROM ${this.table('ceremonies')} WHERE ${clauses.join(' AND ')}`,
+      params,
+    );
+    return number(rows[0]?.total);
+  }
+
+  async sweepExpiredCeremonies(nowIso: string): Promise<number> {
+    const swept = await this.run(
+      `DELETE FROM ${this.table('ceremonies')}
+       WHERE expires_at <= ? AND status <> 'approved'`,
+      [nowIso],
+    );
+    const approved = await this.run(
+      `DELETE FROM ${this.table('ceremonies')}
+       WHERE expires_at <= ? AND status = 'approved'`,
+      [nowIso],
+    );
+    return swept.changes + approved.changes;
+  }
+
+  async recordCeremonyWrongAttempt(ceremonyRef: string): Promise<number> {
+    await this.run(
+      `UPDATE ${this.table('ceremonies')} SET wrong_attempts = wrong_attempts + 1
+       WHERE ceremony_ref = ?`,
+      [ceremonyRef],
+    );
+    const rows = await this.all(
+      `SELECT wrong_attempts FROM ${this.table('ceremonies')} WHERE ceremony_ref = ?`,
+      [ceremonyRef],
+    );
+    return rows.length === 0 ? 0 : number(rows[0].wrong_attempts);
+  }
+
+  async setCeremonyPollNonce(ceremonyRef: string, pollNonce: string): Promise<void> {
+    await this.run(
+      `UPDATE ${this.table('ceremonies')} SET poll_nonce = ? WHERE ceremony_ref = ?`,
+      [pollNonce, ceremonyRef],
+    );
+  }
+
+  async markCeremonyApproved(ceremonyRef: string, enrolmentRef: string): Promise<void> {
+    await this.run(
+      `UPDATE ${this.table('ceremonies')}
+       SET status = 'approved', approved_enrolment_ref = ?, asn = NULL, country = NULL
+       WHERE ceremony_ref = ?`,
+      [enrolmentRef, ceremonyRef],
+    );
+  }
+
+  async markCeremonyDenied(ceremonyRef: string): Promise<void> {
+    await this.run(
+      `UPDATE ${this.table('ceremonies')}
+       SET status = 'denied', asn = NULL, country = NULL
+       WHERE ceremony_ref = ?`,
+      [ceremonyRef],
+    );
+  }
+
+  async deleteCeremony(ceremonyRef: string): Promise<void> {
+    await this.run(
+      `DELETE FROM ${this.table('ceremonies')} WHERE ceremony_ref = ?`,
+      [ceremonyRef],
+    );
+  }
+
+  // -- record mutation (clauses 17-18, 25-27) ----------------------------------
+
+  async updateEnrolmentFields(enrolmentRef: string, patch: EnrolmentFieldPatch): Promise<boolean> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: unknown): void => { sets.push(`${column} = ?`); params.push(value); };
+    if (patch.status !== undefined) add('status', patch.status);
+    if (patch.stepUpRequired !== undefined) add('step_up_required', patch.stepUpRequired ? 1 : 0);
+    if (patch.stepUpChallengeId !== undefined) add('step_up_challenge_id', patch.stepUpChallengeId);
+    if (patch.stepUpSetAt !== undefined) add('step_up_set_at', patch.stepUpSetAt);
+    if (patch.stepUpSnapshot !== undefined) {
+      add('step_up_snapshot', patch.stepUpSnapshot === null ? null : jsonText(patch.stepUpSnapshot));
+    }
+    if (patch.anomalyAction !== undefined) add('anomaly_action', patch.anomalyAction);
+    if (patch.anomalySignalCodes !== undefined) {
+      add('anomaly_signal_codes', patch.anomalySignalCodes === null ? null : jsonText(patch.anomalySignalCodes));
+    }
+    if (patch.anomalyLastEvaluatedAt !== undefined) add('anomaly_last_evaluated_at', patch.anomalyLastEvaluatedAt);
+    if (patch.lastRefreshedAt !== undefined) add('last_refreshed_at', patch.lastRefreshedAt);
+    if (patch.refreshExpiresAt !== undefined) add('refresh_expires_at', patch.refreshExpiresAt);
+    if (patch.linkAuthExpiresAt !== undefined) add('link_auth_expires_at', patch.linkAuthExpiresAt);
+    if (patch.hardExpiresAt !== undefined) add('hard_expires_at', patch.hardExpiresAt);
+    if (patch.revokedAt !== undefined) add('revoked_at', patch.revokedAt);
+    if (patch.revokedBy !== undefined) add('revoked_by', patch.revokedBy);
+    if (sets.length === 0) {
+      return (await this.findEnrolment(enrolmentRef)) !== null;
+    }
+    params.push(enrolmentRef);
+    const result = await this.run(
+      `UPDATE ${this.table('enrolments')} SET ${sets.join(', ')} WHERE enrolment_ref = ?`,
+      params,
+    );
+    return result.changes > 0;
+  }
+
+  private async revokeRecordInside(
+    tx: EnrolmentSqlSession,
+    enrolmentRef: string,
+    revokedAt: string,
+    revokedBy: string,
+    blacklistReason: string | null,
+  ): Promise<RevokeRecordResult> {
+    if (!(await this.lockEnrolmentRow(tx, enrolmentRef))) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    const rows = await tx.all(
+      `SELECT * FROM ${this.table('enrolments')} WHERE enrolment_ref = ?`,
+      [enrolmentRef],
+    );
+    if (rows.length === 0) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (String(rows[0].status) === 'revoked') {
+      return { ok: false, code: 'already-revoked' };
+    }
+    await tx.run(
+      `UPDATE ${this.table('enrolments')}
+       SET status = 'revoked', revoked_at = ?, revoked_by = ?,
+           step_up_required = 0, step_up_challenge_id = NULL, step_up_set_at = NULL,
+           step_up_snapshot = NULL
+       WHERE enrolment_ref = ?`,
+      [revokedAt, revokedBy, enrolmentRef],
+    );
+    await tx.run(
+      `UPDATE ${this.table('enrolment_instances')}
+       SET status = 'revoked', revoked_at = ?, revoked_by = ?
+       WHERE enrolment_ref = ? AND status <> 'revoked'`,
+      [revokedAt, revokedBy, enrolmentRef],
+    );
+    if (blacklistReason !== null) {
+      await tx.run(
+        `INSERT INTO ${this.table('revoked_public_keys')} (
+           public_key, fingerprint, revoked_at, reason
+         ) VALUES (?,?,?,?)
+         ON CONFLICT(public_key) DO NOTHING`,
+        [String(rows[0].public_key), String(rows[0].fingerprint), revokedAt, blacklistReason],
+      );
+    }
+    await tx.run(
+      `DELETE FROM ${this.table('habit_networks')} WHERE enrolment_ref = ?`,
+      [enrolmentRef],
+    );
+    await tx.run(
+      `DELETE FROM ${this.table('habit_fingerprints')} WHERE enrolment_ref = ?`,
+      [enrolmentRef],
+    );
+    await tx.run(
+      `DELETE FROM ${this.table('habit_last_observed')} WHERE enrolment_ref = ?`,
+      [enrolmentRef],
+    );
+    await this.ensureRevisionRow(tx, String(rows[0].mesh_id), String(rows[0].tenant_id));
+    await this.advanceRevisionInside(tx, String(rows[0].mesh_id), String(rows[0].tenant_id));
+    const record = await new EnrolmentStoreImpl(this.adapter, this.options, tx).mapEnrolment(rows[0]);
+    return { ok: true, record: { ...record, status: 'revoked', revokedAt, revokedBy: revokedBy as EnrolmentRecord['revokedBy'], stepUpRequired: false } };
+  }
+
+  async revokeEnrolmentRecord(enrolmentRef: string, input: { readonly revokedAt: string; readonly revokedBy: string; readonly reason: string }) {
+    return this.adapter.withTransaction((tx) =>
+      this.revokeRecordInside(tx, enrolmentRef, input.revokedAt, input.revokedBy, input.reason));
+  }
+
+  async supersedeEnrolmentRecord(enrolmentRef: string, input: { readonly revokedAt: string; readonly revokedBy: string }) {
+    return this.adapter.withTransaction((tx) =>
+      this.revokeRecordInside(tx, enrolmentRef, input.revokedAt, input.revokedBy, null));
+  }
+
+  async listEnrolmentsForUser(meshId: string, tenantId: string, userId: string): Promise<EnrolmentRecord[]> {
+    const rows = await this.all(
+      `SELECT * FROM ${this.table('enrolments')}
+       WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?
+       ORDER BY approved_at, enrolment_ref`,
+      [meshId, tenantId, userId],
+    );
+    const records: EnrolmentRecord[] = [];
+    for (const row of rows) {
+      records.push(await this.mapEnrolment(row));
+    }
+    return records;
+  }
+
+  async listNonRevokedEnrolments(): Promise<EnrolmentRecord[]> {
+    const rows = await this.all(
+      `SELECT * FROM ${this.table('enrolments')}
+       WHERE status <> 'revoked' ORDER BY approved_at, enrolment_ref`,
+    );
+    const records: EnrolmentRecord[] = [];
+    for (const row of rows) {
+      records.push(await this.mapEnrolment(row));
+    }
+    return records;
+  }
+
+  async markExpiryWarningFired(enrolmentRef: string, thresholdDays: number, firedAt: string): Promise<boolean> {
+    const inserted = await this.run(
+      `INSERT INTO ${this.table('expiry_warnings')} (enrolment_ref, threshold_days, fired_at)
+       VALUES (?,?,?)
+       ON CONFLICT(enrolment_ref, threshold_days) DO NOTHING`,
+      [enrolmentRef, thresholdDays, firedAt],
+    );
+    return inserted.changes > 0;
+  }
+
+  // -- tenant bootstrap and policy (clauses 1, 13-16) --------------------------
+
+  async bootstrapTenant(input: TenantBootstrapInput): Promise<TenantBootstrapResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      const inserted = await tx.run(
+        `INSERT INTO ${this.table('tenants')} (mesh_id, tenant_id, created_at, created_by_subject)
+         VALUES (?,?,?,?)
+         ON CONFLICT(mesh_id, tenant_id) DO NOTHING`,
+        [input.meshId, input.tenantId, input.nowIso, input.subjectUserId],
+      );
+      if (inserted.changes === 0) {
+        return { created: false };
+      }
+      await tx.run(
+        `INSERT INTO ${this.table('tenant_members')} (mesh_id, tenant_id, user_id, role, created_at)
+         VALUES (?,?,?,'tenant-admin',?)`,
+        [input.meshId, input.tenantId, input.subjectUserId, input.nowIso],
+      );
+      await tx.run(
+        `INSERT INTO ${this.table('workspaces')} (mesh_id, tenant_id, workspace_id, user_id, kind, created_at)
+         VALUES (?,?,?,?,?,?)`,
+        [input.meshId, input.tenantId, input.personalWorkspaceId, input.subjectUserId, 'personal', input.nowIso],
+      );
+      await tx.run(
+        `INSERT INTO ${this.table('tenant_policies')} (
+           mesh_id, tenant_id, usages_enabled, max_nodes_per_user, created_at, updated_at
+         ) VALUES (?,?,?,?,?,?)`,
+        [
+          input.meshId, input.tenantId,
+          jsonText(input.usagesEnabled ?? ['sessions.observe', 'sessions.operate', 'artifacts.publish']),
+          input.maxNodesPerUser ?? 10, input.nowIso, input.nowIso,
+        ],
+      );
+      return { created: true };
+    });
+  }
+
+  async hasTenant(meshId: string, tenantId: string): Promise<boolean> {
+    const rows = await this.all(
+      `SELECT 1 AS found FROM ${this.table('tenants')} WHERE mesh_id = ? AND tenant_id = ?`,
+      [meshId, tenantId],
+    );
+    return rows.length > 0;
+  }
+
+  async findTenantMemberRole(meshId: string, tenantId: string, userId: string): Promise<string | null> {
+    const rows = await this.all(
+      `SELECT role FROM ${this.table('tenant_members')}
+       WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?`,
+      [meshId, tenantId, userId],
+    );
+    return rows.length === 0 ? null : String(rows[0].role);
+  }
+
+  async readTenantPolicy(meshId: string, tenantId: string): Promise<TenantPolicy | null> {
+    const rows = await this.all(
+      `SELECT usages_enabled, max_nodes_per_user FROM ${this.table('tenant_policies')}
+       WHERE mesh_id = ? AND tenant_id = ?`,
+      [meshId, tenantId],
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    return {
+      usagesEnabled: parseJson<string[]>(rows[0].usages_enabled) ?? [],
+      maxNodesPerUser: number(rows[0].max_nodes_per_user),
+    };
+  }
+
+  async setTenantUsageEnabled(meshId: string, tenantId: string, usage: string, enabled: boolean, nowIso: string): Promise<void> {
+    const policy = await this.readTenantPolicy(meshId, tenantId);
+    const current = new Set(policy?.usagesEnabled ?? []);
+    if (enabled) {
+      current.add(usage);
+    } else {
+      current.delete(usage);
+    }
+    await this.run(
+      `UPDATE ${this.table('tenant_policies')}
+       SET usages_enabled = ?, updated_at = ?
+       WHERE mesh_id = ? AND tenant_id = ?`,
+      [jsonText([...current]), nowIso, meshId, tenantId],
+    );
   }
 }
 

@@ -8,7 +8,7 @@ export interface EnrolmentMigration {
   readonly sql: string;
 }
 
-export const ENROLMENT_SCHEMA_VERSION = 2;
+export const ENROLMENT_SCHEMA_VERSION = 3;
 
 export const ENROLMENT_TABLE_PREFIX = 'cme_';
 
@@ -145,7 +145,80 @@ CREATE TABLE IF NOT EXISTS cme_review_clock (
 );
 `;
 
+const V3_SQL = `
+DROP INDEX IF EXISTS cme_enrolments_tuple_uidx;
+CREATE UNIQUE INDEX IF NOT EXISTS cme_enrolments_tuple_uidx
+  ON cme_enrolments (mesh_id, tenant_id, user_id, node_id)
+  WHERE status <> 'revoked';
+CREATE TABLE IF NOT EXISTS cme_ceremonies (
+  ceremony_ref TEXT PRIMARY KEY,
+  mesh_id TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  device_name TEXT NOT NULL,
+  client_meta TEXT NOT NULL,
+  requested_usages TEXT NOT NULL,
+  workspace_scope TEXT NOT NULL,
+  instances TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  wrong_attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  poll_nonce TEXT NOT NULL,
+  status TEXT NOT NULL,
+  approved_enrolment_ref TEXT,
+  asn TEXT,
+  country TEXT
+);
+CREATE INDEX IF NOT EXISTS cme_ceremonies_pending_idx
+  ON cme_ceremonies (mesh_id, public_key, user_id, status, expires_at);
+CREATE TABLE IF NOT EXISTS cme_expiry_warnings (
+  enrolment_ref TEXT NOT NULL,
+  threshold_days INTEGER NOT NULL,
+  fired_at TEXT NOT NULL,
+  PRIMARY KEY (enrolment_ref, threshold_days)
+);
+CREATE TABLE IF NOT EXISTS cme_tenants (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  created_by_subject TEXT NOT NULL,
+  PRIMARY KEY (mesh_id, tenant_id)
+);
+CREATE TABLE IF NOT EXISTS cme_tenant_members (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (mesh_id, tenant_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS cme_workspaces (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (mesh_id, tenant_id, workspace_id)
+);
+CREATE TABLE IF NOT EXISTS cme_tenant_policies (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  usages_enabled TEXT NOT NULL,
+  max_nodes_per_user INTEGER NOT NULL DEFAULT 10,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (mesh_id, tenant_id)
+);
+`;
+
 export const ENROLMENT_MIGRATIONS: readonly EnrolmentMigration[] = [
   { version: 1, sql: V1_SQL },
   { version: 2, sql: V2_SQL },
+  { version: 3, sql: V3_SQL },
 ];
