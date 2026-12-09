@@ -411,6 +411,54 @@ describe('provider-shaped error mapper (unit)', () => {
     }
   });
 
+  // Round-2 NEW-5: the mesh no-route error carries the full per-transport
+  // diagnostic list; a rate-limited entry must map to 429 whether it rides
+  // the singular `diagnostic` or the `diagnostics` array alone, and it must
+  // win over any reauth-required entry behind it in the mesh rank order.
+  it('maps an array-only rate-limited diagnostic to 429 with Retry-After', () => {
+    const error = {
+      name: 'RoutePlanError', code: 'no-route',
+      diagnostics: [{
+        code: 'rate-limited', transportProviderId: 'cloud-code',
+        message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
+        retryAfterMs: 30_000, retryAfter: 30,
+      }],
+    };
+    const a = toProviderShapedError('anthropic-messages', error, 'known-model');
+    expect(a.status).toBe(429);
+    expect(a.headers?.['Retry-After']).toBe('30');
+    const o = toProviderShapedError('openai-chat-completions', error, 'known-model');
+    expect(o.status).toBe(429);
+    expect((o.body as { error: { type: string; code: string } }).error.code)
+      .toBe('rate_limit_exceeded');
+  });
+
+  it('keeps the mesh rank order: rate-limited ahead of reauth-required in the diagnostics array', () => {
+    const error = {
+      name: 'RoutePlanError', code: 'no-route',
+      diagnostic: {
+        code: 'rate-limited', transportProviderId: 'cloud-code',
+        message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
+        retryAfterMs: 30_000, retryAfter: 30,
+      },
+      diagnostics: [
+        {
+          code: 'rate-limited', transportProviderId: 'cloud-code',
+          message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
+          retryAfterMs: 30_000, retryAfter: 30,
+        },
+        {
+          code: 'reauth-required', transportProviderId: 'codex',
+          message: 'codex authentication must be renewed; reauthenticate the codex account to restore routing',
+        },
+      ],
+    };
+    const mapped = toProviderShapedError('anthropic-messages', error, 'known-model');
+    expect(mapped.status).toBe(429);
+    expect(mapped.headers?.['Retry-After']).toBe('30');
+    expect(mapped.headers?.['X-Sentropic-Route-Action']).toBeUndefined();
+  });
+
   it('should surface the mesh diagnostic message in the enrollment-action 503 body', () => {
     const error = {
       name: 'RoutePlanError', code: 'no-route',

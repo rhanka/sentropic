@@ -442,9 +442,16 @@ export const toProviderShapedError = (
       };
       diagnostics?: readonly {
         code?: string; transportProviderId?: string; message?: unknown;
+        retryAfterMs?: unknown; retryAfter?: unknown;
       }[]; })
     : undefined;
   const diagnostic = record?.diagnostic;
+  // The primary diagnostic falls back to the mesh-ranked array head, so a
+  // rate-limited entry maps to 429 on either wire shape — never a generic
+  // 503. The enrollment-action branch keeps reading the singular field: a
+  // reauth-required entry is only paged when the mesh marks it primary;
+  // array-only entries stay per-transport body lines in the no-route 503.
+  const primaryDiagnostic = diagnostic ?? record?.diagnostics?.[0];
   if (diagnostic?.code === 'reenrollment-required' || diagnostic?.code === 'reauth-required') {
     const transport = diagnostic.transportProviderId ?? 'provider';
     const action = diagnostic.code === 'reenrollment-required' ? 're-enroll' : 'reauthenticate';
@@ -465,16 +472,16 @@ export const toProviderShapedError = (
   // mesh-authored message (transport + retry hint) wins; the fallback stays
   // the frozen upstream-rate-limited wording. Non-finite or non-positive
   // delay fields are ignored, leaving a bare 429 with no Retry-After.
-  if (diagnostic?.code === 'rate-limited') {
-    const message = typeof diagnostic.message === 'string' && diagnostic.message
-      ? diagnostic.message
+  if (primaryDiagnostic?.code === 'rate-limited') {
+    const message = typeof primaryDiagnostic.message === 'string' && primaryDiagnostic.message
+      ? primaryDiagnostic.message
       : 'rate limit exceeded';
-    const wireRetryAfter = typeof diagnostic.retryAfter === 'number'
-      && Number.isFinite(diagnostic.retryAfter) && diagnostic.retryAfter > 0
-      ? diagnostic.retryAfter : undefined;
-    const msRetryAfter = typeof diagnostic.retryAfterMs === 'number'
-      && Number.isFinite(diagnostic.retryAfterMs) && diagnostic.retryAfterMs > 0
-      ? diagnostic.retryAfterMs / 1_000 : undefined;
+    const wireRetryAfter = typeof primaryDiagnostic.retryAfter === 'number'
+      && Number.isFinite(primaryDiagnostic.retryAfter) && primaryDiagnostic.retryAfter > 0
+      ? primaryDiagnostic.retryAfter : undefined;
+    const msRetryAfter = typeof primaryDiagnostic.retryAfterMs === 'number'
+      && Number.isFinite(primaryDiagnostic.retryAfterMs) && primaryDiagnostic.retryAfterMs > 0
+      ? primaryDiagnostic.retryAfterMs / 1_000 : undefined;
     const retry = retryAfterHeader(wireRetryAfter ?? msRetryAfter);
     return wire === 'anthropic-messages'
       ? anthropicError(429, 'rate_limit_error', message, retry)
