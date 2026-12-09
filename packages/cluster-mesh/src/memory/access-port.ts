@@ -1030,18 +1030,47 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       if (units.length === 0) return drained;
       for (const unit of units) {
         validateDrainUnit(unit);
+        // A1: continuing exclusive ownership is verified before every
+        // delivery; a long delivery that outlives its lease fails closed
+        // here instead of acknowledging under a foreign owner.
+        if (!(await verifyLeaseOwnership())) {
+          throw new MemoryStorePermanentError('drain lease ownership lost during delivery');
+        }
         // At-least-once: the unit's durable identity makes remote application idempotent.
         await options.drainUnit(unit);
+        // The acknowledgement RENEWs the lease and is fenced by both the
+        // observed watermark version and the observed lease version (A1):
+        // a stalled former owner's late ack rolls back against the takeover
+        // owner's lease version and never advances the watermark twice.
         await serialized(() => commitLocally({
           idempotencyKey: `drain:${options.storeId}:${options.fenceId}:${unit.causalSeq}`,
-          updates: [{
-            key: drainWatermarkKey(options.storeId, options.fenceId),
-            version: watermarkVersion + 1,
-            value: { format: 'utf8', data: String(unit.causalSeq) },
-          }],
+          updates: [
+            {
+              key: drainWatermarkKey(options.storeId, options.fenceId),
+              version: watermarkVersion + 1,
+              value: { format: 'utf8', data: String(unit.causalSeq) },
+            },
+            {
+              key: drainLeaseKey(options.storeId, options.fenceId),
+              version: leaseVersion + 1,
+              value: {
+                format: 'utf8',
+                data: canonJson({
+                  ownerId: bootId,
+                  leaseUntil: new Date(Date.parse(clock()) + drainLeaseMs).toISOString(),
+                }),
+              },
+            },
+          ],
+          guards: [
+            { kind: 'aggregate-version', key: drainWatermarkKey(options.storeId, options.fenceId), version: watermarkVersion },
+            { kind: 'aggregate-version', key: drainLeaseKey(options.storeId, options.fenceId), version: leaseVersion },
+          ],
         }));
         watermark = unit.causalSeq;
         watermarkVersion += 1;
+        leaseVersion += 1;
+        leaseUntil = new Date(Date.parse(clock()) + drainLeaseMs).toISOString();
         drained += 1;
         drainedSoFar += 1;
       }
@@ -1065,6 +1094,12 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
           await reloadPending();
           return 0;
         }
+        // B4/A2: ownership acquired — re-read the durable watermark and its
+        // version NOW. A port hydrated before a previous owner advanced the
+        // watermark must never redeliver acknowledged units or ack against a
+        // stale watermark version.
+        await rehydrateWatermark();
+        await reloadPending();
         let drained = await deliverPendingUnits();
         for (;;) {
           // Terminal reconciliation under the commit mutex: a unit committed
@@ -1075,11 +1110,34 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             if (fresh.length > 0) return false;
             await reloadPending();
             if (pending.length > 0) return false;
+            // A3: recovery completes only under continuing ownership — the
+            // healthy transition is never inferred from a refused or lost
+            // lease claim. Losing ownership here fails the pass closed.
+            if (!(await verifyLeaseOwnership())) {
+              throw new MemoryStorePermanentError('drain lease ownership lost at recovery completion');
+            }
             onQuiescent?.();
             return true;
           });
           if (quiescent) break;
           drained += await deliverPendingUnits();
+        }
+        // A1: release ownership on completion — the lease row persists as
+        // CAS history with ownerId null, so the next owner claims without
+        // waiting for the expiry clock.
+        if (leaseHeld) {
+          leaseClaimSeq += 1;
+          await serialized(() => commitLocally({
+            idempotencyKey: `drain-lease-release:${options.storeId}:${options.fenceId}:${bootId}:${leaseClaimSeq}`,
+            updates: [{
+              key: drainLeaseKey(options.storeId, options.fenceId),
+              version: leaseVersion + 1,
+              value: { format: 'utf8', data: canonJson({ ownerId: null, leaseUntil }) },
+            }],
+            guards: [{ kind: 'aggregate-version', key: drainLeaseKey(options.storeId, options.fenceId), version: leaseVersion }],
+          }));
+          leaseVersion += 1;
+          leaseHeld = false;
         }
         await reloadPending();
         return drained;
@@ -1098,6 +1156,13 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
           await hydrate();
         } catch (error) {
           throw classifyStoreError(error);
+        }
+        // B13/A8: durable conflict notifications survive restarts — flush
+        // any backlog a previous process left undelivered.
+        try {
+          await flushNotificationBacklog();
+        } catch {
+          // Best effort: the backlog remains durable for the next refresh.
         }
         let reachable = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1138,6 +1203,9 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
               });
             }
           });
+          // A3: a previously healthy port that lost the lease claim must not
+          // report healthy over an undrained backlog it did not drain.
+          if (state === 'healthy' && pending.length > 0) enterDegraded('remote_unreachable');
         } catch {
           // The remote application or the sequence contract failed: fail closed
           // into degraded, acknowledge nothing and keep the backlog pending.
@@ -1200,12 +1268,29 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       const recordKey = JSON.stringify([
         'memory-record-v1', 'session-front', citation.sessionId, citation.entryId, String(citation.ordinal),
       ]);
-      const recordValue = JSON.stringify({
+      let recordValue = canonJson({
         metamodelClass: input.metamodelClass,
         citation,
         payloadDigestSha256: input.payloadDigestSha256,
         contentRef: 'session-db',
       });
+      // Insert-or-confirm on the tuple-keyed anchor (B11): the first sealed
+      // anchor wins; a concurrent identical seal reuses its exact bytes
+      // (identical rewrite) instead of conflicting on a divergent caller
+      // payload-digest claim, and a divergent anchor citation is refused.
+      const existingAnchor = await options.store.readRecord(recordKey);
+      if (existingAnchor !== null) {
+        let anchorCitation: unknown;
+        try {
+          anchorCitation = (JSON.parse(existingAnchor.bytes.data) as { citation?: unknown }).citation;
+        } catch {
+          anchorCitation = undefined;
+        }
+        if (canonJson(anchorCitation ?? null) !== canonJson(citation)) {
+          throw new MemoryAccessInputError('session-front anchor for the tuple cites a divergent sealed entry');
+        }
+        recordValue = existingAnchor.bytes.data;
+      }
       const record: MemoryStoreRecord = {
         key: recordKey,
         bytes: { format: 'utf8', data: recordValue },
@@ -1226,7 +1311,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         trackAuthorityWitness: null,
         verifiedAuthority,
       };
-      const intentJson = JSON.stringify(intent);
+      const intentJson = canonJson(intent);
       const receipt = await commitLocally({
         records: [record],
         outboxUnits: [{
@@ -1295,6 +1380,14 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       const replayKey = writeReceiptKey(canonicalIntentHash);
       const replayRow = await options.store.readRecord(replayKey);
       if (replayRow !== null) {
+        // A replayed receipt never re-emits its notifications (they were
+        // delivered or durably backlogged at commit time); flush any
+        // undelivered durable backlog best-effort before returning.
+        try {
+          await flushNotificationBacklog();
+        } catch {
+          // Best effort: the backlog remains durable for the next flush.
+        }
         return JSON.parse(replayRow.bytes.data) as MemoryWriteReceipt;
       }
 
@@ -1324,26 +1417,24 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
           authority: { hasTrackControlRight },
         });
         const decisionByKey = new Map(guard.recordDecisions.map((decision) => [decision.key, decision]));
-        const refusedIdentities = new Set(guard.refusedConcurrentTemplates.map((entry) =>
-          JSON.stringify([
-            entry.templateRef.lineage, entry.templateRef.templateId,
-            entry.templateRef.templateVersion, entry.templateRef.templateDigestSha256,
-          ])));
-        const isRefusedTemplate = (envelope: DomainBlindRecordEnvelope): boolean => {
-          const ref = envelope.templateRef ?? null;
-          return ref !== null && refusedIdentities.has(JSON.stringify([
-            ref.lineage, ref.templateId, ref.templateVersion, ref.templateDigestSha256,
-          ]));
-        };
+        // Refused templates are matched by canonical record key (M2/A11): a
+        // ref-identity projection cannot distinguish registrations that
+        // share version and digest under distinct predecessor claims.
+        const refusedRecordKeys = new Set(guard.refusedConcurrentTemplates.map((entry) => entry.recordKey));
+        const isRefusedTemplate = (envelope: DomainBlindRecordEnvelope): boolean =>
+          refusedRecordKeys.has(recordKeyFor(envelope));
 
         const memoryRecords: MemoryStoreRecord[] = [];
         const updates: MemoryAggregateUpdate[] = [];
         const commitGuards: MemoryCommitGuard[] = [];
         const outboxDrafts: ScopedOutboxUnitDraft[] = [];
         const stagedProposalIds: string[] = [];
-        // Notifications are emitted only after successful commitment (N10):
-        // a rolled-back or retried attempt never notifies.
-        const bufferedAudits: MemoryAccessAuditEventInput[] = [];
+        const stagedProposals: { readonly key: string; readonly value: string }[] = [];
+        // Notifications persist atomically with the proposal commit and are
+        // delivered only after it succeeds (N10/B13/A8): a rolled-back or
+        // retried attempt never notifies, and a committed notification is
+        // never lost to a post-commit read failure or a sink outage.
+        const bufferedAudits: ConflictNotificationEvent[] = [];
         // The receipt reports the finalized transactional decision per record,
         // never the pre-batch guard view: refused template IDs cannot appear in
         // committedRecordIds, and head updates are conditioned on acceptance.
@@ -1374,7 +1465,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             const authoritativelyControlled = envelope.trackControlled
               || decision.markerPresent || decision.incumbentProtected;
             if (authoritativelyControlled) {
-              const markerValue = JSON.stringify({
+              const markerValue = canonJson({
                 recordId: envelope.recordId,
                 contentHash: envelope.payloadDigestSha256,
                 trackControlled: true,
@@ -1404,7 +1495,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
               trackAuthorityWitness: witness,
               verifiedAuthority,
             };
-            const intentJson = JSON.stringify(intent);
+            const intentJson = canonJson(intent);
             outboxDrafts.push({
               idempotencyKey: envelope.idempotencyKey,
               intentHash: sha256Digest(intentJson),
@@ -1421,7 +1512,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             // proposal's canonical stored key (never a colon join).
             const status = refusedTemplate ? 'refused_concurrent_template' : 'conflict_pending_track_control';
             const proposalKey = conflictProposalKey(envelope.recordId, envelope.idempotencyKey);
-            const proposalValue = JSON.stringify({
+            const proposalValue = canonJson({
               kind: 'memory-conflict-proposal-v1',
               status,
               resolutionAuthority: 'track',
