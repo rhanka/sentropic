@@ -447,6 +447,47 @@ describe('session binding at the hop', () => {
     })).toBeUndefined();
   });
 
+  it('R4-4: a malformed _meta carrier and a _meta-versus-header mismatch are refused before and independently of trust-root availability', async () => {
+    const vector = await loadVector();
+    const carrier = mandateCarrier('r44', ['memory:context:assemble']);
+    const wire = Buffer.from(canonicalizeMemoryJcs(carrier), 'utf8').toString('base64url');
+    // No trust root rides the state computation: whatever it classifies, it
+    // classifies before any verification could have run (R3-3) — and the
+    // `_meta` failure shapes join the header ones (R4-4).
+    const bare = (meta?: unknown, header?: SessionMandateHeaderV1) =>
+      mcpMandateVerificationState({ ...(meta === undefined ? {} : { meta }), header, now: NOW });
+    // A malformed `_meta` carrier: a present value that is not the signed
+    // bytes — an NFC-unstable string inside it — fails the structural read,
+    // refused with no trust root, never unverified.
+    const malformed = await bare({ [H2A_MANDATE_META_KEY]: { ...carrier, note: 'e\u0301' } });
+    expect(malformed.state).toBe('refused');
+    if (malformed.state === 'refused') expect(malformed.verification.code).toBe('INVALID_CARRIER');
+    // A `_meta` that names another mandate than the header: the structural
+    // read refuses the mismatch before the trust-root check, `INVALID_DIGEST`.
+    const other = mandateCarrier('r44-other', ['memory:context:assemble']);
+    const mismatch = await bare(
+      { [H2A_MANDATE_META_KEY]: other },
+      readSessionMandateHeader(new Headers({ [H2A_MANDATE_HEADER]: wire })),
+    );
+    expect(mismatch.state).toBe('refused');
+    if (mismatch.state === 'refused') expect(mismatch.verification.code).toBe('INVALID_DIGEST');
+    // The state partition (B2) holds for the `_meta` shapes too: only the
+    // structurally valid pair nobody verified stays unverified — malformed is
+    // refused, verifiable is unverified, and never the other way around.
+    const valid = await bare(
+      { [H2A_MANDATE_META_KEY]: carrier },
+      readSessionMandateHeader(new Headers({ [H2A_MANDATE_HEADER]: wire })),
+    );
+    expect(valid.state).toBe('unverified');
+    // Both refusals attach no binding: refusal and unverifiability differ as
+    // states, not as outcomes.
+    for (const mandateVerification of [malformed, mismatch, valid]) {
+      expect(buildSessionContextBinding({
+        call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification,
+      })).toBeUndefined();
+    }
+  });
+
   it('m1: malformed carriers and a missing identity fail closed: no carrier, no binding', async () => {
     const vector = await loadVector();
     // The MCP carrier is a closed record with exactly the two fields (SJ:874):
