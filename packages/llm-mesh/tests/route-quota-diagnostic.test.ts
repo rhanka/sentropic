@@ -1170,6 +1170,57 @@ describe('cloud-code transport retry-delay bounds', () => {
     }]);
   });
 
+  it.each([
+    ['306 nines', '9'.repeat(306)],
+    ['400 nines', '9'.repeat(400)],
+    ['309-digit integer', '1' + '0'.repeat(308)],
+  ])('clamps an IEEE-754 overflowing Retry-After (%s) to the 15-minute ceiling', async (_label, header) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 15 * 60 * 1_000,
+    }]);
+  });
+
+  it.each([
+    ['1.2.30'],
+    ['retry 1/1/2028'],
+    ['tue, 08 dec 2026 12:05:00 gmt'],
+  ])('rejects a non-HTTP-date Retry-After %s that V8 Date.parse would accept', async (header) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 403 }]);
+  });
+
+  it.each([
+    ['Tuesday, 08-Dec-26 12:05:00 GMT'],
+    ['Tue Dec  8 12:05:00 2026'],
+  ])('parses the RFC 9110 obsolete HTTP-date form %s as a future date', async (header) => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(quotaBody, { 'Retry-After': header }) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 5 * 60 * 1_000,
+    }]);
+  });
+
+  it('clamps an IEEE-754 overflowing RetryInfo retryDelay to the 15-minute ceiling', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    await runAdapter(quota403Fetch(JSON.stringify({
+      error: {
+        code: 403,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: `${'9'.repeat(400)}.5s`,
+        }],
+      },
+    })) as unknown as typeof fetch, acquisition);
+    expect(outcomes).toEqual([{
+      status: 'rate_limited', providerStatusCode: 403, retryAfterMs: 15 * 60 * 1_000,
+    }]);
+  });
+
   it('parses a future IMF-fixdate Retry-After as the delay from now', async () => {
     const { acquisition, outcomes } = createMockAcquisition();
     await runAdapter(
