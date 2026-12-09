@@ -24,11 +24,16 @@
  * memory dispatch (`authorizeMemoryDispatch`): they are admitted only on
  * the mesh-verified root pipeline, and the classic `/invoke` surface —
  * which carries no mesh verification — fails them closed with
- * `unverified_context` before any tool effect. The host
- * `connectorContext` hook projects a trusted `StpConnectorContext` for
- * admitted dispatches only (memory composition: the host owns binding,
- * tenant and secrets; the runner receives the projected context as its
- * fourth argument).
+ * `unverified_context` before any tool effect. A verified memory dispatch
+ * is also bounded by the mesh-verified scope grant (`scopeAuthority`):
+ * the host resolver may narrow the grant, never widen it — scopes the
+ * resolver supplies outside the verified grant fail closed with
+ * `unverified_scopes` before plan resolution, so caller-influenced or
+ * invented scopes can never compensate for a missing verified grant. The
+ * host `connectorContext` hook projects a trusted `StpConnectorContext`
+ * for admitted dispatches only (memory composition: the host owns
+ * binding, tenant and secrets; the runner receives the projected context
+ * as its fourth argument).
  * Per-request servers are required: a shared
  * server cannot bind per-request verified principals, so `stateful` mounts
  * are unsupported here (the platform host-owned mount keeps its own mode).
@@ -120,8 +125,11 @@ export interface McpNamespaceOptions {
  * host invocation guard. `claims` must be provenance-checked by the caller
  * (authoritative values only, never resolver defaults) and
  * `contextVerified` is the mesh-verified verdict memory dispatch requires
- * (frozen M4 literal-true rule). Reasons become stable wire error codes,
- * so they must be kebab-case plan codes (see `createRegistryPolicy`).
+ * (frozen M4 literal-true rule). `scopeAuthority` is the mesh-verified
+ * scope grant bounding memory dispatch: the resolved principal may carry
+ * only scopes from that grant — a verified memory dispatch without
+ * verified scope bounds fails closed. Reasons become stable wire error
+ * codes, so they must be kebab-case plan codes (see `createRegistryPolicy`).
  */
 export interface GuardedRunnerPolicy {
   authorize(input: {
@@ -129,6 +137,7 @@ export interface GuardedRunnerPolicy {
     principal: McpPrincipal;
     claims: string[];
     contextVerified: boolean;
+    scopeAuthority?: readonly string[];
   }): Promise<
     { allowed: true } | { allowed: false; reason: string; status?: 403 | 409 | 503 }
   >;
@@ -156,17 +165,32 @@ export interface GuardedRunnerOptions {
    * asserts no claim, so claim-gated tools fail closed.
    */
   claimAuthority?: { readonly sub: string; readonly tid: string | null };
+  /**
+   * Mesh-verified scope grant bounding memory dispatch (the root pipeline's
+   * authority, from the verified context): a memory dispatch is admitted
+   * only within these scopes — the host resolver may narrow the grant,
+   * never widen it. Omitted on chains that carry no memory verdict (the
+   * classic surface, direct stdio use); a verified memory dispatch
+   * without verified scope bounds fails closed with `unverified_scopes`.
+   */
+  scopeAuthority?: readonly string[];
 }
 
 /**
  * Compiled-plan policy over `authorizeDispatch` (unknown
  * tool/scope/claims). Memory tools go through `authorizeMemoryDispatch`,
  * which additionally requires the literal-true mesh-verified verdict —
- * the frozen M4 rule — before plan resolution.
+ * the frozen M4 rule — before plan resolution, and a verified memory
+ * dispatch is bounded by the mesh-verified scope grant: scopes the host
+ * resolver supplies outside the verified grant fail closed with
+ * `unverified_scopes` before plan resolution.
  */
 export function createRegistryPolicy(registry: CompiledMcpRegistry): GuardedRunnerPolicy {
   return {
-    authorize: async ({ tool, principal, claims, contextVerified }) => {
+    authorize: async ({ tool, principal, claims, contextVerified, scopeAuthority }) => {
+      if (isMemoryToolName(tool) && contextVerified === true && !withinVerifiedScopes(principal.scopes, scopeAuthority)) {
+        return { allowed: false as const, reason: 'unverified_scopes', status: 403 as const };
+      }
       const dispatchPrincipal = {
         sub: principal.sub,
         clientId: principal.clientId,
@@ -191,6 +215,21 @@ export function createRegistryPolicy(registry: CompiledMcpRegistry): GuardedRunn
   };
 }
 
+/**
+ * Memory dispatch is bounded by the mesh-verified scope grant: every
+ * scope the resolved principal carries must come from the verified
+ * context, so the host resolver may narrow the grant but never widen it.
+ * A verified memory dispatch without verified scope bounds fails closed.
+ */
+function withinVerifiedScopes(
+  scopes: readonly string[],
+  authority: readonly string[] | undefined,
+): boolean {
+  if (authority === undefined) return false;
+  const verified = new Set(authority);
+  return scopes.every((scope) => verified.has(scope));
+}
+
 /** Chain verified identity → context → plan policy → guard → runner; refusals stop before effects. */
 export function createGuardedRunner(options: GuardedRunnerOptions): BridgeRunner {
   return {
@@ -202,6 +241,7 @@ export function createGuardedRunner(options: GuardedRunnerOptions): BridgeRunner
           principal,
           claims: verifiedClaims(principal, options.claimAuthority),
           contextVerified: options.contextVerified === true,
+          scopeAuthority: options.scopeAuthority,
         });
         if (!policy.allowed) {
           return {
@@ -324,6 +364,7 @@ export async function createMcpNamespaceModule(
           policy,
           claimAuthority: { sub: verified.principal.principalId, tid: verified.workspace.workspaceId },
           contextVerified: true,
+          scopeAuthority: [...verified.scopes],
         });
         const server = new SdkServer(
           { name: '@sentropic/cluster-mesh/mcp', version: '0.18.0' },

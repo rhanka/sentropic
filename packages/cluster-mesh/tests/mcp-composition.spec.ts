@@ -920,6 +920,60 @@ describe('mesh mcp composition', () => {
     expect(projections()).toBe(0);
   });
 
+  it('refuses memory dispatch when the resolver widens scopes beyond the verified grant', async () => {
+    // The verified grant is strictly weaker than the memory tool requires
+    // (mcp:discover only). The resolver mints the full legitimate scope set
+    // and more anyway: resolver-supplied scopes are never authority for a
+    // verified memory dispatch, so the minted set cannot compensate for the
+    // missing verified grant.
+    const { app, effects, projections } = await memoryComposition({
+      context: verifiedContext({ scopes: ['mcp:discover'] }),
+      resolver: async (identity) => ({
+        sub: identity?.clientId ?? 'anonymous',
+        clientId: identity?.clientId ?? 'anonymous',
+        tid: identity?.tenantRef ?? null,
+        scopes: ['mcp:tools:invoke', 'sub', 'tid', 'admin:*'],
+      }),
+    });
+    const forged = { 'x-mcp-scopes': 'mcp:tools:invoke sub tid admin:*' };
+    await initializeMounted(app, forged);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }, forged),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'unverified_scopes' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('admits memory dispatch when the resolver only narrows the verified grant', async () => {
+    const { app, effects, projections } = await memoryComposition({
+      context: verifiedContext({ scopes: ['mcp:tools:invoke', 'mcp:discover'] }),
+      resolver: async (identity) => ({
+        sub: identity?.clientId ?? 'anonymous',
+        clientId: identity?.clientId ?? 'anonymous',
+        tid: identity?.tenantRef ?? null,
+        scopes: ['mcp:tools:invoke'],
+      }),
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: false } });
+    expect(effects()).toBe(1);
+    expect(projections()).toBe(1);
+  });
+
   it('refuses memory resource reads on the classic surface', async () => {
     const { app, effects, projections } = await memoryComposition();
     const response = await app.request('/mcp/resources/read', {
