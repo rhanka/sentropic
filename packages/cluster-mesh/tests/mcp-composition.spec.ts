@@ -10,8 +10,10 @@
  */
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
-import type { VerifiedInvocationContextPort } from '@sentropic/contracts';
+import type { VerifiedInvocationContext, VerifiedInvocationContextPort } from '@sentropic/contracts';
 import type { InvocationReceiptPort } from '@sentropic/events';
+import type { AppMcpProviderManifest } from '@sentropic/mcp-platform';
+import type { McpPrincipal } from '@sentropic/mcp-platform/hono';
 import { MEMORY_PROVIDER_MANIFEST } from '@sentropic/engram/mcp-memory';
 import {
   MEMORY_TOOL_NAMES,
@@ -21,7 +23,7 @@ import {
 import { computeManifestDigest } from '@sentropic/mcp-platform/tool-configuration';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { ClusterMeshModules } from '../src/modules/contracts.js';
-import { createMcpNamespaceModule } from '../src/compose/mcp.js';
+import { createMcpNamespaceModule, type McpNamespaceOptions } from '../src/compose/mcp.js';
 import { createEngramMemoryWireManifest } from '../src/integrations/mcp/memory.js';
 import { createMcpRegistry } from '../src/mcp/registry.js';
 
@@ -81,10 +83,10 @@ const LIMIT_SCHEMA = {
   additionalProperties: false,
 };
 
-async function compiledRegistry() {
+async function compiledRegistry(manifest: AppMcpProviderManifest = MANIFEST) {
   const facade = createMcpRegistry({ modules: kernelModules() });
   facade.register({
-    manifest: MANIFEST,
+    manifest,
     adapter: { appId: 'probe-app', connectorId: 'probe' },
     parameterSchema: { properties: {}, required: [] },
     handlers: {
@@ -101,7 +103,7 @@ async function compiledRegistry() {
   facade.select(['immo']);
   const compiled = await facade.compile({
     bindings: {},
-    compatibility: { immo: { manifestDigest: computeManifestDigest(MANIFEST) } },
+    compatibility: { immo: { manifestDigest: computeManifestDigest(manifest) } },
   });
   if (!compiled.ok) throw new Error('fixture must compile');
   return compiled.registry;
@@ -160,31 +162,44 @@ const verifiedContext = (options: {
   principalId?: string;
   workspaceId?: string;
   fail?: boolean;
-} = {}): VerifiedInvocationContextPort =>
-  ({
+  byInvocationId?: Record<string, { principalId: string; workspaceId: string }>;
+} = {}): VerifiedInvocationContextPort => {
+  const fixed = {
+    invocationId: 'inv-1',
+    correlationId: 'corr-1',
+    generationId: 'test-generation',
+    principal: {
+      principalId: options.principalId ?? 'user-1',
+      kind: 'human',
+      verifierId: 'test-verifier',
+    },
+    workspace: {
+      bindingId: 'b-1',
+      workspaceId: options.workspaceId ?? 'tenant-1',
+      revision: 'r-1',
+    },
+    scopes: [...(options.scopes ?? ['probe:use'])],
+    policyRevision: 'rev-1',
+    issuedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+  return {
     verify: async (input: unknown) => {
-      void input;
       if (options.fail === true) throw new Error('unverified-test');
+      if (options.byInvocationId === undefined) return fixed;
+      const invocationId = (input as { invocationId?: string }).invocationId;
+      const entry = invocationId === undefined ? undefined : options.byInvocationId[invocationId];
+      // Unknown invocation ids fail closed: no verified context is minted.
+      if (entry === undefined) throw new Error('unverified-test');
       return {
-        invocationId: 'inv-1',
-        correlationId: 'corr-1',
-        generationId: 'test-generation',
-        principal: {
-          principalId: options.principalId ?? 'user-1',
-          kind: 'human',
-          verifierId: 'test-verifier',
-        },
-        workspace: {
-          bindingId: 'b-1',
-          workspaceId: options.workspaceId ?? 'tenant-1',
-          revision: 'r-1',
-        },
-        scopes: [...(options.scopes ?? ['probe:use'])],
-        policyRevision: 'rev-1',
-        issuedAt: new Date(1_700_000_000_000).toISOString(),
+        ...fixed,
+        invocationId,
+        correlationId: `corr-${invocationId}`,
+        principal: { ...fixed.principal, principalId: entry.principalId },
+        workspace: { ...fixed.workspace, workspaceId: entry.workspaceId },
       };
     },
-  }) as unknown as VerifiedInvocationContextPort;
+  } as unknown as VerifiedInvocationContextPort;
+};
 
 const parseBody = async (response: Response): Promise<unknown> => {
   const contentType = response.headers.get('content-type') ?? '';
@@ -242,6 +257,95 @@ async function initializeMounted(app: Hono, headers: Record<string, string> = {}
   expect([200, 202]).toContain(notified.status);
 }
 
+/** Trusted-context projection from verified facts (test host authority). */
+const projectContext = ({
+  verified,
+  principal,
+}: {
+  verified: VerifiedInvocationContext;
+  principal: McpPrincipal;
+}): StpConnectorContext => {
+  const tenant = principal.tid ?? verified.workspace.workspaceId;
+  return {
+    requestId: verified.invocationId,
+    correlationId: verified.correlationId,
+    auditId: 'audit-composition',
+    principal: {
+      sub: principal.sub,
+      claims: { sub: principal.sub, tid: tenant },
+      scopes: [...principal.scopes],
+      tenantRef: tenant,
+      authTime: verified.issuedAt,
+    },
+    surface: 'stp',
+    session: { mcpSessionId: verified.invocationId },
+    tenantRef: tenant,
+    workspaceRef: verified.workspace.workspaceId,
+    connectorInstanceId: 'connector-memory',
+    consentRefs: [],
+    grantRefs: [],
+    getSecret: async () => {
+      throw new Error('no secret store is attached to this composition');
+    },
+    connectorConfig: {},
+    audit: { emit: async () => {} },
+    logger: undefined,
+  };
+};
+
+/** Default verified-passthrough resolver: preserves the authoritative identity. */
+const passthroughResolver: McpNamespaceOptions['contextResolver'] = async (identity) => ({
+  sub: identity?.clientId ?? 'anonymous',
+  clientId: identity?.clientId ?? 'anonymous',
+  tid: identity?.tenantRef ?? null,
+  scopes: [...(identity?.scopes ?? [])],
+});
+
+/**
+ * Memory composition fixture for the row 23 negative and isolation cases:
+ * counts runner effects and trusted-context projections per dispatch.
+ */
+async function memoryComposition(overrides: {
+  context?: VerifiedInvocationContextPort;
+  resolver?: McpNamespaceOptions['contextResolver'];
+  projection?: NonNullable<McpNamespaceOptions['connectorContext']>;
+  auth?: ReturnType<typeof auth>;
+} = {}) {
+  const manifest = createEngramMemoryWireManifest(MEMORY_PROVIDER_MANIFEST);
+  const seen: { tool: string; identity: unknown; connectorContext: StpConnectorContext | undefined }[] = [];
+  let effects = 0;
+  let projections = 0;
+  const module = await createMcpNamespaceModule(kernelModules(), {
+    registry: await memoryRegistry(),
+    tools: manifest.tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      schema: tool.inputSchema,
+    })),
+    runner: {
+      run: async (tool, _args, identity, connectorContext) => {
+        effects += 1;
+        seen.push({ tool, identity, connectorContext });
+        return { ok: true, output: { echoed: true }, auditId: 'composition-audit', redactionClass: 'high' };
+      },
+    },
+    auth: (overrides.auth ?? auth()) as never,
+    contextResolver: overrides.resolver ?? passthroughResolver,
+    connectorContext: async (input) => {
+      projections += 1;
+      return (overrides.projection ?? projectContext)(input);
+    },
+    invocation: { authorize: async () => ({ allowed: true as const }) },
+    createTransport: () => new WebStandardStreamableHTTPServerTransport(),
+    generationId: 'test-generation',
+  });
+  const app = new Hono().route(
+    '/mcp',
+    module.createRouter(ports(overrides.context ?? verifiedContext({ scopes: ['mcp:tools:invoke'] }))),
+  );
+  return { app, seen, effects: () => effects, projections: () => projections };
+}
+
 describe('mesh mcp composition', () => {
   it('compose/mcp mounts the root under the /mcp namespace and projects the sub and tid claims, the authoritative tenant and the connector context', async () => {
     const manifest = createEngramMemoryWireManifest(MEMORY_PROVIDER_MANIFEST);
@@ -261,40 +365,10 @@ describe('mesh mcp composition', () => {
         },
       },
       auth: auth() as never,
-      contextResolver: async (identity) => ({
-        sub: identity?.clientId ?? 'anonymous',
-        clientId: identity?.clientId ?? 'anonymous',
-        tid: identity?.tenantRef ?? null,
-        scopes: [...(identity?.scopes ?? [])],
-      }),
+      contextResolver: passthroughResolver,
       connectorContext: ({ verified, principal }) => {
         projected = { verified, principal };
-        const tenant = principal.tid ?? verified.workspace.workspaceId;
-        return {
-          requestId: verified.invocationId,
-          correlationId: verified.correlationId,
-          auditId: 'audit-composition',
-          principal: {
-            sub: principal.sub,
-            claims: { sub: principal.sub, tid: tenant },
-            scopes: [...principal.scopes],
-            tenantRef: tenant,
-            authTime: verified.issuedAt,
-          },
-          surface: 'stp',
-          session: { mcpSessionId: verified.invocationId },
-          tenantRef: tenant,
-          workspaceRef: verified.workspace.workspaceId,
-          connectorInstanceId: 'connector-memory',
-          consentRefs: [],
-          grantRefs: [],
-          getSecret: async () => {
-            throw new Error('no secret store is attached to this composition');
-          },
-          connectorConfig: {},
-          audit: { emit: async () => {} },
-          logger: undefined,
-        };
+        return projectContext({ verified, principal });
       },
       invocation: { authorize: async () => ({ allowed: true as const }) },
       createTransport: () => new WebStandardStreamableHTTPServerTransport(),
@@ -592,5 +666,250 @@ describe('mesh mcp composition', () => {
         generationId: 'test-generation',
       }),
     ).rejects.toThrow();
+  });
+
+  it('refuses memory tools on the classic /invoke surface without mesh verification', async () => {
+    // Even a fully scoped, claim-matching host principal cannot reach memory
+    // tools through /invoke: the classic surface carries no mesh-verified
+    // invocation context, so no trusted connector context can be projected.
+    const scopedAuth = {
+      ...auth(),
+      context: () => ({ sub: 'user-1', clientId: 'c-1', tid: 'tenant-1', scopes: ['mcp:tools:invoke'] }),
+    };
+    const { app, effects, projections } = await memoryComposition({ auth: scopedAuth });
+    const response = await app.request('/mcp/invoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        connectorId: 'mesh',
+        capabilityRef: 'engram_memory_search',
+        input: { query: 'probe', purpose_ref: 'purpose-composition' },
+      }),
+    });
+    expect(await response.json()).toMatchObject({ error: { code: 'unverified_context' } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('refuses memory dispatch when the resolver defaults sub instead of preserving the verified claim', async () => {
+    const { app, effects, projections } = await memoryComposition({
+      resolver: async (identity) => ({
+        sub: 'anonymous',
+        clientId: identity?.clientId ?? 'anonymous',
+        tid: identity?.tenantRef ?? null,
+        scopes: [...(identity?.scopes ?? [])],
+      }),
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'insufficient_claims' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('refuses memory dispatch when the resolved tenant differs from the verified workspace', async () => {
+    const { app, effects, projections } = await memoryComposition({
+      resolver: async (identity) => ({
+        sub: identity?.clientId ?? 'anonymous',
+        clientId: identity?.clientId ?? 'anonymous',
+        tid: 'tenant-forged',
+        scopes: [...(identity?.scopes ?? [])],
+      }),
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'insufficient_claims' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('never asserts plan claims the host resolver invented on /invoke', async () => {
+    const claimsRegistry = await compiledRegistry({
+      ...MANIFEST,
+      tools: [{ ...MANIFEST.tools[0]!, requiredClaims: ['sub', 'tid'] }],
+    });
+    let effects = 0;
+    const scopedAuth = {
+      ...auth(),
+      context: () => ({ sub: 'user-1', clientId: 'c-1', tid: 't-2', scopes: ['probe:use'] }),
+    };
+    const module = await createMcpNamespaceModule(kernelModules(), {
+      registry: claimsRegistry,
+      tools: [{ name: 'immo_search', description: 'Synthetic', schema: SCHEMA }],
+      runner: {
+        run: async () => {
+          effects += 1;
+          return { ok: true, output: {}, auditId: 'a', redactionClass: 'low' };
+        },
+      },
+      auth: scopedAuth as never,
+      contextResolver: passthroughResolver,
+      invocation: { authorize: async () => ({ allowed: true as const }) },
+      createTransport: () => new WebStandardStreamableHTTPServerTransport(),
+      generationId: 'test-generation',
+    });
+    const router = module.createRouter(ports(verifiedContext()));
+    const response = await router.request('/invoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectorId: 'mesh', capabilityRef: 'immo_search', input: {} }),
+    });
+    expect(await response.json()).toMatchObject({ error: { code: 'insufficient_claims' } });
+    expect(effects).toBe(0);
+  });
+
+  it('serves the SDK endpoint at /mcp only — the doubled /mcp/mcp route is gone', async () => {
+    const { app } = await memoryComposition();
+    const initialize = {
+      jsonrpc: '2.0' as const,
+      id: 'probe',
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '0' } },
+    };
+    const posted = await app.request('/mcp/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(initialize),
+    });
+    expect(posted.status).toBe(404);
+    const fetched = await app.request('/mcp/mcp', {
+      headers: { accept: 'application/json, text/event-stream' },
+    });
+    expect(fetched.status).toBe(404);
+  });
+
+  it('never dispatches legacy platform root envelopes through the verified root', async () => {
+    const { app, effects, projections } = await memoryComposition();
+    await initializeMounted(app);
+    const legacy = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'legacy-1',
+        method: 'tools/call',
+        params: {
+          connectorId: 'mesh',
+          capabilityRef: 'engram_memory_search',
+          input: { query: 'probe', purpose_ref: 'purpose-composition' },
+        },
+      }),
+    );
+    const body = legacy as { error?: unknown; result?: { isError?: boolean } };
+    expect(body.error !== undefined || body.result?.isError === true).toBe(true);
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('keeps independent connector contexts across concurrent verified requests', async () => {
+    const { app, seen, effects, projections } = await memoryComposition({
+      context: verifiedContext({
+        scopes: ['mcp:tools:invoke'],
+        byInvocationId: {
+          'inv-a': { principalId: 'user-a', workspaceId: 'tenant-a' },
+          'inv-b': { principalId: 'user-b', workspaceId: 'tenant-b' },
+        },
+      }),
+      projection: async (input) => {
+        // Stagger the projections so both requests are in flight together.
+        await new Promise((resolve) => setTimeout(resolve, input.principal.sub === 'user-a' ? 25 : 0));
+        return projectContext(input);
+      },
+    });
+    const header = (id: string) => ({ 'x-cluster-mesh-invocation-id': id });
+    await Promise.all([initializeMounted(app, header('inv-a')), initializeMounted(app, header('inv-b'))]);
+    const [callA, callB] = await Promise.all([
+      rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-a',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'a', purpose_ref: 'pa' } },
+      }, header('inv-a')),
+      rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-b',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'b', purpose_ref: 'pb' } },
+      }, header('inv-b')),
+    ]);
+    expect(((await parseBody(callA)) as { result?: { isError?: boolean } }).result?.isError).toBe(false);
+    expect(((await parseBody(callB)) as { result?: { isError?: boolean } }).result?.isError).toBe(false);
+    expect(effects()).toBe(2);
+    expect(projections()).toBe(2);
+    const bySub = new Map(seen.map((entry) => [entry.connectorContext?.principal.sub ?? '', entry]));
+    expect([...bySub.keys()].sort()).toEqual(['user-a', 'user-b']);
+    for (const [sub, entry] of bySub) {
+      const tenant = sub === 'user-a' ? 'tenant-a' : 'tenant-b';
+      const invocation = sub === 'user-a' ? 'inv-a' : 'inv-b';
+      expect(entry.identity).toMatchObject({ clientId: sub, tenantRef: tenant });
+      expect(entry.connectorContext).toMatchObject({
+        requestId: invocation,
+        tenantRef: tenant,
+        principal: { sub, claims: { sub, tid: tenant }, tenantRef: tenant },
+      });
+      expect(requireTrustedInvocationContext(entry.connectorContext)).toBe(entry.connectorContext);
+    }
+  });
+
+  it('refuses memory dispatch when verified scopes are insufficient and forged headers cannot compensate', async () => {
+    const { app, effects, projections } = await memoryComposition({
+      context: verifiedContext({ scopes: ['mcp:discover'] }),
+    });
+    const forged = {
+      'x-mcp-client-id': 'user-1',
+      'x-mcp-tenant-ref': 'tenant-9',
+      'x-mcp-scopes': 'mcp:tools:invoke sub tid admin:*',
+    };
+    await initializeMounted(app, forged);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }, forged),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'insufficient_scope' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('refuses memory resource reads on the classic surface', async () => {
+    const { app, effects, projections } = await memoryComposition();
+    const response = await app.request('/mcp/resources/read', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectorId: 'mesh', capabilityRef: 'engram_memory_search', input: {} }),
+    });
+    expect(await response.json()).toMatchObject({ error: { code: 'unsupported_operation' } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
+  });
+
+  it('prevents connector projection and runner execution when verification fails on the memory composition', async () => {
+    const { app, effects, projections } = await memoryComposition({
+      context: verifiedContext({ fail: true, scopes: ['mcp:tools:invoke'] }),
+    });
+    const response = await rpcMounted(app, {
+      jsonrpc: '2.0',
+      id: 'init-1',
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '0' } },
+    });
+    expect(response.status).toBe(401);
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(0);
   });
 });

@@ -7,20 +7,28 @@
  * name in the compiled registry), then serves the namespace root through
  * per-request verified servers (the module mounts at `/` under its
  * `/mcp` namespace, so the SDK endpoint answers at `/mcp` — not at the
- * doubled `/mcp/mcp` the old in-namespace `/mcp` route produced).
+ * doubled `/mcp/mcp` the old in-namespace `/mcp` route produced; the
+ * platform's root JSON-RPC endpoint is shadowed, so legacy intent
+ * envelopes never dispatch without the SDK flow and mesh verification).
  * B1: every root request is verified through the mesh
  * verified-invocation context port (401 when unverified); the per-request
  * runner chain uses the verified-derived identity only — client headers are
  * never authority (the bridge forwards the host mount identity only).
  * Authorization chains per call: verified identity → host `contextResolver`
  * → compiled-plan `policy` (`authorizeDispatch`) → host `invocation` guard
- * → host `runner`. A refusal stops before any tool effect. The classic
- * `/invoke` path routes through the same policy-guarded chain with the
- * host-verified principal. The plan policy projects the verified `sub`
- * and `tid` claims into the dispatch principal, and the host
- * `connectorContext` hook projects a trusted `StpConnectorContext` per
- * request (memory composition: the host owns binding, tenant and secrets;
- * the runner receives the projected context as its fourth argument).
+ * → host `runner`. A refusal stops before any tool effect. The plan policy
+ * asserts the `sub` and `tid` claims only when the resolved principal
+ * carries the authoritative values (mesh-verified principal and workspace
+ * on the root; host-verified principal on the classic surface) — resolver
+ * defaults never assert a claim. Memory tools route through the frozen
+ * memory dispatch (`authorizeMemoryDispatch`): they are admitted only on
+ * the mesh-verified root pipeline, and the classic `/invoke` surface —
+ * which carries no mesh verification — fails them closed with
+ * `unverified_context` before any tool effect. The host
+ * `connectorContext` hook projects a trusted `StpConnectorContext` for
+ * admitted dispatches only (memory composition: the host owns binding,
+ * tenant and secrets; the runner receives the projected context as its
+ * fourth argument).
  * Per-request servers are required: a shared
  * server cannot bind per-request verified principals, so `stateful` mounts
  * are unsupported here (the platform host-owned mount keeps its own mode).
@@ -33,7 +41,7 @@ import type {
   VerifiedInvocationContext,
   VerifiedInvocationContextPort,
 } from '@sentropic/contracts';
-import { authorizeDispatch } from '@sentropic/mcp-platform/transport/dispatch';
+import { authorizeDispatch, authorizeMemoryDispatch } from '@sentropic/mcp-platform/transport/dispatch';
 import type { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
 import type { ClusterMeshModules } from '../modules/contracts.js';
@@ -53,7 +61,7 @@ import type {
   McpInvocation,
   McpPrincipal,
 } from '@sentropic/mcp-platform/hono';
-import type { StpConnectorContext } from '@sentropic/mcp-platform/memory';
+import { isMemoryToolName, type StpConnectorContext } from '@sentropic/mcp-platform/memory';
 import type { AppToolResult } from '@sentropic/mcp-platform/transport/bridge';
 
 export interface McpInvocationGuard {
@@ -92,8 +100,10 @@ export interface McpNamespaceOptions {
    * Host projection of the trusted connector context for memory tools.
    * The host owns binding, tenant and secrets, so it projects the full
    * `StpConnectorContext` from the verified context and the resolved
-   * principal; omit the hook when no integration needs one. The runner
-   * receives the result as its fourth argument (undefined when absent).
+   * principal; omit the hook when no integration needs one. The hook runs
+   * only for dispatches the compiled-plan policy and the host invocation
+   * guard admitted, and the runner receives the result as its fourth
+   * argument (undefined when absent).
    */
   connectorContext?(
     input: { verified: VerifiedInvocationContext; principal: McpPrincipal },
@@ -107,11 +117,19 @@ export interface McpNamespaceOptions {
 
 /**
  * Compiled-plan policy hook: runs after principal resolution, before the
- * host invocation guard. Reasons become stable wire error codes, so they
- * must be kebab-case plan codes (see `createRegistryPolicy`).
+ * host invocation guard. `claims` must be provenance-checked by the caller
+ * (authoritative values only, never resolver defaults) and
+ * `contextVerified` is the mesh-verified verdict memory dispatch requires
+ * (frozen M4 literal-true rule). Reasons become stable wire error codes,
+ * so they must be kebab-case plan codes (see `createRegistryPolicy`).
  */
 export interface GuardedRunnerPolicy {
-  authorize(input: { tool: string; principal: McpPrincipal }): Promise<
+  authorize(input: {
+    tool: string;
+    principal: McpPrincipal;
+    claims: string[];
+    contextVerified: boolean;
+  }): Promise<
     { allowed: true } | { allowed: false; reason: string; status?: 403 | 409 | 503 }
   >;
 }
@@ -123,22 +141,46 @@ export interface GuardedRunnerOptions {
   invocation: McpInvocationGuard;
   runner: BridgeRunner;
   policy?: GuardedRunnerPolicy;
+  /**
+   * Mesh-verified verdict for memory dispatch: `true` only on a chain the
+   * caller established through the mesh verified-invocation context port.
+   * Anything else — including the default — fails memory dispatch closed
+   * with `unverified_context` before plan resolution.
+   */
+  contextVerified?: boolean;
+  /**
+   * Authoritative claim facts behind the `sub` and `tid` plan claims: the
+   * mesh-verified principal and workspace on the root, the host-verified
+   * principal on the classic surface. A claim is asserted only when the
+   * resolved principal carries the authoritative value; absent authority
+   * asserts no claim, so claim-gated tools fail closed.
+   */
+  claimAuthority?: { readonly sub: string; readonly tid: string | null };
 }
 
-/** Compiled-plan policy over `authorizeDispatch` (unknown tool/scope/claims). */
+/**
+ * Compiled-plan policy over `authorizeDispatch` (unknown
+ * tool/scope/claims). Memory tools go through `authorizeMemoryDispatch`,
+ * which additionally requires the literal-true mesh-verified verdict —
+ * the frozen M4 rule — before plan resolution.
+ */
 export function createRegistryPolicy(registry: CompiledMcpRegistry): GuardedRunnerPolicy {
   return {
-    authorize: async ({ tool, principal }) => {
-      const decision = authorizeDispatch({
-        registry,
-        toolName: tool,
-        principal: {
-          sub: principal.sub,
-          clientId: principal.clientId,
-          scopes: [...principal.scopes],
-          claims: verifiedPrincipalClaims(principal),
-        },
-      });
+    authorize: async ({ tool, principal, claims, contextVerified }) => {
+      const dispatchPrincipal = {
+        sub: principal.sub,
+        clientId: principal.clientId,
+        scopes: [...principal.scopes],
+        claims: [...claims],
+      };
+      const decision = isMemoryToolName(tool)
+        ? authorizeMemoryDispatch({
+            registry,
+            toolName: tool,
+            principal: dispatchPrincipal,
+            contextVerified,
+          })
+        : authorizeDispatch({ registry, toolName: tool, principal: dispatchPrincipal });
       if (decision.allowed) return { allowed: true as const };
       return {
         allowed: false as const,
@@ -149,19 +191,18 @@ export function createRegistryPolicy(registry: CompiledMcpRegistry): GuardedRunn
   };
 }
 
-type GuardedRun = (
-  tool: string,
-  args: Parameters<BridgeRunner['run']>[1],
-  identity: RequestIdentity | undefined,
-) => Promise<AppToolResult>;
-
 /** Chain verified identity → context → plan policy → guard → runner; refusals stop before effects. */
 export function createGuardedRunner(options: GuardedRunnerOptions): BridgeRunner {
   return {
     run: async (tool, args, identity) => {
       const principal = await options.contextResolver(identity);
       if (options.policy !== undefined) {
-        const policy = await options.policy.authorize({ tool, principal });
+        const policy = await options.policy.authorize({
+          tool,
+          principal,
+          claims: verifiedClaims(principal, options.claimAuthority),
+          contextVerified: options.contextVerified === true,
+        });
         if (!policy.allowed) {
           return {
             ok: false,
@@ -214,13 +255,6 @@ export async function createMcpNamespaceModule(
     }
   }
   const policy = createRegistryPolicy(options.registry);
-  const guardedRunner = createGuardedRunner({
-    contextResolver: options.contextResolver,
-    invocation: options.invocation,
-    runner: options.runner,
-    policy,
-  });
-  const guardedRun: GuardedRun = (tool, args, identity) => guardedRunner.run(tool, args, identity);
   return {
     namespace: '/mcp',
     enabled: true,
@@ -228,21 +262,35 @@ export async function createMcpNamespaceModule(
       const platformApp = hono.createMcpPlatformHono({
         auth: options.auth,
         connector: {
-          invoke: async (request: McpInvocation) =>
-            guardedRun(
+          invoke: async (request: McpInvocation) => {
+            // Classic surface: the host-verified principal is the claim
+            // authority, but this surface carries no mesh verification, so
+            // the chain runs without a memory verdict — memory tools fail
+            // closed here before any tool effect.
+            const guardedRunner = createGuardedRunner({
+              contextResolver: options.contextResolver,
+              invocation: options.invocation,
+              runner: options.runner,
+              policy,
+              claimAuthority: { sub: request.principal.sub, tid: request.principal.tid },
+            });
+            return guardedRunner.run(
               request.capabilityRef,
               request.input as Parameters<BridgeRunner['run']>[1],
               toRequestIdentity(request.principal),
-            ),
+            );
+          },
           readResource: async () =>
             refused('unsupported_operation', 'Resource reads are not served by this namespace'),
         },
       });
       // The composition owns the namespace root: register the per-request
       // verified SDK server before mounting the platform app, so it answers
-      // the bare `/mcp` prefix (the platform's own root JSON-RPC endpoint
-      // stays reachable only where nothing shadows it; the connector-intent
-      // surface keeps `/invoke`).
+      // the bare `/mcp` prefix. This shadows the platform's own root
+      // JSON-RPC endpoint: previous root clients must adopt the SDK flow,
+      // and the doubled `/mcp/mcp` route no longer exists. The
+      // connector-intent surface keeps `/invoke` (memory tools fail closed
+      // there).
       const router = new Hono();
       router.all('/', async (c) => {
         const verified = await verifyMcpInvocation(context, options.generationId, c);
@@ -258,18 +306,24 @@ export async function createMcpNamespaceModule(
           );
         }
         const principal = await options.contextResolver(identityFromVerified(verified));
-        const connectorContext =
-          options.connectorContext === undefined
-            ? undefined
-            : await options.connectorContext({ verified, principal });
         const requestRunner = createGuardedRunner({
           contextResolver: async () => principal,
           invocation: options.invocation,
           runner: {
-            run: (tool, args) =>
-              options.runner.run(tool, args, toRequestIdentity(principal), connectorContext),
+            run: async (tool, args) => {
+              // Admitted dispatch: project the trusted connector context
+              // from the verified facts and the resolved principal only —
+              // caller input is never part of the projection.
+              const connectorContext =
+                options.connectorContext === undefined
+                  ? undefined
+                  : await options.connectorContext({ verified, principal });
+              return options.runner.run(tool, args, toRequestIdentity(principal), connectorContext);
+            },
           },
           policy,
+          claimAuthority: { sub: verified.principal.principalId, tid: verified.workspace.workspaceId },
+          contextVerified: true,
         });
         const server = new SdkServer(
           { name: '@sentropic/cluster-mesh/mcp', version: '0.18.0' },
@@ -297,14 +351,27 @@ function identityFromVerified(verified: VerifiedInvocationContext): RequestIdent
 }
 
 /**
- * Project the plan-relevant claims from the resolved principal: `sub` when
- * set, `tid` when set. Fail-closed: memory tools require both, so an absent
- * claim is simply not asserted and the compiled plan refuses the dispatch.
+ * Assert the plan claims (`sub`, `tid`) only when the resolved principal
+ * carries the authoritative values — the mesh-verified principal and
+ * workspace on the root, the host-verified principal on the classic
+ * surface. Resolver defaults and invented values never assert a claim, so
+ * claim-gated tools fail closed with `insufficient_claims`.
  */
-function verifiedPrincipalClaims(principal: McpPrincipal): string[] {
+function verifiedClaims(
+  principal: McpPrincipal,
+  authority: { readonly sub: string; readonly tid: string | null } | undefined,
+): string[] {
+  if (authority === undefined) return [];
   const claims: string[] = [];
-  if (principal.sub !== '') claims.push('sub');
-  if (principal.tid !== null && principal.tid !== '') claims.push('tid');
+  if (principal.sub !== '' && principal.sub === authority.sub) claims.push('sub');
+  if (
+    authority.tid !== null &&
+    principal.tid !== null &&
+    principal.tid !== '' &&
+    principal.tid === authority.tid
+  ) {
+    claims.push('tid');
+  }
   return claims;
 }
 
