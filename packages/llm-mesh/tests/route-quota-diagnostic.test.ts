@@ -249,6 +249,19 @@ describe('route diagnostic for a provider quota refusal', () => {
 
       const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
       expect(diagnostics.map((entry) => entry.code)).toEqual(['rate-limited', 'reauth-required']);
+      // The thrown RoutePlanError carries the same ranked array (not just
+      // the singular head): a reauth-required seat registered first must
+      // never surface ahead of the rate-limited entry.
+      const planError = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })
+        .then(() => null, (err: unknown) => err);
+      expect(planError).toMatchObject({
+        code: 'no-route',
+        diagnostic: { code: 'rate-limited', transportProviderId: 'cloud-code' },
+      });
+      expect(
+        (planError as { diagnostics?: Array<{ code?: string }> }).diagnostics
+          ?.map((entry) => entry.code),
+      ).toEqual(['rate-limited', 'reauth-required']);
       await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
         code: 'no-route',
         diagnostic: { code: 'rate-limited', transportProviderId: 'cloud-code' },
@@ -285,6 +298,51 @@ describe('route diagnostic for a provider quota refusal', () => {
     expect(diagnostics.map((entry) => entry.retryAfterMs)).toEqual([45_000, 30_000]);
   });
 
+
+  it('never lets the pre-loop reenrollment diagnostic shadow a ranked rate-limited entry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      // A codex seat without an owner scope triggers the pre-loop
+      // reenrollment-required diagnostic, collected before the ranked
+      // per-account entries.
+      service.registerAccount({
+        accountId: 'codex-no-owner',
+        targetProviderId: 'openai',
+        transportProviderId: 'codex',
+        accessToken: 'secret-access-token',
+        status: 'active',
+        modelIds: ['gpt-5.6-sol'],
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+      });
+      service.registerAccount({
+        accountId: 'cc-throttled',
+        targetProviderId: 'gemini',
+        transportProviderId: 'cloud-code',
+        accessToken: 'secret-access-token',
+        status: 'cooldown',
+        cooldownUntil: '2026-12-08T12:01:00.000Z',
+        rateLimitUntil: '2026-12-08T12:01:00.000Z',
+        explicitRetryUntil: '2026-12-08T12:01:00.000Z',
+        lastRateLimitRetryAfterMs: 60_000,
+        modelIds: ['gemini-4-hydrogen'],
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+        ownerScopeRef: 'owner-a',
+      });
+      const directory = service.createRouteDirectory(noopRuntime());
+
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics.map((entry) => entry.code)).toEqual([
+        'rate-limited', 'reenrollment-required',
+      ]);
+      expect(diagnostics[0]?.retryAfterMs).toBe(60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('supersedes a stale rate-limited diagnostic with a later auth failure on the same account', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
@@ -470,6 +528,41 @@ describe('route diagnostic for a provider quota refusal', () => {
       vi.setSystemTime(new Date('2026-12-08T12:00:03.000Z'));
       const afterQuota = await directory.listDiagnostics?.(SUBJECT) ?? [];
       expect(afterQuota).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not misreport a fresh non-quota failure after the quota cooldown expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const throttled = await planner.prepareAttempt(
+        SUBJECT, plan.planRef, plan.candidateRefs[0]!, 'req-exp-1', 0,
+      );
+      await throttled.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 60_000, healthScope: 'provider-model',
+      });
+
+      vi.setSystemTime(new Date('2026-12-08T12:01:01.000Z'));
+      const recovered = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const retry = await planner.prepareAttempt(
+        SUBJECT, recovered.planRef, recovered.candidateRefs[0]!, 'req-exp-2', 0,
+      );
+      await retry.recordOutcome({
+        reason: 'network-unavailable', retryable: true, healthScope: 'route',
+      });
+
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics.some((entry) => entry.code === 'rate-limited')).toBe(false);
+      expect((await service.listAccounts('owner-a'))[0]?.status).not.toBe('cooldown');
+      expect((await service.listAccounts('owner-a'))[0]?.status).not.toBe('reauth_required');
     } finally {
       vi.useRealTimers();
     }

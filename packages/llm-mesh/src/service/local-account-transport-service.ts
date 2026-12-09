@@ -1379,8 +1379,11 @@ export class LocalAccountTransportService {
       || left.remainingMs - right.remainingMs
       || compareCodeUnit(left.transport, right.transport)
       || compareCodeUnit(left.accountId, right.accountId));
-    diagnostics.push(...accountDiagnostics.map((entry) => entry.diagnostic));
-    return diagnostics;
+    // Ranked per-account entries lead the list: the pre-loop
+    // reenrollment-required diagnostic collected above must never sit at
+    // diagnostics[0] ahead of a rank-0 rate-limited entry, or consumers
+    // reading the array head would miss the 429 entirely.
+    return [...accountDiagnostics.map((entry) => entry.diagnostic), ...diagnostics];
   }
 
   private isCredentialExpired(account: { expiresAt?: string | null }): boolean {
