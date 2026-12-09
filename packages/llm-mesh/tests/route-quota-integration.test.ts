@@ -287,6 +287,8 @@ describe('cloud-code quota refusal end-to-end through the real runtime seam', ()
       const persistedAfterRecovery = await keyring.getSecret(`sentropic-llm-mesh:${ACCOUNT_ID}:public`);
       expect(persistedAfterRecovery).toContain('"status":"active"');
       expect(persistedAfterRecovery).not.toContain('lastRateLimitRetryAfterMs');
+      expect(persistedAfterRecovery).not.toContain('rateLimitUntil');
+      expect(persistedAfterRecovery).not.toContain('explicitRetryUntil');
     } finally {
       vi.useRealTimers();
     }

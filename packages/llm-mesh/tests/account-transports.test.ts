@@ -332,6 +332,12 @@ describe('InMemoryAccountTransportCoordinator', () => {
       targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
       requestId: 'req-c', now: '2026-06-16T12:00:10.000Z',
     })).rejects.toBeInstanceOf(AccountTransportAcquireError);
+    // Probe just inside the retained horizon: a clamp to the 60s default
+    // cooldown would wrongly release the seat here.
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-c2', now: '2026-06-16T12:04:59.000Z',
+    })).rejects.toBeInstanceOf(AccountTransportAcquireError);
     // And the seat recovers at the retained 300s boundary.
     await expect(coordinator.acquire({
       targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
@@ -422,5 +428,61 @@ describe('InMemoryAccountTransportCoordinator', () => {
     expect(stored.rateLimitUntil).toBe('2026-06-16T12:02:05.000Z');
     // The explicit 120s ask still governs Retry-After until +120s.
     expect(stored.explicitRetryUntil).toBe('2026-06-16T12:02:00.000Z');
+  });
+
+  it('clears the rate-limit note on an external-custody auth failure during a rate window', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator();
+    const stored = coordinator.addAccount({
+      ...accounts[0],
+      metadata: {
+        seatExternalAuthority: {
+          seatRef: 'seat-1', ownerScope: 'owner-a', epoch: 1, generation: 1, operationId: 'op-1',
+        },
+      },
+    });
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+
+    await leaseA.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 60_000, finishedAt: '2026-06-16T12:00:00.000Z',
+    });
+    await leaseB.recordOutcome({
+      status: 'auth_failed', finishedAt: '2026-06-16T12:00:01.000Z',
+    });
+
+    expect(stored.status).toBe('cooldown');
+    expect(stored.lastRateLimitRetryAfterMs).toBeUndefined();
+    expect(stored.rateLimitUntil).toBeUndefined();
+    expect(stored.explicitRetryUntil).toBeUndefined();
+  });
+
+  it('never resurrects a reauth-required seat when a sibling lease completes after auth_failed', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator([accounts[0]]);
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+
+    await leaseA.recordOutcome({
+      status: 'auth_failed', finishedAt: '2026-06-16T12:00:00.000Z',
+    });
+    await leaseB.recordOutcome({
+      status: 'success', finishedAt: '2026-06-16T12:00:01.000Z',
+    });
+
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-c', now: '2026-06-16T12:30:00.000Z',
+    })).rejects.toBeInstanceOf(AccountTransportAcquireError);
   });
 });
