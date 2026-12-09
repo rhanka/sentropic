@@ -1,0 +1,346 @@
+// RM-C catalogue wire (SPEC_EVOL_REMOTE_FASTLANE.md §7.2/§7.7 Suites 2–4):
+// projection of the first 512 eligible rows in ascending sid order with the
+// audited omission count, deterministic cat.snapshot.part / cat.snapshot.end
+// / cat.delta records with catSeq and nodeId, the 256 KiB logical snapshot
+// cap, and receiver staging that refuses bad order, counts, interleaving,
+// trunk node mismatch and budget breaches while retaining the last fully
+// applied slice.
+import { describe, expect, it } from 'vitest';
+import { jcsCanonicalize } from '../../src/sessions/relay-wire.js';
+import { validateTrunkRecord } from '../../src/trunk/records.js';
+import { trunkRecordJcsBytes } from '../../src/trunk/wire.js';
+import {
+  TRUNK_SNAPSHOT_MAX_JCS_BYTES,
+  TrunkSnapshotBudget,
+  buildTrunkCatalogueDeltas,
+  buildTrunkCatalogueSnapshot,
+  createTrunkCatalogueStaging,
+  projectTrunkCatalogue,
+  trunkCatalogueChangePlan,
+  type TrunkCatalogueSourceRow,
+} from '../../src/trunk/catalogue.js';
+import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
+
+const ISO = '2025-06-01T12:00:00Z';
+
+const sourceRow = (sid: string, overrides: Record<string, unknown> = {}): TrunkCatalogueSourceRow =>
+  ({
+    sid,
+    name: `name-${sid}`,
+    workspaceLabel: `ws-${sid}`,
+    cliHost: 'cli.example',
+    workStatus: 'running',
+    terminalHost: 'ws-01',
+    startedAt: ISO,
+    ...overrides,
+  }) as TrunkCatalogueSourceRow;
+
+const rows = (count: number, prefix = 's-'): TrunkCatalogueSourceRow[] => {
+  const width = String(count - 1).length;
+  const list: TrunkCatalogueSourceRow[] = [];
+  for (let i = 0; i < count; i += 1) list.push(sourceRow(`${prefix}${String(i).padStart(width, '0')}`));
+  return list;
+};
+
+const stage = (
+  staging: ReturnType<typeof createTrunkCatalogueStaging>,
+  record: Record<string, unknown>,
+): { ok: boolean; code?: string } => staging.stage(record);
+
+describe('trunk catalogue projection', () => {
+  it('projects the first 512 rows in ascending sid order and audits omissions', () => {
+    const projected = projectTrunkCatalogue(rows(513));
+    expect(projected.visible).toHaveLength(512);
+    expect(projected.truncatedRows).toBe(1);
+    expect(projected.visible[0]?.sid).toBe('s-000');
+    expect(projected.visible[511]?.sid).toBe('s-511');
+
+    const inserted = projectTrunkCatalogue([...rows(513), sourceRow('s-0005')]);
+    expect(inserted.visible).toHaveLength(512);
+    expect(inserted.truncatedRows).toBe(2);
+
+    const removedAtFrontier = projectTrunkCatalogue(rows(513).slice(0, 512));
+    expect(removedAtFrontier.visible).toHaveLength(512);
+    expect(removedAtFrontier.truncatedRows).toBe(0);
+
+    const removedOmitted = projectTrunkCatalogue([...rows(513).slice(0, 511), rows(513)[512]!]);
+    expect(removedOmitted.visible).toHaveLength(512);
+    expect(removedOmitted.truncatedRows).toBe(0);
+  });
+
+  it('sanitizes escape-dense and oversize labels at projection', () => {
+    const projected = projectTrunkCatalogue([sourceRow('s-1', { name: 'a"b\\c', workspaceLabel: 'x'.repeat(65) })]);
+    const visible = projected.visible[0] as { name: string; workspaceLabel: string };
+    expect(visible.name).toBe('a"b\\c');
+    expect(visible.workspaceLabel.endsWith('…')).toBe(true);
+    expect(
+      validateTrunkRecord({
+        v: 1,
+        t: 'cat.snapshot.part',
+        ch: 1,
+        s: 0,
+        catSeq: 1,
+        nodeId: 'node-1',
+        snapId: 'snap-1',
+        part: 0,
+        rows: projected.visible,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it('plans atomic replacements exactly when the omission count or cap membership shifts', () => {
+    const steady = projectTrunkCatalogue(rows(10));
+    const steadyNext = projectTrunkCatalogue(
+      rows(10).map((row) => (row.sid === 's-0' ? sourceRow('s-0', { workStatus: 'idle' }) : row)),
+    );
+    const steadyPlan = trunkCatalogueChangePlan(steady, steadyNext);
+    expect(steadyPlan.kind).toBe('delta');
+    if (steadyPlan.kind === 'delta') {
+      expect(steadyPlan.upserts).toHaveLength(1);
+      expect(steadyPlan.removes).toHaveLength(0);
+    }
+
+    const truncated = projectTrunkCatalogue(rows(513));
+    const grew = projectTrunkCatalogue([...rows(513), sourceRow('s-0005')]);
+    expect(trunkCatalogueChangePlan(truncated, grew).kind).toBe('snapshot');
+
+    const gone = projectTrunkCatalogue(rows(513).slice(0, 511));
+    expect(trunkCatalogueChangePlan(truncated, gone).kind).toBe('snapshot');
+
+    const removedOnly = projectTrunkCatalogue([...rows(513).slice(0, 511), rows(513)[512]!]);
+    expect(trunkCatalogueChangePlan(truncated, removedOnly).kind).toBe('snapshot');
+  });
+});
+
+describe('trunk catalogue snapshot records', () => {
+  it('encodes the exact-JCS corpus for parts and end records', () => {
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1',
+      snapId: 'snap-1',
+      rows: [sourceRow('s-1', { name: 'a"b\\c', workspaceLabel: 'w"1' })],
+      catSeq: 1,
+      s: 0,
+    });
+    if (!built.ok) throw new Error('expected snapshot build to succeed');
+    expect(built.records).toHaveLength(2);
+    expect(jcsCanonicalize(built.records[0])).toBe(
+      '{"catSeq":1,"ch":1,"nodeId":"node-1","part":0,"rows":[{"cliHost":"cli.example","name":"a\\"b\\\\c","sid":"s-1","startedAt":"2025-06-01T12:00:00Z","terminalHost":"ws-01","workStatus":"running","workspaceLabel":"w\\"1"}],"s":0,"snapId":"snap-1","t":"cat.snapshot.part","v":1}',
+    );
+    expect(jcsCanonicalize(built.records[1])).toBe(
+      '{"catSeq":2,"ch":1,"nodeId":"node-1","partCount":1,"s":1,"snapId":"snap-1","t":"cat.snapshot.end","totalRows":1,"truncatedRows":0,"v":1}',
+    );
+    expect(built.truncatedRows).toBe(0);
+  });
+
+  it('pages 0, 1, 16, 17 and 512 source rows into ordered parts plus one end', () => {
+    for (const [count, parts, records] of [
+      [0, 0, 1],
+      [1, 1, 2],
+      [16, 1, 2],
+      [17, 2, 3],
+      [512, 32, 33],
+    ] as const) {
+      const built = buildTrunkCatalogueSnapshot({
+        nodeId: 'node-1',
+        snapId: 'snap-1',
+        rows: rows(count),
+        catSeq: 1,
+        s: 0,
+      });
+      if (!built.ok) throw new Error(`expected ${count} rows to build`);
+      expect(built.records, `${count} rows`).toHaveLength(records);
+      expect(built.records[parts], `${count} rows`).toMatchObject({
+        t: 'cat.snapshot.end',
+        partCount: parts,
+        totalRows: count,
+      });
+      for (let i = 0; i < parts; i += 1) {
+        expect(built.records[i]).toMatchObject({ t: 'cat.snapshot.part', part: i, catSeq: i + 1, s: i });
+      }
+      for (const record of built.records) {
+        expect(validateTrunkRecord(record), `${count} rows ${(record as { t: string }).t}`).toEqual({ ok: true });
+        trunkRecordJcsBytes(record);
+      }
+    }
+  });
+
+  it('keeps the 512-row frontier inside the 254 208-byte arithmetic bound', () => {
+    expect(512 * TRUNK_CAT_ROW_MAX_JCS_BYTES + 33 * 256).toBe(254208);
+    expect(254208).toBeLessThan(TRUNK_SNAPSHOT_MAX_JCS_BYTES);
+    const wide = rows(512).map((row) =>
+      sourceRow(row.sid, {
+        name: 'n'.repeat(64),
+        workspaceLabel: 'w'.repeat(64),
+        cliHost: 'c'.repeat(16),
+        workStatus: 'k'.repeat(16),
+        terminalHost: 't'.repeat(8),
+        startedAt: '2025-06-01T12:00:00.123Z',
+        instanceId: 'i'.repeat(36),
+        instanceStatus: 'revoked',
+      }),
+    );
+    const budget = new TrunkSnapshotBudget();
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: wide, catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected max-shape snapshot to build');
+    for (const record of built.records) {
+      expect(budget.add(record)).toBe(true);
+    }
+    expect(budget.bytes).toBeLessThanOrEqual(254208);
+  });
+
+  it('breaches the aggregate guard at 262 145 accumulated bytes, not at 262 144', () => {
+    const budget = new TrunkSnapshotBudget();
+    expect(budget.add('')).toBe(true);
+    expect(budget.bytes).toBe(2);
+    expect(budget.add('x'.repeat(262140))).toBe(true);
+    expect(budget.bytes).toBe(262144);
+    expect(budget.add('x')).toBe(false);
+  });
+});
+
+describe('trunk catalogue delta records', () => {
+  it('splits a legal 17-entry steady-state delta over consecutive records', () => {
+    const upserts = rows(12).map((row) => sourceRow(row.sid, { workStatus: 'idle' }));
+    const removes = ['g-1', 'g-2', 'g-3', 'g-4', 'g-5'];
+    const built = buildTrunkCatalogueDeltas({ nodeId: 'node-1', upserts, removes, catSeq: 4, s: 3 });
+    expect(built.records).toHaveLength(2);
+    expect(built.records[0]).toMatchObject({ t: 'cat.delta', catSeq: 4, s: 3 });
+    expect(built.records[1]).toMatchObject({ t: 'cat.delta', catSeq: 5, s: 4 });
+    expect((built.records[0] as { upserts: unknown[] }).upserts).toHaveLength(12);
+    expect((built.records[0] as { removes: unknown[] }).removes).toHaveLength(4);
+    expect((built.records[1] as { upserts: unknown[] }).upserts).toHaveLength(0);
+    expect((built.records[1] as { removes: unknown[] }).removes).toHaveLength(1);
+    for (const record of built.records) {
+      expect(validateTrunkRecord(record)).toEqual({ ok: true });
+    }
+  });
+});
+
+describe('trunk catalogue staging', () => {
+  it('reassembles parts and end into the applied slice', () => {
+    const staging = createTrunkCatalogueStaging();
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1',
+      snapId: 'snap-1',
+      rows: rows(17),
+      catSeq: 1,
+      s: 0,
+    });
+    if (!built.ok) throw new Error('expected build');
+    for (const record of built.records) expect(stage(staging, record).ok).toBe(true);
+    const slice = staging.slice('node-1');
+    expect(slice?.rows).toHaveLength(17);
+    expect(slice?.snapId).toBe('snap-1');
+    expect(slice?.truncatedRows).toBe(0);
+  });
+
+  it('refuses duplicate and skipped part indexes and catSeq repeats or skips', () => {
+    const staging = createTrunkCatalogueStaging();
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1',
+      snapId: 'snap-1',
+      rows: rows(33),
+      catSeq: 1,
+      s: 0,
+    });
+    if (!built.ok) throw new Error('expected build');
+    expect(stage(staging, built.records[0]).ok).toBe(true);
+    expect(stage(staging, built.records[0])).toMatchObject({ ok: false, code: 'catalogue-duplicate-part' });
+    expect(stage(staging, built.records[2])).toMatchObject({ ok: false, code: 'catalogue-skipped-part' });
+    expect(stage(staging, { ...built.records[1], catSeq: 1 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
+    expect(stage(staging, { ...built.records[1], catSeq: 3 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
+    expect(stage(staging, built.records[1]).ok).toBe(true);
+  });
+
+  it('refuses an end with wrong counters and keeps the slice unapplied', () => {
+    const staging = createTrunkCatalogueStaging();
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1',
+      snapId: 'snap-1',
+      rows: rows(33),
+      catSeq: 1,
+      s: 0,
+    });
+    if (!built.ok) throw new Error('expected build');
+    stage(staging, built.records[0]);
+    stage(staging, built.records[1]);
+    stage(staging, built.records[2]);
+    expect(stage(staging, { ...built.records[3], partCount: 1 })).toMatchObject({ ok: false, code: 'catalogue-end-count-mismatch' });
+    expect(stage(staging, { ...built.records[3], totalRows: 16 })).toMatchObject({ ok: false, code: 'catalogue-end-count-mismatch' });
+    expect(staging.slice('node-1')).toBeNull();
+    expect(stage(staging, built.records[3]).ok).toBe(true);
+    expect(staging.slice('node-1')?.rows).toHaveLength(33);
+  });
+
+  it('refuses interleaved snapshots on one node but not sibling nodes on one socket', () => {
+    const staging = createTrunkCatalogueStaging();
+    const a = buildTrunkCatalogueSnapshot({ nodeId: 'node-a', snapId: 'snap-a', rows: rows(17, 'a-'), catSeq: 1, s: 0 });
+    const b = buildTrunkCatalogueSnapshot({ nodeId: 'node-b', snapId: 'snap-b', rows: rows(17, 'b-'), catSeq: 3, s: 2 });
+    if (!a.ok || !b.ok) throw new Error('expected builds');
+    expect(stage(staging, a.records[0]).ok).toBe(true); // catSeq 1, node-a part 0
+    expect(stage(staging, a.records[1]).ok).toBe(true); // catSeq 2, node-a part 1
+    expect(stage(staging, { ...a.records[2], snapId: 'snap-x' })).toMatchObject({ ok: false, code: 'catalogue-interleaved' });
+    expect(stage(staging, b.records[0]).ok).toBe(true); // catSeq 3, node-b part 0
+    expect(stage(staging, { ...a.records[2], catSeq: 4 }).ok).toBe(true); // node-a end
+    expect(stage(staging, { ...b.records[1], catSeq: 5 }).ok).toBe(true); // node-b part 1
+    expect(stage(staging, { ...b.records[2], catSeq: 6 }).ok).toBe(true); // node-b end
+    expect(staging.slice('node-a')?.rows).toHaveLength(17);
+    expect(staging.slice('node-b')?.rows).toHaveLength(17);
+    expect(staging.slice('node-a')?.rows[0]).toMatchObject({ sid: 'a-00' });
+    expect(staging.slice('node-b')?.rows[0]).toMatchObject({ sid: 'b-00' });
+  });
+
+  it('refuses a trunk node mismatch against the authenticated attachment', () => {
+    const staging = createTrunkCatalogueStaging({ nodeId: 'node-a' });
+    const a = buildTrunkCatalogueSnapshot({ nodeId: 'node-a', snapId: 'snap-a', rows: rows(1, 'a-'), catSeq: 1, s: 0 });
+    const b = buildTrunkCatalogueSnapshot({ nodeId: 'node-b', snapId: 'snap-b', rows: rows(1, 'b-'), catSeq: 2, s: 1 });
+    if (!a.ok || !b.ok) throw new Error('expected builds');
+    expect(stage(staging, a.records[0]).ok).toBe(true);
+    expect(stage(staging, a.records[1]).ok).toBe(true);
+    expect(stage(staging, b.records[0])).toMatchObject({ ok: false, code: 'catalogue-node-mismatch' });
+  });
+
+  it('discards staging on a budget breach and retains the previous slice', () => {
+    const staging = createTrunkCatalogueStaging({ snapshotMaxJcsBytes: 500 });
+    const first = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 0 });
+    if (!first.ok) throw new Error('expected build');
+    for (const record of first.records) expect(stage(staging, record).ok).toBe(true);
+    expect(staging.slice('node-1')?.snapId).toBe('snap-1');
+
+    const wide = rows(40).map((row) => sourceRow(row.sid, { name: 'n'.repeat(60), workspaceLabel: 'w'.repeat(60) }));
+    const second = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-2', rows: wide, catSeq: 3, s: 2 });
+    if (!second.ok) throw new Error('expected build');
+    let breached = false;
+    for (const record of second.records) {
+      const result = stage(staging, record);
+      if (!result.ok) {
+        expect(result.code).toBe('catalogue-too-large');
+        breached = true;
+        break;
+      }
+    }
+    expect(breached).toBe(true);
+    expect(staging.slice('node-1')?.snapId).toBe('snap-1');
+    expect(staging.slice('node-1')?.rows).toHaveLength(1);
+  });
+
+  it('applies validated deltas to the slice by sid', () => {
+    const staging = createTrunkCatalogueStaging();
+    const snapshot = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(3), catSeq: 1, s: 0 });
+    if (!snapshot.ok) throw new Error('expected build');
+    for (const record of snapshot.records) stage(staging, record);
+    const deltas = buildTrunkCatalogueDeltas({
+      nodeId: 'node-1',
+      upserts: [sourceRow('s-1', { workStatus: 'idle' })],
+      removes: ['s-2'],
+      catSeq: 3,
+      s: 2,
+    });
+    expect(deltas.records).toHaveLength(1);
+    expect(stage(staging, deltas.records[0]).ok).toBe(true);
+    const slice = staging.slice('node-1');
+    expect(slice?.rows).toHaveLength(2);
+    expect(slice?.rows.map((row) => (row as { sid: string }).sid)).toEqual(['s-0', 's-1']);
+    expect(slice?.rows[1]).toMatchObject({ workStatus: 'idle' });
+  });
+});

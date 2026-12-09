@@ -60,7 +60,9 @@ Implement lot RM-C of the Remote plan: the `@sentropic/cluster-mesh/trunk` wire 
   - [x] Increment 2 — record schemas §7.2 field-for-field (closed schemas, unknown fields refused) + `./trunk` subpath export with packaging test
     - [x] RED: `tests/remote/trunk-records.spec.ts` (module not found) and `tests/remote/trunk-export.spec.ts` (missing `./trunk` exports entry, missing `src/trunk/index.ts`).
     - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/trunk ENV=test-remote` (22 tests, incl. codec) and `SCOPE=tests/packaging` (92 passed) after the package.json export landed.
-  - [ ] Increment 3 — catalogue: `tests/remote/catalogue.spec.ts` (§7.7 JCS corpus, 513-row frontier, cat.snapshot.part/end/delta with catSeq and nodeId)
+  - [x] Increment 3 — catalogue: `tests/remote/catalogue.spec.ts` (§7.7 JCS corpus, 513-row frontier, cat.snapshot.part/end/delta with catSeq and nodeId)
+    - [x] RED: `src/trunk/catalogue.js` module not found.
+    - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/catalogue.spec.ts ENV=test-remote` (15 tests).
   - [ ] Increment 4 — credit: `tests/remote/credit.spec.ts` extension (two-node A→B zero-credit, next-ordinal, reconnect corpus)
   - [ ] Increment 5 — handshake and ports: `tests/remote/state-sync.spec.ts` (clause 17 signed binding, bounded `ready`, partial and maximum state images)
   - [ ] Increment 6 — enrolment lifecycle wire: `tests/remote/enrolment-lifecycle-wire.spec.ts` (§7.7 Suite 7 vectors)
