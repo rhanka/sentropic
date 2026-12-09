@@ -324,32 +324,57 @@ export const guardTrackControlledWrite = async (input: {
       const head = row === null ? null : parseTemplateHead(row.value.data, registration.ref.lineage, registration.ref.templateId);
       heads.set(key, { head, observedVersion: row?.version ?? 0 });
     }
-    const entry = heads.get(key) as { head: TrackTemplateHead | null; observedVersion: number };
     if (!members.has(key)) members.set(key, []);
-    (members.get(key) as { ref: OntologyTemplateEnvelopeRef; head: TrackTemplateHead | null; observedVersion: number }[])
-      .push({ ref: registration.ref, head: entry.head, observedVersion: entry.observedVersion });
+    (members.get(key) as Member[]).push({ ref: registration.ref, recordKey: registration.recordKey });
   }
 
   const simHeads = new Map<string, TrackTemplateHead | null>();
   for (const [key, group] of members) {
-    const persisted = group[0]!.head;
-    const incumbentDigest = persisted?.templateDigestSha256 ?? `sha256:${'0'.repeat(64)}`;
+    const persisted = heads.get(key)?.head ?? null;
+    const incumbentDigest = persisted?.templateDigestSha256 ?? `sha256:${'0'.repeat(64)}` as Sha256Digest;
     simHeads.set(key, persisted);
-    // Malformed versions fail closed first (M1/N13), genesis included.
+    // Malformed incoming versions fail closed first (M1/N13), genesis included.
     for (const member of group) {
       if (parseTemplateVersion(member.ref.templateVersion) === null) {
-        refuse(member.ref, incumbentDigest, 'concurrent_offline_template_head');
+        refuse(member, incumbentDigest, 'concurrent_offline_template_head');
       }
     }
-    const valid = group.filter((member) => !refusedIdentities.has(refIdentity(member.ref)));
-    // Competing detection BEFORE any simulated advance (N3): never pick a
-    // first-candidate winner.
-    // (a) same version with divergent digests — all refused.
-    const divergent = new Map<string, { digest: Sha256Digest; member: typeof valid[number] }[]>();
-    for (const member of valid) {
-      const list = divergent.get(member.ref.templateVersion) ?? [];
-      if (!list.some((entry) => entry.digest === member.ref.templateDigestSha256)) {
-        list.push({ digest: member.ref.templateDigestSha256, member });
+    // A malformed PERSISTED head version fails closed for the whole group: no
+    // successor is accepted against a head the guard cannot interpret (N13).
+    if (persisted !== null && parseTemplateVersion(persisted.templateVersion) === null) {
+      for (const member of group) refuse(member, incumbentDigest, 'concurrent_offline_template_head');
+      continue;
+    }
+    const persistedNumeric = persisted === null ? null : parseTemplateVersion(persisted.templateVersion);
+
+    // Logical lineage nodes keyed by (version, digest). Identical duplicates
+    // are one node; the same identity carrying DISTINCT predecessor claims is
+    // an inconsistent duplicate — every member refused, no winner.
+    interface Node {
+      readonly version: string;
+      readonly numeric: number;
+      readonly digest: Sha256Digest;
+      readonly parent: Sha256Digest | undefined;
+      readonly members: Member[];
+      inconsistent: boolean;
+    }
+    const nodes = new Map<string, Node>();
+    for (const member of group) {
+      if (isRefused(member)) continue;
+      const nodeKey = JSON.stringify([member.ref.templateVersion, member.ref.templateDigestSha256]);
+      const existing = nodes.get(nodeKey);
+      if (existing) {
+        if (existing.parent !== member.ref.parentTemplateDigestSha256) existing.inconsistent = true;
+        existing.members.push(member);
+      } else {
+        nodes.set(nodeKey, {
+          version: member.ref.templateVersion,
+          numeric: parseTemplateVersion(member.ref.templateVersion) as number,
+          digest: member.ref.templateDigestSha256,
+          parent: member.ref.parentTemplateDigestSha256,
+          members: [member],
+          inconsistent: false,
+        });
       }
       divergent.set(member.ref.templateVersion, list);
     }
