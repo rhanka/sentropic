@@ -1192,4 +1192,35 @@ describe('session-db session entries', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('an array carrier of a subjectRef is refused a typed invalid_request', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const arrayCarrier = Object.assign(['x'], { kind: 'caller', id: 'cli-agent-7' }) as unknown as SubjectRef;
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1',
+          scopeRef: 'workspace-a',
+          subjectRef: arrayCarrier,
+          worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+          assert.equal(error.code, 'invalid_request');
+          return true;
+        },
+        'an array is not a subjectRef carrier even when it carries kind and id',
+      );
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), null,
+        'no entry of the refused carrier exists');
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
+        'the refusal added no index membership');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
