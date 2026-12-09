@@ -4,7 +4,10 @@
 // that call: never from the journal (SJ:246), never from a tool argument, and
 // never from what a model or a request body says.
 import type { SessionContextBindingV1 } from '@sentropic/mcp-platform/memory';
-import type { H2AMandateVerification } from '../runtime/h2a-mandate-verifier.js';
+import {
+  H2A_MANDATE_HEADER, H2A_MANDATE_META_KEY, readH2AMandateCarrier, verifyH2AMandateCarrier,
+  type H2AMandateTrustRootPort, type H2AMandateVerification,
+} from '../runtime/h2a-mandate-verifier.js';
 
 /** Canonical JSON-RPC carrier key of the session ref, beside the mandate key (SJ:252). */
 export const H2A_SESSION_META_KEY = 'sentropic.h2a.session';
@@ -42,13 +45,26 @@ export type SessionBindingCallV1 =
   | { readonly transport: 'mcp'; readonly meta: unknown; readonly toolArguments: unknown }
   | { readonly transport: 'journal'; readonly envelope: unknown };
 
+/** The state of the row 20 mandate verification for this call (t3, SJ:669). `absent`:
+ * the transport confirmed that no mandate carrier rode the call. `verified` or
+ * `refused`: the row 20 verifier ran. `unverified`: nobody ran it. A mandate that
+ * fails a check, and a carrier nobody verified, are both not absent: only a
+ * confirmed absence permits the unassigned binding of D16. */
+export type SessionMandateVerificationV1 =
+  | { readonly state: 'absent' }
+  | { readonly state: 'unverified' }
+  | { readonly state: 'refused'; readonly verification: H2AMandateVerification }
+  | { readonly state: 'verified'; readonly verification: H2AMandateVerification };
+
 export interface SessionBindingInputV1 {
   readonly call: SessionBindingCallV1;
   /** Verified memory identity of the caller. Absent: no binding. */
   readonly identity?: SessionMemoryIdentityV1;
-  /** The row 20 verification of the mandate carrier, a refusal included: a mandate that
-   * fails a check is not an absent one (SJ:669 t3). */
-  readonly mandate?: H2AMandateVerification;
+  /** The explicit row 20 verification state of the mandate carrier: never omitted.
+   * A confirmed absence gives the unassigned binding of D16; a verified mandate
+   * gives `role_ref` and `mandate_digest` only with `memory:context:assemble`;
+   * everything else gives no binding. */
+  readonly mandateVerification: SessionMandateVerificationV1;
   /** Verified reader facts. Absent: the reader is external and not authorized (SJ:262). */
   readonly readerFacts?: SessionReaderFactsV1;
   /** Workspace journal state (§2.4). Never a gate on this build: with the journal off a
@@ -61,7 +77,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
 /** The session carrier on the memory tool call: a closed record with exactly the two
- * fields of `SessionCallerRefV1` (SJ:874). Anything else fails closed: no carrier. */
+ * fields of `SessionCallerRefV1` (SJ:874). Anything else fails closed: no carrier.
+ * The carrier arrives as a parsed JSON value, and canonicality is a property of
+ * bytes, never of a parsed object: the JCS form pins the shared V-session vector
+ * and the canonical serialization of the binding, and this reader therefore
+ * validates the two members and their types, not the wire byte order. */
 export function readSessionCallerFromMcpMeta(meta: unknown): SessionCallerRefV1 | undefined {
   if (!isRecord(meta)) return undefined;
   const carrier = meta[H2A_SESSION_META_KEY];
@@ -74,7 +94,8 @@ export function readSessionCallerFromMcpMeta(meta: unknown): SessionCallerRefV1 
 }
 
 /** The same two values on the journal call: envelope members, property names as written
- * (S1:330, S1:333). The envelope stays engram's contract: only the two members are read. */
+ * (S1:330, S1:333). The envelope stays engram's contract: only the two members are read,
+ * and the other members of the enclosing envelope are none of this reader's business. */
 export function readSessionCallerFromJournalEnvelope(envelope: unknown): SessionCallerRefV1 | undefined {
   if (!isRecord(envelope) || !isNonEmptyString(envelope.sessionPseudoId) ||
     !isNonEmptyString(envelope.derivedWorktreeId)) {
@@ -83,12 +104,39 @@ export function readSessionCallerFromJournalEnvelope(envelope: unknown): Session
   return { sessionPseudoId: envelope.sessionPseudoId, derivedWorktreeId: envelope.derivedWorktreeId };
 }
 
+/** The verification state of the mandate carrier on the memory tool call, read where the
+ * call arrives: the `_meta` carrier (H2A_MANDATE_META_KEY) or the HTTP header
+ * (H2A_MANDATE_HEADER), verified by the row 20 verifier against the trust root. No
+ * carrier at all is the confirmed absence; a carrier nobody can verify is
+ * `unverified`, never absent; a carrier that fails a check is `refused`. */
+export async function mcpMandateVerificationState(input: {
+  readonly meta?: unknown;
+  readonly header?: string;
+  readonly trustRoot?: H2AMandateTrustRootPort;
+  readonly now: string;
+}): Promise<SessionMandateVerificationV1> {
+  const carrier = isRecord(input.meta) ? input.meta[H2A_MANDATE_META_KEY] : undefined;
+  if (carrier === undefined && input.header === undefined) return { state: 'absent' };
+  if (input.trustRoot === undefined) return { state: 'unverified' };
+  try {
+    const read = readH2AMandateCarrier({
+      ...(carrier === undefined ? {} : { meta: carrier }),
+      ...(input.header === undefined ? {} : { header: input.header }),
+    });
+    if (!read.ok) return { state: 'refused', verification: read };
+    const verification = await verifyH2AMandateCarrier(read.carrier, input.trustRoot, { now: input.now });
+    return verification.ok ? { state: 'verified', verification } : { state: 'refused', verification };
+  } catch {
+    return { state: 'unverified' };
+  }
+}
+
 /** Build the binding from verified facts, on both transports. No carrier, no memory
- * identity, or a mandate that fails a check or lacks `memory:context:assemble`:
- * no binding. An absent mandate is the unassigned case of D16: a binding with neither
- * `role_ref` nor `mandate_digest` (S6A:397). An absent value is an omitted property,
- * never `null` (SJ §12). The journal state is never read: `journalEnabled` documents
- * what the hop knows and gates nothing. */
+ * identity, or a mandate that is not a verified `memory:context:assemble` one:
+ * no binding. A confirmed absent mandate is the unassigned case of D16: a binding
+ * with neither `role_ref` nor `mandate_digest` (S6A:397). An absent value is an
+ * omitted property, never `null` (SJ §12). The journal state is never read:
+ * `journalEnabled` documents what the hop knows and gates nothing. */
 export function buildSessionContextBinding(input: SessionBindingInputV1): SessionContextBindingV1 | undefined {
   const carrier = input.call.transport === 'mcp'
     ? readSessionCallerFromMcpMeta(input.call.meta)
@@ -98,8 +146,19 @@ export function buildSessionContextBinding(input: SessionBindingInputV1): Sessio
     !isNonEmptyString(identity.tenantId) || !isNonEmptyString(identity.workspaceId)) {
     return undefined;
   }
-  if (input.mandate !== undefined) {
-    if (!input.mandate.ok || !input.mandate.mandate.rights.includes(MEMORY_CONTEXT_ASSEMBLE_RIGHT)) return undefined;
+  // Only a confirmed absence is an absent mandate (t3): a refused or unverified
+  // carrier, or a state nobody established, gives no binding — an omitted state is
+  // never one. A verified mandate without the right gives no binding either.
+  const mandate = input.mandateVerification;
+  let assigned: {
+    readonly role: NonNullable<SessionContextBindingV1['role_ref']>;
+    readonly digest: NonNullable<SessionContextBindingV1['mandate_digest']>;
+  } | undefined;
+  if (mandate?.state === 'verified') {
+    if (!mandate.verification.ok || !mandate.verification.mandate.rights.includes(MEMORY_CONTEXT_ASSEMBLE_RIGHT)) return undefined;
+    assigned = { role: mandate.verification.mandate.role, digest: mandate.verification.mandate.envelopeDigest };
+  } else if (mandate?.state !== 'absent') {
+    return undefined;
   }
   const reader = input.readerFacts;
   return {
@@ -107,10 +166,7 @@ export function buildSessionContextBinding(input: SessionBindingInputV1): Sessio
     workspace_id: identity.workspaceId,
     derived_worktree_id: carrier.derivedWorktreeId,
     session_pseudo_id: carrier.sessionPseudoId,
-    ...(input.mandate === undefined ? {} : {
-      role_ref: input.mandate.mandate.role,
-      mandate_digest: input.mandate.mandate.envelopeDigest,
-    }),
+    ...(assigned === undefined ? {} : { role_ref: assigned.role, mandate_digest: assigned.digest }),
     ...(reader?.readerModelRef === undefined ? {} : { reader_model_ref: reader.readerModelRef }),
     reader_is_local: reader?.readerIsLocal ?? false,
     reader_content_authorized: reader?.readerContentAuthorized ?? false,
