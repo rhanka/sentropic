@@ -108,6 +108,11 @@ const requireSubjectRef = (value: unknown): SubjectRef => {
   if (typeof value !== 'object' || value === null) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
+  if (Array.isArray(value)) {
+    // An array is not a subjectRef carrier (NEW-2): its indexed elements
+    // would otherwise ride along as numbered object keys.
+    throw new SessionDbEntryError('invalid_request', 'subjectRef cannot be carried by an array');
+  }
   const source = value as Record<string, unknown>;
   // kind and id are read exactly once each and validated before any rider is
   // captured (M4, NEW-1): the normalized subjectRef and the stored entry
