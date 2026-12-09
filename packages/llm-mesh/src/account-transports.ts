@@ -567,17 +567,23 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
       return;
     }
 
-    // Any non-quota outcome clears the rate-limit note — unless an active
-    // rate-limit cooldown is still in effect: a completion from an
-    // already-in-flight sibling lease (burst traffic is what triggers 429s)
-    // must not strip the note and silence the seat's 429 diagnostic for the
-    // rest of the window.
-    if (!(
-      account.status === 'cooldown'
-      && account.lastRateLimitRetryAfterMs !== undefined
-      && isCooldownActive(account, toDate(outcome.finishedAt))
-    )) {
+    // Any non-quota outcome clears the rate-limit metadata — unless the
+    // quota window itself is still active: a completion from an
+    // already-in-flight sibling lease (burst traffic is what triggers
+    // 429s) must not strip the note and silence the seat's 429 diagnostic
+    // for the rest of the window. Legacy records without rateLimitUntil
+    // fall back to the note plus the overall cooldown horizon.
+    const finishedMs = toDate(outcome.finishedAt).getTime();
+    const rateUntilMs = parseInstantMs(account.rateLimitUntil);
+    const rateWindowActive = Number.isFinite(rateUntilMs)
+      ? rateUntilMs > finishedMs
+      : account.status === 'cooldown'
+        && account.lastRateLimitRetryAfterMs !== undefined
+        && isCooldownActive(account, toDate(outcome.finishedAt));
+    if (!rateWindowActive) {
       account.lastRateLimitRetryAfterMs = undefined;
+      account.rateLimitUntil = undefined;
+      account.explicitRetryUntil = undefined;
     }
     if (outcome.status === 'auth_failed') {
       // Externally custodied seats never flip to re-authentication: a 401
@@ -589,11 +595,19 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         );
         account.lastError =
           `Seat ${authority?.seatRef ?? account.accountId} access-unavailable; awaiting the next imported projection.`;
+        // Even though the sibling-preservation above kept the metadata,
+        // an auth failure ends the quota reporting here: the external
+        // return must not skip the clear the self-custodied path performs.
+        account.lastRateLimitRetryAfterMs = undefined;
+        account.rateLimitUntil = undefined;
+        account.explicitRetryUntil = undefined;
         return;
       }
       account.status = 'reauth_required';
-      // A terminal credential failure clears the note unconditionally.
+      // A terminal credential failure clears the metadata unconditionally.
       account.lastRateLimitRetryAfterMs = undefined;
+      account.rateLimitUntil = undefined;
+      account.explicitRetryUntil = undefined;
       return;
     }
   }
