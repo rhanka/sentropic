@@ -21,6 +21,7 @@
 // or stripped, and storable riders ride along as detached data. A carrier
 // whose accessors throw, symbol-keyed fields and array riders carrying
 // extra keys are refused typed as well, never with a raw accessor error.
+// Own __proto__ rider fields ride along as data, never as a prototype.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1319,6 +1320,68 @@ describe('session-db session entries', () => {
       }
       assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null,
         'no index membership escaped any refusal');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('storable-JSON rider values ride along as detached data', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const nested = { deep: 'first' };
+      const tags = ['a'];
+      const carried: SubjectRef & {
+        readonly score: number;
+        readonly tags: readonly string[];
+        readonly active: boolean;
+        readonly gone: null;
+        readonly nested: { readonly deep: string };
+        readonly ghost: undefined;
+      } = { kind: 'caller', id: 'cli-agent-7', score: 1.5, tags, active: true, gone: null, nested, ghost: undefined };
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1',
+        scopeRef: 'workspace-a',
+        subjectRef: carried,
+        worktreeRef: 'tmp/mem-row27b',
+      });
+      const stored = { kind: 'caller', id: 'cli-agent-7', score: 1.5, tags: ['a'], active: true, gone: null, nested: { deep: 'first' } };
+      assert.deepEqual(noted.entry.subjectRef, stored,
+        'storable rider values ride along, and undefined is omitted exactly as JSON omits it');
+      (nested as { deep: string }).deep = 'mutated';
+      tags.push('b');
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(read!.subjectRef, stored,
+        'later mutations of the caller state cannot reach the stored entry');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a __proto__ rider field rides along as own data, never as a prototype', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const source = '{"kind":"caller","id":"cli-agent-7","__proto__":{"polluted":"top"},'
+        + '"nested":{"__proto__":{"polluted":"nested"}}}';
+      const carried = JSON.parse(source) as unknown as SubjectRef;
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1',
+        scopeRef: 'workspace-a',
+        subjectRef: carried,
+        worktreeRef: 'tmp/mem-row27b',
+      });
+      const expected = JSON.parse(source) as unknown;
+      assert.deepEqual(noted.entry.subjectRef, expected, 'own __proto__ fields ride along as data');
+      assert.equal(Object.getPrototypeOf(noted.entry.subjectRef), Object.prototype,
+        'the normalized carrier keeps the plain prototype');
+      assert.equal(({} as Record<string, unknown>)['polluted'], undefined, 'no prototype was polluted');
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(read!.subjectRef, expected, 'the stored __proto__ fields read back as data');
     } finally {
       kernel.close();
       rmSync(dir, { recursive: true, force: true });
