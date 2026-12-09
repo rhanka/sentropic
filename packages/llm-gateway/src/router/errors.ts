@@ -446,12 +446,37 @@ export const toProviderShapedError = (
       }[]; })
     : undefined;
   const diagnostic = record?.diagnostic;
-  // The primary diagnostic falls back to the mesh-ranked array head, so a
-  // rate-limited entry maps to 429 on either wire shape — never a generic
-  // 503. The enrollment-action branch keeps reading the singular field: a
+  // PR #1171: a mesh rate-limit diagnostic is a retryable 429 carrying the
+  // provider-asked delay on the wire (Retry-After, ceil seconds, never
+  // floored below 1s) — never the generic known-model no-route 503 — so
+  // standard SDK clients back off instead of hammering the gateway. The
+  // mesh ranks a transient quota refusal ahead of every other entry, so
+  // the scan covers the singular field and the whole diagnostics array in
+  // either order: a reauth-required entry (singular or array head) must
+  // never shadow the rate-limited one. The mesh-authored message
+  // (transport + retry hint) wins; the fallback stays the frozen
+  // upstream-rate-limited wording. Non-finite or non-positive delay
+  // fields are ignored, leaving a bare 429 with no Retry-After.
+  const rateDiagnostic = [diagnostic, ...(record?.diagnostics ?? [])]
+    .find((entry) => entry?.code === 'rate-limited');
+  if (rateDiagnostic) {
+    const message = typeof rateDiagnostic.message === 'string' && rateDiagnostic.message
+      ? rateDiagnostic.message
+      : 'rate limit exceeded';
+    const wireRetryAfter = typeof rateDiagnostic.retryAfter === 'number'
+      && Number.isFinite(rateDiagnostic.retryAfter) && rateDiagnostic.retryAfter > 0
+      ? rateDiagnostic.retryAfter : undefined;
+    const msRetryAfter = typeof rateDiagnostic.retryAfterMs === 'number'
+      && Number.isFinite(rateDiagnostic.retryAfterMs) && rateDiagnostic.retryAfterMs > 0
+      ? rateDiagnostic.retryAfterMs / 1_000 : undefined;
+    const retry = retryAfterHeader(wireRetryAfter ?? msRetryAfter);
+    return wire === 'anthropic-messages'
+      ? anthropicError(429, 'rate_limit_error', message, retry)
+      : openAiError(429, 'rate_limit_error', message, 'rate_limit_exceeded', retry);
+  }
+  // The enrollment-action branch keeps reading the singular field: a
   // reauth-required entry is only paged when the mesh marks it primary;
   // array-only entries stay per-transport body lines in the no-route 503.
-  const primaryDiagnostic = diagnostic ?? record?.diagnostics?.[0];
   if (diagnostic?.code === 'reenrollment-required' || diagnostic?.code === 'reauth-required') {
     const transport = diagnostic.transportProviderId ?? 'provider';
     const action = diagnostic.code === 'reenrollment-required' ? 're-enroll' : 'reauthenticate';
@@ -464,28 +489,6 @@ export const toProviderShapedError = (
     return wire === 'anthropic-messages'
       ? anthropicError(503, 'authentication_error', message, headers)
       : openAiError(503, 'authentication_error', message, 'provider_auth_required', headers);
-  }
-  // PR #1171: a mesh rate-limit diagnostic is a retryable 429 carrying the
-  // provider-asked delay on the wire (Retry-After, ceil seconds, never
-  // floored below 1s) — never the generic known-model no-route 503 — so
-  // standard SDK clients back off instead of hammering the gateway. The
-  // mesh-authored message (transport + retry hint) wins; the fallback stays
-  // the frozen upstream-rate-limited wording. Non-finite or non-positive
-  // delay fields are ignored, leaving a bare 429 with no Retry-After.
-  if (primaryDiagnostic?.code === 'rate-limited') {
-    const message = typeof primaryDiagnostic.message === 'string' && primaryDiagnostic.message
-      ? primaryDiagnostic.message
-      : 'rate limit exceeded';
-    const wireRetryAfter = typeof primaryDiagnostic.retryAfter === 'number'
-      && Number.isFinite(primaryDiagnostic.retryAfter) && primaryDiagnostic.retryAfter > 0
-      ? primaryDiagnostic.retryAfter : undefined;
-    const msRetryAfter = typeof primaryDiagnostic.retryAfterMs === 'number'
-      && Number.isFinite(primaryDiagnostic.retryAfterMs) && primaryDiagnostic.retryAfterMs > 0
-      ? primaryDiagnostic.retryAfterMs / 1_000 : undefined;
-    const retry = retryAfterHeader(wireRetryAfter ?? msRetryAfter);
-    return wire === 'anthropic-messages'
-      ? anthropicError(429, 'rate_limit_error', message, retry)
-      : openAiError(429, 'rate_limit_error', message, 'rate_limit_exceeded', retry);
   }
   // Structural mesh failures (M2 precedence: GatewayError kind, enrollment
   // diagnostic, structural plan/quote, generic 503). Unknown-model becomes the
