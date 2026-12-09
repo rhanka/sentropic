@@ -610,6 +610,60 @@ describe('session binding at the transport: the hop wires the builder into the m
     });
   });
 
+  it('R3-1: a refusal strips the member, not the value: a binding set to undefined or inherited from a prototype is absent after a refusal, and with no activation the hop owns the member not at all', async () => {
+    const vector = await loadVector();
+    const preAttached: SessionContextBindingV1 = {
+      tenant_id: 'tenant:v-session', workspace_id: 'workspace:v-session',
+      derived_worktree_id: `wt:${'9'.repeat(64)}`, session_pseudo_id: 'session:pre-attached',
+      reader_is_local: true, reader_content_authorized: true,
+    };
+    type MemoryBinding = NonNullable<StpConnectorContext['memory']>['binding'];
+    // The two member shapes a value check misses: an own member explicitly set
+    // to `undefined` (present, and the closed-record validation fails it) and
+    // a member inherited from a prototype (present under `in`, invisible to
+    // own-key validation). Both are present, and neither may survive a refusal.
+    const ownUndefined: MemoryBinding = { ...hopContext().memory!.binding, session_binding: undefined };
+    const inherited: MemoryBinding = Object.assign(Object.create({ session_binding: preAttached }), hopContext().memory!.binding);
+    expect('session_binding' in ownUndefined).toBe(true);
+    expect('session_binding' in inherited).toBe(true);
+    const over = (binding: MemoryBinding, activation?: EngramMemoryTransportDefinition['sessionBinding']): EngramMemoryTransportDefinition => ({
+      resolveContext: async () => {
+        const ctx = hopContext(MEMORY_WIRE_PROFILE_ID_V2);
+        return { ...ctx, memory: { ...ctx.memory!, binding } };
+      },
+      limits: TRANSPORT_LIMITS,
+      formatFailure: () => ({ isError: true, content: [{ type: 'text', text: 'Memory tool invocation refused' }] }),
+      ...(activation === undefined ? {} : { sessionBinding: activation }),
+    });
+    const admit = { assertSessionOwnership: async () => true };
+    const refuse = { assertSessionOwnership: async () => false };
+    const absent = (captured: readonly StpConnectorContext[]): void => {
+      expect('session_binding' in captured[0]!.memory!.binding).toBe(false);
+    };
+    // An ownership refusal and a no-carrier refusal each leave no member,
+    // whatever shape it arrived in (R3-1).
+    absent((await hopTransport(over(ownUndefined, refuse), { meta: { [H2A_SESSION_META_KEY]: vector } })).captured);
+    absent((await hopTransport(over(inherited, refuse), { meta: { [H2A_SESSION_META_KEY]: vector } })).captured);
+    absent((await hopTransport(over(ownUndefined, admit), { meta: {} })).captured);
+    absent((await hopTransport(over(inherited, admit), { meta: {} })).captured);
+    // Success attaches the freshly built binding over both shapes, never the
+    // pre-existing member.
+    for (const binding of [ownUndefined, inherited]) {
+      const built = (await hopTransport(over(binding, admit), { meta: { [H2A_SESSION_META_KEY]: vector } })).captured[0]!;
+      expect(built.memory!.binding.session_binding).toEqual({
+        tenant_id: 'tenant:v-session', workspace_id: 'workspace:v-session',
+        derived_worktree_id: vector.derivedWorktreeId, session_pseudo_id: vector.sessionPseudoId,
+        reader_is_local: false, reader_content_authorized: false,
+      });
+    }
+    // With no activation the hop owns the member not at all: it attaches
+    // nothing, consults no ownership, and a pre-attached binding rides through
+    // unchanged — the exact pre-row-26 behavior the activation alone changes.
+    const untouched = await hopTransport(hopDefinition(undefined, MEMORY_WIRE_PROFILE_ID_V2, preAttached),
+      { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(untouched.captured[0]!.memory!.binding.session_binding).toBe(preAttached);
+  });
+
   it('N3: the ownership check is bound to the authenticated caller: it receives the session, the principal and the membership identity, and a caller it does not admit attaches nothing', async () => {
     const vector = await loadVector();
     const seen: EngramMemorySessionOwnershipCheckV1[] = [];
