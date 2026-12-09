@@ -1075,43 +1075,67 @@ describe('cloud-code transport SSE terminal-error outcome recording', () => {
     expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
   });
 
-  it('records the rate_limited outcome when the signal aborts while the error frame is still in flight', async () => {
-    const { acquisition, outcomes } = createMockAcquisition();
-    let pull: ((chunk: string) => void) | undefined;
-    let finish: (() => void) | undefined;
-    const sse = new ReadableStream({
+  // Physical abort wiring: a real fetch body errors its ReadableStream
+  // with an AbortError when the signal fires and rejects pending reads.
+  // The mock fetch reproduces exactly that mechanism on the signal it
+  // receives, instead of enqueueing frames after the abort behind a timer.
+  const abortableSse = () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const sse = new ReadableStream<Uint8Array>({
       start(controller) {
-        pull = (chunk) => controller.enqueue(new TextEncoder().encode(chunk));
-        finish = () => controller.close();
+        streamController = controller;
       },
     });
-    const mockFetch = vi.fn(async () => new Response(sse, {
-      status: 200,
-      headers: { 'Content-Type': 'text/event-stream' },
-    }));
+    let resolveWired: () => void = () => {};
+    const wired = new Promise<void>((resolve) => { resolveWired = resolve; });
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        try {
+          streamController?.error(new DOMException('The operation was aborted', 'AbortError'));
+        } catch {
+          // Already errored or closed: the abort error lands once.
+        }
+      });
+      resolveWired();
+      return new Response(sse, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
+    return {
+      mockFetch,
+      wired,
+      enqueue: (chunk: string) => {
+        streamController?.enqueue(new TextEncoder().encode(chunk));
+      },
+    };
+  };
+
+  it('records the rate_limited outcome when abort errors the stream after the error frame', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const { mockFetch, wired, enqueue } = abortableSse();
     const controller = new AbortController();
     const adapter = new CloudCodeProviderAdapter(mockFetch as unknown as typeof fetch);
-    const events: unknown[] = [];
-    const done = (async () => {
-      for await (const event of adapter.execute(
-        acquisition,
-        { modelId: 'gemini-4-hydrogen', contents: [] } as ProviderRequest,
-        controller.signal,
-      )) {
-        events.push(event);
-      }
-    })();
+    const iterator = adapter.execute(
+      acquisition,
+      { modelId: 'gemini-4-hydrogen', contents: [] } as ProviderRequest,
+      controller.signal,
+    )[Symbol.asyncIterator]();
 
-    // The consumer aborts (client timeout) while the refusal frame is still
-    // in flight; the frame then arrives. The throttled account must still be
-    // suppressed — the abort must not drop the decoded rate limit.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const firstPromise = iterator.next();
+    await wired;
+    enqueue(sseErrorFrame('30s'));
+    const first = await firstPromise;
+    expect(first.value).toMatchObject({
+      kind: 'error', code: 'rate_limited', retryAfterMs: 30_000,
+    });
+
+    // The consumer aborts after the terminal frame was delivered: the
+    // physical body errors with AbortError, and the decoded rate limit
+    // must still be recorded exactly once.
     controller.abort();
-    pull!(sseErrorFrame('30s'));
-    finish!();
-    await done;
-
-    expect(events).toEqual([]);
+    const after = await iterator.next();
+    expect(after.done).toBe(true);
     expect(outcomes).toEqual([{
       status: 'rate_limited',
       providerStatusCode: 429,
@@ -1119,10 +1143,35 @@ describe('cloud-code transport SSE terminal-error outcome recording', () => {
     }]);
   });
 
-  it('keeps a single rate_limited error event when the stream resets after the error frame', async () => {
+  it('records no outcome when abort errors the stream before any error frame', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const { mockFetch, wired } = abortableSse();
+    const controller = new AbortController();
+    const adapter = new CloudCodeProviderAdapter(mockFetch as unknown as typeof fetch);
+    const iterator = adapter.execute(
+      acquisition,
+      { modelId: 'gemini-4-hydrogen', contents: [] } as ProviderRequest,
+      controller.signal,
+    )[Symbol.asyncIterator]();
+
+    const pending = iterator.next();
+    await wired;
+    // Real fetch semantics: aborting errors the body stream, rejecting
+    // the pending reader.read() with AbortError. A clean abort records
+    // no outcome and releases the lease untouched.
+    controller.abort();
+    const first = await pending;
+    expect(first.done).toBe(true);
+    expect(outcomes).toEqual([]);
+  });
+
+  it('keeps a terminal in-stream quota error after partial content chunks as rate_limited', async () => {
     const { acquisition, outcomes } = createMockAcquisition();
     const sse = new ReadableStream({
       start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}\n\n',
+        ));
         controller.enqueue(new TextEncoder().encode(sseErrorFrame('30s')));
         controller.close();
       },
