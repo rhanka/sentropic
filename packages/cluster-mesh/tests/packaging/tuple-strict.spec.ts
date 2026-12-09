@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { enabled, fixtureDir, nodeJson, read } from './helpers.js';
 
-// Strict published-tuple install (V7-M1): the final immo tuple installs with a
+// Strict published-tuple install (V7-M1): the final acme tuple installs with a
 // plain `npm install` — exit 0, no ERESOLVE, no --legacy-peer-deps escape — and
 // passes topology preflight. prepare.sh records the outcome; only its
 // invariants are asserted here.
