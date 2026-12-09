@@ -56,14 +56,19 @@ export interface EngramMemoryTransportDefinition {
 /** The session binding at the hop (row 26, SJ-7c): the wire carrier of the tool call,
  * the host's authoritative membership identity and the row 20 mandate verification
  * build the one `session_binding` the runtime projects. With the activation present
- * this attach owns `session_binding` on the context (N1): every refusal returns a
- * context with no session binding at all — one that arrived pre-attached never
- * survives a refusal — and success attaches the freshly built binding, never a value
- * that was already there. The call itself always proceeds unchanged: no activation,
- * no v2 wire profile, no carrier, no workspace identity, an ownership refusal, or a
- * mandate that is not a verified `memory:context:assemble` one attaches nothing. On
- * refusal the member is omitted, never set to `undefined`: a present-but-undefined
- * key fails the closed-record validation. */
+ * this attach owns `session_binding` on the context (N1), and the ownership is
+ * total over the member's shape (R3-1): every refusal returns a context with no
+ * session binding member at all — one that arrived pre-attached, one explicitly
+ * set to `undefined`, or one inherited from a prototype never survives a refusal,
+ * and the member is omitted, never set to `undefined`: a present-but-undefined
+ * key fails the closed-record validation. Success attaches the freshly built
+ * binding, never a value that was already there. With no activation the hop owns
+ * the member not at all: it attaches nothing, consults no ownership, and a
+ * binding that arrived pre-attached rides through unchanged, exactly as before
+ * this row — the activation alone, never the call, is what makes the hop own the
+ * member. The call itself always proceeds unchanged: no activation, no v2 wire
+ * profile, no carrier, no workspace identity, an ownership refusal, or a mandate
+ * that is not a verified `memory:context:assemble` one attaches nothing. */
 const attachMcpSessionBinding = async (
   ctx: StpConnectorContext,
   activation: EngramMemorySessionBindingActivation | undefined,
@@ -75,7 +80,11 @@ const attachMcpSessionBinding = async (
   if (activation === undefined) return ctx;
   const host = ctx.memory;
   const refused = (): StpConnectorContext => {
-    if (host === undefined || host.binding.session_binding === undefined) return ctx;
+    // Member presence, never the value (R3-1): an own member set to `undefined`
+    // and one inherited from a prototype are both present. The strip rebuilds
+    // the binding record from its own members, so after a refusal the member is
+    // absent outright, not undefined.
+    if (host === undefined || !('session_binding' in host.binding)) return ctx;
     const { session_binding: _preExisting, ...binding } = host.binding;
     return { ...ctx, memory: { ...host, binding } };
   };
