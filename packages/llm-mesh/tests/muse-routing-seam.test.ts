@@ -31,7 +31,7 @@ const setup = (fetchFn: typeof fetch) => {
     accountId: 'acct_muse_seam', ownerScopeRef: OWNER, targetProviderId: 'muse',
     transportProviderId: 'muse', accessToken: 'secret-muse-token', status: 'active',
     expiresAt: '2099-01-01T00:00:00.000Z', enrollmentCompletedAt: '2026-01-01T00:00:00.000Z',
-    modelIds: ['muse-spark-1.3', 'muse-spark-1.3-contributor', 'muse-wonder-1.0', 'muse-wonder-full-1.0', 'muse-ember-1.0'],
+    modelIds: ['muse-spark-1.3', 'muse-spark-1.3-contributor', 'muse-wonder-1.0', 'muse-wonder-full-1.0', 'muse-ember-1.0', 'muse-ember-1.1'],
   });
   const mesh = createLlmMesh({
     registry: createProviderRegistry([new MuseAdapter({
