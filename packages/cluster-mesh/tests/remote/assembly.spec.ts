@@ -61,7 +61,7 @@ const makeUpgradeAdapter = (binding: RemoteAuthorityBinding): RemoteUpgradeAdapt
 });
 
 describe('RM-0 (a) assembly proof: package-only Remote root and binding invariants', () => {
-  it('re-exports RM-0 contracts from the package root while keeping ./trunk and ./node-enrolment unexported at RM-0', () => {
+  it('re-exports RM-0 contracts from the package root, with ./trunk exported by RM-C and ./node-enrolment unexported', () => {
     const manifest = JSON.parse(
       readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
     ) as { exports: Record<string, unknown> };
@@ -70,7 +70,7 @@ describe('RM-0 (a) assembly proof: package-only Remote root and binding invarian
     expect(typeof validateRemoteTenantAdmission).toBe('function');
     expect(typeof createRemoteChannelCreditWindow).toBe('function');
     expect(PINNED_R11_WET2_TEXT_HASH).toMatch(/^[a-f0-9]{64}$/u);
-    expect(Object.hasOwn(manifest.exports, './trunk')).toBe(false);
+    expect(Object.hasOwn(manifest.exports, './trunk')).toBe(true);
     expect(Object.hasOwn(manifest.exports, './node-enrolment')).toBe(false);
   });
 
