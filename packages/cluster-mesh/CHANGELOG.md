@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.5
+
+- Session-db session entries (row 27b review round 1): replays and
+  `entry_conflict` classifications now run inside the same fenced kernel
+  transaction as the write (a fenced-out writer can no longer replay),
+  the existing entry is re-read inside the transaction so a racing loser
+  replays instead of duplicating index membership, generated entry ids
+  and clocks are validated before persistence, and subjectRef
+  normalization survives prototype getters. Concurrency, rollback and
+  compound-key encoding are pinned by regression tests.
+
 ## 0.30.4
 
 - Session-db session entries (row 27b): `createSessionDbEntries` with

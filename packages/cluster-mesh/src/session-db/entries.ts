@@ -5,6 +5,11 @@
 // subject rides the kernel index. The full chat-mesh B1 contract extends this
 // module additively: fields stay non-null and are never renamed, and stored
 // entries round-trip unknown future fields unchanged.
+//
+// An existing entry is classified inside the same fenced kernel transaction
+// as the write: a replay or an entry_conflict never bypasses the writer
+// admission, and a concurrent winner is read before the entry or the index
+// is touched.
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { AtomicUnit, CommitOptions, CommitReceipt, IdempotencyEntry } from '../storage/atomic.js';
@@ -83,15 +88,29 @@ const requireId = (value: unknown, field: string): string => {
   return value;
 };
 
+// Generated fields are held to the same constraints the stored-entry parser
+// enforces, so an unreadable entry can never be committed (M3).
+const requireIsoTimestamp = (value: Date, field: string): string => {
+  const generated = Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (generated === null || !isIsoDateString(generated)) {
+    throw new SessionDbEntryError('invalid_request', `${field} must be an ISO timestamp`);
+  }
+  return generated;
+};
+
 const requireSubjectRef = (value: unknown): SubjectRef => {
   if (typeof value !== 'object' || value === null
     || !isSafeId((value as Record<string, unknown>)['kind'])
     || !isSafeId((value as Record<string, unknown>)['id'])) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
-  // Copy the caller's object: future optional fields round-trip, and the
-  // stored entry never aliases caller-owned state.
-  return { ...(value as SubjectRef) };
+  const source = value as Record<string, unknown>;
+  // kind and id are copied from the validated access, so a subjectRef
+  // carried by prototype getters survives normalization instead of escaping
+  // a bare spread. Future own enumerable fields ride along and round-trip
+  // through the stored JSON; the normalized subjectRef never aliases
+  // caller-owned state.
+  return { ...source, kind: source['kind'], id: source['id'] } as SubjectRef;
 };
 
 /** Kernel record key of one session entry. */
@@ -153,16 +172,27 @@ export const createSessionDbEntries = (
 
   // An existing entry is the answer for everyone: an identical note replays
   // it, any other subjectRef or worktreeRef conflicts loudly, so the first
-  // caller stays the one a binding check (row 26 t4) reads back.
-  const classifyExisting = (existing: SessionDbEntry, input: NoteSessionEntryInput): NotedSessionEntry => {
+  // caller stays the one a binding check (row 26 t4) reads back. The
+  // classification is a value, not a throw: it is computed inside the fenced
+  // transaction and only turned into the explicit entry_conflict refusal
+  // after the kernel admitted the writer.
+  type ExistingEntryOutcome =
+    | { readonly kind: 'replay'; readonly entry: SessionDbEntry }
+    | { readonly kind: 'conflict' };
+
+  const classifyExisting = (existing: SessionDbEntry, input: NoteSessionEntryInput): ExistingEntryOutcome => {
     const sameNote = existing.subjectRef.kind === input.subjectRef.kind
       && existing.subjectRef.id === input.subjectRef.id
       && existing.worktreeRef === input.worktreeRef;
-    if (!sameNote) {
-      throw new SessionDbEntryError('entry_conflict', 'the session is already noted in this scopeRef');
-    }
-    return { entry: existing, replayed: true };
+    return sameNote ? { kind: 'replay', entry: existing } : { kind: 'conflict' };
   };
+
+  const refuseConflict = (): never => {
+    throw new SessionDbEntryError('entry_conflict', 'the session is already noted in this scopeRef');
+  };
+
+  const replayOutcome = (outcome: ExistingEntryOutcome): NotedSessionEntry =>
+    outcome.kind === 'conflict' ? refuseConflict() : { entry: outcome.entry, replayed: true };
 
   const noteSessionEntry = async (input: NoteSessionEntryInput, commit: { readonly fence?: WriterFence } = {}): Promise<NotedSessionEntry> => {
     const note: NoteSessionEntryInput = {
@@ -173,24 +203,45 @@ export const createSessionDbEntries = (
     };
     const entryKey = sessionEntryRecordKey(note.scopeRef, note.sessionId);
     const indexKey = sessionSubjectIndexKey(note.scopeRef, note.subjectRef);
-    const existing = await readStoredEntry(entryKey);
-    if (existing !== null) return classifyExisting(existing, note);
+    type NoteOutcome =
+      | { readonly kind: 'created'; readonly entry: SessionDbEntry }
+      | ExistingEntryOutcome;
+    let outcome: NoteOutcome;
     try {
-      // One kernel transaction carries the entry record and the index
-      // replace, under the caller's writer fence: a fenced-out or stale
-      // writer is refused before anything is staged, and the transaction
-      // holds the backend admission so the index read-modify-write cannot
-      // interleave with another note.
-      const { value } = await port.transact({ fence: commit.fence }, async (tx) => {
+      // One kernel transaction carries the classification and the write
+      // under the caller's writer fence: a fenced-out or stale writer is
+      // refused before anything is staged, the entry is read inside the
+      // transaction so a concurrent winner is classified there (M1), and
+      // the classification is answered only after the fenced commit
+      // admitted the writer (B1).
+      ({ value: outcome } = await port.transact({ fence: commit.fence }, async (tx): Promise<NoteOutcome> => {
+        const stored = await tx.readRecord(entryKey);
+        if (stored !== null) {
+          // The committed record is re-asserted verbatim: identical bytes
+          // stage as a kernel no-op, but the commit still carries the
+          // writer fence, so a fenced-out caller can neither replay nor
+          // conflict-classify the entry.
+          await tx.apply({
+            guards: [],
+            records: [{ key: entryKey, bytes: stored.bytes, contentHash: stored.contentHash }],
+            appends: [],
+            updates: [],
+            relationships: [],
+            barriers: [],
+            purgeIntents: [],
+            indexWrites: [],
+          });
+          return classifyExisting(parseStoredEntry(stored.bytes.data), note);
+        }
         const index = await tx.findIdempotency({ key: indexKey });
         const resultIds = [...(index?.resultIds ?? []), note.sessionId];
         const entry: SessionDbEntry = {
-          entryId: newId(),
+          entryId: requireId(newId(), 'entryId'),
           sessionId: note.sessionId,
           scopeRef: note.scopeRef,
           subjectRef: note.subjectRef,
           worktreeRef: note.worktreeRef,
-          createdAt: now().toISOString(),
+          createdAt: requireIsoTimestamp(now(), 'createdAt'),
         };
         const data = JSON.stringify(entry);
         await tx.apply({
@@ -208,18 +259,21 @@ export const createSessionDbEntries = (
             resultHash: sha256Text(JSON.stringify(resultIds)),
           }],
         });
-        return entry;
-      });
-      return { entry: value, replayed: false };
+        return { kind: 'created', entry };
+      }));
     } catch (error) {
-      // A concurrent identical note lost the immutable-record race; the
-      // committed winner classifies the loser's note as replay or conflict.
+      // A kernel that admits the transactions optimistically can refuse the
+      // loser at commit: the committed winner then classifies the loser's
+      // note as the promised replay or entry_conflict.
       if (error instanceof StorageIdempotencyConflictError) {
         const raced = await readStoredEntry(entryKey);
-        if (raced !== null) return classifyExisting(raced, note);
+        if (raced !== null) return replayOutcome(classifyExisting(raced, note));
       }
       throw error;
     }
+    return outcome.kind === 'conflict' ? refuseConflict() : outcome.kind === 'replay'
+      ? { entry: outcome.entry, replayed: true }
+      : { entry: outcome.entry, replayed: false };
   };
 
   const getSessionEntry = (scopeRef: string, sessionId: string): Promise<SessionDbEntry | null> =>
