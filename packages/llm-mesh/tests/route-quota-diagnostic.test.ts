@@ -294,6 +294,81 @@ describe('route diagnostic for a provider quota refusal', () => {
     }
   });
 
+  it('keeps reporting the rate limit when a concurrent sibling lease succeeds during the quota cooldown', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      // Two in-flight leases on the same seat, exactly like burst traffic
+      // that triggers a 429: the sibling completes after the refusal.
+      const plan1 = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const throttled = await planner.prepareAttempt(
+        SUBJECT, plan1.planRef, plan1.candidateRefs[0]!, 'req-cc-1', 0,
+      );
+      const plan2 = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const sibling = await planner.prepareAttempt(
+        SUBJECT, plan2.planRef, plan2.candidateRefs[0]!, 'req-cc-2', 0,
+      );
+
+      await throttled.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 60_000, healthScope: 'provider-model',
+      });
+      await sibling.complete();
+
+      // The sibling's success must not strip the retry note: the seat keeps
+      // its 429 diagnostic (never a bare 503) for the rest of the cooldown.
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.code).toBe('rate-limited');
+      expect(diagnostics[0]?.retryAfterMs).toBeGreaterThan(0);
+      expect(diagnostics[0]?.retryAfterMs).toBeLessThanOrEqual(60_000);
+      await expect(planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' })).rejects.toMatchObject({
+        code: 'no-route',
+        diagnostic: { code: 'rate-limited', transportProviderId: 'cloud-code' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps reporting the rate limit when a concurrent sibling lease fails during the quota cooldown', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
+    try {
+      const service = newService();
+      registerActiveCloudCodeAccount(service);
+      const directory = service.createRouteDirectory(noopRuntime());
+      const planner = new InMemoryRoutePlanner({ directory });
+
+      const plan1 = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const throttled = await planner.prepareAttempt(
+        SUBJECT, plan1.planRef, plan1.candidateRefs[0]!, 'req-cc-3', 0,
+      );
+      const plan2 = await planner.plan(SUBJECT, { requestedModel: 'gemini-4-hydrogen' });
+      const sibling = await planner.prepareAttempt(
+        SUBJECT, plan2.planRef, plan2.candidateRefs[0]!, 'req-cc-4', 0,
+      );
+
+      await throttled.recordOutcome({
+        reason: 'rate-limited', retryable: true, retryAfterMs: 60_000, healthScope: 'provider-model',
+      });
+      await sibling.recordOutcome({
+        reason: 'network-unavailable', retryable: true, healthScope: 'route',
+      });
+
+      const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.code).toBe('rate-limited');
+      expect(diagnostics[0]?.retryAfterMs).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves a model-scoped rate limit recoverable after the default cooldown when no delay was given', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
