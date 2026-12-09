@@ -366,4 +366,61 @@ describe('InMemoryAccountTransportCoordinator', () => {
       requestId: 'req-d', now: '2026-06-16T12:05:01.000Z',
     })).resolves.toMatchObject({ lease: { accountId: 'codex-a' } });
   });
+
+  it('tracks a short sibling rate limit inside a longer non-quota cooldown without hijacking it', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator();
+    const stored = coordinator.addAccount({ ...accounts[0] });
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+    // A restored non-quota cooldown (600s, no rate-limit note) is already
+    // in effect when the sibling lease is refused for quota.
+    stored.status = 'cooldown';
+    stored.cooldownUntil = '2026-06-16T12:10:00.000Z';
+
+    await leaseB.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 2_000, finishedAt: '2026-06-16T12:00:01.000Z',
+    });
+
+    // The overall cooldown keeps its 600s horizon; the quota window and
+    // the explicit delay end with the sibling's 2s ask, so the diagnostic
+    // stops claiming rate-limited long before the cooldown itself ends.
+    expect(stored.cooldownUntil).toBe('2026-06-16T12:10:00.000Z');
+    expect(stored.rateLimitUntil).toBe('2026-06-16T12:00:03.000Z');
+    expect(stored.explicitRetryUntil).toBe('2026-06-16T12:00:03.000Z');
+    expect(stored.lastRateLimitRetryAfterMs).toBe(2_000);
+    void leaseA;
+  });
+
+  it('keeps the explicit provider delay when a late headerless sibling extends the rate window', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator();
+    const stored = coordinator.addAccount({ ...accounts[0] });
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+
+    await leaseA.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 120_000, finishedAt: '2026-06-16T12:00:00.000Z',
+    });
+    // 65s later a headerless sibling refusal extends the window by the
+    // 60s default (to +125s) but carries no provider delay of its own.
+    await leaseB.recordOutcome({
+      status: 'rate_limited', finishedAt: '2026-06-16T12:01:05.000Z',
+    });
+
+    expect(stored.cooldownUntil).toBe('2026-06-16T12:02:05.000Z');
+    expect(stored.rateLimitUntil).toBe('2026-06-16T12:02:05.000Z');
+    // The explicit 120s ask still governs Retry-After until +120s.
+    expect(stored.explicitRetryUntil).toBe('2026-06-16T12:02:00.000Z');
+  });
 });

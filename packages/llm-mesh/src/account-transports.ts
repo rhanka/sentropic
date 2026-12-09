@@ -42,6 +42,19 @@ export interface AccountTransportAccount {
    * when the provider gave none. Classified outcome note; never a secret.
    */
   lastRateLimitRetryAfterMs?: number | null;
+  /**
+   * ISO instant the quota (rate-limited) window ends. Tracked independently
+   * of `cooldownUntil`: a short sibling rate limit inside a longer
+   * non-quota cooldown ends its rate-limited reporting here, while the
+   * seat stays in cooldown. Absent on legacy records (note + cooldown).
+   */
+  rateLimitUntil?: string | null;
+  /**
+   * ISO instant the provider-asked explicit retry delay ends. A headerless
+   * sibling refusal extends the rate window but never erases this earlier
+   * explicit ask, so Retry-After keeps decaying against it.
+   */
+  explicitRetryUntil?: string | null;
 }
 
 export interface AccountTransportAcquireInput {
@@ -180,6 +193,10 @@ const buildLeaseKey = (input: AccountTransportAcquireInput): string | undefined 
     normalizeOptional(input.modelId),
   ].join('\u001f');
 };
+
+/** Parse an optional ISO instant field; NaN when absent or invalid. */
+const parseInstantMs = (value: string | null | undefined): number =>
+  typeof value === 'string' && value ? Date.parse(value) : Number.NaN;
 
 const isCooldownActive = (account: StoredAccount, now: Date): boolean => {
   if (account.status !== 'cooldown') {
@@ -479,6 +496,8 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         // must never survive the expiry into a later cooldown's diagnostic
         // or the persisted record a restart restores.
         account.lastRateLimitRetryAfterMs = undefined;
+        account.rateLimitUntil = undefined;
+        account.explicitRetryUntil = undefined;
         recovered.push(account.accountId);
       }
     }
@@ -505,22 +524,41 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         ? Math.min(Math.ceil(outcome.retryAfterMs), MAX_ACCOUNT_COOLDOWN_MS)
         : null;
       const finishedAt = toDate(outcome.finishedAt);
+      const finishedMs = finishedAt.getTime();
       // A concurrent shorter refusal must never truncate an active
       // rate-limit window: the seat recovers at the later instant.
       const existingUntilMs = account.status === 'cooldown' && account.cooldownUntil
         ? new Date(account.cooldownUntil).getTime()
         : Number.NaN;
-      const nextUntilMs = finishedAt.getTime() + (requestedRetryMs ?? DEFAULT_COOLDOWN_MS);
+      const nextUntilMs = finishedMs + (requestedRetryMs ?? DEFAULT_COOLDOWN_MS);
       const hasActiveWindow = account.status === 'cooldown' && Number.isFinite(existingUntilMs)
-        && existingUntilMs > finishedAt.getTime();
-      // The note follows the retained window: it updates only when the new
-      // delay extends or matches the retained one, so the diagnostic keeps
-      // decaying against the real recovery instant. A retained window
-      // without a rate-limit note (a restored legacy cooldown) adopts the
-      // new note: the seat was just refused for quota.
-      if (!hasActiveWindow || nextUntilMs >= existingUntilMs
-        || account.lastRateLimitRetryAfterMs === undefined) {
+        && existingUntilMs > finishedMs;
+      // The quota window ends independently of the overall cooldown: a
+      // short sibling refusal inside a longer non-quota cooldown sets a
+      // short rateLimitUntil (rate-limited reporting stops there) while
+      // cooldownUntil keeps the longer horizon, and a longer refusal
+      // extends the quota window monotonically.
+      const existingRateUntilMs = parseInstantMs(account.rateLimitUntil);
+      const rateUntilMs = Number.isFinite(existingRateUntilMs)
+        ? Math.max(existingRateUntilMs, nextUntilMs)
+        : nextUntilMs;
+      // The explicit provider delay likewise only ever extends: a
+      // headerless sibling (requestedRetryMs null) leaves an earlier
+      // explicit ask untouched instead of erasing its Retry-After.
+      const existingExplicitUntilMs = parseInstantMs(account.explicitRetryUntil);
+      const explicitUntilMs = requestedRetryMs !== null
+        ? (Number.isFinite(existingExplicitUntilMs)
+          ? Math.max(existingExplicitUntilMs, finishedMs + requestedRetryMs)
+          : finishedMs + requestedRetryMs)
+        : existingExplicitUntilMs;
+      // The note follows the retained quota window: it updates only when
+      // this refusal sets or extends that window.
+      if (rateUntilMs === nextUntilMs) {
         account.lastRateLimitRetryAfterMs = requestedRetryMs;
+      }
+      account.rateLimitUntil = new Date(rateUntilMs).toISOString();
+      if (Number.isFinite(explicitUntilMs)) {
+        account.explicitRetryUntil = new Date(explicitUntilMs).toISOString();
       }
       account.status = 'cooldown';
       account.cooldownUntil = new Date(
