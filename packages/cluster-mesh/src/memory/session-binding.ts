@@ -56,6 +56,33 @@ export type SessionMandateVerificationV1 =
   | { readonly state: 'refused'; readonly verification: H2AMandateVerification }
   | { readonly state: 'verified'; readonly verification: H2AMandateVerification };
 
+/** The HTTP mandate carrier as the transport reads it (N2): presence is kept
+ * apart from the decoded value. `{ present: true }` with no `value` is a
+ * header the transport could not decode — a present carrier that fails
+ * closed, never a confirmed absence. */
+export type SessionMandateHeaderV1 =
+  | { readonly present: false }
+  | { readonly present: true; readonly value?: string };
+
+/** Read the HTTP mandate header (`H2A_MANDATE_HEADER`) from the transport's
+ * raw headers: a web `Headers` instance or a header record. A string value —
+ * the `Headers` spelling of repeated values included, which never decodes as
+ * base64url — is the decoded carrier; any other present representation, an
+ * SDK array of repeated values for instance, keeps the header present with
+ * no value, and the state computation refuses it. A headers container that
+ * is not an object at all, and a record without the header, carry no named
+ * header: absence. */
+export function readSessionMandateHeader(headers: unknown): SessionMandateHeaderV1 {
+  if (headers instanceof Headers) {
+    const joined = headers.get(H2A_MANDATE_HEADER);
+    return joined === null ? { present: false } : { present: true, value: joined };
+  }
+  if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) return { present: false };
+  const value = (headers as Record<string, unknown>)[H2A_MANDATE_HEADER];
+  if (value === undefined) return { present: false };
+  return typeof value === 'string' ? { present: true, value } : { present: true };
+}
+
 export interface SessionBindingInputV1 {
   readonly call: SessionBindingCallV1;
   /** Verified memory identity of the caller. Absent: no binding. */
@@ -95,7 +122,12 @@ export function readSessionCallerFromMcpMeta(meta: unknown): SessionCallerRefV1 
 
 /** The same two values on the journal call: envelope members, property names as written
  * (S1:330, S1:333). The envelope stays engram's contract: only the two members are read,
- * and the other members of the enclosing envelope are none of this reader's business. */
+ * and the other members of the enclosing envelope are none of this reader's business.
+ * The journal HTTP integration gate (B1, t7): the one production caller of the
+ * `journal` call shape is the engram journal HTTP handler, which lands with the
+ * engram journal API row (S1:330, S1:333). It does not exist at this base, nothing
+ * may wire a journal binding before it lands, and t7 in the spec holds the case
+ * open until that row routes the handler through this builder. */
 export function readSessionCallerFromJournalEnvelope(envelope: unknown): SessionCallerRefV1 | undefined {
   if (!isRecord(envelope) || !isNonEmptyString(envelope.sessionPseudoId) ||
     !isNonEmptyString(envelope.derivedWorktreeId)) {
@@ -106,22 +138,33 @@ export function readSessionCallerFromJournalEnvelope(envelope: unknown): Session
 
 /** The verification state of the mandate carrier on the memory tool call, read where the
  * call arrives: the `_meta` carrier (H2A_MANDATE_META_KEY) or the HTTP header
- * (H2A_MANDATE_HEADER), verified by the row 20 verifier against the trust root. No
- * carrier at all is the confirmed absence; a carrier nobody can verify is
- * `unverified`, never absent; a carrier that fails a check is `refused`. */
+ * (H2A_MANDATE_HEADER) as `readSessionMandateHeader` read it, verified by the row 20
+ * verifier against the trust root. No carrier at all is the confirmed absence; a
+ * carrier nobody can verify is `unverified`, never absent; a carrier that fails a
+ * check — or one whose header representation the transport could not decode — is
+ * `refused`. */
 export async function mcpMandateVerificationState(input: {
   readonly meta?: unknown;
-  readonly header?: string;
+  readonly header?: SessionMandateHeaderV1;
   readonly trustRoot?: H2AMandateTrustRootPort;
   readonly now: string;
 }): Promise<SessionMandateVerificationV1> {
   const carrier = isRecord(input.meta) ? input.meta[H2A_MANDATE_META_KEY] : undefined;
-  if (carrier === undefined && input.header === undefined) return { state: 'absent' };
+  const header = input.header?.present === true ? input.header : undefined;
+  if (carrier === undefined && header === undefined) return { state: 'absent' };
   if (input.trustRoot === undefined) return { state: 'unverified' };
+  // A present header the transport could not decode (N2): no verification of
+  // it can pass, and its presence is never a confirmed absence.
+  if (header !== undefined && header.value === undefined) {
+    return {
+      state: 'refused',
+      verification: { ok: false, code: 'INVALID_CARRIER', reason: 'the mandate header is present in a representation the transport cannot decode' },
+    };
+  }
   try {
     const read = readH2AMandateCarrier({
       ...(carrier === undefined ? {} : { meta: carrier }),
-      ...(input.header === undefined ? {} : { header: input.header }),
+      ...(header?.value === undefined ? {} : { header: header.value }),
     });
     if (!read.ok) return { state: 'refused', verification: read };
     const verification = await verifyH2AMandateCarrier(read.carrier, input.trustRoot, { now: input.now });
@@ -156,6 +199,10 @@ export function buildSessionContextBinding(input: SessionBindingInputV1): Sessio
   } | undefined;
   if (mandate?.state === 'verified') {
     if (!mandate.verification.ok || !mandate.verification.mandate.rights.includes(MEMORY_CONTEXT_ASSEMBLE_RIGHT)) return undefined;
+    // Only the caller's own mandate grants here (N3): its scope names the
+    // workspace the caller's verified membership resolved to, and a mandate
+    // scoped anywhere else grants neither role nor digest in this workspace.
+    if (mandate.verification.mandate.scope !== identity.workspaceId) return undefined;
     assigned = { role: mandate.verification.mandate.role, digest: mandate.verification.mandate.envelopeDigest };
   } else if (mandate?.state !== 'absent') {
     return undefined;

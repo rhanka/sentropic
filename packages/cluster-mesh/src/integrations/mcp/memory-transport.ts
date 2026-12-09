@@ -10,10 +10,10 @@ import type { ClusterMeshModules } from '../../modules/contracts.js';
 import { loadMcpPlatformBridge } from '../../loaders/mcp/bridge.js';
 import { loadMcpPlatformToolSchemas } from '../../loaders/mcp/tool-schemas.js';
 import { loadMcpPlatformResultCodec } from '../../loaders/mcp/result-codec.js';
-import { H2A_MANDATE_HEADER, type H2AMandateTrustRootPort } from '../../runtime/h2a-mandate-verifier.js';
+import type { H2AMandateTrustRootPort } from '../../runtime/h2a-mandate-verifier.js';
 import {
-  buildSessionContextBinding, mcpMandateVerificationState, readSessionCallerFromMcpMeta,
-  type SessionCallerRefV1, type SessionMandateVerificationV1,
+  buildSessionContextBinding, mcpMandateVerificationState, readSessionCallerFromMcpMeta, readSessionMandateHeader,
+  type SessionCallerRefV1, type SessionMemoryIdentityV1, type SessionMandateVerificationV1,
 } from '../../memory/session-binding.js';
 import type { EngramMemoryBuiltin } from './memory.js';
 
@@ -26,8 +26,21 @@ export interface EngramMemorySessionBindingActivation {
   /** The t4 ownership check: may this caller bind this session? This is the session-db
    * noting-caller check of row 27b (#1174) — no real implementation exists at this
    * base, so production activation waits for that row: the check is a required part
-   * of the activation, and a refusal or a throw gives no binding. */
-  assertSessionOwnership(session: SessionCallerRefV1): Promise<boolean>;
+   * of the activation, and a refusal or a throw gives no binding. The decision is
+   * bound to the caller it is about (N3): the check receives the session and the
+   * authoritative caller below, never a request-scoped closure. */
+  assertSessionOwnership(check: EngramMemorySessionOwnershipCheckV1): Promise<boolean>;
+}
+
+/** The input of the t4 ownership check (N3): the session to bind and the
+ * authoritative caller of the call as this hop verified it — the authenticated
+ * principal and the caller's membership identity, explicit members. */
+export interface EngramMemorySessionOwnershipCheckV1 {
+  readonly session: SessionCallerRefV1;
+  /** The authenticated principal of the call. */
+  readonly principalRef: string;
+  /** The caller's verified memory identity: authoritative tenant and workspace. */
+  readonly identity: SessionMemoryIdentityV1;
 }
 
 export interface EngramMemoryTransportDefinition {
@@ -40,48 +53,54 @@ export interface EngramMemoryTransportDefinition {
   sessionBinding?: EngramMemorySessionBindingActivation;
 }
 
-/** The first value of one header, from an SDK headers record or `Headers` instance. */
-const hopHeaderValue = (headers: unknown, name: string): string | undefined => {
-  if (headers instanceof Headers) return headers.get(name) ?? undefined;
-  if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) return undefined;
-  const value = (headers as Record<string, unknown>)[name];
-  return typeof value === 'string' ? value : undefined;
-};
-
 /** The session binding at the hop (row 26, SJ-7c): the wire carrier of the tool call,
  * the host's authoritative membership identity and the row 20 mandate verification
- * build the one `session_binding` the runtime projects. Every failure fails closed
- * to no binding — the call itself proceeds unchanged: no activation, no v2 wire
- * profile, no carrier, no workspace identity, an ownership refusal, or a mandate
- * that is not a verified `memory:context:assemble` one attaches nothing. */
+ * build the one `session_binding` the runtime projects. With the activation present
+ * this attach owns `session_binding` on the context (N1): every refusal returns a
+ * context with no session binding at all — one that arrived pre-attached never
+ * survives a refusal — and success attaches the freshly built binding, never a value
+ * that was already there. The call itself always proceeds unchanged: no activation,
+ * no v2 wire profile, no carrier, no workspace identity, an ownership refusal, or a
+ * mandate that is not a verified `memory:context:assemble` one attaches nothing. On
+ * refusal the member is omitted, never set to `undefined`: a present-but-undefined
+ * key fails the closed-record validation. */
 const attachMcpSessionBinding = async (
   ctx: StpConnectorContext,
   activation: EngramMemorySessionBindingActivation | undefined,
   callContext: { readonly meta?: Record<string, unknown>; readonly headers?: unknown },
   toolArguments: unknown,
 ): Promise<StpConnectorContext> => {
+  // No activation supplied: the hop attaches nothing and the call behaves
+  // exactly as before this row.
+  if (activation === undefined) return ctx;
   const host = ctx.memory;
-  if (activation === undefined || host === undefined || ctx.memoryWireProfileId !== MEMORY_WIRE_PROFILE_ID_V2) return ctx;
-  const carrier = readSessionCallerFromMcpMeta(callContext.meta);
+  const refused = (): StpConnectorContext => {
+    if (host === undefined || host.binding.session_binding === undefined) return ctx;
+    const { session_binding: _preExisting, ...binding } = host.binding;
+    return { ...ctx, memory: { ...host, binding } };
+  };
+  if (host === undefined || ctx.memoryWireProfileId !== MEMORY_WIRE_PROFILE_ID_V2) return refused();
   const binding = host.binding;
-  if (carrier === undefined || binding.workspace_id === undefined) return ctx;
+  const carrier = readSessionCallerFromMcpMeta(callContext.meta);
+  if (carrier === undefined || binding.workspace_id === undefined) return refused();
+  const identity: SessionMemoryIdentityV1 = { tenantId: binding.tenant_id, workspaceId: binding.workspace_id };
   try {
-    if (!(await activation.assertSessionOwnership(carrier))) return ctx;
+    if (!(await activation.assertSessionOwnership({ session: carrier, principalRef: ctx.principal.sub, identity }))) return refused();
     const mandate: SessionMandateVerificationV1 = await mcpMandateVerificationState({
       meta: callContext.meta,
-      header: hopHeaderValue(callContext.headers, H2A_MANDATE_HEADER),
+      header: readSessionMandateHeader(callContext.headers),
       trustRoot: activation.mandateTrustRoot,
       now: host.now,
     });
     const sessionBinding = buildSessionContextBinding({
       call: { transport: 'mcp', meta: callContext.meta, toolArguments },
-      identity: { tenantId: binding.tenant_id, workspaceId: binding.workspace_id },
+      identity,
       mandateVerification: mandate,
     });
-    if (sessionBinding === undefined) return ctx;
+    if (sessionBinding === undefined) return refused();
     return { ...ctx, memory: { ...host, binding: { ...binding, session_binding: sessionBinding } } };
   } catch {
-    return ctx;
+    return refused();
   }
 };
 
