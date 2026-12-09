@@ -56,7 +56,7 @@ interface PgPool {
   end(): Promise<void>;
 }
 
-const postgresStore = async (schema?: string): Promise<StoreFixture & { schema: string }> => {
+const postgresStore = async (schema?: string): Promise<StoreFixture & { schema: string; endPool(): Promise<void> }> => {
   const pg = requireModule('pg') as { Pool: new (options: unknown) => PgPool };
   const pool = new pg.Pool({ connectionString: process.env.CM_PG_URL, max: 4, connectionTimeoutMillis: 2000 });
   const name = schema ?? `rme_${randomBytes(6).toString('hex')}`;
@@ -66,8 +66,11 @@ const postgresStore = async (schema?: string): Promise<StoreFixture & { schema: 
   return {
     schema: name,
     store,
+    endPool: async () => {
+      await pool.end();
+    },
     teardown: async () => {
-      await pool.query(`DROP SCHEMA "${name}" CASCADE`);
+      await pool.query(`DROP SCHEMA IF EXISTS "${name}" CASCADE`);
       await pool.end();
     },
   };
@@ -112,8 +115,8 @@ const record = (over: RecordOverrides = {}): NewEnrolmentRecord => ({
   })),
 });
 
-const storeScenarios = (label: string, setup: () => Promise<StoreFixture>): void => {
-  describe(`${label} enrolment store`, () => {
+const storeScenarios = (label: string, setup: () => Promise<StoreFixture>, timeout?: number): void => {
+  describe(`${label} enrolment store`, timeout ? { timeout } : {}, () => {
     it('starts empty on a fresh schema', async () => {
       const fixture = await setup();
       try {
@@ -334,7 +337,10 @@ const storeScenarios = (label: string, setup: () => Promise<StoreFixture>): void
 
 storeScenarios('SQLite', () => sqliteStore());
 if (pgEnabled) {
-  storeScenarios('PostgreSQL', () => postgresStore());
+  // PostgreSQL scenarios run real DDL commits against the qualification
+  // container; scope a generous timeout to this suite only (same pattern
+  // as tests/storage/postgres-instance-multiprocess.spec.ts).
+  storeScenarios('PostgreSQL', () => postgresStore(), 60_000);
 }
 
 describe('SQLite file restart and compatible migration', () => {
@@ -391,13 +397,15 @@ describe('SQLite file restart and compatible migration', () => {
   });
 });
 
-describe.skipIf(!pgEnabled)('PostgreSQL restart and compatible migration', () => {
+describe.skipIf(!pgEnabled)('PostgreSQL restart and compatible migration', { timeout: 60_000 }, () => {
   it('keeps every durable row across a pool restart', async () => {
     const fixture = await postgresStore();
     const schema = fixture.schema;
     await fixture.store.insertEnrolment(record({ enrolmentRef: 'er-pg-keep', instances: 1 }));
     await fixture.store.recordFirstEnrolment(NOW);
-    await fixture.teardown();
+    // Pool restart only: ending the pool keeps the schema and its rows;
+    // teardown would DROP SCHEMA and the reopen below would start empty.
+    await fixture.endPool();
     const reopened = await postgresStore(schema);
     try {
       const loaded = await reopened.store.findEnrolment('er-pg-keep');
@@ -410,11 +418,14 @@ describe.skipIf(!pgEnabled)('PostgreSQL restart and compatible migration', () =>
   });
 
   it('migrates a version-1 schema forward without losing rows', async () => {
-    const fixture = await postgresStore();
-    const schema = fixture.schema;
+    // Build the version-1 schema from scratch on a fresh schema: the
+    // postgresStore fixture pre-applies the latest migrations, which would
+    // make the legacy applySchema below refuse the newer meta version.
+    const schema = `rme_${randomBytes(6).toString('hex')}`;
     const pg = requireModule('pg') as { Pool: new (options: unknown) => PgPool };
     const pool = new pg.Pool({ connectionString: process.env.CM_PG_URL, max: 2, connectionTimeoutMillis: 2000 });
     try {
+      await pool.query(`CREATE SCHEMA "${schema}"`);
       const legacy = createEnrolmentStore(createPostgresEnrolmentAdapter({ pool, schema }), { migrationsThrough: 1 });
       await legacy.applySchema();
       const old = record({ enrolmentRef: 'er-pg-old' });
@@ -424,9 +435,8 @@ describe.skipIf(!pgEnabled)('PostgreSQL restart and compatible migration', () =>
       expect((await current.findEnrolment('er-pg-old'))?.publicKey).toBe(old.publicKey);
       expect(await current.upsertPropagationAllowRule({ meshId: 'remote-prod', tenantId: 'sentropic', fromMeshId: 'pages-0', fromTenantId: 'sentropic', resourceKinds: ['artifacts'], updatedAt: NOW })).toBe('ok');
     } finally {
-      await pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await pool.end();
-      await fixture.teardown();
     }
   });
 });
