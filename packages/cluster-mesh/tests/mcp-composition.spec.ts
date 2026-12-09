@@ -1075,6 +1075,47 @@ describe('mesh mcp composition', () => {
     expect(projections()).toBe(1);
   });
 
+  it('refuses an admitted memory dispatch when the connector hook projects null', async () => {
+    // Runtime defense from untyped JavaScript: a broken hook returning
+    // null is treated exactly like an absent hook — no unbound memory
+    // call reaches the runner.
+    const { app, effects, projections } = await memoryComposition({
+      projection: async () => null as never,
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'missing_connector_context' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(1);
+  });
+
+  it('refuses an admitted memory dispatch when the connector hook projects a non-object', async () => {
+    // Same defense for any non-object return: only a projected trusted
+    // context object may reach the runner.
+    const { app, effects, projections } = await memoryComposition({
+      projection: async () => 'not-a-context' as never,
+    });
+    await initializeMounted(app);
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }),
+    );
+    expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'missing_connector_context' } } });
+    expect(effects()).toBe(0);
+    expect(projections()).toBe(1);
+  });
+
   it('keeps the previously exported helper signatures compatible', async () => {
     // The composition module is a public export
     // (`@sentropic/cluster-mesh/compose/mcp`); the helper arity is
