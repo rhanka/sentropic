@@ -2,6 +2,11 @@
 // SQLite kernel. One entry per (scopeRef, sessionId) records the caller
 // (subjectRef) that noted the session; the listing rides the kernel index;
 // a session-front commit writes the entry before the engram-memory step.
+// Review round 1: replays and conflicts are classified inside the fenced
+// kernel transaction (never around the writer fence), the race and rollback
+// semantics are pinned deterministically, generated ids and clocks are
+// validated before persistence, and subjectRef normalization survives
+// prototype getters and separator-laden identifiers.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,14 +14,21 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
+import type { ScopeGrant } from '../../src/storage/authority.js';
+import type { RootScopedRuntime } from '../../src/storage/root-facade.js';
+import type { AtomicUnit, CommitOptions, CommitReceipt, IdempotencyEntry } from '../../src/storage/atomic.js';
+import type { EncodedValue } from '../../src/storage/contracts.js';
+import { StorageIdempotencyConflictError, StorageInvalidCommandError } from '../../src/storage/errors.js';
 import { grantFor } from './authority-corpus.js';
 import {
   createSessionDbEntries,
   sessionEntryRecordKey,
   sessionSubjectIndexKey,
   SessionDbEntryError,
+  type NotedSessionEntry,
   type SessionDbEntry,
   type SessionDbEntryKernelPort,
+  type SessionDbEntryTransaction,
   type SubjectRef,
 } from '../../src/session-db/entries.js';
 
@@ -31,19 +43,156 @@ const openKernel = (dir: string, name = 'session-db.db'): SqliteKernel =>
     incarnation: 'row27b',
   });
 
-const bindPort = (kernel: SqliteKernel, overrides: Record<string, unknown> = {}): SessionDbEntryKernelPort =>
-  kernel.bindNew(grantFor({
+/** m1: the kernel hands back an opaque bound handle; the single cast to the
+ * concrete runtime follows the corpus pattern (sqlite-transaction-port.spec),
+ * and this adapter makes the structural compatibility with the entries port
+ * compile-time checked: the delegation below stops typechecking the day the
+ * runtime diverges from the port. */
+const asEntryKernelPort = (runtime: RootScopedRuntime): SessionDbEntryKernelPort => ({
+  transact: <T,>(options: CommitOptions, operation: (tx: SessionDbEntryTransaction) => Promise<T>) =>
+    runtime.transact<T>(options, operation),
+  readRecord: (key: string) => runtime.readRecord(key),
+  indexGet: (key: string) => runtime.indexGet(key),
+});
+
+const bindPort = (kernel: SqliteKernel, overrides: Partial<ScopeGrant<unknown>> = {}): SessionDbEntryKernelPort =>
+  asEntryKernelPort(kernel.bindNew(grantFor({
     moduleId: 'session-db',
     token: 'row27b',
     scope: SCOPE,
     principalId: 'user-1',
     operations: ['read', 'write', 'maintain'],
     ...overrides,
-  })) as unknown as SessionDbEntryKernelPort;
+  })) as RootScopedRuntime);
 
 const entries = (port: SessionDbEntryKernelPort) => createSessionDbEntries(port);
 
 const caller = (id: string): SubjectRef => ({ kind: 'caller', id });
+
+// --- deterministic race ports -------------------------------------------------
+
+// The kernel-side state a session-db port surfaces, shared by the two race
+// ports below so tests can assert the committed record and index directly.
+interface PortMemory {
+  records: Map<string, { bytes: EncodedValue; contentHash: string }>;
+  index: Map<string, IdempotencyEntry>;
+}
+
+const portReceipt = (): CommitReceipt => ({
+  commitId: 'port-commit',
+  moduleId: 'session-db',
+  scope: { tenantId: 'tenant-a', workspaceId: 'workspace-a' },
+  committedAt: '2026-01-01T00:00:00.000Z',
+  effectiveRecords: 0,
+  effectiveAppends: 0,
+  journalCursor: 'cursor-port',
+});
+
+// The row-18 commit semantics the module's note unit relies on: an
+// immutable record accepts only its own representation, and an index write
+// replaces only under a stable digest.
+const stageUnitInMemory = (
+  records: Map<string, { bytes: EncodedValue; contentHash: string }>,
+  index: Map<string, IdempotencyEntry>,
+  unit: AtomicUnit,
+): void => {
+  for (const write of unit.indexWrites) {
+    const stored = index.get(write.key);
+    if (stored !== undefined && stored.digest !== write.digest) throw new StorageIdempotencyConflictError('index digest conflict at commit');
+    index.set(write.key, { digest: write.digest, resultIds: [...write.resultIds], resultHash: write.resultHash });
+  }
+  for (const record of unit.records) {
+    const stored = records.get(record.key);
+    if (stored !== undefined && (stored.contentHash !== record.contentHash
+      || stored.bytes.format !== record.bytes.format || stored.bytes.data !== record.bytes.data)) {
+      throw new StorageIdempotencyConflictError('immutable record representation conflict');
+    }
+    records.set(record.key, { bytes: { ...record.bytes }, contentHash: record.contentHash });
+  }
+};
+
+/** Queue-serialized port: one call is admitted at a time in issue order, so
+ * two concurrent notes interleave between their calls exactly as they do
+ * against the single-writer kernel, but a queued caller proceeds instead of
+ * being refused — which is what makes the race outcome the module's own
+ * classification, deterministically. */
+const createQueuedPort = (): { port: SessionDbEntryKernelPort; memory: PortMemory } => {
+  const memory: PortMemory = { records: new Map(), index: new Map() };
+  let tail: Promise<unknown> = Promise.resolve();
+  const admit = <T>(call: () => Promise<T>): Promise<T> => {
+    const run = tail.then(call);
+    tail = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const port: SessionDbEntryKernelPort = {
+    transact: <T,>(_options: CommitOptions, operation: (tx: SessionDbEntryTransaction) => Promise<T>) =>
+      admit(async (): Promise<{ readonly value: T; readonly receipt: CommitReceipt }> => {
+        const records = new Map(memory.records);
+        const index = new Map(memory.index);
+        let applied = false;
+        const tx: SessionDbEntryTransaction = {
+          findIdempotency: async (selector) => {
+            const stored = index.get(selector.key) ?? null;
+            return stored === null ? null : { ...stored, resultIds: [...stored.resultIds] };
+          },
+          readRecord: async (key) => {
+            const stored = records.get(key) ?? null;
+            return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
+          },
+          apply: async (unit) => { stageUnitInMemory(records, index, unit); applied = true; },
+        };
+        const value = await operation(tx);
+        if (!applied) throw new StorageInvalidCommandError('empty transaction commits nothing');
+        memory.records = records;
+        memory.index = index;
+        return { value, receipt: portReceipt() };
+      }),
+    readRecord: (key) => admit(async () => {
+      const stored = memory.records.get(key) ?? null;
+      return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
+    }),
+    indexGet: (key) => admit(async () => {
+      const stored = memory.index.get(key) ?? null;
+      return stored === null ? null : { ...stored, resultIds: [...stored.resultIds] };
+    }),
+  };
+  return { port, memory };
+};
+
+/** Optimistic port for the race-handling branch: the transaction reads
+ * absence, and its commit is then refused with the kernel's immutable-record
+ * conflict once the concurrent winner's record is planted — the loser must
+ * still receive the promised replay or entry_conflict. */
+const createOptimisticPort = (winner: SessionDbEntry): SessionDbEntryKernelPort => {
+  const memory: PortMemory = { records: new Map(), index: new Map() };
+  const winnerKey = sessionEntryRecordKey(winner.scopeRef, winner.sessionId);
+  const port: SessionDbEntryKernelPort = {
+    transact: async <T,>(_options: CommitOptions, operation: (tx: SessionDbEntryTransaction) => Promise<T>):
+      Promise<{ readonly value: T; readonly receipt: CommitReceipt }> => {
+      let applied = false;
+      const tx: SessionDbEntryTransaction = {
+        findIdempotency: async () => null,
+        readRecord: async (key) => {
+          const stored = memory.records.get(key) ?? null;
+          return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
+        },
+        apply: async () => { applied = true; },
+      };
+      await operation(tx);
+      if (!applied) throw new StorageInvalidCommandError('empty transaction commits nothing');
+      memory.records.set(winnerKey, { bytes: { format: 'utf8', data: JSON.stringify(winner) }, contentHash: 'winner-content-hash' });
+      throw new StorageIdempotencyConflictError('immutable record representation conflict');
+    },
+    readRecord: async (key) => {
+      const stored = memory.records.get(key) ?? null;
+      return stored === null ? null : { bytes: { ...stored.bytes }, contentHash: stored.contentHash };
+    },
+    indexGet: async () => null,
+  };
+  return port;
+};
+
+// ------------------------------------------------------------------------------
 
 describe('session-db session entries', () => {
   it('an entry noted by a caller is read back with its subjectRef', async () => {
@@ -190,6 +339,51 @@ describe('session-db session entries', () => {
     }
   }, 60_000);
 
+  it('a fenced-out writer cannot replay or conflict-classify an existing entry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      kernel.provisionFence(SCOPE, 'user-1', { fenceId: 'lane-27b', epoch: '1' });
+      const service = entries(bindPort(kernel));
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      }, { fence: { fenceId: 'lane-27b', epoch: '1' } });
+      kernel.rotateFence(SCOPE, { fenceId: 'lane-27b', epoch: '2' });
+      const staleFence = { fence: { fenceId: 'lane-27b', epoch: '1' } };
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+        }, staleFence),
+        /writer fence is not current for this owner/,
+        'an identical replay must not bypass the writer fence',
+      );
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('web-agent-2'), worktreeRef: 'tmp/other-wt',
+        }, staleFence),
+        /writer fence is not current for this owner/,
+        'the conflict classification must not bypass the writer fence either',
+      );
+      // The refusals left the committed entry and its index unchanged.
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(read, noted.entry, 'the committed entry answers the first caller');
+      const raw = bindPort(kernel);
+      const index = await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], ['session-1'], 'no duplicate index membership was added');
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('web-agent-2'))), null, 'the refused caller has no index entry');
+      // A writer holding the current fence still replays idempotently.
+      const replayed = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      }, { fence: { fenceId: 'lane-27b', epoch: '2' } });
+      assert.equal(replayed.replayed, true);
+      assert.deepEqual(replayed.entry, noted.entry, 'the admitted writer replays the original identity');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('another caller cannot re-note a session already noted in the scopeRef', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
     const kernel = openKernel(dir);
@@ -214,6 +408,145 @@ describe('session-db session entries', () => {
       assert.deepEqual(await service.listSessionEntries('workspace-a', caller('web-agent-2')), [], 'the refused caller lists nothing');
     } finally {
       kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('the same subject noting with a different worktree conflicts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const first = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      });
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/another-wt',
+        }),
+        (error: unknown) => error instanceof SessionDbEntryError && error.code === 'entry_conflict',
+        'the same subject from another worktree cannot re-note the session',
+      );
+      const after = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(after, first.entry, 'the entry keeps the first worktree');
+      const raw = bindPort(kernel);
+      const index = await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], ['session-1'], 'the index lists the session exactly once');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('invalid generated entry ids and clocks are refused before commit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const invalidId = createSessionDbEntries(bindPort(kernel), { newId: () => '' });
+      await assert.rejects(
+        invalidId.noteSessionEntry({
+          sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+          assert.equal(error.code, 'invalid_request');
+          return true;
+        },
+        'an empty generated entryId is refused before persistence',
+      );
+      const invalidClock = createSessionDbEntries(bindPort(kernel), { now: () => new Date('not-a-timestamp') });
+      await assert.rejects(
+        invalidClock.noteSessionEntry({
+          sessionId: 'session-2', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof SessionDbEntryError, `the refusal is typed: ${String(error)}`);
+          assert.equal(error.code, 'invalid_request');
+          return true;
+        },
+        'an invalid clock is refused before persistence',
+      );
+      // No unreadable entry and no index membership was committed.
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), null, 'no entry of the invalid id exists');
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-2')), null, 'no entry of the invalid clock exists');
+      assert.equal(await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'))), null, 'the index was never touched');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a subjectRef carried by prototype getters is normalized into the stored entry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const getterSubject: SubjectRef = Object.create({
+        get kind() { return 'caller'; },
+        get id() { return 'getter-agent'; },
+      });
+      const service = entries(bindPort(kernel));
+      const noted = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: getterSubject, worktreeRef: 'tmp/mem-row27b',
+      });
+      assert.deepEqual(noted.entry.subjectRef, { kind: 'caller', id: 'getter-agent' },
+        'the normalized subjectRef carries the validated kind and id as own fields');
+      const read = await service.getSessionEntry('workspace-a', 'session-1');
+      assert.deepEqual(read, noted.entry, 'the stored entry reads back, so the normalized subjectRef survived serialization');
+      assert.deepEqual(
+        (await service.listSessionEntries('workspace-a', getterSubject)).map((entry) => entry.sessionId),
+        ['session-1'],
+        'the listing finds the entry through the normalized subjectRef',
+      );
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('a failure between the entry record and the index leaves neither, durably', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    const indexKey = sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'));
+    try {
+      // Controlled index-write failure: a foreign digest at the subject
+      // index key refuses the note's index write at commit while the entry
+      // record of the same unit would have staged.
+      await bindPort(kernel).transact({}, async (tx) => {
+        await tx.apply({
+          guards: [], records: [], appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [],
+          indexWrites: [{ key: indexKey, digest: 'poisoned-definition-digest', resultIds: [], resultHash: null }],
+        });
+      });
+      const service = entries(bindPort(kernel));
+      await assert.rejects(
+        service.noteSessionEntry({
+          sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => error instanceof StorageIdempotencyConflictError,
+        'the index write conflict refuses the whole note',
+      );
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), null, 'the entry record is not visible');
+      const index = await raw.indexGet(indexKey);
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], [], 'the index keeps its pre-note content');
+      assert.equal(await service.getSessionEntry('workspace-a', 'session-1'), null);
+      assert.deepEqual(await service.listSessionEntries('workspace-a', caller('cli-agent-7')), []);
+    } finally {
+      kernel.close();
+    }
+    const reopened = openKernel(dir);
+    try {
+      const raw = bindPort(reopened);
+      assert.equal(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), null,
+        'the record stays absent after reopen');
+      const index = await raw.indexGet(indexKey);
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], [], 'the index content survives reopen unchanged');
+    } finally {
+      reopened.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -245,8 +578,63 @@ describe('session-db session entries', () => {
         ['session-1', 'session-2'],
         'the subject listing survives reopen through the kernel index',
       );
+      // A replay after the reopen preserves the original entry identity.
+      const replayed = await service.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      });
+      assert.equal(replayed.replayed, true, 'the reopened store replays the identical note');
+      assert.deepEqual(replayed.entry, noted, 'the replay after reopen preserves the original entry identity');
     } finally {
       reopened.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('separator-containing identifiers occupy distinct compound keys', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const pipeSubject: SubjectRef = { kind: 'caller|web', id: 'agent-7' };
+      const pipeSubjectOther: SubjectRef = { kind: 'caller', id: 'web|agent-7' };
+      assert.notEqual(sessionEntryRecordKey('ws-a', 's|1'), sessionEntryRecordKey('ws-a|s', '1'),
+        'a naive separator join of the record key parts would collide');
+      assert.notEqual(sessionSubjectIndexKey('ws-a', pipeSubject), sessionSubjectIndexKey('ws-a', pipeSubjectOther),
+        'a naive separator join of the index key parts would collide');
+      await service.noteSessionEntry({
+        sessionId: 's|1', scopeRef: 'ws-a', subjectRef: pipeSubject, worktreeRef: 'tmp/mem-row27b',
+      });
+      await service.noteSessionEntry({
+        sessionId: '1', scopeRef: 'ws-a|s', subjectRef: pipeSubjectOther, worktreeRef: 'tmp/mem-row27b',
+      });
+      assert.equal((await service.getSessionEntry('ws-a', 's|1'))!.subjectRef.id, 'agent-7',
+        'the first separator-split entry reads back exactly');
+      assert.equal((await service.getSessionEntry('ws-a|s', '1'))!.subjectRef.id, 'web|agent-7',
+        'the second separator-split entry reads back exactly');
+      assert.deepEqual(
+        (await service.listSessionEntries('ws-a', pipeSubject)).map((entry) => entry.sessionId),
+        ['s|1'],
+        'the listing of one subject cannot see the other subject\'s entry',
+      );
+      assert.deepEqual(
+        (await service.listSessionEntries('ws-a', pipeSubjectOther)).map((entry) => entry.sessionId),
+        [],
+        'the index of the other subject lives at its own key',
+      );
+      // Quotes, commas and backslashes round-trip through the compound keys.
+      const exoticSubject: SubjectRef = { kind: 'cal,ler', id: 'a"1,b\\c' };
+      await service.noteSessionEntry({
+        sessionId: 'q"x,\\z', scopeRef: 'wa,b"c', subjectRef: exoticSubject, worktreeRef: 'tmp/mem-row27b',
+      });
+      const exotic = await service.getSessionEntry('wa,b"c', 'q"x,\\z');
+      assert.deepEqual(exotic!.subjectRef, exoticSubject, 'separator-laden identifiers read back unchanged');
+      assert.deepEqual(
+        (await service.listSessionEntries('wa,b"c', exoticSubject)).map((entry) => entry.sessionId),
+        ['q"x,\\z'],
+        'the listing finds the separator-laden entry through its own key',
+      );
+    } finally {
+      kernel.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -258,10 +646,11 @@ describe('session-db session entries', () => {
     // The engram-memory step of a session-front commit (row 28), modeled:
     // it runs only after the session-db step resolved and it reads the
     // committed entry through its own kernel handle.
-    const engramMemoryStep = async (entry: SessionDbEntry): Promise<void> => {
+    const engramMemoryStep = async (entry: SessionDbEntry, fail = false): Promise<void> => {
       const witness = entries(bindPort(kernel, { token: 'row27b-memory-witness' }));
       const committed = await witness.getSessionEntry(entry.scopeRef, entry.sessionId);
       assert.deepEqual(committed, entry, 'the session-db entry is committed before the memory step runs');
+      if (fail) throw new Error('injected engram-memory failure');
       memoryWrites.push(entry);
     };
     try {
@@ -297,9 +686,146 @@ describe('session-db session entries', () => {
         1,
         'the index still lists only the committed entry',
       );
+
+      // Recovery between the two steps: the session-db step committed
+      // session-3 but the memory step failed after it. The retry replays
+      // the committed entry, adds no duplicate index membership, and the
+      // retried memory step completes against the same committed entry.
+      const committed = await service.noteSessionEntry({
+        sessionId: 'session-3', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      }, { fence: { fenceId: 'lane-27b', epoch: '2' } });
+      assert.equal(committed.replayed, false);
+      await assert.rejects(
+        engramMemoryStep(committed.entry, true),
+        /injected engram-memory failure/,
+        'the memory step fails after the session-db commit',
+      );
+      const retry = await service.noteSessionEntry({
+        sessionId: 'session-3', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      }, { fence: { fenceId: 'lane-27b', epoch: '2' } });
+      assert.equal(retry.replayed, true, 'the retry replays the committed entry');
+      assert.deepEqual(retry.entry, committed.entry, 'the original committed entry identity is preserved');
+      await engramMemoryStep(retry.entry);
+      assert.equal(memoryWrites.length, 2, 'the retried memory step completes once for the session');
+      const rawAfter = bindPort(kernel);
+      const indexAfter = await rawAfter.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+      assert.ok(indexAfter);
+      assert.deepEqual([...indexAfter.resultIds], ['session-1', 'session-3'], 'no duplicate index membership after the retry');
     } finally {
       kernel.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  it('concurrent notes on the single-writer kernel commit one entry and one index occurrence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    try {
+      const service = entries(bindPort(kernel));
+      const input = () => ({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+      });
+      const outcomes = await Promise.allSettled([service.noteSessionEntry(input()), service.noteSessionEntry(input())]);
+      const fulfilled = outcomes.filter((outcome): outcome is PromiseFulfilledResult<NotedSessionEntry> => outcome.status === 'fulfilled');
+      assert.equal(fulfilled.length, 1, 'exactly one concurrent note commits');
+      assert.equal(fulfilled[0].value.replayed, false, 'the committed note is a creation');
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') {
+          assert.equal(outcome.reason.code, 'instance-busy', 'the kernel refuses the concurrent writer by admission');
+        }
+      }
+      const raw = bindPort(kernel);
+      assert.ok(await raw.readRecord(sessionEntryRecordKey('workspace-a', 'session-1')), 'the winner committed the entry');
+      const index = await raw.indexGet(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], ['session-1'], 'the session id appears exactly once in the index');
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('two identical notes racing on the queue-serialized port create one entry and replay the loser', async () => {
+    const { port, memory } = createQueuedPort();
+    const service = createSessionDbEntries(port, {
+      now: () => new Date('2026-01-01T00:00:00.000Z'),
+      newId: () => 'fixed-entry-id',
+    });
+    const input = () => ({
+      sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+    });
+    const [first, second] = await Promise.all([service.noteSessionEntry(input()), service.noteSessionEntry(input())]);
+    assert.equal(first.replayed, false, 'the first caller commits the entry');
+    assert.equal(second.replayed, true, 'the racing identical note replays the committed entry');
+    assert.deepEqual(second.entry, first.entry, 'the replay returns the committed identity');
+    const index = memory.index.get(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+    assert.ok(index);
+    assert.deepEqual([...index.resultIds], ['session-1'], 'the session id appears exactly once in the index');
+    assert.equal(memory.records.size, 1, 'one entry record exists');
+  }, 60_000);
+
+  it('two different subjects racing on one session yield one winner and one entry_conflict', async () => {
+    const { port, memory } = createQueuedPort();
+    const service = createSessionDbEntries(port);
+    const outcomes = await Promise.allSettled([
+      service.noteSessionEntry({ sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b' }),
+      service.noteSessionEntry({ sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('web-agent-2'), worktreeRef: 'tmp/other-wt' }),
+    ]);
+    const fulfilled = outcomes.filter((outcome): outcome is PromiseFulfilledResult<NotedSessionEntry> => outcome.status === 'fulfilled');
+    assert.equal(fulfilled.length, 1, 'exactly one subject wins the race');
+    assert.equal(fulfilled[0].value.replayed, false);
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected') {
+        assert.ok(outcome.reason instanceof SessionDbEntryError, `the refusal is typed: ${String(outcome.reason)}`);
+        assert.equal(outcome.reason.code, 'entry_conflict', 'the racing loser receives the explicit conflict');
+      }
+    }
+    assert.equal(memory.records.size, 1, 'only the winner\'s entry exists');
+    const winnerIndex = memory.index.get(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+    assert.ok(winnerIndex, 'the winner has an index entry');
+    assert.deepEqual([...winnerIndex.resultIds], ['session-1'], 'the winner\'s index lists the session once');
+    assert.equal(memory.index.get(sessionSubjectIndexKey('workspace-a', caller('web-agent-2'))), undefined,
+      'the refused subject has no index entry');
+  }, 60_000);
+
+  it('two distinct sessions of one subject raced concurrently keep both index additions', async () => {
+    const { port, memory } = createQueuedPort();
+    const service = createSessionDbEntries(port);
+    const [first, second] = await Promise.all([
+      service.noteSessionEntry({ sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b' }),
+      service.noteSessionEntry({ sessionId: 'session-2', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b' }),
+    ]);
+    assert.equal(first.replayed, false);
+    assert.equal(second.replayed, false);
+    assert.notEqual(first.entry.entryId, second.entry.entryId, 'the two sessions carry distinct entries');
+    assert.equal(memory.records.size, 2, 'both session entries exist');
+    const index = memory.index.get(sessionSubjectIndexKey('workspace-a', caller('cli-agent-7')));
+    assert.ok(index);
+    assert.deepEqual([...index.resultIds], ['session-1', 'session-2'], 'neither index addition is lost');
+  }, 60_000);
+
+  it('a loser refused at commit still receives the promised replay or entry_conflict', async () => {
+    const winner: SessionDbEntry = {
+      entryId: 'winner-entry',
+      sessionId: 'session-1',
+      scopeRef: 'workspace-a',
+      subjectRef: { kind: 'caller', id: 'cli-agent-7' },
+      worktreeRef: 'tmp/mem-row27b',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const identical = createSessionDbEntries(createOptimisticPort(winner));
+    const replayed = await identical.noteSessionEntry({
+      sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+    });
+    assert.equal(replayed.replayed, true, 'the identical racing note replays the committed winner');
+    assert.equal(replayed.entry.entryId, 'winner-entry', 'the committed winner answers the loser');
+    const differing = createSessionDbEntries(createOptimisticPort(winner));
+    await assert.rejects(
+      differing.noteSessionEntry({
+        sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('web-agent-2'), worktreeRef: 'tmp/other-wt',
+      }),
+      (error: unknown) => error instanceof SessionDbEntryError && error.code === 'entry_conflict',
+      'the differing racing note receives the explicit conflict',
+    );
   }, 60_000);
 });
