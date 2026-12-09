@@ -116,6 +116,13 @@ const refuseRider = (): never => {
 const hasEnumerableSymbolField = (value: object): boolean =>
   Object.getOwnPropertySymbols(value).some((symbol) => Object.prototype.propertyIsEnumerable.call(value, symbol));
 
+// Rider fields are defined as own data properties, never assigned: an own
+// "__proto__" field must ride along as data instead of silently changing
+// the clone prototype and vanishing (NEW-2 hardening).
+const setOwnField = (target: Record<string, unknown>, field: string, rider: unknown): void => {
+  Object.defineProperty(target, field, { value: rider, enumerable: true, writable: true, configurable: true });
+};
+
 // Storable-JSON rider data: strings, finite numbers, booleans, null,
 // arrays and plain objects. The clone is the detachment itself — every
 // nested value is read once and rebuilt into fresh data, so no later
@@ -153,7 +160,7 @@ const cloneRiderValue = (value: unknown, ancestors: ReadonlySet<object>): unknow
   for (const field of Object.keys(value)) {
     const rider = (value as Record<string, unknown>)[field];
     if (rider === undefined) continue;
-    cloned[field] = cloneRiderValue(rider, nested);
+    setOwnField(cloned, field, cloneRiderValue(rider, nested));
   }
   return cloned;
 };
@@ -201,7 +208,7 @@ const requireSubjectRef = (value: unknown): SubjectRef => {
       if (field === 'kind' || field === 'id') continue;
       const rider = source[field];
       if (rider === undefined) continue;
-      riders[field] = cloneRiderValue(rider, new Set());
+      setOwnField(riders, field, cloneRiderValue(rider, new Set()));
     }
   } catch (error) {
     // Every clone refusal is already typed; the backstop keeps an absurdly
