@@ -34,6 +34,13 @@ export interface TestKey {
   readonly publicKey: string;
 }
 
+export const makeStore = async () => {
+  const database = new DatabaseSync(':memory:');
+  const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
+  await store.applySchema();
+  return { database, store };
+};
+
 export const makeKey = (): TestKey => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   return { privateKey, publicKey: rawPublicKeyBase64(publicKey) };
@@ -58,6 +65,7 @@ export interface AuthorityFixture {
 }
 
 export const makeAuthority = async (options: {
+  readonly sharedStore?: Awaited<ReturnType<typeof makeStore>>;
   readonly siteClient?: 'remote' | 'pages';
   readonly audit?: EnrolmentAuditPort;
   readonly config?: Record<string, unknown>;
@@ -73,8 +81,9 @@ export const makeAuthority = async (options: {
     thresholdDays?: number;
   }) => void;
 } = {}): Promise<AuthorityFixture> => {
-  const database = new DatabaseSync(':memory:');
-  const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
+  const shared = options.sharedStore;
+  const database = shared?.database ?? new DatabaseSync(':memory:');
+  const store = shared?.store ?? createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
   await store.applySchema();
   let nowMs = Date.parse(T0_ISO);
   const audit = createMemoryAuditPort();
@@ -114,7 +123,13 @@ export const makeAuthority = async (options: {
       advanceMs: (ms) => { nowMs += ms; },
       advanceDays: (days) => { nowMs += days * 86_400_000; },
     },
-    close: () => database.close(),
+    close: () => {
+      try {
+        database.close();
+      } catch {
+        // Shared-store fixtures close the same connection twice.
+      }
+    },
   };
 };
 
@@ -220,6 +235,82 @@ export const pollCeremony = async (
     pollNonce,
   }),
 });
+
+export const doRefresh = async (
+  fixture: AuthorityFixture,
+  key: TestKey,
+  record: { enrolmentRef: string; nodeId: string },
+  options: {
+    readonly clientMeta?: ClientMetaTuple;
+    readonly clientTime?: string;
+    readonly signWith?: TestKey;
+    readonly nonceOverride?: string;
+  } = {},
+) => {
+  const authority = fixture.authority;
+  const challenge = authority.issueRefreshChallenge({
+    meshId: BINDING.meshId,
+    endpoint: BINDING.endpoint,
+    tenantId: 'sentropic',
+    enrolmentRef: record.enrolmentRef,
+    nodeId: record.nodeId,
+  });
+  const core = {
+    meshId: BINDING.meshId,
+    endpoint: BINDING.endpoint,
+    tenantId: 'sentropic',
+    enrolmentRef: record.enrolmentRef,
+    nodeId: record.nodeId,
+    refreshNonce: options.nonceOverride ?? challenge.refreshNonce,
+    clientMeta: options.clientMeta ?? CLIENT_META,
+    clientTime: options.clientTime ?? fixture.clock.nowIso(),
+  };
+  return authority.refresh({
+    ...core,
+    sig: signEnrolmentPayload((options.signWith ?? key).privateKey, authority.refreshCore(core)),
+  });
+};
+
+export const doHandshake = async (
+  fixture: AuthorityFixture,
+  key: TestKey,
+  record: { enrolmentRef: string; nodeId: string },
+  options: {
+    readonly clientMeta?: ClientMetaTuple;
+    readonly clientTime?: string;
+    readonly signWith?: TestKey;
+    readonly displacement?: {
+      probeId: string;
+      pongProbeId?: string | null;
+      pongAfterNewSocketOpened: boolean;
+    };
+  } = {},
+) => {
+  const authority = fixture.authority;
+  const challenge = authority.issueHandshakeChallenge({
+    meshId: BINDING.meshId,
+    endpoint: BINDING.endpoint,
+    tenantId: 'sentropic',
+  }) as { nonce: string; serverTime: string };
+  const authCore = {
+    nonce: challenge.nonce,
+    meshId: BINDING.meshId,
+    endpoint: BINDING.endpoint,
+    tenantId: 'sentropic',
+    serverTime: challenge.serverTime,
+    nodeId: record.nodeId,
+    enrolmentRef: record.enrolmentRef,
+    protocolVersions: ['trunk/1'],
+    clientMeta: options.clientMeta ?? CLIENT_META,
+    clientTime: options.clientTime ?? fixture.clock.nowIso(),
+  };
+  return authority.verifyLinkHandshake({
+    enrolmentRef: record.enrolmentRef,
+    authCore,
+    sig: signEnrolmentPayload((options.signWith ?? key).privateKey, authCore),
+    displacement: options.displacement,
+  });
+};
 
 /** Full happy path: open, approve with a fresh proof, poll to enrolled. */
 export const enrolNode = async (fixture: AuthorityFixture, options: {

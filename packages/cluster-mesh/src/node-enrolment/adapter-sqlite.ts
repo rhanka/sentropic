@@ -36,6 +36,15 @@ export const createSqliteEnrolmentAdapter = (
   db: SqliteEnrolmentDb,
 ): EnrolmentSqlAdapter => {
   const session = sqliteSession(db);
+  // Single-connection profile: top-level transactions serialize through a
+  // promise queue so concurrent callers cannot interleave BEGIN IMMEDIATE
+  // (the PostgreSQL adapter gets isolation from its pool instead).
+  let tail: Promise<unknown> = Promise.resolve();
+  const runExclusive = <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = tail.then(operation, operation);
+    tail = run.catch(() => undefined);
+    return run;
+  };
   return {
     ...session,
     async execDDL(sql) {
@@ -46,20 +55,25 @@ export const createSqliteEnrolmentAdapter = (
       if (outer) {
         return operation(session);
       }
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const result = await txContext.run({ db }, () => operation(session));
-        db.exec('COMMIT');
-        return result;
-      } catch (error) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // Connection may already be in a broken state; the original error
-          // is the one to surface.
+      return runExclusive(async () => {
+        if (txContext.getStore()) {
+          return operation(session);
         }
-        throw error;
-      }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const result = await txContext.run({ db }, () => operation(session));
+          db.exec('COMMIT');
+          return result;
+        } catch (error) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // Connection may already be in a broken state; the original error
+            // is the one to surface.
+          }
+          throw error;
+        }
+      });
     },
     qualify(table) {
       return table;
