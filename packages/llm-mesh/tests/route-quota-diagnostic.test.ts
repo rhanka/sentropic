@@ -917,6 +917,34 @@ describe('cloud-code transport quota classification', () => {
     expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
   });
 
+  it('classifies an in-stream SSE usageLimits servingLimitExceeded error as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"error":{"code":403,"message":"Usage limit exceeded",'
+          + '"errors":[{"domain":"usageLimits","reason":"servingLimitExceeded",'
+          + '"message":"Usage limit exceeded"}]}}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: 'Usage limit exceeded',
+      statusCode: 429,
+    }]);
+    expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
+  });
+
   it('classifies an in-stream SSE code 429 without a status as rate_limited', async () => {
     const { acquisition, outcomes } = createMockAcquisition();
     const sse = new ReadableStream({
@@ -943,7 +971,7 @@ describe('cloud-code transport quota classification', () => {
     expect(outcomes).toEqual([{ status: 'rate_limited', providerStatusCode: 429 }]);
   });
 
-  it('keeps an in-stream SSE UNAUTHENTICATED error non-quota even with stray quota metadata', async () => {
+  it('records an in-stream SSE UNAUTHENTICATED error as auth_failed, even with stray quota metadata', async () => {
     const { acquisition, outcomes } = createMockAcquisition();
     const sse = new ReadableStream({
       start(controller) {
@@ -962,11 +990,41 @@ describe('cloud-code transport quota classification', () => {
 
     expect(events).toEqual([{
       kind: 'error',
-      code: '401',
+      code: 'auth_failed',
       message: 'quota token expired',
+      statusCode: 401,
     }]);
-    expect(outcomes).toEqual([{ status: 'failed' }]);
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 401 }]);
   });
+
+  it('records an in-stream SSE 401 carrying a quota ErrorInfo reason as auth_failed (401 always wins)', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const sse = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"error":{"code":401,"message":"Token expired",'
+          + '"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",'
+          + '"reason":"RATE_LIMIT_EXCEEDED"}]}}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'auth_failed',
+      message: 'Token expired',
+      statusCode: 401,
+    }]);
+    expect(outcomes).toEqual([{ status: 'auth_failed', providerStatusCode: 401 }]);
+  });
+
 });
 
 describe('cloud-code transport SSE terminal-error outcome recording', () => {

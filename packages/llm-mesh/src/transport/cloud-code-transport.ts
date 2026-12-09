@@ -472,7 +472,7 @@ export async function* parseCloudCodeSSE(
             usageMetadata?: unknown;
             error?: {
               message?: string;
-              code?: number;
+              code?: number | string;
               status?: string;
               details?: unknown;
               errors?: unknown;
@@ -491,15 +491,25 @@ export async function* parseCloudCodeSSE(
             // evidence classifier as HTTP 4xx refusals applies — a quota
             // ErrorInfo reason, usageLimits errors[], code 429, or status
             // RESOURCE_EXHAUSTED — with UNAUTHENTICATED always staying out.
-            const quota = classifyRefusalRecord(streamError as unknown as Record<string, unknown>) === 'quota';
+            // A 401 signal (status UNAUTHENTICATED or numeric code 401)
+            // always wins, exactly like the HTTP 401 path: it is typed
+            // auth_failed (statusCode 401) so the execute recorder flips
+            // self-custodied seats to reauth instead of a generic failed.
+            const auth = streamError.status === UNAUTHENTICATED_STATUS
+              || streamError.code === 401
+              || streamError.code === '401';
+            const quota = !auth
+              && classifyRefusalRecord(streamError as unknown as Record<string, unknown>) === 'quota';
             const retryAfterMs = parseRetryDelayMs(streamError.details);
             yield {
               kind: 'error',
-              code: quota ? 'rate_limited' : String(streamError.code ?? 'sse_error'),
+              code: quota ? 'rate_limited' : auth ? 'auth_failed' : String(streamError.code ?? 'sse_error'),
               message: streamError.message ?? 'Cloud Code SSE stream error',
               ...(quota
                 ? { statusCode: 429, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) }
-                : {}),
+                : auth
+                  ? { statusCode: 401 }
+                  : {}),
             };
             return;
           }
@@ -671,6 +681,8 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
     let hasError = false;
     let quotaError = false;
     let quotaRetryAfterMs: number | undefined;
+    let authError = false;
+    let authStatusCode: number | undefined;
     let streamFailed = false;
     let streamErr: unknown;
     // P0-6: Wrap SSE iteration in try-catch/finally to guarantee recordOutcome
@@ -688,6 +700,9 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
           if (event.code === 'rate_limited') {
             quotaError = true;
             quotaRetryAfterMs ??= event.retryAfterMs;
+          } else if (event.code === 'auth_failed') {
+            authError = true;
+            authStatusCode = typeof event.statusCode === 'number' ? event.statusCode : 401;
           }
         }
         if (signal.aborted) {
@@ -713,13 +728,15 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
       // error event.
       if (quotaError || hasError || streamFailed) {
         await acquisition.recordOutcome({
-          status: quotaError ? 'rate_limited' : 'failed',
+          status: quotaError ? 'rate_limited' : authError ? 'auth_failed' : 'failed',
           ...(quotaError
             ? {
               providerStatusCode: 429,
               ...(quotaRetryAfterMs !== undefined ? { retryAfterMs: quotaRetryAfterMs } : {}),
             }
-            : {}),
+            : authError
+              ? { providerStatusCode: authStatusCode ?? 401 }
+              : {}),
           ...(streamFailed && !quotaError && !hasError ? { errorCode: 'stream_error' } : {}),
         });
       }
