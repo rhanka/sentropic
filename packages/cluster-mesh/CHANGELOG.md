@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.5
+## 0.30.4
 
 - Session-db session entries (row 27b review round 1): replays and
   `entry_conflict` classifications now run inside the same fenced kernel
@@ -10,9 +10,6 @@
   and clocks are validated before persistence, and subjectRef
   normalization survives prototype getters. Concurrency, rollback and
   compound-key encoding are pinned by regression tests.
-
-## 0.30.4
-
 - Session-db session entries (row 27b): `createSessionDbEntries` with
   `noteSessionEntry`, `getSessionEntry`, `listSessionEntries`, one fenced
   kernel transaction per entry, first caller wins (`entry_conflict`),
