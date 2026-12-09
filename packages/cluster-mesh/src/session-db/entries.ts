@@ -105,18 +105,42 @@ const requireIsoTimestamp = (value: Date, field: string): string => {
 };
 
 const requireSubjectRef = (value: unknown): SubjectRef => {
-  if (typeof value !== 'object' || value === null
-    || !isSafeId((value as Record<string, unknown>)['kind'])
-    || !isSafeId((value as Record<string, unknown>)['id'])) {
+  if (typeof value !== 'object' || value === null) {
     throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
   }
   const source = value as Record<string, unknown>;
-  // kind and id are copied from the validated access, so a subjectRef
-  // carried by prototype getters survives normalization instead of escaping
-  // a bare spread. Future own enumerable fields ride along and round-trip
-  // through the stored JSON; the normalized subjectRef never aliases
-  // caller-owned state.
-  return { ...source, kind: source['kind'], id: source['id'] } as SubjectRef;
+  // kind and id are captured exactly once, before validation (M4): the
+  // normalized subjectRef and the stored entry carry the validated values,
+  // never a later accessor read, so a changing getter cannot make the
+  // stored entry disagree with the value that was validated.
+  const capturedKind = source['kind'];
+  const capturedId = source['id'];
+  if (!isSafeId(capturedKind) || !isSafeId(capturedId)) {
+    throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
+  }
+  // Future own enumerable fields ride along through their property
+  // descriptors — a subjectRef carried by prototype getters keeps the
+  // captured kind and id instead of escaping a bare spread — and the JSON
+  // round-trip detaches every nested caller-owned object, so no later
+  // mutation of the caller state can reach the stored entry.
+  const candidate: Record<string, unknown> = {};
+  for (const [field, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(source))) {
+    if (field === 'kind' || field === 'id' || !descriptor.enumerable) continue;
+    Object.defineProperty(candidate, field, descriptor);
+  }
+  candidate['kind'] = capturedKind;
+  candidate['id'] = capturedId;
+  let normalized: unknown;
+  try {
+    normalized = JSON.parse(JSON.stringify(candidate));
+  } catch {
+    throw new SessionDbEntryError('invalid_request', 'subjectRef fields must be storable JSON');
+  }
+  const detached = normalized as Record<string, unknown>;
+  if (!isSafeId(detached['kind']) || !isSafeId(detached['id'])) {
+    throw new SessionDbEntryError('invalid_request', 'subjectRef requires a kind and an id');
+  }
+  return detached as SubjectRef;
 };
 
 /** Kernel record key of one session entry. */
