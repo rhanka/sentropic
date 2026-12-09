@@ -98,6 +98,17 @@ export interface McpNamespaceOptions {
   tools: readonly BridgeTool[];
   runner: McpConnectorRunner;
   auth: McpHonoOptions['auth'];
+  /**
+   * Host resolver from the verified-derived identity to the dispatch
+   * principal. On the verified root, memory dispatch is admitted only
+   * when every resolved scope lies within the mesh-verified grant
+   * (strict subset check): the resolver may narrow the grant, never
+   * widen it. A mixed-namespace mount must therefore not attach
+   * host-local scopes outside the verified grant to a principal that
+   * also serves memory tools — every memory call would fail closed
+   * with `unverified_scopes` even when the grant already covers the
+   * required memory scopes.
+   */
   contextResolver(
     identity: RequestIdentity | undefined,
   ): McpPrincipal | Promise<McpPrincipal>;
@@ -141,7 +152,8 @@ export interface McpNamespaceOptions {
  * itself before delegating, so a policy implementation that ignores the
  * optional fields cannot admit an unverified or scope-widened memory
  * dispatch. Reasons become stable wire error codes, so they must be
- * kebab-case plan codes (see `createRegistryPolicy`).
+ * snake_case codes (see `createRegistryPolicy`: `unverified_context`,
+ * `unverified_scopes`).
  */
 export interface GuardedRunnerPolicy {
   authorize(input: {
