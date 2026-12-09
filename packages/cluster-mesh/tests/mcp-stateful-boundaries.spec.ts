@@ -22,7 +22,7 @@ it('refuses oversize raw bodies before parsing, allocation or invocation', async
 });
 
 it('requires request authority and rejects credentials or undeclared verified labels', async () => {
-  const server = new Server({ name: 'immo', version: '0.0.1' }, { capabilities: { tools: {} } });
+  const server = new Server({ name: 'acme', version: '0.0.1' }, { capabilities: { tools: {} } });
   let hooks;
   const host = { verifiedClaimNames: ['admin'], bind: async next => {
     hooks = next; next.register(server); return new Hono();
@@ -36,7 +36,7 @@ it('requires request authority and rejects credentials or undeclared verified la
     .toMatchObject({ isError: true });
   expect(invoke).not.toHaveBeenCalled();
   const auth = hostAuth(), token = await auth.token();
-  const principal = await auth.auth.verify(new Request('https://preprod.immo.sent-tech.ca/mcp', {
+  const principal = await auth.auth.verify(new Request('https://preprod.acme.example.test/mcp', {
     headers: { authorization: `Bearer ${token}` },
   }));
   const authority = verifiedAuthority(principal, new AbortController().signal);

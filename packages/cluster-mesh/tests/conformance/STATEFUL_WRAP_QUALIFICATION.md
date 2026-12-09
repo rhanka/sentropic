@@ -1,7 +1,7 @@
 # Stateful MCP wrapping qualification
 
 This receipt qualifies the library contract and isolated installed consumer.
-It does not qualify Radar domain handlers, production signals or cutover.
+It does not qualify Rs domain handlers, production signals or cutover.
 
 ## Package tuple and integrity
 
@@ -26,7 +26,7 @@ C1–C7. The core consumer declares only mesh as a runtime dependency; platform
 resolves transitively. Authentication test tools remain dev dependencies. There
 are no workspace symlinks or artifacts dependency.
 The same installed tree then installs the artifacts archive and passes the
-27-tool variant: all twelve captured Immo calls, fifteen discovered artifacts
+27-tool variant: all twelve captured Acme calls, fifteen discovered artifacts
 tools, a real artifacts executor call, verified actor propagation, account
 refusal before invocation, and warm session identity.
 
@@ -85,7 +85,7 @@ All commands below use `ENV=test-cm-mcp-wrap` last.
   Track containment retained all 342 event IDs without a Track write.
 
 Fixture SHA-256 is checked before JSON parsing. The receipt's externalResource is
-`https://preprod.immo.sent-tech.ca/mcp`, matching the signed test audience/resource.
+`https://preprod.acme.example.test/mcp`, matching the signed test audience/resource.
 Both HTTP and simulation qualification observed a largest raw RPC body of 158
 bytes. Schema/argument/result maxima and the explicit proposed host budgets are
 recorded in `fixtures/README.md`. The two exact golden JSON files retain their
@@ -128,7 +128,7 @@ The frozen installed tuple retains its existing S3/pg versions and records the
 guarded candidate archives. CI at the pushed exact HEAD remains the delivery
 gate; package publication and the final independent review remain separate.
 
-Radar L5 belongs inside 2b-MCP, after #706 implementation, #689 merge, qualified
+Rs L5 belongs inside 2b-MCP, after #706 implementation, #689 merge, qualified
 published packages and environment receipts. Exchange stays disabled here.
-Receiver #865 remains excluded from Radar candidate SHAs until the same
+Receiver #865 remains excluded from Rs candidate SHAs until the same
 environment has a successful exchange-enabled 2b-MCP cutover receipt.

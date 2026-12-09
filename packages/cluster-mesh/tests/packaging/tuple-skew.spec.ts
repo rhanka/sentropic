@@ -6,7 +6,7 @@ import { npmSkewViolations, runtimeRefusalViolations, type Detail, type Probe, t
 import { satisfiesRange } from '../../src/modules/semver.js';
 import { LLM_MESH_RANGE, LLM_MESH_SPEECH_RANGE, PROVIDER_CATALOG } from '../../src/modules/catalog.js';
 
-describe('Radar llm-mesh compatibility range', () => {
+describe('Rs llm-mesh compatibility range', () => {
   const range = LLM_MESH_RANGE;
   it('should keep the runtime catalog aligned with the manifest peer range', () => {
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
