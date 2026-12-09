@@ -129,6 +129,22 @@ describe('route health cache', () => {
     expect(health.isSuppressed(candidate())).toBe(false);
   });
 
+  it('never lets the rate-limited suppression outlive a sub-second account cooldown', () => {
+    // A google.rpc.RetryInfo can ask for a sub-second delay ("0.250000000s"):
+    // the account cooldown ends at +250ms, so the route suppression must end
+    // with it — a 1s floor would leave a diagnostic-free 503 window where
+    // the account is eligible but the route is still suppressed.
+    let now = Date.parse('2026-08-08T00:00:00Z');
+    const health = new InMemoryRouteHealth({ now: () => new Date(now) });
+    health.record(candidate(), {
+      reason: 'rate-limited', retryable: true, retryAfterMs: 250,
+      healthScope: 'route',
+    }, DEFAULT_ROUTE_POLICY);
+
+    now += 250;
+    expect(health.isSuppressed(candidate())).toBe(false);
+  });
+
   it('does not poison health for invalid requests', () => {
     const health = new InMemoryRouteHealth({ now: () => new Date() });
     health.record(candidate(), {

@@ -56,7 +56,10 @@ export class InMemoryRouteHealth {
     // the coordinator's default when the provider gave no delay, and its
     // hard ceiling when the ask was oversized — so the route becomes
     // eligible again on the same schedule the account recovers, never a
-    // mismatched suppression that outlives the cooldown.
+    // mismatched suppression that outlives the cooldown. A sub-second
+    // RetryInfo delay (250ms) suppresses for exactly that window: the 1s
+    // floor that applies to other failures would outlive the account
+    // cooldown and leave a diagnostic-free 503 window.
     const requestedTtl = classification.reason === 'rate-limited'
       ? (typeof classification.retryAfterMs === 'number'
         && Number.isFinite(classification.retryAfterMs) && classification.retryAfterMs > 0
@@ -64,7 +67,7 @@ export class InMemoryRouteHealth {
         : DEFAULT_COOLDOWN_MS)
       : classification.retryAfterMs ?? policy.negativeCacheTtlMs;
     const ttl = classification.reason === 'rate-limited'
-      ? Math.min(Math.max(requestedTtl, 1_000), MAX_ACCOUNT_COOLDOWN_MS)
+      ? Math.min(Math.max(requestedTtl, 1), MAX_ACCOUNT_COOLDOWN_MS)
       : Math.min(Math.max(requestedTtl, 1_000), 3_600_000);
     const key = keyFor(candidate, classification.healthScope);
     const now = this.clock.now().getTime();
