@@ -28,20 +28,12 @@ import {
   MemoryCommitGuardError,
   MemorySessionDbError,
   MemoryStorePermanentError,
+  type AtomicNeutralOutboxCapability,
   type MemoryAccessPort,
   type SessionFrontIngestInput,
 } from '../memory/access-port.js';
 
-/** The storage kernel's atomic neutral-outbox capability for the scoped store:
- * produced by the kernel's bound runtime (capability('scope-outbox-v1')), never
- * fabricated by the caller. Composition refuses without it. */
-export interface AtomicNeutralOutboxCapability {
-  readonly profile: 'scope-outbox-v1';
-  readonly version: string;
-  readonly digest: string;
-  /** The kernel-bound profile ports (read, checkpoint, inspect, ...). */
-  readonly port: Readonly<Record<string, unknown>>;
-}
+export type { AtomicNeutralOutboxCapability } from '../memory/access-port.js';
 
 export interface MemoryNamespaceOptions {
   readonly enabled: boolean;
@@ -74,6 +66,14 @@ export const createMemoryNamespaceModule = (
   if (!options.enabled) return disabledNamespaceModule('/memory');
   const port = options.port;
   requireAtomicOutboxCapability(options.outbox);
+  // B2: composition accepts only the identical capability artifact the port
+  // was constructed with — a structurally valid claim from another runtime
+  // never substitutes for the port's bound provenance.
+  if (options.outbox !== port.outboxCapability) {
+    throw new Error(
+      'createMemoryNamespaceModule refuses to compose: outbox capability is not the artifact the access port was constructed with (capability provenance mismatch)',
+    );
+  }
   return {
     namespace: '/memory',
     enabled: true,
