@@ -1,4 +1,11 @@
-import { createOAuthRouter, createWellKnownRouter, TOKEN_EXCHANGE_GRANT_TYPE } from '@sentropic/auth-hono';
+import {
+  createOAuthAuditCapture,
+  createOAuthRouter,
+  createWellKnownRouter,
+  DEFAULT_SCOPES_SUPPORTED,
+  TOKEN_EXCHANGE_GRANT_TYPE,
+  type OAuthAuditLogger,
+} from '@sentropic/auth-hono';
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
 import { Hono, type Context } from 'hono';
 import { runCmAuthHttp } from './auth/cm-http';
@@ -21,13 +28,103 @@ const OAUTH_ROUTES = [
   ['GET', '/end_session'],
 ] as const;
 
-export const createSentropicOAuthIngress = (publicPath: string): Hono => {
+/**
+ * Scope values the OAuth audit allowlist grants: the discovery
+ * `scopes_supported` union plus `offline_access` (grantable but deliberately
+ * absent from the metadata base document). Request scopes outside this list
+ * collapse to `unknown_scope_count`, never the raw strings.
+ */
+const OAUTH_ADDITIONAL_SCOPES_SUPPORTED: readonly string[] = [
+  ...ALL_MCP_SCOPES,
+  'immo:read',
+  'immo:search',
+  'immo:documents:read',
+  'immo:artifacts:read',
+  'immo:artifacts:write',
+  'immo:signals:write',
+];
+
+const OAUTH_AUDIT_SCOPES_SUPPORTED: readonly string[] = [
+  ...DEFAULT_SCOPES_SUPPORTED,
+  'offline_access',
+  ...OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
+];
+
+/**
+ * Per-request OAuth audit orchestration for the CM ingress: capture during
+ * the staged attempts, flush exactly once after the final outcome.
+ *
+ * The staged router below re-executes per CM transaction attempt
+ * (serialization retries), so its audit sink only CAPTURES. Each attempt
+ * starts clean (`routerForAttempt` discards any event staged by an earlier
+ * attempt — overwrite alone would leak a stale event when the final attempt
+ * emits nothing), and `flush` reconciles the staged event with the published
+ * final response: when the final attempt rolled back (the layer converts
+ * that to a synthetic 503), the staged status is rewritten to the actual
+ * final status with `refresh_issued` reset, so a rolled-back 200 never logs
+ * as success. An exception escaping `runCmAuthHttp` (which normally
+ * converts failures to responses instead of throwing) deliberately flushes
+ * nothing: without a confirmed final response there is no outcome to log,
+ * and a staged success could record tokens as issued that never committed.
+ */
+export interface OAuthIngressAudit {
+  /** Sink handed to the staged OAuth router. */
+  readonly sink: OAuthAuditLogger;
+  /** Wrap the staged-router factory so each CM attempt starts with no pending event. */
+  routerForAttempt<TRouter>(createRouter: () => TRouter): TRouter;
+  /**
+   * Emit the staged event at most once (`take()` clears it). Rewrites a
+   * staged success to `finalStatus` with `refresh_issued: false` on
+   * mismatch; drops the event when `finalStatus` is undefined.
+   */
+  flush(finalStatus?: number): void;
+}
+
+export const createOAuthIngressAudit = (oauthAudit?: OAuthAuditLogger): OAuthIngressAudit => {
+  const capture = createOAuthAuditCapture();
+  return {
+    sink: capture.sink,
+    routerForAttempt(createRouter) {
+      capture.take();
+      return createRouter();
+    },
+    flush(finalStatus) {
+      if (!oauthAudit) return;
+      const event = capture.take();
+      if (!event || finalStatus === undefined) return;
+      try {
+        oauthAudit(finalStatus === event.status
+          ? event
+          : { ...event, status: finalStatus, refresh_issued: false });
+      } catch {
+        // Auditing must never break authentication.
+      }
+    },
+  };
+};
+
+export const createSentropicOAuthIngress = (publicPath: string, oauthAudit?: OAuthAuditLogger): Hono => {
   const ingress = new Hono();
-  const forward = (c: Context) => runCmAuthHttp(c, null, binding => createOAuthRouter({
-    ...createSentropicOAuthOptions(c.req.raw),
-    ports: binding.ports,
-    routePrefix: publicPath,
-  }), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
+  const forward = async (c: Context) => {
+    const audit = createOAuthIngressAudit(oauthAudit);
+    let response: Response | undefined;
+    try {
+      response = await runCmAuthHttp(c, null, binding => audit.routerForAttempt(() => createOAuthRouter({
+        ...createSentropicOAuthOptions(c.req.raw),
+        ports: binding.ports,
+        routePrefix: publicPath,
+        scopesSupported: OAUTH_AUDIT_SCOPES_SUPPORTED,
+        ...(oauthAudit ? { oauthAudit: audit.sink } : {}),
+      })), undefined, { readOnly: c.req.method === 'GET' && (c.req.path.endsWith('/consent') || c.req.path.endsWith('/login-policy')) });
+      return response;
+    } finally {
+      // try/finally (not try/catch): a failed request still returns its
+      // error response above, so this flushes the normal path exactly once;
+      // if runCmAuthHttp itself threw, response stays undefined and flush
+      // deliberately drops the staged event (see createOAuthIngressAudit).
+      audit.flush(response?.status);
+    }
+  };
 
   for (const [method, path] of OAUTH_ROUTES) ingress.on(method, path, forward);
   return ingress;
@@ -57,15 +154,7 @@ export const createSentropicWellKnownIngress = (oauthPublicPath: string): Hono =
         // replaces client `allowedScopes`. The artifact scopes are granted by the
         // preprod immo-mcp client only (idp-identity-sync preprod divergence).
         additionalGrantTypesSupported: [TOKEN_EXCHANGE_GRANT_TYPE],
-        additionalScopesSupported: [
-          ...ALL_MCP_SCOPES,
-          'immo:read',
-          'immo:search',
-          'immo:documents:read',
-          'immo:artifacts:read',
-          'immo:artifacts:write',
-          'immo:signals:write',
-        ],
+        additionalScopesSupported: OAUTH_ADDITIONAL_SCOPES_SUPPORTED,
       });
       const shell = new Hono();
       shell.all('*', () => wellKnown.fetch(target.clone()));
