@@ -12,10 +12,17 @@ import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import type { VerifiedInvocationContextPort } from '@sentropic/contracts';
 import type { InvocationReceiptPort } from '@sentropic/events';
+import { MEMORY_PROVIDER_MANIFEST } from '@sentropic/engram/mcp-memory';
+import {
+  MEMORY_TOOL_NAMES,
+  requireTrustedInvocationContext,
+  type StpConnectorContext,
+} from '@sentropic/mcp-platform/memory';
 import { computeManifestDigest } from '@sentropic/mcp-platform/tool-configuration';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { ClusterMeshModules } from '../src/modules/contracts.js';
 import { createMcpNamespaceModule } from '../src/compose/mcp.js';
+import { createEngramMemoryWireManifest } from '../src/integrations/mcp/memory.js';
 import { createMcpRegistry } from '../src/mcp/registry.js';
 
 const kernelModules = (): ClusterMeshModules =>
@@ -100,6 +107,36 @@ async function compiledRegistry() {
   return compiled.registry;
 }
 
+/** The real six-tool memory plan: producer manifest projected onto the wire. */
+async function memoryRegistry() {
+  const manifest = createEngramMemoryWireManifest(MEMORY_PROVIDER_MANIFEST);
+  const handlers: Record<string, { handlerId: string; capabilityRef: string; configSchema: unknown }> = {};
+  const toolValues: Record<string, { handlerId: string; values: Record<string, unknown> }> = {};
+  for (const tool of manifest.tools) {
+    const handlerId = `${tool.name}-handler`;
+    handlers[handlerId] = { handlerId, capabilityRef: tool.name,
+      configSchema: { type: 'object', properties: {}, additionalProperties: false } };
+    toolValues[tool.name] = { handlerId, values: {} };
+  }
+  const facade = createMcpRegistry({ modules: kernelModules() });
+  facade.register({
+    manifest,
+    adapter: { appId: manifest.appId, connectorId: 'engram-memory' },
+    parameterSchema: { properties: {}, required: [] },
+    handlers,
+    requiredPorts: [],
+    provenance: { approvalRef: 'a', revision: 'r', manifestDigest: computeManifestDigest(manifest), reviewedBy: ['probe-owner'] },
+    toolValues,
+  } as never);
+  facade.select(['sentropic.engram.memory']);
+  const compiled = await facade.compile({
+    bindings: {},
+    compatibility: { 'sentropic.engram.memory': { manifestDigest: computeManifestDigest(manifest) } },
+  });
+  if (!compiled.ok) throw new Error('memory fixture must compile');
+  return compiled.registry;
+}
+
 const auth = () => {
   const routes = new Hono().get('/.well-known/x', (c) => c.json({ ok: true }));
   return {
@@ -159,7 +196,19 @@ const parseBody = async (response: Response): Promise<unknown> => {
 };
 
 const rpc = (router: Hono, body: unknown, headers: Record<string, string> = {}) =>
-  router.request('/mcp', {
+  router.request('/', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+
+/** Namespace-mounted request: the composition serves the root under '/mcp'. */
+const rpcMounted = (app: Hono, body: unknown, headers: Record<string, string> = {}) =>
+  app.request('/mcp', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -181,7 +230,114 @@ async function initialize(router: Hono, headers: Record<string, string> = {}) {
   expect([200, 202]).toContain(notified.status);
 }
 
+async function initializeMounted(app: Hono, headers: Record<string, string> = {}) {
+  const response = await rpcMounted(app, {
+    jsonrpc: '2.0',
+    id: 'init-1',
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '0' } },
+  }, headers);
+  expect(response.status).toBe(200);
+  const notified = await rpcMounted(app, { jsonrpc: '2.0', method: 'notifications/initialized' }, headers);
+  expect([200, 202]).toContain(notified.status);
+}
+
 describe('mesh mcp composition', () => {
+  it('compose/mcp mounts the root under the /mcp namespace and projects the sub and tid claims, the authoritative tenant and the connector context', async () => {
+    const manifest = createEngramMemoryWireManifest(MEMORY_PROVIDER_MANIFEST);
+    const seen: { tool: string; identity: unknown; connectorContext: StpConnectorContext | undefined }[] = [];
+    let projected: { verified: unknown; principal: unknown } | undefined;
+    const module = await createMcpNamespaceModule(kernelModules(), {
+      registry: await memoryRegistry(),
+      tools: manifest.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        schema: tool.inputSchema,
+      })),
+      runner: {
+        run: async (tool, _args, identity, connectorContext) => {
+          seen.push({ tool, identity, connectorContext });
+          return { ok: true, output: { echoed: true }, auditId: 'composition-audit', redactionClass: 'high' };
+        },
+      },
+      auth: auth() as never,
+      contextResolver: async (identity) => ({
+        sub: identity?.clientId ?? 'anonymous',
+        clientId: identity?.clientId ?? 'anonymous',
+        tid: identity?.tenantRef ?? null,
+        scopes: [...(identity?.scopes ?? [])],
+      }),
+      connectorContext: ({ verified, principal }) => {
+        projected = { verified, principal };
+        const tenant = principal.tid ?? verified.workspace.workspaceId;
+        return {
+          requestId: verified.invocationId,
+          correlationId: verified.correlationId,
+          auditId: 'audit-composition',
+          principal: {
+            sub: principal.sub,
+            claims: { sub: principal.sub, tid: tenant },
+            scopes: [...principal.scopes],
+            tenantRef: tenant,
+            authTime: verified.issuedAt,
+          },
+          surface: 'stp',
+          session: { mcpSessionId: verified.invocationId },
+          tenantRef: tenant,
+          workspaceRef: verified.workspace.workspaceId,
+          connectorInstanceId: 'connector-memory',
+          consentRefs: [],
+          grantRefs: [],
+          getSecret: async () => {
+            throw new Error('no secret store is attached to this composition');
+          },
+          connectorConfig: {},
+          audit: { emit: async () => {} },
+          logger: undefined,
+        };
+      },
+      invocation: { authorize: async () => ({ allowed: true as const }) },
+      createTransport: () => new WebStandardStreamableHTTPServerTransport(),
+      generationId: 'test-generation',
+    });
+    expect(module.namespace).toBe('/mcp');
+    // The composition serves its root through the namespace mount, never a doubled segment.
+    const app = new Hono().route('/mcp', module.createRouter(ports(verifiedContext({ scopes: ['mcp:tools:invoke'] }))));
+    const forged = { 'x-mcp-tenant-ref': 't-9', 'x-mcp-scopes': 'mcp:tools:invoke' };
+    await initializeMounted(app, forged);
+    // No flag hides a tool: the namespace lists the six memory tools.
+    const listed = await parseBody(await rpcMounted(app, { jsonrpc: '2.0', id: 'list-1', method: 'tools/list' }, forged));
+    const names = ((listed as { result?: { tools?: { name: string }[] } }).result?.tools ?? []).map((tool) => tool.name);
+    expect([...names].sort()).toEqual([...MEMORY_TOOL_NAMES].sort());
+    // The projected sub and tid claims admit the memory tool at the compiled-plan gate.
+    const called = await parseBody(
+      await rpcMounted(app, {
+        jsonrpc: '2.0',
+        id: 'call-1',
+        method: 'tools/call',
+        params: { name: 'engram_memory_search', arguments: { query: 'probe', purpose_ref: 'purpose-composition' } },
+      }, forged),
+    );
+    expect(called).toMatchObject({ result: { isError: false } });
+    expect(seen).toEqual([{
+      tool: 'engram_memory_search',
+      identity: { clientId: 'user-1', tenantRef: 'tenant-1', scopes: ['mcp:tools:invoke'], hasBearer: true },
+      connectorContext: expect.anything(),
+    }]);
+    // The verified facts, never the forged header, reach the trusted context projection.
+    expect(projected).toMatchObject({
+      verified: { invocationId: 'inv-1', workspace: { workspaceId: 'tenant-1' } },
+      principal: { sub: 'user-1', tid: 'tenant-1' },
+    });
+    const connectorContext = seen[0].connectorContext;
+    expect(requireTrustedInvocationContext(connectorContext)).toBe(connectorContext);
+    expect(connectorContext).toMatchObject({
+      requestId: 'inv-1',
+      tenantRef: 'tenant-1',
+      principal: { sub: 'user-1', claims: { sub: 'user-1', tid: 'tenant-1' }, tenantRef: 'tenant-1' },
+    });
+  });
+
   it('serves the compiled plan over /mcp with verified identity only', async () => {
     const seen: unknown[] = [];
     let effects = 0;
