@@ -1537,13 +1537,45 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             });
             commitGuards.push({ kind: 'incumbent-hash', key, contentHash: decision.incumbentContentHash });
             stagedProposalIds.push(proposalKey);
-            bufferedAudits.push({
-              event: 'track.control.conflict_routed',
-              recordId: envelope.recordId,
-              proposalId: proposalKey,
-              resolutionAuthority: 'track',
-            });
+            stagedProposals.push({ key: proposalKey, value: proposalValue });
+            bufferedAudits.push(conflictNotificationEvent(envelope.recordId, proposalKey));
           }
+        }
+
+        // Proposal immutability (B13/A4) + durable notification backlog
+        // (B13/A8), both enforced before the commit: an existing proposal
+        // under a staged identity must be byte-identical (identical replay
+        // reuses it under an incumbent-hash guard; divergent content is
+        // refused as an input error with zero effects), a new proposal is
+        // insert-guarded by absence, and this attempt's conflict events
+        // merge into the durable backlog inside the same commit.
+        let notificationEvents: readonly ConflictNotificationEvent[] = [];
+        if (stagedProposals.length > 0) {
+          for (const staged of stagedProposals) {
+            const existing = await options.store.readRecord(staged.key);
+            if (existing === null) {
+              commitGuards.push({ kind: 'incumbent-hash', key: staged.key, contentHash: null });
+            } else if (existing.bytes.data === staged.value) {
+              commitGuards.push({ kind: 'incumbent-hash', key: staged.key, contentHash: existing.contentHash });
+            } else {
+              throw new MemoryAccessInputError(
+                `conflict proposal ${staged.key} is immutable and already staged with divergent content`,
+              );
+            }
+          }
+          const backlog = await readNotificationBacklog();
+          const byAuditId = new Map<string, ConflictNotificationEvent>(
+            backlog.events.map((event) => [event.auditId, event]),
+          );
+          for (const event of bufferedAudits) byAuditId.set(event.auditId, event);
+          notificationEvents = [...byAuditId.values()];
+          const backlogKey = notificationBacklogKey(options.storeId, options.fenceId);
+          updates.push({
+            key: backlogKey,
+            version: backlog.version + 1,
+            value: { format: 'utf8', data: canonJson(notificationEvents) },
+          });
+          commitGuards.push({ kind: 'aggregate-version', key: backlogKey, version: backlog.version });
         }
 
         // Accepted track template registrations advance the durable head in the
@@ -1555,7 +1587,7 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             version: headUpdate.observedVersion + 1,
             value: {
               format: 'utf8',
-              data: JSON.stringify({
+              data: canonJson({
                 templateVersion: headUpdate.templateVersion,
                 templateDigestSha256: headUpdate.templateDigestSha256,
               }),
@@ -1572,14 +1604,21 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         // inside the commit cannot carry a commit id that only exists after the
         // commit; an identical retry therefore replays byte-identical fields.
         const operationCommitId = `write-${canonicalIntentHash.slice(0, 32)}`;
-        const receiptValue = JSON.stringify({
-          ...guard,
+        // Every receipt field is built from the same finalized transactional
+        // decisions (M2/A11): guard.recordDecisions already reflects the
+        // template-pass refusals, so a refused template reads commit:false
+        // here exactly as committedRecordIds excludes it.
+        const finalizedReceipt = {
           committedRecordIds: committedIds,
           preservedTrackControlledIds: preservedIds,
           stagedConflictProposalIds: stagedProposalIds,
+          refusedConcurrentTemplates: guard.refusedConcurrentTemplates,
+          recordDecisions: guard.recordDecisions,
+          templateHeadUpdates: guard.templateHeadUpdates,
           commitId: operationCommitId,
           journalCursor: operationCommitId,
-        });
+        };
+        const receiptValue = canonJson(finalizedReceipt);
         memoryRecords.push({
           key: replayKey,
           bytes: { format: 'utf8', data: receiptValue },
@@ -1596,16 +1635,12 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
             // caller intent, never a comma join.
             idempotencyKey: `write:${canonicalIntentHash}`,
           });
+          // A8: deliver durable notifications immediately after the commit,
+          // BEFORE the post-commit backlog reload — a reload failure can
+          // reject this write but can never lose a committed notification.
+          await deliverNotifications(notificationEvents);
           await reloadPending();
-          for (const audit of bufferedAudits) emitAudit(audit);
-          return {
-            ...guard,
-            committedRecordIds: committedIds,
-            preservedTrackControlledIds: preservedIds,
-            stagedConflictProposalIds: stagedProposalIds,
-            commitId: operationCommitId,
-            journalCursor: operationCommitId,
-          };
+          return finalizedReceipt;
         } catch (error) {
           if (error instanceof MemoryCommitGuardError && attempt === 0) continue;
           throw error;
@@ -1615,5 +1650,5 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     });
   };
 
-  return Object.freeze({ status, refreshHealth, ingestSessionTurn, writeRecords });
+  return Object.freeze({ outboxCapability, status, refreshHealth, ingestSessionTurn, writeRecords });
 };
