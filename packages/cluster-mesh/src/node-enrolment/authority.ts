@@ -106,6 +106,12 @@ export interface EnrolmentAuthorityOptions {
   readonly requiredAmr?: readonly string[];
   readonly networkLookup?: import('./anomaly.js').NetworkLookupPort | null;
   readonly trustedProxyCidrs?: readonly string[];
+  /** Test/preprod only: permits seeding the isolation-fixture tenant. */
+  readonly allowIsolationFixtureTenant?: boolean;
+  readonly onInstanceRevoked?: (event: {
+    readonly enrolmentRef: string;
+    readonly instanceId: string;
+  }) => void | Promise<void>;
   readonly onLinkClose?: (event: {
     readonly enrolmentRef: string;
     readonly reason: 'revoked' | 'proven-custody' | 'hard-expired' | 'superseded';
@@ -167,6 +173,8 @@ export class EnrolmentAuthority {
   private readonly onLifecycle: EnrolmentAuthorityOptions['onLifecycle'];
   readonly networkLookup: import('./anomaly.js').NetworkLookupPort | null;
   readonly trustedProxyCidrs: readonly string[];
+  readonly allowIsolationFixtureTenant: boolean;
+  private readonly onInstanceRevoked: EnrolmentAuthorityOptions['onInstanceRevoked'];
   private readonly handshakeChallenges = new Map<string, {
     readonly meshId: string; readonly endpoint: string; readonly tenantId: string;
     readonly serverTime: string; readonly issuedAtMs: number; consumed: boolean;
@@ -192,6 +200,8 @@ export class EnrolmentAuthority {
     this.onLifecycle = options.onLifecycle;
     this.networkLookup = options.networkLookup ?? null;
     this.trustedProxyCidrs = options.trustedProxyCidrs ?? [];
+    this.allowIsolationFixtureTenant = options.allowIsolationFixtureTenant ?? false;
+    this.onInstanceRevoked = options.onInstanceRevoked;
   }
 
   nowIso(): string {
@@ -310,6 +320,9 @@ export class EnrolmentAuthority {
   }): Promise<AuthorityResult<{ created: boolean }>> {
     if (!input.tenantId || input.tenantId !== input.tenantId.trim()) {
       return { ok: false, code: 'invalid-tenant-id' };
+    }
+    if (input.tenantId === 'isolation-fixture' && !this.allowIsolationFixtureTenant) {
+      return { ok: false, code: 'isolation-fixture-forbidden' };
     }
     const result = await this.store.bootstrapTenant({
       meshId: this.binding.meshId,
@@ -1691,6 +1704,383 @@ export class EnrolmentAuthority {
     }
   }
 
+  // -- policy, admission and revocation (clauses 13-19) ----------------------------
+
+  private async authorizeRecordAct(input: {
+    readonly record: EnrolmentRecord;
+    readonly actorUserId: string;
+    readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
+    readonly actorTenantId?: string;
+    readonly actorWorkspaceId?: string;
+  }): Promise<AuthorityResult<{ revokedBy: string }>> {
+    const { record } = input;
+    if (input.actorTenantId !== undefined && input.actorTenantId !== record.tenantId) {
+      return { ok: false, code: 'revoke-not-authorized' };
+    }
+    if (input.actorRole === 'tenant-admin' || input.actorRole === 'org-admin') {
+      const role = await this.store.findTenantMemberRole(record.meshId, record.tenantId, input.actorUserId);
+      if (role !== 'tenant-admin' && role !== 'org-admin') {
+        return { ok: false, code: 'revoke-not-authorized' };
+      }
+      return { ok: true, value: { revokedBy: input.actorRole } };
+    }
+    if (input.actorRole === 'workspace-admin') {
+      if (input.actorWorkspaceId === undefined || input.actorWorkspaceId !== record.workspaceScope) {
+        return { ok: false, code: 'revoke-not-authorized' };
+      }
+      return { ok: true, value: { revokedBy: 'workspace-admin' } };
+    }
+    if (input.actorUserId === record.userId) {
+      return { ok: true, value: { revokedBy: 'user' } };
+    }
+    return { ok: false, code: 'revoke-not-authorized' };
+  }
+
+  async setTenantUsageEnabled(input: {
+    readonly tenantId: string;
+    readonly usage: EnrolmentUsage;
+    readonly enabled: boolean;
+    readonly actorUserId: string;
+  }): Promise<AuthorityResult<{ usagesEnabled: readonly string[] }>> {
+    const role = await this.store.findTenantMemberRole(this.binding.meshId, input.tenantId, input.actorUserId);
+    if (role !== 'tenant-admin') {
+      return { ok: false, code: 'tenant-admin-required' };
+    }
+    const nowIso = this.nowIso();
+    await this.store.transaction(async (tx) => {
+      await tx.setTenantUsageEnabled(this.binding.meshId, input.tenantId, input.usage, input.enabled, nowIso);
+      await tx.advanceStateRevision(this.binding.meshId, input.tenantId);
+      await this.audit({
+        kind: 'tenant.policy_changed', meshId: this.binding.meshId, tenantId: input.tenantId,
+        actor: 'tenant-admin', code: input.enabled ? 'usage-enabled' : 'usage-disabled',
+        action: input.usage,
+      });
+    });
+    const policy = await this.store.readTenantPolicy(this.binding.meshId, input.tenantId);
+    return { ok: true, value: { usagesEnabled: policy?.usagesEnabled ?? [] } };
+  }
+
+  async admitLink(input: {
+    readonly meshId: string;
+    readonly endpoint: string;
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly enrolmentRef: string;
+    readonly nodeId: string;
+    readonly usage?: EnrolmentUsage;
+  }): Promise<AuthorityResult<{ record: EnrolmentRecord }>> {
+    if (input.meshId !== this.binding.meshId || input.endpoint !== this.binding.endpoint) {
+      return { ok: false, code: 'binding-mismatch' };
+    }
+    if (!(await this.store.hasTenant(input.meshId, input.tenantId))) {
+      return { ok: false, code: 'tenant-not-found' };
+    }
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (
+      record.meshId !== input.meshId || record.tenantId !== input.tenantId
+      || record.userId !== input.userId || record.nodeId !== input.nodeId
+    ) {
+      return { ok: false, code: 'tuple-mismatch' };
+    }
+    if (record.status === 'revoked') {
+      return { ok: false, code: 'enrolment-revoked' };
+    }
+    const nowIso = this.nowIso();
+    if (record.status === 'hard-expired' || Date.parse(nowIso) >= Date.parse(this.effectiveHard(record))) {
+      await this.markHardExpired(record.enrolmentRef);
+      return { ok: false, code: 'enrolment-hard-expired' };
+    }
+    if (Date.parse(nowIso) >= Date.parse(record.refreshExpiresAt)) {
+      return { ok: false, code: 'enrolment-refresh-expired' };
+    }
+    if (input.usage !== undefined) {
+      const policy = await this.store.readTenantPolicy(input.meshId, input.tenantId);
+      if (policy && !policy.usagesEnabled.includes(input.usage)) {
+        return { ok: false, code: 'usage-not-enabled-for-tenant' };
+      }
+      const gate = this.usageGate(record, input.usage);
+      if (!gate.ok) {
+        return gate;
+      }
+    }
+    return { ok: true, value: { record } };
+  }
+
+  async revokeRecord(input: {
+    readonly enrolmentRef: string;
+    readonly actorUserId: string;
+    readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
+    readonly actorTenantId?: string;
+    readonly actorWorkspaceId?: string;
+  }): Promise<AuthorityResult<{ record: EnrolmentRecord }>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    const authorized = await this.authorizeRecordAct({ ...input, record });
+    if (!authorized.ok) {
+      return authorized;
+    }
+    const nowIso = this.nowIso();
+    let revokedRecord: EnrolmentRecord | null = null;
+    try {
+      const outcome = await this.store.transaction(async (tx) => {
+        const revoked = await tx.revokeEnrolmentRecord(input.enrolmentRef, {
+          revokedAt: nowIso, revokedBy: authorized.value.revokedBy, reason: 'revoked',
+        });
+        if (!revoked.ok) {
+          return revoked;
+        }
+        revokedRecord = revoked.record;
+        await this.audit({
+          kind: 'enrolment.revoked', meshId: record.meshId, tenantId: record.tenantId,
+          enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+          fingerprint: record.fingerprint, actor: authorized.value.revokedBy,
+          code: 'revoked',
+        });
+        return { ok: true as const, record: revoked.record };
+      });
+      if (!outcome.ok) {
+        return outcome;
+      }
+      await this.emitLinkClose(input.enrolmentRef, 'revoked');
+      return { ok: true, value: { record: revokedRecord as EnrolmentRecord } };
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
+      }
+      throw error;
+    }
+  }
+
+  async revokeInstance(input: {
+    readonly enrolmentRef: string;
+    readonly instanceId: string;
+    readonly actorUserId: string;
+    readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
+    readonly actorTenantId?: string;
+    readonly actorWorkspaceId?: string;
+  }): Promise<AuthorityResult<{ revoked: true }>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    const authorized = await this.authorizeRecordAct({ ...input, record });
+    if (!authorized.ok) {
+      return authorized;
+    }
+    const nowIso = this.nowIso();
+    let outcome: AuthorityResult<{ revoked: true }>;
+    try {
+      outcome = await this.store.transaction(async (tx) => {
+        const revoked = await tx.revokeInstance(
+          input.enrolmentRef, input.instanceId, nowIso, authorized.value.revokedBy,
+        );
+        if (!revoked.ok) {
+          return revoked;
+        }
+        await tx.advanceStateRevision(record.meshId, record.tenantId);
+        await this.audit({
+          kind: 'enrolment.instance_revoked', meshId: record.meshId, tenantId: record.tenantId,
+          enrolmentRef: record.enrolmentRef, instanceId: input.instanceId,
+          nodeId: record.nodeId, fingerprint: record.fingerprint,
+          actor: authorized.value.revokedBy,
+        });
+        return { ok: true as const, value: { revoked: true as const } };
+      });
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
+      }
+      throw error;
+    }
+    if (outcome.ok && this.onInstanceRevoked) {
+      await this.onInstanceRevoked({
+        enrolmentRef: input.enrolmentRef, instanceId: input.instanceId,
+      });
+    }
+    return outcome;
+  }
+
+  async bindInstanceVerified(input: {
+    readonly enrolmentRef: string;
+    readonly instanceId: string;
+    readonly instancePublicKey: string;
+    readonly sig: string;
+  }): Promise<AuthorityResult<{ bound: true }>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    const payload = this.instanceBindPayload({
+      meshId: record.meshId, endpoint: record.endpoint, tenantId: record.tenantId,
+      nodeId: record.nodeId, instanceId: input.instanceId,
+      instancePublicKey: input.instancePublicKey,
+    });
+    if (!verifyEnrolmentPayload(input.instancePublicKey, payload, input.sig)) {
+      return { ok: false, code: 'instance-bind-bad-signature' };
+    }
+    const raw = decodePublicKey(input.instancePublicKey);
+    if (!raw) {
+      return { ok: false, code: 'instance-bind-bad-signature' };
+    }
+    const nowIso = this.nowIso();
+    try {
+      return await this.store.transaction(async (tx) => {
+        const bound = await tx.bindInstance(input.enrolmentRef, {
+          instanceId: input.instanceId,
+          instancePublicKey: input.instancePublicKey,
+          instanceFingerprint: enrolmentFingerprint(raw),
+          boundAt: nowIso,
+        });
+        if (!bound.ok) {
+          if (bound.code === 'instance-quota-exceeded') {
+            await this.auditBestEffort({
+              kind: 'enrolment.refused', meshId: record.meshId, tenantId: record.tenantId,
+              enrolmentRef: record.enrolmentRef, instanceId: input.instanceId,
+              nodeId: record.nodeId, fingerprint: record.fingerprint,
+              code: 'instance-quota-exceeded',
+            });
+          }
+          return bound;
+        }
+        await tx.advanceStateRevision(record.meshId, record.tenantId);
+        await this.audit({
+          kind: 'enrolment.instance_bound', meshId: record.meshId, tenantId: record.tenantId,
+          enrolmentRef: record.enrolmentRef, instanceId: input.instanceId,
+          nodeId: record.nodeId, fingerprint: record.fingerprint, actor: 'node',
+        });
+        return { ok: true as const, value: { bound: true as const } };
+      });
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
+      }
+      throw error;
+    }
+  }
+
+  // -- clause 19 propagation -------------------------------------------------------
+
+  async validatePropagationFrom(input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly fromMeshId: string;
+    readonly fromTenantId: string;
+  }): Promise<AuthorityResult<{ validated: true }>> {
+    const rules = await this.store.readPropagationRules(this.binding.meshId, input.tenantId);
+    const allowed = rules.some(
+      (rule) => rule.fromMeshId === input.fromMeshId && rule.fromTenantId === input.fromTenantId,
+    );
+    if (!allowed) {
+      return { ok: false, code: 'propagation-not-allowed' };
+    }
+    const upserted = await this.store.upsertPropagationUserGrant({
+      meshId: this.binding.meshId, tenantId: input.tenantId, userId: input.userId,
+      fromMeshId: input.fromMeshId, fromTenantId: input.fromTenantId,
+      validated: true, updatedAt: this.nowIso(),
+    });
+    if (upserted !== 'ok') {
+      return { ok: false, code: upserted };
+    }
+    return { ok: true, value: { validated: true } };
+  }
+
+  async checkPropagation(input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly fromMeshId: string;
+    readonly fromTenantId: string;
+    readonly resourceKind: string;
+  }): Promise<AuthorityResult<{ allowed: true }>> {
+    const rules = await this.store.readPropagationRules(this.binding.meshId, input.tenantId);
+    const rule = rules.find(
+      (entry) => entry.fromMeshId === input.fromMeshId && entry.fromTenantId === input.fromTenantId,
+    );
+    if (!rule || !rule.resourceKinds.includes(input.resourceKind)) {
+      return { ok: false, code: 'propagation-refused' };
+    }
+    const grants = await this.store.readPropagationUserGrants(
+      this.binding.meshId, input.tenantId, input.userId,
+    );
+    const grant = grants.find(
+      (entry) => entry.fromMeshId === input.fromMeshId && entry.fromTenantId === input.fromTenantId,
+    );
+    if (!grant?.validated) {
+      return { ok: false, code: 'propagation-refused' };
+    }
+    return { ok: true, value: { allowed: true } };
+  }
+
+  // -- revisioned authority sync image (§7.2 supply side) ----------------------------
+
+  async buildAuthoritySyncImage(input: {
+    readonly tenantId: string;
+    readonly userId: string;
+  }): Promise<AuthoritySyncImage> {
+    const records = await this.store.listEnrolmentsForUser(
+      this.binding.meshId, input.tenantId, input.userId,
+    );
+    const rules = await this.store.readPropagationRules(this.binding.meshId, input.tenantId);
+    const grants = await this.store.readPropagationUserGrants(
+      this.binding.meshId, input.tenantId, input.userId,
+    );
+    const effective = grants
+      .filter((grant) => grant.validated)
+      .flatMap((grant) => {
+        const rule = rules.find(
+          (entry) => entry.fromMeshId === grant.fromMeshId && entry.fromTenantId === grant.fromTenantId,
+        );
+        return rule ? [{
+          fromMeshId: grant.fromMeshId,
+          fromTenantId: grant.fromTenantId,
+          resourceKinds: rule.resourceKinds,
+        }] : [];
+      });
+    return {
+      meshId: this.binding.meshId,
+      tenantId: input.tenantId,
+      userId: input.userId,
+      stateRevision: await this.store.readStateRevision(this.binding.meshId, input.tenantId),
+      enrolments: records.map((record) => ({
+        enrolmentRef: record.enrolmentRef,
+        nodeId: record.nodeId,
+        status: record.status,
+        instances: record.instances.map((instance) => ({
+          instanceId: instance.instanceId,
+          status: instance.status,
+        })),
+      })),
+      propagationGrants: effective,
+    };
+  }
+
+  validateAuthoritySyncImage(
+    image: AuthoritySyncImage,
+    expectedRevision: number,
+  ): AuthorityResult<{ valid: true }> {
+    if (image.stateRevision !== expectedRevision) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
+    if (image.meshId !== this.binding.meshId) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
+    if (image.propagationGrants.length > 256) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
+    const refs = new Set<string>();
+    for (const enrolment of image.enrolments) {
+      if (refs.has(enrolment.enrolmentRef)) {
+        return { ok: false, code: 'sync-state-invalid' };
+      }
+      refs.add(enrolment.enrolmentRef);
+    }
+    return { ok: true, value: { valid: true } };
+  }
+
   async revokeProvenCustody(
     record: EnrolmentRecord,
     priorGeneration: number,
@@ -1723,6 +2113,24 @@ export class EnrolmentAuthority {
     }
     return { ok: false, code: 'proven-custody', retryable: false };
   }
+}
+
+export interface AuthoritySyncImage {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly stateRevision: number;
+  readonly enrolments: readonly {
+    readonly enrolmentRef: string;
+    readonly nodeId: string;
+    readonly status: string;
+    readonly instances: readonly { readonly instanceId: string; readonly status: string }[];
+  }[];
+  readonly propagationGrants: readonly {
+    readonly fromMeshId: string;
+    readonly fromTenantId: string;
+    readonly resourceKinds: readonly string[];
+  }[];
 }
 
 export interface RefreshInput {
