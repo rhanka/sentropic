@@ -1,6 +1,6 @@
+import type { EnrolmentSecurityConfig } from './config.js';
 import type {
   EnrolmentRecord,
-  EnrolmentSecurityConfig,
   HabitProfile,
   NewEnrolmentRecord,
   NewInstanceIdentity,
@@ -73,7 +73,7 @@ export type RefreshNonceResult =
   | { ok: true }
   | { ok: false; code: 'refresh-nonce-replay' };
 
-export type HabitCapacityResult = 'ok' | 'capacity-exceeded';
+export type HabitCapacityResult = 'ok' | 'capacity-exceeded' | 'propagation-quota-exceeded';
 
 export interface HabitScope {
   readonly meshId: string;

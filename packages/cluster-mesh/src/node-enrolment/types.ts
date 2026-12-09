@@ -146,6 +146,7 @@ export interface NewEnrolmentRecord {
   readonly anomalySignalCodes?: readonly string[];
   readonly anomalyLastEvaluatedAt?: string;
   readonly previousEnrolmentRef?: string;
+  readonly instances: readonly NewInstanceIdentity[];
 }
 
 export interface EnrolmentRecord extends NewEnrolmentRecord {

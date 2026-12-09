@@ -314,7 +314,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       publicKey: String(row.public_key),
       fingerprint: String(row.fingerprint),
       deviceName: String(row.device_name),
-      usages: parseJson<string[]>(row.usages) ?? [],
+      usages: parseJson<EnrolmentRecord['usages']>(row.usages) ?? [],
       workspaceScope: String(row.workspace_scope),
       approval: parseJson<EnrolmentRecord['approval']>(row.approval),
       approvedAt: String(row.approved_at),

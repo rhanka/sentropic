@@ -1143,8 +1143,8 @@ export class EnrolmentAuthority {
     }
     if (result.ok && newlyStepUp) {
       await this.emitLifecycle({
-        enrolmentRef: newlyStepUp.enrolmentRef, kind: 'step-up-required',
-        hardExpiresAt: this.effectiveHard(newlyStepUp),
+        enrolmentRef: input.enrolmentRef, kind: 'step-up-required',
+        hardExpiresAt: result.value.hardExpiresAt,
       });
     }
     return result;
@@ -1825,7 +1825,6 @@ export class EnrolmentAuthority {
       return authorized;
     }
     const nowIso = this.nowIso();
-    let revokedRecord: EnrolmentRecord | null = null;
     try {
       const outcome = await this.store.transaction(async (tx) => {
         const revoked = await tx.revokeEnrolmentRecord(input.enrolmentRef, {
@@ -1834,7 +1833,6 @@ export class EnrolmentAuthority {
         if (!revoked.ok) {
           return revoked;
         }
-        revokedRecord = revoked.record;
         await this.audit({
           kind: 'enrolment.revoked', meshId: record.meshId, tenantId: record.tenantId,
           enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
@@ -1847,7 +1845,7 @@ export class EnrolmentAuthority {
         return outcome;
       }
       await this.emitLinkClose(input.enrolmentRef, 'revoked');
-      return { ok: true, value: { record: revokedRecord as EnrolmentRecord } };
+      return { ok: true, value: { record: outcome.record } };
     } catch (error) {
       if (error instanceof EnrolmentAuditError) {
         return { ok: false, code: 'audit-unavailable' };
