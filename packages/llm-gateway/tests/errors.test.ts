@@ -434,29 +434,89 @@ describe('provider-shaped error mapper (unit)', () => {
   });
 
   it('keeps the mesh rank order: rate-limited ahead of reauth-required in the diagnostics array', () => {
+    const rateLimited = {
+      code: 'rate-limited', transportProviderId: 'cloud-code',
+      message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
+      retryAfterMs: 30_000, retryAfter: 30,
+    };
+    const reauthRequired = {
+      code: 'reauth-required', transportProviderId: 'codex',
+      message: 'codex authentication must be renewed; reauthenticate the codex account to restore routing',
+    };
+    // No singular `diagnostic`: the mapper must rank the array itself, in
+    // either order, instead of short-circuiting on the singular field.
+    // A singular reauth-required must not shadow a rate-limited array
+    // entry either — the mesh ranks a transient quota refusal (rank 0)
+    // ahead of a reauth-required seat (rank 1).
+    for (const diagnostics of [[rateLimited, reauthRequired], [reauthRequired, rateLimited]]) {
+      const error = { name: 'RoutePlanError', code: 'no-route', diagnostics };
+      const mapped = toProviderShapedError('anthropic-messages', error, 'known-model');
+      expect(mapped.status).toBe(429);
+      expect(mapped.headers?.['Retry-After']).toBe('30');
+      expect(mapped.headers?.['X-Sentropic-Route-Action']).toBeUndefined();
+    }
+    const singularReauth = {
+      name: 'RoutePlanError', code: 'no-route',
+      diagnostic: reauthRequired,
+      diagnostics: [reauthRequired, rateLimited],
+    };
+    const mappedSingular = toProviderShapedError('anthropic-messages', singularReauth, 'known-model');
+    expect(mappedSingular.status).toBe(429);
+    expect(mappedSingular.headers?.['Retry-After']).toBe('30');
+  });
+
+  it('maps a real mesh RoutePlanError with a rate-limited diagnostics entry to 429 on every wire', () => {
+    const rateLimited = {
+      code: 'rate-limited' as const, transportProviderId: 'cloud-code',
+      message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
+      retryAfterMs: 30_000, retryAfter: 30,
+    };
+    const reauthRequired = {
+      code: 'reauth-required' as const, transportProviderId: 'codex',
+      message: 'codex authentication must be renewed; reauthenticate the codex account to restore routing',
+    };
+    // The real @sentropic/llm-mesh error type, array-only (no singular):
+    // hand-written plain objects cannot prove this contract.
+    const error = new RoutePlanError(
+      'no route', 'no-route', undefined, [reauthRequired, rateLimited],
+    );
+    for (const wire of ['anthropic-messages', 'openai-chat-completions', 'openai-responses'] as const) {
+      const mapped = toProviderShapedError(wire, error, 'known-model');
+      expect(mapped.status).toBe(429);
+      expect(mapped.headers?.['Retry-After']).toBe('30');
+    }
+    const responses = toProviderShapedError('openai-responses', error, 'known-model');
+    expect((responses.body as { error: { code: string } }).error.code).toBe('rate_limit_exceeded');
+  });
+
+  it('rounds a sub-second rate-limited retryAfterMs up to a 1s Retry-After header', () => {
+    for (const [retryAfterMs, header] of [[250, '1'], [30_500, '31']] as const) {
+      const mapped = toProviderShapedError('anthropic-messages', {
+        name: 'RoutePlanError', code: 'no-route',
+        diagnostics: [{
+          code: 'rate-limited', transportProviderId: 'cloud-code',
+          message: 'cloud-code provider quota or rate limit exceeded; retry later',
+          retryAfterMs,
+        }],
+      }, 'known-model');
+      expect(mapped.status).toBe(429);
+      expect(mapped.headers?.['Retry-After']).toBe(header);
+    }
+  });
+
+  it('maps a rate-limited diagnostic without any retry hint to a bare 429 on every wire', () => {
     const error = {
       name: 'RoutePlanError', code: 'no-route',
-      diagnostic: {
+      diagnostics: [{
         code: 'rate-limited', transportProviderId: 'cloud-code',
-        message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
-        retryAfterMs: 30_000, retryAfter: 30,
-      },
-      diagnostics: [
-        {
-          code: 'rate-limited', transportProviderId: 'cloud-code',
-          message: 'cloud-code provider quota or rate limit exceeded; retry after 30s',
-          retryAfterMs: 30_000, retryAfter: 30,
-        },
-        {
-          code: 'reauth-required', transportProviderId: 'codex',
-          message: 'codex authentication must be renewed; reauthenticate the codex account to restore routing',
-        },
-      ],
+        message: 'cloud-code provider quota or rate limit exceeded; retry later',
+      }],
     };
-    const mapped = toProviderShapedError('anthropic-messages', error, 'known-model');
-    expect(mapped.status).toBe(429);
-    expect(mapped.headers?.['Retry-After']).toBe('30');
-    expect(mapped.headers?.['X-Sentropic-Route-Action']).toBeUndefined();
+    for (const wire of ['anthropic-messages', 'openai-chat-completions', 'openai-responses'] as const) {
+      const mapped = toProviderShapedError(wire, error, 'known-model');
+      expect(mapped.status).toBe(429);
+      expect(mapped.headers?.['Retry-After']).toBeUndefined();
+    }
   });
 
   it('should surface the mesh diagnostic message in the enrollment-action 503 body', () => {
