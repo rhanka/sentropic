@@ -27,7 +27,8 @@ import {
   type SessionBindingInputV1, type SessionCallerRefV1, type SessionMandateHeaderV1,
 } from '../src/memory/session-binding.js';
 import {
-  createEngramMemorySessionBindingActivation, registerEngramMemoryTools, type EngramMemoryBuiltin,
+  createEngramMemorySessionBindingActivation, registerEngramMemoryTools, ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND,
+  type EngramMemoryBuiltin, type EngramMemorySessionBindingActivation,
   type EngramMemorySessionEntriesReaderV1, type EngramMemorySessionOwnershipCheckV1,
   type EngramMemoryTransportDefinition,
 } from '../src/integrations/mcp/memory.js';
@@ -508,6 +509,18 @@ const hopDefinition = (
   ...(activation === undefined ? {} : { sessionBinding: activation }),
 });
 
+/** The explicit test seam of R4-2: transport registration refuses an unbranded
+ * activation literal, so every stand-in ownership check below carries the
+ * production brand by hand — the spec alone does this, never production code. */
+const brandedActivation = (
+  assertSessionOwnership: EngramMemorySessionBindingActivation['assertSessionOwnership'],
+  mandateTrustRoot?: EngramMemorySessionBindingActivation['mandateTrustRoot'],
+): EngramMemorySessionBindingActivation => ({
+  [ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND]: 'EngramMemorySessionBindingActivation',
+  ...(mandateTrustRoot === undefined ? {} : { mandateTrustRoot }),
+  assertSessionOwnership,
+});
+
 const hopTransport = async (
   definition: EngramMemoryTransportDefinition,
   call: { readonly args?: Record<string, unknown>; readonly meta?: Record<string, unknown> },
@@ -560,7 +573,7 @@ describe('session binding at the transport: the hop wires the builder into the m
     const vector = await loadVector();
     const verification = await verify(mandateCarrier('transport', ['memory:context:assemble']));
     if (!verification.ok) throw new Error(`expected the mandate to verify, got ${verification.code}`);
-    const mandated = await hopTransport(hopDefinition({ mandateTrustRoot: trustRoot(), assertSessionOwnership: async () => true }), {
+    const mandated = await hopTransport(hopDefinition(brandedActivation(async () => true, trustRoot())), {
       meta: {
         [H2A_SESSION_META_KEY]: vector,
         [H2A_MANDATE_META_KEY]: mandateCarrier('transport', ['memory:context:assemble']),
@@ -575,7 +588,7 @@ describe('session binding at the transport: the hop wires the builder into the m
       reader_is_local: false, reader_content_authorized: false,
     });
     // No mandate carrier on the call: the confirmed absence is the unassigned case (D16).
-    const unassigned = await hopTransport(hopDefinition({ assertSessionOwnership: async () => true }), {
+    const unassigned = await hopTransport(hopDefinition(brandedActivation(async () => true)), {
       meta: { [H2A_SESSION_META_KEY]: vector },
     });
     const unassignedBinding = unassigned.captured[0]!.memory!.binding.session_binding;
@@ -595,7 +608,7 @@ describe('session binding at the transport: the hop wires the builder into the m
       derivedWorktreeId: 'wt:decoy', sessionPseudoId: 'session:decoy',
       role_ref: 'PRINCIPAL', mandate_digest: `sha256:${'0'.repeat(64)}`,
     };
-    const probe = await hopTransport(hopDefinition({ assertSessionOwnership: async () => true }), {
+    const probe = await hopTransport(hopDefinition(brandedActivation(async () => true)), {
       args: decoyArguments, meta: { [H2A_SESSION_META_KEY]: vector },
     });
     expect(probe.result.isError).not.toBe(true);
@@ -613,7 +626,7 @@ describe('session binding at the transport: the hop wires the builder into the m
     const vector = await loadVector();
     const sessionBinding = (captured: readonly StpConnectorContext[]) => captured[0]!.memory!.binding.session_binding;
     // A mandate that fails a check (expired) is not an absent one: no binding.
-    const refused = await hopTransport(hopDefinition({ mandateTrustRoot: trustRoot(), assertSessionOwnership: async () => true }), {
+    const refused = await hopTransport(hopDefinition(brandedActivation(async () => true, trustRoot())), {
       meta: {
         [H2A_SESSION_META_KEY]: vector,
         [H2A_MANDATE_META_KEY]: mandateCarrier('expired', ['memory:context:assemble'], '2026-01-01T00:00:00.000Z'),
@@ -622,7 +635,7 @@ describe('session binding at the transport: the hop wires the builder into the m
     expect(refused.result.isError).not.toBe(true);
     expect(sessionBinding(refused.captured)).toBeUndefined();
     // A carrier nobody can verify (no trust root) is unverified, never absent: no binding.
-    const unverified = await hopTransport(hopDefinition({ assertSessionOwnership: async () => true }), {
+    const unverified = await hopTransport(hopDefinition(brandedActivation(async () => true)), {
       meta: {
         [H2A_SESSION_META_KEY]: vector,
         [H2A_MANDATE_META_KEY]: mandateCarrier('unverified', ['memory:context:assemble']),
@@ -631,13 +644,13 @@ describe('session binding at the transport: the hop wires the builder into the m
     expect(sessionBinding(unverified.captured)).toBeUndefined();
     // The t4 ownership gate: a session the check does not admit gives no binding. The
     // check itself is the row 27b session-db; here it is a stand-in returning false.
-    const notOwned = await hopTransport(hopDefinition({ assertSessionOwnership: async () => false }), {
+    const notOwned = await hopTransport(hopDefinition(brandedActivation(async () => false)), {
       meta: { [H2A_SESSION_META_KEY]: vector },
     });
     expect(notOwned.result.isError).not.toBe(true);
     expect(sessionBinding(notOwned.captured)).toBeUndefined();
     // The closed v1 record carries no session binding: only the v2 wire profile does.
-    const v1 = await hopTransport(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID), {
+    const v1 = await hopTransport(hopDefinition(brandedActivation(async () => true), MEMORY_WIRE_PROFILE_ID), {
       meta: { [H2A_SESSION_META_KEY]: vector },
     });
     expect(sessionBinding(v1.captured)).toBeUndefined();
@@ -645,7 +658,7 @@ describe('session binding at the transport: the hop wires the builder into the m
     const off = await hopTransport(hopDefinition(), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(sessionBinding(off.captured)).toBeUndefined();
     // No carrier on the wire: the worktree and the session have no other source.
-    const bare = await hopTransport(hopDefinition({ assertSessionOwnership: async () => true }), { meta: {} });
+    const bare = await hopTransport(hopDefinition(brandedActivation(async () => true)), { meta: {} });
     expect(sessionBinding(bare.captured)).toBeUndefined();
     expect(bare.result.isError).not.toBe(true);
   });
@@ -668,13 +681,13 @@ describe('session binding at the transport: the hop wires the builder into the m
     };
     // An ownership refusal, a refused (expired) mandate, a carrier nobody can
     // verify, no carrier at all, and a non-v2 wire profile: every refusal.
-    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => false }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } }));
-    noSessionBinding(await refused(hopDefinition({ mandateTrustRoot: trustRoot(), assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: mandateCarrier('n1-expired', ['memory:context:assemble'], '2026-01-01T00:00:00.000Z') } }));
-    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: mandateCarrier('n1-unverified', ['memory:context:assemble']) } }));
-    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: {} }));
-    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } }));
+    noSessionBinding(await refused(hopDefinition(brandedActivation(async () => false), MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } }));
+    noSessionBinding(await refused(hopDefinition(brandedActivation(async () => true, trustRoot()), MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: mandateCarrier('n1-expired', ['memory:context:assemble'], '2026-01-01T00:00:00.000Z') } }));
+    noSessionBinding(await refused(hopDefinition(brandedActivation(async () => true), MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: mandateCarrier('n1-unverified', ['memory:context:assemble']) } }));
+    noSessionBinding(await refused(hopDefinition(brandedActivation(async () => true), MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: {} }));
+    noSessionBinding(await refused(hopDefinition(brandedActivation(async () => true), MEMORY_WIRE_PROFILE_ID, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } }));
     // Success attaches the freshly built binding, never the pre-attached value.
-    const replaced = await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    const replaced = await refused(hopDefinition(brandedActivation(async () => true), MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(replaced.memory!.binding.session_binding).toEqual({
       tenant_id: 'tenant:v-session', workspace_id: 'workspace:v-session',
       derived_worktree_id: vector.derivedWorktreeId, session_pseudo_id: vector.sessionPseudoId,
@@ -707,8 +720,8 @@ describe('session binding at the transport: the hop wires the builder into the m
       formatFailure: () => ({ isError: true, content: [{ type: 'text', text: 'Memory tool invocation refused' }] }),
       ...(activation === undefined ? {} : { sessionBinding: activation }),
     });
-    const admit = { assertSessionOwnership: async () => true };
-    const refuse = { assertSessionOwnership: async () => false };
+    const admit = brandedActivation(async () => true);
+    const refuse = brandedActivation(async () => false);
     const absent = (captured: readonly StpConnectorContext[]): void => {
       expect('session_binding' in captured[0]!.memory!.binding).toBe(false);
     };
@@ -741,15 +754,13 @@ describe('session binding at the transport: the hop wires the builder into the m
     const seen: EngramMemorySessionOwnershipCheckV1[] = [];
     // The check decides from what it receives about the caller this hop
     // verified: nothing reaches it by closure (N3).
-    const admitted = await hopTransport(hopDefinition({
-      assertSessionOwnership: async (check) => {
-        seen.push(check);
-        return check.session.sessionPseudoId === vector.sessionPseudoId
-          && check.principalRef === 'user-sj7c'
-          && check.identity.tenantId === 'tenant:v-session'
-          && check.identity.workspaceId === 'workspace:v-session';
-      },
-    }), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    const admitted = await hopTransport(hopDefinition(brandedActivation(async (check) => {
+      seen.push(check);
+      return check.session.sessionPseudoId === vector.sessionPseudoId
+        && check.principalRef === 'user-sj7c'
+        && check.identity.tenantId === 'tenant:v-session'
+        && check.identity.workspaceId === 'workspace:v-session';
+    })), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(seen).toEqual([{
       session: { sessionPseudoId: vector.sessionPseudoId, derivedWorktreeId: vector.derivedWorktreeId },
       principalRef: 'user-sj7c',
@@ -758,9 +769,9 @@ describe('session binding at the transport: the hop wires the builder into the m
     expect(admitted.captured[0]!.memory!.binding.session_binding?.session_pseudo_id).toBe(vector.sessionPseudoId);
     // The same seam admitting only another principal: the decision is about
     // the caller, and a caller it does not admit attaches nothing.
-    const foreign = await hopTransport(hopDefinition({
-      assertSessionOwnership: async (check) => check.principalRef === 'user:elsewhere',
-    }), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    const foreign = await hopTransport(hopDefinition(brandedActivation(
+      async (check) => check.principalRef === 'user:elsewhere',
+    )), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(foreign.result.isError).not.toBe(true);
     expect(foreign.captured[0]!.memory!.binding.session_binding).toBeUndefined();
   });
@@ -841,5 +852,21 @@ describe('session binding at the transport: the hop wires the builder into the m
     })), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(refused.result.isError).not.toBe(true);
     expect('session_binding' in refused.captured[0]!.memory!.binding).toBe(false);
+  });
+
+  it('R4-2: transport registration refuses an unbranded session-binding activation literal, never a bypass of the factory', async () => {
+    const vector = await loadVector();
+    // A caller that supplies a bare `{ assertSessionOwnership }` bypasses the
+    // fail-closed factory of R4-1; transport registration refuses to wire it
+    // — only the factory's branded activation registers.
+    const unbranded = { assertSessionOwnership: async () => true } as never;
+    await expect(hopTransport(hopDefinition(unbranded), { meta: { [H2A_SESSION_META_KEY]: vector } }))
+      .rejects.toThrow(/unbranded/);
+    const branded = createEngramMemorySessionBindingActivation({
+      sessionEntries: { getSessionEntry: async () => ({ subjectRef: 'user-sj7c' }) },
+    });
+    const admitted = await hopTransport(hopDefinition(branded), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(admitted.result.isError).not.toBe(true);
+    expect(admitted.captured[0]!.memory!.binding.session_binding?.session_pseudo_id).toBe(vector.sessionPseudoId);
   });
 });
