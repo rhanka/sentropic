@@ -226,3 +226,83 @@ describe('RM-0 (a) assembly proof: package-only Remote root and binding invarian
     expect(validateRemoteTenantAdmission(preprodProcess, 'remote')).toMatchObject({ ok: false, code: 'site_name_used_as_tenant' });
   });
 });
+
+describe('RM-0 A2: authRouterPaths (IN-3 F1)', () => {
+  const composeWith = (
+    authRouter: Hono,
+    authRouterPaths?: 'relative' | 'absolute',
+    enrolmentModule: ClusterMeshHonoNamespaceModule = makeAppsModule(),
+  ) => composeRemoteRoot({
+    runtime: makeRuntime(),
+    binding: makeBinding(),
+    enrolmentModule,
+    authRouter,
+    uiRouter: new Hono().get('/status', (c) => c.json({ route: 'remote-ui' })),
+    upgradeAdapter: makeUpgradeAdapter(makeBinding()),
+    ...(authRouterPaths === undefined ? {} : { authRouterPaths }),
+  });
+
+  const absoluteRouter = () => new Hono()
+    .get('/auth', (c) => c.json({ route: 'auth-root' }))
+    .get('/auth/session', (c) => c.json({ route: 'auth-session' }))
+    .get('/auth/callback', (c) => c.json({ route: 'auth-callback' }));
+  const relativeRouter = () => new Hono()
+    .get('/session', (c) => c.json({ route: 'auth-session' }))
+    .get('/callback', (c) => c.json({ route: 'auth-callback' }));
+
+  const expectInvalidAuthPaths = (fn: () => unknown) => {
+    let caught: unknown;
+    try { fn(); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(RemoteAssemblyError);
+    expect((caught as RemoteAssemblyError).code).toBe('invalid_auth_router_paths');
+  };
+
+  it('verifies Hono#routes exposes path per route on the resolved hono', () => {
+    expect(absoluteRouter().routes.map((route) => route.path))
+      .toEqual(['/auth', '/auth/session', '/auth/callback']);
+    expect(new Hono().routes).toEqual([]);
+  });
+
+  it('absent: legacy mount at /auth with no inspection (byte-identical regression)', async () => {
+    const absolute = composeWith(absoluteRouter());
+    expect((await absolute.app.request('/auth/auth/session')).status).toBe(200);
+    expect((await absolute.app.request('/auth/session')).status).toBe(404);
+    const relative = composeWith(relativeRouter());
+    expect((await relative.app.request('/auth/session')).status).toBe(200);
+    expect((await relative.app.request('/auth/callback')).status).toBe(200);
+    expect((await relative.app.request('/session')).status).toBe(404);
+  });
+
+  it("'relative': mounts at /auth and refuses /auth or /auth/* route paths", async () => {
+    const composed = composeWith(relativeRouter(), 'relative');
+    expect((await composed.app.request('/auth/session')).status).toBe(200);
+    expect((await composed.app.request('/auth/auth/session')).status).toBe(404);
+    expectInvalidAuthPaths(() => composeWith(new Hono().get('/auth', (c) => c.json({})), 'relative'));
+    expectInvalidAuthPaths(() => composeWith(new Hono().get('/auth/session', (c) => c.json({})), 'relative'));
+    expectInvalidAuthPaths(() => composeWith(new Hono().use('/auth/*', async (_c, next) => next()), 'relative'));
+    expectInvalidAuthPaths(() => composeWith(
+      relativeRouter().get('/auth/session', (c) => c.json({})), 'relative'));
+  });
+
+  it("'absolute': mounts at / and refuses empty or non-/auth route paths", async () => {
+    const composed = composeWith(absoluteRouter(), 'absolute');
+    expect((await composed.app.request('/auth/session')).status).toBe(200);
+    expect((await composed.app.request('/auth')).status).toBe(200);
+    expect((await composed.app.request('/auth/auth/session')).status).toBe(404);
+    expect((await composed.app.request('/status')).status).toBe(200);
+    expectInvalidAuthPaths(() => composeWith(new Hono(), 'absolute'));
+    expectInvalidAuthPaths(() => composeWith(new Hono().get('/session', (c) => c.json({})), 'absolute'));
+    expectInvalidAuthPaths(() => composeWith(new Hono().get('/ui', (c) => c.json({})), 'absolute'));
+    expectInvalidAuthPaths(() => composeWith(new Hono().use('/*', async (_c, next) => next()), 'absolute'));
+    expectInvalidAuthPaths(() => composeWith(
+      absoluteRouter().get('/ui', (c) => c.json({})), 'absolute'));
+  });
+
+  it('refuses an unknown authRouterPaths value and builds no router on refusal', () => {
+    expectInvalidAuthPaths(() => composeWith(relativeRouter(), 'both' as 'relative'));
+    const createRouter = vi.fn(() => new Hono());
+    const enrolmentModule: ClusterMeshHonoNamespaceModule = { namespace: '/apps', enabled: true, createRouter };
+    expectInvalidAuthPaths(() => composeWith(new Hono(), 'absolute', enrolmentModule));
+    expect(createRouter).not.toHaveBeenCalled();
+  });
+});
