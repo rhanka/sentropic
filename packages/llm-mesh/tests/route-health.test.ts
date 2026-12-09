@@ -141,7 +141,12 @@ describe('route health cache', () => {
       healthScope: 'route',
     }, DEFAULT_ROUTE_POLICY);
 
-    now += 250;
+    // Suppression is active for the whole sub-second window: an
+    // implementation that floors 250ms to 0 (never suppressing) must fail.
+    expect(health.isSuppressed(candidate())).toBe(true);
+    now += 249;
+    expect(health.isSuppressed(candidate())).toBe(true);
+    now += 1;
     expect(health.isSuppressed(candidate())).toBe(false);
   });
 
