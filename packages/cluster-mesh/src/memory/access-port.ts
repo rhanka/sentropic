@@ -1330,37 +1330,75 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
         }
         recordValue = existingAnchor.bytes.data;
       }
-      const record: MemoryStoreRecord = {
-        key: recordKey,
-        bytes: { format: 'utf8', data: recordValue },
-        contentHash: sha256Digest(recordValue),
-      };
-      const intent: OutboxMutationIntent = {
-        op: 'session-front-ingest',
-        recordId: recordKey,
-        key: recordKey,
-        metamodelClass: input.metamodelClass,
-        templateRef: null,
-        entityTypeId: null,
-        citation,
-        payloadBytesUtf8Jcs: recordValue,
-        payloadDigestSha256: sha256Digest(recordValue),
-        trackControlled: false,
-        idempotencyKey: input.idempotencyKey,
-        trackAuthorityWitness: null,
-        verifiedAuthority,
-      };
-      const intentJson = canonJson(intent);
-      const receipt = await commitLocally({
-        records: [record],
-        outboxUnits: [{
+      const buildAnchorCommit = (value: string): { record: MemoryStoreRecord; intentJson: string } => {
+        const intent: OutboxMutationIntent = {
+          op: 'session-front-ingest',
+          recordId: recordKey,
+          key: recordKey,
+          metamodelClass: input.metamodelClass,
+          templateRef: null,
+          entityTypeId: null,
+          citation,
+          payloadBytesUtf8Jcs: value,
+          payloadDigestSha256: sha256Digest(value),
+          trackControlled: false,
           idempotencyKey: input.idempotencyKey,
-          intentHash: sha256Digest(intentJson),
-          kind: MEMORY_PROJECTION_OUTBOX_KIND,
-          payloadUtf8Jcs: intentJson,
-        }],
-        idempotencyKey: `ingest:${input.idempotencyKey}`,
-      });
+          trackAuthorityWitness: null,
+          verifiedAuthority,
+        };
+        return {
+          record: {
+            key: recordKey,
+            bytes: { format: 'utf8', data: value },
+            contentHash: sha256Digest(value),
+          },
+          intentJson: canonJson(intent),
+        };
+      };
+      // Cross-instance insert-or-confirm (B11): when no anchor was observed,
+      // the commit carries an absence guard on the anchor key. A concurrent
+      // identical seal landing first turns into a guard refusal, not a kernel
+      // immutable-conflict: re-read the winner, require the same citation,
+      // and confirm by re-committing its exact bytes; a divergent winner is
+      // refused as an input error with no second unit.
+      let anchor = buildAnchorCommit(recordValue);
+      let receipt!: Awaited<ReturnType<MemoryScopedStorePort['commitAtomic']>>;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          receipt = await commitLocally({
+            records: [anchor.record],
+            outboxUnits: [{
+              idempotencyKey: input.idempotencyKey,
+              intentHash: sha256Digest(anchor.intentJson),
+              kind: MEMORY_PROJECTION_OUTBOX_KIND,
+              payloadUtf8Jcs: anchor.intentJson,
+            }],
+            // Attempt 0 always carries the absence guard: a sequential
+            // identical retry dedupes on the store idempotency key before
+            // guards evaluate, so the guard never fires there; the confirm
+            // retry (attempt 1) carries none.
+            guards: attempt === 0
+              ? [{ kind: 'incumbent-hash', key: recordKey, contentHash: null }]
+              : [],
+            idempotencyKey: `ingest:${input.idempotencyKey}`,
+          });
+          break;
+        } catch (error) {
+          if (!(error instanceof MemoryCommitGuardError) || attempt === 1) throw error;
+          const winner = await storeReadRecord(recordKey);
+          if (winner === null) throw error;
+          let winnerCitation: unknown;
+          try {
+            winnerCitation = (JSON.parse(winner.bytes.data) as { citation?: unknown }).citation;
+          } catch {
+            winnerCitation = undefined;
+          }
+          if (canonJson(winnerCitation ?? null) !== canonJson(citation)) {
+            throw new MemoryAccessInputError('session-front anchor for the tuple cites a divergent sealed entry');
+          }
+          anchor = buildAnchorCommit(winner.bytes.data);
+        }
+      }
       await reloadPending();
       return {
         commitId: receipt.commitId,
