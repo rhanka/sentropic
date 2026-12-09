@@ -27,7 +27,8 @@ import {
   type SessionBindingInputV1, type SessionCallerRefV1, type SessionMandateHeaderV1,
 } from '../src/memory/session-binding.js';
 import {
-  registerEngramMemoryTools, type EngramMemoryBuiltin, type EngramMemorySessionOwnershipCheckV1,
+  createEngramMemorySessionBindingActivation, registerEngramMemoryTools, type EngramMemoryBuiltin,
+  type EngramMemorySessionEntriesReaderV1, type EngramMemorySessionOwnershipCheckV1,
   type EngramMemoryTransportDefinition,
 } from '../src/integrations/mcp/memory.js';
 import { createModuleRegistry } from '../src/modules/registry.js';
@@ -762,5 +763,42 @@ describe('session binding at the transport: the hop wires the builder into the m
     }), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(foreign.result.isError).not.toBe(true);
     expect(foreign.captured[0]!.memory!.binding.session_binding).toBeUndefined();
+  });
+
+  it('B1: the production activation fails closed without the session-entries reader, and a reader it takes owns the ownership decision', async () => {
+    const vector = await loadVector();
+    type ActivationInput = Parameters<typeof createEngramMemorySessionBindingActivation>[0];
+    // The row 27b session-db entries reader does not exist at this base, and
+    // the activation is an enforced dependency, not a documented hope (B1):
+    // no reader, no activation — an explicit error, never a permissive one.
+    expect(() => createEngramMemorySessionBindingActivation({ mandateTrustRoot: trustRoot() } as ActivationInput))
+      .toThrow(/session-entries reader/);
+    // A caller that hands over something that is not a reader fails the same
+    // way: the guard checks what it was given, never what the type promised.
+    expect(() => createEngramMemorySessionBindingActivation({ sessionEntries: {} as EngramMemorySessionEntriesReaderV1 }))
+      .toThrow(/session-entries reader/);
+    // With the reader the activation is the transport's production path: the
+    // entry's noting caller is the authenticated principal, and the binding
+    // attaches through the real hop.
+    const seen: SessionCallerRefV1[] = [];
+    const activation = createEngramMemorySessionBindingActivation({
+      sessionEntries: {
+        getSessionEntry: async (session) => {
+          seen.push(session);
+          return { subjectRef: 'user-sj7c' };
+        },
+      },
+    });
+    const admitted = await hopTransport(hopDefinition(activation), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(seen).toEqual([{ sessionPseudoId: vector.sessionPseudoId, derivedWorktreeId: vector.derivedWorktreeId }]);
+    expect(admitted.captured[0]!.memory!.binding.session_binding?.session_pseudo_id).toBe(vector.sessionPseudoId);
+    // A reader that throws fails closed: the call proceeds and no member
+    // attaches, exactly as for any ownership refusal.
+    const failing = createEngramMemorySessionBindingActivation({
+      sessionEntries: { getSessionEntry: async () => { throw new Error('session-db unavailable'); } },
+    });
+    const refused = await hopTransport(hopDefinition(failing), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(refused.result.isError).not.toBe(true);
+    expect('session_binding' in refused.captured[0]!.memory!.binding).toBe(false);
   });
 });
