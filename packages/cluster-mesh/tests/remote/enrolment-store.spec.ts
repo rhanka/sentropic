@@ -39,9 +39,12 @@ interface StoreFixture {
 
 const sqliteStore = async (db?: DatabaseSync): Promise<StoreFixture> => {
   const database = db ?? new DatabaseSync(':memory:');
-  // File-backed restart fixture: keep commits fast on slow disks while the
-  // close/reopen below still proves durable rows (data lands in the DB file).
-  database.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL');
+  // File-backed restart fixture: the default rollback journal with sync off
+  // keeps commits fast on slow container filesystems (switching a fresh file
+  // to WAL costs seconds of sync latency there), while the close/reopen
+  // below still proves durable rows (data lands in the DB file; sync=OFF
+  // only relaxes power-loss survival, which this fixture does not test).
+  database.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF');
   const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
   await store.applySchema();
   return { store, teardown: async () => database.close() };
