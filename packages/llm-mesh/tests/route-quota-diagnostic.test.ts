@@ -256,6 +256,35 @@ describe('route diagnostic for a provider quota refusal', () => {
     }
   });
 
+  it('breaks rate-limited ties on code-unit account order, never locale collation', async () => {
+    // Two seats on the same transport with the identical cooldown horizon:
+    // the tie-break must be the account id by code-unit order, not the host
+    // locale's collation (which orders "cc-a" before "cc-A") and not the
+    // accountsMap insertion order.
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const service = newService();
+    for (const [accountId, retryAfterMs] of [['cc-a', 30_000], ['cc-A', 45_000]] as const) {
+      service.registerAccount({
+        accountId,
+        targetProviderId: 'gemini',
+        transportProviderId: 'cloud-code',
+        accessToken: 'secret-access-token',
+        status: 'cooldown',
+        cooldownUntil: until,
+        lastRateLimitRetryAfterMs: retryAfterMs,
+        modelIds: ['gemini-4-hydrogen'],
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        enrollmentCompletedAt: '2026-08-01T00:00:00Z',
+        ownerScopeRef: 'owner-a',
+      });
+    }
+    const directory = service.createRouteDirectory(noopRuntime());
+
+    const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics.map((entry) => entry.retryAfterMs)).toEqual([45_000, 30_000]);
+  });
+
   it('supersedes a stale rate-limited diagnostic with a later auth failure on the same account', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
