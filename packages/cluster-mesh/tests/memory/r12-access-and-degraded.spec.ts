@@ -2010,6 +2010,34 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
     }
   }, 120_000);
 
+  it('reports the real storage commit and cursor in write receipts (A9)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-a9-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      const envelope: DomainBlindRecordEnvelope = {
+        recordId: 'a9-1',
+        metamodelClass: 'context_log',
+        templateRef: null,
+        entityTypeId: null,
+        payloadBytesUtf8Jcs: canon({ kind: 'context_log', note: 'a9' }),
+        payloadDigestSha256: digest(canon({ kind: 'context_log', note: 'a9' })),
+        trackControlled: false,
+        idempotencyKey: 'a9-k1',
+      };
+      const result = await h.port.writeRecords([envelope], AUTHORITY);
+      // The receipt names the storage commit that actually happened (the
+      // test store mints `commit-…` / `cursor-…`), never a fabricated digest.
+      expect(result.commitId).toMatch(/^commit-/);
+      expect(result.journalCursor).toMatch(/^cursor-/);
+      const replay = await h.port.writeRecords([envelope], AUTHORITY);
+      expect(replay).toEqual(result);
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('enforces the scoped causal sequence contract before delivery and acknowledgement', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row21-seq-'));
     let h: Harness | undefined;
