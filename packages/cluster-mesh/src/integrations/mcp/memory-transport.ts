@@ -17,8 +17,20 @@ import {
 } from '../../memory/session-binding.js';
 import type { EngramMemoryBuiltin } from './memory.js';
 
+/** The brand of the production session-binding activation (R4-2): only
+ * `createEngramMemorySessionBindingActivation` sets it, and
+ * `registerEngramMemoryTools` refuses a session binding that does not carry
+ * it — a literal `{ assertSessionOwnership }` that bypasses the fail-closed
+ * factory never registers. The one explicit test seam is importing this
+ * brand; production code always takes the factory. */
+export const ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND: unique symbol = Symbol('sentropic:EngramMemorySessionBindingActivation');
+
 /** The activation of the session context binding at the hop (row 26, SJ-7c). */
 export interface EngramMemorySessionBindingActivation {
+  /** Marks the activation as the factory's (R4-2): set only by
+   * `createEngramMemorySessionBindingActivation`, checked at transport
+   * registration. */
+  readonly [ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND]: 'EngramMemorySessionBindingActivation';
   /** The row 20 trust root that verifies mandate carriers. Absent: a present carrier
    * is `unverified` and no binding is built for it, while a call with no carrier at
    * all is a confirmed absence and still gets the unassigned binding. */
@@ -78,6 +90,7 @@ export function createEngramMemorySessionBindingActivation(input: {
   }
   const { sessionEntries, mandateTrustRoot } = input;
   return {
+    [ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND]: 'EngramMemorySessionBindingActivation',
     ...(mandateTrustRoot === undefined ? {} : { mandateTrustRoot }),
     assertSessionOwnership: async (check) => {
       // Fail closed on every unknown: no entry, an entry that is not a
@@ -93,13 +106,22 @@ export function createEngramMemorySessionBindingActivation(input: {
   };
 }
 
+/** The registration guard of the brand (R4-2): true only for an activation the
+ * factory built — a structural literal that happens to satisfy the interface
+ * carries no brand and is refused. */
+const isEngramMemorySessionBindingActivation = (value: unknown): value is EngramMemorySessionBindingActivation =>
+  typeof value === 'object' && value !== null
+  && (value as Record<symbol, unknown>)[ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND] === 'EngramMemorySessionBindingActivation';
+
 export interface EngramMemoryTransportDefinition {
   /** Trusted host attachment resolver; model arguments confer no authority. */
   resolveContext(tool: string, args: unknown, signal: AbortSignal): StpConnectorContext | Promise<StpConnectorContext>;
   limits: McpWireBridgeOptions['limits'];
   formatFailure: McpWireBridgeOptions['formatFailure'];
   /** Session context binding at the hop (row 26, SJ-7c). Absent: the hop attaches no
-   * session binding and the tool call behaves exactly as before this row. */
+   * session binding and the tool call behaves exactly as before this row. The activation
+   * must be the factory's branded one: transport registration refuses any unbranded
+   * literal (R4-2). */
   sessionBinding?: EngramMemorySessionBindingActivation;
 }
 
@@ -172,6 +194,12 @@ export async function registerEngramMemoryTools(server: Server, options: {
 }): Promise<void> {
   const runtime = options.builtin.runtime();
   if (!runtime) throw new Error('memory MCP builtin has not been selected and compiled');
+  // The production road to a session binding is the factory and its fail-closed
+  // session-entries check (R4-1): an unbranded activation literal that bypassed
+  // the factory never registers (R4-2).
+  if (options.definition.sessionBinding !== undefined && !isEngramMemorySessionBindingActivation(options.definition.sessionBinding)) {
+    throw new Error('session binding activation is unbranded: build it with createEngramMemorySessionBindingActivation, the one fail-closed road to a session binding at this hop');
+  }
   const tools = (await runtime.server.listTools()).tools as Tool[];
   for (const tool of tools) {
     const selected = options.registry.resolveTool(tool.name);
