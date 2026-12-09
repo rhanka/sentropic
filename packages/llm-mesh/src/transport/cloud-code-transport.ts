@@ -96,22 +96,12 @@ const parseErrorJson = (text: string): unknown => {
   }
 };
 
-/** Parse a refusal body into its `error` record when present. */
-const readErrorRecord = (bodyText: string): Record<string, unknown> | undefined => {
-  if (!bodyText) return undefined;
-  let parsed: unknown = parseErrorJson(bodyText);
-  if (parsed === undefined) {
-    // A `:streamGenerateContent?alt=sse` refusal can arrive SSE-framed.
-    const dataLines = bodyText
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith('data:'));
-    if (dataLines.length > 0) {
-      parsed = parseErrorJson(dataLines.map((line) => line.slice(5).trim()).join('\n'));
-    }
-  }
-  // OnePlatform streaming endpoints wrap HTTP JSON errors in a one-element
-  // array carrying the same record.
+/**
+ * Unwrap a parsed JSON payload into its `error` record when present: a
+ * OnePlatform streaming endpoint can wrap the HTTP JSON error in a
+ * one-element array, and the record itself may nest the error under `error`.
+ */
+const unwrapErrorRecord = (parsed: unknown): Record<string, unknown> | undefined => {
   if (Array.isArray(parsed)) {
     if (parsed.length !== 1) return undefined;
     parsed = parsed[0];
@@ -122,6 +112,32 @@ const readErrorRecord = (bodyText: string): Record<string, unknown> | undefined 
   return nested && typeof nested === 'object' && !Array.isArray(nested)
     ? nested as Record<string, unknown>
     : record;
+};
+
+/**
+ * Parse a refusal body into its `error` record when present. An SSE-framed
+ * refusal (`:streamGenerateContent?alt=sse`) can carry several event blocks —
+ * a JSON error frame followed by a terminating `data: [DONE]` sentinel: each
+ * blank-line-separated block parses on its own and the first block that
+ * yields an error record wins, so the sentinel never poisons the error frame.
+ */
+const readErrorRecord = (bodyText: string): Record<string, unknown> | undefined => {
+  if (!bodyText) return undefined;
+  const direct = unwrapErrorRecord(parseErrorJson(bodyText));
+  if (direct) return direct;
+  for (const block of bodyText.split(/\r?\n\r?\n/)) {
+    const payload = block
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim())
+      .filter((data) => data.length > 0 && data !== '[DONE]')
+      .join('\n');
+    if (!payload) continue;
+    const record = unwrapErrorRecord(parseErrorJson(payload));
+    if (record) return record;
+  }
+  return undefined;
 };
 
 /**
@@ -150,13 +166,12 @@ const classifyRefusalRecord = (
 };
 
 /**
- * Classify a refusal body. A non-JSON body is never quota evidence, so it
- * yields `undefined` and stays on the auth/failed path.
+ * Classify a refusal body through its parsed error record. A non-JSON body
+ * never yields a record, so it stays on the auth/failed path.
  */
-const classifyRefusalBody = (bodyText: string): 'quota' | 'auth' | undefined => {
-  const record = readErrorRecord(bodyText);
-  return record ? classifyRefusalRecord(record) : undefined;
-};
+const classifyRefusalRecordFromBody = (
+  record: Record<string, unknown> | undefined,
+): 'quota' | 'auth' | undefined => (record ? classifyRefusalRecord(record) : undefined);
 
 /**
  * Hard ceiling for a provider-asked retry delay. A model-specific daily
@@ -445,7 +460,7 @@ export class CloudCodeProviderAdapter implements ProviderAdapter {
       const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After'))
         ?? (errorRecord ? parseRetryDelayMs(errorRecord.details) : undefined);
       const refusalClass = response.status >= 400 && response.status < 500
-        ? classifyRefusalBody(bodyText)
+        ? classifyRefusalRecordFromBody(errorRecord)
         : undefined;
       if (response.status === 401) {
         await acquisition.recordOutcome({

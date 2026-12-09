@@ -823,6 +823,68 @@ describe('cloud-code transport real Google 403 quota wire formats', () => {
     }]);
   });
 
+  it('classifies a multi-frame SSE 403 body (error event then data: [DONE]) as rate_limited', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const errorFrame = JSON.stringify({
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message: 'The request is being throttled for this caller',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+          reason: 'RATE_LIMIT_EXCEEDED',
+          domain: 'cloudcode-pa.googleapis.com',
+        }],
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(
+      `data: ${errorFrame}\n\ndata: [DONE]\n\n`,
+      { status: 403, headers: { 'Retry-After': '12' } },
+    ));
+
+    const events = await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+    expect(events).toEqual([{
+      kind: 'error',
+      code: 'rate_limited',
+      message: expect.stringContaining('rate limit'),
+      statusCode: 403,
+      retryAfterMs: 12_000,
+    }]);
+  });
+
+  it('keeps the RetryInfo delay from a multi-frame SSE 429 body ending in data: [DONE]', async () => {
+    const { acquisition, outcomes } = createMockAcquisition();
+    const errorFrame = JSON.stringify({
+      error: {
+        code: 429,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '30s',
+        }],
+      },
+    });
+    const mockFetch = vi.fn(async () => new Response(
+      `data: ${errorFrame}\n\ndata: [DONE]\n\n`,
+      { status: 429 },
+    ));
+
+    await runAdapter(mockFetch as unknown as typeof fetch, acquisition);
+
+    expect(outcomes).toEqual([{
+      status: 'rate_limited',
+      providerStatusCode: 429,
+      retryAfterMs: 30_000,
+    }]);
+  });
+
   it.each([
     'USER_PROJECT_DENIED',
     'CONSUMER_INVALID',
