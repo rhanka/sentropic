@@ -338,6 +338,46 @@ describe('session binding at the hop', () => {
     })).toBeUndefined();
   });
 
+  it('R3-2: the header record is matched case-insensitively, and two differently-cased spellings of the header are a conflicting representation, never an absence', async () => {
+    const vector = await loadVector();
+    const carrier = mandateCarrier('r32-header', ['memory:context:assemble']);
+    const wire = Buffer.from(canonicalizeMemoryJcs(carrier), 'utf8').toString('base64url');
+    const state = (header: SessionMandateHeaderV1 | undefined) =>
+      mcpMandateVerificationState({ header, trustRoot: trustRoot(), now: NOW });
+    // No SDK is trusted to have normalized a record's keys (R3-2): the wire
+    // name of the header, in a spelling a server framework hands over, still
+    // names the header.
+    const mixed = 'X-Sentropic-H2A-Mandate';
+    const header = readSessionMandateHeader({ [mixed]: wire });
+    expect(header).toEqual({ present: true, value: wire });
+    const verified = await state(header);
+    if (verified.state !== 'verified' || !verified.verification.ok) {
+      throw new Error(`expected the differently-cased header carrier to verify, got ${verified.state}`);
+    }
+    expect(binding({
+      call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification: verified,
+    })).toMatchObject({ role_ref: 'AGENTS', mandate_digest: carrier.envelopeDigest });
+    // A differently-cased value the hop does not decode keeps presence (N2).
+    expect(readSessionMandateHeader({ [mixed]: [wire] })).toEqual({ present: true });
+    // Two differently-cased keys naming the header are conflicting
+    // representations of one header: present with no value — refused, never
+    // the confirmed absence that would attach the unassigned binding.
+    const other = Buffer.from(canonicalizeMemoryJcs(mandateCarrier('r32-other', ['memory:context:assemble'])), 'utf8').toString('base64url');
+    for (const conflict of [{ [H2A_MANDATE_HEADER]: wire, [mixed]: wire }, { [H2A_MANDATE_HEADER]: wire, [mixed]: other }]) {
+      const malformed = readSessionMandateHeader(conflict);
+      expect(malformed).toEqual({ present: true });
+      const refused = await state(malformed);
+      expect(refused.state).toBe('refused');
+      if (refused.state === 'refused') {
+        expect(refused.verification.ok).toBe(false);
+        expect(refused.verification.code).toBe('INVALID_CARRIER');
+      }
+      expect(buildSessionContextBinding({
+        call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification: refused,
+      })).toBeUndefined();
+    }
+  });
+
   it('m1: malformed carriers and a missing identity fail closed: no carrier, no binding', async () => {
     const vector = await loadVector();
     // The MCP carrier is a closed record with exactly the two fields (SJ:874):
