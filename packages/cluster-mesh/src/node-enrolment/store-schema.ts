@@ -1,0 +1,151 @@
+// WET-2.2 clause 8 persistence schema. Dialect-neutral DDL: TEXT ISO-8601
+// UTC timestamps (compared lexicographically), INTEGER 0/1 booleans, JSON
+// serialized in TEXT columns. All DDL is idempotent (IF NOT EXISTS) so an
+// interrupted apply can be re-run and converge.
+
+export interface EnrolmentMigration {
+  readonly version: number;
+  readonly sql: string;
+}
+
+export const ENROLMENT_SCHEMA_VERSION = 2;
+
+export const ENROLMENT_TABLE_PREFIX = 'cme_';
+
+const V1_SQL = `
+CREATE TABLE IF NOT EXISTS cme_enrolments (
+  enrolment_ref TEXT PRIMARY KEY,
+  mesh_id TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  device_name TEXT NOT NULL,
+  usages TEXT NOT NULL,
+  workspace_scope TEXT NOT NULL,
+  approval TEXT NOT NULL,
+  approved_at TEXT NOT NULL,
+  hard_expires_at TEXT NOT NULL,
+  last_refreshed_at TEXT NOT NULL,
+  refresh_expires_at TEXT NOT NULL,
+  link_auth_expires_at TEXT NOT NULL,
+  status TEXT NOT NULL,
+  step_up_required INTEGER NOT NULL DEFAULT 0,
+  step_up_challenge_id TEXT,
+  step_up_set_at TEXT,
+  step_up_snapshot TEXT,
+  anomaly_action TEXT,
+  anomaly_signal_codes TEXT,
+  anomaly_last_evaluated_at TEXT,
+  previous_enrolment_ref TEXT,
+  revoked_at TEXT,
+  revoked_by TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cme_enrolments_tuple_uidx
+  ON cme_enrolments (mesh_id, tenant_id, user_id, node_id);
+CREATE TABLE IF NOT EXISTS cme_enrolment_instances (
+  enrolment_ref TEXT NOT NULL,
+  instance_id TEXT NOT NULL,
+  instance_public_key TEXT NOT NULL,
+  instance_fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL,
+  bound_at TEXT NOT NULL,
+  revoked_at TEXT,
+  revoked_by TEXT,
+  PRIMARY KEY (enrolment_ref, instance_id)
+);
+CREATE INDEX IF NOT EXISTS cme_instances_fingerprint_idx
+  ON cme_enrolment_instances (instance_fingerprint);
+CREATE TABLE IF NOT EXISTS cme_consumed_step_up_jtis (
+  jti TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  site_session_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  consumed_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cme_consumed_refresh_nonces (
+  enrolment_ref TEXT NOT NULL,
+  nonce_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT NOT NULL,
+  PRIMARY KEY (enrolment_ref, nonce_id)
+);
+CREATE TABLE IF NOT EXISTS cme_habit_networks (
+  enrolment_ref TEXT NOT NULL,
+  asn TEXT NOT NULL,
+  country TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  PRIMARY KEY (enrolment_ref, asn, country)
+);
+CREATE TABLE IF NOT EXISTS cme_habit_fingerprints (
+  enrolment_ref TEXT NOT NULL,
+  client_family TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  PRIMARY KEY (enrolment_ref, client_family, platform, arch)
+);
+CREATE TABLE IF NOT EXISTS cme_habit_last_observed (
+  enrolment_ref TEXT PRIMARY KEY,
+  observed_at TEXT NOT NULL,
+  asn TEXT,
+  country TEXT,
+  client_meta TEXT
+);
+CREATE TABLE IF NOT EXISTS cme_revoked_public_keys (
+  public_key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  revoked_at TEXT NOT NULL,
+  reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cme_schema_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+const V2_SQL = `
+CREATE TABLE IF NOT EXISTS cme_propagation_allow_rules (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  from_mesh_id TEXT NOT NULL,
+  from_tenant_id TEXT NOT NULL,
+  resource_kinds TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (mesh_id, tenant_id, from_mesh_id, from_tenant_id)
+);
+CREATE TABLE IF NOT EXISTS cme_propagation_user_grants (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  from_mesh_id TEXT NOT NULL,
+  from_tenant_id TEXT NOT NULL,
+  validated INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (mesh_id, tenant_id, user_id, from_mesh_id, from_tenant_id)
+);
+CREATE INDEX IF NOT EXISTS cme_user_grants_lookup_idx
+  ON cme_propagation_user_grants (mesh_id, tenant_id, user_id);
+CREATE TABLE IF NOT EXISTS cme_state_revisions (
+  mesh_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  state_revision INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (mesh_id, tenant_id)
+);
+CREATE TABLE IF NOT EXISTS cme_review_clock (
+  review_clock_id INTEGER NOT NULL PRIMARY KEY CHECK (review_clock_id = 1),
+  first_enrolled_at TEXT NOT NULL,
+  write_review_at TEXT NOT NULL
+);
+`;
+
+export const ENROLMENT_MIGRATIONS: readonly EnrolmentMigration[] = [
+  { version: 1, sql: V1_SQL },
+  { version: 2, sql: V2_SQL },
+];

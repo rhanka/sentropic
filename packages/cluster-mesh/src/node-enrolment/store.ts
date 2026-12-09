@@ -1,0 +1,1029 @@
+import {
+  DEFAULT_ENROLMENT_SECURITY_CONFIG,
+} from './config.js';
+import {
+  ENROLMENT_MIGRATIONS,
+  ENROLMENT_SCHEMA_VERSION,
+  ENROLMENT_TABLE_PREFIX,
+} from './store-schema.js';
+import {
+  EnrolmentSchemaError,
+  type AllowRuleInput,
+  type BlacklistInput,
+  type EnrolmentSqlAdapter,
+  type EnrolmentSqlSession,
+  type EnrolmentStore,
+  type EnrolmentStoreOptions,
+  type EnrolmentTuple,
+  type EnrolmentUpsertResult,
+  type FirstEnrolmentClock,
+  type HabitCapacityResult,
+  type HabitScope,
+  type InstanceBindResult,
+  type InstanceRevokeResult,
+  type RefreshNonceInput,
+  type RefreshNonceResult,
+  type StepUpJtiInput,
+  type StepUpJtiResult,
+  type UserGrantInput,
+} from './store-contract.js';
+import {
+  ENROLMENT_MAX_INSTANCES_PER_RECORD,
+  PROPAGATION_MAX_GRANT_TUPLES,
+  isoAddDays,
+  type ClientMetaTuple,
+  type EnrolmentRecord,
+  type HabitProfile,
+  type InstanceIdentity,
+  type NewEnrolmentRecord,
+  type NewInstanceIdentity,
+  type PropagationAllowRule,
+  type PropagationUserGrant,
+  type ReviewClock,
+} from './types.js';
+
+const INSTANCE_INSERT_BATCH = 128;
+
+const jsonText = (value: unknown): string => JSON.stringify(value);
+
+const parseJson = <T>(text: unknown): T =>
+  typeof text === 'string' ? (JSON.parse(text) as T) : (undefined as never);
+
+const number = (value: unknown): number => Number(value ?? 0);
+
+const text = (value: unknown): string | undefined =>
+  value === null || value === undefined ? undefined : String(value);
+
+const flag = (value: unknown): boolean => value === 1 || value === '1' || value === true;
+
+const oneHourBefore = (iso: string): string =>
+  new Date(Date.parse(iso) - 3_600_000).toISOString();
+
+/**
+ * WET-2.2 clause 8 enrolment store over a dialect-neutral SQL adapter.
+ * Concurrency discipline: uniqueness from constraints, atomicity from
+ * conditional statements and row locks inside transactions.
+ */
+class EnrolmentStoreImpl implements EnrolmentStore {
+  private readonly adapter: EnrolmentSqlAdapter;
+  private readonly options: EnrolmentStoreOptions;
+  private readonly session: EnrolmentSqlSession;
+  private readonly config: typeof DEFAULT_ENROLMENT_SECURITY_CONFIG;
+
+  constructor(
+    adapter: EnrolmentSqlAdapter,
+    options: EnrolmentStoreOptions,
+    session: EnrolmentSqlSession,
+  ) {
+    this.adapter = adapter;
+    this.options = options;
+    this.session = session;
+    this.config = options.config ?? DEFAULT_ENROLMENT_SECURITY_CONFIG;
+  }
+
+  private table(name: string): string {
+    return this.adapter.qualify(`${ENROLMENT_TABLE_PREFIX}${name}`);
+  }
+
+  private async all(sql: string, params?: readonly unknown[]) {
+    return this.session.all(sql, params);
+  }
+
+  private async run(sql: string, params?: readonly unknown[]) {
+    return this.session.run(sql, params);
+  }
+
+  // -- schema ---------------------------------------------------------------
+
+  async applySchema(): Promise<void> {
+    const through = this.options.migrationsThrough ?? ENROLMENT_SCHEMA_VERSION;
+    if (through < 1 || through > ENROLMENT_SCHEMA_VERSION) {
+      throw new EnrolmentSchemaError('enrolment-schema-through-invalid');
+    }
+    const current = await this.readMetaVersion();
+    if (current > through) {
+      throw new EnrolmentSchemaError('enrolment-schema-newer-than-code');
+    }
+    for (const migration of ENROLMENT_MIGRATIONS) {
+      if (migration.version > through) {
+        break;
+      }
+      if (migration.version <= current) {
+        continue;
+      }
+      await this.adapter.execDDL(migration.sql);
+      await this.adapter.run(
+        `INSERT INTO ${this.table('schema_meta')} (key, value) VALUES ('version', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [String(migration.version)],
+      );
+    }
+  }
+
+  private async readMetaVersion(): Promise<number> {
+    try {
+      const rows = await this.adapter.all(
+        `SELECT value FROM ${this.table('schema_meta')} WHERE key = 'version'`,
+      );
+      if (rows.length === 0) {
+        return 0;
+      }
+      const version = Number(rows[0].value);
+      return Number.isInteger(version) && version >= 0 ? version : 0;
+    } catch {
+      // Fresh database: the meta table itself does not exist yet.
+      return 0;
+    }
+  }
+
+  // -- transactions ----------------------------------------------------------
+
+  async transaction<T>(operation: (txStore: EnrolmentStore) => Promise<T>): Promise<T> {
+    return this.adapter.withTransaction(
+      (txSession) => operation(new EnrolmentStoreImpl(this.adapter, this.options, txSession)),
+    );
+  }
+
+  // -- enrolment records -----------------------------------------------------
+
+  async insertEnrolment(record: NewEnrolmentRecord): Promise<EnrolmentUpsertResult> {
+    if (record.instances.length > ENROLMENT_MAX_INSTANCES_PER_RECORD) {
+      return { ok: false, code: 'instance-quota-exceeded' };
+    }
+    return this.adapter.withTransaction(async (tx) => {
+      const byRef = await tx.all(
+        `SELECT enrolment_ref FROM ${this.table('enrolments')} WHERE enrolment_ref = ?`,
+        [record.enrolmentRef],
+      );
+      if (byRef.length > 0) {
+        return { ok: false as const, code: 'duplicate-ref' as const };
+      }
+      const byTuple = await tx.all(
+        `SELECT enrolment_ref FROM ${this.table('enrolments')}
+         WHERE mesh_id = ? AND tenant_id = ? AND user_id = ? AND node_id = ?`,
+        [record.meshId, record.tenantId, record.userId, record.nodeId],
+      );
+      if (byTuple.length > 0) {
+        return { ok: false as const, code: 'duplicate-tuple' as const };
+      }
+      try {
+        await tx.run(
+          `INSERT INTO ${this.table('enrolments')} (
+             enrolment_ref, mesh_id, endpoint, tenant_id, user_id, node_id,
+             public_key, fingerprint, device_name, usages, workspace_scope,
+             approval, approved_at, hard_expires_at, last_refreshed_at,
+             refresh_expires_at, link_auth_expires_at, status,
+             step_up_required, step_up_challenge_id, step_up_set_at,
+             step_up_snapshot, anomaly_action, anomaly_signal_codes,
+             anomaly_last_evaluated_at, previous_enrolment_ref,
+             revoked_at, revoked_by
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            record.enrolmentRef,
+            record.meshId,
+            record.endpoint,
+            record.tenantId,
+            record.userId,
+            record.nodeId,
+            record.publicKey,
+            record.fingerprint,
+            record.deviceName,
+            jsonText(record.usages),
+            record.workspaceScope,
+            jsonText(record.approval),
+            record.approvedAt,
+            record.hardExpiresAt,
+            record.lastRefreshedAt,
+            record.refreshExpiresAt,
+            record.linkAuthExpiresAt,
+            record.status,
+            record.stepUpRequired ? 1 : 0,
+            record.stepUpChallengeId ?? null,
+            record.stepUpSetAt ?? null,
+            record.stepUpSnapshot ? jsonText(record.stepUpSnapshot) : null,
+            record.anomalyAction ?? null,
+            record.anomalySignalCodes ? jsonText(record.anomalySignalCodes) : null,
+            record.anomalyLastEvaluatedAt ?? null,
+            record.previousEnrolmentRef ?? null,
+            null,
+            null,
+          ],
+        );
+      } catch (error) {
+        if (!this.adapter.isUniqueViolation(error)) {
+          throw error;
+        }
+        const refAgain = await tx.all(
+          `SELECT enrolment_ref FROM ${this.table('enrolments')} WHERE enrolment_ref = ?`,
+          [record.enrolmentRef],
+        );
+        if (refAgain.length > 0) {
+          return { ok: false as const, code: 'duplicate-ref' as const };
+        }
+        return { ok: false as const, code: 'duplicate-tuple' as const };
+      }
+      await this.insertInstanceRows(tx, record);
+      return { ok: true as const };
+    });
+  }
+
+  private async insertInstanceRows(
+    tx: EnrolmentSqlSession,
+    record: NewEnrolmentRecord,
+  ): Promise<void> {
+    const rows = record.instances;
+    for (let offset = 0; offset < rows.length; offset += INSTANCE_INSERT_BATCH) {
+      const batch = rows.slice(offset, offset + INSTANCE_INSERT_BATCH);
+      const values = batch.map(() => '(?,?,?,?,?,?)').join(',');
+      const params: unknown[] = [];
+      for (const instance of batch) {
+        params.push(
+          record.enrolmentRef,
+          instance.instanceId,
+          instance.instancePublicKey,
+          instance.instanceFingerprint,
+          'live',
+          instance.boundAt,
+        );
+      }
+      await tx.run(
+        `INSERT INTO ${this.table('enrolment_instances')} (
+           enrolment_ref, instance_id, instance_public_key, instance_fingerprint,
+           status, bound_at
+         ) VALUES ${values}`,
+        params,
+      );
+    }
+  }
+
+  async findEnrolment(enrolmentRef: string): Promise<EnrolmentRecord | null> {
+    const rows = await this.all(
+      `SELECT * FROM ${this.table('enrolments')} WHERE enrolment_ref = ?`,
+      [enrolmentRef],
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    return this.mapEnrolment(rows[0]);
+  }
+
+  async findEnrolmentByTuple(tuple: EnrolmentTuple): Promise<EnrolmentRecord | null> {
+    const rows = await this.all(
+      `SELECT * FROM ${this.table('enrolments')}
+       WHERE mesh_id = ? AND tenant_id = ? AND user_id = ? AND node_id = ?`,
+      [tuple.meshId, tuple.tenantId, tuple.userId, tuple.nodeId],
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    return this.mapEnrolment(rows[0]);
+  }
+
+  private async mapEnrolment(row: Record<string, unknown>): Promise<EnrolmentRecord> {
+    const instanceRows = await this.all(
+      `SELECT * FROM ${this.table('enrolment_instances')}
+       WHERE enrolment_ref = ? ORDER BY instance_id`,
+      [String(row.enrolment_ref)],
+    );
+    const instances: InstanceIdentity[] = instanceRows.map((instance) => ({
+      instanceId: String(instance.instance_id),
+      instancePublicKey: String(instance.instance_public_key),
+      instanceFingerprint: String(instance.instance_fingerprint),
+      status: String(instance.status) === 'revoked' ? 'revoked' : 'live',
+      boundAt: String(instance.bound_at),
+      revokedAt: text(instance.revoked_at),
+      revokedBy: text(instance.revoked_by) as InstanceIdentity['revokedBy'],
+    }));
+    return {
+      enrolmentRef: String(row.enrolment_ref),
+      meshId: String(row.mesh_id),
+      endpoint: String(row.endpoint),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      nodeId: String(row.node_id),
+      publicKey: String(row.public_key),
+      fingerprint: String(row.fingerprint),
+      deviceName: String(row.device_name),
+      usages: parseJson<string[]>(row.usages) ?? [],
+      workspaceScope: String(row.workspace_scope),
+      approval: parseJson<EnrolmentRecord['approval']>(row.approval),
+      approvedAt: String(row.approved_at),
+      hardExpiresAt: String(row.hard_expires_at),
+      lastRefreshedAt: String(row.last_refreshed_at),
+      refreshExpiresAt: String(row.refresh_expires_at),
+      linkAuthExpiresAt: String(row.link_auth_expires_at),
+      status: String(row.status) as EnrolmentRecord['status'],
+      stepUpRequired: flag(row.step_up_required),
+      stepUpChallengeId: text(row.step_up_challenge_id),
+      stepUpSetAt: text(row.step_up_set_at),
+      stepUpSnapshot: text(row.step_up_snapshot)
+        ? parseJson<NonNullable<EnrolmentRecord['stepUpSnapshot']>>(row.step_up_snapshot)
+        : undefined,
+      anomalyAction: text(row.anomaly_action) as EnrolmentRecord['anomalyAction'],
+      anomalySignalCodes: text(row.anomaly_signal_codes)
+        ? parseJson<string[]>(row.anomaly_signal_codes)
+        : undefined,
+      anomalyLastEvaluatedAt: text(row.anomaly_last_evaluated_at),
+      previousEnrolmentRef: text(row.previous_enrolment_ref),
+      revokedAt: text(row.revoked_at),
+      revokedBy: text(row.revoked_by) as EnrolmentRecord['revokedBy'],
+      instances,
+    };
+  }
+
+  async bindInstance(
+    enrolmentRef: string,
+    instance: NewInstanceIdentity,
+  ): Promise<InstanceBindResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      const locked = await this.lockEnrolmentRow(tx, enrolmentRef);
+      if (!locked) {
+        return { ok: false as const, code: 'unknown-enrolment' as const };
+      }
+      const existing = await tx.all(
+        `SELECT status FROM ${this.table('enrolment_instances')}
+         WHERE enrolment_ref = ? AND instance_id = ?`,
+        [enrolmentRef, instance.instanceId],
+      );
+      if (existing.length > 0) {
+        return String(existing[0].status) === 'revoked'
+          ? { ok: false as const, code: 'instance-revoked' as const }
+          : { ok: false as const, code: 'instance-already-bound' as const };
+      }
+      const counted = await tx.all(
+        `SELECT COUNT(*) AS total FROM ${this.table('enrolment_instances')}
+         WHERE enrolment_ref = ?`,
+        [enrolmentRef],
+      );
+      if (number(counted[0]?.total) >= ENROLMENT_MAX_INSTANCES_PER_RECORD) {
+        return { ok: false as const, code: 'instance-quota-exceeded' as const };
+      }
+      await tx.run(
+        `INSERT INTO ${this.table('enrolment_instances')} (
+           enrolment_ref, instance_id, instance_public_key, instance_fingerprint,
+           status, bound_at
+         ) VALUES (?,?,?,?,?,?)`,
+        [
+          enrolmentRef,
+          instance.instanceId,
+          instance.instancePublicKey,
+          instance.instanceFingerprint,
+          'live',
+          instance.boundAt,
+        ],
+      );
+      return { ok: true as const };
+    });
+  }
+
+  async revokeInstance(
+    enrolmentRef: string,
+    instanceId: string,
+    revokedAt: string,
+    revokedBy: string,
+  ): Promise<InstanceRevokeResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      const locked = await this.lockEnrolmentRow(tx, enrolmentRef);
+      if (!locked) {
+        return { ok: false as const, code: 'unknown-enrolment' as const };
+      }
+      const existing = await tx.all(
+        `SELECT status FROM ${this.table('enrolment_instances')}
+         WHERE enrolment_ref = ? AND instance_id = ?`,
+        [enrolmentRef, instanceId],
+      );
+      if (existing.length === 0) {
+        return { ok: false as const, code: 'unknown-instance' as const };
+      }
+      if (String(existing[0].status) === 'revoked') {
+        return { ok: false as const, code: 'already-revoked' as const };
+      }
+      await tx.run(
+        `UPDATE ${this.table('enrolment_instances')}
+         SET status = 'revoked', revoked_at = ?, revoked_by = ?
+         WHERE enrolment_ref = ? AND instance_id = ?`,
+        [revokedAt, revokedBy, enrolmentRef, instanceId],
+      );
+      return { ok: true as const };
+    });
+  }
+
+  /** Serializes concurrent writers on one enrolment record (row lock). */
+  private async lockEnrolmentRow(
+    tx: EnrolmentSqlSession,
+    enrolmentRef: string,
+  ): Promise<boolean> {
+    const result = await tx.run(
+      `UPDATE ${this.table('enrolments')} SET device_name = device_name
+       WHERE enrolment_ref = ?`,
+      [enrolmentRef],
+    );
+    return result.changes > 0;
+  }
+
+  // -- single-use credentials -------------------------------------------------
+
+  async consumeStepUpJti(input: StepUpJtiInput): Promise<StepUpJtiResult> {
+    const inserted = await this.run(
+      `INSERT INTO ${this.table('consumed_step_up_jtis')} (
+         jti, purpose, target_id, site_session_id, user_id, consumed_at, expires_at
+       ) VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(jti) DO NOTHING`,
+      [
+        input.jti,
+        input.purpose,
+        input.targetId,
+        input.siteSessionId,
+        input.userId,
+        input.consumedAt,
+        input.expiresAt,
+      ],
+    );
+    if (inserted.changes > 0) {
+      return { ok: true };
+    }
+    const rows = await this.all(
+      `SELECT purpose, target_id, site_session_id, user_id
+       FROM ${this.table('consumed_step_up_jtis')} WHERE jti = ?`,
+      [input.jti],
+    );
+    const row = rows[0];
+    if (
+      row &&
+      String(row.purpose) === input.purpose &&
+      String(row.target_id) === input.targetId &&
+      String(row.site_session_id) === input.siteSessionId &&
+      String(row.user_id) === input.userId
+    ) {
+      return { ok: false, code: 'step-up-already-consumed' };
+    }
+    return { ok: false, code: 'step-up-target-mismatch' };
+  }
+
+  async insertRefreshNonce(input: RefreshNonceInput): Promise<RefreshNonceResult> {
+    const inserted = await this.run(
+      `INSERT INTO ${this.table('consumed_refresh_nonces')} (
+         enrolment_ref, nonce_id, expires_at, consumed_at
+       ) VALUES (?,?,?,?)
+       ON CONFLICT(enrolment_ref, nonce_id) DO NOTHING`,
+      [input.enrolmentRef, input.nonceId, input.expiresAt, input.consumedAt],
+    );
+    return inserted.changes > 0
+      ? { ok: true }
+      : { ok: false, code: 'refresh-nonce-replay' };
+  }
+
+  async countCommittedRefreshes(
+    enrolmentRef: string,
+    committedSinceIso: string,
+  ): Promise<number> {
+    const rows = await this.all(
+      `SELECT COUNT(*) AS total FROM ${this.table('consumed_refresh_nonces')}
+       WHERE enrolment_ref = ? AND consumed_at >= ?`,
+      [enrolmentRef, committedSinceIso],
+    );
+    return number(rows[0]?.total);
+  }
+
+  async sweepExpiredRefreshNonces(nowIso: string): Promise<number> {
+    const swept = await this.run(
+      `DELETE FROM ${this.table('consumed_refresh_nonces')}
+       WHERE expires_at < ? AND consumed_at < ?`,
+      [nowIso, oneHourBefore(nowIso)],
+    );
+    return swept.changes;
+  }
+
+  // -- per-node habit profile (clause 27) --------------------------------------
+
+  async readHabitProfile(scope: HabitScope): Promise<HabitProfile> {
+    const networks = await this.all(
+      `SELECT asn, country, first_seen_at, last_seen_at
+       FROM ${this.table('habit_networks')} WHERE enrolment_ref = ? ORDER BY asn, country`,
+      [scope.enrolmentRef],
+    );
+    const fingerprints = await this.all(
+      `SELECT client_family, platform, arch, first_seen_at, last_seen_at
+       FROM ${this.table('habit_fingerprints')} WHERE enrolment_ref = ?
+       ORDER BY client_family, platform, arch`,
+      [scope.enrolmentRef],
+    );
+    const observed = await this.all(
+      `SELECT observed_at, asn, country, client_meta
+       FROM ${this.table('habit_last_observed')} WHERE enrolment_ref = ?`,
+      [scope.enrolmentRef],
+    );
+    return {
+      knownNetworks: networks.map((row) => ({
+        asn: String(row.asn),
+        country: String(row.country),
+        firstSeenAt: String(row.first_seen_at),
+        lastSeenAt: String(row.last_seen_at),
+      })),
+      knownFingerprints: fingerprints.map((row) => ({
+        clientFamily: String(row.client_family),
+        platform: String(row.platform),
+        arch: String(row.arch),
+        firstSeenAt: String(row.first_seen_at),
+        lastSeenAt: String(row.last_seen_at),
+      })),
+      lastObserved:
+        observed.length > 0
+          ? {
+              observedAt: String(observed[0].observed_at),
+              asn: text(observed[0].asn),
+              country: text(observed[0].country),
+              clientMeta: parseJson<ClientMetaTuple>(observed[0].client_meta),
+            }
+          : null,
+    };
+  }
+
+  async insertKnownFingerprint(
+    scope: HabitScope,
+    entry: {
+      clientFamily: string;
+      platform: string;
+      arch: string;
+      firstSeenAt: string;
+      lastSeenAt: string;
+    },
+  ): Promise<HabitCapacityResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      const exists = await tx.all(
+        `SELECT 1 AS found FROM ${this.table('habit_fingerprints')}
+         WHERE enrolment_ref = ? AND client_family = ? AND platform = ? AND arch = ?`,
+        [scope.enrolmentRef, entry.clientFamily, entry.platform, entry.arch],
+      );
+      if (exists.length === 0) {
+        const counted = await tx.all(
+          `SELECT COUNT(*) AS total FROM ${this.table('habit_fingerprints')}
+           WHERE enrolment_ref = ?`,
+          [scope.enrolmentRef],
+        );
+        if (number(counted[0]?.total) >= this.config.knownFingerprintsCapacity) {
+          return 'capacity-exceeded' as const;
+        }
+      }
+      await tx.run(
+        `INSERT INTO ${this.table('habit_fingerprints')} (
+           enrolment_ref, client_family, platform, arch, first_seen_at, last_seen_at
+         ) VALUES (?,?,?,?,?,?)
+         ON CONFLICT(enrolment_ref, client_family, platform, arch)
+         DO UPDATE SET last_seen_at = excluded.last_seen_at`,
+        [
+          scope.enrolmentRef,
+          entry.clientFamily,
+          entry.platform,
+          entry.arch,
+          entry.firstSeenAt,
+          entry.lastSeenAt,
+        ],
+      );
+      return 'ok' as const;
+    });
+  }
+
+  async touchKnownFingerprint(
+    scope: HabitScope,
+    key: { clientFamily: string; platform: string; arch: string },
+    lastSeenAt: string,
+  ): Promise<boolean> {
+    const result = await this.run(
+      `UPDATE ${this.table('habit_fingerprints')} SET last_seen_at = ?
+       WHERE enrolment_ref = ? AND client_family = ? AND platform = ? AND arch = ?`,
+      [lastSeenAt, scope.enrolmentRef, key.clientFamily, key.platform, key.arch],
+    );
+    return result.changes > 0;
+  }
+
+  async insertKnownNetwork(
+    scope: HabitScope,
+    entry: {
+      asn: string;
+      country: string;
+      firstSeenAt: string;
+      lastSeenAt: string;
+    },
+  ): Promise<HabitCapacityResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      const exists = await tx.all(
+        `SELECT 1 AS found FROM ${this.table('habit_networks')}
+         WHERE enrolment_ref = ? AND asn = ? AND country = ?`,
+        [scope.enrolmentRef, entry.asn, entry.country],
+      );
+      if (exists.length === 0) {
+        const counted = await tx.all(
+          `SELECT COUNT(*) AS total FROM ${this.table('habit_networks')}
+           WHERE enrolment_ref = ?`,
+          [scope.enrolmentRef],
+        );
+        if (number(counted[0]?.total) >= this.config.knownNetworksCapacity) {
+          return 'capacity-exceeded' as const;
+        }
+      }
+      await tx.run(
+        `INSERT INTO ${this.table('habit_networks')} (
+           enrolment_ref, asn, country, first_seen_at, last_seen_at
+         ) VALUES (?,?,?,?,?)
+         ON CONFLICT(enrolment_ref, asn, country)
+         DO UPDATE SET last_seen_at = excluded.last_seen_at`,
+        [
+          scope.enrolmentRef,
+          entry.asn,
+          entry.country,
+          entry.firstSeenAt,
+          entry.lastSeenAt,
+        ],
+      );
+      return 'ok' as const;
+    });
+  }
+
+  async touchKnownNetwork(
+    scope: HabitScope,
+    key: { asn: string; country: string },
+    lastSeenAt: string,
+  ): Promise<boolean> {
+    const result = await this.run(
+      `UPDATE ${this.table('habit_networks')} SET last_seen_at = ?
+       WHERE enrolment_ref = ? AND asn = ? AND country = ?`,
+      [lastSeenAt, scope.enrolmentRef, key.asn, key.country],
+    );
+    return result.changes > 0;
+  }
+
+  async recordLastObserved(
+    scope: HabitScope,
+    lastObserved: {
+      observedAt: string;
+      asn?: string;
+      country?: string;
+      clientMeta: ClientMetaTuple;
+    },
+  ): Promise<void> {
+    await this.run(
+      `INSERT INTO ${this.table('habit_last_observed')} (
+         enrolment_ref, observed_at, asn, country, client_meta
+       ) VALUES (?,?,?,?,?)
+       ON CONFLICT(enrolment_ref) DO UPDATE SET
+         observed_at = excluded.observed_at, asn = excluded.asn,
+         country = excluded.country, client_meta = excluded.client_meta`,
+      [
+        scope.enrolmentRef,
+        lastObserved.observedAt,
+        lastObserved.asn ?? null,
+        lastObserved.country ?? null,
+        jsonText(lastObserved.clientMeta),
+      ],
+    );
+  }
+
+  async wipeHabitProfile(scope: HabitScope): Promise<void> {
+    await this.run(
+      `DELETE FROM ${this.table('habit_networks')} WHERE enrolment_ref = ?`,
+      [scope.enrolmentRef],
+    );
+    await this.run(
+      `DELETE FROM ${this.table('habit_fingerprints')} WHERE enrolment_ref = ?`,
+      [scope.enrolmentRef],
+    );
+    await this.run(
+      `DELETE FROM ${this.table('habit_last_observed')} WHERE enrolment_ref = ?`,
+      [scope.enrolmentRef],
+    );
+  }
+
+  async sweepHabitRetention(nowIso: string): Promise<number> {
+    const cutoff = isoAddDays(nowIso, -this.config.habitRetentionDays);
+    const networks = await this.run(
+      `DELETE FROM ${this.table('habit_networks')} WHERE last_seen_at < ?`,
+      [cutoff],
+    );
+    const fingerprints = await this.run(
+      `DELETE FROM ${this.table('habit_fingerprints')} WHERE last_seen_at < ?`,
+      [cutoff],
+    );
+    return networks.changes + fingerprints.changes;
+  }
+
+  // -- revoked public keys (clause 18) -----------------------------------------
+
+  async blacklistPublicKey(input: BlacklistInput): Promise<void> {
+    await this.run(
+      `INSERT INTO ${this.table('revoked_public_keys')} (
+         public_key, fingerprint, revoked_at, reason
+       ) VALUES (?,?,?,?)
+       ON CONFLICT(public_key) DO NOTHING`,
+      [input.publicKey, input.fingerprint, input.revokedAt, input.reason],
+    );
+  }
+
+  async isPublicKeyBlacklisted(publicKey: string): Promise<boolean> {
+    const rows = await this.all(
+      `SELECT 1 AS found FROM ${this.table('revoked_public_keys')}
+       WHERE public_key = ?`,
+      [publicKey],
+    );
+    return rows.length > 0;
+  }
+
+  // -- clause 19 propagation policy --------------------------------------------
+
+  async upsertPropagationAllowRule(input: AllowRuleInput): Promise<HabitCapacityResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      await this.ensureRevisionRow(tx, input.meshId, input.tenantId);
+      const existing = await tx.all(
+        `SELECT resource_kinds FROM ${this.table('propagation_allow_rules')}
+         WHERE mesh_id = ? AND tenant_id = ? AND from_mesh_id = ? AND from_tenant_id = ?`,
+        [input.meshId, input.tenantId, input.fromMeshId, input.fromTenantId],
+      );
+      if (existing.length === 0) {
+        const counted = await tx.all(
+          `SELECT COUNT(*) AS total FROM ${this.table('propagation_allow_rules')}
+           WHERE mesh_id = ? AND tenant_id = ?`,
+          [input.meshId, input.tenantId],
+        );
+        if (number(counted[0]?.total) >= PROPAGATION_MAX_GRANT_TUPLES) {
+          return 'propagation-quota-exceeded' as const;
+        }
+        await tx.run(
+          `INSERT INTO ${this.table('propagation_allow_rules')} (
+             mesh_id, tenant_id, from_mesh_id, from_tenant_id,
+             resource_kinds, updated_at
+           ) VALUES (?,?,?,?,?,?)`,
+          [
+            input.meshId,
+            input.tenantId,
+            input.fromMeshId,
+            input.fromTenantId,
+            jsonText(input.resourceKinds),
+            input.updatedAt,
+          ],
+        );
+      } else {
+        await tx.run(
+          `UPDATE ${this.table('propagation_allow_rules')}
+           SET resource_kinds = ?, updated_at = ?
+           WHERE mesh_id = ? AND tenant_id = ? AND from_mesh_id = ? AND from_tenant_id = ?`,
+          [
+            jsonText(input.resourceKinds),
+            input.updatedAt,
+            input.meshId,
+            input.tenantId,
+            input.fromMeshId,
+            input.fromTenantId,
+          ],
+        );
+      }
+      await this.advanceRevisionInside(tx, input.meshId, input.tenantId);
+      return 'ok' as const;
+    });
+  }
+
+  async removePropagationAllowRule(
+    meshId: string,
+    tenantId: string,
+    fromMeshId: string,
+    fromTenantId: string,
+  ): Promise<boolean> {
+    return this.adapter.withTransaction(async (tx) => {
+      const removed = await tx.run(
+        `DELETE FROM ${this.table('propagation_allow_rules')}
+         WHERE mesh_id = ? AND tenant_id = ? AND from_mesh_id = ? AND from_tenant_id = ?`,
+        [meshId, tenantId, fromMeshId, fromTenantId],
+      );
+      if (removed.changes === 0) {
+        return false;
+      }
+      await this.ensureRevisionRow(tx, meshId, tenantId);
+      await this.advanceRevisionInside(tx, meshId, tenantId);
+      return true;
+    });
+  }
+
+  async readPropagationRules(
+    meshId: string,
+    tenantId: string,
+  ): Promise<PropagationAllowRule[]> {
+    const rows = await this.all(
+      `SELECT from_mesh_id, from_tenant_id, resource_kinds, updated_at
+       FROM ${this.table('propagation_allow_rules')}
+       WHERE mesh_id = ? AND tenant_id = ?
+       ORDER BY from_mesh_id, from_tenant_id`,
+      [meshId, tenantId],
+    );
+    return rows.map((row) => ({
+      fromMeshId: String(row.from_mesh_id),
+      fromTenantId: String(row.from_tenant_id),
+      resourceKinds: parseJson<string[]>(row.resource_kinds) ?? [],
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  async upsertPropagationUserGrant(input: UserGrantInput): Promise<HabitCapacityResult> {
+    return this.adapter.withTransaction(async (tx) => {
+      await this.ensureRevisionRow(tx, input.meshId, input.tenantId);
+      const existing = await tx.all(
+        `SELECT validated FROM ${this.table('propagation_user_grants')}
+         WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?
+           AND from_mesh_id = ? AND from_tenant_id = ?`,
+        [
+          input.meshId,
+          input.tenantId,
+          input.userId,
+          input.fromMeshId,
+          input.fromTenantId,
+        ],
+      );
+      if (existing.length === 0) {
+        const counted = await tx.all(
+          `SELECT COUNT(*) AS total FROM ${this.table('propagation_user_grants')}
+           WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?`,
+          [input.meshId, input.tenantId, input.userId],
+        );
+        if (number(counted[0]?.total) >= PROPAGATION_MAX_GRANT_TUPLES) {
+          return 'propagation-quota-exceeded' as const;
+        }
+        await tx.run(
+          `INSERT INTO ${this.table('propagation_user_grants')} (
+             mesh_id, tenant_id, user_id, from_mesh_id, from_tenant_id,
+             validated, updated_at
+           ) VALUES (?,?,?,?,?,?,?)`,
+          [
+            input.meshId,
+            input.tenantId,
+            input.userId,
+            input.fromMeshId,
+            input.fromTenantId,
+            input.validated ? 1 : 0,
+            input.updatedAt,
+          ],
+        );
+      } else {
+        await tx.run(
+          `UPDATE ${this.table('propagation_user_grants')}
+           SET validated = ?, updated_at = ?
+           WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?
+             AND from_mesh_id = ? AND from_tenant_id = ?`,
+          [
+            input.validated ? 1 : 0,
+            input.updatedAt,
+            input.meshId,
+            input.tenantId,
+            input.userId,
+            input.fromMeshId,
+            input.fromTenantId,
+          ],
+        );
+      }
+      await this.advanceRevisionInside(tx, input.meshId, input.tenantId);
+      return 'ok' as const;
+    });
+  }
+
+  async removePropagationUserGrant(
+    meshId: string,
+    tenantId: string,
+    userId: string,
+    fromMeshId: string,
+    fromTenantId: string,
+  ): Promise<boolean> {
+    return this.adapter.withTransaction(async (tx) => {
+      const removed = await tx.run(
+        `DELETE FROM ${this.table('propagation_user_grants')}
+         WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?
+           AND from_mesh_id = ? AND from_tenant_id = ?`,
+        [meshId, tenantId, userId, fromMeshId, fromTenantId],
+      );
+      if (removed.changes === 0) {
+        return false;
+      }
+      await this.ensureRevisionRow(tx, meshId, tenantId);
+      await this.advanceRevisionInside(tx, meshId, tenantId);
+      return true;
+    });
+  }
+
+  async readPropagationUserGrants(
+    meshId: string,
+    tenantId: string,
+    userId: string,
+  ): Promise<PropagationUserGrant[]> {
+    const rows = await this.all(
+      `SELECT from_mesh_id, from_tenant_id, validated, updated_at
+       FROM ${this.table('propagation_user_grants')}
+       WHERE mesh_id = ? AND tenant_id = ? AND user_id = ?
+       ORDER BY from_mesh_id, from_tenant_id`,
+      [meshId, tenantId, userId],
+    );
+    return rows.map((row) => ({
+      fromMeshId: String(row.from_mesh_id),
+      fromTenantId: String(row.from_tenant_id),
+      validated: flag(row.validated),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  // -- attachment state revision (clause 19) -----------------------------------
+
+  async readStateRevision(meshId: string, tenantId: string): Promise<number> {
+    const rows = await this.all(
+      `SELECT state_revision FROM ${this.table('state_revisions')}
+       WHERE mesh_id = ? AND tenant_id = ?`,
+      [meshId, tenantId],
+    );
+    return rows.length === 0 ? 0 : number(rows[0].state_revision);
+  }
+
+  async advanceStateRevision(meshId: string, tenantId: string): Promise<number> {
+    return this.adapter.withTransaction(async (tx) => {
+      await this.ensureRevisionRow(tx, meshId, tenantId);
+      return this.advanceRevisionInside(tx, meshId, tenantId);
+    });
+  }
+
+  private async ensureRevisionRow(
+    tx: EnrolmentSqlSession,
+    meshId: string,
+    tenantId: string,
+  ): Promise<void> {
+    await tx.run(
+      `INSERT INTO ${this.table('state_revisions')} (mesh_id, tenant_id, state_revision)
+       VALUES (?,?,0)
+       ON CONFLICT(mesh_id, tenant_id) DO NOTHING`,
+      [meshId, tenantId],
+    );
+    await tx.run(
+      `UPDATE ${this.table('state_revisions')} SET state_revision = state_revision
+       WHERE mesh_id = ? AND tenant_id = ?`,
+      [meshId, tenantId],
+    );
+  }
+
+  private async advanceRevisionInside(
+    tx: EnrolmentSqlSession,
+    meshId: string,
+    tenantId: string,
+  ): Promise<number> {
+    await tx.run(
+      `UPDATE ${this.table('state_revisions')}
+       SET state_revision = state_revision + 1
+       WHERE mesh_id = ? AND tenant_id = ?`,
+      [meshId, tenantId],
+    );
+    const rows = await tx.all(
+      `SELECT state_revision FROM ${this.table('state_revisions')}
+       WHERE mesh_id = ? AND tenant_id = ?`,
+      [meshId, tenantId],
+    );
+    return number(rows[0]?.state_revision);
+  }
+
+  // -- first-approval review clock (§5.5) ---------------------------------------
+
+  async recordFirstEnrolment(nowIso: string): Promise<FirstEnrolmentClock> {
+    const writeReviewDays = this.options.writeReviewDays ?? 60;
+    const writeReviewAt = isoAddDays(nowIso, writeReviewDays);
+    const inserted = await this.run(
+      `INSERT INTO ${this.table('review_clock')} (
+         review_clock_id, first_enrolled_at, write_review_at
+       ) VALUES (1,?,?)
+       ON CONFLICT(review_clock_id) DO NOTHING`,
+      [nowIso, writeReviewAt],
+    );
+    const rows = await this.all(
+      `SELECT first_enrolled_at, write_review_at FROM ${this.table('review_clock')}
+       WHERE review_clock_id = 1`,
+    );
+    const row = rows[0];
+    return {
+      created: inserted.changes > 0,
+      firstEnrolledAt: String(row.first_enrolled_at),
+      writeReviewAt: String(row.write_review_at),
+    };
+  }
+
+  async readReviewClock(): Promise<ReviewClock | null> {
+    const rows = await this.all(
+      `SELECT first_enrolled_at, write_review_at FROM ${this.table('review_clock')}
+       WHERE review_clock_id = 1`,
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    return {
+      firstEnrolledAt: String(rows[0].first_enrolled_at),
+      writeReviewAt: String(rows[0].write_review_at),
+    };
+  }
+}
+
+/**
+ * Creates a WET-2.2 clause 8 enrolment store over a PostgreSQL or SQLite
+ * adapter. Call `applySchema` before the first use.
+ */
+export const createEnrolmentStore = (
+  adapter: EnrolmentSqlAdapter,
+  options: EnrolmentStoreOptions = {},
+): EnrolmentStore => new EnrolmentStoreImpl(adapter, options, adapter);

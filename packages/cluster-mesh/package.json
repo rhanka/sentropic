@@ -239,6 +239,10 @@
     "./loaders/mcp": {
       "types": "./dist/loaders/mcp/index.d.ts",
       "import": "./dist/loaders/mcp/index.js"
+    },
+    "./node-enrolment": {
+      "types": "./dist/node-enrolment/index.d.ts",
+      "import": "./dist/node-enrolment/index.js"
     }
   },
   "files": [
