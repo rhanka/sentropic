@@ -66,7 +66,9 @@ Implement lot RM-C of the Remote plan: the `@sentropic/cluster-mesh/trunk` wire 
   - [x] Increment 4 — credit: `tests/remote/credit.spec.ts` extension (two-node A→B zero-credit, next-ordinal, reconnect corpus)
     - [x] RED: `src/trunk/credit.js` module not found.
     - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/credit.spec.ts ENV=test-remote` (10 tests).
-  - [ ] Increment 5 — handshake and ports: `tests/remote/state-sync.spec.ts` (clause 17 signed binding, bounded `ready`, partial and maximum state images)
+  - [x] Increment 5 — handshake and ports: `tests/remote/state-sync.spec.ts` (clause 17 signed binding, bounded `ready`, partial and maximum state images)
+    - [x] RED: `src/trunk/handshake.js` module not found (stash `rmc-inc5-20261209-024155`, scoped run exit 2).
+    - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/state-sync.spec.ts ENV=test-remote` (13 tests).
   - [ ] Increment 6 — enrolment lifecycle wire: `tests/remote/enrolment-lifecycle-wire.spec.ts` (§7.7 Suite 7 vectors)
   - [ ] Increment 7 — terminal wire: `tests/remote/terminal-wire.spec.ts` (split UTF-8, sync replay, eviction, coalesced records)
 - [ ] **Lot 2 — Final gates**

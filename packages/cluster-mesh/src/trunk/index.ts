@@ -6,3 +6,5 @@ export * from './labels.js';
 export * from './records.js';
 export * from './catalogue.js';
 export * from './credit.js';
+export * from './handshake.js';
+export * from './state-sync.js';
