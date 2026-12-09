@@ -199,7 +199,7 @@ describe.skipIf(!enabled)('packed declarations and bundlers', () => {
       "    readRecord: async () => null, readAggregate: async () => null, readOutboxUnits: async () => [],",
       "  };",
       "  const port = createMemoryAccessPort({",
-      "    mode: 'embedded-local', store,",
+      "    mode: 'embedded-local', outbox, store,",
       "    sessionDb: {",
       "      writeEntry: async (entry) => { sealed.set(`${entry.sessionId}/${entry.entryId}`, entry); },",
       "      readEntry: async (sessionId, entryId) => sealed.get(`${sessionId}/${entryId}`) ?? null,",
