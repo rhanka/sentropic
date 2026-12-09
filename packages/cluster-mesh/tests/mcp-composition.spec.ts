@@ -23,7 +23,7 @@ import {
 import { computeManifestDigest } from '@sentropic/mcp-platform/tool-configuration';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { ClusterMeshModules } from '../src/modules/contracts.js';
-import { createMcpNamespaceModule, type McpNamespaceOptions } from '../src/compose/mcp.js';
+import { createGuardedRunner, createMcpNamespaceModule, createRegistryPolicy, type McpNamespaceOptions } from '../src/compose/mcp.js';
 import { createEngramMemoryWireManifest } from '../src/integrations/mcp/memory.js';
 import { createMcpRegistry } from '../src/mcp/registry.js';
 
@@ -1073,5 +1073,54 @@ describe('mesh mcp composition', () => {
     expect(called).toMatchObject({ result: { isError: true, _meta: { errorCode: 'missing_connector_context' } } });
     expect(effects()).toBe(0);
     expect(projections()).toBe(1);
+  });
+
+  it('keeps the previously exported helper signatures compatible', async () => {
+    // The composition module is a public export
+    // (`@sentropic/cluster-mesh/compose/mcp`); the helper arity is
+    // unchanged since the pre-branch public surface.
+    expect(createMcpNamespaceModule.length).toBe(2);
+    expect(createRegistryPolicy.length).toBe(1);
+    expect(createGuardedRunner.length).toBe(1);
+    const registry = await compiledRegistry();
+    const principal = { sub: 'user-1', clientId: 'c-1', tid: 't-1', scopes: ['probe:use'] };
+    const policy = createRegistryPolicy(registry);
+    // Pre-branch direct authorize calls keep their behavior: the fields
+    // the branch added to the input are optional and fail closed — no
+    // claim is asserted and no memory verdict is implied, so memory
+    // dispatch is refused before plan resolution.
+    expect(await policy.authorize({ tool: 'immo_search', principal })).toEqual({ allowed: true });
+    expect(await policy.authorize({ tool: 'engram_memory_search', principal })).toMatchObject({
+      allowed: false,
+      reason: 'unverified_context',
+    });
+    // A pre-branch policy implementation (pre-branch input shape only)
+    // still composes through createGuardedRunner with pre-branch options
+    // and a plain three-argument runner.
+    let effects = 0;
+    const guarded = createGuardedRunner({
+      contextResolver: async () => principal,
+      invocation: { authorize: async () => ({ allowed: true as const }) },
+      runner: {
+        run: async () => {
+          effects += 1;
+          return { ok: true, output: {}, auditId: 'a', redactionClass: 'low' };
+        },
+      },
+      policy: {
+        authorize: async ({ tool, principal: caller }) =>
+          tool === 'immo_search' && caller.scopes.includes('probe:use')
+            ? { allowed: true as const }
+            : { allowed: false as const, reason: 'legacy-refused' },
+      },
+    });
+    const result = await guarded.run('immo_search', { surface: 80 }, {
+      clientId: 'c-1',
+      tenantRef: 't-1',
+      scopes: ['probe:use'],
+      hasBearer: true,
+    });
+    expect(result.ok).toBe(true);
+    expect(effects).toBe(1);
   });
 });
