@@ -24,10 +24,11 @@ export interface EngramMemorySessionBindingActivation {
    * all is a confirmed absence and still gets the unassigned binding. */
   readonly mandateTrustRoot?: H2AMandateTrustRootPort;
   /** The t4 ownership check: may this caller bind this session? This is the session-db
-   * noting-caller check of row 27b (#1174) — no real implementation exists at this
-   * base, so production activation waits for that row: the check is a required part
-   * of the activation, and a refusal or a throw gives no binding. The decision is
-   * bound to the caller it is about (N3): the check receives the session and the
+   * noting-caller check of row 27b (#1174) — the real implementation is the session
+   * entries reader that row supplies, and the production activation refuses to build
+   * without it (B1, `createEngramMemorySessionBindingActivation`): fail closed, never
+   * a silently permissive check. A refusal or a throw gives no binding. The decision
+   * is bound to the caller it is about (N3): the check receives the session and the
    * authoritative caller below, never a request-scoped closure. */
   assertSessionOwnership(check: EngramMemorySessionOwnershipCheckV1): Promise<boolean>;
 }
@@ -41,6 +42,41 @@ export interface EngramMemorySessionOwnershipCheckV1 {
   readonly principalRef: string;
   /** The caller's verified memory identity: authoritative tenant and workspace. */
   readonly identity: SessionMemoryIdentityV1;
+}
+
+/** The row 27b session-entries reader (#1174): the neutral session-db noting-caller
+ * record cluster-mesh reads, never the engram journal (SJ:246). `getSessionEntry`
+ * returns the entry of a session — `subjectRef` names the caller that noted it —
+ * or undefined when nobody noted it. */
+export interface EngramMemorySessionEntriesReaderV1 {
+  getSessionEntry(session: SessionCallerRefV1): Promise<{ readonly subjectRef: string } | undefined>;
+}
+
+/** The production activation of the session binding (B1): the session-entries
+ * reader is a required input, an enforced dependency rather than a documented
+ * hope. Without it no caller-noted session can be established, and the
+ * activation is refused with an explicit error — fail closed, never a silently
+ * permissive activation. The ownership check it wires admits only the caller
+ * whose session entry named it, and a reader that throws is refused by the
+ * attach; the cross-caller case stays t4, held open until the row 27b
+ * session-db lands and supplies this reader. */
+export function createEngramMemorySessionBindingActivation(input: {
+  readonly sessionEntries: EngramMemorySessionEntriesReaderV1;
+  readonly mandateTrustRoot?: H2AMandateTrustRootPort;
+}): EngramMemorySessionBindingActivation {
+  if (input === undefined || typeof input.sessionEntries?.getSessionEntry !== 'function') {
+    throw new Error('session binding activation requires the session-entries reader (the row 27b session-db noting-caller record): without it the ownership check cannot run, and the activation fails closed');
+  }
+  const { sessionEntries, mandateTrustRoot } = input;
+  return {
+    ...(mandateTrustRoot === undefined ? {} : { mandateTrustRoot }),
+    assertSessionOwnership: async (check) => {
+      // Fail closed on every unknown: no entry, an entry that names another
+      // caller, or a reader that throws (the attach refuses on the throw).
+      const entry = await sessionEntries.getSessionEntry(check.session);
+      return entry !== undefined && entry.subjectRef === check.principalRef;
+    },
+  };
 }
 
 export interface EngramMemoryTransportDefinition {
