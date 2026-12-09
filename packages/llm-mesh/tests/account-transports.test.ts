@@ -282,4 +282,88 @@ describe('InMemoryAccountTransportCoordinator', () => {
 
     expect(second.lease.accountId).not.toBe(first.lease.accountId);
   });
+
+  it('never lets a concurrent rate limit flip a reauth-required credential back to cooldown', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator([accounts[0]]);
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+
+    await leaseA.recordOutcome({
+      status: 'auth_failed', finishedAt: '2026-06-16T12:00:00.000Z',
+    });
+    // A sibling lease already in flight answers rate_limited 20ms later.
+    await leaseB.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 60_000, finishedAt: '2026-06-16T12:00:00.020Z',
+    });
+
+    // The broken credential stays out of rotation past any cooldown window.
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-c', now: '2026-06-16T12:30:00.000Z',
+    })).rejects.toBeInstanceOf(AccountTransportAcquireError);
+  });
+
+  it('never truncates an active rate-limit cooldown when a sibling lease records a shorter delay', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator([accounts[0]]);
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+
+    await leaseA.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 300_000, finishedAt: '2026-06-16T12:00:00.000Z',
+    });
+    await leaseB.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 5_000, finishedAt: '2026-06-16T12:00:00.020Z',
+    });
+
+    // Still throttled at the sibling's short horizon: the 300s window stands.
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-c', now: '2026-06-16T12:00:10.000Z',
+    })).rejects.toBeInstanceOf(AccountTransportAcquireError);
+    // And the seat recovers at the retained 300s boundary.
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-d', now: '2026-06-16T12:05:01.000Z',
+    })).resolves.toMatchObject({ lease: { accountId: 'codex-a' } });
+  });
+
+  it('extends an active rate-limit cooldown when a sibling lease records a longer delay', async () => {
+    const coordinator = new InMemoryAccountTransportCoordinator([accounts[0]]);
+    const leaseA = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-a', now: '2026-06-16T12:00:00.000Z',
+    });
+    const leaseB = await coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-b', now: '2026-06-16T12:00:00.000Z',
+    });
+
+    await leaseA.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 5_000, finishedAt: '2026-06-16T12:00:00.000Z',
+    });
+    await leaseB.recordOutcome({
+      status: 'rate_limited', retryAfterMs: 300_000, finishedAt: '2026-06-16T12:00:00.020Z',
+    });
+
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-c', now: '2026-06-16T12:00:10.000Z',
+    })).rejects.toBeInstanceOf(AccountTransportAcquireError);
+    await expect(coordinator.acquire({
+      targetProviderId: 'openai', transportProviderId: 'codex', modelId: 'gpt-5.5',
+      requestId: 'req-d', now: '2026-06-16T12:05:01.000Z',
+    })).resolves.toMatchObject({ lease: { accountId: 'codex-a' } });
+  });
 });

@@ -475,6 +475,10 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
       if (account.status === 'cooldown' && !isCooldownActive(account, now)) {
         account.status = 'active';
         account.cooldownUntil = undefined;
+        // The rate-limit note dies with its cooldown: a stale provider delay
+        // must never survive the expiry into a later cooldown's diagnostic
+        // or the persisted record a restart restores.
+        account.lastRateLimitRetryAfterMs = undefined;
         recovered.push(account.accountId);
       }
     }
@@ -483,6 +487,13 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
 
   private applyOutcome(account: StoredAccount, outcome: AccountTransportOutcome): void {
     if (outcome.status === 'rate_limited') {
+      // A re-authentication refusal is terminal for the credential: a rate
+      // limit recorded by an already-in-flight sibling lease must not flip
+      // the seat back to cooldown, returning a broken credential to active
+      // once that shorter window expires.
+      if (account.status === 'reauth_required') {
+        return;
+      }
       // Remember whether the provider asked for a specific retry delay so a
       // route diagnostic can carry it; the cooldown itself still falls back
       // to DEFAULT_COOLDOWN_MS when the provider gave none. The delay is
@@ -493,19 +504,43 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         && Number.isFinite(outcome.retryAfterMs) && outcome.retryAfterMs > 0
         ? Math.min(Math.ceil(outcome.retryAfterMs), MAX_ACCOUNT_COOLDOWN_MS)
         : null;
-      account.lastRateLimitRetryAfterMs = requestedRetryMs;
-      account.status = 'cooldown';
       const finishedAt = toDate(outcome.finishedAt);
+      // A concurrent shorter refusal must never truncate an active
+      // rate-limit window: the seat recovers at the later instant.
+      const existingUntilMs = account.status === 'cooldown' && account.cooldownUntil
+        ? new Date(account.cooldownUntil).getTime()
+        : Number.NaN;
+      const nextUntilMs = finishedAt.getTime() + (requestedRetryMs ?? DEFAULT_COOLDOWN_MS);
+      const hasActiveWindow = account.status === 'cooldown' && Number.isFinite(existingUntilMs)
+        && existingUntilMs > finishedAt.getTime();
+      // The note follows the retained window: it updates only when the new
+      // delay extends or matches the retained one, so the diagnostic keeps
+      // decaying against the real recovery instant. A retained window
+      // without a rate-limit note (a restored legacy cooldown) adopts the
+      // new note: the seat was just refused for quota.
+      if (!hasActiveWindow || nextUntilMs >= existingUntilMs
+        || account.lastRateLimitRetryAfterMs === undefined) {
+        account.lastRateLimitRetryAfterMs = requestedRetryMs;
+      }
+      account.status = 'cooldown';
       account.cooldownUntil = new Date(
-        finishedAt.getTime() + (requestedRetryMs ?? DEFAULT_COOLDOWN_MS),
+        hasActiveWindow ? Math.max(existingUntilMs, nextUntilMs) : nextUntilMs,
       ).toISOString();
       return;
     }
 
-    // Any non-quota outcome clears the rate-limit note: a stale provider
-    // delay from an earlier refusal must never leak into a later cooldown's
-    // diagnostic.
-    account.lastRateLimitRetryAfterMs = undefined;
+    // Any non-quota outcome clears the rate-limit note — unless an active
+    // rate-limit cooldown is still in effect: a completion from an
+    // already-in-flight sibling lease (burst traffic is what triggers 429s)
+    // must not strip the note and silence the seat's 429 diagnostic for the
+    // rest of the window.
+    if (!(
+      account.status === 'cooldown'
+      && account.lastRateLimitRetryAfterMs !== undefined
+      && isCooldownActive(account, toDate(outcome.finishedAt))
+    )) {
+      account.lastRateLimitRetryAfterMs = undefined;
+    }
     if (outcome.status === 'auth_failed') {
       // Externally custodied seats never flip to re-authentication: a 401
       // on served external access is classified access-unavailable, keeping
@@ -519,6 +554,8 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         return;
       }
       account.status = 'reauth_required';
+      // A terminal credential failure clears the note unconditionally.
+      account.lastRateLimitRetryAfterMs = undefined;
       return;
     }
   }
