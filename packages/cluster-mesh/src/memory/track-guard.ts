@@ -494,12 +494,40 @@ export const guardTrackControlledWrite = async (input: {
     }
   }
 
+  const refusedConcurrentTemplates: RefusedConcurrentTemplate[] = [...refusedMembers.entries()]
+    .map(([member, refusal]) => ({
+      templateRef: member.ref,
+      recordKey: member.recordKey,
+      incumbentDigestSha256: refusal.incumbentDigestSha256,
+      reason: refusal.reason,
+      resolutionAuthority: 'track' as const,
+    }));
+
+  // Final acceptance set (M2/A11): a registration refused in the template
+  // pass loses its record too, even when the record pass provisionally
+  // accepted it. Decisions, committed ids and staged proposals are all
+  // derived from this one finalized set — a refused template can never
+  // appear committed in any field.
+  const refusedRecordKeys = new Set([...refusedMembers.keys()].map((member) => member.recordKey));
+  const finalDecisions = decisions.map((decision, index) => {
+    const record = input.records[index] as GuardedWriteRecord;
+    return refusedRecordKeys.has(record.key) ? { ...decision, commit: false } : decision;
+  });
+  const finalCommitted = input.records
+    .filter((record, index) => finalDecisions[index]?.commit === true)
+    .map((record) => record.recordId);
+  input.records.forEach((record, index) => {
+    if (decisions[index]?.commit === true && finalDecisions[index]?.commit === false) {
+      staged.push(conflictProposalKey(record.recordId, record.idempotencyKey));
+    }
+  });
+
   return Object.freeze({
-    committedRecordIds: Object.freeze(committed),
+    committedRecordIds: Object.freeze(finalCommitted),
     preservedTrackControlledIds: Object.freeze(preserved),
     stagedConflictProposalIds: Object.freeze(staged),
-    refusedConcurrentTemplates: Object.freeze(refused),
-    recordDecisions: Object.freeze(decisions),
+    refusedConcurrentTemplates: Object.freeze(refusedConcurrentTemplates),
+    recordDecisions: Object.freeze(finalDecisions),
     templateHeadUpdates: Object.freeze(headUpdates),
   });
 };
