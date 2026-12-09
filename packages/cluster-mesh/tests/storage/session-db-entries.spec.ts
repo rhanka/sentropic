@@ -61,15 +61,18 @@ const asEntryKernelPort = (runtime: RootScopedRuntime): SessionDbEntryKernelPort
   indexGet: (key: string) => runtime.indexGet(key),
 });
 
-const bindPort = (kernel: SqliteKernel, overrides: Partial<ScopeGrant<unknown>> = {}): SessionDbEntryKernelPort =>
-  asEntryKernelPort(kernel.bindNew(grantFor({
+const bindRuntime = (kernel: SqliteKernel, overrides: Partial<ScopeGrant<unknown>> = {}): RootScopedRuntime =>
+  kernel.bindNew(grantFor({
     moduleId: 'session-db',
     token: 'row27b',
     scope: SCOPE,
     principalId: 'user-1',
     operations: ['read', 'write', 'maintain'],
     ...overrides,
-  })) as RootScopedRuntime);
+  })) as RootScopedRuntime;
+
+const bindPort = (kernel: SqliteKernel, overrides: Partial<ScopeGrant<unknown>> = {}): SessionDbEntryKernelPort =>
+  asEntryKernelPort(bindRuntime(kernel, overrides));
 
 const entries = (port: SessionDbEntryKernelPort) => createSessionDbEntries(port);
 
@@ -960,5 +963,73 @@ describe('session-db session entries', () => {
       ['session-1', 'session-3', 'session-2'],
       'the listing reads the committed index through the public port',
     );
+  }, 60_000);
+
+  it('a failure after the entry record is staged rolls back and leaves no journal event, durably', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-session-db-entries-'));
+    const kernel = openKernel(dir);
+    const indexKey = sessionSubjectIndexKey('workspace-a', caller('cli-agent-7'));
+    const entryKey = sessionEntryRecordKey('workspace-a', 'session-1');
+    let watermarkBefore = 0;
+    try {
+      // Controlled index-write failure: a foreign digest at the subject
+      // index key refuses the note's index write at commit.
+      await bindPort(kernel).transact({}, async (tx) => {
+        await tx.apply({
+          guards: [], records: [], appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [],
+          indexWrites: [{ key: indexKey, digest: 'poisoned-definition-digest', resultIds: [], resultHash: null }],
+        });
+      });
+      const runtime = bindRuntime(kernel, { token: 'row27b-split' });
+      watermarkBefore = (await runtime.externalRead(0, 16)).watermark;
+      assert.ok(watermarkBefore >= 1, 'the poisoning commit appended its journal (outbox) event');
+      // The note's single unit is staged in two sequential steps — the entry
+      // record first, the index write second — so the refused index write
+      // provably fails after the entry record was staged, never during
+      // preliminary validation.
+      const splitPort: SessionDbEntryKernelPort = {
+        transact: <T,>(options: CommitOptions, operation: (tx: SessionDbEntryTransaction) => Promise<T>) =>
+          runtime.transact<T>(options, async (tx): Promise<T> => operation({
+            findIdempotency: (selector) => tx.findIdempotency(selector),
+            readRecord: (key) => tx.readRecord(key),
+            apply: async (unit) => {
+              if (unit.records.length > 0) await tx.apply({ ...unit, indexWrites: [] });
+              if (unit.indexWrites.length > 0) await tx.apply({ ...unit, records: [] });
+            },
+          })),
+        readRecord: (key) => runtime.readRecord(key),
+        indexGet: (key) => runtime.indexGet(key),
+      };
+      await assert.rejects(
+        createSessionDbEntries(splitPort).noteSessionEntry({
+          sessionId: 'session-1', scopeRef: 'workspace-a', subjectRef: caller('cli-agent-7'), worktreeRef: 'tmp/mem-row27b',
+        }),
+        (error: unknown) => error instanceof StorageIdempotencyConflictError && /index digest conflict at commit/.test(error.message),
+        'the index write is refused at commit, after the entry record was staged',
+      );
+      assert.equal((await runtime.externalRead(0, 16)).watermark, watermarkBefore,
+        'the failed note appended no journal (outbox) event');
+      const raw = bindPort(kernel);
+      assert.equal(await raw.readRecord(entryKey), null, 'the staged entry record is rolled back');
+      const index = await raw.indexGet(indexKey);
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], [], 'the index keeps its pre-note content');
+    } finally {
+      kernel.close();
+    }
+    // The scope journal (outbox) is owner-session-local on the row-18 sqlite
+    // kernel, so its watermark is asserted in-session above; reopen proves
+    // the rolled-back ordinary state itself is durable.
+    const reopened = openKernel(dir);
+    try {
+      const raw = bindPort(reopened);
+      assert.equal(await raw.readRecord(entryKey), null, 'the record stays absent after reopen');
+      const index = await raw.indexGet(indexKey);
+      assert.ok(index);
+      assert.deepEqual([...index.resultIds], [], 'the index content survives reopen unchanged');
+    } finally {
+      reopened.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 });
