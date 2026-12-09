@@ -1,0 +1,27 @@
+{
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "sentropic-optional-peer-pins",
+      "version": "1.0.0"
+    },
+    "node_modules/@sentropic/mcp-platform": {
+      "version": "0.4.3",
+      "resolved": "https://registry.npmjs.org/@sentropic/mcp-platform/-/mcp-platform-0.4.3.tgz",
+      "integrity": "sha512-0ZNXR/A2iObChKTBCR7WVmdhQPzsUH/lI5+IxAFuYWFgI6v46FbauqQqz42tTnePZ+jnj/bP8/5dxfKC6zV+Lw==",
+      "license": "MIT",
+      "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.31.0"
+      },
+      "peerDependencies": {
+        "hono": "^4.10.7"
+      },
+      "peerDependenciesMeta": {
+        "hono": {
+          "optional": true
+        }
+      }
+    }
+  }
+}
