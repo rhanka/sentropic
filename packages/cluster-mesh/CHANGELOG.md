@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.4
+
+- Session-db session entries (row 27b): `createSessionDbEntries` with
+  `noteSessionEntry`, `getSessionEntry`, `listSessionEntries`, one fenced
+  kernel transaction per entry, first caller wins (`entry_conflict`),
+  idempotent replay.
+
 ## 0.30.1
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
