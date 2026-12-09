@@ -75,8 +75,12 @@ export type SessionMandateHeaderV1 =
  * header present with no value, and the state computation refuses it. Two
  * differently-cased keys naming the header are conflicting representations of
  * one header: present with no value, refused downstream, never an absence. A
- * headers container that is not an object at all, and a record without the
- * header, carry no named header: absence. */
+ * key holding `undefined` is not a representation of the header, in a record
+ * of one key or several (R4-3): it is ignored before presence and before
+ * conflict, so a spread of optional defaults never poisons the real header
+ * and never manufactures a presence. A headers container that is not an
+ * object at all, and a record without the header, carry no named header:
+ * absence. */
 export function readSessionMandateHeader(headers: unknown): SessionMandateHeaderV1 {
   if (headers instanceof Headers) {
     const joined = headers.get(H2A_MANDATE_HEADER);
@@ -88,6 +92,11 @@ export function readSessionMandateHeader(headers: unknown): SessionMandateHeader
   let found = false;
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() !== wanted) continue;
+    // An own undefined value is not a representation of the header (R4-3):
+    // ignored before presence and before conflict, consistently for one key
+    // and several — a spread of optional defaults never poisons the real
+    // header and never manufactures a presence out of nothing.
+    if ((headers as Record<string, unknown>)[key] === undefined) continue;
     // A second spelling of the same header: a conflicting representation,
     // present with no value — the state computation refuses it.
     if (found) return { present: true };
@@ -95,7 +104,7 @@ export function readSessionMandateHeader(headers: unknown): SessionMandateHeader
     value = (headers as Record<string, unknown>)[key];
   }
   if (!found) return { present: false };
-  return value === undefined ? { present: false } : typeof value === 'string' ? { present: true, value } : { present: true };
+  return typeof value === 'string' ? { present: true, value } : { present: true };
 }
 
 export interface SessionBindingInputV1 {

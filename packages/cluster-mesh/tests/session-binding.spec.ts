@@ -411,6 +411,42 @@ describe('session binding at the hop', () => {
     }
   });
 
+  it('R4-3: an own undefined header value is not a representation: ignored before presence and conflict, consistently for one key and several', async () => {
+    const vector = await loadVector();
+    const carrier = mandateCarrier('r43', ['memory:context:assemble']);
+    const wire = Buffer.from(canonicalizeMemoryJcs(carrier), 'utf8').toString('base64url');
+    const mixed = 'X-Sentropic-H2A-Mandate';
+    const state = (header: SessionMandateHeaderV1 | undefined) =>
+      mcpMandateVerificationState({ header, trustRoot: trustRoot(), now: NOW });
+    // A key holding undefined is absent — one key or two differently-cased
+    // ones — and never poisons a real header spelled differently in the
+    // same record (R4-3): single-key and multi-key records agree.
+    expect(readSessionMandateHeader({ [H2A_MANDATE_HEADER]: undefined })).toEqual({ present: false });
+    expect(readSessionMandateHeader({ [H2A_MANDATE_HEADER]: undefined, [mixed]: undefined })).toEqual({ present: false });
+    // A default-key spread (`{ ...defaults, ...incoming }`) leaves the
+    // optional key explicitly undefined beside the incoming header: the
+    // real representation is still read, with its value.
+    const header = readSessionMandateHeader({ [H2A_MANDATE_HEADER]: undefined, [mixed]: wire });
+    expect(header).toEqual({ present: true, value: wire });
+    const verified = await state(header);
+    if (verified.state !== 'verified' || !verified.verification.ok) {
+      throw new Error(`expected the unpoisoned header carrier to verify, got ${verified.state}`);
+    }
+    expect(binding({
+      call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification: verified,
+    })).toMatchObject({ role_ref: 'AGENTS', mandate_digest: carrier.envelopeDigest });
+    // An undefined key never manufactures a conflict either: the refusal
+    // comes from the real undecodable representation alone.
+    const undecodable = readSessionMandateHeader({ [H2A_MANDATE_HEADER]: undefined, [mixed]: [wire] });
+    expect(undecodable).toEqual({ present: true });
+    const refused = await state(undecodable);
+    expect(refused.state).toBe('refused');
+    if (refused.state === 'refused') expect(refused.verification.code).toBe('INVALID_CARRIER');
+    expect(buildSessionContextBinding({
+      call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification: refused,
+    })).toBeUndefined();
+  });
+
   it('m1: malformed carriers and a missing identity fail closed: no carrier, no binding', async () => {
     const vector = await loadVector();
     // The MCP carrier is a closed record with exactly the two fields (SJ:874):
