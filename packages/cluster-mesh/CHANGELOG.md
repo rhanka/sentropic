@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.30.5
+
+- Session context binding for memory (row 26, SJ-7c): one binding builder
+  for both transports, mandate cases, pinned V-session carrier vector.
+
 ## 0.30.1
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
