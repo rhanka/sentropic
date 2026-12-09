@@ -1,27 +1,23 @@
 import { readFileSync } from 'node:fs';
-import {
-  createClusterMeshPlugin,
-  createClusterMeshRuntime,
-  createGraphifyMemoryAdapter,
-  type GraphifyMemoryContractEvidence,
-  type H2aGraphifyMemoryPort,
-} from '@sentropic/cluster-mesh';
+import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
+import type {
+  ClusterMeshMemoryHealthStatus,
+  MemoryAccessPort,
+  SessionFrontIngestInput,
+  SessionFrontIngestReceipt,
+} from '@sentropic/cluster-mesh/memory';
 import type { VerifiedInvocationContext } from '@sentropic/contracts';
-import { Hono, type MiddlewareHandler } from 'hono';
-import { describe, expect, it, vi } from 'vitest';
+import { Hono } from 'hono';
+import { expect, it, vi } from 'vitest';
 
 import { app as productApp } from '../../src/app';
 import { createMemoryNamespaceModule } from '../../src/routes/namespaces/memory';
+import {
+  CONTRACT_MANIFEST_JSON_SHA256,
+  CONTRACT_MANIFEST_SHA256,
+  RECEIVER_ROUTE_TABLE,
+} from '../../src/routes/session-content/route-table';
 
-interface Authorization { readonly principalRef: string; readonly workspaceRef: string }
-interface QueryIntent { readonly questionRef: string }
-
-const passAuth: MiddlewareHandler = async (_context, next) => next();
-const evidence = Object.freeze({
-  contractVersion: 'synthetic-h2a-graphify-memory/v2',
-  fixtureDigest: 'sha256:synthetic-memory-fixture',
-  releaseEvidenceRef: 'release:synthetic-graphify',
-}) satisfies GraphifyMemoryContractEvidence;
 const verified: VerifiedInvocationContext = {
   invocationId: 'invocation-1', correlationId: 'correlation-1', generationId: 'generation-1',
   principal: { principalId: 'principal-1', kind: 'human', verifierId: 'verifier-1' },
@@ -37,131 +33,111 @@ const runtime = createClusterMeshRuntime({
   receipts: { append: vi.fn(async () => undefined) },
 });
 
-const makeProvider = (
-  providerEvidence: GraphifyMemoryContractEvidence = evidence,
-): H2aGraphifyMemoryPort<Authorization, QueryIntent> => ({
-  evidence: providerEvidence,
-  mapAuthorization: vi.fn(async (context) => ({
-    principalRef: context.principal.principalId,
-    workspaceRef: context.workspace.workspaceId,
-  })),
-  mapQueryIntent: vi.fn(async (value) => {
-    const questionRef = value && typeof value === 'object'
-      ? (value as Record<string, unknown>).questionRef
-      : undefined;
-    return typeof questionRef === 'string' ? { questionRef } : undefined;
+// A healthy in-process port. The projection cases prove route wiring, not the
+// storage contract (covered by the cluster-mesh access-port suite), so the
+// double serves canned health and ingest results.
+const healthyStatus: ClusterMeshMemoryHealthStatus = {
+  state: 'healthy',
+  mode: 'embedded-local',
+  userVisibleBanner: null,
+  pendingOutboxUnits: 0,
+  localFenceId: 'test-memory-fence',
+};
+
+const healthyPort: MemoryAccessPort = {
+  status: () => healthyStatus,
+  refreshHealth: async () => healthyStatus,
+  ingestSessionTurn: async (input: SessionFrontIngestInput): Promise<SessionFrontIngestReceipt> => ({
+    commitId: 'commit-1',
+    journalCursor: 'cursor-1',
+    citation: input.citation,
+    degraded: false,
+    pendingOutboxUnits: 0,
   }),
-  evaluateEligibility: vi.fn(async () => ({
-    eligible: true, receiptRef: 'graphify:eligibility-receipt:1',
-  })),
-  shadowQueryIntent: vi.fn(async () => ({
-    cursorRef: 'graphify:cursor:17', receiptRef: 'graphify:query-receipt:1',
-  })),
-  revalidateFinal: vi.fn(async () => ({
-    accepted: false, refusalRef: 'graphify:refusal:scope-changed',
-  })),
+  writeRecords: async () => {
+    throw new Error('writeRecords is not part of the /memory/v1 HTTP projection');
+  },
+};
+
+const ingestBody = {
+  citation: {
+    sessionId: 'session-1',
+    entryId: 'entry-1',
+    ordinal: 1,
+    contentDigest: 'sha256:61428ad1c2cb0a1e09e0b0235b0f16b1b8a2e38eb2eb1b1d0e0e5b7ad6c4e21c',
+  },
+  metamodelClass: 'turn_text',
+  payloadDigestSha256: 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+  idempotencyKey: 'idem-1',
+  transcriptUtf8: 'sample turn',
+};
+
+const postIngest = (path: string, app: Hono) => app.request(path, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(ingestBody),
 });
 
-const appWith = (module: ReturnType<typeof createMemoryNamespaceModule>) =>
-  new Hono().route('/api/v1', createClusterMeshPlugin({ runtime, namespaces: [module] }));
+it('/api/v1/memory/v1/* and /memory/v1/* are both projected, and the 38-route receiver table is untouched', async () => {
+  // Direct mesh projection: the composition mounted at its own namespace root.
+  const meshApp = new Hono().route('/', createClusterMeshPlugin({
+    runtime,
+    namespaces: [createMemoryNamespaceModule({ enabled: true, port: healthyPort })],
+  }));
 
-const availableAdapter = () => ({
-  availability: () => 'available' as const,
-  shadowQuery: vi.fn(async () => ({
-    ok: true as const,
-    cursorRef: 'graphify:cursor:17',
-    receiptRef: 'graphify:query-receipt:1',
-  })),
+  const health = await meshApp.request('/memory/v1/health');
+  expect(health.status).toBe(200);
+  await expect(health.json()).resolves.toEqual(healthyStatus);
+
+  const ingest = await postIngest('/memory/v1/session-front/ingest', meshApp);
+  expect(ingest.status).toBe(200);
+  await expect(ingest.json()).resolves.toEqual({
+    ok: true,
+    commitId: 'commit-1',
+    journalCursor: 'cursor-1',
+    citation: ingestBody.citation,
+    degraded: false,
+    pendingOutboxUnits: 0,
+  });
+
+  // Product projection: the same composition served under /api/v1 by the
+  // product app. No memory backend is bound in this deployment yet, so the
+  // health route reports the D17 degraded state with a banner and ingest
+  // fails closed.
+  const productHealth = await productApp.request('/api/v1/memory/v1/health');
+  expect(productHealth.status).toBe(200);
+  const productStatus = await productHealth.json();
+  expect(productStatus.state).toBe('degraded');
+  expect(productStatus.userVisibleBanner).toEqual(expect.any(String));
+
+  const productIngest = await postIngest('/api/v1/memory/v1/session-front/ingest', productApp);
+  expect(productIngest.status).toBe(503);
+  await expect(productIngest.json()).resolves.toMatchObject({
+    error: { code: 'cluster_mesh_memory_degraded', retriable: true },
+  });
+
+  // The frozen RC2 receiver table is untouched by the memory projection: both
+  // sealed manifest pins hold, all 38 routes are still there and none of them
+  // serves the memory namespace.
+  expect(RECEIVER_ROUTE_TABLE).toHaveLength(38);
+  expect(CONTRACT_MANIFEST_SHA256).toBe('6245d3ae51f601195926bc36600d1097cef30694f3feb01f79f1a7ec9fa17715');
+  expect(CONTRACT_MANIFEST_JSON_SHA256).toBe('88823475eca151d908450e4abadcac7b2b60d4b5ea16bae0f590d419fa394565');
+  for (const route of RECEIVER_ROUTE_TABLE) {
+    expect(route.path).not.toContain('/memory');
+  }
 });
 
-describe('cluster mesh Graphify memory adapter', () => {
-  it('mounts a truthful 503 shell while the external provider is absent', async () => {
-    const response = await productApp.request('/api/v1/memory/query-intents', { method: 'POST' });
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: 'memory_provider_unavailable' });
-    expect((await productApp.request('/api/v1/api/v1/memory/query-intents', { method: 'POST' })).status)
-      .toBe(404);
-  });
+it('keeps the disabled memory composition off the mesh without a fallback route', async () => {
+  const disabledApp = new Hono().route('/', createClusterMeshPlugin({
+    runtime,
+    namespaces: [createMemoryNamespaceModule({ enabled: false, port: healthyPort })],
+  }));
+  expect((await disabledApp.request('/memory/v1/health')).status).toBe(404);
+  expect((await postIngest('/memory/v1/session-front/ingest', disabledApp)).status).toBe(404);
+});
 
-  it('remains independently disableable without a fallback route', async () => {
-    expect((await appWith(createMemoryNamespaceModule()).request(
-      '/api/v1/memory/query-intents', { method: 'POST' },
-    )).status).toBe(404);
-  });
-
-  it('rejects a fixture digest mismatch before authentication or Graphify', async () => {
-    const provider = makeProvider({ ...evidence, fixtureDigest: 'sha256:mismatch' });
-    const adapter = createGraphifyMemoryAdapter({ provider, expectedEvidence: evidence });
-    const authenticate = vi.fn(passAuth);
-    const response = await appWith(createMemoryNamespaceModule({
-      enabled: true, adapter, authenticate, generationId: 'generation-1',
-    })).request('/api/v1/memory/query-intents', { method: 'POST' });
-
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: 'memory_provider_incompatible' });
-    expect(authenticate).not.toHaveBeenCalled();
-    expect(provider.mapAuthorization).not.toHaveBeenCalled();
-  });
-
-  it('returns 400 when the invocation reference is missing', async () => {
-    const response = await appWith(createMemoryNamespaceModule({
-      enabled: true, adapter: availableAdapter(), authenticate: passAuth, generationId: 'generation-1',
-    })).request('/api/v1/memory/query-intents', { method: 'POST' });
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({ error: 'memory_invocation_reference_required' });
-  });
-
-  it('returns 503 when the runtime generation is unavailable', async () => {
-    const response = await appWith(createMemoryNamespaceModule({
-      enabled: true, adapter: availableAdapter(), authenticate: passAuth,
-    })).request('/api/v1/memory/query-intents', {
-      method: 'POST', headers: { 'x-cluster-mesh-invocation-id': 'invocation-1' },
-    });
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: 'memory_runtime_unavailable' });
-  });
-
-  it('returns 401 when the invocation context is unverified', async () => {
-    vi.mocked(runtime.context.verify).mockRejectedValueOnce(new Error('unverified'));
-    const response = await appWith(createMemoryNamespaceModule({
-      enabled: true, adapter: availableAdapter(), authenticate: passAuth, generationId: 'generation-1',
-    })).request('/api/v1/memory/query-intents', {
-      method: 'POST', headers: { 'x-cluster-mesh-invocation-id': 'invocation-1' },
-    });
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'memory_invocation_unverified' });
-  });
-
-  it('maps authz below the route and refuses failed final revalidation', async () => {
-    const provider = makeProvider();
-    const adapter = createGraphifyMemoryAdapter({ provider, expectedEvidence: evidence });
-    const response = await appWith(createMemoryNamespaceModule({
-      enabled: true, adapter, authenticate: passAuth, generationId: 'generation-1',
-    })).request('/api/v1/memory/query-intents', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-cluster-mesh-invocation-id': 'invocation-1',
-      },
-      body: JSON.stringify({ questionRef: 'question:1' }),
-    });
-
-    expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({
-      error: 'memory_final_revalidation_refused',
-      refusalRef: 'graphify:refusal:scope-changed',
-    });
-    expect(provider.evaluateEligibility).toHaveBeenCalledWith({
-      authorization: { principalRef: 'principal-1', workspaceRef: 'workspace-1' },
-      queryIntent: { questionRef: 'question:1' },
-    });
-    expect(provider.shadowQueryIntent).toHaveBeenCalledOnce();
-    expect(provider.revalidateFinal).toHaveBeenCalledOnce();
-  });
-
-  it('keeps canonical memory persistence outside the application module', () => {
-    const source = readFileSync('src/routes/namespaces/memory.ts', 'utf8');
-    expect(source).not.toMatch(/from ['"][^'"]*(?:db|schema|storage|persistence)[^'"]*['"]/);
-    expect(source).not.toMatch(/\bnew (?:Map|Set)\b|\b(?:writeFile|appendFile)\b/);
-  });
+it('keeps canonical memory persistence outside the application module', () => {
+  const source = readFileSync('src/routes/namespaces/memory.ts', 'utf8');
+  expect(source).not.toMatch(/from ['"][^'"]*(?:db|schema|storage|persistence)[^'"]*['"]/);
+  expect(source).not.toMatch(/\bnew (?:Map|Set)\b|\b(?:writeFile|appendFile)\b/);
 });

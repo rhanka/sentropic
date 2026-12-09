@@ -1,75 +1,58 @@
-import type {
-  ClusterMeshHonoNamespaceModule,
-  GraphifyMemoryShadowAdapter,
-  GraphifyMemoryShadowResult,
-} from '@sentropic/cluster-mesh';
-import { Hono, type MiddlewareHandler } from 'hono';
+// Row 22 (6A-S1d): the api projection of /memory. The namespace composition is
+// owned by @sentropic/cluster-mesh/compose/memory (row 21); this file binds the
+// product module and re-exports that composition for api consumers, so the api
+// imports no legacy memory port. No memory storage backend is bound in this
+// deployment yet (plan/10 rows 23/24 wire the registry dispatch and the
+// transports), so the product port serves the D17 degraded state with a banner
+// and fails closed on every write.
+import {
+  createMemoryNamespaceModule,
+  type MemoryNamespaceOptions,
+} from '@sentropic/cluster-mesh/compose/memory';
+import {
+  ClusterMeshMemoryDegradedError,
+  type ClusterMeshMemoryHealthStatus,
+  type DomainBlindRecordEnvelope,
+  type MemoryAccessPort,
+  type MemoryWriteReceipt,
+  type SessionFrontIngestInput,
+  type SessionFrontIngestReceipt,
+} from '@sentropic/cluster-mesh/memory';
 
-import { requireAuth } from '../../middleware/auth';
+export { createMemoryNamespaceModule };
+export type { MemoryNamespaceOptions };
 
-export const MEMORY_PATHS = ['/query-intents'] as const;
+/** Sub-routes the /memory namespace serves through the composition. */
+export const MEMORY_PATHS = ['/v1/health', '/v1/session-front/ingest'] as const;
 
-export interface CreateMemoryNamespaceModuleOptions {
-  readonly enabled?: boolean;
-  readonly authenticate?: MiddlewareHandler;
-  readonly adapter?: GraphifyMemoryShadowAdapter;
-  readonly generationId?: string;
-}
+const DEGRADED_MEMORY_BANNER
+  = '[DEGRADED MEMORY] the memory backend is not bound in this deployment yet';
 
-const responseStatus = (result: Exclude<GraphifyMemoryShadowResult, { ok: true }>): 400 | 403 | 409 | 503 => {
-  if (result.reason === 'memory_query_intent_invalid') return 400;
-  if (result.reason === 'memory_authorization_unavailable') return 403;
-  if (result.reason === 'memory_query_ineligible'
-    || result.reason === 'memory_final_revalidation_refused') return 409;
-  return 503;
-};
-
-export const createMemoryNamespaceModule = (
-  options: CreateMemoryNamespaceModuleOptions = {},
-): ClusterMeshHonoNamespaceModule => ({
-  namespace: '/memory',
-  enabled: options.enabled ?? false,
-  createRouter(ports) {
-    const router = new Hono();
-    for (const path of MEMORY_PATHS) {
-      router.use(path, async (context, next) => {
-        const availability = options.adapter?.availability() ?? 'memory_provider_unavailable';
-        if (availability !== 'available') return context.json({ error: availability }, 503);
-        return next();
-      });
-      router.use(path, options.authenticate ?? requireAuth);
-    }
-
-    router.post('/query-intents', async (context) => {
-      const invocationId = context.req.header('x-cluster-mesh-invocation-id');
-      if (!invocationId) return context.json({ error: 'memory_invocation_reference_required' }, 400);
-      if (!options.generationId) return context.json({ error: 'memory_runtime_unavailable' }, 503);
-      let verified;
-      try {
-        verified = await ports.context.verify({
-          invocationId,
-          correlationId: context.req.header('x-correlation-id') ?? invocationId,
-          generationId: options.generationId,
-          method: context.req.method,
-          path: context.req.path,
-          authorizationEvidenceRef: context.req.header('x-cluster-mesh-evidence'),
-        });
-      } catch {
-        return context.json({ error: 'memory_invocation_unverified' }, 401);
-      }
-      const queryIntent = await context.req.json().catch(() => undefined);
-      const result = await options.adapter!.shadowQuery({ context: verified, queryIntent });
-      if (!result.ok) {
-        return context.json({
-          error: result.reason,
-          ...(result.refusalRef ? { refusalRef: result.refusalRef } : {}),
-        }, responseStatus(result));
-      }
-      return context.json({ cursorRef: result.cursorRef, receiptRef: result.receiptRef });
-    });
-    return router;
-  },
+const degradedStatus = (): ClusterMeshMemoryHealthStatus => ({
+  state: 'degraded',
+  mode: 'external-host',
+  degradedReason: 'remote_unreachable',
+  userVisibleBanner: DEGRADED_MEMORY_BANNER,
+  pendingOutboxUnits: 0,
+  localFenceId: 'api-product-memory',
 });
 
-// Product exposure is a truthful 503 shell until all Graphify evidence is pinned and injected.
-export const productMemoryModule = createMemoryNamespaceModule({ enabled: true });
+const refuseMemoryWrite = (): Promise<never> =>
+  Promise.reject(new ClusterMeshMemoryDegradedError(DEGRADED_MEMORY_BANNER));
+
+// Truthful product port: the projection serves the degraded state; it never
+// fakes a store. Rows 23/24/28 replace it with the bound memory backend.
+const productMemoryPort: MemoryAccessPort = {
+  status: degradedStatus,
+  refreshHealth: refuseMemoryWrite,
+  ingestSessionTurn: (_input: SessionFrontIngestInput): Promise<SessionFrontIngestReceipt> =>
+    refuseMemoryWrite(),
+  writeRecords: (_envelopes: readonly DomainBlindRecordEnvelope[]): Promise<MemoryWriteReceipt> =>
+    refuseMemoryWrite(),
+};
+
+// Product exposure serves the degraded truth under /api/v1/memory/v1/*.
+export const productMemoryModule = createMemoryNamespaceModule({
+  enabled: true,
+  port: productMemoryPort,
+});
