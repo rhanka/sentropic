@@ -49,7 +49,7 @@ export function sanitizeAuditEvent(event: EnrolmentAuditEvent): EnrolmentAuditEv
   delete copy.ip;
   delete copy.publicKey;
   delete copy.privateKey;
-  return copy as EnrolmentAuditEvent;
+  return copy as unknown as EnrolmentAuditEvent;
 }
 
 /** In-memory sink for tests and local composition; not a production sink. */

@@ -6,7 +6,7 @@
 // the app root as the single enabled `/apps` namespace module at `/`.
 import { Hono } from 'hono';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
-import type { EnrolmentAuthority, StepUpProof } from './authority.js';
+import type { CeremonyOpenInput, EnrolmentAuthority, StepUpProof } from './authority.js';
 
 export interface EnrolmentSiteSession {
   readonly userId: string;
@@ -56,11 +56,11 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
   const authority = options.authority;
   const router = new Hono();
 
-  const jsonError = (c: never, status: number, code: string, extra: JsonRecord = {}) =>
-    (c as unknown as { json: (body: JsonRecord, status: number) => Response }).json(
-      { code, ...extra },
+  const jsonError = (status: number, code: string, extra: JsonRecord = {}): Response =>
+    new Response(JSON.stringify({ code, ...extra }), {
       status,
-    );
+      headers: { 'content-type': 'application/json' },
+    });
 
   const nonBrowserViolation = (request: Request): boolean =>
     request.headers.has('cookie') || request.headers.has('origin');
@@ -133,24 +133,25 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
 
   router.post('/enrolment/v1/ceremony/open', async (c) => {
     if (nonBrowserViolation(c.req.raw)) {
-      return jsonError(c, 400, 'non-browser-header-forbidden');
+      return jsonError(400, 'non-browser-header-forbidden');
     }
     const read = await readBody(c.req.raw, 65_536);
     if (!read.ok) return read.response;
-    const { sig, ...rest } = read.body as { sig?: string } & JsonRecord;
-    const result = await authority.openCeremony(
-      { ...(rest as never), sig: typeof sig === 'string' ? sig : '' },
-      peerNetwork(c.req.raw),
-    );
+    const { sig: rawSig, ...rest } = read.body;
+    const openInput = {
+      ...rest,
+      sig: typeof rawSig === 'string' ? rawSig : '',
+    } as unknown as CeremonyOpenInput;
+    const result = await authority.openCeremony(openInput, peerNetwork(c.req.raw));
     if (!result.ok) {
-      return jsonError(c, statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
+      return jsonError(statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
     }
     return c.json(result.value, 200);
   });
 
   router.post('/enrolment/v1/ceremony/poll', async (c) => {
     if (nonBrowserViolation(c.req.raw)) {
-      return jsonError(c, 400, 'non-browser-header-forbidden');
+      return jsonError(400, 'non-browser-header-forbidden');
     }
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
@@ -164,7 +165,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
 
   router.post('/enrolment/v1/ceremony/approve-view', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
     const result = await authority.ceremonyApprovalView({
@@ -172,13 +173,13 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       code: stringField(read.body, 'code'),
       sessionUserId: session.session.userId,
     });
-    if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
   });
 
   router.post('/enrolment/v1/ceremony/approve', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 16_384);
     if (!read.ok) return read.response;
     const result = await authority.approveCeremony({
@@ -188,7 +189,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       proof: (read.body.proof ?? null) as StepUpProof | null,
     });
     if (!result.ok) {
-      return jsonError(c, statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
+      return jsonError(statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
     }
     return c.json({
       enrolmentRef: result.value.enrolment.enrolmentRef,
@@ -201,7 +202,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
 
   router.post('/enrolment/v1/ceremony/deny', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
     const result = await authority.denyCeremony({
@@ -209,19 +210,19 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       code: stringField(read.body, 'code'),
       session: sessionContext(session.session),
     });
-    if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
   });
 
   router.post('/enrolment/v1/refresh/challenge', async (c) => {
     if (nonBrowserViolation(c.req.raw)) {
-      return jsonError(c, 400, 'non-browser-header-forbidden');
+      return jsonError(400, 'non-browser-header-forbidden');
     }
     const read = await readBody(c.req.raw, 1024);
     if (!read.ok) return read.response;
     const required = ['meshId', 'endpoint', 'tenantId', 'enrolmentRef', 'nodeId'] as const;
     if (!required.every((field) => typeof read.body[field] === 'string' && read.body[field] !== '')) {
-      return jsonError(c, 400, 'request-invalid');
+      return jsonError(400, 'request-invalid');
     }
     const challenge = authority.issueRefreshChallenge({
       meshId: stringField(read.body, 'meshId'),
@@ -235,13 +236,13 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
 
   router.post('/enrolment/v1/refresh', async (c) => {
     if (nonBrowserViolation(c.req.raw)) {
-      return jsonError(c, 400, 'non-browser-header-forbidden');
+      return jsonError(400, 'non-browser-header-forbidden');
     }
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
     const result = await authority.refresh(read.body as never, peerNetwork(c.req.raw));
     if (!result.ok) {
-      return jsonError(c, statusForCode(result.code), result.code, {
+      return jsonError(statusForCode(result.code), result.code, {
         retryable: result.retryable ?? false,
         ...(result.retryAfterSec !== undefined ? { retryAfterSec: result.retryAfterSec } : {}),
       });
@@ -251,7 +252,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
 
   router.post('/enrolment/v1/step-up/confirm', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 16_384);
     if (!read.ok) return read.response;
     const result = await authority.confirmAnomalyStepUp({
@@ -260,26 +261,26 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       proof: (read.body.proof ?? null) as StepUpProof | null,
       heldAction: typeof read.body.heldAction === 'string' ? read.body.heldAction : undefined,
     });
-    if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
   });
 
   router.post('/enrolment/v1/habit/reset', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
     const result = await authority.resetHabits({
       enrolmentRef: stringField(read.body, 'enrolmentRef'),
       session: sessionContext(session.session),
     });
-    if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
   });
 
   router.post('/enrolment/v1/revoke', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
     const enrolmentRef = stringField(read.body, 'enrolmentRef');
@@ -288,26 +289,26 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       const result = await authority.revokeInstance({
         enrolmentRef, instanceId, actorUserId: session.session.userId,
       });
-      if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+      if (!result.ok) return jsonError(statusForCode(result.code), result.code);
       return c.json(result.value, 200);
     }
     const result = await authority.revokeRecord({
       enrolmentRef, actorUserId: session.session.userId,
     });
-    if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json({ revoked: true, enrolmentRef }, 200);
   });
 
   router.post('/enrolment/v1/bootstrap/first-login', async (c) => {
     const session = await resolveSession(c.req.raw);
-    if (!session.ok) return jsonError(c, session.status, session.code);
+    if (!session.ok) return jsonError(session.status, session.code);
     const read = await readBody(c.req.raw, 4096);
     if (!read.ok) return read.response;
     const result = await authority.bootstrapFirstLogin({
       tenantId: stringField(read.body, 'tenantId'),
       subjectUserId: session.session.userId,
     });
-    if (!result.ok) return jsonError(c, statusForCode(result.code), result.code);
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
   });
 
