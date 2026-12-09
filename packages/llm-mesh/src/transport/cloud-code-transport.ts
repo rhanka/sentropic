@@ -192,8 +192,32 @@ const clampRetryMs = (ms: number): number | undefined =>
 /**
  * Retry-After header, in ms. RFC 9110 `delay-seconds` (`1*DIGIT`) only —
  * "500ms", "-5" or "2026-…T…Z" are never prefix-parsed as seconds — plus
- * the IMF-fixdate HTTP-date form, measured against `nowMs`.
+ * the HTTP-date forms, measured against `nowMs`.
  */
+// RFC 9110 HTTP-date wire forms: IMF-fixdate (preferred) and the obsolete
+// RFC 850-date / asctime-date forms receivers still accept, plus the strict
+// ISO-8601 timestamps some Google front-ends send. Only these exact shapes
+// reach `Date.parse`: V8's legacy parser accepts malformed non-dates
+// ("1.2.30", "retry 1/1/2028", lowercase variants) as real dates.
+const HTTP_DATE_PATTERN = new RegExp(
+  '^(?:'
+  // IMF-fixdate: Tue, 08 Dec 2026 12:05:00 GMT
+  + '(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \\d{2}'
+  + ' (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \\d{4}'
+  + ' \\d{2}:\\d{2}:\\d{2} GMT'
+  + '|'
+  // RFC 850-date: Tuesday, 08-Dec-26 12:05:00 GMT
+  + '(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \\d{2}'
+  + '-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\\d{2}'
+  + ' \\d{2}:\\d{2}:\\d{2} GMT'
+  + '|'
+  // asctime-date: Tue Dec  8 12:05:00 2026
+  + '(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
+  + ' (?: |\\d)\\d \\d{2}:\\d{2}:\\d{2} \\d{4}'
+  + ')$',
+);
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 const parseRetryAfterHeaderMs = (
   header: string | null,
   nowMs: number = Date.now(),
@@ -201,7 +225,16 @@ const parseRetryAfterHeaderMs = (
   const trimmed = header?.trim();
   if (!trimmed) return undefined;
   if (/^\d+$/.test(trimmed)) {
-    return clampRetryMs(Number(trimmed) * 1_000);
+    const seconds = Number(trimmed);
+    // Clamp before multiplying: a seconds value at or above the ceiling —
+    // including any digit string that overflows IEEE-754 to Infinity —
+    // clamps to the ceiling instead of overflowing `* 1_000` to Infinity,
+    // which clampRetryMs would reject back to the 60s default.
+    if (seconds >= MAX_RETRY_AFTER_MS / 1_000) return MAX_RETRY_AFTER_MS;
+    return clampRetryMs(seconds * 1_000);
+  }
+  if (!HTTP_DATE_PATTERN.test(trimmed) && !ISO_DATE_PATTERN.test(trimmed)) {
+    return undefined;
   }
   const dateMs = Date.parse(trimmed);
   return Number.isFinite(dateMs) ? clampRetryMs(dateMs - nowMs) : undefined;
@@ -224,7 +257,13 @@ const parseRetryDelayMs = (details: unknown): number | undefined => {
     const match = /^(\d+(?:\.\d+)?)s$/.exec(delay);
     if (!match) continue;
     const seconds = Number.parseFloat(match[1]);
-    const ms = clampRetryMs(seconds * 1_000);
+    // Clamp before multiplying, like parseRetryAfterHeaderMs: a seconds
+    // value at or above the ceiling (or one that overflows IEEE-754)
+    // clamps instead of turning into Infinity, which clampRetryMs would
+    // reject back to the default cooldown.
+    const ms = seconds >= MAX_RETRY_AFTER_MS / 1_000
+      ? MAX_RETRY_AFTER_MS
+      : clampRetryMs(seconds * 1_000);
     if (ms !== undefined) return ms;
   }
   return undefined;
