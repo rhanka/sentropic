@@ -14,9 +14,9 @@ const PROBE = `
     if (id === 'mcp-platform/registry') return import('@sentropic/mcp-platform/registry');
     throw new Error('unexpected load ' + id);
   } };
-  const manifest = { appId: 'probe-app', providerId: 'immo', version: '0.0.0',
+  const manifest = { appId: 'probe-app', providerId: 'acme', version: '0.0.0',
     displayName: 'Probe', resources: [], prompts: [],
-    tools: [{ kind: 'tool', name: 'immo_search', description: 'S.', requiredScopes: ['p:u'],
+    tools: [{ kind: 'tool', name: 'acme_search', description: 'S.', requiredScopes: ['p:u'],
       requiredClaims: [], inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
       redactionClass: 'low', mutability: 'read-only', mutatesExternalSystem: false,
       idempotency: { required: false },
@@ -28,15 +28,15 @@ const PROBE = `
   const registry = createMcpRegistry({ modules });
   registry.register({ manifest, adapter: { appId: 'probe-app', connectorId: 'probe' },
     parameterSchema: { properties: {}, required: [] },
-    handlers: { 'immo_search-handler': { handlerId: 'immo_search-handler', capabilityRef: 'immo_search', configSchema: limit } },
+    handlers: { 'acme_search-handler': { handlerId: 'acme_search-handler', capabilityRef: 'acme_search', configSchema: limit } },
     requiredPorts: [], provenance: { approvalRef: 'a', revision: 'r', manifestDigest: 'm', reviewedBy: ['o'] },
-    toolValues: { immo_search: { handlerId: 'immo_search-handler', values: { limit: 20 } } } });
-  registry.select(['immo']);
+    toolValues: { acme_search: { handlerId: 'acme_search-handler', values: { limit: 20 } } } });
+  registry.select(['acme']);
   const compiled = await registry.compile({ bindings: {},
-    compatibility: { immo: { manifestDigest: computeManifestDigest(manifest) } } });
+    compatibility: { acme: { manifestDigest: computeManifestDigest(manifest) } } });
   if (!compiled.ok) { console.log(JSON.stringify({ ok: false })); process.exit(0); }
-  const hit = compiled.registry.resolveTool('immo_search');
-  const canonical = canonicalizeRegistryRequest({ tool: 'immo_search', args: { limit: 20 } });
+  const hit = compiled.registry.resolveTool('acme_search');
+  const canonical = canonicalizeRegistryRequest({ tool: 'acme_search', args: { limit: 20 } });
   console.log(JSON.stringify({ ok: true, provider: hit?.providerId, digest: canonical.digest }));
 `;
 
@@ -47,7 +47,7 @@ describe.skipIf(!enabled)('packed registry consumer', () => {
       PROBE,
     );
     expect(out.ok).toBe(true);
-    expect(out.provider).toBe('immo');
+    expect(out.provider).toBe('acme');
     expect(out.digest).toMatch(/^[0-9a-f]{64}$/);
   });
 });

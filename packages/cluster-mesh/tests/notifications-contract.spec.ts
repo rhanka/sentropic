@@ -13,8 +13,8 @@ const base = {
   v: 1 as const,
   eventId: 'k8s:job-abc123:failed',
   source: 'k8s' as const,
-  targetKey: 'immo-prod',
-  jobRef: { kind: 'CronJob' as const, name: 'radar-refresh-pv' },
+  targetKey: 'acme-prod',
+  jobRef: { kind: 'CronJob' as const, name: 'rs-refresh-pv' },
   runId: 'job-abc123',
   outcome: 'failed' as const,
   reason: 'job-failed' as const,
@@ -55,7 +55,7 @@ describe('OpsJobFailureV1 contract', () => {
   });
 
   it('rejects a non-product target key', () => {
-    for (const targetKey of ['', 'IMMO-PROD', 'immo prod', '-immo', 'x'.repeat(129)]) {
+    for (const targetKey of ['', 'ACME-PROD', 'acme prod', '-acme', 'x'.repeat(129)]) {
       const result = validateOpsJobFailureV1({ ...base, targetKey });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('bad_target_key');
@@ -125,7 +125,7 @@ describe('OpsJobFailureV1 contract', () => {
   it('rejects job ref segments with slashes or control characters', () => {
     expect(validateOpsJobFailureV1({ ...base, jobRef: { ...base.jobRef, name: 'a/b' } }).ok).toBe(false);
     expect(validateOpsJobFailureV1({ ...base, jobRef: { ...base.jobRef, name: 'evil\nname' } }).ok).toBe(false);
-    expect(validateOpsJobFailureV1({ ...base, jobRef: { ...base.jobRef, name: ' radar' } }).ok).toBe(false);
+    expect(validateOpsJobFailureV1({ ...base, jobRef: { ...base.jobRef, name: ' rs' } }).ok).toBe(false);
     expect(validateOpsJobFailureV1({ ...base, jobRef: { ...base.jobRef, namespace: 'a/b' } }).ok).toBe(false);
     expect(validateOpsJobFailureV1({ ...base, detail: 42 }).ok).toBe(false);
     const badDetail = validateOpsJobFailureV1({ ...base, detail: 42 });
@@ -161,10 +161,10 @@ describe('OpsJobFailureV1 contract', () => {
   });
 
   it('keys incidents per target, namespace and job name', () => {
-    expect(opsIncidentKey('immo-prod', 'immo', 'radar-refresh-pv')).toBe('immo-prod/immo/radar-refresh-pv');
-    expect(opsIncidentKey('immo-prod', undefined, 'radar-refresh-pv')).toBe('immo-prod//radar-refresh-pv');
-    expect(opsIncidentKey('immo-prod', undefined, 'radar-refresh-pv')).not.toBe(
-      opsIncidentKey('immo-preprod', undefined, 'radar-refresh-pv'),
+    expect(opsIncidentKey('acme-prod', 'acme', 'rs-refresh-pv')).toBe('acme-prod/acme/rs-refresh-pv');
+    expect(opsIncidentKey('acme-prod', undefined, 'rs-refresh-pv')).toBe('acme-prod//rs-refresh-pv');
+    expect(opsIncidentKey('acme-prod', undefined, 'rs-refresh-pv')).not.toBe(
+      opsIncidentKey('acme-preprod', undefined, 'rs-refresh-pv'),
     );
   });
 
@@ -178,12 +178,12 @@ describe('OpsJobFailureV1 contract', () => {
   });
 
   it('escapes slashes in incident keys so distinct jobs never collide', () => {
-    expect(opsIncidentKey('immo-prod', 'a/b', 'c')).not.toBe(opsIncidentKey('immo-prod', 'a', 'b/c'));
-    expect(opsCanonicalRunKey('immo-prod', 'immo', 'radar', 'run-1', 'failed')).toBe(
-      opsCanonicalRunKey('immo-prod', 'immo', 'radar', 'run-1', 'failed'),
+    expect(opsIncidentKey('acme-prod', 'a/b', 'c')).not.toBe(opsIncidentKey('acme-prod', 'a', 'b/c'));
+    expect(opsCanonicalRunKey('acme-prod', 'acme', 'rs', 'run-1', 'failed')).toBe(
+      opsCanonicalRunKey('acme-prod', 'acme', 'rs', 'run-1', 'failed'),
     );
-    expect(opsCanonicalRunKey('immo-prod', 'immo', 'radar', 'run-1', 'failed')).not.toBe(
-      opsCanonicalRunKey('immo-prod', 'immo', 'radar', 'run-1', 'succeeded'),
+    expect(opsCanonicalRunKey('acme-prod', 'acme', 'rs', 'run-1', 'failed')).not.toBe(
+      opsCanonicalRunKey('acme-prod', 'acme', 'rs', 'run-1', 'succeeded'),
     );
   });
 });

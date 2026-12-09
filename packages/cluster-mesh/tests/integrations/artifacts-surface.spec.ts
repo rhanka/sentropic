@@ -71,14 +71,14 @@ const LIMIT_SCHEMA = {
   additionalProperties: false,
 };
 
-const IMMO_MANIFEST = {
+const ACME_MANIFEST = {
   appId: 'probe-app',
-  providerId: 'immo',
+  providerId: 'acme',
   version: '0.0.0',
-  displayName: 'Probe immo',
+  displayName: 'Probe Acme',
   resources: [],
   tools: [{
-    kind: 'tool', name: 'immo_search', description: 'Synthetic.',
+    kind: 'tool', name: 'acme_search', description: 'Synthetic.',
     requiredScopes: ['probe:use'], requiredClaims: [],
     inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
     redactionClass: 'low', mutability: 'read-only', mutatesExternalSystem: false,
@@ -91,19 +91,19 @@ const IMMO_MANIFEST = {
   durability: {},
 };
 
-function localImmo() {
+function localAcme() {
   return {
-    manifest: IMMO_MANIFEST,
+    manifest: ACME_MANIFEST,
     adapter: { appId: 'probe-app', connectorId: 'probe' },
     parameterSchema: { properties: {}, required: [] },
     handlers: {
-      'immo_search-handler': {
-        handlerId: 'immo_search-handler', capabilityRef: 'immo_search', configSchema: LIMIT_SCHEMA,
+      'acme_search-handler': {
+        handlerId: 'acme_search-handler', capabilityRef: 'acme_search', configSchema: LIMIT_SCHEMA,
       },
     },
     requiredPorts: [],
     provenance: { approvalRef: 'a', revision: 'r', manifestDigest: 'm', reviewedBy: ['probe-owner'] },
-    toolValues: { immo_search: { handlerId: 'immo_search-handler', values: { limit: 20 } } },
+    toolValues: { acme_search: { handlerId: 'acme_search-handler', values: { limit: 20 } } },
   } as never;
 }
 
@@ -113,7 +113,7 @@ function facadeWith(options: ModuleOptions = {}) {
     modules,
     builtins: [createArtifactsBuiltin({ modules, definition: fakeDefinition })],
   });
-  facade.register(localImmo());
+  facade.register(localAcme());
   return facade;
 }
 
@@ -274,19 +274,19 @@ describe('artifacts mesh leaf', () => {
 
   it('selects and configures sentropic.artifacts beside a local provider', async () => {
     const facade = facadeWith();
-    facade.select(['immo', 'sentropic.artifacts']);
+    facade.select(['acme', 'sentropic.artifacts']);
     facade.configure('sentropic.artifacts', {});
     const builtin = createArtifactsBuiltin({ modules: modulesWith(), definition: fakeDefinition });
     const definition = await builtin.load();
     const compiled = await facade.compile({
       bindings: {},
       compatibility: {
-        immo: { manifestDigest: computeManifestDigest(IMMO_MANIFEST) },
+        acme: { manifestDigest: computeManifestDigest(ACME_MANIFEST) },
         'sentropic.artifacts': { manifestDigest: computeManifestDigest(definition.manifest) },
       },
     });
     if (!compiled.ok) throw new Error(`compile refused: ${JSON.stringify(compiled.diagnostics)}`);
-    expect(compiled.registry.resolveTool('immo_search')?.providerId).toBe('immo');
+    expect(compiled.registry.resolveTool('acme_search')?.providerId).toBe('acme');
     for (const name of profile.selectedCapabilities) {
       expect(compiled.registry.resolveTool(name)?.providerId, name).toBe('sentropic.artifacts');
     }
@@ -303,10 +303,10 @@ describe('artifacts mesh leaf', () => {
   it('never loads the artifacts leaf while artifacts stays unselected', async () => {
     const loads: string[] = [];
     const facade = facadeWith({ loads });
-    facade.select(['immo']);
+    facade.select(['acme']);
     const compiled = await facade.compile({
       bindings: {},
-      compatibility: { immo: { manifestDigest: computeManifestDigest(IMMO_MANIFEST) } },
+      compatibility: { acme: { manifestDigest: computeManifestDigest(ACME_MANIFEST) } },
     });
     expect(compiled.ok).toBe(true);
     expect(loads).not.toContain('mcp/artifacts');
@@ -329,14 +329,14 @@ describe('artifacts mesh leaf', () => {
     const bare = createMcpRegistry({ modules: modulesWith() });
     expect(() => bare.select(['sentropic.artifacts'])).toThrow(/unknown provider/);
     const facade = facadeWith();
-    const colliding = localImmo() as unknown as { manifest: typeof IMMO_MANIFEST };
+    const colliding = localAcme() as unknown as { manifest: typeof ACME_MANIFEST };
     colliding.manifest = {
-      ...IMMO_MANIFEST,
+      ...ACME_MANIFEST,
       providerId: 'other',
-      tools: [{ ...IMMO_MANIFEST.tools[0]!, name: 'artifacts_list' }],
+      tools: [{ ...ACME_MANIFEST.tools[0]!, name: 'artifacts_list' }],
     };
     facade.register({
-      ...(localImmo() as object),
+      ...(localAcme() as object),
       manifest: colliding.manifest,
       handlers: {
         'artifacts_list-handler': {

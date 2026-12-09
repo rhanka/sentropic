@@ -13,7 +13,7 @@ describe('GitHub App host routes', () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('https://github.com/settings/apps/new');
-    expect(html).toContain('Enroll rhanka/radar-immobilier');
+    expect(html).toContain('Enroll rhanka/rs-estate');
     expect(html).not.toContain('PRIVATE KEY');
     expect((await app.request(`/github-app/${entry.installationRef}`)).status).toBe(403);
   });
