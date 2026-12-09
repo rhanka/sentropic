@@ -250,11 +250,28 @@ export interface MemoryRemoteEndpointPort {
   probe(timeoutMs: number): Promise<void>;
 }
 
+/** The storage kernel's atomic neutral-outbox capability for the scoped store:
+ * produced by the kernel's bound runtime (capability('scope-outbox-v1')), never
+ * fabricated by the caller. The access port is constructed WITH this artifact
+ * (provenance bound at construction, B2) and composition accepts only the
+ * identical artifact the port was constructed with. */
+export interface AtomicNeutralOutboxCapability {
+  readonly profile: 'scope-outbox-v1';
+  readonly version: string;
+  readonly digest: string;
+  /** The kernel-bound profile ports (read, checkpoint, inspect, ...). */
+  readonly port: Readonly<Record<string, unknown>>;
+}
+
 /** The scoped store: one commitAtomic call carries engram-memory records, outbox
  * units, aggregate updates and guard expectations together in one transaction.
  * Store implementations classify their own failures: MemoryStoreTransientError
  * for transient faults (retriable), anything else is treated as permanent. */
 export interface MemoryScopedStorePort {
+  /** The bound runtime's own scope-outbox-v1 capability artifact, when the
+   * store adapter can name it; port construction rejects a capability that
+   * is not this identical artifact. */
+  readonly outboxCapability?: AtomicNeutralOutboxCapability;
   commitAtomic(input: {
     readonly records?: readonly MemoryStoreRecord[];
     readonly outboxUnits?: readonly ScopedOutboxUnitDraft[];
@@ -277,6 +294,10 @@ export interface MemoryScopedStorePort {
 }
 
 export interface SessionDbPort {
+  /** Atomic insert-or-confirm on the (sessionId, entryId, ordinal) identity
+   * (B11 contract): the first seal wins durably; a concurrent identical seal
+   * confirms (resolves without rewriting); a divergent seal under the same
+   * identity is refused (rejects) and NEVER overwrites the sealed entry. */
   writeEntry(entry: SessionDbEntry): Promise<void>;
   readEntry(sessionId: string, entryId: string): Promise<SessionDbEntry | null>;
 }
@@ -413,6 +434,10 @@ export interface MemoryWriteReceipt extends TrackControlWriteGuardResult {
 export interface MemoryAccessPortOptions {
   readonly mode: MemoryAccessMode;
   readonly store: MemoryScopedStorePort;
+  /** The bound storage runtime's scope-outbox-v1 capability artifact (B2):
+   * required at construction — atomic neutral-outbox support is a
+   * construction invariant of this port, never a caller assertion. */
+  readonly outbox: AtomicNeutralOutboxCapability;
   readonly sessionDb: SessionDbPort;
   readonly remote: MemoryRemoteEndpointPort;
   /** The H2A mandate trust root (row 20): every write is verified against it. */
@@ -437,6 +462,9 @@ export interface MemoryAccessPortOptions {
 }
 
 export interface MemoryAccessPort {
+  /** The identical capability artifact this port was constructed with (B2);
+   * composition binds to it by identity. */
+  readonly outboxCapability: AtomicNeutralOutboxCapability;
   status(): ClusterMeshMemoryHealthStatus;
   refreshHealth(): Promise<ClusterMeshMemoryHealthStatus>;
   ingestSessionTurn(input: SessionFrontIngestInput, authority: MemoryAccessAuthorityRequest): Promise<SessionFrontIngestReceipt>;
@@ -446,11 +474,23 @@ export interface MemoryAccessPort {
 const sha256Digest = (data: string): Sha256Digest =>
   `sha256:${createHash('sha256').update(data, 'utf8').digest('hex')}`;
 
+/** Canonical JCS bytes for every payload this port generates (B12/A7): the
+ * advertised `payloadUtf8Jcs` is exactly the canonical persisted bytes, and
+ * hashes are taken over those same bytes — never over a JSON.stringify
+ * serialization whose property order is not RFC 8785. */
+const canonJson = (value: unknown): string => canonicalizeMemoryJcs(value);
+
 const drainWatermarkKey = (storeId: string, fenceId: string): string =>
   JSON.stringify(['memory-projection-outbox-drain-v1', storeId, fenceId]);
 
 const drainLeaseKey = (storeId: string, fenceId: string): string =>
   JSON.stringify(['memory-projection-outbox-drain-lease-v1', storeId, fenceId]);
+
+/** Durable conflict-notification backlog (B13/A8): undelivered
+ * track.control.conflict_routed events persist atomically with the proposal
+ * commit and are redelivered, deduplicated by auditId, after a restart. */
+const notificationBacklogKey = (storeId: string, fenceId: string): string =>
+  JSON.stringify(['memory-notification-backlog-v1', storeId, fenceId]);
 
 const writeReceiptKey = (canonicalIntentHash: Sha256Digest): string =>
   JSON.stringify(['memory-write-receipt-v1', canonicalIntentHash]);
@@ -610,6 +650,25 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     || typeof options.trustRoot.keys !== 'function' || typeof options.trustRoot.authority !== 'function') {
     throw new MemoryAccessInputError('memory access port requires the H2A mandate trust root');
   }
+  // B2 construction invariant: atomic neutral-outbox support is bound to the
+  // storage runtime at construction. A missing or structurally incomplete
+  // capability is refused, and when the store adapter names its bound
+  // artifact the presented capability must be that identical artifact — a
+  // structurally compatible claim from another runtime never substitutes.
+  const outboxCapability = options.outbox as AtomicNeutralOutboxCapability | undefined;
+  if (!outboxCapability || typeof outboxCapability !== 'object'
+    || outboxCapability.profile !== 'scope-outbox-v1'
+    || typeof outboxCapability.version !== 'string' || outboxCapability.version.length === 0
+    || typeof outboxCapability.digest !== 'string' || outboxCapability.digest.length === 0
+    || outboxCapability.port === null || typeof outboxCapability.port !== 'object'
+    || Object.values(outboxCapability.port).length === 0
+    || !Object.values(outboxCapability.port).every((entry) => typeof entry === 'function')) {
+    throw new MemoryAccessInputError('memory access port requires the bound outbox capability (scope-outbox-v1) of its storage runtime');
+  }
+  const advertisedCapability = options.store.outboxCapability;
+  if (advertisedCapability !== undefined && advertisedCapability !== outboxCapability) {
+    throw new MemoryAccessInputError('memory access port outbox capability is not bound to the store runtime (capability provenance mismatch)');
+  }
   if (typeof options.audit !== 'function') {
     throw new MemoryAccessInputError('memory access port requires the mandatory structured audit sink');
   }
@@ -699,19 +758,24 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
   // Single-flight hydration: concurrent callers (the construction-time
   // prefetch and the first refresh/write) share one read sequence — the store
   // never sees overlapping hydrate operations from one port.
+  /** Re-read the durable watermark and its aggregate version from the store. */
+  const rehydrateWatermark = async (): Promise<void> => {
+    const row = await options.store.readAggregate(drainWatermarkKey(options.storeId, options.fenceId));
+    const parsed = row ? Number(row.value.data) : 0;
+    // A malformed watermark fails safe: re-drain from zero, which the drain
+    // contract makes idempotent (units are keyed by causal_seq + intent hash).
+    watermark = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+    watermarkVersion = row?.version ?? 0;
+    hydrated = true;
+  };
+
   let hydrateInFlight: Promise<void> | null = null;
   const hydrate = async (): Promise<void> => {
     if (hydrated) return;
     if (hydrateInFlight !== null) return hydrateInFlight;
     hydrateInFlight = (async () => {
-      const row = await options.store.readAggregate(drainWatermarkKey(options.storeId, options.fenceId));
-      const parsed = row ? Number(row.value.data) : 0;
-      // A malformed watermark fails safe: re-drain from zero, which the drain
-      // contract makes idempotent (units are keyed by causal_seq + intent hash).
-      watermark = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-      watermarkVersion = row?.version ?? 0;
+      await rehydrateWatermark();
       pending = [...await options.store.readOutboxUnits(watermark)].sort((a, b) => a.causalSeq - b.causalSeq);
-      hydrated = true;
     })();
     try {
       await hydrateInFlight;
