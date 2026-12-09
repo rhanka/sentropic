@@ -54,10 +54,12 @@ Implement lot RM-C of the Remote plan: the `@sentropic/cluster-mesh/trunk` wire 
   - [x] Read the frozen spec §5.5, §6 (WET-2.2 wire clauses), §7, §10.2 RM-0/RM-C rows and the realization-increments table.
   - [x] Baseline `make test-cluster-mesh SCOPE=tests/remote ENV=test-remote` green (123 tests).
 - [ ] **Lot 1 — RM-C increments (each RED first: write the named test, run it, see it fail for the expected reason, implement, rerun green, commit separately)**
-  - [ ] Increment 1 — codec: `tests/remote/trunk-codec.spec.ts` (max-size, byte-escaped and truncated binary frames; deterministic 64-UTF-8-byte / 64-JCS-escaped-byte truncation of `name` and `workspaceLabel`)
+  - [x] Increment 1 — codec: `tests/remote/trunk-codec.spec.ts` (max-size, byte-escaped and truncated binary frames; deterministic 64-UTF-8-byte / 64-JCS-escaped-byte truncation of `name` and `workspaceLabel`)
     - [x] RED: missing trunk wire module refuses nothing (module not found).
     - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/trunk-codec.spec.ts ENV=test-remote`.
-  - [ ] Increment 2 — record schemas §7.2 field-for-field (closed schemas, unknown fields refused) + `./trunk` subpath export with packaging test
+  - [x] Increment 2 — record schemas §7.2 field-for-field (closed schemas, unknown fields refused) + `./trunk` subpath export with packaging test
+    - [x] RED: `tests/remote/trunk-records.spec.ts` (module not found) and `tests/remote/trunk-export.spec.ts` (missing `./trunk` exports entry, missing `src/trunk/index.ts`).
+    - [x] Green: `make test-cluster-mesh SCOPE=tests/remote/trunk ENV=test-remote` (22 tests, incl. codec) and `SCOPE=tests/packaging` (92 passed) after the package.json export landed.
   - [ ] Increment 3 — catalogue: `tests/remote/catalogue.spec.ts` (§7.7 JCS corpus, 513-row frontier, cat.snapshot.part/end/delta with catSeq and nodeId)
   - [ ] Increment 4 — credit: `tests/remote/credit.spec.ts` extension (two-node A→B zero-credit, next-ordinal, reconnect corpus)
   - [ ] Increment 5 — handshake and ports: `tests/remote/state-sync.spec.ts` (clause 17 signed binding, bounded `ready`, partial and maximum state images)
