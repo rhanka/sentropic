@@ -19,14 +19,16 @@ import type { SessionContextBindingV1 } from '@sentropic/mcp-platform/memory';
 import { canonicalizeMemoryJcs } from '../src/engram-memory/codec.js';
 import { h2aNhiSpiffeId, type H2ANhiTrustBundleV1 } from '../src/nhi.js';
 import {
-  createInMemoryH2AMandateTrustRoot, H2A_MANDATE_META_KEY, verifyH2AMandateCarrier,
+  createInMemoryH2AMandateTrustRoot, H2A_MANDATE_HEADER, H2A_MANDATE_META_KEY, verifyH2AMandateCarrier,
 } from '../src/runtime/h2a-mandate-verifier.js';
 import {
-  buildSessionContextBinding, H2A_SESSION_META_KEY, readSessionCallerFromJournalEnvelope,
-  readSessionCallerFromMcpMeta, type SessionBindingInputV1, type SessionCallerRefV1,
+  buildSessionContextBinding, H2A_SESSION_META_KEY, mcpMandateVerificationState,
+  readSessionCallerFromJournalEnvelope, readSessionCallerFromMcpMeta, readSessionMandateHeader,
+  type SessionBindingInputV1, type SessionCallerRefV1, type SessionMandateHeaderV1,
 } from '../src/memory/session-binding.js';
 import {
-  registerEngramMemoryTools, type EngramMemoryBuiltin, type EngramMemoryTransportDefinition,
+  registerEngramMemoryTools, type EngramMemoryBuiltin, type EngramMemorySessionOwnershipCheckV1,
+  type EngramMemoryTransportDefinition,
 } from '../src/integrations/mcp/memory.js';
 import { createModuleRegistry } from '../src/modules/registry.js';
 
@@ -57,13 +59,15 @@ const key = (instance: string) => {
 
 /** A signed mandate carrier, built as the V-mandate builder makes one: the JCS
  * bytes of the envelope without `signatures`, Ed25519 from documented test seeds. */
-const mandateCarrier = (name: string, rights: readonly string[], expiresAt = '2099-01-01T00:00:00.000Z') => {
+const mandateCarrier = (
+  name: string, rights: readonly string[], expiresAt = '2099-01-01T00:00:00.000Z', scope = 'workspace:v-session',
+) => {
   const view = {
     protocol: 'sentropic.h2a', version: '0.1', id: `envelope:${name}`, type: 'event',
-    actor: { instance: 'sj7c:principal', role: 'PRINCIPAL', scope: 'workspace:v-session' }, artifactKind: 'MANDATE',
+    actor: { instance: 'sj7c:principal', role: 'PRINCIPAL', scope }, artifactKind: 'MANDATE',
     body: {
       kind: 'MANDATE', id: `mandate:${name}`, instance: 'sj7c:agent', role: 'AGENTS',
-      scope: 'workspace:v-session', rights, expiresAt,
+      scope, rights, expiresAt,
     },
     createdAt: CREATED_AT,
   };
@@ -163,6 +167,19 @@ describe('session binding at the hop', () => {
     } as SessionBindingInputV1)).toBeUndefined();
   });
 
+  it('N3: a verified mandate scoped to another workspace grants nothing in this workspace: no binding', async () => {
+    const vector = await loadVector();
+    // The mandate verifies, carries the right and names a workspace that is not
+    // the one the caller's membership resolved to: the caller is not the
+    // mandate's audience here, so it grants neither role nor digest (N3).
+    const foreign = await verify(mandateCarrier('foreign-scope', ['memory:context:assemble'], undefined, 'workspace:elsewhere'));
+    if (!foreign.ok) throw new Error('expected the foreign-scope mandate to verify');
+    expect(buildSessionContextBinding({
+      call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY,
+      mandateVerification: { state: 'verified', verification: foreign },
+    })).toBeUndefined();
+  });
+
   // PD-21 (plan10:369): t4 needs a record, in cluster-mesh, of which caller noted a
   // session, and SJ:246 excludes the engram journal as its source. That record is
   // the neutral session-db of row 27b (#1174): the storage module id exists with no
@@ -172,6 +189,17 @@ describe('session binding at the hop', () => {
   // already wired in the transport (assertSessionOwnership below), and no store
   // is invented here.
   it.todo('t4: a session noted by another caller gives no binding');
+
+  // B1: the journal HTTP integration gate. The `journal` call shape of the
+  // builder and `readSessionCallerFromJournalEnvelope` exist for the engram
+  // journal HTTP handler whose envelope members (S1:330, S1:333) land with the
+  // engram journal API row. That handler is the one production caller of the
+  // journal shape; it does not exist at this base, and no production code may
+  // wire a journal binding before that row lands. This case blocks the
+  // journal-integration claim of this row: it flips from todo exactly when
+  // that row wires the handler through this builder, with the same ownership
+  // activation and row 20 verification as the MCP hop below.
+  it.todo('t7: the journal HTTP handler builds its binding through this builder (S1:330, S1:333)');
 
   it('t5: the worktree and the session come from the session carrier or from the envelope, and a tool argument that names them is ignored', async () => {
     // The golden vector: the committed bytes are the canonical JCS form of the one
@@ -251,6 +279,65 @@ describe('session binding at the hop', () => {
     expect('content_policy_digest' in onMcp).toBe(false);
   });
 
+  it('N2: the HTTP mandate header keeps presence apart from its value: valid, malformed, conflicting and undecodable carriers', async () => {
+    const vector = await loadVector();
+    const carrier = mandateCarrier('header', ['memory:context:assemble']);
+    // The HTTP carrier is the base64url of the JCS bytes of the `_meta` value.
+    const wire = Buffer.from(canonicalizeMemoryJcs(carrier), 'utf8').toString('base64url');
+    // The exact composition the hop performs: the transport reads the raw
+    // headers, the state computation consumes presence and value, the builder
+    // consumes the state.
+    const state = (header: SessionMandateHeaderV1 | undefined, meta?: unknown) =>
+      mcpMandateVerificationState({
+        ...(meta === undefined ? {} : { meta }), header, trustRoot: trustRoot(), now: NOW,
+      });
+    // No headers ride the call, or the record names no mandate header: the
+    // confirmed absence of the HTTP carrier.
+    expect(readSessionMandateHeader(undefined)).toEqual({ present: false });
+    expect(readSessionMandateHeader({ 'x-mcp-client-id': 'codex' })).toEqual({ present: false });
+    expect(await state(undefined)).toEqual({ state: 'absent' });
+    // A valid carrier, in both representations the hop decodes.
+    for (const headers of [new Headers({ [H2A_MANDATE_HEADER]: wire }), { [H2A_MANDATE_HEADER]: wire }]) {
+      const header = readSessionMandateHeader(headers);
+      expect(header).toEqual({ present: true, value: wire });
+      const verified = await state(header);
+      if (verified.state !== 'verified' || !verified.verification.ok) {
+        throw new Error(`expected the header carrier to verify, got ${verified.state}`);
+      }
+      expect(binding({
+        call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification: verified,
+      })).toMatchObject({ role_ref: 'AGENTS', mandate_digest: carrier.envelopeDigest });
+    }
+    // A malformed value is a refusal, never an absence.
+    expect((await state(readSessionMandateHeader(new Headers({ [H2A_MANDATE_HEADER]: 'not-base64url!' })))).state)
+      .toBe('refused');
+    // A header present in a representation the hop does not decode — an SDK
+    // array of repeated values, a null — stays PRESENT and fails closed (N2):
+    // never a confirmed absence that would attach the unassigned binding.
+    for (const headers of [{ [H2A_MANDATE_HEADER]: [wire] }, { [H2A_MANDATE_HEADER]: null }]) {
+      const header = readSessionMandateHeader(headers);
+      expect(header).toEqual({ present: true });
+      const refused = await state(header);
+      expect(refused.state).toBe('refused');
+      if (refused.state === 'refused') {
+        expect(refused.verification.ok).toBe(false);
+        expect(refused.verification.code).toBe('INVALID_CARRIER');
+      }
+      expect(buildSessionContextBinding({
+        call: mcpCall({ [H2A_SESSION_META_KEY]: vector }), identity: IDENTITY, mandateVerification: refused,
+      })).toBeUndefined();
+    }
+    // Conflicting carriers: the header and `_meta` name different mandates.
+    const other = mandateCarrier('other', ['memory:context:assemble']);
+    const conflict = await state(readSessionMandateHeader(new Headers({ [H2A_MANDATE_HEADER]: wire })),
+      { [H2A_MANDATE_META_KEY]: other });
+    expect(conflict.state).toBe('refused');
+    expect(buildSessionContextBinding({
+      call: mcpCall({ [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: other }), identity: IDENTITY,
+      mandateVerification: conflict,
+    })).toBeUndefined();
+  });
+
   it('m1: malformed carriers and a missing identity fail closed: no carrier, no binding', async () => {
     const vector = await loadVector();
     // The MCP carrier is a closed record with exactly the two fields (SJ:874):
@@ -306,7 +393,7 @@ const TRANSPORT_LIMITS = {
 const TRANSPORT_DIGEST = `sha256:${'a'.repeat(64)}` as const;
 /** The host context the resolver returns: the A03 binding carries the authoritative
  * membership identity (tenant, workspace) the hop reads, never a request value. */
-const hopContext = (wireProfile?: string): StpConnectorContext => ({
+const hopContext = (wireProfile?: string, preAttachedSessionBinding?: SessionContextBindingV1): StpConnectorContext => ({
   requestId: 'request-sj7c', correlationId: 'correlation-sj7c', auditId: 'audit-sj7c',
   principal: {
     sub: 'user-sj7c', claims: { sub: 'user-sj7c', tid: 'tenant:v-session' },
@@ -333,6 +420,7 @@ const hopContext = (wireProfile?: string): StpConnectorContext => ({
       audit_id: 'audit-sj7c', correlation_ref: 'correlation-sj7c', deadline_at: '2026-12-02T00:00:30.000Z',
       cancellation_ref: 'cancellation-sj7c', issued_at: NOW, channel_binding: 'in_process_verified',
       transport_scopes: ['mcp:tools:invoke'], neutral_credential: 'credential-sj7c',
+      ...(preAttachedSessionBinding === undefined ? {} : { session_binding: preAttachedSessionBinding }),
     },
   },
 });
@@ -340,8 +428,9 @@ const hopContext = (wireProfile?: string): StpConnectorContext => ({
 const hopDefinition = (
   activation?: EngramMemoryTransportDefinition['sessionBinding'],
   wireProfile: string = MEMORY_WIRE_PROFILE_ID_V2,
+  preAttachedSessionBinding?: SessionContextBindingV1,
 ): EngramMemoryTransportDefinition => ({
-  resolveContext: async () => hopContext(wireProfile),
+  resolveContext: async () => hopContext(wireProfile, preAttachedSessionBinding),
   limits: TRANSPORT_LIMITS,
   formatFailure: () => ({ isError: true, content: [{ type: 'text', text: 'Memory tool invocation refused' }] }),
   ...(activation === undefined ? {} : { sessionBinding: activation }),
@@ -487,5 +576,66 @@ describe('session binding at the transport: the hop wires the builder into the m
     const bare = await hopTransport(hopDefinition({ assertSessionOwnership: async () => true }), { meta: {} });
     expect(sessionBinding(bare.captured)).toBeUndefined();
     expect(bare.result.isError).not.toBe(true);
+  });
+
+  it('N1: a refusal guarantees that no session binding exists: a pre-attached binding never survives it, and success replaces it', async () => {
+    const vector = await loadVector();
+    // A binding that arrived pre-attached on the host context: whatever put it
+    // there, no refusal at this boundary may propagate it (N1).
+    const preAttached: SessionContextBindingV1 = {
+      tenant_id: 'tenant:v-session', workspace_id: 'workspace:v-session',
+      derived_worktree_id: `wt:${'9'.repeat(64)}`, session_pseudo_id: 'session:pre-attached',
+      reader_is_local: true, reader_content_authorized: true,
+    };
+    const refused = async (
+      definition: EngramMemoryTransportDefinition,
+      call: { readonly args?: Record<string, unknown>; readonly meta?: Record<string, unknown> },
+    ): Promise<StpConnectorContext> => (await hopTransport(definition, call)).captured[0]!;
+    const noSessionBinding = (ctx: StpConnectorContext): void => {
+      expect('session_binding' in ctx.memory!.binding).toBe(false);
+    };
+    // An ownership refusal, a refused (expired) mandate, a carrier nobody can
+    // verify, no carrier at all, and a non-v2 wire profile: every refusal.
+    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => false }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } }));
+    noSessionBinding(await refused(hopDefinition({ mandateTrustRoot: trustRoot(), assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: mandateCarrier('n1-expired', ['memory:context:assemble'], '2026-01-01T00:00:00.000Z') } }));
+    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector, [H2A_MANDATE_META_KEY]: mandateCarrier('n1-unverified', ['memory:context:assemble']) } }));
+    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: {} }));
+    noSessionBinding(await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } }));
+    // Success attaches the freshly built binding, never the pre-attached value.
+    const replaced = await refused(hopDefinition({ assertSessionOwnership: async () => true }, MEMORY_WIRE_PROFILE_ID_V2, preAttached), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(replaced.memory!.binding.session_binding).toEqual({
+      tenant_id: 'tenant:v-session', workspace_id: 'workspace:v-session',
+      derived_worktree_id: vector.derivedWorktreeId, session_pseudo_id: vector.sessionPseudoId,
+      reader_is_local: false, reader_content_authorized: false,
+    });
+  });
+
+  it('N3: the ownership check is bound to the authenticated caller: it receives the session, the principal and the membership identity, and a caller it does not admit attaches nothing', async () => {
+    const vector = await loadVector();
+    const seen: EngramMemorySessionOwnershipCheckV1[] = [];
+    // The check decides from what it receives about the caller this hop
+    // verified: nothing reaches it by closure (N3).
+    const admitted = await hopTransport(hopDefinition({
+      assertSessionOwnership: async (check) => {
+        seen.push(check);
+        return check.session.sessionPseudoId === vector.sessionPseudoId
+          && check.principalRef === 'user-sj7c'
+          && check.identity.tenantId === 'tenant:v-session'
+          && check.identity.workspaceId === 'workspace:v-session';
+      },
+    }), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(seen).toEqual([{
+      session: { sessionPseudoId: vector.sessionPseudoId, derivedWorktreeId: vector.derivedWorktreeId },
+      principalRef: 'user-sj7c',
+      identity: { tenantId: 'tenant:v-session', workspaceId: 'workspace:v-session' },
+    }]);
+    expect(admitted.captured[0]!.memory!.binding.session_binding?.session_pseudo_id).toBe(vector.sessionPseudoId);
+    // The same seam admitting only another principal: the decision is about
+    // the caller, and a caller it does not admit attaches nothing.
+    const foreign = await hopTransport(hopDefinition({
+      assertSessionOwnership: async (check) => check.principalRef === 'user:elsewhere',
+    }), { meta: { [H2A_SESSION_META_KEY]: vector } });
+    expect(foreign.result.isError).not.toBe(true);
+    expect(foreign.captured[0]!.memory!.binding.session_binding).toBeUndefined();
   });
 });
