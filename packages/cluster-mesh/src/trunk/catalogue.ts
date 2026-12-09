@@ -1,0 +1,306 @@
+// Trunk protocol v1 catalogue wire (SPEC_EVOL_REMOTE_FASTLANE.md §7.2, §7.7
+// Suites 2–4). The sender projects the first 512 eligible rows in ascending
+// ASCII sid order, audits omitted rows as truncatedRows, pages snapshots
+// into cat.snapshot.part records plus one cat.snapshot.end with catSeq and
+// nodeId, and splits steady-state deltas of up to 16 entries per record.
+// The 256 KiB logical snapshot cap counts the encoded JCS bytes of every
+// part and the end record; receiver staging refuses bad order, counts,
+// interleaving, trunk node mismatch and budget breaches while retaining the
+// last fully applied slice.
+import { jcsCanonicalize } from '../sessions/relay-wire.js';
+import { sanitizeTrunkLabel } from './labels.js';
+import { validateTrunkRecord } from './records.js';
+
+export interface TrunkCatalogueSourceRow {
+  sid: string;
+  name: string;
+  workspaceLabel: string;
+  cliHost: string;
+  workStatus: string;
+  terminalHost: string;
+  startedAt: string;
+  instanceId?: string;
+  instanceStatus?: 'live' | 'revoked';
+}
+
+export interface TrunkCatalogueSlice {
+  snapId: string;
+  rows: TrunkCatalogueSourceRow[];
+  truncatedRows: number;
+}
+
+export interface TrunkCatalogueProjection {
+  visible: TrunkCatalogueSourceRow[];
+  truncatedRows: number;
+}
+
+export const TRUNK_CAT_MAX_ROWS = 512;
+export const TRUNK_CAT_ROWS_PER_PART = 16;
+// §7.2: the logical per-node cat.snapshot ceiling — the complete encoded JCS
+// bytes of every part and the end record for one (nodeId, snapId).
+export const TRUNK_SNAPSHOT_MAX_JCS_BYTES = 262144;
+
+const encoder = new TextEncoder();
+
+const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(value)).length;
+
+const bySid = (a: { sid: string }, b: { sid: string }): number => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0);
+
+const sanitizeRow = (row: TrunkCatalogueSourceRow): TrunkCatalogueSourceRow => ({
+  ...row,
+  name: sanitizeTrunkLabel(row.name),
+  workspaceLabel: sanitizeTrunkLabel(row.workspaceLabel),
+});
+
+// §7.2: for each authenticated attachment the sender projects the first 512
+// eligible rows in ascending ASCII byte order of sid and counts omitted rows
+// as truncatedRows.
+export function projectTrunkCatalogue(sourceRows: TrunkCatalogueSourceRow[]): TrunkCatalogueProjection {
+  const sorted = sourceRows.map(sanitizeRow).sort(bySid);
+  const visible = sorted.slice(0, TRUNK_CAT_MAX_ROWS);
+  return { visible, truncatedRows: Math.max(0, sorted.length - visible.length) };
+}
+
+export type TrunkCatalogueChangePlan =
+  | { kind: 'snapshot' }
+  | { kind: 'delta'; upserts: TrunkCatalogueSourceRow[]; removes: string[] };
+
+// §7.2: one atomic replacement snapshot if the omission count changes or a
+// change at the cap shifts the membership of a truncated slice; otherwise a
+// bounded steady-state delta of upserts and removes.
+export function trunkCatalogueChangePlan(
+  previous: TrunkCatalogueProjection,
+  next: TrunkCatalogueProjection,
+): TrunkCatalogueChangePlan {
+  if (previous.truncatedRows !== next.truncatedRows) return { kind: 'snapshot' };
+  const prevSids = new Set(previous.visible.map((row) => row.sid));
+  const nextSids = new Set(next.visible.map((row) => row.sid));
+  const membershipShifted = [...prevSids].some((sid) => !nextSids.has(sid)) || [...nextSids].some((sid) => !prevSids.has(sid));
+  if (previous.truncatedRows > 0 && membershipShifted) return { kind: 'snapshot' };
+  const prevBySid = new Map(previous.visible.map((row) => [row.sid, jcsCanonicalize(row)]));
+  const upserts = next.visible.filter((row) => prevBySid.get(row.sid) !== jcsCanonicalize(row));
+  const removes = previous.visible.filter((row) => !nextSids.has(row.sid)).map((row) => row.sid);
+  return { kind: 'delta', upserts, removes };
+}
+
+export interface TrunkCatalogueBuildInput {
+  nodeId: string;
+  snapId: string;
+  rows: TrunkCatalogueSourceRow[];
+  catSeq: number;
+  s: number;
+}
+
+export type TrunkCatalogueSnapshotBuild =
+  | { ok: true; records: Record<string, unknown>[]; truncatedRows: number }
+  | { ok: false; code: 'catalogue-too-large' };
+
+// Pages one logical snapshot into ordered cat.snapshot.part records and one
+// cat.snapshot.end; catSeq and s advance by exactly one per record. Empty
+// slices use only the end record. The logical 256 KiB cap is enforced over
+// every part plus the end before any part is sent (§7.2).
+export function buildTrunkCatalogueSnapshot(input: TrunkCatalogueBuildInput): TrunkCatalogueSnapshotBuild {
+  const projection = projectTrunkCatalogue(input.rows);
+  const records: Record<string, unknown>[] = [];
+  const pageCount = Math.ceil(projection.visible.length / TRUNK_CAT_ROWS_PER_PART);
+  for (let part = 0; part < pageCount; part += 1) {
+    const rows = projection.visible.slice(part * TRUNK_CAT_ROWS_PER_PART, (part + 1) * TRUNK_CAT_ROWS_PER_PART);
+    records.push({
+      v: 1,
+      t: 'cat.snapshot.part',
+      ch: 1,
+      s: input.s + part,
+      catSeq: input.catSeq + part,
+      nodeId: input.nodeId,
+      snapId: input.snapId,
+      part,
+      rows,
+    });
+  }
+  const parts = records.length;
+  const end: Record<string, unknown> = {
+    v: 1,
+    t: 'cat.snapshot.end',
+    ch: 1,
+    s: input.s + parts,
+    catSeq: input.catSeq + parts,
+    nodeId: input.nodeId,
+    snapId: input.snapId,
+    partCount: parts,
+    totalRows: projection.visible.length,
+    truncatedRows: projection.truncatedRows,
+  };
+  records.push(end);
+  const totalBytes = records.reduce((sum, record) => sum + jcsBytes(record), 0);
+  if (totalBytes > TRUNK_SNAPSHOT_MAX_JCS_BYTES) {
+    return { ok: false, code: 'catalogue-too-large' };
+  }
+  return { ok: true, records, truncatedRows: projection.truncatedRows };
+}
+
+export interface TrunkCatalogueDeltaInput {
+  nodeId: string;
+  upserts: TrunkCatalogueSourceRow[];
+  removes: string[];
+  catSeq: number;
+  s: number;
+}
+
+export interface TrunkCatalogueDeltaBuild {
+  records: Record<string, unknown>[];
+}
+
+// Builds steady-state delta records, splitting more than 16 entries over
+// consecutive cat.delta records with upserts before removes, order
+// preserved (§7.2).
+export function buildTrunkCatalogueDeltas(input: TrunkCatalogueDeltaInput): TrunkCatalogueDeltaBuild {
+  const entries: (TrunkCatalogueSourceRow | string)[] = [
+    ...input.upserts.map(sanitizeRow),
+    ...input.removes,
+  ];
+  const records: Record<string, unknown>[] = [];
+  for (let index = 0; index < entries.length || records.length === 0; index += TRUNK_CAT_ROWS_PER_PART) {
+    const chunk = entries.slice(index, index + TRUNK_CAT_ROWS_PER_PART);
+    if (chunk.length === 0 && records.length > 0) break;
+    records.push({
+      v: 1,
+      t: 'cat.delta',
+      ch: 1,
+      s: input.s + records.length,
+      catSeq: input.catSeq + records.length,
+      nodeId: input.nodeId,
+      upserts: chunk.filter((entry) => typeof entry !== 'string'),
+      removes: chunk.filter((entry): entry is string => typeof entry === 'string'),
+    });
+  }
+  return { records };
+}
+
+// Accumulator for the logical snapshot byte budget: the complete encoded
+// JCS bytes of every part and the end record for one (nodeId, snapId),
+// checked before staging and again at end (§7.2). Valid record shapes top
+// out below the boundary, so the guard is exercised independently with
+// byte fixtures (§7.7 Suite 2).
+export class TrunkSnapshotBudget {
+  private total = 0;
+
+  add(value: unknown): boolean {
+    const bytes = jcsBytes(value);
+    if (this.total + bytes > TRUNK_SNAPSHOT_MAX_JCS_BYTES) return false;
+    this.total += bytes;
+    return true;
+  }
+
+  get bytes(): number {
+    return this.total;
+  }
+}
+
+export interface TrunkCatalogueStagingOptions {
+  nodeId?: string;
+  snapshotMaxJcsBytes?: number;
+}
+
+export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
+
+interface OpenSnapshot {
+  snapId: string;
+  parts: TrunkCatalogueSourceRow[][];
+  rows: number;
+  bytes: number;
+}
+
+export interface TrunkCatalogueStaging {
+  stage(record: Record<string, unknown>): TrunkCatalogueStagingResult;
+  slice(nodeId: string): TrunkCatalogueSlice | null;
+}
+
+// Receiver-side catalogue staging: at most one open snapshot per node,
+// contiguous zero-based part indexes, catSeq advancing by exactly one over
+// all channel-1 records, cumulative byte budget checked before staging and
+// again at end, and count checks on the end record. A breach or refusal
+// discards staging and preserves the last fully applied slice.
+export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOptions = {}): TrunkCatalogueStaging {
+  const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
+  let lastCatSeq: number | null = null;
+  const open = new Map<string, OpenSnapshot>();
+  const slices = new Map<string, TrunkCatalogueSlice>();
+
+  const catSeqContinues = (catSeq: number): boolean => lastCatSeq === null || catSeq === lastCatSeq + 1;
+
+  const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
+    const schema = validateTrunkRecord(record);
+    if (!schema.ok) return { ok: false, code: 'catalogue-invalid-record' };
+    if (
+      record.t !== 'cat.snapshot.part' &&
+      record.t !== 'cat.snapshot.end' &&
+      record.t !== 'cat.delta'
+    ) {
+      return { ok: false, code: 'catalogue-unknown-record' };
+    }
+    if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
+      return { ok: false, code: 'catalogue-node-mismatch' };
+    }
+    const nodeId = record.nodeId as string;
+    if (record.t === 'cat.snapshot.part') {
+      const snapId = record.snapId as string;
+      const current = open.get(nodeId);
+      if (current && current.snapId !== snapId) return { ok: false, code: 'catalogue-interleaved' };
+      const expectedPart = current ? current.parts.length : 0;
+      const part = record.part as number;
+      if (part < expectedPart) return { ok: false, code: 'catalogue-duplicate-part' };
+      if (part > expectedPart) return { ok: false, code: 'catalogue-skipped-part' };
+      if (!catSeqContinues(record.catSeq as number)) return { ok: false, code: 'catalogue-cat-seq' };
+      const bytes = jcsBytes(record);
+      if ((current?.bytes ?? 0) + bytes > maxBytes) {
+        if (current) open.delete(nodeId);
+        return { ok: false, code: 'catalogue-too-large' };
+      }
+      const rows = record.rows as TrunkCatalogueSourceRow[];
+      const staging = current ?? { snapId, parts: [], rows: 0, bytes: 0 };
+      staging.parts.push(rows);
+      staging.rows += rows.length;
+      staging.bytes += bytes;
+      open.set(nodeId, staging);
+      lastCatSeq = record.catSeq as number;
+      return { ok: true };
+    }
+    if (record.t === 'cat.snapshot.end') {
+      const current = open.get(nodeId);
+      if (!current) return { ok: false, code: 'catalogue-unknown-snapshot' };
+      if (current.snapId !== (record.snapId as string)) return { ok: false, code: 'catalogue-interleaved' };
+      if (!catSeqContinues(record.catSeq as number)) return { ok: false, code: 'catalogue-cat-seq' };
+      if ((record.partCount as number) !== current.parts.length || (record.totalRows as number) !== current.rows) {
+        return { ok: false, code: 'catalogue-end-count-mismatch' };
+      }
+      const bytes = jcsBytes(record);
+      if (current.bytes + bytes > maxBytes) {
+        open.delete(nodeId);
+        return { ok: false, code: 'catalogue-too-large' };
+      }
+      slices.set(nodeId, {
+        snapId: current.snapId,
+        rows: current.parts.flat(),
+        truncatedRows: record.truncatedRows as number,
+      });
+      open.delete(nodeId);
+      lastCatSeq = record.catSeq as number;
+      return { ok: true };
+    }
+    // cat.delta
+    if (!catSeqContinues(record.catSeq as number)) return { ok: false, code: 'catalogue-cat-seq' };
+    const slice = slices.get(nodeId);
+    if (!slice) return { ok: false, code: 'catalogue-unknown-slice' };
+    const bySidMap = new Map(slice.rows.map((row) => [row.sid, row]));
+    for (const upsert of record.upserts as TrunkCatalogueSourceRow[]) bySidMap.set(upsert.sid, upsert);
+    for (const sid of record.removes as string[]) bySidMap.delete(sid);
+    slice.rows = [...bySidMap.values()].sort(bySid);
+    lastCatSeq = record.catSeq as number;
+    return { ok: true };
+  };
+
+  return {
+    stage,
+    slice: (nodeId: string) => slices.get(nodeId) ?? null,
+  };
+}
