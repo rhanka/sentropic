@@ -47,6 +47,56 @@ export interface TrunkCreditLane {
   reconnect(linkGeneration: number): void;
 }
 
+const DELTA_MAX_ENTRIES = 16;
+
+interface QueuedRecord {
+  nodeId: string;
+  record: Record<string, unknown>;
+}
+
+// §7.4 rule 2(b): while out of credit the lane coalesces the latest bounded
+// projection — queued deltas merge at projection level (a later upsert wins
+// per sid, a later remove drops the upsert, a later upsert cancels an
+// earlier remove), never by replacing a queued diff, whose upserts/removes
+// the receiver would otherwise lose.
+const mergeDeltaRecords = (
+  base: Record<string, unknown>,
+  next: Record<string, unknown>,
+): { upserts: Record<string, unknown>[]; removes: string[] } => {
+  const upserts = new Map<string, Record<string, unknown>>();
+  const removes = new Set<string>();
+  const apply = (delta: Record<string, unknown>): void => {
+    for (const row of delta.upserts as Record<string, unknown>[]) {
+      upserts.set(row.sid as string, row);
+      removes.delete(row.sid as string);
+    }
+    for (const sid of delta.removes as string[]) {
+      upserts.delete(sid);
+      removes.add(sid);
+    }
+  };
+  apply(base);
+  apply(next);
+  return { upserts: [...upserts.values()], removes: [...removes] };
+};
+
+const splitDeltaRecords = (
+  template: Record<string, unknown>,
+  merged: { upserts: Record<string, unknown>[]; removes: string[] },
+): Record<string, unknown>[] => {
+  const entries: (Record<string, unknown> | string)[] = [...merged.upserts, ...merged.removes];
+  const records: Record<string, unknown>[] = [];
+  for (let index = 0; index < entries.length; index += DELTA_MAX_ENTRIES) {
+    const chunk = entries.slice(index, index + DELTA_MAX_ENTRIES);
+    records.push({
+      ...template,
+      upserts: chunk.filter((entry) => typeof entry !== 'string'),
+      removes: chunk.filter((entry): entry is string => typeof entry === 'string'),
+    });
+  }
+  return records.length > 0 ? records : [{ ...template, upserts: [], removes: [] }];
+};
+
 const encoder = new TextEncoder();
 
 const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(value)).length;
@@ -71,22 +121,37 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   let window = createWindow(linkGeneration);
   let nextS = 0;
   let refusal: TrunkCreditLaneRefusal | null = null;
-  const queue: { nodeId: string; record: Record<string, unknown> }[] = [];
+  const queue: QueuedRecord[] = [];
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
       if (record.t === 'cat.delta') {
-        const index = queue.findIndex(
-          (entry) => entry.nodeId === nodeId && entry.record.t === 'cat.delta',
-        );
+        let index = -1;
+        for (let i = queue.length - 1; i >= 0; i -= 1) {
+          if (queue[i]!.nodeId === nodeId && queue[i]!.record.t === 'cat.delta') {
+            index = i;
+            break;
+          }
+        }
         if (index >= 0) {
-          queue[index] = { nodeId, record };
+          const merged = mergeDeltaRecords(queue[index]!.record, record);
+          const parts = splitDeltaRecords(queue[index]!.record, merged);
+          queue.splice(index, 1, ...parts.map((part) => ({ nodeId, record: part })));
           return;
         }
       }
-      if (record.t === 'cat.snapshot.part') {
+      if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end') {
+        // A replacement snapshot supersedes queued deltas and the queued
+        // parts/end of any superseded snapshot for this node; sending the
+        // abandoned parts later would interleave into the new staging.
         for (let i = queue.length - 1; i >= 0; i -= 1) {
-          if (queue[i]!.nodeId === nodeId && queue[i]!.record.t === 'cat.delta') {
+          const queued = queue[i]!;
+          if (queued.nodeId !== nodeId) continue;
+          if (
+            queued.record.t === 'cat.delta'
+            || ((queued.record.t === 'cat.snapshot.part' || queued.record.t === 'cat.snapshot.end')
+              && queued.record.snapId !== record.snapId)
+          ) {
             queue.splice(i, 1);
           }
         }
