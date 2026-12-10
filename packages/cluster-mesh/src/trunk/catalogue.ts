@@ -10,6 +10,8 @@
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
 import { validateTrunkRecord } from './records.js';
+import type { TrunkRecordBuild } from './lifecycle.js';
+import { takeTrunkS, type TrunkSInput } from './seq.js';
 
 export interface TrunkCatalogueSourceRow {
   sid: string;
@@ -93,7 +95,24 @@ export interface TrunkCatalogueBuildInput {
 
 export type TrunkCatalogueSnapshotBuild =
   | { ok: true; records: Record<string, unknown>[]; truncatedRows: number }
-  | { ok: false; code: 'catalogue-too-large' };
+  | { ok: false; code: 'catalogue-too-large'; err: Record<string, unknown> };
+
+// §7.2: a would-be snapshot still above the logical limit after sanitization
+// and projection sends err { ch: 1, code: catalogue-too-large,
+// retryable: false } before parts. The builder returns that record with the
+// refusal so the sender emits it instead of any part.
+export function buildTrunkCatalogueTooLargeErr(s: TrunkSInput, ch = 1): TrunkRecordBuild {
+  const record: Record<string, unknown> = {
+    v: 1,
+    t: 'err',
+    ch,
+    s: takeTrunkS(s),
+    code: 'catalogue-too-large',
+    retryable: false,
+  };
+  const check = validateTrunkRecord(record);
+  return check.ok ? { ok: true, record } : { ok: false, code: check.code };
+}
 
 // Pages one logical snapshot into ordered cat.snapshot.part records and one
 // cat.snapshot.end; catSeq and s advance by exactly one per record. Empty
@@ -133,7 +152,8 @@ export function buildTrunkCatalogueSnapshot(input: TrunkCatalogueBuildInput): Tr
   records.push(end);
   const totalBytes = records.reduce((sum, record) => sum + jcsBytes(record), 0);
   if (totalBytes > TRUNK_SNAPSHOT_MAX_JCS_BYTES) {
-    return { ok: false, code: 'catalogue-too-large' };
+    const err = buildTrunkCatalogueTooLargeErr(input.s);
+    return { ok: false, code: 'catalogue-too-large', err: err.ok ? err.record : { v: 1, t: 'err', ch: 1, s: input.s, code: 'catalogue-too-large', retryable: false } };
   }
   return { ok: true, records, truncatedRows: projection.truncatedRows };
 }
@@ -159,9 +179,8 @@ export function buildTrunkCatalogueDeltas(input: TrunkCatalogueDeltaInput): Trun
     ...input.removes,
   ];
   const records: Record<string, unknown>[] = [];
-  for (let index = 0; index < entries.length || records.length === 0; index += TRUNK_CAT_ROWS_PER_PART) {
+  for (let index = 0; index < entries.length; index += TRUNK_CAT_ROWS_PER_PART) {
     const chunk = entries.slice(index, index + TRUNK_CAT_ROWS_PER_PART);
-    if (chunk.length === 0 && records.length > 0) break;
     records.push({
       v: 1,
       t: 'cat.delta',
@@ -196,9 +215,17 @@ export class TrunkSnapshotBudget {
   }
 }
 
+export interface TrunkCatalogueTruncationAudit {
+  readonly nodeId: string;
+  readonly previous: number;
+  readonly truncatedRows: number;
+}
+
 export interface TrunkCatalogueStagingOptions {
   nodeId?: string;
   snapshotMaxJcsBytes?: number;
+  /** §7.2: changes in the omission count are audited (and exposed on the slice). */
+  onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
 }
 
 export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
@@ -305,11 +332,15 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       }
       const bytes = jcsBytes(record);
       if (current.bytes + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
+      const previousTruncated = slices.get(nodeId)?.truncatedRows ?? 0;
       slices.set(nodeId, {
         snapId: current.snapId,
         rows: flat,
         truncatedRows: record.truncatedRows as number,
       });
+      if ((record.truncatedRows as number) !== previousTruncated) {
+        options.onTruncatedRows?.({ nodeId, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+      }
       open.delete(nodeId);
       advance(record);
       return { ok: true };

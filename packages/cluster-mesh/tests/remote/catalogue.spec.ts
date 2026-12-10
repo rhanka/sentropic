@@ -14,6 +14,7 @@ import {
   TrunkSnapshotBudget,
   buildTrunkCatalogueDeltas,
   buildTrunkCatalogueSnapshot,
+  buildTrunkCatalogueTooLargeErr,
   createTrunkCatalogueStaging,
   projectTrunkCatalogue,
   trunkCatalogueChangePlan,
@@ -407,5 +408,31 @@ describe('trunk catalogue staging', () => {
       rows: [sourceRow('s-0', { name: 'n'.repeat(9000) })],
     };
     expect(stage(staging, oversize)).toMatchObject({ ok: false, code: 'catalogue-record-oversize' });
+  });
+
+  it('audits a change in the omission count exactly once per change', () => {
+    const audits: { nodeId: string; previous: number; truncatedRows: number }[] = [];
+    const staging = createTrunkCatalogueStaging({ onTruncatedRows: (event) => audits.push(event) });
+    const first = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(513), catSeq: 1, s: 0 });
+    if (!first.ok) throw new Error('expected build');
+    for (const record of first.records) expect(stage(staging, record).ok).toBe(true);
+    expect(audits).toEqual([{ nodeId: 'node-1', previous: 0, truncatedRows: 1 }]);
+    expect(staging.slice('node-1')?.truncatedRows).toBe(1);
+
+    const again = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-2', rows: rows(513), catSeq: 34, s: 33 });
+    if (!again.ok) throw new Error('expected build');
+    for (const record of again.records) expect(stage(staging, record).ok).toBe(true);
+    expect(audits).toHaveLength(1);
+  });
+
+  it('skips an empty change set instead of emitting an empty delta', () => {
+    expect(buildTrunkCatalogueDeltas({ nodeId: 'node-1', upserts: [], removes: [], catSeq: 1, s: 0 }).records).toEqual([]);
+  });
+
+  it('builds the mandatory catalogue-too-large err record', () => {
+    const err = buildTrunkCatalogueTooLargeErr(4);
+    if (!err.ok) throw new Error('expected err to build');
+    expect(err.record).toMatchObject({ v: 1, t: 'err', ch: 1, s: 4, code: 'catalogue-too-large', retryable: false });
+    expect(validateTrunkRecord(err.record)).toEqual({ ok: true });
   });
 });
