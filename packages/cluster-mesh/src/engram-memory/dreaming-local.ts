@@ -58,6 +58,11 @@ export interface DreamingLocalStore {
   readWatermark(scope: DreamingScopeV1, triggerKind: DreamingTriggerKindV1): Promise<DreamingWatermarkRowV1 | null>;
   advanceWatermark(scope: DreamingScopeV1, triggerKind: DreamingTriggerKindV1,
     cursors: { readonly deterministicThroughCursor?: string; readonly modelSynthesisThroughCursor?: string }): Promise<DreamingWatermarkRowV1>;
+  readShadowGateState(scope: DreamingScopeV1, lineage: string, targetDomain: string, cohortKey: string): Promise<DreamingShadowGateStateV1 | null>;
+  writeShadowGateState(scope: DreamingScopeV1,
+    state: { readonly lineage: string; readonly targetDomain: string; readonly cohortKey: string; readonly gateState: DreamingGateStateV1 }): Promise<DreamingShadowGateStateV1>;
+  putDreamingRecord(kind: DreamingRecordKindV1, id: string, value: Record<string, unknown>): Promise<void>;
+  readDreamingRecord(kind: DreamingRecordKindV1, id: string): Promise<Record<string, unknown> | null>;
 }
 export interface DreamingLocalStoreOptions {
   readonly kernel: SqliteKernel; readonly grant: ScopeGrant<unknown>;
@@ -119,5 +124,51 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     await options.outbox?.appendOutboxSegment({ kind: 'dreaming-watermark', triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model });
     return { ...scope, triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model };
   };
-  return Object.freeze({ scope, readWatermark, advanceWatermark });
+  const gateKey = (lineage: string, targetDomain: string, cohortKey: string): string => {
+    const key = JSON.stringify(['dreaming-shadow-gate-v1', lineage, targetDomain, cohortKey]);
+    if (!parseDreamingAggregateKey(key)) throw new StorageInvalidCommandError('unregistered dreaming shadow gate key');
+    return key;
+  };
+  const recordKey = (kind: DreamingRecordKindV1, id: string): string => {
+    const family = Object.entries(MEMORY_DREAMING_RECORD_KINDS).find(([, k]) => k === kind)?.[0];
+    if (!family || !id) throw new StorageInvalidCommandError(`unknown dreaming record kind: ${kind}`);
+    const key = JSON.stringify([family, id]);
+    if (!parseDreamingRecordKey(key)) throw new StorageInvalidCommandError(`malformed dreaming record key for kind: ${kind}`);
+    return key;
+  };
+  const readShadowGateState: DreamingLocalStore['readShadowGateState'] = async (candidate, lineage, targetDomain, cohortKey) => {
+    assertScope(candidate);
+    const value = await readAggregate(gateKey(lineage, targetDomain, cohortKey));
+    return value ? { ...scope, lineage, targetDomain, cohortKey, gateState: String(value['gate_state']) as DreamingGateStateV1 } : null;
+  };
+  const writeShadowGateState: DreamingLocalStore['writeShadowGateState'] = async (candidate, state) => {
+    assertScope(candidate);
+    if (!(MEMORY_LINEAGES as readonly string[]).includes(state.lineage)) throw new StorageInvalidCommandError(`unknown dreaming lineage: ${state.lineage}`);
+    if (!GATE_STATES.includes(state.gateState)) throw new StorageInvalidCommandError(`unknown dreaming gate state: ${state.gateState}`);
+    await writeAggregate(gateKey(state.lineage, state.targetDomain, state.cohortKey), { gate_state: state.gateState });
+    return { ...scope, ...state };
+  };
+  const putDreamingRecord: DreamingLocalStore['putDreamingRecord'] = async (kind, id, value) => {
+    const key = recordKey(kind, id);
+    const data = canonicalizeMemoryJcs(value);
+    const contentHash = sha256Hex(data);
+    await bound.transact({}, async (tx) => {
+      const existing = await tx.readRecord(key);
+      if (existing) {
+        if (existing.bytes.data === data && existing.contentHash === contentHash) return;
+        if (decodeValue(existing.bytes)['trackControlled'] === true) {
+          throw new DreamingLocalRefusalError('TRACK_CONTROLLED_IMMUTABLE', 'track-controlled dreaming record is immutable (Point 6A)');
+        }
+        throw new StorageInvalidCommandError('dreaming record representations are immutable');
+      }
+      const unit = emptyUnit({ records: [{ key, bytes: { format: 'utf8', data }, contentHash }] });
+      await validateMemoryEffects(unit);
+      await tx.apply(unit);
+    });
+  };
+  const readDreamingRecord: DreamingLocalStore['readDreamingRecord'] = async (kind, id) => {
+    const found = await bound.readRecord(recordKey(kind, id));
+    return found ? decodeValue(found.bytes) : null;
+  };
+  return Object.freeze({ scope, readWatermark, advanceWatermark, readShadowGateState, writeShadowGateState, putDreamingRecord, readDreamingRecord });
 };
