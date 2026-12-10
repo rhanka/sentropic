@@ -188,6 +188,11 @@ const partsFor = (count: number, perPart: number): number => Math.ceil(count / p
 export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
   let pending: PendingImage | null = null;
   let applied: TrunkAppliedAuthority | null = null;
+  // Durable revision high-water mark: survives reset() so revision
+  // monotonicity holds across links, while syncGeneration is scoped to
+  // one connection generation and restarts at 1 on a new link (§7.2).
+  let revisionFloor: number | null = null;
+  let floorHash: string | null = null;
 
   const invalid = (): TrunkAuthorityStageResult => {
     pending = null; // fail closed: discard incomplete staging on failure
@@ -196,8 +201,10 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
 
   const stageBegin = (record: Record<string, unknown>): TrunkAuthorityStageResult => {
     const generation = record.syncGeneration as number;
+    // Generation monotonicity is scoped to this link: reset() clears the
+    // applied image, so generation 1 of a new link is accepted. Revision
+    // monotonicity is enforced at end against the durable floor.
     if (applied && generation <= applied.syncGeneration) return invalid();
-    if (applied && (record.stateRevision as number) < applied.stateRevision) return invalid();
     if (pending && generation <= pending.syncGeneration) return invalid();
     const revocationCount = record.revocationCount as number;
     const grantCount = record.grantCount as number;
@@ -270,13 +277,16 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
     }
     const imageSha256 = image.hash.digest('hex');
     if (record.imageSha256 !== imageSha256) return invalid();
+    if (revisionFloor !== null && image.stateRevision < revisionFloor) return invalid();
     if (
-      applied
-      && image.stateRevision === applied.stateRevision
-      && imageSha256 !== applied.imageSha256
+      revisionFloor !== null
+      && image.stateRevision === revisionFloor
+      && imageSha256 !== floorHash
     ) {
       return invalid(); // one durable revision must mean one image
     }
+    revisionFloor = image.stateRevision;
+    floorHash = imageSha256;
     applied = {
       syncGeneration: image.syncGeneration,
       stateRevision: image.stateRevision,
@@ -299,7 +309,7 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
       return invalid();
     },
     appliedRevision(): number | null {
-      return applied ? applied.stateRevision : null;
+      return revisionFloor;
     },
     activeGeneration(): number | null {
       return applied ? applied.syncGeneration : null;
@@ -315,7 +325,10 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
       return applied !== null && !applied.revocations.some((entry) => entry.instanceId === instanceId);
     },
     reset(): void {
+      // New link: the previous link grants no authority and its generation
+      // scope restarts at 1; the revision floor persists (§7.5).
       pending = null;
+      applied = null;
     },
   };
 }

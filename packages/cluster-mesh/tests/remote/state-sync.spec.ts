@@ -580,7 +580,8 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     for (const record of first.records) expect(staging.stage(record).ok).toBe(true);
     expect(staging.activeGeneration()).toBe(1);
 
-    // Stale revision during refresh: an older image is refused.
+    // Stale revision during refresh: an older image is refused at its end
+    // (revision monotonicity is checked against the durable floor there).
     const stale = buildTrunkAuthorityImage({
       syncGeneration: 2,
       stateRevision: 8,
@@ -588,7 +589,8 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
       grants: [],
     });
     if (!stale.ok) throw new Error('expected build');
-    expect(staging.stage(stale.records[0] as Record<string, unknown>)).toEqual({
+    for (const record of stale.records.slice(0, -1)) expect(staging.stage(record).ok).toBe(true);
+    expect(staging.stage(stale.records[stale.records.length - 1] as Record<string, unknown>)).toEqual({
       ok: false,
       code: 'sync-state-invalid',
     });
@@ -629,6 +631,63 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     if (!independent.ok) throw new Error('expected build');
     for (const record of independent.records) expect(sibling.stage(record).ok).toBe(true);
     expect(sibling.appliedRevision()).toBe(1);
+    expect(staging.appliedRevision()).toBe(10);
+  });
+
+  it('accepts syncGeneration 1 again after reset on a new link while keeping revision monotonicity at end', () => {
+    const staging = createTrunkAuthorityStaging();
+    const first = buildTrunkAuthorityImage({
+      syncGeneration: 1,
+      stateRevision: 9,
+      revocations: [revocation(0)],
+      grants: [],
+    });
+    if (!first.ok) throw new Error('expected build');
+    for (const record of first.records) expect(staging.stage(record).ok).toBe(true);
+
+    // Reconnect: a new link starts again at syncGeneration 1 (§7.2). The
+    // retired link grants no authority until the fresh image applies.
+    staging.reset();
+    expect(staging.activeImage()).toBeNull();
+    expect(staging.instanceActAllowed('inst-9999')).toBe(false);
+    const fresh = buildTrunkAuthorityImage({
+      syncGeneration: 1,
+      stateRevision: 10,
+      revocations: [revocation(1)],
+      grants: [],
+    });
+    if (!fresh.ok) throw new Error('expected build');
+    for (const record of fresh.records) expect(staging.stage(record).ok).toBe(true);
+    expect(staging.appliedRevision()).toBe(10);
+    expect(staging.instanceActAllowed('inst-0001')).toBe(false);
+
+    // On the same link, a repeated generation is still refused.
+    const repeated = buildTrunkAuthorityImage({
+      syncGeneration: 1,
+      stateRevision: 11,
+      revocations: [],
+      grants: [],
+    });
+    if (!repeated.ok) throw new Error('expected build');
+    expect(staging.stage(repeated.records[0] as Record<string, unknown>)).toEqual({
+      ok: false,
+      code: 'sync-state-invalid',
+    });
+
+    // Revision monotonicity survives the reset and is enforced at end.
+    staging.reset();
+    const stale = buildTrunkAuthorityImage({
+      syncGeneration: 1,
+      stateRevision: 9,
+      revocations: [revocation(0)],
+      grants: [],
+    });
+    if (!stale.ok) throw new Error('expected build');
+    for (const record of stale.records.slice(0, -1)) expect(staging.stage(record).ok).toBe(true);
+    expect(staging.stage(stale.records[stale.records.length - 1] as Record<string, unknown>)).toEqual({
+      ok: false,
+      code: 'sync-state-invalid',
+    });
     expect(staging.appliedRevision()).toBe(10);
   });
 });
