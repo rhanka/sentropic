@@ -286,6 +286,41 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
     }
   });
 
+  it('refuses oversize bodies by declared length and while streaming', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const declared = await app.request('/enrolment/v1/refresh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '500000' },
+        body: JSON.stringify({ meshId: 'remote-prod' }),
+      });
+      expect(declared.status).toBe(413);
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          if (pulled > 40) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(new TextEncoder().encode('x'.repeat(256)));
+        },
+      });
+      const streamed = await app.request('/enrolment/v1/refresh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: stream,
+        // Required by undici for stream bodies; ignored elsewhere.
+        duplex: 'half',
+      } as RequestInit);
+      expect(streamed.status).toBe(413);
+      expect(pulled).toBeLessThan(40);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('ignores proof objects in the body and accepts only a minted proofJti', async () => {
     const fixture = await makeAuthority();
     try {
