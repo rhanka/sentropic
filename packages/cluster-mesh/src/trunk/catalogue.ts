@@ -220,23 +220,46 @@ export interface TrunkCatalogueStaging {
 // all channel-1 records, cumulative byte budget checked before staging and
 // again at end, and count checks on the end record. A breach or refusal
 // discards staging and preserves the last fully applied slice.
+const CATALOGUE_RECORD_MAX_BYTES = 8192;
+
 export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOptions = {}): TrunkCatalogueStaging {
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
   let lastCatSeq: number | null = null;
+  let lastS: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
 
-  const catSeqContinues = (catSeq: number): boolean => lastCatSeq === null || catSeq === lastCatSeq + 1;
+  // §7.2: catSeq starts at 1 and advances by exactly 1 per catalogue record.
+  const catSeqContinues = (catSeq: number): boolean =>
+    lastCatSeq === null ? catSeq === 1 : catSeq === lastCatSeq + 1;
+  // §7.3 rule 4: s advances by exactly 1 per record in sender direction.
+  const sContinues = (s: number): boolean => lastS === null || s === lastS + 1;
+  // Every refusal discards the node's open staging; the last fully applied
+  // slice is always preserved (§7.2, §7.3 rule 4).
+  const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => {
+    if (nodeId !== undefined) open.delete(nodeId);
+    return { ok: false, code };
+  };
+  const advance = (record: Record<string, unknown>): void => {
+    lastCatSeq = record.catSeq as number;
+    lastS = record.s as number;
+  };
 
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
+    const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
+    const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
+    // §7.7 Suite 1: the 8 192-byte encoded guard runs before schema checks.
+    if (isObject && jcsBytes(record) > CATALOGUE_RECORD_MAX_BYTES) {
+      return refuse('catalogue-record-oversize', nodeOf);
+    }
     const schema = validateTrunkRecord(record);
-    if (!schema.ok) return { ok: false, code: 'catalogue-invalid-record' };
+    if (!schema.ok) return refuse('catalogue-invalid-record', nodeOf);
     if (
       record.t !== 'cat.snapshot.part' &&
       record.t !== 'cat.snapshot.end' &&
       record.t !== 'cat.delta'
     ) {
-      return { ok: false, code: 'catalogue-unknown-record' };
+      return refuse('catalogue-unknown-record', nodeOf);
     }
     if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
       return { ok: false, code: 'catalogue-node-mismatch' };
@@ -245,57 +268,63 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     if (record.t === 'cat.snapshot.part') {
       const snapId = record.snapId as string;
       const current = open.get(nodeId);
-      if (current && current.snapId !== snapId) return { ok: false, code: 'catalogue-interleaved' };
+      if (current && current.snapId !== snapId) return refuse('catalogue-interleaved', nodeId);
       const expectedPart = current ? current.parts.length : 0;
       const part = record.part as number;
-      if (part < expectedPart) return { ok: false, code: 'catalogue-duplicate-part' };
-      if (part > expectedPart) return { ok: false, code: 'catalogue-skipped-part' };
-      if (!catSeqContinues(record.catSeq as number)) return { ok: false, code: 'catalogue-cat-seq' };
+      if (part < expectedPart) return refuse('catalogue-duplicate-part', nodeId);
+      if (part > expectedPart) return refuse('catalogue-skipped-part', nodeId);
+      if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
+      if (!sContinues(record.s as number)) return refuse('catalogue-s-sequence', nodeId);
       const bytes = jcsBytes(record);
-      if ((current?.bytes ?? 0) + bytes > maxBytes) {
-        if (current) open.delete(nodeId);
-        return { ok: false, code: 'catalogue-too-large' };
-      }
+      if ((current?.bytes ?? 0) + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
       const rows = record.rows as TrunkCatalogueSourceRow[];
       const staging = current ?? { snapId, parts: [], rows: 0, bytes: 0 };
       staging.parts.push(rows);
       staging.rows += rows.length;
       staging.bytes += bytes;
       open.set(nodeId, staging);
-      lastCatSeq = record.catSeq as number;
+      advance(record);
       return { ok: true };
     }
     if (record.t === 'cat.snapshot.end') {
       const current = open.get(nodeId);
       if (!current) return { ok: false, code: 'catalogue-unknown-snapshot' };
-      if (current.snapId !== (record.snapId as string)) return { ok: false, code: 'catalogue-interleaved' };
-      if (!catSeqContinues(record.catSeq as number)) return { ok: false, code: 'catalogue-cat-seq' };
+      if (current.snapId !== (record.snapId as string)) return refuse('catalogue-interleaved', nodeId);
+      if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
+      if (!sContinues(record.s as number)) return refuse('catalogue-s-sequence', nodeId);
       if ((record.partCount as number) !== current.parts.length || (record.totalRows as number) !== current.rows) {
-        return { ok: false, code: 'catalogue-end-count-mismatch' };
+        return refuse('catalogue-end-count-mismatch', nodeId);
+      }
+      const flat = current.parts.flat();
+      if (new Set(flat.map((row) => row.sid)).size !== flat.length) {
+        return refuse('catalogue-duplicate-sid', nodeId);
+      }
+      // Omitted rows exist only past the 512-row projection cap (§7.2).
+      if ((record.truncatedRows as number) > 0 && (record.totalRows as number) !== TRUNK_CAT_MAX_ROWS) {
+        return refuse('catalogue-truncated-inconsistent', nodeId);
       }
       const bytes = jcsBytes(record);
-      if (current.bytes + bytes > maxBytes) {
-        open.delete(nodeId);
-        return { ok: false, code: 'catalogue-too-large' };
-      }
+      if (current.bytes + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
       slices.set(nodeId, {
         snapId: current.snapId,
-        rows: current.parts.flat(),
+        rows: flat,
         truncatedRows: record.truncatedRows as number,
       });
       open.delete(nodeId);
-      lastCatSeq = record.catSeq as number;
+      advance(record);
       return { ok: true };
     }
-    // cat.delta
-    if (!catSeqContinues(record.catSeq as number)) return { ok: false, code: 'catalogue-cat-seq' };
+    // cat.delta: interleaving into staged parts discards staging (§7.3 rule 4).
+    if (open.has(nodeId)) return refuse('catalogue-interleaved', nodeId);
+    if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
+    if (!sContinues(record.s as number)) return refuse('catalogue-s-sequence', nodeId);
     const slice = slices.get(nodeId);
     if (!slice) return { ok: false, code: 'catalogue-unknown-slice' };
     const bySidMap = new Map(slice.rows.map((row) => [row.sid, row]));
     for (const upsert of record.upserts as TrunkCatalogueSourceRow[]) bySidMap.set(upsert.sid, upsert);
     for (const sid of record.removes as string[]) bySidMap.delete(sid);
     slice.rows = [...bySidMap.values()].sort(bySid);
-    lastCatSeq = record.catSeq as number;
+    advance(record);
     return { ok: true };
   };
 
