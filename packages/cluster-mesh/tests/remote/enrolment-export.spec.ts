@@ -36,7 +36,7 @@ describe('cluster-mesh ./node-enrolment subpath export', () => {
     expect(typeof entry.enrolmentFingerprint).toBe('function');
     expect(typeof entry.clientFamilyOf).toBe('function');
     expect(typeof entry.parseEnrolmentSecurityConfig).toBe('function');
-    expect(entry.ENROLMENT_SCHEMA_VERSION).toBe(3);
+    expect(entry.ENROLMENT_SCHEMA_VERSION).toBe(4);
     expect(typeof entry.EnrolmentAuthority).toBe('function');
     expect(typeof entry.signEnrolmentPayload).toBe('function');
     expect(typeof entry.createMemoryAuditPort).toBe('function');

@@ -91,6 +91,29 @@ export interface StepUpJtiInput {
   readonly expiresAt: string;
 }
 
+/**
+ * A clause 12 proof as minted server-side by site-login (RM-L) after
+ * verifying the fresh ID token. The browser never supplies these
+ * fields; RM-E accepts a proof only when an identical minted row
+ * exists under its `jti`.
+ */
+export interface MintedStepUpProof {
+  readonly jti: string;
+  readonly purpose: string;
+  readonly targetId: string;
+  readonly siteSessionId: string;
+  readonly userId: string;
+  readonly acr: string;
+  readonly amr: readonly string[];
+  readonly authTime: string;
+  readonly stepUpIssuedAt: string;
+  readonly expiresAt: string;
+}
+
+export type RegisterMintedProofResult =
+  | { ok: true }
+  | { ok: false; code: 'step-up-proof-duplicate-jti' };
+
 export interface RefreshNonceInput {
   readonly enrolmentRef: string;
   readonly nonceId: string;
@@ -233,6 +256,10 @@ export interface EnrolmentStore {
   ): Promise<InstanceRevokeResult>;
 
   consumeStepUpJti(input: StepUpJtiInput): Promise<StepUpJtiResult>;
+  registerMintedStepUpProof(proof: MintedStepUpProof): Promise<RegisterMintedProofResult>;
+  findMintedStepUpProof(jti: string): Promise<MintedStepUpProof | null>;
+  sweepExpiredMintedStepUpProofs(nowIso: string): Promise<number>;
+  sweepExpiredStepUpJtis(nowIso: string): Promise<number>;
   insertRefreshNonce(input: RefreshNonceInput): Promise<RefreshNonceResult>;
   countCommittedRefreshes(
     enrolmentRef: string,

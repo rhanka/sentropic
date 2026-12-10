@@ -8,7 +8,7 @@ export interface EnrolmentMigration {
   readonly sql: string;
 }
 
-export const ENROLMENT_SCHEMA_VERSION = 3;
+export const ENROLMENT_SCHEMA_VERSION = 4;
 
 export const ENROLMENT_TABLE_PREFIX = 'cme_';
 
@@ -217,8 +217,31 @@ CREATE TABLE IF NOT EXISTS cme_tenant_policies (
 );
 `;
 
+const V4_SQL = `
+CREATE TABLE IF NOT EXISTS cme_minted_step_up_proofs (
+  jti TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  site_session_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  acr TEXT NOT NULL,
+  amr TEXT NOT NULL,
+  auth_time TEXT NOT NULL,
+  step_up_issued_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cme_ceremony_wrong_attempts (
+  user_id TEXT NOT NULL,
+  ceremony_ref TEXT NOT NULL,
+  attempted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cme_wrong_attempts_idx
+  ON cme_ceremony_wrong_attempts (user_id, attempted_at);
+`;
+
 export const ENROLMENT_MIGRATIONS: readonly EnrolmentMigration[] = [
   { version: 1, sql: V1_SQL },
   { version: 2, sql: V2_SQL },
   { version: 3, sql: V3_SQL },
+  { version: 4, sql: V4_SQL },
 ];
