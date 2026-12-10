@@ -35,8 +35,9 @@ const admit = (fixture: AuthorityFixture, record: { enrolmentRef: string; nodeId
     userId: USER_ID,
     enrolmentRef: record.enrolmentRef,
     nodeId: record.nodeId,
+    usage: 'sessions.observe',
     ...over,
-  });
+  } as never);
 
 const enrolOnTenant = async (
   fixture: AuthorityFixture,

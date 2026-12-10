@@ -1861,14 +1861,22 @@ export class EnrolmentAuthority {
     if (record.userId !== input.session.userId) {
       return { ok: false, code: 'habit-reader-refused' };
     }
+    // A site session alone never clears a fence (clause 27): clearing
+    // requires the snapshot-bound POST /auth/step-up confirmation.
+    if (record.stepUpRequired) {
+      return { ok: false, code: 'step-up-required' };
+    }
     try {
       return await this.store.transaction(async (tx) => {
         await tx.lockEnrolment(input.enrolmentRef);
+        const current = await tx.findEnrolment(input.enrolmentRef);
+        if (!current || current.stepUpRequired) {
+          return { ok: false as const, code: 'step-up-required' };
+        }
         await tx.wipeHabitProfile({
           meshId: record.meshId, tenantId: record.tenantId, enrolmentRef: input.enrolmentRef,
         });
         await tx.updateEnrolmentFields(input.enrolmentRef, {
-          ...(record.stepUpRequired ? { status: 'live' as const } : {}),
           stepUpRequired: false,
           stepUpChallengeId: null,
           stepUpSetAt: null,
@@ -1952,7 +1960,7 @@ export class EnrolmentAuthority {
     readonly userId: string;
     readonly enrolmentRef: string;
     readonly nodeId: string;
-    readonly usage?: EnrolmentUsage;
+    readonly usage: EnrolmentUsage;
   }): Promise<AuthorityResult<{ record: EnrolmentRecord }>> {
     if (input.meshId !== this.binding.meshId || input.endpoint !== this.binding.endpoint) {
       return { ok: false, code: 'binding-mismatch' };
@@ -1981,15 +1989,21 @@ export class EnrolmentAuthority {
     if (Date.parse(nowIso) >= Date.parse(record.refreshExpiresAt)) {
       return { ok: false, code: 'enrolment-refresh-expired' };
     }
-    if (input.usage !== undefined) {
-      const policy = await this.store.readTenantPolicy(input.meshId, input.tenantId);
-      if (policy && !policy.usagesEnabled.includes(input.usage)) {
-        return { ok: false, code: 'usage-not-enabled-for-tenant' };
-      }
-      const gate = this.usageGate(record, input.usage);
-      if (!gate.ok) {
-        return gate;
-      }
+    // Usage is mandatory (clauses 12/17): tenant switch, client
+    // binding and the step-up gate always run for the named usage.
+    if (!ENROLMENT_USAGES.includes(input.usage)) {
+      return { ok: false, code: 'usage-required' };
+    }
+    if (USAGE_OWNER_CLIENT[input.usage] !== this.siteClient) {
+      return { ok: false, code: 'usage-client-mismatch' };
+    }
+    const policy = await this.store.readTenantPolicy(input.meshId, input.tenantId);
+    if (policy && !policy.usagesEnabled.includes(input.usage)) {
+      return { ok: false, code: 'usage-not-enabled-for-tenant' };
+    }
+    const gate = this.usageGate(record, input.usage);
+    if (!gate.ok) {
+      return gate;
     }
     return { ok: true, value: { record } };
   }
