@@ -215,6 +215,13 @@ export interface PreparedRouteAttempt {
    * failure must not refresh again.
    */
   readonly authRefreshConsumed?: boolean;
+  /**
+   * Credential revision the directory attests for this acquisition, in
+   * the same form as `EligibleAccountDescriptor.revision`. Recovery
+   * reacquisition compares it against a fresh eligibility listing:
+   * a superseded credential is never replayed on (design §5 invariant 2).
+   */
+  readonly revision?: string;
   readonly nativeMessages?: PreparedNativeMessages;
   generate(request: GenerateRequest): Promise<GenerateResponse>;
   stream(request: StreamRequest): Promise<StreamResult>;
