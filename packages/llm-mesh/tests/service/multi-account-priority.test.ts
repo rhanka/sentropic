@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { LocalAccountTransportService } from '../../src/service/local-account-transport-service.js';
 import { InMemoryKeyring } from '../../src/node/keyring/in-memory-keyring.js';
 import type { EnrollmentProvider } from '../../src/enrollment/contracts.js';
+import { accountRecoveryKindOf } from '../../src/route-account-failure.js';
 
 const subject = { principalRef: 'session-a', ownerScopeRef: 'owner-a' };
 const runtime = {
@@ -77,5 +78,54 @@ describe('multi-account priority propagation', () => {
     const restored = new LocalAccountTransportService(keyring, providers, config);
     const eligible = await restored.createRouteDirectory(runtime).listEligible(subject);
     expect(eligible.find((a) => a.accountRef === 'refreshable-priority')?.priority).toBe(42);
+  });
+
+  it('preserves distinct accounts across restore and removal (T46)', async () => {
+    const keyring = new InMemoryKeyring();
+    const refresh = vi.fn(async (input: { accountId: string }) => ({
+      accountId: input.accountId, accessToken: 'fresh-access',
+      refreshToken: 'rotated-grant', expiresAt: '2099-01-01T00:00:00.000Z',
+      authClientConfigVersion: 'v1.0.0',
+    }));
+    const providers = new Map<string, EnrollmentProvider>([
+      ['muse-code', { refresh } as unknown as EnrollmentProvider],
+    ]);
+    const config = { async resolveConfig() { return {}; } };
+    const service = new LocalAccountTransportService(keyring, providers, config);
+    const deviceAccount = (accountId: string, priority: number) => ({
+      ...museAccount(accountId, priority),
+      refreshToken: 'grant-1', expiresAt: '2000-01-01T00:00:00.000Z',
+      metadata: { auth_type: 'device-flow' },
+    });
+    service.registerAccount(deviceAccount('acct_primary', 100));
+    service.registerAccount(deviceAccount('acct_secondary', 50));
+    const target = {
+      requestedModel: 'muse-spark-1.3', providerId: 'muse', modelId: 'muse-spark-1.3',
+      transportProviderId: 'muse-code', reason: 'exact' as const,
+    };
+    const directory = service.createRouteDirectory(runtime);
+    // Recovery refreshes persist both public records to the keyring.
+    await directory.recoverSameAccountAttempt!({
+      subject, accountRef: 'acct_primary', target, requestId: 'r1', attemptIndex: 0,
+    });
+    await directory.recoverSameAccountAttempt!({
+      subject, accountRef: 'acct_secondary', target, requestId: 'r2', attemptIndex: 0,
+    });
+
+    const restored = new LocalAccountTransportService(keyring, providers, config);
+    const eligible = await restored.createRouteDirectory(runtime).listEligible(subject);
+    expect(eligible.map((a) => [a.accountRef, a.priority])).toEqual([
+      ['acct_primary', 100], ['acct_secondary', 50],
+    ]);
+
+    await service.removeAccount('acct_primary', 'owner-a');
+    const afterRemoval = new LocalAccountTransportService(keyring, providers, config);
+    const remaining = await afterRemoval.createRouteDirectory(runtime).listEligible(subject);
+    expect(remaining.map((a) => a.accountRef)).toEqual(['acct_secondary']);
+    const error = await afterRemoval.createRouteDirectory(runtime)
+      .recoverSameAccountAttempt!({
+        subject, accountRef: 'acct_primary', target, requestId: 'r3', attemptIndex: 0,
+      }).catch((cause: unknown) => cause);
+    expect(accountRecoveryKindOf(error)).toBe('removed');
   });
 });
