@@ -24,6 +24,7 @@ import {
   type EnrolmentSecurityConfig,
 } from './config.js';
 import {
+  canonicalPublicKeyBase64,
   decodePublicKey,
   effectiveHardExpiresAt,
   isBoundedClientMeta,
@@ -418,7 +419,9 @@ export class EnrolmentAuthority {
         return { ok: false, code: 'instance-bind-bad-signature' };
       }
     }
-    if (await this.store.isPublicKeyBlacklisted(input.publicKey)) {
+    // Persist and count only the canonical raw-32 encoding (clause 18).
+    const canonicalPublicKey = canonicalPublicKeyBase64(input.publicKey) as string;
+    if (await this.store.isPublicKeyBlacklisted(canonicalPublicKey)) {
       await this.auditBestEffort({
         kind: 'enrolment.ceremony_refused', meshId: input.meshId, tenantId: input.tenantId,
         nodeId: input.nodeId, fingerprint, code: 'public-key-revoked',
@@ -428,7 +431,7 @@ export class EnrolmentAuthority {
     const nowIso = this.nowIso();
     return this.store.transaction(async (tx) => {
       await tx.sweepExpiredCeremonies(nowIso);
-      const byKey = await tx.countPendingCeremonies({ nowIso, publicKey: input.publicKey });
+      const byKey = await tx.countPendingCeremonies({ nowIso, publicKey: canonicalPublicKey });
       const byUser = await tx.countPendingCeremonies({ nowIso, userId: input.userId });
       const byMesh = await tx.countPendingCeremonies({ nowIso, meshId: input.meshId });
       if (byKey >= 3 || byUser >= 10 || byMesh >= 1000) {
@@ -445,7 +448,7 @@ export class EnrolmentAuthority {
         tenantId: input.tenantId,
         userId: input.userId,
         nodeId: input.nodeId,
-        publicKey: input.publicKey,
+        publicKey: canonicalPublicKey,
         fingerprint,
         deviceName: input.deviceName,
         clientMeta: input.clientMeta,
@@ -455,7 +458,7 @@ export class EnrolmentAuthority {
           const instanceRaw = decodePublicKey(entry.instancePublicKey) as Uint8Array;
           return {
             instanceId: entry.instanceId,
-            instancePublicKey: entry.instancePublicKey,
+            instancePublicKey: canonicalPublicKeyBase64(entry.instancePublicKey) as string,
             instanceFingerprint: enrolmentFingerprint(instanceRaw),
           };
         }),
