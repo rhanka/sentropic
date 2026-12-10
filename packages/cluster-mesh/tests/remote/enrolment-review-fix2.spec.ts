@@ -408,3 +408,68 @@ describe('RM-E review fixes round 2: batched instance reads', () => {
     }
   });
 });
+
+// N2 disposition is spec-conflict (frozen spec line 432): with no
+// current link, confirmation releases nothing and the next verified
+// handshake is classified normally. These tests pin that contract
+// and the releasing case the same paragraph defines.
+describe('RM-E review fixes round 2: step-up release contract (spec pin)', () => {
+  const raisedMeta = { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' } as const;
+
+  const confirmPending = async (
+    fixture: Awaited<ReturnType<typeof makeAuthority>>,
+    enrolmentRef: string,
+  ) => {
+    const pending = await fixture.authority.store.findEnrolment(enrolmentRef);
+    fixture.clock.advanceMs(1000);
+    return fixture.authority.confirmAnomalyStepUp({
+      enrolmentRef, session: SESSION, heldAction: 'sessions.operate',
+      proof: await mintProof(fixture, {
+        purpose: 'anomaly-step-up',
+        targetId: `${enrolmentRef}:${pending?.stepUpChallengeId}`,
+        stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
+      }),
+    });
+  };
+
+  it('releases nothing without a current link, then classifies the next handshake', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doRefresh(fixture, key, record, { clientMeta: raisedMeta })).ok).toBe(true);
+      const confirmed = await confirmPending(fixture, record.enrolmentRef);
+      expect(confirmed).toEqual({
+        ok: true, value: { cleared: true, heldActionReleased: false, freshStepUp: false },
+      });
+      // The promoted tuple is confirmed, so the next handshake with
+      // it classifies clear and operate admits again.
+      expect((await doHandshake(fixture, key, record, { clientMeta: raisedMeta })).ok).toBe(true);
+      expect((await fixture.authority.admitLink({
+        meshId: BINDING.meshId, endpoint: BINDING.endpoint, tenantId: 'sentropic',
+        userId: USER_ID, enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+        usage: 'sessions.operate',
+      })).ok).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('releases a refresh-sourced fence when the current link re-classifies clear', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      expect((await doRefresh(fixture, key, record, { clientMeta: raisedMeta })).ok).toBe(true);
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(pending?.stepUpSnapshot?.source).toBe('refresh');
+      const confirmed = await confirmPending(fixture, record.enrolmentRef);
+      expect(confirmed).toEqual({
+        ok: true, value: { cleared: true, heldActionReleased: true, freshStepUp: false },
+      });
+    } finally {
+      fixture.close();
+    }
+  });
+});
