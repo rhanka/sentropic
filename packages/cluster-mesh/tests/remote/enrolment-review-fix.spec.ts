@@ -18,7 +18,11 @@ import {
   openCeremony,
   type TestKey,
 } from './enrolment-testkit.js';
+import { DatabaseSync } from 'node:sqlite';
 import {
+  createEnrolmentStore,
+  createPostgresEnrolmentAdapter,
+  createSqliteEnrolmentAdapter,
   signEnrolmentPayload,
 } from '../../src/node-enrolment/index.js';
 
@@ -307,5 +311,82 @@ describe('RM-E review fixes: verified revocation roles (MAJOR)', () => {
     } finally {
       fixture.close();
     }
+  });
+});
+
+describe('RM-E review fixes: adapter transaction isolation (MAJOR)', () => {
+  it('keeps a concurrent SQLite write out of an open transaction rollback', async () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
+      await store.applySchema();
+      await store.insertCeremony({
+        ceremonyRef: 'cerem_iso', meshId: 'remote-prod',
+        endpoint: 'wss://remote.sent-tech.ca/trunk/v1', tenantId: 'sentropic',
+        userId: USER_ID, nodeId: 'node-iso', publicKey: makeKey().publicKey,
+        fingerprint: 'AAAA-BBBB-CCCC-DDDD', deviceName: 'iso',
+        clientMeta: CLIENT_META, requestedUsages: ['sessions.observe'],
+        workspaceScope: 'personal', instances: [], codeHash: 'ab'.repeat(32),
+        createdAt: '2026-12-09T10:00:00.000Z', expiresAt: '2026-12-09T10:10:00.000Z',
+        pollNonce: 'nonce-before',
+      });
+      let releaseGate = (): void => undefined;
+      const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+      const rollingBack = store.transaction(async () => {
+        await gate;
+        throw new Error('rollback-now');
+      }).catch((error: Error) => error.message);
+      // Let BEGIN IMMEDIATE open before the outside write is issued.
+      await new Promise((resolve) => { setImmediate(resolve); });
+      const outsideWrite = store.setCeremonyPollNonce('cerem_iso', 'nonce-after');
+      releaseGate();
+      expect(await rollingBack).toBe('rollback-now');
+      await outsideWrite;
+      const ceremony = await store.findCeremony('cerem_iso');
+      expect(ceremony?.pollNonce).toBe('nonce-after');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('never runs a second PostgreSQL adapter on the first adapter client', async () => {
+    const makeFakePool = (label: string) => {
+      const calls: string[] = [];
+      const client = {
+        query: async (text: string) => {
+          calls.push(`${label}-client:${text}`);
+          return { rows: [], rowCount: 0 };
+        },
+        release: () => undefined,
+      };
+      return {
+        calls,
+        pool: {
+          query: async (text: string) => {
+            calls.push(`${label}-pool:${text}`);
+            return { rows: [], rowCount: 0 };
+          },
+          connect: async () => {
+            calls.push(`${label}-connect`);
+            return client;
+          },
+        },
+      };
+    };
+    const fakeA = makeFakePool('A');
+    const fakeB = makeFakePool('B');
+    const adapterA = createPostgresEnrolmentAdapter({ pool: fakeA.pool as never, schema: 'a' });
+    const adapterB = createPostgresEnrolmentAdapter({ pool: fakeB.pool as never, schema: 'b' });
+    await adapterA.withTransaction(async (sessionA) => {
+      await sessionA.run('SELECT a-work');
+      await adapterB.withTransaction(async (sessionB) => {
+        await sessionB.run('SELECT b-work');
+      });
+    });
+    expect(fakeB.calls).toContain('B-connect');
+    expect(fakeB.calls.some((call) => call.includes('b-work'))).toBe(true);
+    expect(fakeA.calls.some((call) => call.includes('b-work'))).toBe(false);
+    await adapterB.execDDL('CREATE TABLE IF NOT EXISTS t (x TEXT);');
+    expect(fakeB.calls.some((call) => call.includes('pg_advisory_xact_lock'))).toBe(true);
   });
 });
