@@ -45,6 +45,10 @@ const pgClientSession = (client: PgEnrolmentClient): EnrolmentSqlSession => ({
   },
 });
 
+/** Quotes one PostgreSQL identifier, doubling embedded quotes. */
+const quoteIdent = (identifier: string): string =>
+  `"${identifier.replace(/"/g, '""')}"`;
+
 const isPgUniqueViolation = (error: unknown): boolean =>
   typeof error === 'object' &&
   error !== null &&
@@ -76,10 +80,26 @@ export const createPostgresEnrolmentAdapter = (
     ...poolSession,
     async execDDL(sql) {
       // Serialize concurrent first-boots so racing pods cannot
-      // interleave DROP/CREATE INDEX migrations.
-      await pool.query(
-        `BEGIN; SELECT pg_advisory_xact_lock(721408); SET LOCAL search_path = "${schema}";\n${sql}\nCOMMIT;`,
-      );
+      // interleave DROP/CREATE INDEX migrations. The script runs
+      // on one checked-out client: a failure rolls back there, so
+      // the pooled connection is never returned in 25P02 state.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(721408)');
+        await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
+        await client.query(sql);
+        await client.query('COMMIT');
+      } catch (error) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // The original error is the one to surface.
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
     },
     async withTransaction<T>(operation: (session: EnrolmentSqlSession) => Promise<T>): Promise<T> {
       const outer = clientContext.getStore();
@@ -106,7 +126,7 @@ export const createPostgresEnrolmentAdapter = (
       }
     },
     qualify(table) {
-      return `"${schema}"."${table}"`;
+      return `${quoteIdent(schema)}.${quoteIdent(table)}`;
     },
     isUniqueViolation(error: unknown): boolean {
       return isPgUniqueViolation(error);
