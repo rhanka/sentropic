@@ -396,4 +396,56 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(lane.pullRefusal()).toEqual({ code: 'record_oversize' });
     expect(lane.pendingCount()).toBe(0);
   });
+
+  it('merges queued deltas at projection level instead of replacing a queued diff', () => {
+    const lane = createTrunkCreditLane({ hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 1 });
+    const delta = (upserts: TrunkCatalogueSourceRow[], removes: string[]) => ({
+      v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts, removes,
+    });
+    lane.push('node-1', delta([{ ...creditRow('a-00'), workStatus: 'running' }], ['c-00']));
+    lane.push('node-1', delta(
+      [{ ...creditRow('a-00'), workStatus: 'idle' }, { ...creditRow('b-00'), workStatus: 'running' }],
+      ['a-01'],
+    ));
+    lane.push('node-1', delta([], ['a-00']));
+    expect(lane.pendingCount()).toBe(1);
+    const pulled = lane.pull();
+    if (!pulled) throw new Error('expected merged delta to send');
+    expect(validateTrunkRecord(pulled.record)).toEqual({ ok: true });
+    const merged = pulled.record as { upserts: TrunkCatalogueSourceRow[]; removes: string[] };
+    expect(merged.upserts.map((row) => row.sid)).toEqual(['b-00']);
+    expect([...merged.removes].sort()).toEqual(['a-00', 'a-01', 'c-00']);
+  });
+
+  it('splits a merged delta past 16 entries over consecutive queued records', () => {
+    const lane = createTrunkCreditLane({ hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 1 });
+    const delta = (sids: string[]) => ({
+      v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1',
+      upserts: sids.map((sid) => creditRow(sid)), removes: [] as string[],
+    });
+    lane.push('node-1', delta(Array.from({ length: 10 }, (_, i) => `a-${i}`)));
+    lane.push('node-1', delta(Array.from({ length: 10 }, (_, i) => `b-${i}`)));
+    expect(lane.pendingCount()).toBe(2);
+    const first = lane.pull();
+    const second = lane.pull();
+    if (!first || !second) throw new Error('expected two merged records to send');
+    expect((first.record.upserts as unknown[]).length).toBe(16);
+    expect((second.record.upserts as unknown[]).length).toBe(4);
+    expect(second.catSeq).toBe(first.catSeq + 1);
+  });
+
+  it('drops queued parts and deltas of a superseded snapshot when its replacement starts', () => {
+    const lane = createTrunkCreditLane({ hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 1 });
+    const oldSnap = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-old', rows: creditRows(17, 'a-'), catSeq: 1, s: 0 });
+    const newSnap = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-new', rows: creditRows(17, 'a-'), catSeq: 1, s: 0 });
+    if (!oldSnap.ok || !newSnap.ok) throw new Error('expected builds');
+    lane.push('node-1', oldSnap.records[0]!);
+    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
+    lane.push('node-1', newSnap.records[0]!);
+    expect(lane.pendingCount()).toBe(1);
+    lane.push('node-1', newSnap.records[1]!);
+    lane.push('node-1', newSnap.records[2]!);
+    expect(lane.pendingCount()).toBe(3);
+    expect(lane.pull()?.record.snapId).toBe('snap-new');
+  });
 });
