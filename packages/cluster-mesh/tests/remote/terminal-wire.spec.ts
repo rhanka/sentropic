@@ -18,6 +18,7 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
+import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { TRUNK_RECORD_MAX_BYTES, trunkRecordJcsBytes } from '../../src/trunk/wire.js';
 import {
   TRUNK_TERM_ACKED_WINDOW,
@@ -481,6 +482,27 @@ describe('RM-C terminal re-sync, resume and input window (ยง7.4 rules 4 and 5, ย
     );
     if (!withEpoch.ok) throw new Error('expected controller resume to build');
     okOnWire(withEpoch.record);
+  });
+
+  it('allocates s link-wide from one sequencer across term.in.sync and resume', () => {
+    const seq = createTrunkLinkSequencer(1);
+    const sync = buildTrunkTermInSync(
+      { sid: SID, generation: 2, incarnation: 3, epoch: 7, lastAckedInSeq: 3 },
+      seq,
+      2,
+    );
+    if (!sync.ok) throw new Error('expected term.in.sync to build');
+    expect(sync.record.s).toBe(0);
+    const resume = buildTrunkResume(
+      {
+        sid: SID, nodeId: 'node-0001', generation: 2, incarnation: 3,
+        afterSeq: 9, receivedSegBytes: 0, epoch: 7, lastAckedInSeq: 5,
+      },
+      seq,
+      2,
+    );
+    if (!resume.ok) throw new Error('expected resume to build');
+    expect(resume.record.s).toBe(1);
   });
 
   it(`bounds the browser in-flight input window to ${TRUNK_TERM_IN_WINDOW_RECORDS} unacknowledged records and 16 KiB raw bytes`, () => {

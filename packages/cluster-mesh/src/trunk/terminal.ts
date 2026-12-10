@@ -17,6 +17,7 @@
 import { Buffer } from 'node:buffer';
 import type { TrunkRecordBuild } from './lifecycle.js';
 import { validateTrunkRecord } from './records.js';
+import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
 
 // §7.3 rule 1 / §7.4 rule 3: a term.out record carries at most 16 384 raw
 // UTF-8 bytes; bigger single chunks are segmented at exactly this boundary.
@@ -55,7 +56,7 @@ export interface TrunkTermEmitContext {
   readonly sid: string;
   readonly incarnation: number;
   readonly ch?: number;
-  readonly firstS?: number;
+  readonly firstS?: TrunkSInput;
 }
 
 /**
@@ -75,7 +76,9 @@ export function buildTrunkTermOutRecords(
   const records: Record<string, unknown>[] = [];
   const ch = context.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
   if (ch < 2) throw new RangeError('term.out requires a terminal channel ch >= 2 (§7.1)');
-  let s = context.firstS ?? 0;
+  const sequencer: TrunkLinkSequencer | null =
+    context.firstS !== undefined && typeof context.firstS === 'object' ? context.firstS : null;
+  let s = sequencer || context.firstS === undefined ? 0 : takeTrunkS(context.firstS);
   const emit = (parts: {
     firstSeq: number;
     lastSeq: number;
@@ -87,7 +90,7 @@ export function buildTrunkTermOutRecords(
       v: 1,
       t: 'term.out',
       ch,
-      s,
+      s: sequencer ? sequencer.next() : s,
       sid: context.sid,
       incarnation: context.incarnation,
       firstSeq: parts.firstSeq,
@@ -434,14 +437,14 @@ export interface TrunkTermInSyncInput {
 
 export function buildTrunkTermInSync(
   input: TrunkTermInSyncInput,
-  s = 0,
+  s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   return buildRecord({
     v: 1,
     t: 'term.in.sync',
     ch,
-    s,
+    s: takeTrunkS(s),
     sid: input.sid,
     generation: input.generation,
     incarnation: input.incarnation,
@@ -456,12 +459,14 @@ export type TrunkTermAckBatch =
 
 export function buildTrunkTermAckRecords(
   acks: readonly TrunkTermInputAck[],
-  envelope: { ch?: number; firstS?: number } = {},
+  envelope: { ch?: number; firstS?: TrunkSInput } = {},
 ): TrunkTermAckBatch {
   const records: Record<string, unknown>[] = [];
-  let s = envelope.firstS ?? 0;
+  const sequencer: TrunkLinkSequencer | null =
+    envelope.firstS !== undefined && typeof envelope.firstS === 'object' ? envelope.firstS : null;
+  let s = sequencer || envelope.firstS === undefined ? 0 : takeTrunkS(envelope.firstS);
   for (const ack of acks) {
-    const built = buildRecord({ v: 1, t: 'term.in.ack', ch: envelope.ch ?? TRUNK_TERM_DEFAULT_CHANNEL, s, ...ack });
+    const built = buildRecord({ v: 1, t: 'term.in.ack', ch: envelope.ch ?? TRUNK_TERM_DEFAULT_CHANNEL, s: sequencer ? sequencer.next() : s, ...ack });
     if (!built.ok) return { ok: false, code: built.code };
     records.push(built.record);
     s += 1;
@@ -476,21 +481,21 @@ export function buildTrunkTermSynced(
     readonly syncedThroughInSeq: number;
     readonly evicted: boolean;
   },
-  s = 0,
+  s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
-  return buildRecord({ v: 1, t: 'term.in.synced', ch, s, ...input });
+  return buildRecord({ v: 1, t: 'term.in.synced', ch, s: takeTrunkS(s), ...input });
 }
 
 export function buildTrunkTermGap(
   fromSeq: number,
   toSeq: number,
-  s = 0,
+  s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   // §7.4 rule 4: bytes the host no longer holds after the last sent seq;
   // the closed schema refuses toSeq <= fromSeq.
-  return buildRecord({ v: 1, t: 'term.gap', ch, s, fromSeq, toSeq });
+  return buildRecord({ v: 1, t: 'term.gap', ch, s: takeTrunkS(s), fromSeq, toSeq });
 }
 
 export function buildTrunkTermOpened(
@@ -506,10 +511,10 @@ export function buildTrunkTermOpened(
     readonly holderKind: 'human' | 'automation' | 'remote' | 'none';
     readonly size: { readonly cols: number; readonly rows: number };
   },
-  s = 0,
+  s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
-  return buildRecord({ v: 1, t: 'term.opened', ch, s, ...input });
+  return buildRecord({ v: 1, t: 'term.opened', ch, s: takeTrunkS(s), ...input });
 }
 
 export function buildTrunkResume(
@@ -523,12 +528,12 @@ export function buildTrunkResume(
     readonly epoch: number | null;
     readonly lastAckedInSeq: number;
   },
-  s = 0,
+  s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   // §7.5: resume names afterSeq = appliedSeq (the last fully applied
   // sequence), plus receivedSegBytes for an in-progress segmented chunk.
-  return buildRecord({ v: 1, t: 'resume', ch, s, ...input });
+  return buildRecord({ v: 1, t: 'resume', ch, s: takeTrunkS(s), ...input });
 }
 
 /** §7.4 rule 5: the browser never holds more than 256 unacknowledged term.in records and 16 KiB raw bytes in flight. */
