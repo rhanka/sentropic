@@ -31,6 +31,9 @@ const AUTH_FAILED: RouteFailureClassification = { reason: 'auth-failed', retryab
 const CANCELLED: RouteFailureClassification = { reason: 'cancelled', retryable: false, healthScope: 'account' };
 const INVALID_REQUEST: RouteFailureClassification = { reason: 'invalid-request', retryable: false, healthScope: 'route' };
 
+const isAsyncIterable = (value: unknown): value is AsyncIterable<unknown> =>
+  typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
+
 const sameRoute = (left: PlannedRouteTarget, right: PlannedRouteTarget): boolean =>
   left.providerId === right.providerId
   && left.transportProviderId === right.transportProviderId
@@ -117,6 +120,42 @@ export const executePriorityAccountPlan = async <T>(
           markCommitted,
           ...(options.signal ? { signal: options.signal } : {}),
         });
+        if (isAsyncIterable(value)) {
+          // Pull the first event before accepting the stream: a failure
+          // here is pre-commit and classifies like a dispatch failure,
+          // while the first event latches commitment (design §4.5).
+          const iterator = value[Symbol.asyncIterator]();
+          const first = await iterator.next();
+          if (first.done) {
+            await current.complete().catch(() => {});
+            await options.onAccountServed?.({
+              type: 'account-served', accountId: candidate.accountRef,
+            });
+            return { kind: 'served', value, accountId: candidate.accountRef };
+          }
+          await markCommitted();
+          await options.onAccountServed?.({
+            type: 'account-served', accountId: candidate.accountRef,
+          });
+          const wrapped = (async function* () {
+            try {
+              yield first.value;
+              let step = await iterator.next();
+              while (!step.done) {
+                yield step.value;
+                step = await iterator.next();
+              }
+              await current.complete().catch(() => {});
+            } catch (streamError) {
+              const classifiedStream = classifyAccountFailure(streamError, { committed: true });
+              await current.recordOutcome(classifiedStream.classification).catch(() => {});
+              throw streamError;
+            } finally {
+              await iterator.return?.().catch(() => {});
+            }
+          })();
+          return { kind: 'served', value: wrapped as T, accountId: candidate.accountRef };
+        }
       } catch (error) {
         if (aborted()) {
           await current.releaseCancelled().catch(() => {});
