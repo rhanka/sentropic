@@ -741,6 +741,53 @@ describe('RM-E review fixes: minor correctness items', () => {
     }
   });
 
+  it('rejects an unknown held action at step-up confirmation', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+      });
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      fixture.clock.advanceMs(1000);
+      const outcome = await fixture.authority.confirmAnomalyStepUp({
+        enrolmentRef: record.enrolmentRef, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'anomaly-step-up',
+          targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
+          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
+        }),
+        heldAction: 'sessions.destroy-everything',
+      });
+      expect(outcome).toEqual({ ok: false, code: 'held-action-invalid' });
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('pins the clause 24 fingerprint golden vector', async () => {
+    const { createHash } = await import('node:crypto');
+    const { enrolmentFingerprint } = await import('../../src/node-enrolment/index.js');
+    const raw = new Uint8Array(Array.from({ length: 32 }, (_, index) => index));
+    const digest = createHash('sha256').update(raw).digest();
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0;
+    let bitCount = 0;
+    let encoded = '';
+    for (const byte of digest.subarray(0, 10)) {
+      bits = (bits << 8) | byte;
+      bitCount += 8;
+      while (bitCount >= 5) {
+        encoded += alphabet[(bits >>> (bitCount - 5)) & 0x1f];
+        bitCount -= 5;
+      }
+    }
+    const expected = `${encoded.slice(0, 4)}-${encoded.slice(4, 8)}-${encoded.slice(8, 12)}-${encoded.slice(12, 16)}`;
+    expect(expected).toHaveLength(19);
+    expect(enrolmentFingerprint(raw)).toBe(expected);
+  });
+
   it('surfaces schema errors instead of reading every failure as version 0', async () => {
     const adapter = {
       all: async () => {

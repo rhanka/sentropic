@@ -321,6 +321,36 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
     }
   });
 
+  it('returns the displayed step-up snapshot to its owner only', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+      });
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      const other = await postJson(app, '/enrolment/v1/step-up/view', {
+        enrolmentRef: record.enrolmentRef,
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=other' });
+      expect(other.status).toBe(403);
+      const view = await postJson(app, '/enrolment/v1/step-up/view', {
+        enrolmentRef: record.enrolmentRef,
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(view.status).toBe(200);
+      const body = await view.json() as {
+        enrolmentRef: string;
+        snapshot: { source: string; signalCodes: string[]; clientMeta: { clientVersion: string } };
+      };
+      expect(body.enrolmentRef).toBe(record.enrolmentRef);
+      expect(body.snapshot).toEqual(pending?.stepUpSnapshot);
+      expect(body.snapshot.signalCodes).toEqual(['client.meta_change']);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('ignores proof objects in the body and accepts only a minted proofJti', async () => {
     const fixture = await makeAuthority();
     try {
