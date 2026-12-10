@@ -12,6 +12,8 @@ export interface PriorityAccountCandidate {
   readonly candidateRef: string;
   readonly accountRef: string;
   readonly target: PlannedRouteTarget;
+  /** Owner scope the candidate was planned under; mixing scopes is terminal. */
+  readonly ownerScopeRef?: string;
 }
 
 export interface PriorityAccountExecutionDeps {
@@ -49,18 +51,26 @@ const emitAccountServed = async (
 const isAsyncIterable = (value: unknown): value is AsyncIterable<unknown> =>
   typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 
-const sameRoute = (left: PlannedRouteTarget, right: PlannedRouteTarget): boolean =>
-  left.providerId === right.providerId
-  && left.transportProviderId === right.transportProviderId
-  && left.modelId === right.modelId;
+const sameRoute = (
+  left: PriorityAccountCandidate, right: PriorityAccountCandidate,
+): boolean =>
+  left.target.providerId === right.target.providerId
+  && left.target.transportProviderId === right.target.transportProviderId
+  && left.target.modelId === right.target.modelId
+  && left.ownerScopeRef === right.ownerScopeRef;
 
-const isRemovedFailure = (error: unknown): boolean =>
-  error instanceof Error && /removed/i.test(error.message);
-
-/** Prepare failures that advance to the next account (design §4.2). */
+/**
+ * Prepare failures that advance to the next account (design §4.2): only
+ * explicitly account-retryable refusals, branched on typed codes — never
+ * message substrings. Removal-barrier (`account-removed`) and owner-scope
+ * (`scope-mismatch`) violations, and every other refusal, are terminal.
+ */
+const ACCOUNT_RETRYABLE_ACQUIRE_CODES = new Set(['no_account', 'no_active_account']);
 const prepareAdvances = (error: unknown): boolean => {
   if (error instanceof RoutePlanError) return error.code === 'stale-candidate';
-  if (error instanceof AccountTransportAcquireError) return !isRemovedFailure(error);
+  if (error instanceof AccountTransportAcquireError) {
+    return ACCOUNT_RETRYABLE_ACQUIRE_CODES.has(error.code);
+  }
   return false;
 };
 
@@ -78,7 +88,7 @@ export const executePriorityAccountPlan = async <T>(
   if (!deps.active) return { kind: 'legacy' };
   const { candidates } = deps;
   const first = candidates[0];
-  if (!first || candidates.some((candidate) => !sameRoute(candidate.target, first.target))) {
+  if (!first || candidates.some((candidate) => !sameRoute(candidate, first))) {
     return {
       kind: 'terminal', classification: INVALID_REQUEST,
       error: new Error('Mixed-route priority account plan'),
@@ -119,6 +129,10 @@ export const executePriorityAccountPlan = async <T>(
         error: new Error('Acquired account identity differs from the plan pin'),
       };
     }
+    if (aborted()) {
+      await attempt.releaseCancelled().catch(() => {});
+      return cancelledResult();
+    }
     let current = attempt;
     let replayUsed = false;
     let advance = false;
@@ -141,14 +155,16 @@ export const executePriorityAccountPlan = async <T>(
           // while the first event latches commitment (design §4.5).
           const iterator = value[Symbol.asyncIterator]();
           const first = await iterator.next();
+          const servedId = current.accountRef ?? candidate.accountRef;
           if (first.done) {
             await current.complete().catch(() => {});
-            await emitAccountServed(options, candidate.accountRef);
-            return { kind: 'served', value, accountId: candidate.accountRef };
+            await emitAccountServed(options, servedId);
+            return { kind: 'served', value, accountId: servedId };
           }
           await markCommitted();
-          await emitAccountServed(options, candidate.accountRef);
+          await emitAccountServed(options, servedId);
           const wrapped = (async function* () {
+            let finalized = false;
             try {
               yield first.value;
               let step = await iterator.next();
@@ -156,16 +172,24 @@ export const executePriorityAccountPlan = async <T>(
                 yield step.value;
                 step = await iterator.next();
               }
+              finalized = true;
               await current.complete().catch(() => {});
             } catch (streamError) {
+              finalized = true;
               const classifiedStream = classifyAccountFailure(streamError, { committed: true });
               await current.recordOutcome(classifiedStream.classification).catch(() => {});
               throw streamError;
             } finally {
+              // Consumer abandonment (break/return) still finalizes the
+              // acquisition exactly once (design §5 invariant 5, T39).
+              if (!finalized) {
+                finalized = true;
+                await current.recordOutcome(CANCELLED).catch(() => {});
+              }
               await iterator.return?.().catch(() => {});
             }
           })();
-          return { kind: 'served', value: wrapped as T, accountId: candidate.accountRef };
+          return { kind: 'served', value: wrapped as T, accountId: servedId };
         }
       } catch (error) {
         if (aborted()) {
@@ -178,23 +202,36 @@ export const executePriorityAccountPlan = async <T>(
           && !current.authRefreshConsumed && deps.recover !== undefined;
         if (mayRecover) {
           replayUsed = true;
-          // Defer the auth outcome: release without recording, then refresh
-          // and reacquire the same account exactly once (design §5).
-          await current.releaseCancelled().catch(() => {});
+          // Defer the auth outcome while refreshing the same account
+          // exactly once (design §5): the original attempt stays open
+          // until the refresh outcome is known. A definitive refusal
+          // records the deferred auth failure on it (§4.2); a transient
+          // refusal releases it without quarantine; success releases it
+          // without an outcome and replays on the fresh acquisition.
           let recovered: PreparedRouteAttempt;
           try {
             recovered = await deps.recover!(candidate, index);
           } catch (recoveryError) {
-            if (aborted()) return cancelledResult();
+            if (aborted()) {
+              await current.releaseCancelled().catch(() => {});
+              return cancelledResult();
+            }
             const kind = accountRecoveryKindOf(recoveryError);
             if (kind === 'removed' || kind === 'unsupported' || kind === 'terminal') {
+              await current.releaseCancelled().catch(() => {});
               return { kind: 'terminal', classification, error: recoveryError };
+            }
+            if (kind === 'definitive') {
+              await current.recordOutcome(classification).catch(() => {});
+            } else {
+              await current.releaseCancelled().catch(() => {});
             }
             lastClassification = classification;
             lastError = error;
             advance = true;
             break;
           }
+          await current.releaseCancelled().catch(() => {});
           if (aborted()) {
             await recovered.releaseCancelled().catch(() => {});
             return cancelledResult();
@@ -222,8 +259,9 @@ export const executePriorityAccountPlan = async <T>(
           : { kind: 'terminal', classification, error };
       }
       await current.complete().catch(() => {});
-      await emitAccountServed(options, candidate.accountRef);
-      return { kind: 'served', value, accountId: candidate.accountRef };
+      const servedId = current.accountRef ?? candidate.accountRef;
+      await emitAccountServed(options, servedId);
+      return { kind: 'served', value, accountId: servedId };
     }
   }
   return { kind: 'accounts-exhausted', classification: lastClassification, error: lastError };
