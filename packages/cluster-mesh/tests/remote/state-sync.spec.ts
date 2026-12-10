@@ -34,6 +34,7 @@ import {
   type TrunkGrantEntry,
   type TrunkRevocationEntry,
 } from '../../src/trunk/state-sync.js';
+import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 
 const T0 = '2025-06-01T12:00:00.000Z';
 const NONCE = 'abcdefghijklmnopqrstuv'; // 22 base64url characters
@@ -252,7 +253,7 @@ describe('RM-C handshake: clause 17 challenge, signed binding and clause 24 fing
       hardExpiresAt: '2025-08-30T12:00:00.000Z',
       stepUpRequired: false,
       expiryWarningDays: 7,
-    });
+    }, 0);
     if (!built.ok) throw new Error('expected ready to build');
     expect(validateTrunkRecord(built.record).ok).toBe(true);
     expect(built.record).not.toHaveProperty('refreshGeneration');
@@ -267,7 +268,7 @@ describe('RM-C handshake: clause 17 challenge, signed binding and clause 24 fing
       refreshExpiresAt: '2025-06-01T13:00:00.000Z',
       hardExpiresAt: '2025-08-30T12:00:00.000Z',
       stepUpRequired: true,
-    });
+    }, 1);
     if (!noWarning.ok) throw new Error('expected ready to build');
     expect(noWarning.record).not.toHaveProperty('expiryWarningDays');
 
@@ -281,7 +282,7 @@ describe('RM-C handshake: clause 17 challenge, signed binding and clause 24 fing
         refreshExpiresAt: '2025-06-01T13:00:00.000Z',
         hardExpiresAt: '2025-08-30T12:00:00.000Z',
         stepUpRequired: false,
-      }).ok,
+      }, 2).ok,
     ).toBe(false);
     expect(
       buildTrunkReady({
@@ -295,7 +296,7 @@ describe('RM-C handshake: clause 17 challenge, signed binding and clause 24 fing
         stepUpRequired: false,
         // zero refreshGeneration: the field must not exist on the wire
         refreshGeneration: 1,
-      } as never).ok,
+      } as never, 3).ok,
     ).toBe(false);
   });
 
@@ -421,8 +422,8 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(staging.instanceActAllowed('inst-0000')).toBe(false); // revoked
     expect(staging.instanceActAllowed('inst-9999')).toBe(true);
 
-    const applied = buildTrunkStateApplied(active!);
-    const activeRecord = buildTrunkStateActive(active!);
+    const applied = buildTrunkStateApplied(active!, 10);
+    const activeRecord = buildTrunkStateActive(active!, 11);
     expect(validateTrunkRecord(applied).ok).toBe(true);
     expect(validateTrunkRecord(activeRecord).ok).toBe(true);
     expect(applied).toMatchObject({ t: 'state.applied', syncGeneration: 1, stateRevision: 7 });
@@ -711,5 +712,36 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(late.activate()).toBe(false);
     expect(late.isOpen()).toBe(false);
     expect(late.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
+  });
+
+  it('allocates s link-wide from one sequencer across ready, image and state records', () => {
+    const seq = createTrunkLinkSequencer(1);
+    const ready = buildTrunkReady({
+      linkGeneration: 1,
+      serverTime: T0,
+      bindNonce: NONCE,
+      syncGeneration: 1,
+      linkAuthExpiresAt: '2025-06-02T12:00:00.000Z',
+      refreshExpiresAt: '2025-06-01T13:00:00.000Z',
+      hardExpiresAt: '2025-08-30T12:00:00.000Z',
+      stepUpRequired: false,
+    }, seq);
+    if (!ready.ok) throw new Error('expected ready to build');
+    expect(ready.record.s).toBe(0);
+    const image = buildTrunkAuthorityImage({
+      syncGeneration: 1,
+      stateRevision: 3,
+      revocations: [revocation(0)],
+      grants: [],
+      firstS: seq,
+    });
+    if (!image.ok) throw new Error('expected image to build');
+    expect(image.records.map((record) => record.s)).toEqual([1, 2, 3]);
+    const active = { syncGeneration: 1, stateRevision: 3, imageSha256: image.imageSha256, revocations: [], grants: [] };
+    expect(buildTrunkStateApplied(active, seq).s).toBe(4);
+    expect(buildTrunkStateActive(active, seq).s).toBe(5);
+    expect(seq.observe(5)).toBe(false); // repeated s
+    expect(seq.observe(7)).toBe(false); // gapped s
+    expect(seq.observe(6)).toBe(true);
   });
 });

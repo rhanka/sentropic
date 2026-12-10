@@ -152,7 +152,7 @@ describe('RM-C enrolment lifecycle wire records (Suite 7)', () => {
       hardExpiresAt: HARD_EXPIRES,
       stepUpRequired: false,
       expiryWarningDays: 14,
-    });
+    }, 0);
     if (!built.ok) throw new Error('expected ready to build');
     okOnWire(built.record);
     expect(built.record).not.toHaveProperty('refreshGeneration');

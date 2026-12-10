@@ -13,6 +13,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { validateTrunkRecord } from './records.js';
+import { takeTrunkS, type TrunkSInput } from './seq.js';
 
 export const TRUNK_STATE_MAX_REVOCATIONS = 4096;
 export const TRUNK_STATE_MAX_GRANTS = 256;
@@ -36,7 +37,7 @@ export interface TrunkAuthorityImageInput {
   readonly stateRevision: number;
   readonly revocations: readonly TrunkRevocationEntry[];
   readonly grants: readonly TrunkGrantEntry[];
-  readonly firstS?: number;
+  readonly firstS?: TrunkSInput;
 }
 
 export interface TrunkAuthorityImage {
@@ -94,7 +95,9 @@ export function buildTrunkAuthorityImage(input: TrunkAuthorityImageInput): Trunk
     return { ok: false, code: 'sync-state-invalid' };
   }
 
-  const s = input.firstS ?? 0;
+  const sequencer =
+    input.firstS !== undefined && typeof input.firstS === 'object' ? input.firstS : null;
+  const s = input.firstS === undefined ? 0 : takeTrunkS(input.firstS);
   const begin: Record<string, unknown> = {
     v: 1,
     t: 'state.begin',
@@ -115,7 +118,7 @@ export function buildTrunkAuthorityImage(input: TrunkAuthorityImageInput): Trunk
         v: 1,
         t: 'state.part',
         ch: 0,
-        s: s + 1 + partIndex,
+        s: sequencer ? sequencer.next() : s + 1 + partIndex,
         syncGeneration: input.syncGeneration,
         part: partIndex,
         kind,
@@ -135,7 +138,7 @@ export function buildTrunkAuthorityImage(input: TrunkAuthorityImageInput): Trunk
     v: 1,
     t: 'state.end',
     ch: 0,
-    s: s + 1 + partCount,
+    s: sequencer ? sequencer.next() : s + 1 + partCount,
     syncGeneration: input.syncGeneration,
     stateRevision: input.stateRevision,
     partCount,
@@ -384,24 +387,24 @@ export function createTrunkActivationGate(options: {
   };
 }
 
-export function buildTrunkStateApplied(active: TrunkAppliedAuthority, firstS = 0): Record<string, unknown> {
+export function buildTrunkStateApplied(active: TrunkAppliedAuthority, s: TrunkSInput): Record<string, unknown> {
   return {
     v: 1,
     t: 'state.applied',
     ch: 0,
-    s: firstS,
+    s: takeTrunkS(s),
     syncGeneration: active.syncGeneration,
     stateRevision: active.stateRevision,
     imageSha256: active.imageSha256,
   };
 }
 
-export function buildTrunkStateActive(active: TrunkAppliedAuthority, firstS = 0): Record<string, unknown> {
+export function buildTrunkStateActive(active: TrunkAppliedAuthority, s: TrunkSInput): Record<string, unknown> {
   return {
     v: 1,
     t: 'state.active',
     ch: 0,
-    s: firstS,
+    s: takeTrunkS(s),
     syncGeneration: active.syncGeneration,
     stateRevision: active.stateRevision,
     imageSha256: active.imageSha256,
