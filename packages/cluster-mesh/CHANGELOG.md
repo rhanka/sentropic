@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.6
+
+- Dreaming binding (lot 3-S1a): dreaming record, aggregate and query kinds
+  registered under memory-binding-v2 with a pinned digest; dual-cursor
+  watermarks, shadow gate state, Point 6A and refusal-extinction guards in
+  the local SQLite dreaming store. Engram peer pinned to 0.29.2.
+
 ## 0.30.5
 
 - Session context binding for memory (row 26, SJ-7c): one binding builder
