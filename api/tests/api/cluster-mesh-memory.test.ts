@@ -10,7 +10,12 @@ import type { VerifiedInvocationContext } from '@sentropic/contracts';
 import { Hono } from 'hono';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { app as productApp } from '../../src/app';
+import {
+  MOUNTED_NAMESPACE_REGISTRY,
+  PRODUCT_CLUSTER_MESH_MOUNTS,
+  app as productApp,
+  mountProductMemoryRoot,
+} from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
 import {
   MEMORY_PATHS,
@@ -172,6 +177,44 @@ it('enforces equivalent authentication decisions at both product mounts', async 
     );
     expect(acceptedIngest.status, prefix).toBe(503);
   }
+});
+
+it('keeps both mounts symmetric and confines the root plugin blast radius', async () => {
+  // N2: the mounts remap carries no /memory entry, so the /api/v1 plugin and
+  // the root plugin both mount the same module instance at its own namespace
+  // through the same mounts map; nothing on the mounts path can add middleware
+  // to one mount that the other lacks.
+  expect(PRODUCT_CLUSTER_MESH_MOUNTS).not.toHaveProperty('/memory');
+  const registration = MOUNTED_NAMESPACE_REGISTRY.find(
+    (entry) => entry.namespace === '/memory',
+  );
+  expect(registration?.module).toBe(productMemoryModule);
+
+  // N3 boot path: no non-null session-control dereference remains, so an
+  // environment without session control degrades to a 404 projection instead
+  // of throwing at import and taking the whole API down.
+  expect(readFileSync('src/app.ts', 'utf8')).not.toContain('sessionControl!');
+  const degradedBoot = new Hono();
+  expect(() => mountProductMemoryRoot(degradedBoot, undefined)).not.toThrow();
+  expect((await degradedBoot.request('/memory/v1/health')).status).toBe(404);
+
+  // N3 blast radius: the root plugin contributes only /memory routes (no '*'
+  // middleware, error mapping or 404 handling), and unrelated product routes
+  // keep behaving exactly as before.
+  const rootOnly = new Hono();
+  mountProductMemoryRoot(rootOnly, runtime);
+  expect(rootOnly.routes.length).toBeGreaterThan(0);
+  for (const route of rootOnly.routes) {
+    expect(route.path.startsWith('/memory'), route.path).toBe(true);
+  }
+  expect((await rootOnly.request('/')).status).toBe(404);
+  expect((await rootOnly.request('/row22-unrelated')).status).toBe(404);
+  expect((await rootOnly.request('/memory/v1/health')).status).toBe(401);
+
+  const productRoot = await productApp.request('/');
+  expect(productRoot.status).toBe(200);
+  expect(await productRoot.json()).toMatchObject({ name: 'Sentropic API' });
+  expect((await productApp.request('/row22-unrelated')).status).toBe(404);
 });
 
 it('serves no legacy query-intents route on any mount', async () => {
