@@ -70,6 +70,44 @@ export interface StepUpProof {
   readonly stepUpIssuedAt: string;
 }
 
+const STEP_UP_PROOF_FIELDS = [
+  'jti', 'purpose', 'targetId', 'siteSessionId', 'userId',
+  'acr', 'amr', 'authTime', 'stepUpIssuedAt',
+] as const;
+
+/**
+ * Strict shape gate for a clause 12 step-up proof (review BLOCKER):
+ * exactly the nine typed fields, every scalar a non-empty string and
+ * `amr` an array of non-empty strings. Anything else — a string `amr`
+ * that would satisfy `includes`, a missing `jti`, an injected field —
+ * is rejected before any field is trusted.
+ */
+export function parseStepUpProof(value: unknown): StepUpProof | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== STEP_UP_PROOF_FIELDS.length
+    || !STEP_UP_PROOF_FIELDS.every((field) => field in record)) {
+    return null;
+  }
+  for (const field of STEP_UP_PROOF_FIELDS) {
+    if (field === 'amr') {
+      continue;
+    }
+    const fieldValue = record[field];
+    if (typeof fieldValue !== 'string' || fieldValue.length === 0 || fieldValue.length > 512) {
+      return null;
+    }
+  }
+  if (!Array.isArray(record.amr)
+    || !record.amr.every((entry) => typeof entry === 'string' && entry.length > 0)) {
+    return null;
+  }
+  return value as StepUpProof;
+}
+
 export interface CeremonyInstanceRequest {
   readonly instanceId: string;
   readonly instancePublicKey: string;
@@ -278,9 +316,13 @@ export class EnrolmentAuthority {
     readonly expectedTargetId: string;
     readonly session: SiteSessionContext;
   }): AuthorityResult<StepUpProof> {
-    const { proof, session } = input;
-    if (!proof) {
+    const { session } = input;
+    if (!input.proof) {
       return { ok: false, code: 'step-up-required' };
+    }
+    const proof = parseStepUpProof(input.proof);
+    if (!proof) {
+      return { ok: false, code: 'step-up-proof-invalid' };
     }
     if (
       proof.purpose !== input.expectedPurpose
