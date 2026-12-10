@@ -31,6 +31,21 @@ const AUTH_FAILED: RouteFailureClassification = { reason: 'auth-failed', retryab
 const CANCELLED: RouteFailureClassification = { reason: 'cancelled', retryable: false, healthScope: 'account' };
 const INVALID_REQUEST: RouteFailureClassification = { reason: 'invalid-request', retryable: false, healthScope: 'route' };
 
+/**
+ * Observer failures never change execution: the attempt is already
+ * finalized and served before this runs (design §4.1 item 6).
+ */
+const emitAccountServed = async (
+  options: PriorityAccountExecutionOptions<unknown>,
+  accountId: string,
+): Promise<void> => {
+  try {
+    await options.onAccountServed?.({ type: 'account-served', accountId });
+  } catch {
+    // Swallowed by contract; observers must not affect serving.
+  }
+};
+
 const isAsyncIterable = (value: unknown): value is AsyncIterable<unknown> =>
   typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 
@@ -128,15 +143,11 @@ export const executePriorityAccountPlan = async <T>(
           const first = await iterator.next();
           if (first.done) {
             await current.complete().catch(() => {});
-            await options.onAccountServed?.({
-              type: 'account-served', accountId: candidate.accountRef,
-            });
+            await emitAccountServed(options, candidate.accountRef);
             return { kind: 'served', value, accountId: candidate.accountRef };
           }
           await markCommitted();
-          await options.onAccountServed?.({
-            type: 'account-served', accountId: candidate.accountRef,
-          });
+          await emitAccountServed(options, candidate.accountRef);
           const wrapped = (async function* () {
             try {
               yield first.value;
@@ -211,7 +222,7 @@ export const executePriorityAccountPlan = async <T>(
           : { kind: 'terminal', classification, error };
       }
       await current.complete().catch(() => {});
-      await options.onAccountServed?.({ type: 'account-served', accountId: candidate.accountRef });
+      await emitAccountServed(options, candidate.accountRef);
       return { kind: 'served', value, accountId: candidate.accountRef };
     }
   }
