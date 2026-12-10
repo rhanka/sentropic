@@ -1136,6 +1136,18 @@ export class LocalAccountTransportService {
   // ── Runtime (called via facade by h2a gateway) ─────────────────────────
   async acquire(input: AccountTransportAcquireInput): Promise<AccountTransportAcquisition> {
     await this.restorePersistedAccounts();
+    // A pinned account held under another owner scope is a hard safety
+    // refusal with its own typed code, never a generic absence that a
+    // caller could mistake for a stale candidate (design §4.2).
+    if (input.accountId) {
+      const pinned = this.accountsMap.get(input.accountId);
+      if (pinned && (pinned.ownerScopeRef ?? undefined) !== (input.ownerScopeRef ?? undefined)) {
+        throw new AccountTransportAcquireError(
+          `Account ${input.accountId} belongs to another owner scope`,
+          'scope-mismatch',
+        );
+      }
+    }
     // Attempt coordinator acquisition
     let acquisition: AccountTransportAcquisition;
     try {
@@ -1314,6 +1326,11 @@ export class LocalAccountTransportService {
     if (current.status === 'reauth_required' || current.status === 'disabled') {
       fail('definitive', 'Account requires reauthentication after refresh');
     }
+    // Snapshot the revision this recovery refresh produced. The replay
+    // attestation is bound to this snapshot, so a credential superseded
+    // during reacquisition no longer matches it and fails closed below
+    // instead of silently riding the newer credential (design §5).
+    const refreshedRevision = this.accountRevision(current);
     let acquisition: AccountTransportAcquisition;
     try {
       acquisition = await this.acquire({
@@ -1338,11 +1355,16 @@ export class LocalAccountTransportService {
       await acquisition.release?.().catch(() => {});
       fail('terminal', 'Recovered acquisition identity differs from the plan pin');
     }
+    const afterAcquire = this.accountsMap.get(accountRef);
+    if (!afterAcquire || this.accountRevision(afterAcquire) !== refreshedRevision) {
+      await acquisition.release?.().catch(() => {});
+      fail('transient', 'Credential superseded during recovery reacquisition');
+    }
     this.routeAttemptSequence += 1;
     return this.routeAttempt(
       runtime, acquisition, target,
       `attempt_${this.routeAttemptSequence.toString(36)}`,
-      { authRefreshConsumed: true },
+      { authRefreshConsumed: true, attestedRevision: refreshedRevision },
     );
   }
 
@@ -1465,7 +1487,10 @@ export class LocalAccountTransportService {
     acquisition: AccountTransportAcquisition,
     target: PlannedRouteTarget,
     attemptRef: string,
-    options?: { readonly authRefreshConsumed?: boolean },
+    options?: {
+      readonly authRefreshConsumed?: boolean;
+      readonly attestedRevision?: string;
+    },
   ): PreparedRouteAttempt {
     const routeRequest = <T extends Parameters<LlmMesh['generate']>[0]>(request: T): T => ({
       ...request,
@@ -1491,10 +1516,12 @@ export class LocalAccountTransportService {
       if (account) await this.persistAccountState(account);
     };
     const attested = this.accountsMap.get(acquisition.lease.accountId);
+    const attestedRevision = options?.attestedRevision
+      ?? (attested ? this.accountRevision(attested) : undefined);
     return {
       attemptRef,
       accountRef: acquisition.lease.accountId,
-      ...(attested ? { revision: this.accountRevision(attested) } : {}),
+      ...(attestedRevision !== undefined ? { revision: attestedRevision } : {}),
       ...(options?.authRefreshConsumed || acquisition.authRefreshedDuringAcquire
         ? { authRefreshConsumed: true as const } : {}),
       generate: (request) => runtime.generate(routeRequest(request)),
