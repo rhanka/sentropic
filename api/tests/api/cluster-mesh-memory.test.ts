@@ -261,8 +261,10 @@ it('keeps both mounts symmetric and confines the root plugin blast radius', asyn
 
   // N3 boot path: no non-null session-control dereference remains, so an
   // environment without session control degrades to a 404 projection instead
-  // of throwing at import and taking the whole API down.
-  expect(readFileSync('src/app.ts', 'utf8')).not.toContain('sessionControl!');
+  // of throwing at import and taking the whole API down. This source grep is
+  // a lint-level pin only (D6); the behavioural degraded-boot proof is the
+  // next test, which mounts both plugins without a runtime.
+  expect(readRepoFile('src', 'app.ts')).not.toContain('sessionControl!');
   const degradedBoot = new Hono();
   expect(() => mountProductMemoryRoot(degradedBoot, undefined)).not.toThrow();
   expect((await degradedBoot.request('/memory/v1/health')).status).toBe(404);
@@ -427,15 +429,45 @@ const installedClusterMeshExport = (subpath: string): {
   }
 };
 
+// The installed version must satisfy the range api/package.json declares
+// (N6): a stale link or a drifted workspace package fails here instead of
+// silently importing. Supports the specifiers this repo uses: file: links
+// (installed must equal the linked package's own manifest), exact, ^ and ~.
+const installedSatisfiesDeclared = (installedVersion: string, declared: string): boolean => {
+  if (declared.startsWith('file:')) {
+    const linked = JSON.parse(
+      readRepoFile(declared.slice('file:'.length), 'package.json'),
+    ) as { version: string };
+    return installedVersion === linked.version;
+  }
+  const parse = (value: string): number[] => value.split('.').map(Number);
+  const [major, minor, patch] = parse(installedVersion);
+  if (declared.startsWith('^')) {
+    const [wantMajor, wantMinor, wantPatch] = parse(declared.slice(1));
+    return major === wantMajor
+      && (minor! > wantMinor! || (minor === wantMinor && patch! >= wantPatch!));
+  }
+  if (declared.startsWith('~')) {
+    const [wantMajor, wantMinor, wantPatch] = parse(declared.slice(1));
+    return major === wantMajor && minor === wantMinor && patch! >= wantPatch!;
+  }
+  return installedVersion === declared;
+};
+
 it('imports the row 21 memory subpaths through the installed package exports', () => {
-  const apiManifest = JSON.parse(readFileSync('package.json', 'utf8')) as {
+  const apiManifest = JSON.parse(readRepoFile('package.json')) as {
     dependencies: Record<string, string>;
   };
-  expect(apiManifest.dependencies['@sentropic/cluster-mesh']).toBeTruthy();
+  const declared = apiManifest.dependencies['@sentropic/cluster-mesh'];
+  expect(declared).toBeTruthy();
 
   for (const subpath of ['./compose/memory', './memory']) {
     const installed = installedClusterMeshExport(subpath);
     expect(installed.manifest.name, subpath).toBe('@sentropic/cluster-mesh');
+    expect(
+      installedSatisfiesDeclared(installed.manifest.version, declared!),
+      `${subpath} installed ${installed.manifest.version} vs declared ${declared}`,
+    ).toBe(true);
     expect(installed.entry, subpath).toMatch(/[/\\]dist[/\\]/);
     expect(existsSync(installed.entry), subpath).toBe(true);
   }
@@ -449,18 +481,32 @@ it('imports the row 21 memory subpaths through the installed package exports', (
     };
     const installed = createMemoryNamespaceModule({ enabled: true, port });
     const router = installed.createRouter({ context: {}, receipts: {} });
+    const degraded = new ClusterMeshMemoryDegradedError('probe');
     console.log(JSON.stringify({
       namespace: installed.namespace,
       paths: router.routes.filter((r) => r.method !== 'ALL').map((r) => r.path).sort(),
-      degradedIsError: new ClusterMeshMemoryDegradedError('probe') instanceof Error,
+      degraded: {
+        name: degraded.name, code: degraded.code,
+        retriable: degraded.retriable, message: degraded.message,
+      },
     }));
-  `], { encoding: 'utf8', cwd: process.cwd() });
+  `], { encoding: 'utf8', cwd: apiRoot, timeout: 30_000 });
   const result = JSON.parse(probe.trim().split('\n').at(-1)!) as {
-    namespace: string; paths: string[]; degradedIsError: boolean;
+    namespace: string;
+    paths: string[];
+    degraded: { name: string; code: string; retriable: boolean; message: string };
   };
   expect(result.namespace).toBe('/memory');
   expect(result.paths).toEqual([...MEMORY_PATHS].sort());
-  expect(result.degradedIsError).toBe(true);
+  // The product write path classifies on this exact shape (503 +
+  // cluster_mesh_memory_degraded + retriable), so pin the installed
+  // error's fields, not merely that an Error subclass is an Error.
+  expect(result.degraded).toEqual({
+    name: 'ClusterMeshMemoryDegradedError',
+    code: 'cluster_mesh_memory_degraded',
+    retriable: true,
+    message: 'probe',
+  });
 });
 
 it('scopes the session cookie and the public proxy to the /memory root mount', async () => {
@@ -532,7 +578,7 @@ it('scopes the session cookie and the public proxy to the /memory root mount', a
 });
 
 it('keeps canonical memory persistence outside the application module', () => {
-  const source = readFileSync('src/routes/namespaces/memory.ts', 'utf8');
+  const source = readRepoFile('src', 'routes', 'namespaces', 'memory.ts');
   expect(source).not.toMatch(/from ['\"][^'\"]*(?:db|schema|storage|persistence)[^'\"]*['\"]/);
   expect(source).not.toMatch(/\bnew (?:Map|Set)\b|\b(?:writeFile|appendFile)\b/);
 });
