@@ -11,7 +11,7 @@ import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
 import { validateTrunkRecord } from './records.js';
 import type { TrunkRecordBuild } from './lifecycle.js';
-import { takeTrunkS, type TrunkSInput } from './seq.js';
+import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
 
 export interface TrunkCatalogueSourceRow {
   sid: string;
@@ -238,6 +238,14 @@ export function trunkAttachmentKey(scope: TrunkAttachmentScope, nodeId: string):
 export interface TrunkCatalogueStagingOptions {
   nodeId?: string;
   snapshotMaxJcsBytes?: number;
+  /**
+   * The receiver's per-direction link sequencer (§7.1), shared across
+   * every channel of this direction. Staging observes each catalogue
+   * record on it in receive order; the caller observes every
+   * non-catalogue record of the direction on the same sequencer and
+   * never re-observes a catalogue record.
+   */
+  sSequencer: TrunkLinkSequencer;
   /** §7.2: changes in the omission count are audited (and exposed on the slice). */
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
   /** The authenticated attachment this staging instance serves. */
@@ -267,10 +275,12 @@ export interface TrunkCatalogueStaging {
 // discards staging and preserves the last fully applied slice.
 const CATALOGUE_RECORD_MAX_BYTES = 8192;
 
-export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOptions = {}): TrunkCatalogueStaging {
+export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOptions): TrunkCatalogueStaging {
+  if (!options?.sSequencer) {
+    throw new TypeError('trunk catalogue staging requires the receiver sSequencer (§7.1)');
+  }
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
   let lastCatSeq: number | null = null;
-  let lastS: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
   const keyOf = (nodeId: string): string =>
@@ -279,8 +289,11 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   // §7.2: catSeq starts at 1 and advances by exactly 1 per catalogue record.
   const catSeqContinues = (catSeq: number): boolean =>
     lastCatSeq === null ? catSeq === 1 : catSeq === lastCatSeq + 1;
-  // §7.3 rule 4: s advances by exactly 1 per record in sender direction.
-  const sContinues = (s: number): boolean => lastS === null || s === lastS + 1;
+  // §7.1/§7.3 rule 4: s advances by exactly 1 per direction across all
+  // channels, so continuity is judged by the shared receiver sequencer
+  // (a fresh generation pins the first record at s = 0), never by a
+  // channel-1 private counter.
+  const sContinues = (s: number): boolean => options.sSequencer.observe(s);
   // Every refusal discards the node's open staging; the last fully applied
   // slice is always preserved (§7.2, §7.3 rule 4).
   const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => {
@@ -289,7 +302,6 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   };
   const advance = (record: Record<string, unknown>): void => {
     lastCatSeq = record.catSeq as number;
-    lastS = record.s as number;
   };
 
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
@@ -396,7 +408,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       open.clear();
       slices.clear();
       lastCatSeq = null;
-      lastS = null;
+      options.sSequencer.reset();
     },
   };
 }

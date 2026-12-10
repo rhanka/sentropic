@@ -160,9 +160,14 @@ describe('RM-0 (d) credit proof: relay evaluator reuse and Remote two-node windo
 // latest steady-state delta per node while credit is out.
 import {
   buildTrunkCatalogueSnapshot,
-  createTrunkCatalogueStaging,
+  createTrunkCatalogueStaging as createTrunkCatalogueStagingRaw,
   type TrunkCatalogueSourceRow,
+  type TrunkCatalogueStagingOptions,
 } from '../../src/trunk/catalogue.js';
+
+// One fresh receiver direction (§7.1) per staging under test.
+const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
+  createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
 import { createTrunkCreditLane } from '../../src/trunk/credit.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
