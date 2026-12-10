@@ -93,4 +93,28 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
       fixture.close();
     }
   });
+
+  it('stores server-minted proofs keyed by jti and sweeps them at expiry', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const store = fixture.authority.store;
+      const minted = {
+        jti: 'jti-minted-1', purpose: 'enrol-approve', targetId: 'cerem_x',
+        siteSessionId: SESSION.siteSessionId, userId: USER_ID,
+        acr: 'passkey-fresh', amr: ['hwk', 'user', 'mfa'],
+        authTime: fixture.clock.nowIso(), stepUpIssuedAt: fixture.clock.nowIso(),
+        expiresAt: '2026-12-09T10:10:00.000Z',
+      };
+      expect(await store.findMintedStepUpProof('jti-minted-1')).toBeNull();
+      expect(await store.registerMintedStepUpProof(minted)).toEqual({ ok: true });
+      expect(await store.registerMintedStepUpProof(minted))
+        .toEqual({ ok: false, code: 'step-up-proof-duplicate-jti' });
+      expect(await store.findMintedStepUpProof('jti-minted-1')).toEqual(minted);
+      expect(await store.sweepExpiredMintedStepUpProofs('2026-12-09T10:09:00.000Z')).toBe(0);
+      expect(await store.sweepExpiredMintedStepUpProofs('2026-12-09T10:10:01.000Z')).toBe(1);
+      expect(await store.findMintedStepUpProof('jti-minted-1')).toBeNull();
+    } finally {
+      fixture.close();
+    }
+  });
 });

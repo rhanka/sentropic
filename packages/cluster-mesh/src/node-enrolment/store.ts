@@ -28,6 +28,7 @@ import {
   type HabitScope,
   type InstanceBindResult,
   type InstanceRevokeResult,
+  type MintedStepUpProof,
   type RefreshNonceInput,
   type RefreshNonceResult,
   type StepUpJtiInput,
@@ -483,6 +484,59 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       return { ok: false, code: 'step-up-already-consumed' };
     }
     return { ok: false, code: 'step-up-target-mismatch' };
+  }
+
+  async registerMintedStepUpProof(proof: MintedStepUpProof) {
+    const inserted = await this.run(
+      `INSERT INTO ${this.table('minted_step_up_proofs')} (
+         jti, purpose, target_id, site_session_id, user_id, acr, amr,
+         auth_time, step_up_issued_at, expires_at
+       ) VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(jti) DO NOTHING`,
+      [
+        proof.jti, proof.purpose, proof.targetId, proof.siteSessionId,
+        proof.userId, proof.acr, jsonText(proof.amr), proof.authTime,
+        proof.stepUpIssuedAt, proof.expiresAt,
+      ],
+    );
+    return inserted.changes > 0
+      ? { ok: true as const }
+      : { ok: false as const, code: 'step-up-proof-duplicate-jti' as const };
+  }
+
+  async findMintedStepUpProof(jti: string): Promise<MintedStepUpProof | null> {
+    const rows = await this.all(
+      `SELECT * FROM ${this.table('minted_step_up_proofs')} WHERE jti = ?`,
+      [jti],
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    const row = rows[0];
+    return {
+      jti: String(row.jti), purpose: String(row.purpose),
+      targetId: String(row.target_id), siteSessionId: String(row.site_session_id),
+      userId: String(row.user_id), acr: String(row.acr),
+      amr: parseJson<string[]>(row.amr) ?? [],
+      authTime: String(row.auth_time), stepUpIssuedAt: String(row.step_up_issued_at),
+      expiresAt: String(row.expires_at),
+    };
+  }
+
+  async sweepExpiredMintedStepUpProofs(nowIso: string): Promise<number> {
+    const swept = await this.run(
+      `DELETE FROM ${this.table('minted_step_up_proofs')} WHERE expires_at <= ?`,
+      [nowIso],
+    );
+    return swept.changes;
+  }
+
+  async sweepExpiredStepUpJtis(nowIso: string): Promise<number> {
+    const swept = await this.run(
+      `DELETE FROM ${this.table('consumed_step_up_jtis')} WHERE expires_at <= ?`,
+      [nowIso],
+    );
+    return swept.changes;
   }
 
   async insertRefreshNonce(input: RefreshNonceInput): Promise<RefreshNonceResult> {
