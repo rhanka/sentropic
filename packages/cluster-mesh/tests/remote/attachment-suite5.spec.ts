@@ -5,11 +5,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTrunkCatalogueSnapshot,
-  createTrunkCatalogueStaging,
+  createTrunkCatalogueStaging as createTrunkCatalogueStagingRaw,
   trunkAttachmentKey,
   type TrunkCatalogueSourceRow,
+  type TrunkCatalogueStagingOptions,
 } from '../../src/trunk/catalogue.js';
 import { createTrunkCreditLane } from '../../src/trunk/credit.js';
+import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+
+// One fresh receiver direction (§7.1) per staging under test.
+const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
+  createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
 
 const row = (sid: string, name: string): TrunkCatalogueSourceRow => ({
   sid,

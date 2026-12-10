@@ -15,12 +15,18 @@ import {
   buildTrunkCatalogueDeltas,
   buildTrunkCatalogueSnapshot,
   buildTrunkCatalogueTooLargeErr,
-  createTrunkCatalogueStaging,
+  createTrunkCatalogueStaging as createTrunkCatalogueStagingRaw,
   projectTrunkCatalogue,
   trunkCatalogueChangePlan,
   type TrunkCatalogueSourceRow,
+  type TrunkCatalogueStagingOptions,
 } from '../../src/trunk/catalogue.js';
 import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
+import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+
+// One fresh receiver direction (§7.1) per staging under test.
+const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
+  createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
 
 const ISO = '2025-06-01T12:00:00Z';
 
@@ -427,6 +433,28 @@ describe('trunk catalogue staging', () => {
 
   it('skips an empty change set instead of emitting an empty delta', () => {
     expect(buildTrunkCatalogueDeltas({ nodeId: 'node-1', upserts: [], removes: [], catSeq: 1, s: 0 }).records).toEqual([]);
+  });
+
+  it('follows the per-direction s across all channels, not a channel-1 private counter', () => {
+    const receiverS = createTrunkLinkSequencer(1);
+    const staging = createTrunkCatalogueStaging({ sSequencer: receiverS });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(17), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    expect(stage(staging, built.records[0]!).ok).toBe(true); // s 0
+    // A channel-0 ping in the same direction legally consumes s 1; the
+    // receiver observes it on the shared link sequencer (§7.1).
+    expect(receiverS.observe(1)).toBe(true);
+    expect(stage(staging, { ...built.records[1], s: 2 }).ok).toBe(true);
+    expect(stage(staging, { ...built.records[2], s: 3 }).ok).toBe(true);
+    expect(staging.slice('node-1')?.rows).toHaveLength(17);
+  });
+
+  it('pins s = 0 on the first record of a generation and requires the receiver sequencer', () => {
+    expect(() => createTrunkCatalogueStagingRaw({} as never)).toThrow(TypeError);
+    const staging = createTrunkCatalogueStaging({ sSequencer: createTrunkLinkSequencer(1) });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 5 });
+    if (!built.ok) throw new Error('expected build');
+    expect(stage(staging, built.records[0]!)).toMatchObject({ ok: false, code: 'catalogue-s-sequence' });
   });
 
   it('builds the mandatory catalogue-too-large err record', () => {
