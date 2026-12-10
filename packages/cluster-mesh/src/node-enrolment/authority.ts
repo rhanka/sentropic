@@ -640,12 +640,22 @@ export class EnrolmentAuthority {
     ceremony: CeremonyRecord,
     code: string,
   ): Promise<{ ok: true } | { ok: false; code: string }> {
+    // Clause 10: at most 5 wrong entries per account per 10 minutes,
+    // across every ceremony, in addition to 5 attempts per code.
+    const nowIso = this.nowIso();
+    const accountWrongs = await tx.countCeremonyWrongAttempts(
+      ceremony.userId, isoAddMs(nowIso, -600_000),
+    );
+    if (accountWrongs >= 5) {
+      return { ok: false, code: 'ceremony-code-locked' };
+    }
     const digest = Buffer.from(codeHash(code), 'hex');
     const expected = Buffer.from(ceremony.codeHash, 'hex');
     const matches = digest.length === expected.length && timingSafeEqual(digest, expected);
     if (matches) {
       return { ok: true };
     }
+    await tx.recordCeremonyWrongAttemptForUser(ceremony.userId, ceremony.ceremonyRef, nowIso);
     const wrong = await tx.recordCeremonyWrongAttempt(ceremony.ceremonyRef);
     if (wrong >= 5) {
       await tx.deleteCeremony(ceremony.ceremonyRef);
