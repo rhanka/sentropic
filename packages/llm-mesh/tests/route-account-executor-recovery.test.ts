@@ -129,6 +129,24 @@ describe('priority executor same-account recovery', () => {
     expect(directory.records[0]?.cancelled).toBe(1);
   });
 
+  it('does not charge the replay against the distinct-account budget (T38)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.generateBehaviors.set('acct_primary', [
+      unauthorized,
+      async () => { throw httpError(429); },
+    ]);
+
+    const result = await run(directory);
+
+    // Three dispatches (401, replay 429, secondary) under maxAttempts 2:
+    // the replay is recovery, not a third distinct-account attempt.
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_secondary' });
+    expect(directory.recoverCalls).toEqual(['acct_primary']);
+    expect(directory.records.map((r) => r.source)).toEqual([
+      'prepare', 'recover', 'prepare',
+    ]);
+  });
+
   it('records auth-failed and advances when no recovery capability exists', async () => {
     const directory = new ScriptedRouteDirectory();
     (directory as { recoverSameAccountAttempt?: unknown }).recoverSameAccountAttempt = undefined;
