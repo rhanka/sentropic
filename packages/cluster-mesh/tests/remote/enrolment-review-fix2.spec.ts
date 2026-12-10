@@ -6,9 +6,11 @@ import {
   BINDING,
   CLIENT_META,
   SESSION,
+  USER_ID,
   doRefresh,
   enrolNode,
   makeAuthority,
+  makeKey,
   mintProof,
 } from './enrolment-testkit.js';
 import {
@@ -161,6 +163,39 @@ describe('RM-E review fixes round 2: anomaly clear state', () => {
       expect(stored?.stepUpRequired).toBe(false);
       expect(stored?.anomalyAction ?? null).toBeNull();
       expect(stored?.anomalySignalCodes ?? null).toBeNull();
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes round 2: day-1 workspace scope at admission', () => {
+  it('refuses a shared workspace scope in admitLink', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const now = fixture.clock.nowIso();
+      await fixture.authority.store.insertEnrolment({
+        enrolmentRef: 'er-scope-admit', meshId: BINDING.meshId, endpoint: BINDING.endpoint,
+        tenantId: 'sentropic', userId: USER_ID, nodeId: 'node-scope-admit',
+        publicKey: makeKey().publicKey, fingerprint: 'AAAA-BBBB-CCCC-DDDD',
+        deviceName: 'scope', usages: ['sessions.observe'], workspaceScope: 'shared-team',
+        approval: { client: 'remote', acr: 'passkey-fresh', amr: ['hwk'], authTime: now, jti: 'jti-scope' },
+        approvedAt: now, hardExpiresAt: '2027-03-09T10:00:00.000Z', lastRefreshedAt: now,
+        refreshExpiresAt: '2026-12-23T10:00:00.000Z', linkAuthExpiresAt: '2026-12-10T10:00:00.000Z',
+        status: 'live', stepUpRequired: false, instances: [],
+      });
+      expect(await fixture.authority.admitLink({
+        meshId: BINDING.meshId, endpoint: BINDING.endpoint, tenantId: 'sentropic',
+        userId: USER_ID, enrolmentRef: 'er-scope-admit', nodeId: 'node-scope-admit',
+        usage: 'sessions.observe',
+      })).toEqual({ ok: false, code: 'workspace-scope-refused' });
+      // The personal scope still admits on the same authority.
+      const { approved } = await enrolNode(fixture, { nodeId: 'node-personal-admit' });
+      expect((await fixture.authority.admitLink({
+        meshId: BINDING.meshId, endpoint: BINDING.endpoint, tenantId: 'sentropic',
+        userId: USER_ID, enrolmentRef: approved.enrolment.enrolmentRef,
+        nodeId: 'node-personal-admit', usage: 'sessions.observe',
+      })).ok).toBe(true);
     } finally {
       fixture.close();
     }
