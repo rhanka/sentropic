@@ -3,6 +3,7 @@ import { LocalAccountTransportService } from '../../src/service/local-account-tr
 import { InMemoryKeyring } from '../../src/node/keyring/in-memory-keyring.js';
 import type { EnrollmentProvider } from '../../src/enrollment/contracts.js';
 import { accountRecoveryKindOf } from '../../src/route-account-failure.js';
+import { AccountTransportAcquireError } from '../../src/account-transports.js';
 
 const subject = { principalRef: 'session-a', ownerScopeRef: 'owner-a' };
 const runtime = {
@@ -47,6 +48,22 @@ describe('multi-account priority propagation', () => {
 
     const eligible = await service.createRouteDirectory(runtime).listEligible(subject);
     expect(eligible.map((a) => a.accountRef)).toEqual(['acct_mine']);
+  });
+
+  it('refuses a pinned acquire across owner scopes by typed code (T12 scope)', async () => {
+    const service = new LocalAccountTransportService(
+      new InMemoryKeyring(), new Map(), { async resolveConfig() { return {}; } },
+    );
+    service.registerAccount({ ...museAccount('acct_theirs', 100), ownerScopeRef: 'owner-b' });
+
+    const error = await service.acquire({
+      accountId: 'acct_theirs', ownerScopeRef: 'owner-a',
+      targetProviderId: 'muse', transportProviderId: 'muse-code',
+      modelId: 'muse-spark-1.3',
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(AccountTransportAcquireError);
+    expect((error as AccountTransportAcquireError).code).toBe('scope-mismatch');
   });
 
   it('retains priority across a token refresh and a restore (T07, T08)', async () => {
