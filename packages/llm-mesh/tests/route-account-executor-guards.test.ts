@@ -122,6 +122,27 @@ describe('priority account executor guards', () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
+  it('does not dispatch when cancellation lands right after prepare (T36)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    const controller = new AbortController();
+    directory.prepareHook = () => { controller.abort(); };
+    const planner = new InMemoryRoutePlanner({ directory });
+    const dispatch = vi.fn(generateDispatch);
+
+    const result = await planner.executePriorityAccountPlan!(
+      prioritySubject(), (await plan(planner)).planRef, 'req-1', {
+        dispatch, signal: controller.signal,
+      },
+    );
+
+    expect(result).toMatchObject({
+      kind: 'terminal', classification: { reason: 'cancelled' },
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(directory.records[0]?.cancelled).toBe(1);
+    expect(directory.records[0]?.outcomes).toEqual([]);
+  });
+
   it('rejects a mixed-route candidate set before dispatch (T13)', async () => {
     const prepare = vi.fn(async () => { throw new Error('must not prepare'); });
     const target = (transportProviderId: string) => ({

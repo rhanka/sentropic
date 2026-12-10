@@ -61,8 +61,11 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
   readonly recoverErrors = new Map<string, unknown[]>();
   readonly refreshedDuringPrepare = new Set<string>();
   readonly wrongIdentityFor = new Set<string>();
+  readonly staleRecoverRevisionFor = new Set<string>();
+  readonly sensitiveFor = new Set<string>();
   readonly recoverCalls: string[] = [];
   recoverHook?: (accountRef: string) => void;
+  prepareHook?: (accountRef: string) => void;
 
   constructor(readonly accounts: EligibleAccountDescriptor[] = priorityAccounts()) {}
 
@@ -84,7 +87,7 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
       if (!behavior) return successResponse(`ok-${accountRef}`);
       return (await behavior()) as GenerateResponse;
     };
-    return {
+    const attempt: PreparedRouteAttempt = {
       attemptRef: `attempt-${this.records.length}`,
       accountRef: this.wrongIdentityFor.has(accountRef) ? 'acct_someone_else' : accountRef,
       ...(source === 'recover' || this.refreshedDuringPrepare.has(accountRef)
@@ -102,11 +105,22 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
       complete: async () => { record.completed += 1; },
       releaseCancelled: async () => { record.cancelled += 1; },
     };
+    if (source === 'recover' && this.staleRecoverRevisionFor.has(accountRef)) {
+      Object.assign(attempt, { revision: 'r-stale' });
+    }
+    if (this.sensitiveFor.has(accountRef)) {
+      Object.assign(attempt, {
+        accessToken: 'tok-secret-123', email: 'seat@example.com',
+        accountLabel: 'Primary seat', metadata: { secret: 'x' },
+      });
+    }
+    return attempt;
   }
 
   async prepareAttempt(input: {
     accountRef: string; target: PlannedRouteTarget;
   }): Promise<PreparedRouteAttempt> {
+    this.prepareHook?.(input.accountRef);
     const error = this.shift(this.prepareErrors, input.accountRef);
     if (error !== undefined) throw error;
     return this.makeAttempt(input.accountRef, 'prepare');

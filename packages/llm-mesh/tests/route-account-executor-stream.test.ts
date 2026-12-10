@@ -91,6 +91,32 @@ describe('priority executor streams and cancellation', () => {
     expect(terminalCount(directory.records[0]!)).toBe(1);
   });
 
+  it('finalizes an abandoned stream exactly once as cancelled (T39)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.streamBehaviors.set('acct_primary', [
+      async function* () {
+        yield { type: 'text-delta', data: { text: 'one' } };
+        yield { type: 'text-delta', data: { text: 'two' } };
+      },
+    ]);
+
+    const result = await setup(directory);
+
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_primary' });
+    if (result.kind === 'served') {
+      const iterator = (result.value as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.return?.();
+      await iterator.next();
+    }
+    expect(directory.records[0]?.outcomes).toEqual([expect.objectContaining({
+      reason: 'cancelled', healthScope: 'account',
+    })]);
+    expect(directory.records[0]?.completed).toBe(0);
+    expect(directory.records[0]?.cancelled).toBe(0);
+    expect(terminalCount(directory.records[0]!)).toBe(1);
+  });
+
   it('completes an empty stream successfully', async () => {
     const directory = new ScriptedRouteDirectory();
     directory.streamBehaviors.set('acct_primary', [

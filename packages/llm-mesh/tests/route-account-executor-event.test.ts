@@ -50,7 +50,23 @@ describe('account-served event', () => {
     expect(events).toEqual([{ type: 'account-served', accountId: 'acct_primary' }]);
   });
 
-  it('keeps the served result when the observer throws (T42)', async () => {
+  it('emits only type and accountId even when the attempt carries secrets (T42)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.sensitiveFor.add('acct_primary');
+    const events: AccountServedEvent[] = [];
+
+    const result = await run(directory, (event) => { events.push(event); });
+
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_primary' });
+    expect(events).toEqual([{ type: 'account-served', accountId: 'acct_primary' }]);
+    expect(Object.keys(events[0]!).sort()).toEqual(['accountId', 'type']);
+    const serialized = JSON.stringify(events[0]);
+    expect(serialized).not.toContain('tok-secret-123');
+    expect(serialized).not.toContain('seat@example.com');
+    expect(serialized).not.toContain('Primary seat');
+  });
+
+  it('keeps the served result when the observer throws (T43)', async () => {
     const directory = new ScriptedRouteDirectory();
 
     const result = await run(directory, () => { throw new Error('observer down'); });

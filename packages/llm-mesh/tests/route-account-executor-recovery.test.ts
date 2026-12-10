@@ -47,7 +47,7 @@ describe('priority executor same-account recovery', () => {
     directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
   });
 
-  it('advances after a definitive refresh failure without recording auth (T24)', async () => {
+  it('records the definitive auth failure and advances after refresh refusal (T24)', async () => {
     const directory = new ScriptedRouteDirectory();
     directory.generateBehaviors.set('acct_primary', [unauthorized]);
     directory.recoverErrors.set('acct_primary', [
@@ -57,8 +57,28 @@ describe('priority executor same-account recovery', () => {
     const result = await run(directory);
 
     expect(result).toMatchObject({ kind: 'served', accountId: 'acct_secondary' });
-    expect(directory.records[0]?.outcomes).toEqual([]);
-    expect(directory.records[0]?.cancelled).toBe(1);
+    expect(directory.records[0]?.outcomes).toEqual([expect.objectContaining({
+      reason: 'auth-failed', healthScope: 'account',
+    })]);
+    expect(directory.records[0]?.cancelled).toBe(0);
+    directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
+  });
+
+  it('refuses a recovery replay on a superseded credential revision (T31 revision)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.staleRecoverRevisionFor.add('acct_primary');
+    directory.generateBehaviors.set('acct_primary', [unauthorized]);
+
+    const result = await run(directory);
+
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_secondary' });
+    expect(directory.recoverCalls).toEqual(['acct_primary']);
+    expect(directory.records.map((r) => [r.accountRef, r.source])).toEqual([
+      ['acct_primary', 'prepare'], ['acct_primary', 'recover'], ['acct_secondary', 'prepare'],
+    ]);
+    expect(directory.records[1]?.cancelled).toBe(1);
+    expect(directory.records[1]?.completed).toBe(0);
+    directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
   });
 
   it('advances after a transient refresh deferral without quarantine (T25)', async () => {
