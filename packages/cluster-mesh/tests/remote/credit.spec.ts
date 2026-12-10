@@ -164,6 +164,7 @@ import {
   type TrunkCatalogueSourceRow,
 } from '../../src/trunk/catalogue.js';
 import { createTrunkCreditLane } from '../../src/trunk/credit.js';
+import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
 
 const creditRow = (sid: string): TrunkCatalogueSourceRow => ({
@@ -447,5 +448,24 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     lane.push('node-1', newSnap.records[2]!);
     expect(lane.pendingCount()).toBe(3);
     expect(lane.pull()?.record.snapId).toBe('snap-new');
+  });
+
+  it('stamps s from the shared link sequencer when one is supplied', () => {
+    const seq = createTrunkLinkSequencer(1);
+    expect(seq.next()).toBe(0); // hello already took s 0 on this direction
+    const lane = createTrunkCreditLane({
+      hopId: 'browser-sock-1',
+      direction: 'app-to-browser',
+      ch: 1,
+      linkGeneration: 1,
+      sSequencer: seq,
+    });
+    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
+    const pulled = lane.pull();
+    if (!pulled) throw new Error('expected send');
+    expect(pulled.s).toBe(1);
+    lane.reconnect(2);
+    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-01'] });
+    expect(lane.pull()?.s).toBe(0);
   });
 });

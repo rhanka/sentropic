@@ -16,6 +16,7 @@ import {
   type RemoteCreditGrant,
 } from '../remote/credit-baseline.js';
 import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
+import { createTrunkLinkSequencer, type TrunkLinkSequencer } from './seq.js';
 
 export interface TrunkCreditLaneOptions {
   readonly hopId: string;
@@ -23,6 +24,8 @@ export interface TrunkCreditLaneOptions {
   /** Credited channel; ch = 1 (catalogue) and each active ch >= 2. */
   readonly ch?: number;
   readonly linkGeneration: number;
+  /** Shared link-wide `s` sequencer for this lane's direction; an internal one is kept when omitted. */
+  readonly sSequencer?: TrunkLinkSequencer;
 }
 
 export interface TrunkCreditLanePull {
@@ -119,7 +122,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   let linkGeneration = options.linkGeneration;
   let creditRevision = 1;
   let window = createWindow(linkGeneration);
-  let nextS = 0;
+  const sequencer = options.sSequencer ?? createTrunkLinkSequencer(linkGeneration);
   let refusal: TrunkCreditLaneRefusal | null = null;
   const queue: QueuedRecord[] = [];
 
@@ -173,8 +176,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
         return null;
       }
       head.record.catSeq = result.seq;
-      head.record.s = nextS;
-      nextS += 1;
+      head.record.s = sequencer.next();
       queue.shift();
       return {
         record: head.record,
@@ -206,7 +208,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       linkGeneration = nextGeneration;
       creditRevision = 1;
       window = createWindow(linkGeneration);
-      nextS = 0;
+      sequencer.reset(nextGeneration);
       queue.length = 0;
     },
   };
