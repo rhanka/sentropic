@@ -70,7 +70,16 @@ export const prepareStoredRouteAttempt = async (input: {
     requestId: input.requestId,
     attemptIndex: input.attemptIndex,
   });
-  if (input.recovery && attempt.revision !== undefined) {
+  if (input.recovery) {
+    // A recovery port that attests no credential revision cannot prove
+    // the replay uses the refreshed credential: fail closed instead of
+    // skipping the check (design §5 invariant 2).
+    if (attempt.revision === undefined) {
+      await attempt.releaseCancelled().catch(() => {});
+      throw new RoutePlanError(
+        'Recovered attempt does not attest a credential revision', 'stale-candidate',
+      );
+    }
     const after = (await input.directory.listEligible(input.subject)).find(
       (account) => account.accountRef === candidate.account.accountRef,
     );

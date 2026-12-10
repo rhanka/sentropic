@@ -231,8 +231,9 @@ export interface PreparedRouteAttempt {
   /**
    * Credential revision the directory attests for this acquisition, in
    * the same form as `EligibleAccountDescriptor.revision`. Recovery
-   * reacquisition compares it against a fresh eligibility listing:
-   * a superseded credential is never replayed on (design §5 invariant 2).
+   * reacquisition requires this attestation and compares it against a
+   * fresh eligibility listing: an unattested or superseded credential
+   * is never replayed on (design §5 invariant 2).
    */
   readonly revision?: string;
   readonly nativeMessages?: PreparedNativeMessages;
