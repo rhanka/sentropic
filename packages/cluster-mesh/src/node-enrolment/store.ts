@@ -85,6 +85,28 @@ class EnrolmentStoreImpl implements EnrolmentStore {
   private readonly options: EnrolmentStoreOptions;
   private readonly session: EnrolmentSqlSession;
   private readonly config: typeof DEFAULT_ENROLMENT_SECURITY_CONFIG;
+  private savepointSeq = 0;
+
+  // Runs one statement under a savepoint so a unique violation can be
+  // classified without poisoning a PostgreSQL transaction (25P02).
+  private async runSavepointed(
+    tx: EnrolmentSqlSession,
+    sql: string,
+    params: readonly unknown[],
+  ): Promise<{ changes: number }> {
+    this.savepointSeq += 1;
+    const name = `cme_sp_${this.savepointSeq}`;
+    await tx.run(`SAVEPOINT ${name}`);
+    try {
+      const result = await tx.run(sql, params);
+      await tx.run(`RELEASE SAVEPOINT ${name}`);
+      return result;
+    } catch (error) {
+      await tx.run(`ROLLBACK TO SAVEPOINT ${name}`);
+      await tx.run(`RELEASE SAVEPOINT ${name}`);
+      throw error;
+    }
+  }
 
   constructor(
     adapter: EnrolmentSqlAdapter,
@@ -184,7 +206,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
         return { ok: false as const, code: 'duplicate-tuple' as const };
       }
       try {
-        await tx.run(
+        await this.runSavepointed(tx,
           `INSERT INTO ${this.table('enrolments')} (
              enrolment_ref, mesh_id, endpoint, tenant_id, user_id, node_id,
              public_key, fingerprint, device_name, usages, workspace_scope,
