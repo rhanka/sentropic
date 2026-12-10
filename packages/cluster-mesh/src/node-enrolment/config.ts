@@ -55,7 +55,7 @@ const BOUNDS: Record<keyof EnrolmentSecurityConfig, [number, number]> = {
  * Parses an enrolment security config. Strict: every known key must be
  * present and valid, unknown keys reject, and the timing invariants from
  * clause 5 hold (2x refresh interval <= refresh window <= max age; warning
- * thresholds strictly descending and smaller than the refresh window).
+ * thresholds strictly descending and smaller than maxEnrolmentAge).
  */
 export function parseEnrolmentSecurityConfig(
   raw: unknown,
