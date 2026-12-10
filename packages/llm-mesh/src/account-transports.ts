@@ -113,7 +113,14 @@ export interface AccountTransportCoordinator {
 export class AccountTransportAcquireError extends Error {
   constructor(
     message: string,
-    readonly code: 'no_account' | 'no_active_account' | 'access-unavailable',
+    /**
+     * Machine-readable refusal kind. `'account-removed'` (removal barrier)
+     * and `'scope-mismatch'` (owner scope) are hard safety refusals:
+     * consumers must branch on this code, never on message text.
+     */
+    readonly code:
+      | 'no_account' | 'no_active_account' | 'access-unavailable'
+      | 'account-removed' | 'scope-mismatch',
   ) {
     super(message);
     this.name = 'AccountTransportAcquireError';

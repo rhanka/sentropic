@@ -1155,7 +1155,7 @@ export class LocalAccountTransportService {
       await acquisition.release?.();
       throw new AccountTransportAcquireError(
         `Account ${acquiredAccountId} has been removed`,
-        'no_active_account',
+        'account-removed',
       );
     }
 
@@ -1298,7 +1298,7 @@ export class LocalAccountTransportService {
       if (error instanceof RefreshDeferredError) {
         fail('transient', 'Token refresh deferred; retry later');
       }
-      if (error instanceof AccountTransportAcquireError && /removed/i.test(error.message)) {
+      if (error instanceof AccountTransportAcquireError && error.code === 'account-removed') {
         fail('removed', error.message);
       }
       fail('definitive', error instanceof Error ? error.message : 'Token refresh failed');
@@ -1329,7 +1329,7 @@ export class LocalAccountTransportService {
       if (error instanceof RefreshDeferredError) {
         fail('transient', 'Token refresh deferred; retry later');
       }
-      if (error instanceof AccountTransportAcquireError && /removed/i.test(error.message)) {
+      if (error instanceof AccountTransportAcquireError && error.code === 'account-removed') {
         fail('removed', error.message);
       }
       fail('definitive', error instanceof Error ? error.message : 'Account reacquisition failed');
@@ -1625,7 +1625,7 @@ export class LocalAccountTransportService {
         }
         if ((account && !this.accountsMap.has(input.accountId))
           || await this.isAccountRemoved(input.accountId).catch(() => false)) {
-          throw new AccountTransportAcquireError(`Account ${input.accountId} has been removed`, 'no_active_account');
+          throw new AccountTransportAcquireError(`Account ${input.accountId} has been removed`, 'account-removed');
         }
         const failure: RefreshFailureKind = error instanceof ClaudeRefreshPreparationError
           ? 'retry'
