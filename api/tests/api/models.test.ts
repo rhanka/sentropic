@@ -100,12 +100,13 @@ describe('llm-mesh model projections', () => {
     ]);
     expect(modelsByProvider('muse')).toEqual([
       'muse-ember-1.0',
+      'muse-ember-1.1',
       'muse-spark-1.3',
       'muse-spark-1.3-contributor',
       'muse-wonder-1.0',
       'muse-wonder-full-1.0',
     ]);
-    expect(data.models).toHaveLength(45);
+    expect(data.models).toHaveLength(46);
 
     expect(data.defaults).toBeDefined();
     expect(typeof data.defaults.provider_id).toBe('string');
