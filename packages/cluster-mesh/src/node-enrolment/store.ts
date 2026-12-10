@@ -1355,10 +1355,12 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       return (await this.findEnrolment(enrolmentRef)) !== null;
     }
     params.push(enrolmentRef);
-    // Clause 19: status/step-up/revocation patches advance the
-    // attachment revision atomically; lease-only patches never do.
+    // Clause 19: status/step-up/revocation and hard-expiry
+    // rewrite (clause 26) patches advance the attachment revision
+    // atomically; lease-only patches never do.
     const advancesRevision = patch.status !== undefined
       || patch.stepUpRequired !== undefined
+      || patch.hardExpiresAt !== undefined
       || patch.revokedAt !== undefined || patch.revokedBy !== undefined;
     return this.adapter.withTransaction(async (tx) => {
       const result = await tx.run(

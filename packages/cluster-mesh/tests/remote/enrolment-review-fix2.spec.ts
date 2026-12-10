@@ -1,6 +1,7 @@
 // RM-E review fix round 2 (REVIEW-r2-deepseek): regression tests for
 // the round-2 MAJOR and PARTIAL findings, each written RED before its
 // fix. Frozen contract: WET-2.2 section 6 and section 7.7 Suites 8-9.
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
   BINDING,
@@ -17,6 +18,7 @@ import {
 import {
   createEnrolmentStore,
   createPostgresEnrolmentAdapter,
+  createSqliteEnrolmentAdapter,
   signEnrolmentPayload,
 } from '../../src/node-enrolment/index.js';
 
@@ -310,5 +312,37 @@ describe('RM-E review fixes round 2: schema version probe', () => {
     await expect(metaFailingStore(pgMissing).applySchema()).resolves.toBeUndefined();
     await expect(metaFailingStore(new Error('no such table: cme_schema_meta')).applySchema())
       .resolves.toBeUndefined();
+  });
+});
+
+describe('RM-E review fixes round 2: hard-expiry rewrite revision', () => {
+  it('advances the clause 19 revision when hard expiry is rewritten', async () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
+      await store.applySchema();
+      await store.bootstrapTenant({
+        meshId: 'remote-prod', tenantId: 'sentropic', subjectUserId: USER_ID,
+        nowIso: '2026-12-09T10:00:00.000Z', personalWorkspaceId: `personal:${USER_ID}`,
+      });
+      const now = '2026-12-09T10:00:00.000Z';
+      await store.insertEnrolment({
+        enrolmentRef: 'er-rev2', meshId: 'remote-prod', endpoint: BINDING.endpoint,
+        tenantId: 'sentropic', userId: USER_ID, nodeId: 'node-rev2',
+        publicKey: makeKey().publicKey, fingerprint: 'AAAA-BBBB-CCCC-DDDD',
+        deviceName: 'rev2', usages: ['sessions.observe'], workspaceScope: 'personal',
+        approval: { client: 'remote', acr: 'passkey-fresh', amr: ['hwk'], authTime: now, jti: 'jti-rev2' },
+        approvedAt: now, hardExpiresAt: '2027-03-09T10:00:00.000Z', lastRefreshedAt: now,
+        refreshExpiresAt: '2026-12-23T10:00:00.000Z', linkAuthExpiresAt: '2026-12-10T10:00:00.000Z',
+        status: 'live', stepUpRequired: false, instances: [],
+      });
+      const before = await store.readStateRevision('remote-prod', 'sentropic');
+      await store.updateEnrolmentFields('er-rev2', { hardExpiresAt: '2027-01-08T10:00:00.000Z' });
+      expect(await store.readStateRevision('remote-prod', 'sentropic')).toBe(before + 1);
+      await store.updateEnrolmentFields('er-rev2', { lastRefreshedAt: '2026-12-09T11:00:00.000Z' });
+      expect(await store.readStateRevision('remote-prod', 'sentropic')).toBe(before + 1);
+    } finally {
+      database.close();
+    }
   });
 });
