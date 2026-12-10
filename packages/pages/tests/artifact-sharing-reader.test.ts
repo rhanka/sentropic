@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { test, type TestContext } from 'node:test';
+import pg from 'pg';
+import { PLATFORM_PRINCIPAL, PUBLIC_PRINCIPAL } from '@sentropic/artifacts/server/access';
+import { createPagesServer } from '../server/app.ts';
+import type { SiteActor } from '../server/ports.ts';
+import { openPagesArtifacts } from '../server/v1/artifacts.ts';
+import { createArtifactCommentsAuthority } from '../server/v1/comments-authority.ts';
+import { createPagesReader } from '../server/v1/reader.ts';
+import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
+import { startFakeIdp } from './fixtures/v0/oidc.ts';
+import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
+import { client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-http.ts';
+
+const databaseUrl = process.env.DATABASE_URL;
+const storageScopeId = 'pages-preprod';
+const secret = Buffer.alloc(32, 2);
+const id = 'a0000000-0000-4000-8000-000000000001';
+const sibling = 'a0000000-0000-4000-8000-000000000002';
+const original = 'b0000000-0000-4000-8000-000000000001';
+const other = 'b0000000-0000-4000-8000-000000000003';
+const ownerEmail = 'owner@example.test';
+const readerEmail = 'invitee@example.test';
+const adminEmail = 'admin@example.test';
+
+async function fixture(t: TestContext) {
+  const db = new URL(databaseUrl!);
+  const databases = new pg.Pool({ connectionString: db.href });
+  const name = 'pa3_' + randomUUID().replaceAll('-', '');
+  await databases.query(`CREATE DATABASE ${name}`);
+  db.pathname = '/' + name;
+  const pool = new pg.Pool({ connectionString: db.href });
+  const importEnv = await importEmptyPreprod(pool);
+  const close: (() => Promise<void>)[] = [];
+  t.after(async () => {
+    try {
+      await Promise.all(close.map((stop) => stop()));
+      await pool.end();
+      // Pool shutdown can resolve while PostgreSQL is still closing its sessions.
+      // A normal drop lets those sessions disconnect without terminating them.
+      await databases.query(`DROP DATABASE ${name}`);
+    } finally {
+      await databases.end();
+    }
+  });
+  const idp = await startFakeIdp(t, site);
+  const actor = (email: string, admin = false): SiteActor => ({
+    iss: idp.issuer, sub: email, email, name: email.split('@')[0], exp: Date.now() / 1000 + 3600, emailVerified: true, admin,
+  });
+  const owner = actor(ownerEmail);
+  const viewer = actor(readerEmail);
+  const admin = actor(adminEmail, true);
+
+  const objects = new Map<string, Buffer>();
+  const reads: string[] = [];
+  const s3 = createServer(async (req, res) => {
+    const path = new URL(req.url!, 'http://storage').pathname;
+    if (req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      objects.set(path, Buffer.concat(chunks));
+      res.end();
+    } else if (req.method === 'GET' && objects.has(path)) {
+      reads.push(req.headers.authorization ?? '');
+      res.end(objects.get(path));
+    } else {
+      res.writeHead(404, { 'Content-Type': 'application/xml' }).end('<Error><Code>NoSuchKey</Code></Error>');
+    }
+  }).listen(0, '127.0.0.1');
+  t.after(() => { s3.close(); s3.closeAllConnections(); });
+  await once(s3, 'listening');
+  const address = s3.address();
+  assert.ok(address && typeof address !== 'string');
+  const env = {
+    PAGES_ARTIFACTS: 'on', DATABASE_URL: db.href, ...importEnv, PUBLIC_URL: site, PAGES_RAW_BASE: rawBase,
+    PAGES_SESSION_DATABASE_URL: db.href,
+    OIDC_ISSUER: idp.issuer, ADMIN_EMAILS: adminEmail, PAGES_LOOKUP_ATTEMPTS_PER_HOUR: '1',
+    PAGES_V1_S3_ENDPOINT: `http://127.0.0.1:${address.port}`, PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_READER_ACCESS_KEY: 'reader',
+    PAGES_V1_S3_WRITER_SECRET_KEY: 'writer-signing-test-value', PAGES_V1_S3_READER_SECRET_KEY: 'reader-signing-test-value',
+    SESSION_ENCRYPTION_KEY: '01'.repeat(32),
+    READER_TICKET_HMAC_KEY: secret.toString('hex'),
+  };
+  const artifacts = openPagesArtifacts(env);
+  assert.ok(artifacts);
+  close.push(artifacts.close);
+  await artifacts.ready();
+  for (const [artifactId, title, releaseId] of [[id, 'Page', original], [sibling, 'Sibling', other]] as const) {
+    await pool.query('INSERT INTO artifacts.artifacts (id,storage_scope_id,owner_id,binding_name,metadata) VALUES ($1,$2,$3,$4,$5)',
+      [artifactId, storageScopeId, principalOf(owner), title, JSON.stringify({ title })]);
+    const data = Buffer.from(`<h1>${title} A</h1>`);
+    const digest = createHash('sha256').update(data).digest('hex');
+    objects.set(`/pages/artifacts/${storageScopeId}/blobs/sha256/${digest}`, data);
+    const manifest = JSON.stringify({ files: [{ path: 'index.html', mimeType: 'text/html', digest, size: data.length }] });
+    await pool.query('INSERT INTO artifacts.releases (id,artifact_id,manifest,manifest_digest) VALUES ($1,$2,$3,$4)',
+      [releaseId, artifactId, manifest, createHash('sha256').update(manifest).digest('hex')]);
+    await pool.query('INSERT INTO artifacts.artifact_current (artifact_id,release_id) VALUES ($1,$2)', [artifactId, releaseId]);
+  }
+
+  async function start() {
+    const server = createPagesServer({ env: { ...env } });
+    close.push(() => new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    }));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    return client(address.port);
+  }
+  const call = await start();
+  const login = (actor: SiteActor) => signIn(call, (url) => idp.authorize(url, {
+    claims: { sub: actor.sub, email: actor.email, name: actor.name },
+  }));
+  const post = (path: string, session: string, body: object) => call(path, {
+    method: 'POST', headers: { ...sameOrigin(site), Cookie: session, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  async function setAccess(actor: SiteActor, principalId: string, action: 'grant' | 'revoke') {
+    const token = await idp.accessToken({ sub: actor.sub, email: actor.email, email_verified: true,
+      aud: site + '/api/v1/mcp/apps/pages', scope: 'pages:artifacts:write' });
+    const response = await call('/api/v1/mcp/apps/pages', {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_set_access', arguments: {
+        artifactId: id, principalId, action, idempotencyKey: randomUUID(), ...(action === 'grant' && { grant: 'read' }),
+      } } }),
+    });
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body).result.isError as boolean;
+  }
+  async function publishB(session: string) {
+    const response = await post('/api/artifacts_publish', session, {
+      artifactId: id, expectedCurrentReleaseId: original, idempotencyKey: randomUUID(),
+      files: [{ path: 'index.html', mimeType: 'text/html', text: '<h1>Page B</h1>' }],
+    });
+    assert.equal(response.status, 201, response.body);
+    const { releaseId } = JSON.parse(response.body).output;
+    assert.notEqual(releaseId, original);
+    return releaseId as string;
+  }
+
+  return { pool, host: artifacts.readerHost, call, start, login, post, owner, viewer, admin, setAccess, publishB, reads,
+    async userRef(actor: SiteActor) {
+      const principal = await artifacts.directory.describePrincipal(storageScopeId, principalOf(actor));
+      assert.ok(principal);
+      return principal.userRef;
+    } };
+}
+
+test('invitation redemption, package ACL lifetime, comments authority and audited moderation',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t);
+    const ownerSession = await f.login(f.owner);
+    const adminSession = await f.login(f.admin);
+    const managed = await f.call('/admin/pages', { headers: { Cookie: adminSession } });
+    assert.equal(managed.status, 200);
+    assert.equal(JSON.parse(managed.body).find((page: { id: string }) => page.id === id).title, 'Page');
+    const change = (session: string, body: object) => f.post('/api/artifacts_set_access', session, { pageId: id, ...body });
+    const reader = createPagesReader(f.host, site, secret);
+    const sharing = createPagesSharing(f.host);
+    assert.equal((await change(ownerSession, { email: readerEmail, role: 'commenter' })).status, 204);
+    const [invitation] = await sharing.list(id, f.owner);
+    assert.equal(invitation.pending, true);
+    assert.equal(invitation.emailHint, 'i***@example.test');
+    assert.equal(await reader.select(id, principalOf(f.viewer)), undefined);
+    const viewerSession = await f.login(f.viewer);
+    const viewerRef = await f.userRef(f.viewer);
+    const lookup = () => f.call(`/api/artifacts_lookup_people?pageId=${id}&q=${encodeURIComponent(readerEmail)}`,
+      { headers: { Cookie: ownerSession } });
+    const found = await lookup();
+    assert.equal(found.status, 200, found.body);
+    assert.deepEqual(JSON.parse(found.body), [{ userRef: viewerRef, displayName: 'invitee', emailHint: 'i***@example.test' }]);
+    assert.equal((await lookup()).status, 429);
+    const [redeemed] = await sharing.list(id, f.owner);
+    assert.deepEqual([redeemed.grantId, redeemed.pending, redeemed.role], [invitation.grantId, false, 'commenter']);
+    assert.equal((await f.post('/reader-consents/grant', viewerSession, { pageId: id, releaseId: original })).status, 204);
+    assert.equal((await f.post('/api/artifacts_set_access', ownerSession, {
+      pageId: sibling, userRef: viewerRef, role: 'commenter',
+    })).status, 204);
+    assert.equal((await f.post('/reader-consents/grant', viewerSession, { pageId: sibling, releaseId: other })).status, 204);
+    await reader.sessions.issue('test-authority', f.viewer);
+    const authority = createArtifactCommentsAuthority(f.host, reader);
+    const actor = { ...f.viewer, sessionId: 'test-authority' };
+    const context = await authority.open(actor, id);
+    assert.ok(context?.canComment);
+    assert.equal(await authority.open(actor, id, other), null);
+    await context.withContext(async () => {
+      assert.equal(await authority.capabilities.check(context.principal, 'comment', [context.resource]), true);
+      const foreign = { ...context.resource, id: sibling };
+      assert.equal(await authority.capabilities.check(context.principal, 'read', [foreign]), false);
+      assert.equal(await authority.resolver.resolve(context.principal, foreign), 'unavailable');
+      assert.equal(await f.setAccess(f.owner, viewerRef, 'revoke'), false);
+      assert.equal(await authority.capabilities.check(context.principal, 'read', [context.resource]), false);
+      assert.equal(await f.setAccess(f.owner, viewerRef, 'grant'), false);
+      assert.equal(await authority.capabilities.check(context.principal, 'read', [context.resource]), true);
+      assert.equal(await authority.capabilities.check(context.principal, 'comment', [context.resource]), false);
+    });
+    const [replacement] = await sharing.list(id, f.owner);
+    assert.notEqual(replacement.grantId, invitation.grantId);
+    assert.equal(replacement.role, 'viewer');
+    for (const broad of [PLATFORM_PRINCIPAL, PUBLIC_PRINCIPAL]) {
+      assert.equal(await f.setAccess(f.owner, broad, 'grant'), true);
+    }
+    assert.equal((await change(adminSession, { grantId: replacement.grantId, role: 'commenter' })).status, 403);
+    assert.equal((await change(adminSession, { email: 'new@example.test' })).status, 403);
+    assert.equal(await f.setAccess(f.admin, viewerRef, 'grant'), true);
+    assert.equal((await change(ownerSession, { grantId: replacement.grantId, role: 'commenter' })).status, 204);
+    assert.equal((await change(adminSession, { grantId: replacement.grantId, role: 'viewer' })).status, 204);
+    assert.equal((await change(adminSession, { revoke: replacement.grantId })).status, 204);
+    assert.equal((await f.post('/admin/pages/delete', adminSession, { artifactId: id })).status, 204);
+    const audits = await f.pool.query('SELECT action, actor_id FROM pages_app.access_audit WHERE artifact_id=$1 ORDER BY id', [id]);
+    assert.deepEqual(audits.rows.slice(-3), ['viewer', 'revoke', 'withdraw'].map((action) => ({ action, actor_id: principalOf(f.admin) })));
+    assert.equal(await reader.select(id, principalOf(f.owner)), undefined);
+    assert.equal((await f.pool.query('SELECT lifecycle_state FROM artifacts.artifacts WHERE id=$1', [id])).rows[0].lifecycle_state, 'deleted');
+  });
+
+test('stable and pinned readers share atomic activation across servers and enforce release consent on GET and HEAD',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t);
+    const second = await f.start();
+    const session = await f.login(f.owner);
+    const latest = await f.publishB(session);
+    const get = (path: string) => f.call(path, { headers: { Cookie: session } });
+    async function activate(selector: string, releaseId: string, channel: 'stable' | 'pinned', consentRequired: boolean) {
+      const host = `${selector}.${rawBase}`;
+      const targetOrigin = `https://${host}`;
+      const direct = await f.call('/', { host, headers: { 'Sec-Fetch-Dest': 'document' } });
+      assert.equal(direct.headers.location, site + '/p/' + selector);
+      const shell = await get('/p/' + selector);
+      assert.equal(shell.status, 200);
+      assert.match(String(shell.headers['content-security-policy']), new RegExp(`frame-src ${targetOrigin.replaceAll('.', '[.]')};`));
+      const gate = JSON.parse((await get('/reader-gate?pageId=' + selector)).body);
+      assert.deepEqual([gate.artifactId, gate.releaseId, gate.channel, gate.consentRequired], [id, releaseId, channel, consentRequired]);
+      assert.equal((await f.post('/reader-consents/grant', session, { pageId: selector, releaseId })).status, 204);
+      const nonce = await f.call('/_reader/nonce', { host });
+      const ticket = await f.post('/reader-activation', session, {
+        artifactId: id, releaseId, channel, targetOrigin, nonce: JSON.parse(nonce.body).nonce,
+      });
+      assert.equal(ticket.status, 200, ticket.body);
+      const options = { host, method: 'POST', body: ticket.body, headers: {
+        ...sameOrigin(targetOrigin), Cookie: cookie(nonce.headers, nonceName), 'X-Artifact-Activation': '1',
+      } };
+      const results = await Promise.all([f.call('/_reader/activate', options), second('/_reader/activate', options)]);
+      assert.deepEqual(results.map(({ status }) => status).sort(), [204, 404]);
+      const active = results.find(({ status }) => status === 204)!;
+      assert.match(active.headers['set-cookie']![1], /Secure; HttpOnly; Path=\/; SameSite=None; Partitioned/);
+      assert.equal(results.find(({ status }) => status === 404)!.headers['set-cookie'], undefined);
+      const headers = { Cookie: cookie(active.headers, grantName), 'Sec-Fetch-Dest': 'iframe' };
+      const raw = await f.call('/index.html', { host, headers });
+      assert.equal(raw.status, 200);
+      assert.equal(raw.headers['x-frame-options'], undefined);
+      const csp = raw.headers['content-security-policy'];
+      assert.ok(typeof csp === 'string');
+      assert.equal(csp.split('frame-ancestors ').at(-1), site);
+      assert.match(csp, /^sandbox allow-scripts allow-same-origin;/);
+      return { raw, host, headers };
+    }
+    const pinned = await activate(original, original, 'pinned', true);
+    assert.equal(pinned.raw.body, '<h1>Page A</h1>');
+    // The consent granted on the pinned release covers the new stable release of
+    // the same artifact: the reader is not asked again (consent is keyed on the
+    // pages.read scope version, not on the release id).
+    const stable = await activate(id, latest, 'stable', false);
+    assert.equal(stable.raw.body, '<h1>Page B</h1>');
+    assert.match(f.reads.at(-1)!, /Credential=reader\//);
+    const legacyPinned = await get(`/p/${id}?releaseId=${original}&view=page`);
+    assert.equal(legacyPinned.headers.location, `/p/${original}?view=page`);
+    assert.equal((await get(`/p/${id}?releaseId=${other}`)).status, 404);
+    assert.equal((await f.call('/index.html', { host: pinned.host, headers: pinned.headers, method: 'HEAD' })).body, '');
+    const nonce = await f.call('/_reader/nonce', { host: stable.host });
+    const targetOrigin = `https://${stable.host}`;
+    const beforeLogout = await f.post('/reader-activation', session, {
+      artifactId: id, releaseId: latest, channel: 'stable', targetOrigin, nonce: JSON.parse(nonce.body).nonce,
+    });
+    assert.equal(beforeLogout.status, 200);
+    assert.equal((await f.post('/auth/logout', session, {})).status, 200);
+    assert.equal((await get('/auth/me')).status, 401);
+    assert.equal((await second('/_reader/activate', { host: stable.host, method: 'POST', body: beforeLogout.body, headers: {
+      ...sameOrigin(targetOrigin), Cookie: cookie(nonce.headers, nonceName), 'X-Artifact-Activation': '1',
+    } })).status, 404);
+    // Revocation clears the artifact's pages.read consent, so it covers every
+    // release of the artifact: both the pinned and the stable origin now refuse.
+    const resumed = await f.login(f.owner);
+    assert.equal((await f.post('/reader-consents/revoke', resumed, { pageId: original })).status, 204);
+    for (const method of ['GET', 'HEAD']) {
+      assert.equal((await f.call('/index.html', { host: pinned.host, headers: pinned.headers, method })).status, 404);
+      assert.equal((await f.call('/index.html', { host: stable.host, headers: stable.headers, method })).status, 404);
+    }
+  });

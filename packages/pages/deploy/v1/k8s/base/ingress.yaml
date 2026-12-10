@@ -1,0 +1,116 @@
+# Overlays replace the first backtick-delimited argument in every rule and the TLS domain.
+# Each fallback excludes its control paths. A route miss returns Traefik's 404.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-site
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`site.invalid`) && Method(`GET`) && PathRegexp(`^/(auth/(login|callback|oauth/callback|me|logout/done)|_session/mint|reader-consents|reader-gate|api/artifacts_favicon)$`)'
+      services: &site-api
+        - name: pages-api
+          port: 8080
+          passHostHeader: true
+    - kind: Rule
+      match: 'Host(`site.invalid`) && Method(`POST`) && PathRegexp(`^/(auth/(logout|step-up)|reader-activation|reader-consents/(grant|revoke|revoke-all|admin-revoke))$`)'
+      services: *site-api
+    - kind: Rule
+      match: 'Host(`site.invalid`) && PathRegexp(`^/(api/(workspaces_(create|list|shared_with_me|members_(list|add|update|remove))|artifacts_(list|ensure|create_upload(_page)?|commit_upload|list_assets|get(_source)?|delete|set_access|lookup_people|list_access|publish(_bundle(_v2)?)?|list_versions|revert|revoke_reader_consent))|tenants/pages/membership/(request|status))$`)'
+      services: *site-api
+    - kind: Rule
+      match: 'Host(`site.invalid`) && PathRegexp(`^/(admin|upload|api/comments|api/v1/mcp/apps/pages|enrolment/v1|[.]well-known/oauth-protected-resource)(/|$)`)'
+      services: *site-api
+    - kind: Rule
+      match: 'Host(`site.invalid`) && PathRegexp(`^/api/v1/artifacts/(upload/[0-9a-f-]{36}(/exchange|/files(/[0-9a-f-]{36}/commit)?)?|control/delete-confirmations/[0-9a-f-]{36})$`)'
+      services: *site-api
+    - kind: Rule
+      match: 'Host(`site.invalid`) && Method(`GET`) && PathRegexp(`^/p/[0-9a-f-]{36}$`)'
+      services: *site-api
+    - kind: Rule
+      match: 'Host(`site.invalid`) && Method(`GET`) && Path(`/trunk/v1`)'
+      middlewares:
+        - name: pages-trunk-no-compression
+      services: *site-api
+    - kind: Rule
+      match: 'Host(`site.invalid`) && !PathRegexp(`^/([.]well-known/oauth-protected-resource|api|auth|_session|workspaces|tenants|comments|reader-consents|reader-gate|reader-activation|report|admin|upload|enrolment|trunk|__reader|_reader|p)(/|$)`)'
+      services:
+        - name: pages-shell
+          port: 8080
+          passHostHeader: true
+  tls:
+    secretName: pages-site-tls
+    domains:
+      - main: site.invalid
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-artifact-page
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && Method(`GET`) && Path(`/_session/accept`)'
+      # Omit the entire request from edge access logs and tracing, including its query.
+      observability:
+        accessLogs: false
+        tracing: false
+      services: &artifact-api
+        - name: pages-api
+          port: 8080
+          passHostHeader: true
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && Method(`GET`) && PathRegexp(`^/(_session/(start|me)|reader-gate|reader-consents/screen)$`)'
+      services: *artifact-api
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && Method(`POST`) && PathRegexp(`^/(_session/logout|reader-activation|reader-consents/(grant|revoke)|report)$`)'
+      services: *artifact-api
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && PathRegexp(`^/api/(artifacts_(get|get_source|list_versions|publish|publish_bundle(_v2)?|revert|set_access|list_access|lookup_people|delete|draft_(open|write|read|reset|stop))|v1/chat)$`)'
+      services: *artifact-api
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && PathRegexp(`^/comments(/|$)`)'
+      services: *artifact-api
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && PathRegexp(`^/_reader/(bridge|bridge[.]js|agent[.]js|nonce|activate)$`)'
+      services: *artifact-api
+    - kind: Rule
+      match: 'HostRegexp(`^artifact.invalid$`) && !PathRegexp(`^/(api|auth|_session|workspaces|tenants|comments|reader-consents|reader-gate|reader-activation|report|admin|upload|enrolment|trunk|__reader|_reader)(/|$)`)'
+      services: *artifact-api
+  tls:
+    secretName: pages-artifact-page-tls
+    domains:
+      - main: artifact.invalid
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pages-raw-artifact
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'HostRegexp(`^raw.invalid$`) && PathRegexp(`^/__reader/app/`)'
+      middlewares: &raw-permissions
+        - name: pages-raw-permissions
+      services:
+        - name: pages-api
+          port: 8080
+          passHostHeader: true
+    - kind: Rule
+      match: 'HostRegexp(`^raw.invalid$`) && PathRegexp(`^/_reader/(bridge|bridge[.]js|agent[.]js|nonce|activate)$`)'
+      middlewares: *raw-permissions
+      services: &raw-content
+        - name: pages-content
+          port: 8080
+          passHostHeader: true
+    - kind: Rule
+      match: 'HostRegexp(`^raw.invalid$`) && !PathRegexp(`^/(api|auth|_session|workspaces|tenants|comments|reader-consents|reader-gate|reader-activation|report|admin|upload|enrolment|trunk|__reader|_reader)(/|$)`)'
+      middlewares: *raw-permissions
+      services: *raw-content
+  tls:
+    secretName: pages-raw-artifact-tls
+    domains:
+      - main: raw.invalid

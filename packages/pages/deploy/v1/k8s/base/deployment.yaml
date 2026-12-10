@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pages-shell
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pages-shell
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pages-shell
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pages-shell
+          # The dry-run deploy workflow replaces this digest in the selected overlay.
+          image: ghcr.io/rhanka/sentropic-apps-pages@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PAGES_SITE_ORIGIN
+              valueFrom:
+                configMapKeyRef:
+                  name: pages-hosts
+                  key: PAGES_SITE_ORIGIN
+            - name: PAGES_RAW_BASE
+              valueFrom:
+                configMapKeyRef:
+                  name: pages-hosts
+                  key: PAGES_RAW_BASE
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: pages.sent-tech.ca

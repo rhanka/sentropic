@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pages et h2a — exiger ou non la clé d&#39;accès</title><style>:root{--st-font-sans:Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;--st-semantic-border-strong:#94a3b8;--st-semantic-border-subtle:#e2e8f0;--st-semantic-feedback-info:#2563eb;--st-semantic-surface-default:#ffffff;--st-semantic-text-primary:#0f172a;--st-semantic-text-secondary:#475569}
+@media (prefers-color-scheme:dark){:root{--st-font-sans:Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;--st-semantic-border-strong:oklch(42% 0.016 250);--st-semantic-border-subtle:oklch(28% 0.014 250);--st-semantic-feedback-info:oklch(68% 0.15 250);--st-semantic-surface-default:oklch(15% 0.012 250);--st-semantic-text-primary:oklch(96% 0.005 250);--st-semantic-text-secondary:oklch(78% 0.012 250)}}
+:root{color-scheme:light dark}
+body{background:var(--st-semantic-surface-default);color:var(--st-semantic-text-primary);font:16px/1.5 var(--st-font-sans,system-ui,sans-serif);margin:0 auto;max-width:68rem;overflow-wrap:break-word;padding:0 1rem 3rem}
+body *{box-sizing:border-box;min-width:0}
+.focus-header{border-bottom:1px solid var(--st-semantic-border-subtle);padding:.4rem 0}.focus-header h1{font-size:1.15rem;margin:0}.focus-meta{color:var(--st-semantic-text-secondary);font-size:.75rem;margin:0}
+h2{font-size:1.1rem;margin-top:1.6rem}h3{font-size:1rem}blockquote{border-left:3px solid var(--st-semantic-feedback-info);margin:0;padding:.2rem .8rem}
+details.focus-glossary{font-size:.85rem;margin:.6rem 0}.focus-glossary dl{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:.2rem 1rem}.focus-glossary dd{margin:0}dt{font-weight:600}a{color:inherit}
+code{font-size:.85em;overflow-wrap:anywhere}
+pre{max-width:100%;overflow-x:auto}
+table{border-collapse:separate;border-spacing:0;display:block;max-width:100%;overflow-x:auto;font-size:.82rem}th,td{border:1px solid var(--st-semantic-border-subtle);padding:.3rem .5rem;text-align:left;vertical-align:top;min-width:6rem}
+th:first-child,td:first-child{background:var(--st-semantic-surface-default);font-weight:600}
+.focus-question{border:1px solid var(--st-semantic-border-strong);border-left:4px solid var(--st-semantic-feedback-info);padding:.2rem .9rem;margin-top:1.6rem}.focus-preco{font-weight:600}
+.focus-optionset ul{list-style:none;padding:0;display:grid;gap:.5rem}.focus-option{border:1px solid var(--st-semantic-border-subtle);padding:.5rem .8rem}
+.focus-consequence{margin:.2rem 0}.focus-option-body,.focus-reading-time{color:var(--st-semantic-text-secondary);font-size:.85rem}
+.focus-reco-badge{display:inline-block;margin-left:.4rem;padding:.05rem .35rem;font-size:.74rem;font-weight:600;border:1px solid var(--st-semantic-feedback-info);border-radius:.25rem;color:var(--st-semantic-feedback-info)}
+.study-diagram{margin:1.25rem 0}.study-diagram figcaption{font-weight:600;margin-bottom:.5rem;color:var(--st-semantic-text-secondary);font-size:.92rem}
+.study-diagram-view{overflow-x:auto;border:1px solid var(--st-semantic-border-subtle);border-radius:.4rem;padding:.5rem;background:var(--st-semantic-surface-default)}
+.study-diagram-view svg{max-width:100%;height:auto;display:block;margin:0 auto}
+.study-diagram .study-diagram-wide,.study-diagram .study-diagram-phone{display:none}.study-diagram .study-diagram-narrow{display:block}
+@media (max-width:539px){.study-diagram.has-phone .study-diagram-phone{display:block}.study-diagram.has-phone .study-diagram-narrow{display:none}}
+@media (min-width:900px){.study-diagram .study-diagram-wide{display:block}.study-diagram .study-diagram-narrow,.study-diagram.has-phone .study-diagram-phone{display:none}}
+.st-diagramProcessTable,.study-diagram-relations{margin-top:.5rem;font-size:.88rem}.st-diagramProcessTable summary,.study-diagram-relations summary{cursor:pointer;color:var(--st-semantic-text-secondary)}
+figure.study-image-figure{margin:.75rem 0 1.25rem;padding:.5rem;border:1px solid var(--st-semantic-border-subtle);border-radius:.4rem;background:var(--st-semantic-surface-default)}
+figure.study-image-figure img{display:block;max-width:100%;height:auto;margin:0 auto}
+figure.study-image-figure figcaption{color:var(--st-semantic-text-secondary);font-size:.85rem;margin-top:.4rem}
+.study-comment{margin:.4rem 0 1.2rem}.study-comment label{display:block;font-weight:600;font-size:.9rem;margin-bottom:.25rem}
+.study-comment textarea{width:100%;font:inherit;color:inherit;background:var(--st-semantic-surface-default);border:1px solid var(--st-semantic-border-strong);border-radius:.25rem;padding:.4rem .5rem}
+.study-comment textarea:focus-visible{outline:2px solid var(--st-semantic-feedback-info)}
+.study-annex{border-top:2px solid var(--st-semantic-border-strong);margin-top:2.5rem}.study-annex td:nth-child(3){min-width:12rem}
+.study-note{border-bottom:1px solid var(--st-semantic-border-subtle);padding:.45rem 0}.study-note summary{cursor:pointer;font-weight:600;padding:.2rem 0}
+.study-ref-links{font-size:.85rem}.study-chemins{white-space:pre-wrap;overflow-wrap:anywhere}
+a[href^="#f-"]{font-size:.78em;font-weight:600;white-space:nowrap}li a[href^="#f-"]::before,p a[href^="#f-"]::before{content:"["}li a[href^="#f-"]::after,p a[href^="#f-"]::after{content:"]"}:target{outline:2px solid var(--st-semantic-feedback-info)}
+.focus-option[data-question]{cursor:pointer}.focus-option[data-question]:focus-visible{outline:2px solid var(--st-semantic-feedback-info)}
+.focus-option.is-selected{border-color:var(--st-semantic-feedback-info);box-shadow:inset 4px 0 0 var(--st-semantic-feedback-info)}
+.study-answer{border:1px solid var(--st-semantic-border-strong);margin-top:1.6rem;padding:.2rem .9rem}.study-answer-line{font-weight:600;overflow-wrap:anywhere;user-select:all}
+.study-answer button{background:var(--st-semantic-surface-default);border:1px solid var(--st-semantic-border-strong);color:inherit;cursor:pointer;font:inherit;padding:.25rem .7rem;margin-right:.4rem}
+.study-answer-yaml{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;border:1px solid var(--st-semantic-border-subtle);padding:.5rem;user-select:all}
+@media (max-width:40rem){.focus-glossary dl{grid-template-columns:1fr}.focus-glossary dd{margin-bottom:.4rem}}
+[hidden]{display:none!important}</style></head><body data-questions="2" data-decided="{&quot;1&quot;:&quot;Lien e-mail en préproduction, puis clé, recommandé&quot;,&quot;2&quot;:&quot;Lien e-mail en préproduction, puis clé, recommandé&quot;}" data-dossier-ref="decision:cle-acces-pages-h2a"><article class="focus-document" data-ref="decision:cle-acces-pages-h2a"><header class="focus-header"><h1>Pages et h2a — exiger ou non la clé d'accès</h1><p class="focus-meta">Clé d&#39;accès pour Pages et pour le client h2a</p></header><section class="focus-readability"><h2>Votre demande, mot pour mot</h2><blockquote>avance stp pages et remote avec sentropic</blockquote><h2>Enjeux</h2><p>Ces deux réglages fixent la sécurité de connexion des applications. Ils restent modifiables plus tard, mais changent l'expérience de chaque connexion.</p><p>Temps de lecture prévu : 4 min (enjeu moyen)</p><style>@media print { .focus-glossary { color: #000; background: #fff; } .focus-glossary::details-content { display: block; content-visibility: visible; } }</style><details class="focus-glossary"><summary>Glossaire (3 termes)</summary><dl><dt id="glossary-cl%C3%A9%20d'acc%C3%A8s">clé d'accès</dt><dd>Identifiant lié à ton appareil, validé par empreinte ou code, qui remplace le mot de passe.</dd><dt id="glossary-h2a-cli">h2a-cli</dt><dd>Outil en ligne de commande qui publie, partage et supprime des pages depuis ton poste.</dd><dt id="glossary-pr%C3%A9production">préproduction</dt><dd>Environnement de test identique au réel, avant la mise en ligne.</dd></dl></details></section><section class="focus-prose"><p>Le plan de construction est validé après trois revues. Deux relecteurs exigent la clé en production dès le départ. Ils divergent sur la préproduction, tant que les clés n’y sont pas encore copiées.</p>
+</section><section class="focus-question" id="cle-pages"><p class="focus-q"><strong>Question 1 — Pour Pages, comment exiger la clé d’accès en préproduction tant que les clés n’y sont pas copiées ?</strong> <em>(en attente)</em></p><div class="focus-context"><p>Carbon propose le lien par e-mail en préproduction, puis la clé dès sa copie. Astra exige la clé tout de suite et accepte d’attendre pour tester. La production exige la clé dans tous les cas.</p>
+</div><p class="focus-reading-time">Lecture : 1 min</p><p class="focus-preco">Recommandation : Lien e-mail en préproduction, puis clé — Lien e-mail puis clé, car les tests démarrent sans affaiblir la production.</p></section><section class="focus-optionset" id="options-cle-pages"><h3>Options — Clé d'accès pour Pages</h3><ul role="radiogroup" aria-label="Question 1"><li class="focus-option" id="pages-etagee" data-annotation="none" role="radio" tabindex="0" aria-checked="false" data-question="1" data-label="A — Lien e-mail en préproduction, puis clé"><strong>A — Lien e-mail en préproduction, puis clé</strong> <span class="focus-reco-badge">Recommandé</span><p class="focus-consequence">Tests immédiats. Bascule vers la clé dès sa copie en préproduction. Production protégée dès le départ.</p></li><li class="focus-option" id="pages-oui" data-annotation="none" role="radio" tabindex="0" aria-checked="false" data-question="1" data-label="B — Clé partout tout de suite"><strong>B — Clé partout tout de suite</strong><p class="focus-consequence">Protection maximale. Les tests en préproduction attendent la copie des clés.</p></li><li class="focus-option" id="pages-plus-tard" data-annotation="none" role="radio" tabindex="0" aria-checked="false" data-question="1" data-label="C — Ne pas l'exiger pour l'instant"><strong>C — Ne pas l'exiger pour l'instant</strong><p class="focus-consequence">Test plus rapide. La décision reste ouverte et la protection arrive plus tard.</p></li></ul></section><div class="study-comment"><label for="study-comment-1">Ton commentaire sur la question 1</label><textarea id="study-comment-1" data-question="1" rows="3" placeholder="Condition, précision, autre option…"></textarea></div><section class="focus-question" id="cle-h2a"><p class="focus-q"><strong>Question 2 — Pour h2a-cli, comment exiger la clé d’accès en préproduction tant que les clés n’y sont pas copiées ?</strong> <em>(en attente)</em></p><div class="focus-context"><p>Cet outil publie, partage et supprime des pages. Les deux relecteurs exigent la clé en production. En préproduction, Carbon accepte le lien par e-mail jusqu’à la copie des clés.</p>
+</div><p class="focus-reading-time">Lecture : 1 min</p><p class="focus-preco">Recommandation : Lien e-mail en préproduction, puis clé — Lien e-mail puis clé, même règle que Pages pour rester simple.</p></section><section class="focus-optionset" id="options-cle-h2a"><h3>Options — Clé d'accès pour h2a-cli</h3><ul role="radiogroup" aria-label="Question 2"><li class="focus-option" id="h2a-etagee" data-annotation="none" role="radio" tabindex="0" aria-checked="false" data-question="2" data-label="A — Lien e-mail en préproduction, puis clé"><strong>A — Lien e-mail en préproduction, puis clé</strong> <span class="focus-reco-badge">Recommandé</span><p class="focus-consequence">Tests immédiats. Bascule vers la clé dès sa copie. Reconnexions plus fréquentes ensuite.</p></li><li class="focus-option" id="h2a-oui" data-annotation="none" role="radio" tabindex="0" aria-checked="false" data-question="2" data-label="B — Clé partout tout de suite"><strong>B — Clé partout tout de suite</strong><p class="focus-consequence">Publication et suppression protégées. Tu te reconnectes plus souvent.</p></li><li class="focus-option" id="h2a-non" data-annotation="none" role="radio" tabindex="0" aria-checked="false" data-question="2" data-label="C — Ne pas l'exiger pour h2a-cli"><strong>C — Ne pas l'exiger pour h2a-cli</strong><p class="focus-consequence">Connexion renouvelée sans geste. Publication et suppression moins protégées.</p></li></ul></section><div class="study-comment"><label for="study-comment-2">Ton commentaire sur la question 2</label><textarea id="study-comment-2" data-question="2" rows="3" placeholder="Condition, précision, autre option…"></textarea></div><section class="study-answer" aria-labelledby="study-answer-title"><h2 id="study-answer-title">Votre réponse</h2><p>La ligne ci-dessous pré-sélectionne le choix recommandé pour chaque question. Répondez « tout recommandé sauf … » puis nommez les questions où vous choisissez autre chose. Vous pouvez aussi toucher une carte pour changer la ligne. Le choix reste dans cette page : rien n'est envoyé ni enregistré.</p><p id="study-answer-line" class="study-answer-line">Tout recommandé sauf : … — Question 1 : Lien e-mail en préproduction, puis clé, recommandé · Question 2 : Lien e-mail en préproduction, puis clé, recommandé</p><p><button type="button" id="study-answer-copy">Copier la ligne</button> <button type="button" id="study-answer-yaml">Copier en YAML</button> <span id="study-answer-hint" role="status"></span></p><pre id="study-answer-yaml-text" class="study-answer-yaml" hidden></pre></section><section class="focus-prose"><p>Le passage au réel dépend aussi de sentropic, qui livre les bibliothèques communes. Aucune mise en production ne part sans ton accord direct.</p>
+</section><section class="focus-amendment-trace"><h3>Historique des révisions</h3><p><em>(aucune)</em></p></section></article><script>(() => {
+      const total = Number(document.body.getAttribute("data-questions"));
+      const reco = JSON.parse(document.body.getAttribute("data-decided") || "{}");
+      const ref = document.body.getAttribute("data-dossier-ref") || "";
+      const chosen = { ...reco };
+      const line = document.getElementById("study-answer-line");
+      const hint = document.getElementById("study-answer-hint");
+      const yamlPre = document.getElementById("study-answer-yaml-text");
+      const show = () => {
+        const parts = [];
+        for (let i = 1; i <= total; i += 1) parts.push(`Question ${i} : ${chosen[i] ?? "—"}`);
+        parts.unshift("Tout recommandé sauf : …");
+        line.textContent = parts.join(" · ");
+      };
+      const pick = (card) => {
+        const q = card.getAttribute("data-question");
+        const label = card.getAttribute("data-label");
+        const same = chosen[q] === label;
+        for (const other of document.querySelectorAll(`.focus-option[data-question="${q}"]`)) {
+          other.setAttribute("aria-checked", "false");
+          other.classList.remove("is-selected");
+        }
+        if (same) chosen[q] = reco[q];
+        else {
+          chosen[q] = label;
+          card.setAttribute("aria-checked", "true");
+          card.classList.add("is-selected");
+        }
+        hint.textContent = "";
+        if (yamlPre) yamlPre.hidden = true;
+        show();
+      };
+      for (const card of document.querySelectorAll(".focus-option[data-question]")) {
+        card.addEventListener("click", () => pick(card));
+        card.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            pick(card);
+          }
+        });
+      }
+      document.addEventListener("input", (event) => {
+        if (event.target?.matches?.(".study-comment textarea")) {
+          if (yamlPre) yamlPre.hidden = true;
+          hint.textContent = "";
+        }
+      });
+      const selectNode = (node, message) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        hint.textContent = message;
+      };
+      document.getElementById("study-answer-copy").addEventListener("click", () => {
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(line.textContent).then(
+            () => {
+              hint.textContent = "Réponse copiée.";
+            },
+            () => selectNode(line, "Copie automatique indisponible : la ligne est sélectionnée, faites Ctrl+C ou ⌘C.")
+          );
+        } else {
+          selectNode(line, "Copie automatique indisponible : la ligne est sélectionnée, faites Ctrl+C ou ⌘C.");
+        }
+      });
+      const quoteYaml = (s) => '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
+      const buildYaml = () => {
+        const out = ["dossier: " + quoteYaml(ref), "reponses:"];
+        for (let i = 1; i <= total; i += 1) {
+          const card = document.querySelector('.focus-option[data-question="' + i + '"][aria-checked="true"]');
+          const choice = card ? card.getAttribute("data-label") : reco[i] ?? "";
+          const comment = (document.getElementById("study-comment-" + i)?.value ?? "").trim();
+          out.push(
+            "  - question: " + i,
+            "    choix: " + quoteYaml(choice),
+            "    recommande: " + (card ? "false" : "true"),
+            "    commentaire: " + quoteYaml(comment)
+          );
+        }
+        return out.join("\n");
+      };
+      document.getElementById("study-answer-yaml").addEventListener("click", () => {
+        const text = buildYaml();
+        yamlPre.textContent = text;
+        yamlPre.hidden = false;
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(
+            () => {
+              hint.textContent = "YAML copié.";
+            },
+            () => selectNode(yamlPre, "Copie automatique indisponible : le YAML est sélectionné, copiez-le.")
+          );
+        } else {
+          selectNode(yamlPre, "Copie automatique indisponible : le YAML est sélectionné, copiez-le.");
+        }
+      });
+      show();
+    })();</script></body></html>

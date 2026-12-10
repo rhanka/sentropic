@@ -1,0 +1,312 @@
+@import '@sentropic/design-system-themes/css/entropic.css';
+
+* { box-sizing: border-box; }
+:root { color-scheme: light; }
+body { margin: 0; overflow-wrap: anywhere; }
+
+.app-surface {
+  min-height: 100svh;
+  font: 1rem/1.5 var(--st-font-sans);
+  color: var(--st-semantic-text-primary);
+  background: #f9fafb;
+}
+
+h1, h2 { margin: 0; font-family: var(--st-font-display); line-height: 1.2; }
+h1 { font-size: 1.875rem; }
+h2 { font-size: 1.25rem; }
+p { margin: 0; }
+
+.workspace-header, .page-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--st-spacing-2) var(--st-spacing-3);
+}
+
+.workspace-header { justify-content: space-between; }
+.app-surface .st-button, .signin-link.st-link, .page-actions .st-link { min-height: 2.75rem; }
+.page-actions .st-link { display: inline-flex; align-items: center; }
+
+.workspace, .legacy-upload {
+  display: grid;
+  align-items: start;
+  gap: var(--st-spacing-4);
+  margin-inline: auto;
+  padding: var(--st-spacing-4);
+}
+
+.workspace { max-width: 72rem; }
+.legacy-upload { max-width: 42rem; }
+
+.panel.st-card, .page-card.st-card, .workspace-pages {
+  display: grid;
+  gap: var(--st-spacing-4);
+  min-width: 0;
+  line-height: 1.5;
+}
+
+.panel.st-card, .page-card.st-card { justify-items: start; }
+
+.field-stack {
+  display: grid;
+  gap: var(--st-spacing-4);
+  width: 100%;
+  min-width: 0;
+}
+
+.field-stack > .st-field { max-width: none; }
+.field-stack > .st-button { justify-self: start; }
+.field-stack > label { font-weight: 600; }
+.field-hint, .empty-state { color: var(--st-semantic-text-secondary); font-size: .875rem; }
+
+.native-control {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  margin-top: var(--st-spacing-1);
+  padding: var(--st-spacing-2);
+  color: var(--st-semantic-text-primary);
+  background: var(--st-semantic-surface-default);
+  border: 1px solid var(--st-semantic-border-strong);
+  border-radius: var(--st-radius-md);
+  font: inherit;
+  font-weight: 400;
+}
+
+.native-control:focus-visible, .signin-link.st-link:focus-visible {
+  outline: var(--st-component-button-anatomy-focus-outline);
+  outline-offset: 2px;
+}
+
+.page-list, .access-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.page-list {
+  display: grid;
+  gap: var(--st-spacing-3);
+}
+
+.page-list .st-link { font-weight: 600; }
+/* Keep the same chrome controls available on narrow screens. */
+.pages-chrome .st-appChrome__utilityNav,
+.pages-chrome .st-appChrome__extraSelectors {
+  display: flex;
+  align-items: center;
+  gap: var(--st-spacing-2);
+}
+.pages-chrome .st-appChrome__burgerTrigger { display: none; }
+/* The header comments entry keeps the DS small-button budget: exempt it from
+   the shell-wide 2.75rem touch target so it matches the 2.25rem header
+   controls beside it. */
+.pages-chrome .st-appChrome__extraSelectors .st-button { min-height: 2.25rem; }
+/* Icon-first header entries: the text label never wraps mid-word at any
+   width (the shell body allows anywhere-wrapping). */
+.pages-chrome .st-appChrome__extraSelectors :is(.comments-button, .share-button) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.pages-chrome .st-appHeader__nav--center { max-width: calc(100% - 30rem); }
+.pages-chrome .st-appChrome__navLink {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 52rem) {
+  .pages-chrome .st-appHeader__bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--st-spacing-2);
+    padding-inline: var(--st-spacing-2);
+  }
+  /* Narrow header: the brand text copy would leave the active page title only
+     a few pixels wide (« T… » at 390px), so keep just the logo mark — the brand
+     link keeps its accessible name — and let the nav take the freed space. */
+  .pages-chrome .st-appChrome__brandCopy { display: none; }
+  .pages-chrome .st-appHeader__nav--center {
+    position: static;
+    transform: none;
+    justify-content: center;
+    min-width: 0;
+    width: 100%;
+    max-width: none;
+  }
+  .pages-chrome .st-appHeader__nav--center .st-appChrome__navLink { max-width: 100%; }
+  /* The language control keeps its globe icon and accessible name; the code and chevron go. */
+  .pages-chrome .st-appChrome__localeWrap > button > span,
+  .pages-chrome .st-appChrome__localeWrap > button > .st-appChrome__chevron { display: none; }
+  /* The comments entry collapses to icon + badge at this same narrow-header
+     breakpoint — where the bar becomes a grid and brand copy and locale
+     already collapse — so no width between phones and 52rem shows the label
+     and retakes the title column. The button keeps its height and its
+     accessible name carries the count. */
+  .pages-chrome .comments-button .comments-label { display: none; }
+  /* Share leaves the bar below this breakpoint: the same action lives in the
+     header overflow menu, so the standalone text control hides even before
+     the narrow-header state applies and can never squeeze the title. */
+  .pages-chrome .share-button { display: none; }
+}
+
+@media (max-width: 25rem) {
+  .pages-chrome .st-appChrome__control { padding-inline: .375rem; }
+  .pages-chrome .st-appChrome__control > span { display: none; }
+  .pages-chrome .st-appChrome__utilityNav,
+  .pages-chrome .st-appChrome__extraSelectors { gap: var(--st-spacing-1); }
+}
+
+.reader-surface {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  height: 100dvh;
+  position: relative;
+}
+.reader {
+  grid-row: 2;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.reader-consent {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: var(--st-spacing-4);
+  max-width: 36rem;
+  padding: var(--st-spacing-4);
+}
+.published-page {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.reader-review { display: grid; grid-template-rows: minmax(0, 1fr) auto; place-self: stretch; min-height: 0; }
+.reader-error, .header-feedback {
+  position: absolute;
+  inset-inline: var(--st-spacing-4);
+  justify-self: center;
+  z-index: 1;
+}
+/* The Alert's scoped `.st-alert` (specificity 0,2,0 with its Svelte hash) beats
+   a bare class, so qualify the reader Alert: like the banner wrapper above, it
+   must overlay the reader instead of entering the grid flow and shrinking the
+   published page. */
+main.reader .reader-error {
+  position: absolute;
+  /* The overlay must never block the published page beneath it: only real
+     actions (such as the sign-in button) stay clickable. */
+  pointer-events: none;
+}
+main.reader .reader-error button,
+main.reader .reader-error a {
+  pointer-events: auto;
+}
+.reader-error { top: var(--st-spacing-4); }
+/* The unavailable notice takes layout space above the review layer (row 1),
+   so it can never cover the published page. Reader.svelte sets the state
+   class exactly when it renders the notice, so the row allocation needs no
+   :has() — the repo declares no browser baseline covering it (the es2022
+   build target is JS-only). */
+.reader.agent-missing { grid-template-rows: auto minmax(0, 1fr); }
+.reader-agent-missing { grid-row: 1; justify-self: stretch; margin: var(--st-spacing-2) var(--st-spacing-4); }
+.reader.agent-missing > .reader-review { grid-row: 2; }
+.reader-surface .header-feedback { bottom: var(--st-spacing-4); }
+.header-feedback { z-index: 31; }
+
+.share-body { display: grid; gap: var(--st-spacing-4); }
+.share-form {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--st-spacing-2);
+}
+.share-form .share-search { position: static; max-width: none; }
+.share-search .st-combobox__toggle { display: none; }
+.share-form :is(.st-combobox, .st-select) { min-height: 2.75rem; }
+.share-search .st-combobox__control { padding-inline: var(--st-spacing-2); }
+.share-search .st-combobox__option { overflow-wrap: anywhere; }
+.share-detail { display: block; color: var(--st-semantic-text-secondary); font-size: .8125rem; }
+.share-access-label {
+  margin: 0;
+  color: var(--st-semantic-text-secondary);
+  font-size: .75rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.access-list > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--st-spacing-2);
+  padding-block: var(--st-spacing-2);
+}
+.share-owner-role { grid-column: 3 / -1; justify-self: end; }
+.access-list .st-button { min-width: 2.75rem; padding-inline: var(--st-spacing-2); }
+.share-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--st-spacing-2);
+  width: 100%;
+  border-top: 1px solid var(--st-semantic-border-subtle);
+  padding-top: var(--st-spacing-3);
+}
+.share-footer [role="status"] { flex-basis: 100%; }
+
+@media (max-width: 25rem) {
+  .share-form { gap: var(--st-spacing-1); }
+  .share-form > .st-button { padding-inline: var(--st-spacing-2); }
+}
+
+.landing {
+  display: flex;
+  justify-content: center;
+  padding: 1.5rem 1rem 4rem;
+}
+
+.landing-card.st-card {
+  display: grid;
+  justify-items: start;
+  gap: var(--st-spacing-4);
+  width: min(100%, 28rem);
+  padding: clamp(1.5rem, 6vw, 2rem);
+  line-height: 1.5;
+}
+
+.signin-link.st-link {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  padding: var(--st-spacing-2) var(--st-spacing-4);
+  border-radius: var(--st-component-button-anatomy-shape-radius);
+  color: var(--st-component-button-primaryText);
+  background: var(--st-component-button-primaryBackground);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.signin-link.st-link:hover {
+  color: var(--st-component-button-primaryText);
+  background: var(--st-semantic-action-primaryHover);
+  text-decoration: none;
+}
+
+@media (min-width: 55rem) {
+  .workspace { gap: var(--st-spacing-6); padding-block: var(--st-spacing-6); }
+  .workspace { grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr); }
+  .workspace-header { grid-column: 1 / -1; }
+  .panel.st-card { padding: var(--st-spacing-6); }
+}

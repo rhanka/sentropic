@@ -1,0 +1,8 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: pages-content-permissions
+spec:
+  headers:
+    customResponseHeaders:
+      Permissions-Policy: publickey-credentials-get=(), publickey-credentials-create=()

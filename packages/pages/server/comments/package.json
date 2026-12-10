@@ -1,0 +1,14 @@
+{
+  "name": "@sentropic-apps/pages-comments",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@sentropic/cluster-mesh": "0.30.0",
+    "@sentropic/comments": "0.4.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

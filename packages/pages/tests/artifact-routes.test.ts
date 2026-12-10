@@ -1,0 +1,348 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import pg from 'pg';
+import { chromium, type Route } from 'playwright-core';
+import { createPostgresArtifactStore } from '@sentropic/artifacts/adapters/postgres';
+import { parseManifest } from '@sentropic/artifacts/codecs';
+import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { createHmacUploadPageCookieSigner } from '@sentropic/artifacts/server/upload-page';
+import { userKeyFor } from '../server/adapters/s3.ts';
+import { createPagesServer } from '../server/app.ts';
+import { createPagesArtifactRoutes, type PagesArtifactHost } from '../server/v1/artifact-routes.ts';
+import { createShell } from '../shell/svelte/host.ts';
+import { openPagesBrowser } from './fixtures/v0/browser.ts';
+import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
+import { startFakeIdp } from './fixtures/v0/oidc.ts';
+import { client, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-http.ts';
+import { FakeS3Store } from './fixtures/v0/s3.ts';
+import { startStorage } from './fixtures/v0/storage-http.ts';
+import { browserOptions } from './fixtures/static-page/browser.ts';
+
+const storageScopeId = 'pages-preprod';
+const actor = {
+  iss: 'https://issuer.example', sub: 'owner', email: 'owner@example.com', emailVerified: true, name: 'Owner',
+  exp: 4_000_000_000, admin: false, scopes: ['pages:artifacts:read', 'pages:artifacts:write'],
+};
+const profile = compileArtifactsProfile({
+  ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
+  requireExpectedCurrentReleaseId: true,
+  selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities, 'artifacts_list_versions',
+    'artifacts_revert', 'artifacts_create_upload_page'] as const)],
+  operations: [
+    ...RADAR_ARTIFACTS_PROFILE.operations.filter(({ operation }) => operation !== 'create_upload_page'),
+    { operation: 'create_upload_page', limits: {}, defaults: {} },
+  ],
+});
+
+async function serveShell(route: Route) {
+  const response = await createShell(site, rawBase, 'v0').render(new URL(route.request().url()).pathname);
+  return response ? route.fulfill({ headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) })
+    : route.fulfill({ status: 404 });
+}
+
+function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false) {
+  const calls: unknown[] = [];
+  const artifactId = randomUUID();
+  const sessionId = randomUUID();
+  const signer = createHmacUploadPageCookieSigner({ secret: 'ab'.repeat(32) });
+  const host: PagesArtifactHost = {
+    profile, storageScopeId, actor: async () => actor,
+    async invoke(tool, args, principal) {
+      calls.push({ tool, args, principal: principal.sub });
+      return { ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
+        result: { status: 200, body: { permissions: { write: true } } } };
+    },
+    upload: {
+      signer, s3Origins: ['https://storage.example'],
+      pages: {
+        async get(pageSessionId) {
+          return { pageSessionId, artifactId, storageScopeId, ownerId: userKeyFor(actor.iss, actor.sub),
+            tokenHash: '', state: 'exchanged', maxFiles: 1, createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        },
+        create: async () => {}, markExpired: async () => {}, markExchanged: async () => {},
+        listExpiredPages: async () => [],
+        countActiveByOwner: async () => 1,
+      },
+      service: {
+        async mint() { throw new Error('unexpected mint'); },
+        async exchange() { throw new Error('unexpected exchange'); },
+        async listStaged() { return []; },
+        async commitFile() { throw new Error('unexpected commit'); },
+        async createFile(input) {
+          calls.push(input);
+          return { uploadId: randomUUID(), uploadUrl: 'https://storage.example/upload', method: 'PUT',
+            expiresAt: new Date().toISOString(), maxSize: 100, requiredHeaders: {}, stagingKey: 'private' };
+        },
+      },
+    },
+    confirmation: {
+      read: async () => undefined, approve: async () => false, install: async () => {},
+      port: { async request() { throw new Error('unexpected request'); }, async consume() { return 'invalid'; } },
+    },
+    ...overrides,
+  };
+  const route = createPagesArtifactRoutes(host, false, browserUpload);
+  const request = (path: string, args: Record<string, unknown> = {}, headers: Record<string, string> = sameOrigin(site)) =>
+    route(new Request(site + path, { method: 'POST', headers }), async () => args);
+  return { calls, artifactId, sessionId, signer, request };
+}
+
+test('browser and MCP dispatch the same selected versions tool under the verified principal', async () => {
+  const { request, calls, artifactId } = fixture();
+  const args = { artifactId, limit: 1 };
+  const browser = await request('/api/artifacts_list_versions', { ...args, workspaceRef: 'personal' });
+  assert.equal(browser?.status, 200);
+  const endpoint = '/api/v1/mcp/apps/pages';
+  assert.equal((await request(endpoint))?.status, 401);
+  const rpc = (method: string, params: Record<string, unknown> = {}) =>
+    request(endpoint, { jsonrpc: '2.0', id: 1, method, params }, { Authorization: 'Bearer fixture' });
+  const initialized = await rpc('initialize', { protocolVersion: '2025-06-18' });
+  assert.equal((await initialized?.json()).result.protocolVersion, '2025-06-18');
+  const tools = (await (await rpc('tools/list'))?.json()).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === 'artifacts_list_versions'));
+  const mcp = await rpc('tools/call', { name: 'artifacts_list_versions', arguments: args });
+  assert.equal(mcp?.status, 200);
+  assert.equal((await mcp?.json()).result.structuredContent.ok, true);
+  assert.deepEqual(calls, Array(2).fill({ tool: 'artifacts_list_versions', args, principal: 'owner' }));
+});
+
+test('write-scoped tools are refused to read-only MCP clients', async () => {
+  const { request, calls } = fixture({ actor: async () => ({ ...actor, scopes: ['pages:artifacts:read'] }) });
+  const outcome = await request('/api/v1/mcp/apps/pages', {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_revert' },
+  }, { Authorization: 'Bearer fixture' });
+  assert.equal(outcome?.status, 403);
+  assert.deepEqual(calls, []);
+});
+
+test('upload operations use the artifact from the owner-checked page and the cookie must match its URL', async () => {
+  const { request, calls, artifactId, sessionId, signer } = fixture({}, true);
+  const other = randomUUID();
+  const path = '/api/v1/artifacts/upload/' + sessionId + '/files';
+  const args = { artifactId: other, path: 'index.html', mimeType: 'text/html', size: 10 };
+  const headers = { ...sameOrigin(site), 'X-Artifact-Upload': '1' };
+  const cookie = (id: string) => '__Host-artifacts_upload=' + signer.sign(id);
+  assert.equal((await request(path, args, { ...headers, Cookie: cookie(other) }))?.status, 403);
+  const valid = await request(path, args, { ...headers, Cookie: cookie(sessionId) });
+  assert.equal(valid?.status, 201);
+  assert.equal((await valid?.json()).stagingKey, undefined);
+  assert.equal((calls.at(-1) as { artifactId: string }).artifactId, artifactId);
+});
+
+test('the browser upload gate hides the MCP capability and denies creation and exchange', async () => {
+  const { request, calls, artifactId, sessionId } = fixture();
+  const mcp = '/api/v1/mcp/apps/pages';
+  const rpc = (method: string, params?: object) =>
+    request(mcp, { jsonrpc: '2.0', id: 1, method, params }, { Authorization: 'Bearer fixture' });
+  const list = await rpc('tools/list');
+  assert.ok(!(await list?.json()).result.tools.some(({ name }: { name: string }) => name === 'artifacts_create_upload_page'));
+  for (const response of [
+    await request('/api/artifacts_create_upload_page', { artifactId }),
+    await request('/api/v1/artifacts/upload/' + sessionId + '/exchange', { token: 'fixture' }),
+    await rpc('tools/call', { name: 'artifacts_create_upload_page', arguments: { artifactId } }),
+  ]) {
+    assert.equal(response?.status, 503);
+    assert.deepEqual(await response?.json(), { code: 'browser_upload_unavailable' });
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('an admin can reduce and revoke access from the page list without opening the reader', async (t) => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addInitScript(() => localStorage.setItem('locale', 'en'));
+  const id = randomUUID();
+  const grantId = randomUUID();
+  const title = 'The page only its readers can open';
+  const access = { grantId, displayName: 'Named reader', emailHint: '', pending: false, role: 'commenter' };
+  let grants = [access];
+  const changes: object[] = [];
+  const readerVisits: string[] = [];
+  await page.route(site + '/**', (route) => {
+    const url = new URL(route.request().url());
+    switch (url.pathname) {
+      case '/auth/me':
+        return route.fulfill({ json: { admin: true, approved: true, artifacts: true, displayName: 'Admin' } });
+      case '/api/pages': return route.fulfill({ json: [] });
+      case '/admin/pages': return route.fulfill({ json: [{ id, title, createdAt: '2026-11-01T13:00:00.000Z' }] });
+      case '/api/artifacts_list_access':
+        assert.equal(url.searchParams.get('pageId'), id);
+        return route.fulfill({ json: grants });
+      case '/api/artifacts_set_access': {
+        const change = route.request().postDataJSON();
+        changes.push(change);
+        grants = change.revoke ? [] : [{ ...access, role: change.role }];
+        return route.fulfill({ status: 204 });
+      }
+      case '/p/' + id:
+        readerVisits.push(url.pathname);
+        return route.fulfill({ status: 404 });
+      default: return serveShell(route);
+    }
+  });
+  await page.goto(site);
+  await page.getByRole('button', { name: 'All pages' }).click();
+  await page.getByRole('button', { name: 'Manage access' }).click();
+  const dialog = page.getByRole('dialog', { name: /Manage access to/ });
+  await dialog.getByRole('button', { name: 'Change to viewer' }).click();
+  await dialog.getByText('Viewer', { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: 'Share', exact: true }).count(), 0);
+  assert.equal(await dialog.getByRole('combobox').count(), 0);
+  await dialog.getByRole('button', { name: 'Remove Named reader' }).click();
+  await dialog.getByText('Named reader', { exact: true }).waitFor({ state: 'hidden' });
+  assert.deepEqual(changes, [{ pageId: id, grantId, role: 'viewer' }, { pageId: id, revoke: grantId }]);
+  assert.deepEqual(readerVisits, []);
+});
+
+const testDatabaseUrl = process.env.DATABASE_URL;
+
+test('§8 Chromium stages and publishes a package through the real exchange, storage, commit and publish handlers', {
+  skip: !testDatabaseUrl && 'needs the pinned Pages PostgreSQL runner',
+}, async (t) => {
+  const admin = new pg.Pool({ connectionString: testDatabaseUrl });
+  try {
+    await admin.query('CREATE DATABASE pages_browser_upload');
+  } finally {
+    await admin.end();
+  }
+  const databaseUrl = new URL('/pages_browser_upload', testDatabaseUrl).href;
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  t.after(() => pool.end());
+  const importEnv = await importEmptyPreprod(pool);
+  const idp = await startFakeIdp(t, site);
+  // The upload page only renders for https storage origins, so the store speaks
+  // TLS and the server trusts its certificate for the run.
+  const storage = await startStorage(t, new FakeS3Store(), undefined, site);
+  const trusted = getCACertificates('default');
+  assert.ok(storage.certificate);
+  setDefaultCACertificates([...trusted, storage.certificate]);
+  t.after(() => setDefaultCACertificates(trusted));
+  const server = createPagesServer({ env: {
+    ...importEnv, DATABASE_URL: databaseUrl, PUBLIC_URL: site, PAGES_RAW_BASE: rawBase, OIDC_ISSUER: idp.issuer,
+    PAGES_ARTIFACTS: 'on', PAGES_ARTIFACTS_BROWSER_UPLOAD: 'on',
+    S3_ENDPOINT: storage.endpoint, S3_REGION: 'test', S3_BUCKET: 'pages', S3_PREFIX: 'preprod',
+    S3_WRITER_ACCESS_KEY: 'writer', S3_WRITER_SECRET_KEY: 'test-writer-secret',
+    S3_READER_ACCESS_KEY: 'reader', S3_READER_SECRET_KEY: 'test-reader-secret',
+    PAGES_V1_S3_ENDPOINT: storage.endpoint, PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'test-writer-secret',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'test-reader-secret',
+    SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32),
+  } }).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const session = await signIn(client(address.port), (url) => idp.authorize(url));
+  const page = await openPagesBrowser(t, address.port, session);
+  const context = page.context();
+  const cspBlocked: string[] = [];
+  context.on('console', (message) => {
+    if (/violates the following Content Security Policy/i.test(message.text())) cspBlocked.push(message.text());
+  });
+  type Exchange = { method: string; url: URL; status: number; csp?: string; type?: string; body?: string };
+  const exchanges: Exchange[] = [];
+  context.on('response', (response) => {
+    const request = response.request();
+    const url = new URL(response.url());
+    if (url.origin !== storage.endpoint && !url.pathname.startsWith('/api/v1/artifacts/upload/')) return;
+    const entry: Exchange = { method: request.method(), url, status: response.status(),
+      csp: response.headers()['content-security-policy'], type: request.resourceType() };
+    exchanges.push(entry);
+    if (entry.status >= 400) void response.text().then((body) => { entry.body = body; }, () => {});
+  });
+
+  const title = 'Browser package witness';
+  await page.goto(site);
+  await page.getByRole('button', { name: 'Upload individual files' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Publish a page' });
+  await dialog.getByRole('textbox', { name: 'Title' }).fill(title);
+  await dialog.getByRole('button', { name: 'Prepare upload' }).click();
+  const link = dialog.getByRole('link', { name: 'Open upload page' });
+  const href = await link.getAttribute('href');
+  assert.ok(href);
+  const uploadUrl = new URL(href);
+  assert.ok(uploadUrl.hash.startsWith('#t='));
+  const [upload] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+
+  // The page document is served with the raw CSP header the host sends.
+  await upload.waitForLoadState();
+  // The page exchanges the fragment token for the upload cookie, then drops the
+  // fragment so the token stays out of history and referrers.
+  for (let wait = 0; wait < 15_000 && upload.url() !== site + uploadUrl.pathname; wait += 100) await delay(100);
+  assert.equal(upload.url(), site + uploadUrl.pathname,
+    JSON.stringify(exchanges.map(({ method, url, status, body }) => [method, url.pathname, status, body])));
+  const document = exchanges.find(({ method, url }) => method === 'GET' && url.pathname === uploadUrl.pathname);
+  assert.equal(document?.status, 200);
+  assert.equal(document?.type, 'document');
+  assert.match(document?.csp ?? '', /default-src 'none'/);
+  assert.ok(document?.csp?.includes(storage.endpoint));
+  const exchange = exchanges.find(({ url }) => url.pathname === uploadUrl.pathname + '/exchange');
+  assert.equal(exchange?.status, 200, exchange?.body);
+  const cookies = await context.cookies(site);
+  assert.ok(cookies.some(({ name }) => name === '__Host-artifacts_upload'));
+
+  const files = [
+    { name: 'index.html', mimeType: 'text/html',
+      buffer: Buffer.from('<!doctype html><link rel="stylesheet" href="page.css"><h1>Published package</h1>') },
+    { name: 'page.css', mimeType: 'text/css', buffer: Buffer.from('h1 { color: navy }') },
+  ];
+  await upload.locator('input[type=file][multiple]').setInputFiles(files);
+  for (const { name } of files) await upload.getByText(name + ': staged', { exact: true }).waitFor({ timeout: 30_000 });
+  assert.equal(await upload.locator('#error').textContent(), '');
+  assert.deepEqual(cspBlocked, [], 'Chromium blocked the upload page under its own CSP');
+
+  // Each file opened a staging session, the browser PUT its bytes to the signed
+  // URL, and the commit handler closed it: three handlers per file.
+  const pathname = uploadUrl.pathname;
+  assert.deepEqual(exchanges.filter(({ method, url }) => method === 'POST' && url.pathname === pathname + '/files')
+    .map(({ status }) => status), [201, 201]);
+  const puts = exchanges.filter(({ method, url }) => method === 'PUT' && url.searchParams.has('X-Amz-Signature'));
+  assert.deepEqual(puts.map(({ status }) => status), [200, 200]);
+  assert.deepEqual(exchanges.filter(({ method, url }) => method === 'POST' && url.pathname.endsWith('/commit'))
+    .map(({ status }) => status), [200, 200]);
+  // Commit promotes each staged object to its content-addressed blob, so the
+  // bytes the browser PUT are already in the store before any publish.
+  for (const { name, buffer } of files) {
+    const digest = createHash('sha256').update(buffer).digest('hex');
+    const object = await storage.store.get(`artifacts/${storageScopeId}/blobs/sha256/${digest}`);
+    assert.deepEqual(object && Buffer.from(object.bytes), buffer, 'the browser PUT of ' + name + ' did not reach the store');
+  }
+
+  const [listed] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/artifacts_list_assets'),
+    dialog.getByRole('button', { name: 'Review files' }).click(),
+  ]);
+  assert.equal(listed.status(), 200, await listed.text());
+  for (const { name } of files) await dialog.getByText(name, { exact: true }).waitFor();
+  const [published] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/artifacts_publish_bundle_v2'),
+    dialog.getByRole('button', { name: 'Publish', exact: true }).click(),
+  ]);
+  assert.equal(published.status(), 201, await published.text());
+  const receipt = await published.json();
+  assert.equal(receipt.commitState, 'committed');
+  const { artifactId, releaseId } = receipt.output;
+  await page.getByRole('link', { name: title }).waitFor();
+  assert.deepEqual(cspBlocked, []);
+
+  // The published package is the current release, byte-identical in the v1 bucket.
+  const releases = createPostgresArtifactStore(pool);
+  assert.equal(await releases.getCurrentReleaseId(artifactId), releaseId);
+  const release = await releases.getRelease(releaseId);
+  assert.ok(release);
+  const manifest = parseManifest(release.manifest);
+  const publishedFiles = manifest.files as Array<{ path: string; digest: string }>;
+  assert.deepEqual(publishedFiles.map(({ path }) => path).sort(), files.map(({ name }) => name).sort());
+  for (const { name, buffer } of files) {
+    const digest = createHash('sha256').update(buffer).digest('hex');
+    assert.equal(publishedFiles.find(({ path }) => path === name)?.digest, 'sha256:' + digest);
+    const object = await storage.store.get(`artifacts/${storageScopeId}/blobs/sha256/${digest}`);
+    assert.deepEqual(object?.bytes, buffer);
+  }
+});
