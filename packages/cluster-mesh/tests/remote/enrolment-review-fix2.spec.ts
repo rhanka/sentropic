@@ -346,3 +346,65 @@ describe('RM-E review fixes round 2: hard-expiry rewrite revision', () => {
     }
   });
 });
+
+describe('RM-E review fixes round 2: batched instance reads', () => {
+  it('lists enrolments with one instance query, not one per row', async () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const inner = createSqliteEnrolmentAdapter(database);
+      let instanceQueries = 0;
+      const counting = (session: { all: typeof inner.all; run: typeof inner.run }) => ({
+        all: async (sql: string, params?: readonly unknown[]) => {
+          if (sql.includes('enrolment_instances')) instanceQueries += 1;
+          return session.all(sql, params);
+        },
+        run: (sql: string, params?: readonly unknown[]) => session.run(sql, params),
+      });
+      const adapter = {
+        ...counting(inner),
+        execDDL: (sql: string) => inner.execDDL(sql),
+        withTransaction: (operation: (session: unknown) => Promise<unknown>) =>
+          inner.withTransaction((session) => operation(counting(session))),
+        qualify: (table: string) => inner.qualify(table),
+        isUniqueViolation: (error: unknown) => inner.isUniqueViolation(error),
+      };
+      const store = createEnrolmentStore(adapter as never, {});
+      await store.applySchema();
+      await store.bootstrapTenant({
+        meshId: 'remote-prod', tenantId: 'sentropic', subjectUserId: USER_ID,
+        nowIso: '2026-12-09T10:00:00.000Z', personalWorkspaceId: `personal:${USER_ID}`,
+      });
+      const now = '2026-12-09T10:00:00.000Z';
+      for (const index of [1, 2, 3]) {
+        const key = makeKey();
+        await store.insertEnrolment({
+          enrolmentRef: `er-batch-${index}`, meshId: 'remote-prod', endpoint: BINDING.endpoint,
+          tenantId: 'sentropic', userId: USER_ID, nodeId: `node-batch-${index}`,
+          publicKey: key.publicKey, fingerprint: 'AAAA-BBBB-CCCC-DDDD',
+          deviceName: 'batch', usages: ['sessions.observe'], workspaceScope: 'personal',
+          approval: { client: 'remote', acr: 'passkey-fresh', amr: ['hwk'], authTime: now, jti: `jti-batch-${index}` },
+          approvedAt: now, hardExpiresAt: '2027-03-09T10:00:00.000Z', lastRefreshedAt: now,
+          refreshExpiresAt: '2026-12-23T10:00:00.000Z', linkAuthExpiresAt: '2026-12-10T10:00:00.000Z',
+          status: 'live', stepUpRequired: false,
+          instances: [{
+            instanceId: `inst-batch-${index}`, instancePublicKey: makeKey().publicKey,
+            instanceFingerprint: 'EEEE-FFFF-GGGG-HHHH', boundAt: now,
+          }],
+        });
+      }
+      instanceQueries = 0;
+      const listed = await store.listNonRevokedEnrolments();
+      expect(listed.map((record) => record.enrolmentRef))
+        .toEqual(['er-batch-1', 'er-batch-2', 'er-batch-3']);
+      expect(listed.map((record) => record.instances.map((entry) => entry.instanceId)))
+        .toEqual([['inst-batch-1'], ['inst-batch-2'], ['inst-batch-3']]);
+      expect(instanceQueries).toBe(1);
+      instanceQueries = 0;
+      const forUser = await store.listEnrolmentsForUser('remote-prod', 'sentropic', USER_ID);
+      expect(forUser).toHaveLength(3);
+      expect(instanceQueries).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+});

@@ -329,13 +329,8 @@ class EnrolmentStoreImpl implements EnrolmentStore {
     return this.mapEnrolment(row);
   }
 
-  private async mapEnrolment(row: Record<string, unknown>): Promise<EnrolmentRecord> {
-    const instanceRows = await this.all(
-      `SELECT * FROM ${this.table('enrolment_instances')}
-       WHERE enrolment_ref = ? ORDER BY instance_id`,
-      [String(row.enrolment_ref)],
-    );
-    const instances: InstanceIdentity[] = instanceRows.map((instance) => ({
+  private mapInstance(instance: Record<string, unknown>): InstanceIdentity {
+    return {
       instanceId: String(instance.instance_id),
       instancePublicKey: String(instance.instance_public_key),
       instanceFingerprint: String(instance.instance_fingerprint),
@@ -343,7 +338,42 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       boundAt: String(instance.bound_at),
       revokedAt: text(instance.revoked_at),
       revokedBy: text(instance.revoked_by) as InstanceIdentity['revokedBy'],
-    }));
+    };
+  }
+
+  private async mapEnrolment(row: Record<string, unknown>): Promise<EnrolmentRecord> {
+    const instanceRows = await this.all(
+      `SELECT * FROM ${this.table('enrolment_instances')}
+       WHERE enrolment_ref = ? ORDER BY instance_id`,
+      [String(row.enrolment_ref)],
+    );
+    return this.mapEnrolmentRow(row, instanceRows.map((instance) => this.mapInstance(instance)));
+  }
+
+  // List reads fetch every instance row in one query; sweeps run
+  // over all records on a fixed cadence, so per-row reads are 1+N.
+  private async mapEnrolments(rows: Record<string, unknown>[]): Promise<EnrolmentRecord[]> {
+    if (rows.length === 0) {
+      return [];
+    }
+    const refs = rows.map((row) => String(row.enrolment_ref));
+    const placeholders = refs.map(() => '?').join(', ');
+    const instanceRows = await this.all(
+      `SELECT * FROM ${this.table('enrolment_instances')}
+       WHERE enrolment_ref IN (${placeholders}) ORDER BY enrolment_ref, instance_id`,
+      refs,
+    );
+    const byRef = new Map<string, InstanceIdentity[]>();
+    for (const instance of instanceRows) {
+      const ref = String(instance.enrolment_ref);
+      const list = byRef.get(ref) ?? [];
+      list.push(this.mapInstance(instance));
+      byRef.set(ref, list);
+    }
+    return rows.map((row) => this.mapEnrolmentRow(row, byRef.get(String(row.enrolment_ref)) ?? []));
+  }
+
+  private mapEnrolmentRow(row: Record<string, unknown>, instances: InstanceIdentity[]): EnrolmentRecord {
     return {
       enrolmentRef: String(row.enrolment_ref),
       meshId: String(row.mesh_id),
@@ -1466,11 +1496,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
        ORDER BY approved_at, enrolment_ref`,
       [meshId, tenantId, userId],
     );
-    const records: EnrolmentRecord[] = [];
-    for (const row of rows) {
-      records.push(await this.mapEnrolment(row));
-    }
-    return records;
+    return this.mapEnrolments(rows);
   }
 
   async listNonRevokedEnrolments(): Promise<EnrolmentRecord[]> {
@@ -1478,11 +1504,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       `SELECT * FROM ${this.table('enrolments')}
        WHERE status <> 'revoked' ORDER BY approved_at, enrolment_ref`,
     );
-    const records: EnrolmentRecord[] = [];
-    for (const row of rows) {
-      records.push(await this.mapEnrolment(row));
-    }
-    return records;
+    return this.mapEnrolments(rows);
   }
 
   async markExpiryWarningFired(enrolmentRef: string, thresholdDays: number, firedAt: string): Promise<boolean> {
