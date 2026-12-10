@@ -47,6 +47,9 @@ const refuseMemoryWrite = (): Promise<never> =>
 // Truthful product port: the projection serves the degraded state; it never
 // fakes a store. Health reads report the degraded truth; every write fails
 // closed. Rows 23/24/28 replace it with the bound memory backend.
+// refreshHealth is a documented no-op until rows 23/24 bind the backend: it
+// returns the cached degraded truth and probes nothing, so a client polling
+// it for recovery can never observe a transition yet.
 export const productMemoryPort: MemoryAccessPort = {
   status: degradedStatus,
   refreshHealth: async () => degradedStatus(),
@@ -59,16 +62,19 @@ export const productMemoryPort: MemoryAccessPort = {
 // Product exposure serves the degraded truth under /api/v1/memory/v1/* and at
 // the direct mesh root /memory/v1/*: one composition module, two mounts. The
 // row 21 composition is transport-agnostic, so the api projection owns the
-// HTTP fence — every product memory path runs requireAuth ahead of the
-// composition handler on both mounts.
+// HTTP fence — one requireAuth on the /v1/* prefix runs ahead of the
+// composition handler on both mounts, so any current or future composition
+// route under /v1/ is fenced. A per-path allowlist would fail open when the
+// separately versioned package adds a route; MEMORY_PATHS stays only as the
+// route-coverage registry the tests check against the inner router. The
+// fence is '/v1/*', not '*', so the legacy /memory/query-intents canary
+// still 404s instead of 401ing.
 export const productMemoryModule: ClusterMeshHonoNamespaceModule = {
   namespace: '/memory',
   enabled: true,
   createRouter(input) {
     const router = new Hono();
-    for (const path of MEMORY_PATHS) {
-      router.use(path, requireAuth);
-    }
+    router.use('/v1/*', requireAuth);
     router.route('/', createMemoryNamespaceModule({
       enabled: true,
       port: productMemoryPort,

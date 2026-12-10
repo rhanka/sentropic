@@ -99,15 +99,39 @@ it('/api/v1/memory/v1/* and /memory/v1/* are both projected, and the 38-route re
     error: { code: 'cluster_mesh_memory_degraded', retriable: true },
   });
 
-  // Both mounts share one auth fence: every product memory path runs the same
-  // requireAuth middleware ahead of the composition handler.
+  // Both mounts share one prefix auth fence: a single requireAuth on the
+  // /v1/* prefix runs ahead of the composition handler, so any current or
+  // future composition route under /v1/ is fenced (N1). A per-path allowlist
+  // would fail open when the package adds a route.
   for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
-    const fences = MEMORY_PATHS.map((path) => productApp.routes.find(
-      (route) => route.method === 'ALL' && route.path === `${prefix}${path}`,
-    ));
-    expect(fences.map((fence) => fence?.handler), prefix).toEqual(
-      MEMORY_PATHS.map(() => requireAuth),
+    const fence = productApp.routes.find(
+      (route) => route.method === 'ALL' && route.path === `${prefix}/v1/*`,
     );
+    expect(fence?.handler, prefix).toBe(requireAuth);
+
+    // The fence covers paths MEMORY_PATHS does not list: an unlisted /v1/*
+    // probe is refused anonymously (401) and only then 404s authenticated.
+    const probe = `${prefix}/v1/row22-unlisted-probe`;
+    expect((await unauthenticatedRequest(productApp, 'GET', probe)).status, probe).toBe(401);
+    expect((await authenticatedRequest(
+      productApp, 'GET', probe, user.sessionToken!,
+    )).status, probe).toBe(404);
+  }
+
+  // Route coverage (N1): every route the row 21 composition produces sits
+  // under the fenced /v1/ prefix, and MEMORY_PATHS names exactly that set.
+  // A new composition route outside /v1/ (unfenced) or missing from
+  // MEMORY_PATHS (stale registry) fails here instead of shipping open.
+  const innerRouter = createMemoryNamespaceModule({
+    enabled: true, port: productMemoryPort,
+  }).createRouter({ context: runtime.context, receipts: runtime.receiptPort });
+  const innerPaths = innerRouter.routes
+    .filter((route) => route.method !== 'ALL')
+    .map((route) => route.path)
+    .sort();
+  expect(innerPaths).toEqual([...MEMORY_PATHS].sort());
+  for (const path of innerPaths) {
+    expect(path.startsWith('/v1/'), path).toBe(true);
   }
 
   // The frozen RC2 receiver table is untouched by the memory projection: both
@@ -163,10 +187,12 @@ it('serves no legacy query-intents route on any mount', async () => {
 });
 
 it('fails closed on every product write while degraded', async () => {
-  await expect(productMemoryPort.refreshHealth()).resolves.toMatchObject({
-    state: 'degraded',
-    userVisibleBanner: expect.any(String),
-  });
+  // refreshHealth is a documented no-op until rows 23/24 bind the backend
+  // (N7): it returns the cached degraded truth and changes nothing, so a
+  // client polling it for recovery can never observe a transition yet.
+  const beforeRefresh = productMemoryPort.status();
+  await expect(productMemoryPort.refreshHealth()).resolves.toEqual(beforeRefresh);
+  expect(productMemoryPort.status()).toEqual(beforeRefresh);
   await expect(productMemoryPort.ingestSessionTurn(
     ingestBody as unknown as SessionFrontIngestInput,
   )).rejects.toBeInstanceOf(ClusterMeshMemoryDegradedError);
