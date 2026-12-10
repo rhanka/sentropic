@@ -10,6 +10,7 @@ import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import {
   classifySoftSignals,
   evaluateDisplacementProbe,
+  isProbeId,
   resolveCoarseNetwork,
 } from './anomaly.js';
 import {
@@ -155,7 +156,19 @@ export interface EnrolmentAuthorityOptions {
   readonly onLinkClose?: (event: {
     readonly enrolmentRef: string;
     readonly reason: 'revoked' | 'proven-custody' | 'hard-expired' | 'superseded';
+    /** The single link generation to close (superseded prior link). */
+    readonly generation?: number;
+    /** Both generations for a proven-custody close. */
+    readonly linkGenerations?: readonly number[];
   }) => void | Promise<void>;
+  // Clause 17 probe transport (RM-S sends ping on the prior link).
+  readonly onDisplacementProbe?: (event: {
+    readonly enrolmentRef: string;
+    readonly priorGeneration: number;
+    readonly probeId: string;
+  }) => Promise<string | null | undefined>;
+  /** Probe wait bound; clause 17 fixes 2 s (tests may shorten it). */
+  readonly displacementProbeTimeoutMs?: number;
   readonly onLinkRefresh?: (event: {
     readonly enrolmentRef: string;
     readonly linkAuthExpiresAt: string;
@@ -196,6 +209,7 @@ export const USAGE_OWNER_CLIENT: Readonly<Record<EnrolmentUsage, 'remote' | 'pag
 interface LiveLink {
   generation: number;
   observation: import('./anomaly.js').VerifiedObservation | null;
+  linkAuthExpiresAt?: string;
 }
 
 export class EnrolmentAuthority {
@@ -220,6 +234,9 @@ export class EnrolmentAuthority {
     readonly serverTime: string; readonly issuedAtMs: number; consumed: boolean;
   }>();
   private readonly liveLinks = new Map<string, LiveLink>();
+  private readonly onDisplacementProbe: EnrolmentAuthorityOptions['onDisplacementProbe'];
+  private readonly displacementProbeTimeoutMs: number;
+  private readonly handshakeQueues = new Map<string, Promise<unknown>>();
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
 
@@ -242,6 +259,10 @@ export class EnrolmentAuthority {
     this.trustedProxyCidrs = options.trustedProxyCidrs ?? [];
     this.allowIsolationFixtureTenant = options.allowIsolationFixtureTenant ?? false;
     this.onInstanceRevoked = options.onInstanceRevoked;
+    this.onDisplacementProbe = options.onDisplacementProbe;
+    this.displacementProbeTimeoutMs = Math.min(
+      Math.max(options.displacementProbeTimeoutMs ?? 2000, 1), 2000,
+    );
   }
 
   nowIso(): string {
@@ -1278,6 +1299,45 @@ export class EnrolmentAuthority {
     };
   }
 
+  // Serializes clause 17 handshakes per enrolmentRef so the probe,
+  // superseded and ready decisions for one record never interleave.
+  private runHandshakeSerialized<T>(enrolmentRef: string, operation: () => Promise<T>): Promise<T> {
+    const prior = this.handshakeQueues.get(enrolmentRef) ?? Promise.resolve();
+    const run = prior.then(operation, operation);
+    this.handshakeQueues.set(enrolmentRef, run.catch(() => undefined));
+    return run;
+  }
+
+  // Fresh 128-bit probe on the prior link, bounded at 2 s. Any
+  // timeout, throw or non-matching pong is "not proven".
+  private async probePriorLink(enrolmentRef: string, priorGeneration: number): Promise<boolean> {
+    if (!this.onDisplacementProbe) {
+      return false;
+    }
+    const probeId = randomBytes(16).toString('base64url');
+    if (!isProbeId(probeId)) {
+      return false;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pongProbeId = await Promise.race([
+        this.onDisplacementProbe({ enrolmentRef, priorGeneration, probeId }),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), this.displacementProbeTimeoutMs);
+        }),
+      ]);
+      return evaluateDisplacementProbe({
+        probeId, pongProbeId: pongProbeId ?? null, pongAfterNewSocketOpened: true,
+      }) !== null;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   async verifyLinkHandshake(input: {
     readonly enrolmentRef: string;
     readonly authCore: {
@@ -1294,12 +1354,25 @@ export class EnrolmentAuthority {
     };
     readonly sig: string;
     readonly network?: import('./anomaly.js').CoarseNetwork;
+    /**
+     * @deprecated Caller assertions never prove custody (clause 17);
+     * only the server-side probe does. Retained and ignored so older
+     * callers fail safe (supersede) instead of revoking.
+     */
     readonly displacement?: {
       readonly probeId: string;
       readonly pongProbeId?: string | null;
       readonly pongAfterNewSocketOpened: boolean;
     };
   }): Promise<AuthorityResult<HandshakeOutcome>> {
+    return this.runHandshakeSerialized(
+      input.enrolmentRef,
+      () => this.verifyLinkHandshakeInner(input),
+    );
+  }
+
+  private async verifyLinkHandshakeInner(input: Parameters<EnrolmentAuthority['verifyLinkHandshake']>[0]
+  ): Promise<AuthorityResult<HandshakeOutcome>> {
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'auth-bad-signature' };
@@ -1335,12 +1408,10 @@ export class EnrolmentAuthority {
     }
     const priorLink = this.liveLinks.get(input.enrolmentRef);
     const nowIso = this.nowIso();
-    if (priorLink && input.displacement) {
-      const proven = evaluateDisplacementProbe(input.displacement);
-      if (proven) {
-        const outcome = await this.revokeProvenCustody(record, priorLink.generation);
-        return outcome;
-      }
+    // Clause 17: probe the prior link server-side before any outcome.
+    // `input.displacement` is never consulted.
+    if (priorLink && await this.probePriorLink(input.enrolmentRef, priorLink.generation)) {
+      return this.revokeProvenCustody(record, priorLink.generation);
     }
     const effectiveHard = this.effectiveHard(record);
     if (record.status === 'revoked') {
@@ -1355,6 +1426,8 @@ export class EnrolmentAuthority {
     }
     const newGeneration = (priorLink?.generation ?? 0) + 1;
     let newlyStepUp = false;
+    let committedObservation: import('./anomaly.js').VerifiedObservation | null = null;
+    let committedLinkAuthExpiresAt: string | undefined;
     const result = await this.store.transaction(async (tx) => {
       await tx.lockEnrolment(record.enrolmentRef);
       const current = await tx.findEnrolment(record.enrolmentRef);
@@ -1388,7 +1461,8 @@ export class EnrolmentAuthority {
         refreshExpiresAt,
         linkAuthExpiresAt,
       });
-      this.setLiveLink(current.enrolmentRef, { generation: newGeneration, observation });
+      committedObservation = observation;
+      committedLinkAuthExpiresAt = linkAuthExpiresAt;
       return {
         ok: true as const,
         value: {
@@ -1402,8 +1476,15 @@ export class EnrolmentAuthority {
       };
     });
     if (result.ok) {
+      // Register the live link only after COMMIT (review MAJOR): a
+      // rolled-back handshake must not leave a phantom live link.
+      this.setLiveLink(input.enrolmentRef, {
+        generation: newGeneration,
+        observation: committedObservation,
+        linkAuthExpiresAt: committedLinkAuthExpiresAt,
+      });
       if (priorLink) {
-        await this.emitLinkCloseSoon(input.enrolmentRef, 'superseded', newGeneration);
+        await this.emitLinkCloseSoon(input.enrolmentRef, 'superseded', priorLink.generation);
       }
       if (newlyStepUp) {
         await this.emitLifecycle({
@@ -1420,15 +1501,12 @@ export class EnrolmentAuthority {
   private async emitLinkCloseSoon(
     enrolmentRef: string,
     reason: 'superseded',
-    currentGeneration: number,
+    priorGeneration: number,
   ): Promise<void> {
-    // The new link is already registered; only the prior generation closes.
-    // RM-S owns socket teardown; RM-E reports the supersession for it.
+    // Close only the prior generation; the new link stays registered.
+    // RM-S owns socket teardown and matches on `generation`.
     if (this.onLinkClose) {
-      const link = this.liveLinks.get(enrolmentRef);
-      if (link && link.generation === currentGeneration) {
-        await this.onLinkClose({ enrolmentRef, reason });
-      }
+      await this.onLinkClose({ enrolmentRef, reason, generation: priorGeneration });
     }
   }
 
@@ -2214,7 +2292,10 @@ export class EnrolmentAuthority {
     });
     this.dropLiveLink(record.enrolmentRef);
     if (this.onLinkClose) {
-      await this.onLinkClose({ enrolmentRef: record.enrolmentRef, reason: 'proven-custody' });
+      await this.onLinkClose({
+        enrolmentRef: record.enrolmentRef, reason: 'proven-custody',
+        linkGenerations: [priorGeneration, newGeneration],
+      });
     }
     return { ok: false, code: 'proven-custody', retryable: false };
   }

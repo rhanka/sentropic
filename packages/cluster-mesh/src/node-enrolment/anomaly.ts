@@ -64,7 +64,7 @@ export function evaluateDisplacementProbe(input: {
   readonly pongProbeId?: string | null;
   readonly pongAfterNewSocketOpened: boolean;
 }): 'link.active_supersede' | null {
-  if (!input.probeId || input.pongProbeId !== input.probeId) {
+  if (!isProbeId(input.probeId) || input.pongProbeId !== input.probeId) {
     return null;
   }
   return input.pongAfterNewSocketOpened ? 'link.active_supersede' : null;
