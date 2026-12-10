@@ -18,6 +18,11 @@ export const prepareStoredRouteAttempt = async (input: {
   readonly requestId: string;
   readonly attemptIndex: number;
   readonly directory: AccountDirectoryPort;
+  /**
+   * Recovery reacquisition intentionally changes the credential revision
+   * (the refresh just landed); identity and readiness are still checked.
+   */
+  readonly skipRevisionCheck?: boolean;
   readonly clock: Clock;
   readonly isNativeTarget?: (target: { readonly providerId: string; readonly modelId: string }) => boolean;
   readonly onOutcome: (
@@ -51,7 +56,8 @@ export const prepareStoredRouteAttempt = async (input: {
   const current = (await input.directory.listEligible(input.subject)).find(
     (account) => account.accountRef === candidate.account.accountRef,
   );
-  if (!current || current.revision !== candidate.account.revision || current.readiness !== 'ready') {
+  if (!current || current.readiness !== 'ready'
+    || (!input.skipRevisionCheck && current.revision !== candidate.account.revision)) {
     throw new RoutePlanError('Candidate account changed after planning', 'stale-candidate');
   }
   const attempt = await input.directory.prepareAttempt({
@@ -73,6 +79,8 @@ export const prepareStoredRouteAttempt = async (input: {
   let terminal = false;
   return {
     attemptRef: attempt.attemptRef,
+    ...(attempt.accountRef !== undefined ? { accountRef: attempt.accountRef } : {}),
+    ...(attempt.authRefreshConsumed ? { authRefreshConsumed: true as const } : {}),
     ...(nativeMessages ? { nativeMessages } : {}),
     generate: (request) => attempt.generate(request),
     stream: (request) => attempt.stream(request),
