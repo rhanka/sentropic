@@ -4,10 +4,12 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import {
+  BINDING,
   CLIENT_META,
   SESSION,
   USER_ID,
   doHandshake,
+  doRefresh,
   enrolNode,
   makeAuthority,
   makeKey,
@@ -189,6 +191,25 @@ describe('RM-E review fixes: clause 17 server displacement probe (BLOCKER)', () 
     }
   });
 
+  it('closes only the prior generation on supersede', async () => {
+    const closes: Array<{ reason: string; generation?: number }> = [];
+    const fixture = await makeAuthority({
+      onLinkClose: (event) => {
+        closes.push({ reason: event.reason, generation: (event as { generation?: number }).generation });
+      },
+    });
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      expect(closes).toEqual([{ reason: 'superseded', generation: 1 }]);
+      expect(fixture.authority.liveLink(record.enrolmentRef)?.generation).toBe(2);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('treats a wrong pong and a silent prior link as not proven', async () => {
     for (const answer of ['wrong-probe-id-value22', null] as const) {
       const fixture = await makeAuthority({
@@ -205,6 +226,48 @@ describe('RM-E review fixes: clause 17 server displacement probe (BLOCKER)', () 
       } finally {
         fixture.close();
       }
+    }
+  });
+});
+
+describe('RM-E review fixes: habit reset fence and admission usage (MAJOR)', () => {
+  it('refuses habit reset while a step-up fence is pending', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+      })).ok).toBe(true);
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(pending?.stepUpRequired).toBe(true);
+      expect(await fixture.authority.resetHabits({
+        enrolmentRef: record.enrolmentRef, session: SESSION,
+      })).toEqual({ ok: false, code: 'step-up-required' });
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.stepUpRequired).toBe(true);
+      expect(stored?.stepUpSnapshot).toBeTruthy();
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('requires an explicit usage at admission and binds it to its client', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const base = {
+        meshId: BINDING.meshId, endpoint: BINDING.endpoint, tenantId: 'sentropic',
+        userId: USER_ID, enrolmentRef: record.enrolmentRef, nodeId: record.nodeId,
+      };
+      expect(await fixture.authority.admitLink({ ...base } as never))
+        .toEqual({ ok: false, code: 'usage-required' });
+      expect(await fixture.authority.admitLink({ ...base, usage: 'artifacts.publish' }))
+        .toEqual({ ok: false, code: 'usage-client-mismatch' });
+      expect((await fixture.authority.admitLink({ ...base, usage: 'sessions.observe' })).ok).toBe(true);
+    } finally {
+      fixture.close();
     }
   });
 });
