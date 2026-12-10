@@ -91,16 +91,26 @@ describe('priority executor streams and cancellation', () => {
     expect(terminalCount(directory.records[0]!)).toBe(1);
   });
 
-  it('finalizes an abandoned stream exactly once as cancelled (T39)', async () => {
+  it('releases an abandoned stream once, without suppressing the account (T39)', async () => {
     const directory = new ScriptedRouteDirectory();
     directory.streamBehaviors.set('acct_primary', [
       async function* () {
         yield { type: 'text-delta', data: { text: 'one' } };
         yield { type: 'text-delta', data: { text: 'two' } };
       },
+      () => eventStream('again'),
     ]);
+    const planner = new InMemoryRoutePlanner({ directory });
+    const runOnce = async (requestId: string) => {
+      const routePlan = await planner.plan(prioritySubject(), {
+        requestedModel: 'gemini-3.5-flash', policyOverride: priorityPolicyOverride,
+      });
+      return planner.executePriorityAccountPlan!(
+        prioritySubject(), routePlan.planRef, requestId, { dispatch: streamDispatch },
+      );
+    };
 
-    const result = await setup(directory);
+    const result = await runOnce('req-1');
 
     expect(result).toMatchObject({ kind: 'served', accountId: 'acct_primary' });
     if (result.kind === 'served') {
@@ -109,12 +119,15 @@ describe('priority executor streams and cancellation', () => {
       await iterator.return?.();
       await iterator.next();
     }
-    expect(directory.records[0]?.outcomes).toEqual([expect.objectContaining({
-      reason: 'cancelled', healthScope: 'account',
-    })]);
+    // One cancellation convention everywhere: release, never an outcome.
+    expect(directory.records[0]?.outcomes).toEqual([]);
     expect(directory.records[0]?.completed).toBe(0);
-    expect(directory.records[0]?.cancelled).toBe(0);
+    expect(directory.records[0]?.cancelled).toBe(1);
     expect(terminalCount(directory.records[0]!)).toBe(1);
+
+    const second = await runOnce('req-2');
+    expect(second).toMatchObject({ kind: 'served', accountId: 'acct_primary' });
+    if (second.kind === 'served') await drain(second.value);
   });
 
   it('completes an empty stream successfully', async () => {

@@ -48,6 +48,8 @@ export interface AttemptRecord {
   committed: number;
   completed: number;
   cancelled: number;
+  /** True once the live acquisition was released for same-account recovery. */
+  deferred: boolean;
 }
 
 type Behavior = () => Promise<unknown>;
@@ -62,7 +64,10 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
   readonly refreshedDuringPrepare = new Set<string>();
   readonly wrongIdentityFor = new Set<string>();
   readonly staleRecoverRevisionFor = new Set<string>();
+  readonly omitRecoverRevisionFor = new Set<string>();
   readonly sensitiveFor = new Set<string>();
+  /** Model a directory enforcing one live acquisition per account. */
+  refuseConcurrentAcquisition = false;
   readonly recoverCalls: string[] = [];
   recoverHook?: (accountRef: string) => void;
   prepareHook?: (accountRef: string) => void;
@@ -80,6 +85,7 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
   private makeAttempt(accountRef: string, source: 'prepare' | 'recover'): PreparedRouteAttempt {
     const record: AttemptRecord = {
       accountRef, source, outcomes: [], committed: 0, completed: 0, cancelled: 0,
+      deferred: false,
     };
     this.records.push(record);
     const generate = async (): Promise<GenerateResponse> => {
@@ -105,9 +111,32 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
       complete: async () => { record.completed += 1; },
       releaseCancelled: async () => { record.cancelled += 1; },
     };
-    if (source === 'recover' && this.staleRecoverRevisionFor.has(accountRef)) {
-      Object.assign(attempt, { revision: 'r-stale' });
+    const descriptor = this.accounts.find((entry) => entry.accountRef === accountRef);
+    const omitRevision = source === 'recover' && this.omitRecoverRevisionFor.has(accountRef);
+    if (!omitRevision) {
+      Object.assign(attempt, {
+        revision: source === 'recover' && this.staleRecoverRevisionFor.has(accountRef)
+          ? 'r-stale' : descriptor?.revision ?? 'r1',
+      });
     }
+    Object.assign(attempt, {
+      releaseForRecovery: async () => {
+        record.deferred = true;
+        let settled = false;
+        return {
+          recordOutcome: async (outcome: RouteFailureClassification) => {
+            if (settled) return;
+            settled = true;
+            record.outcomes.push(outcome);
+          },
+          discard: async () => {
+            if (settled) return;
+            settled = true;
+            record.cancelled += 1;
+          },
+        };
+      },
+    });
     if (this.sensitiveFor.has(accountRef)) {
       Object.assign(attempt, {
         accessToken: 'tok-secret-123', email: 'seat@example.com',
@@ -131,6 +160,12 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
   }): Promise<PreparedRouteAttempt> {
     this.recoverCalls.push(input.accountRef);
     this.recoverHook?.(input.accountRef);
+    if (this.refuseConcurrentAcquisition) {
+      const live = this.records.some((entry) => entry.accountRef === input.accountRef
+        && !entry.deferred
+        && entry.outcomes.length + entry.completed + entry.cancelled === 0);
+      if (live) throw new Error('account already has a live acquisition');
+    }
     const error = this.shift(this.recoverErrors, input.accountRef);
     if (error !== undefined) throw error;
     return this.makeAttempt(input.accountRef, 'recover');
