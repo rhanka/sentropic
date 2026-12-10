@@ -74,6 +74,61 @@ describe('priority account executor', () => {
     directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
   });
 
+  it('terminates on an unknown 403 without quarantining the account (T19)', async () => {
+    const { directory, planner } = setup();
+    directory.generateBehaviors.set('acct_primary', [
+      async () => { throw httpError(403, { code: 'AUTHENTICATION_FAILED' }); },
+    ]);
+
+    const result = await run(planner, await plan(planner));
+
+    expect(result).toMatchObject({
+      kind: 'terminal',
+      classification: { reason: 'invalid-request', retryable: false, healthScope: 'route' },
+    });
+    expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_primary']);
+    expect(directory.records[0]?.outcomes).toEqual([expect.objectContaining({
+      reason: 'invalid-request', healthScope: 'route',
+    })]);
+    expect(terminalCount(directory.records[0]!)).toBe(1);
+  });
+
+  it('terminates on request 4xx and refusals without rotation (T32, T33)', async () => {
+    for (const status of [400, 408, 425]) {
+      const { directory, planner } = setup();
+      directory.generateBehaviors.set('acct_primary', [
+        async () => { throw httpError(status); },
+      ]);
+      const result = await run(planner, await plan(planner));
+      expect(result.kind).toBe('terminal');
+      expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_primary']);
+    }
+    const { directory, planner } = setup();
+    directory.generateBehaviors.set('acct_primary', [
+      async () => { throw httpError(429, { code: 'content_refusal', retryAfterMs: 1_000 }); },
+    ]);
+    const refusalResult = await run(planner, await plan(planner));
+    expect(refusalResult.kind).toBe('terminal');
+    expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_primary']);
+    directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
+  });
+
+  it('returns provider-failure on 5xx without preparing the secondary (T37)', async () => {
+    const { directory, planner } = setup();
+    directory.generateBehaviors.set('acct_primary', [
+      async () => { throw httpError(503); },
+    ]);
+
+    const result = await run(planner, await plan(planner));
+
+    expect(result).toMatchObject({
+      kind: 'provider-failure',
+      classification: { reason: 'provider-5xx', healthScope: 'provider-model' },
+    });
+    expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_primary']);
+    expect(terminalCount(directory.records[0]!)).toBe(1);
+  });
+
   it('returns legacy without dispatch for a non-priority plan (T01)', async () => {
     const { planner } = setup();
     const routePlan = await planner.plan(prioritySubject(), {
