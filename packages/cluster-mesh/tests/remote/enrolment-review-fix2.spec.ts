@@ -15,6 +15,7 @@ import {
   mintProof,
 } from './enrolment-testkit.js';
 import {
+  createEnrolmentStore,
   createPostgresEnrolmentAdapter,
   signEnrolmentPayload,
 } from '../../src/node-enrolment/index.js';
@@ -279,5 +280,35 @@ describe('RM-E review fixes round 2: link bookkeeping leaks', () => {
     } finally {
       fixture.close();
     }
+  });
+});
+
+describe('RM-E review fixes round 2: schema version probe', () => {
+  const metaFailingStore = (thrown: unknown) => {
+    const adapter: Record<string, unknown> = {
+      all: async () => { throw thrown; },
+      run: async () => ({ changes: 1 }),
+      execDDL: async () => undefined,
+      qualify: (table: string) => table,
+      isUniqueViolation: () => false,
+    };
+    adapter.withTransaction = async (operation: (session: unknown) => Promise<unknown>) => operation(adapter);
+    return createEnrolmentStore(adapter as never, {});
+  };
+
+  it('surfaces unknown-database and undefined-column errors as failures', async () => {
+    const unknownDb = Object.assign(new Error('database "app" does not exist'), { code: '3D000' });
+    await expect(metaFailingStore(unknownDb).applySchema()).rejects.toThrow(/does not exist/);
+    const badColumn = Object.assign(new Error('column "value" does not exist'), { code: '42703' });
+    await expect(metaFailingStore(badColumn).applySchema()).rejects.toThrow(/does not exist/);
+  });
+
+  it('still reads a missing meta table as a fresh database', async () => {
+    const pgMissing = Object.assign(
+      new Error('relation "cme_schema_meta" does not exist'), { code: '42P01' },
+    );
+    await expect(metaFailingStore(pgMissing).applySchema()).resolves.toBeUndefined();
+    await expect(metaFailingStore(new Error('no such table: cme_schema_meta')).applySchema())
+      .resolves.toBeUndefined();
   });
 });
