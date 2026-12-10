@@ -324,6 +324,11 @@ export class EnrolmentAuthority {
   }): Promise<void> {
     const nowMs = this.nowMs();
     const windowStartMs = Math.floor(nowMs / 600_000) * 600_000;
+    for (const [staleKey, stale] of this.signatureRejections) {
+      if (stale.windowStartMs < windowStartMs) {
+        this.signatureRejections.delete(staleKey);
+      }
+    }
     const key = `${input.meshId}|${input.tenantId}|${input.fingerprint}`;
     const existing = this.signatureRejections.get(key);
     const entry = existing && existing.windowStartMs === windowStartMs
@@ -1758,8 +1763,8 @@ export class EnrolmentAuthority {
     const signals = classifySoftSignals(profile, observation);
     const nowIso = observation.observedAt;
     await tx.updateEnrolmentFields(record.enrolmentRef, {
-      anomalyAction: record.stepUpRequired ? 'step-up-2fa' : (signals.length > 0 ? 'step-up-2fa' : record.anomalyAction ?? null),
-      anomalySignalCodes: signals.length > 0 ? signals : (record.anomalySignalCodes ?? null),
+      anomalyAction: record.stepUpRequired || signals.length > 0 ? 'step-up-2fa' : null,
+      anomalySignalCodes: signals.length > 0 ? signals : null,
       anomalyLastEvaluatedAt: nowIso,
     });
     if (record.stepUpRequired) {
@@ -1887,6 +1892,29 @@ export class EnrolmentAuthority {
         }
         if (`${current.enrolmentRef}:${current.stepUpChallengeId}` !== proof.targetId) {
           return { ok: false as const, code: 'step-up-target-mismatch' };
+        }
+        // Fail before consuming the proof when promotion cannot fit;
+        // silently dropping it would re-raise the same step-up.
+        const snapshotEarly = current.stepUpSnapshot;
+        const scopeEarly = { meshId: current.meshId, tenantId: current.tenantId, enrolmentRef: current.enrolmentRef };
+        const profileEarly = await tx.readHabitProfile(scopeEarly);
+        const familyEarly = clientFamilyOf(snapshotEarly.clientMeta);
+        const needsFingerprint = !profileEarly.knownFingerprints.some(
+          (entry) => entry.clientFamily === familyEarly
+            && entry.platform === snapshotEarly.clientMeta.platform
+            && entry.arch === snapshotEarly.clientMeta.arch,
+        );
+        if (needsFingerprint
+          && profileEarly.knownFingerprints.length >= this.config.knownFingerprintsCapacity) {
+          return { ok: false as const, code: 'habit-capacity-exceeded' };
+        }
+        if (snapshotEarly.asn !== undefined && snapshotEarly.country !== undefined) {
+          const needsNetwork = !profileEarly.knownNetworks.some(
+            (entry) => entry.asn === snapshotEarly.asn && entry.country === snapshotEarly.country,
+          );
+          if (needsNetwork && profileEarly.knownNetworks.length >= this.config.knownNetworksCapacity) {
+            return { ok: false as const, code: 'habit-capacity-exceeded' };
+          }
         }
         const consumed = await tx.consumeStepUpJti({
           jti: proof.jti,

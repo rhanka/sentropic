@@ -674,3 +674,85 @@ describe('RM-E review fixes: tenant inventory and day-1 scope (MAJOR)', () => {
     }
   });
 });
+
+describe('RM-E review fixes: minor correctness items', () => {
+  it('fails step-up confirmation honestly at habit capacity', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const scope = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: record.enrolmentRef };
+      const now = fixture.clock.nowIso();
+      for (const family of ['h2a/7', 'h2a/8', 'h2a/9']) {
+        await fixture.authority.store.insertKnownFingerprint(scope, {
+          clientFamily: family, platform: 'linux', arch: 'x64', firstSeenAt: now, lastSeenAt: now,
+        });
+      }
+      expect((await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/5.0.0', platform: 'linux', arch: 'x64' },
+      })).ok).toBe(true);
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(pending?.stepUpRequired).toBe(true);
+      fixture.clock.advanceMs(1000);
+      const confirmed = await fixture.authority.confirmAnomalyStepUp({
+        enrolmentRef: record.enrolmentRef, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'anomaly-step-up',
+          targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
+          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
+        }),
+      });
+      expect(confirmed).toEqual({ ok: false, code: 'habit-capacity-exceeded' });
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.stepUpRequired).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('advances the clause 19 revision on status patches only', async () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
+      await store.applySchema();
+      await store.bootstrapTenant({
+        meshId: 'remote-prod', tenantId: 'sentropic', subjectUserId: USER_ID,
+        nowIso: '2026-12-09T10:00:00.000Z', personalWorkspaceId: `personal:${USER_ID}`,
+      });
+      const now = '2026-12-09T10:00:00.000Z';
+      await store.insertEnrolment({
+        enrolmentRef: 'er-rev', meshId: 'remote-prod',
+        endpoint: 'wss://remote.sent-tech.ca/trunk/v1', tenantId: 'sentropic',
+        userId: USER_ID, nodeId: 'node-rev', publicKey: makeKey().publicKey,
+        fingerprint: 'AAAA-BBBB-CCCC-DDDD', deviceName: 'rev',
+        usages: ['sessions.observe'], workspaceScope: 'personal',
+        approval: { client: 'remote', acr: 'passkey-fresh', amr: ['hwk'], authTime: now, jti: 'jti-rev' },
+        approvedAt: now, hardExpiresAt: '2027-03-09T10:00:00.000Z', lastRefreshedAt: now,
+        refreshExpiresAt: '2026-12-23T10:00:00.000Z', linkAuthExpiresAt: '2026-12-10T10:00:00.000Z',
+        status: 'live', stepUpRequired: false, instances: [],
+      });
+      const before = await store.readStateRevision('remote-prod', 'sentropic');
+      await store.updateEnrolmentFields('er-rev', { lastRefreshedAt: '2026-12-09T11:00:00.000Z' });
+      expect(await store.readStateRevision('remote-prod', 'sentropic')).toBe(before);
+      await store.updateEnrolmentFields('er-rev', { status: 'step-up-required', stepUpRequired: true });
+      expect(await store.readStateRevision('remote-prod', 'sentropic')).toBe(before + 1);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('surfaces schema errors instead of reading every failure as version 0', async () => {
+    const adapter = {
+      all: async () => {
+        throw new Error('connection reset by peer');
+      },
+      run: async () => ({ changes: 0 }),
+      execDDL: async () => undefined,
+      withTransaction: async (operation: (s: unknown) => Promise<unknown>) => operation(adapter),
+      qualify: (table: string) => table,
+      isUniqueViolation: () => false,
+    };
+    const store = createEnrolmentStore(adapter as never, {});
+    await expect(store.applySchema()).rejects.toThrow(/connection reset/);
+  });
+});
