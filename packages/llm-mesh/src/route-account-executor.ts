@@ -62,10 +62,15 @@ const sameRoute = (
 /**
  * Prepare failures that advance to the next account (design §4.2): only
  * explicitly account-retryable refusals, branched on typed codes — never
- * message substrings. Removal-barrier (`account-removed`) and owner-scope
- * (`scope-mismatch`) violations, and every other refusal, are terminal.
+ * message substrings. `access-unavailable` advances too: that seat's
+ * credential is momentarily unreachable (locked keychain, awaiting the
+ * next imported projection), which is exactly what failover exists for.
+ * Removal-barrier (`account-removed`) and owner-scope (`scope-mismatch`)
+ * violations, and every other refusal, are terminal.
  */
-const ACCOUNT_RETRYABLE_ACQUIRE_CODES = new Set(['no_account', 'no_active_account']);
+const ACCOUNT_RETRYABLE_ACQUIRE_CODES = new Set([
+  'no_account', 'no_active_account', 'access-unavailable',
+]);
 const prepareAdvances = (error: unknown): boolean => {
   if (error instanceof RoutePlanError) return error.code === 'stale-candidate';
   if (error instanceof AccountTransportAcquireError) {
@@ -88,7 +93,16 @@ export const executePriorityAccountPlan = async <T>(
   if (!deps.active) return { kind: 'legacy' };
   const { candidates } = deps;
   const first = candidates[0];
-  if (!first || candidates.some((candidate) => !sameRoute(candidate, first))) {
+  // An active candidate without an owner scope cannot be proven to share
+  // the group's scope: fail closed instead of treating two absent scopes
+  // as equal (design §3.2 owner boundary).
+  if (!first || candidates.some((candidate) => !candidate.ownerScopeRef)) {
+    return {
+      kind: 'terminal', classification: INVALID_REQUEST,
+      error: new Error('Priority account candidate is missing its owner scope'),
+    };
+  }
+  if (candidates.some((candidate) => !sameRoute(candidate, first))) {
     return {
       kind: 'terminal', classification: INVALID_REQUEST,
       error: new Error('Mixed-route priority account plan'),
@@ -181,10 +195,12 @@ export const executePriorityAccountPlan = async <T>(
               throw streamError;
             } finally {
               // Consumer abandonment (break/return) still finalizes the
-              // acquisition exactly once (design §5 invariant 5, T39).
+              // acquisition exactly once (design §5 invariant 5, T39),
+              // using the one cancellation convention of this executor:
+              // release without an outcome, never a recorded suppression.
               if (!finalized) {
                 finalized = true;
-                await current.recordOutcome(CANCELLED).catch(() => {});
+                await current.releaseCancelled().catch(() => {});
               }
               await iterator.return?.().catch(() => {});
             }
