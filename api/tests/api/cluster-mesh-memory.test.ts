@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import {
@@ -22,7 +23,7 @@ import {
   mountProductMemoryRoot,
 } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
-import { authHonoCookiePort } from '../../src/services/auth/session-adapter';
+import { createCmMagicLink, sha256Hex } from '../../src/services/identity/cm-proofs';
 import { revokeSession, validateSession } from '../../src/services/session-manager';
 import {
   MEMORY_PATHS,
@@ -47,6 +48,12 @@ import {
 // by the same product module, so their handler chain and auth fence must be
 // equivalent.
 const PRODUCT_MEMORY_MOUNT_PREFIXES = ['/api/v1/memory', '/memory'] as const;
+
+// File reads derive from this module's location, never process.cwd(), so the
+// suite resolves the same files under any runner root (D5).
+const apiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const readRepoFile = (...parts: string[]): string =>
+  readFileSync(join(apiRoot, ...parts), 'utf8');
 
 const verified: VerifiedInvocationContext = {
   invocationId: 'invocation-1', correlationId: 'correlation-1', generationId: 'generation-1',
@@ -456,31 +463,68 @@ it('imports the row 21 memory subpaths through the installed package exports', (
   expect(result.degradedIsError).toBe(true);
 });
 
-it('scopes the session cookie and the public proxy to the /memory root mount', () => {
+it('scopes the session cookie and the public proxy to the /memory root mount', async () => {
   // N4: auth is cookie-based and /memory sits at the origin root, outside
   // /api. A session cookie scoped Path=/api would pass every injected-header
-  // test above yet never be sent by a browser to /memory/*. The product
-  // cookie port must serialize Path=/, which path-matches both mounts.
-  const cookie = authHonoCookiePort.serializeSessionCookie({
-    token: 'row22-probe',
+  // test above yet never be sent by a browser to /memory/*. Pin the cookie
+  // on the wire instead of through the serializer: a real magic-link login
+  // on the product app must Set-Cookie a host-only, HttpOnly, SameSite=Lax,
+  // Path=/ session cookie, and that exact cookie must then reach both
+  // memory mounts. Secure is environment-shaped (set only in production).
+  const user = await createAuthenticatedUser('editor');
+  const magicToken = randomUUID();
+  await createCmMagicLink({
+    email: user.email,
+    tokenHash: sha256Hex(magicToken),
+    now: new Date(),
     expiresAt: new Date(Date.now() + 60_000),
   });
-  const pathAttribute = cookie.split(';').map((part) => part.trim())
-    .find((part) => part.startsWith('Path='));
-  expect(pathAttribute).toBe('Path=/');
-  const cookiePath = pathAttribute!.slice('Path='.length);
+  const login = await productApp.request('/api/v1/auth/magic-link/verify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: magicToken }),
+  });
+  expect(login.status).toBe(200);
+  const sessionCookie = login.headers.getSetCookie()
+    .find((cookie) => cookie.startsWith('session='));
+  expect(sessionCookie, 'login Set-Cookie').toBeDefined();
+  const attributes = sessionCookie!.split(';').map((part) => part.trim());
+  expect(attributes).toContain('HttpOnly');
+  expect(attributes).toContain('SameSite=Lax');
+  expect(attributes).toContain('Path=/');
+  expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false);
+  expect(attributes.includes('Secure')).toBe(process.env.NODE_ENV === 'production');
+  expect(attributes).toContainEqual(expect.stringMatching(/^Max-Age=[1-9]\d*$/));
+  const wireCookie = sessionCookie!.split(';')[0]!;
   for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
-    expect(`${prefix}/v1/health`.startsWith(cookiePath), prefix).toBe(true);
+    const reached = await productApp.request(`${prefix}/v1/health`, {
+      headers: { cookie: wireCookie },
+    });
+    expect(reached.status, prefix).toBe(200);
   }
 
   // The public (UI) origin proxies only what nginx declares: without a
   // /memory location the SPA answers /memory/* and no browser client ever
   // reaches the API root mount. The location must proxy to the api service
-  // with the same single-hop X-Forwarded-* provenance as /api/v1/.
-  const nginx = readFileSync('../ui/nginx/default.conf', 'utf8');
+  // with the same single-hop X-Forwarded-* provenance as /api/v1/. D1: the
+  // block is brace-matched (indent-independent), so the assertions cannot
+  // widen into the /api/v1 block below, which carries identical headers.
+  const nginx = readRepoFile('..', 'ui', 'nginx', 'default.conf');
   const memoryLocation = nginx.search(/location ~ "\^\/memory\(\/\|/);
   expect(memoryLocation).toBeGreaterThanOrEqual(0);
-  const block = nginx.slice(memoryLocation, nginx.indexOf('\n    }', memoryLocation));
+  const openBrace = nginx.indexOf('{', memoryLocation);
+  expect(openBrace).toBeGreaterThan(memoryLocation);
+  let depth = 0;
+  let closeBrace = -1;
+  for (let index = openBrace; index < nginx.length; index += 1) {
+    if (nginx[index] === '{') depth += 1;
+    if (nginx[index] === '}') depth -= 1;
+    if (depth === 0) { closeBrace = index; break; }
+  }
+  expect(closeBrace).toBeGreaterThan(openBrace);
+  const block = nginx.slice(memoryLocation, closeBrace + 1);
+  expect(block).toContain('location ~ "^/memory(/|$)"');
+  expect(block.match(/location/g)).toHaveLength(1);
   expect(block).toContain('proxy_pass http://api:8787;');
   expect(block).toContain('proxy_set_header X-Real-IP $remote_addr;');
   expect(block).toContain('proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;');
