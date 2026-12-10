@@ -538,12 +538,22 @@ export class EnrolmentAuthority {
     if (!isBoundedClientMeta(input.clientMeta)) {
       return { ok: false, code: 'ceremony-client-meta-invalid' };
     }
+    // The HTTP surface casts raw JSON to this input, so shape is
+    // checked before any array or entry is dereferenced.
     if (
-      input.usages.length === 0
+      !Array.isArray(input.usages)
+      || input.usages.length === 0
       || !input.usages.every((usage) => ENROLMENT_USAGES.includes(usage))
       || new Set(input.usages).size !== input.usages.length
     ) {
       return { ok: false, code: 'ceremony-usages-invalid' };
+    }
+    if (input.instances !== undefined && (!Array.isArray(input.instances)
+      || !input.instances.every((entry) => typeof entry === 'object' && entry !== null
+        && typeof entry.instanceId === 'string'
+        && typeof entry.instancePublicKey === 'string'
+        && typeof entry.sig === 'string'))) {
+      return { ok: false, code: 'ceremony-instances-invalid' };
     }
     const raw = decodePublicKey(input.publicKey);
     if (!raw) {

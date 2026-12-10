@@ -367,6 +367,31 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
     }
   });
 
+  it('refuses malformed ceremony open shapes with a typed 400', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const good = signedOpenBody(fixture, makeKey(), 'node-shape');
+      const badUsages = await postJson(app, '/enrolment/v1/ceremony/open', {
+        ...good, usages: 'sessions.observe',
+      });
+      expect(badUsages.status).toBe(400);
+      expect((await badUsages.json()).code).toBe('ceremony-usages-invalid');
+      const badInstances = await postJson(app, '/enrolment/v1/ceremony/open', {
+        ...good, instances: { instanceId: 'inst-x' },
+      });
+      expect(badInstances.status).toBe(400);
+      expect((await badInstances.json()).code).toBe('ceremony-instances-invalid');
+      const badEntry = await postJson(app, '/enrolment/v1/ceremony/open', {
+        ...good, instances: [null],
+      });
+      expect(badEntry.status).toBe(400);
+      expect((await badEntry.json()).code).toBe('ceremony-instances-invalid');
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('bootstraps first login on an empty store exactly once', async () => {
     const fixture = await makeAuthority();
     try {
