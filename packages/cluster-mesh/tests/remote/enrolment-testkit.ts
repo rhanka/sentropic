@@ -86,6 +86,7 @@ export const makeAuthority = async (options: {
     enrolmentRef: string; priorGeneration: number; probeId: string;
   }) => Promise<string | null | undefined>;
   readonly displacementProbeTimeoutMs?: number;
+  readonly bootstrapTenantIds?: readonly string[];
 } = {}): Promise<AuthorityFixture> => {
   const shared = options.sharedStore;
   const database = shared?.database ?? new DatabaseSync(':memory:');
@@ -122,6 +123,7 @@ export const makeAuthority = async (options: {
     onInstanceRevoked: options.onInstanceRevoked as never,
     onDisplacementProbe: options.onDisplacementProbe as never,
     displacementProbeTimeoutMs: options.displacementProbeTimeoutMs,
+    bootstrapTenantIds: options.bootstrapTenantIds ?? ['sentropic', 'quota-tenant', 'second-tenant'],
   });
   await authority.bootstrapFirstLogin({ tenantId: 'sentropic', subjectUserId: USER_ID });
   return {

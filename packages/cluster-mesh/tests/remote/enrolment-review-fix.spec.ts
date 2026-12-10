@@ -15,6 +15,7 @@ import {
   makeKey,
   makeProof,
   makeStore,
+  mintProof,
   openCeremony,
   type TestKey,
 } from './enrolment-testkit.js';
@@ -612,6 +613,35 @@ describe('RM-E review fixes: clause 23 abuse bounds (MAJOR)', () => {
       expect(fixture.authority.noteRefreshChallengeEnter()).toBe(false);
       fixture.authority.noteRefreshChallengeExit();
       expect(fixture.authority.noteRefreshChallengeEnter()).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes: tenant inventory and day-1 scope (MAJOR)', () => {
+  it('refuses first-login bootstrap outside the configured inventory', async () => {
+    const fixture = await makeAuthority({ bootstrapTenantIds: ['sentropic'] });
+    try {
+      expect(await fixture.authority.bootstrapFirstLogin({
+        tenantId: 'evil-tenant', subjectUserId: USER_ID,
+      })).toEqual({ ok: false, code: 'tenant-not-in-inventory' });
+      expect(await fixture.authority.store.hasTenant('remote-prod', 'evil-tenant')).toBe(false);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('refuses a shared workspace scope on day 1', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const opened = await openCeremony(fixture, {
+        key: makeKey(), nodeId: 'node-scope', workspaceScope: 'shared-team',
+      });
+      expect(await fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
+        proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
+      })).toEqual({ ok: false, code: 'workspace-scope-refused' });
     } finally {
       fixture.close();
     }

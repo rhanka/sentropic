@@ -149,6 +149,9 @@ export interface EnrolmentAuthorityOptions {
   readonly trustedProxyCidrs?: readonly string[];
   /** Test/preprod only: permits seeding the isolation-fixture tenant. */
   readonly allowIsolationFixtureTenant?: boolean;
+  // Clause 1 tenant inventory for first-login bootstrap (default:
+  // the production `sentropic` tenant only).
+  readonly bootstrapTenantIds?: readonly string[];
   readonly onInstanceRevoked?: (event: {
     readonly enrolmentRef: string;
     readonly instanceId: string;
@@ -230,6 +233,7 @@ export class EnrolmentAuthority {
   readonly networkLookup: import('./anomaly.js').NetworkLookupPort | null;
   readonly trustedProxyCidrs: readonly string[];
   readonly allowIsolationFixtureTenant: boolean;
+  readonly bootstrapTenantIds: readonly string[];
   private readonly onInstanceRevoked: EnrolmentAuthorityOptions['onInstanceRevoked'];
   private readonly handshakeChallenges = new Map<string, {
     readonly meshId: string; readonly endpoint: string; readonly tenantId: string;
@@ -265,6 +269,7 @@ export class EnrolmentAuthority {
     this.networkLookup = options.networkLookup ?? null;
     this.trustedProxyCidrs = options.trustedProxyCidrs ?? [];
     this.allowIsolationFixtureTenant = options.allowIsolationFixtureTenant ?? false;
+    this.bootstrapTenantIds = options.bootstrapTenantIds ?? ['sentropic'];
     this.onInstanceRevoked = options.onInstanceRevoked;
     this.onDisplacementProbe = options.onDisplacementProbe;
     this.displacementProbeTimeoutMs = Math.min(
@@ -457,6 +462,10 @@ export class EnrolmentAuthority {
     }
     if (input.tenantId === 'isolation-fixture' && !this.allowIsolationFixtureTenant) {
       return { ok: false, code: 'isolation-fixture-forbidden' };
+    }
+    if (input.tenantId !== 'isolation-fixture'
+      && !this.bootstrapTenantIds.includes(input.tenantId)) {
+      return { ok: false, code: 'tenant-not-in-inventory' };
     }
     const result = await this.store.bootstrapTenant({
       meshId: this.binding.meshId,
@@ -807,6 +816,11 @@ export class EnrolmentAuthority {
         });
         return { ok: false, code: 'usage-client-mismatch' };
       }
+    }
+    // Clause 16 day 1: personal workspace only; shared scopes refuse.
+    if (ceremony.workspaceScope !== 'personal'
+      && ceremony.workspaceScope !== `personal:${ceremony.userId}`) {
+      return { ok: false, code: 'workspace-scope-refused' };
     }
     const nowIso = this.nowIso();
     const hardExpiresAt = isoAddDays(nowIso, this.config.maxEnrolmentAgeDays);
