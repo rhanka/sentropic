@@ -238,6 +238,7 @@ export class EnrolmentAuthority {
   private readonly handshakeChallenges = new Map<string, {
     readonly meshId: string; readonly endpoint: string; readonly tenantId: string;
     readonly serverTime: string; readonly issuedAtMs: number; consumed: boolean;
+    holdsPreAuthSlot: boolean;
   }>();
   private readonly liveLinks = new Map<string, LiveLink>();
   private readonly onDisplacementProbe: EnrolmentAuthorityOptions['onDisplacementProbe'];
@@ -1013,8 +1014,10 @@ export class EnrolmentAuthority {
 
   // Clause 23 endpoint bounds (per authority instance = per mesh
   // endpoint). The socket owner acquires a pre-auth slot on upgrade
-  // and releases it on close or ready; each slot gets one challenge
-  // and therefore at most one auth attempt.
+  // and releases it on close or ready; each slot gets one live
+  // challenge and therefore at most one auth attempt. A challenge
+  // issued with no unmatched held slot borrows one until consumed
+  // or expired, so both paths share the same 64 bound.
   acquirePreAuthSlot(): boolean {
     if (this.preAuthInFlight >= 64) {
       return false;
@@ -1076,7 +1079,7 @@ export class EnrolmentAuthority {
   }
 
   handshakeChallengeStore(): Map<string, {
-    meshId: string; endpoint: string; tenantId: string; serverTime: string; issuedAtMs: number; consumed: boolean;
+    meshId: string; endpoint: string; tenantId: string; serverTime: string; issuedAtMs: number; consumed: boolean; holdsPreAuthSlot: boolean;
   }> {
     return this.handshakeChallenges;
   }
@@ -1350,22 +1353,33 @@ export class EnrolmentAuthority {
   // -- clause 17 handshake (reconnect refresh, exempt from the 6/h cap) -----------
 
   issueHandshakeChallenge(binding: { meshId: string; endpoint: string; tenantId: string }): Record<string, unknown> {
-    // TTL-driven storage only: prune expired/consumed challenges and
-    // refuse new work at the cap. A live challenge is never evicted,
-    // so an unauthenticated flood cannot throttle valid proofs.
+    // Clause 23: prune expired/consumed challenges, then enforce
+    // one live challenge per pre-auth slot at the 64 bound. A live
+    // challenge is never evicted, so a flood holds at most 64
+    // challenges for their 60 s TTL — the socket bound itself.
     const nowMs = this.nowMs();
     for (const [nonce, challenge] of this.handshakeChallenges) {
       if (challenge.consumed || nowMs - challenge.issuedAtMs > 60_000) {
         this.handshakeChallenges.delete(nonce);
+        if (challenge.holdsPreAuthSlot) {
+          this.releasePreAuthSlot();
+        }
       }
     }
-    if (this.handshakeChallenges.size >= 1024) {
+    if (this.handshakeChallenges.size >= 64) {
       throw new Error('handshake_busy');
+    }
+    let holdsPreAuthSlot = false;
+    if (this.handshakeChallenges.size >= this.preAuthInFlight) {
+      if (!this.acquirePreAuthSlot()) {
+        throw new Error('handshake_busy');
+      }
+      holdsPreAuthSlot = true;
     }
     const serverTime = this.nowIso();
     const nonce = randomBytes(16).toString('base64url');
     this.handshakeChallenges.set(nonce, {
-      ...binding, serverTime, issuedAtMs: nowMs, consumed: false,
+      ...binding, serverTime, issuedAtMs: nowMs, consumed: false, holdsPreAuthSlot,
     });
     return {
       v: 1, t: 'hello', ch: 0, s: 0, nonce,
@@ -1463,8 +1477,12 @@ export class EnrolmentAuthority {
     }
     const challenge = this.handshakeChallenges.get(input.authCore.nonce);
     const wasConsumed = challenge ? challenge.consumed : false;
-    if (challenge) {
+    if (challenge && !wasConsumed) {
       challenge.consumed = true;
+      if (challenge.holdsPreAuthSlot) {
+        challenge.holdsPreAuthSlot = false;
+        this.releasePreAuthSlot();
+      }
     }
     if (
       !challenge || wasConsumed

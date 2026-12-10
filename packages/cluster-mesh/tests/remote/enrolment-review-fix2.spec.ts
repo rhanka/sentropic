@@ -2,7 +2,16 @@
 // the round-2 MAJOR and PARTIAL findings, each written RED before its
 // fix. Frozen contract: WET-2.2 section 6 and section 7.7 Suites 8-9.
 import { describe, expect, it } from 'vitest';
-import { createPostgresEnrolmentAdapter } from '../../src/node-enrolment/index.js';
+import {
+  BINDING,
+  CLIENT_META,
+  enrolNode,
+  makeAuthority,
+} from './enrolment-testkit.js';
+import {
+  createPostgresEnrolmentAdapter,
+  signEnrolmentPayload,
+} from '../../src/node-enrolment/index.js';
 
 describe('RM-E review fixes round 2: PostgreSQL DDL scope (MAJOR)', () => {
   const makeFakePool = (failOn?: string) => {
@@ -61,5 +70,63 @@ describe('RM-E review fixes round 2: PostgreSQL DDL scope (MAJOR)', () => {
     expect(adapter.qualify('cme_enrolments')).toBe('"we""ird"."cme_enrolments"');
     await adapter.execDDL('SELECT 1;');
     expect(fake.calls.some((call) => call.includes('SET LOCAL search_path = "we""ird"'))).toBe(true);
+  });
+});
+
+describe('RM-E review fixes round 2: clause 23 challenge caps (PARTIAL)', () => {
+  const binding = { meshId: BINDING.meshId, endpoint: BINDING.endpoint, tenantId: 'sentropic' };
+
+  it('binds slotless handshake challenges to the 64 pre-auth bound', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const issue = () => fixture.authority.issueHandshakeChallenge(binding) as {
+        nonce: string; serverTime: string;
+      };
+      const issued = Array.from({ length: 64 }, () => issue());
+      expect(issued).toHaveLength(64);
+      expect(() => issue()).toThrowError('handshake_busy');
+      // Borrowed challenges hold real pre-auth capacity.
+      expect(fixture.authority.acquirePreAuthSlot()).toBe(false);
+      // The first live challenge was never evicted and still verifies;
+      // consuming it frees its borrowed slot for new work.
+      const authCore = {
+        nonce: issued[0].nonce, meshId: BINDING.meshId, endpoint: BINDING.endpoint,
+        tenantId: 'sentropic', serverTime: issued[0].serverTime, nodeId: record.nodeId,
+        enrolmentRef: record.enrolmentRef, protocolVersions: ['trunk/1'],
+        clientMeta: CLIENT_META, clientTime: fixture.clock.nowIso(),
+      };
+      expect((await fixture.authority.verifyLinkHandshake({
+        enrolmentRef: record.enrolmentRef, authCore,
+        sig: signEnrolmentPayload(key.privateKey, authCore),
+      })).ok).toBe(true);
+      expect(() => issue()).not.toThrow();
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('uses socket-held pre-auth slots without double counting', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const issue = () => fixture.authority.issueHandshakeChallenge(binding);
+      for (let index = 0; index < 64; index += 1) {
+        expect(fixture.authority.acquirePreAuthSlot()).toBe(true);
+      }
+      for (let index = 0; index < 64; index += 1) {
+        expect(() => issue()).not.toThrow();
+      }
+      expect(() => issue()).toThrowError('handshake_busy');
+      for (let index = 0; index < 64; index += 1) {
+        fixture.authority.releasePreAuthSlot();
+      }
+      // Live challenges still fill the table until their 60 s TTL ends.
+      expect(() => issue()).toThrowError('handshake_busy');
+      fixture.clock.advanceMs(61_000);
+      expect(() => issue()).not.toThrow();
+    } finally {
+      fixture.close();
+    }
   });
 });
