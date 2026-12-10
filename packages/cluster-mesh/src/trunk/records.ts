@@ -9,6 +9,7 @@
 // stay under the §7.1 wire guard checked by the frame codec.
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
+import { trunkRecordMaxEncodedBytes } from './wire.js';
 
 export type TrunkSchemaErrorCode =
   | 'trunk_schema_not_object'
@@ -473,7 +474,7 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
     },
     invariant: (record) =>
       jcsBytes(record) > TRUNK_CAT_RECORD_ENVELOPE_MAX_JCS_BYTES
-        ? { ok: false, code: 'trunk_schema_bad_size', field: 'ch' }
+        ? { ok: false, code: 'trunk_schema_bad_size', field: 'totalRows' }
         : null,
   },
   'cat.delta': {
@@ -640,7 +641,9 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   },
   'sx.input': {
     channels: isCh2Plus,
-    required: { sid, inputId: asciiId(64), text: field((value) => typeof value === 'string') },
+    // §7.1: every step-2 record except sx.event fits the 8 192-byte bound;
+    // the text carries at most 8 192 - 256 envelope JCS bytes.
+    required: { sid, inputId: asciiId(64), text: field((value) => typeof value === 'string' && jcsBytes(value) <= 8192 - 256) },
   },
   'sx.permission': {
     channels: isCh2Plus,
@@ -660,7 +663,9 @@ export function validateTrunkRecord(record: unknown): TrunkRecordValidation {
   const schema = RECORD_SCHEMAS[record.t];
   if (!schema) {
     if (record.t.startsWith('x-')) {
-      return envelopeRest(record) ?? { ok: true };
+      const envelopeFailure = envelopeRest(record);
+      if (envelopeFailure) return envelopeFailure;
+      return wireGuard(record);
     }
     return { ok: false, code: 'trunk_schema_unknown_type', field: 't' };
   }
@@ -680,7 +685,15 @@ export function validateTrunkRecord(record: unknown): TrunkRecordValidation {
     const invariantFailure = schema.invariant(record);
     if (invariantFailure) return invariantFailure;
   }
-  return { ok: true };
+  return wireGuard(record);
+}
+
+// §7.1: the per-type encoded byte guard runs in every validate-before-apply
+// path (staging, handshake verifier, builders), so a schema-valid record
+// can never exceed the wire bound the codec enforces.
+function wireGuard(record: Record<string, unknown>): TrunkRecordValidation {
+  const cap = trunkRecordMaxEncodedBytes(record.t as string);
+  return jcsBytes(record) > cap ? { ok: false, code: 'trunk_schema_bad_size', field: 't' } : { ok: true };
 }
 
 // ch/s envelope rest: ch is a nonnegative safe integer channel and s a
