@@ -19,6 +19,26 @@ export const TRUNK_UPGRADE_MIN_MESSAGE_BYTES = 32_772;
 export const TRUNK_CHALLENGE_TTL_MS = 60_000;
 export const TRUNK_PROTOCOL_VERSION = 'trunk/1';
 
+// §7.7: hello lists the versions each side speaks; the highest common one
+// is used. Versions rank by their trailing integer when present.
+export function negotiateTrunkProtocolVersion(
+  local: readonly string[],
+  remote: readonly string[],
+): string | null {
+  const rank = (version: string): number => {
+    const match = /(\d+)$/.exec(version);
+    return match ? Number.parseInt(match[1] as string, 10) : -1;
+  };
+  let best: string | null = null;
+  for (const version of local) {
+    if (!remote.includes(version)) continue;
+    if (best === null || rank(version) > rank(best) || (rank(version) === rank(best) && version > best)) {
+      best = version;
+    }
+  }
+  return best;
+}
+
 const NONCE_22 = /^[A-Za-z0-9_-]{22}$/;
 
 const isoOf = (date: Date): string => date.toISOString();
@@ -97,11 +117,17 @@ export interface TrunkLinkVerifierOptions {
   readonly challengeTtlMs?: number;
   /** Shared link-wide `s` sequencer for this direction; one is kept internally when omitted. */
   readonly sSequencer?: TrunkLinkSequencer;
+  /** Versions advertised in hello and negotiated in verifyAuth; defaults to [TRUNK_PROTOCOL_VERSION]. */
+  readonly protocolVersions?: readonly string[];
 }
+
+export type TrunkVerifyAuthResult =
+  | { ok: true; bindNonce: string; protocolVersion: string }
+  | { ok: false; code: 'auth-bad-signature' | 'auth-bad-challenge' | 'auth-unsupported-protocol-version' };
 
 export interface TrunkLinkVerifier {
   issueChallenge(binding: { meshId: string; endpoint: string; tenantId: string }): Record<string, unknown>;
-  verifyAuth(record: unknown): { ok: true; bindNonce: string } | { ok: false; code: 'auth-bad-signature' | 'auth-bad-challenge' };
+  verifyAuth(record: unknown): TrunkVerifyAuthResult;
 }
 
 interface IssuedChallenge {
@@ -116,6 +142,7 @@ interface IssuedChallenge {
 
 export function createTrunkLinkVerifier(options: TrunkLinkVerifierOptions): TrunkLinkVerifier {
   const sequencer = options.sSequencer ?? createTrunkLinkSequencer(1);
+  const supportedVersions = options.protocolVersions ?? [TRUNK_PROTOCOL_VERSION];
   const ttlMs = options.challengeTtlMs ?? TRUNK_CHALLENGE_TTL_MS;
   const now = options.now ?? (() => new Date());
   const issued = new Map<string, IssuedChallenge>();
@@ -138,13 +165,11 @@ export function createTrunkLinkVerifier(options: TrunkLinkVerifierOptions): Trun
       endpoint: binding.endpoint,
       tenantId: binding.tenantId,
       serverTime,
-      protocolVersions: [TRUNK_PROTOCOL_VERSION],
+      protocolVersions: [...supportedVersions],
     };
   };
 
-  const verifyAuth = (
-    record: unknown,
-  ): { ok: true; bindNonce: string } | { ok: false; code: 'auth-bad-signature' | 'auth-bad-challenge' } => {
+  const verifyAuth = (record: unknown): TrunkVerifyAuthResult => {
     // Malformed records are refused before application (§7.1).
     if (typeof record !== 'object' || record === null || !validateTrunkRecord(record).ok) {
       return { ok: false, code: 'auth-bad-signature' };
@@ -177,7 +202,14 @@ export function createTrunkLinkVerifier(options: TrunkLinkVerifierOptions): Trun
     if (typeof sig !== 'string' || !verifyTrunkAuthSignature(options.publicKey, core as unknown as TrunkAuthCore, sig)) {
       return { ok: false, code: 'auth-bad-signature' };
     }
-    return { ok: true, bindNonce: randomBytes(16).toString('base64url') };
+    // §7.7: the highest common protocol version is used; no common version
+    // refuses the handshake explicitly after the signature has verified.
+    const offered = Array.isArray(core.protocolVersions) ? (core.protocolVersions as string[]) : [];
+    const protocolVersion = negotiateTrunkProtocolVersion(supportedVersions, offered);
+    if (protocolVersion === null) {
+      return { ok: false, code: 'auth-unsupported-protocol-version' };
+    }
+    return { ok: true, bindNonce: randomBytes(16).toString('base64url'), protocolVersion };
   };
 
   return { issueChallenge, verifyAuth };
