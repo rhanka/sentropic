@@ -15,7 +15,10 @@ import {
   MOUNTED_NAMESPACE_REGISTRY,
   PRODUCT_CLUSTER_MESH_MOUNTS,
   ROOT_MOUNT_REMAPS,
+  UNAVAILABLE_CLUSTER_MESH_GENERATION,
   app as productApp,
+  buildProductHealthSnapshot,
+  mountProductClusterMeshPrefix,
   mountProductMemoryRoot,
 } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
@@ -274,6 +277,72 @@ it('keeps both mounts symmetric and confines the root plugin blast radius', asyn
   expect(productRoot.status).toBe(200);
   expect(await productRoot.json()).toMatchObject({ name: 'Sentropic API' });
   expect((await productApp.request('/row22-unrelated')).status).toBe(404);
+});
+
+it('confines root error handling and degrades both mounts without a runtime', async () => {
+  // N3 blast radius, behaviourally: routes alone cannot see onError/notFound
+  // propagation. A host that owns both handlers must keep them after the
+  // root plugin mounts, and a memory-internal failure must keep the
+  // composition classification instead of falling into the host onError.
+  const user = await createAuthenticatedUser('editor');
+  const host = new Hono();
+  host.onError((_error, c) => c.json({ error: 'host-on-error' }, 500));
+  host.notFound((c) => c.json({ error: 'host-not-found' }, 404));
+  host.get('/row22-boom', () => { throw new Error('host boom'); });
+  mountProductMemoryRoot(host, runtime);
+
+  const boom = await host.request('/row22-boom');
+  expect(boom.status).toBe(500);
+  expect(await boom.json()).toEqual({ error: 'host-on-error' });
+  const unrelated = await host.request('/row22-unrelated');
+  expect(unrelated.status).toBe(404);
+  expect(await unrelated.json()).toEqual({ error: 'host-not-found' });
+  expect((await host.request('/memory/v1/health')).status).toBe(401);
+  const degradedIngest = await authenticatedRequest(
+    host, 'POST', '/memory/v1/session-front/ingest', user.sessionToken!, ingestBody,
+  );
+  expect(degradedIngest.status).toBe(503);
+  expect(await degradedIngest.json()).toMatchObject({
+    error: { code: 'cluster_mesh_memory_degraded', retriable: true },
+  });
+
+  // N3 degraded boot: without a runtime both product mounts are dropped —
+  // the /api/v1 prefix plugin and the /memory root plugin — and mounting
+  // neither throws.
+  const degradedBoot = new Hono();
+  expect(() => {
+    mountProductClusterMeshPrefix(degradedBoot, undefined);
+    mountProductMemoryRoot(degradedBoot, undefined);
+  }).not.toThrow();
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    expect((await degradedBoot.request(`${prefix}/v1/health`)).status, prefix).toBe(404);
+    expect((await degradedBoot.request(`${prefix}/v1/session-front/ingest`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(ingestBody),
+    })).status, prefix).toBe(404);
+  }
+
+  // D7: the degraded health snapshot is internally consistent. The
+  // unavailable generation is a typed constant (not a widened string), and
+  // an unrouted boot reports every module disabled instead of an
+  // enabled-but-unrouted memory entry. With a live generation the same
+  // builder reports the product modules as enabled.
+  expect(UNAVAILABLE_CLUSTER_MESH_GENERATION).toEqual({
+    generationId: 'cluster-mesh-unavailable', status: 'unavailable',
+  });
+  const unavailable = buildProductHealthSnapshot(undefined);
+  expect(unavailable.generation).toBe(UNAVAILABLE_CLUSTER_MESH_GENERATION);
+  expect(unavailable.modules.length).toBeGreaterThan(0);
+  for (const entry of unavailable.modules) {
+    expect(entry.enabled, entry.namespace).toBe(false);
+  }
+  expect(unavailable.modules.find((entry) => entry.namespace === '/memory'))
+    .toEqual({ namespace: '/memory', enabled: false });
+  const live = buildProductHealthSnapshot(runtime.generation);
+  expect(live.generation).toBe(runtime.generation);
+  expect(live.modules.find((entry) => entry.namespace === '/memory'))
+    .toEqual({ namespace: '/memory', enabled: true });
 });
 
 it('serves no legacy query-intents route on any mount', async () => {
