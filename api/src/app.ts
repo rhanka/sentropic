@@ -160,7 +160,8 @@ export const PREFIX_MOUNTED_NAMESPACE_REGISTRY = [
 const productHealthModule = createProductHealthNamespaceModule({
   state: {
     snapshot: () => ({
-      generation: clusterMeshAdapter.sessionControl?.runtime.generation ?? 'cluster-mesh-unavailable',
+      generation: clusterMeshAdapter.sessionControl?.runtime.generation
+        ?? { generationId: 'cluster-mesh-unavailable', status: 'unavailable' },
       modules: MOUNTED_NAMESPACE_REGISTRY.map(({ namespace, module }) => ({
         namespace,
         enabled: module.enabled,
