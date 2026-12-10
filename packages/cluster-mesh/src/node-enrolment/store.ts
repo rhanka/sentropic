@@ -168,9 +168,15 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       }
       const version = Number(rows[0].value);
       return Number.isInteger(version) && version >= 0 ? version : 0;
-    } catch {
-      // Fresh database: the meta table itself does not exist yet.
-      return 0;
+    } catch (error) {
+      // Only a missing meta table means a fresh database; every
+      // other failure (connection, permissions) must surface.
+      const message = error instanceof Error ? error.message : String(error);
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === '42P01' || message.includes('no such table') || message.includes('does not exist')) {
+        return 0;
+      }
+      throw error;
     }
   }
 
@@ -1346,11 +1352,31 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       return (await this.findEnrolment(enrolmentRef)) !== null;
     }
     params.push(enrolmentRef);
-    const result = await this.run(
-      `UPDATE ${this.table('enrolments')} SET ${sets.join(', ')} WHERE enrolment_ref = ?`,
-      params,
-    );
-    return result.changes > 0;
+    // Clause 19: status/step-up/revocation patches advance the
+    // attachment revision atomically; lease-only patches never do.
+    const advancesRevision = patch.status !== undefined
+      || patch.stepUpRequired !== undefined
+      || patch.revokedAt !== undefined || patch.revokedBy !== undefined;
+    return this.adapter.withTransaction(async (tx) => {
+      const result = await tx.run(
+        `UPDATE ${this.table('enrolments')} SET ${sets.join(', ')} WHERE enrolment_ref = ?`,
+        params,
+      );
+      if (result.changes === 0) {
+        return false;
+      }
+      if (advancesRevision) {
+        const owner = await tx.all(
+          `SELECT mesh_id, tenant_id FROM ${this.table('enrolments')} WHERE enrolment_ref = ?`,
+          [enrolmentRef],
+        );
+        if (owner.length > 0) {
+          await this.ensureRevisionRow(tx, String(owner[0].mesh_id), String(owner[0].tenant_id));
+          await this.advanceRevisionInside(tx, String(owner[0].mesh_id), String(owner[0].tenant_id));
+        }
+      }
+      return true;
+    });
   }
 
   private async revokeRecordInside(
