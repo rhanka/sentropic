@@ -74,6 +74,7 @@ export function buildTrunkTermOutRecords(
 ): Record<string, unknown>[] {
   const records: Record<string, unknown>[] = [];
   const ch = context.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
+  if (ch < 2) throw new RangeError('term.out requires a terminal channel ch >= 2 (§7.1)');
   let s = context.firstS ?? 0;
   const emit = (parts: {
     firstSeq: number;
@@ -82,7 +83,7 @@ export function buildTrunkTermOutRecords(
     segLast: boolean;
     raw: Uint8Array;
   }): void => {
-    records.push({
+    const record = {
       v: 1,
       t: 'term.out',
       ch,
@@ -94,7 +95,10 @@ export function buildTrunkTermOutRecords(
       seg: parts.seg,
       segLast: parts.segLast,
       dataB64: Buffer.from(parts.raw).toString('base64'),
-    });
+    };
+    const check = validateTrunkRecord(record);
+    if (!check.ok) throw new TypeError(`term.out emission refused: ${check.code}`);
+    records.push(record);
     s += 1;
   };
   let run: {
@@ -208,6 +212,10 @@ export function createTrunkTermOutputApplier(afterSeq: number | null = null): {
         return outcome('', true);
       }
       if (lastSeq <= appliedSeq) return outcome('', true);
+      // Partial overlap (firstSeq <= appliedSeq < lastSeq) is a protocol
+      // violation: the record is discarded whole, never applied in part and
+      // never answered with a backwards gap (§7.3 rule 1).
+      if (firstSeq <= appliedSeq) return outcome('', true);
       if (firstSeq !== appliedSeq + 1) return gapTo(firstSeq);
       const payload = Buffer.from(dataB64, 'base64');
       if (firstSeq === lastSeq) {
@@ -273,11 +281,24 @@ interface EpochLog {
  * the host PTY is never called, and it never resends an `uncertain`
  * outcome.
  */
+export type TrunkDedupRecordResult =
+  | { status: 'recorded'; ack: TrunkTermInputAck }
+  | { status: 'duplicate'; ack: TrunkTermInputAck }
+  | { status: 'pruned-already-acked'; ack: TrunkTermInputAck }
+  | { status: 'log-full' };
+
+const alreadyAcked = (inSeq: number): TrunkTermInputAck => ({
+  inSeq,
+  result: 'refused',
+  reason: 'already-acked',
+});
+
 export function createTrunkInputDedupLog(): {
   record(
     entry: TrunkTermEpochRef & { inSeq: number },
     outcome: { result: TrunkTermInputResult; reason: string },
-  ): 'recorded' | 'log-full';
+  ): TrunkDedupRecordResult;
+  lookup(entry: TrunkTermEpochRef & { inSeq: number }): TrunkTermInputAck | undefined;
   ackThrough(ref: TrunkTermEpochRef, maxAckedInSeq: number): void;
   endEpoch(ref: TrunkTermEpochRef): void;
   sync(ref: TrunkTermEpochRef, lastAckedInSeq: number): TrunkTermSyncReplay;
@@ -317,20 +338,45 @@ export function createTrunkInputDedupLog(): {
     pruneWindow(log);
   };
 
+  const findAck = (log: EpochLog, inSeq: number): TrunkTermInputAck | undefined =>
+    log.unacked.get(inSeq) ?? log.ackedWindow.get(inSeq);
+
   return {
     record(entry, outcome) {
       const log = ensureLog(entry);
+      // A repeated inSeq is answered from the log with its stored outcome,
+      // without writing again and without overwriting (§7.3 rule 2).
+      const existing = findAck(log, entry.inSeq);
+      if (existing) return { status: 'duplicate', ack: existing };
       if (entry.inSeq <= log.maxAckedInSeq) {
-        // Browser-acknowledged: only the recent window retains it for
-        // duplicate suppression; acknowledged entries never fill the cap.
-        if (!log.ended && entry.inSeq >= log.maxAckedInSeq - TRUNK_TERM_ACKED_WINDOW + 1) {
-          log.ackedWindow.set(entry.inSeq, { ...outcome, inSeq: entry.inSeq });
+        // Browser-acknowledged and outside the retained window (pruned past
+        // maxAckedInSeq - 256, or pruned at once in an ended epoch): answered
+        // refused:already-acked, never silently recorded as new.
+        if (log.ended || entry.inSeq <= log.maxAckedInSeq - TRUNK_TERM_ACKED_WINDOW) {
+          return { status: 'pruned-already-acked', ack: alreadyAcked(entry.inSeq) };
         }
-        return 'recorded';
+        const ack = { ...outcome, inSeq: entry.inSeq };
+        log.ackedWindow.set(entry.inSeq, ack);
+        return { status: 'recorded', ack };
       }
-      if (log.unacked.size >= TRUNK_TERM_UNACKED_LOG_CAP) return 'log-full';
-      log.unacked.set(entry.inSeq, { ...outcome, inSeq: entry.inSeq });
-      return 'recorded';
+      if (log.unacked.size >= TRUNK_TERM_UNACKED_LOG_CAP) return { status: 'log-full' };
+      const ack = { ...outcome, inSeq: entry.inSeq };
+      log.unacked.set(entry.inSeq, ack);
+      return { status: 'recorded', ack };
+    },
+
+    lookup(entry) {
+      const log = logOf(entry);
+      if (log === undefined) return undefined;
+      const existing = findAck(log, entry.inSeq);
+      if (existing) return existing;
+      if (
+        entry.inSeq <= log.maxAckedInSeq
+        && (log.ended || entry.inSeq <= log.maxAckedInSeq - TRUNK_TERM_ACKED_WINDOW)
+      ) {
+        return alreadyAcked(entry.inSeq);
+      }
+      return undefined;
     },
 
     ackThrough(ref, maxAckedInSeq) {

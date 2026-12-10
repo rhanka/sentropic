@@ -206,6 +206,22 @@ describe('RM-C browser output applier (§7.3 rule 1)', () => {
     expect(applier.state()).toEqual({ appliedSeq: 1, receivedSegBytes: 0 });
   });
 
+  it('discards a partially overlapping record whole instead of emitting a backwards gap', () => {
+    const applier = createTrunkTermOutputApplier(null);
+    const [run] = buildTrunkTermOutRecords({ sid: SID, incarnation: 3, ch: 2, firstS: 1 }, [
+      { seq: 1, raw: asBytes('ab'), atMs: 0 },
+      { seq: 2, raw: asBytes('cd'), atMs: 0 },
+    ]);
+    applier.apply(run);
+    const overlap = applier.apply({ ...run, s: 9, firstSeq: 2, lastSeq: 3, dataB64: Buffer.from('ef').toString('base64') });
+    expect(overlap.dropped).toBe(true);
+    expect(overlap.gap).toBeNull();
+    expect(applier.state()).toEqual({ appliedSeq: 2, receivedSegBytes: 0 });
+    expect(() => buildTrunkTermOutRecords({ sid: SID, incarnation: 3, ch: 1, firstS: 1 }, [
+      { seq: 1, raw: asBytes('x'), atMs: 0 },
+    ])).toThrow(RangeError);
+  });
+
   it('fails closed without state change when a whole record conflicts with an in-progress segment', () => {
     const applier = createTrunkTermOutputApplier(null);
     const [seg0] = splitRecords(1, 1);
@@ -229,13 +245,13 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
 
   it('replays recorded outcomes after lastAckedInSeq in inSeq order without calling the host PTY', () => {
     const log = createTrunkInputDedupLog();
-    expect(log.record({ ...REF, inSeq: 1 }, { result: 'applied', reason: 'ok' })).toBe('recorded');
+    expect(log.record({ ...REF, inSeq: 1 }, { result: 'applied', reason: 'ok' })).toMatchObject({ status: 'recorded' });
     expect(
       log.record({ ...REF, inSeq: 2 }, { result: 'refused', reason: 'not-controller' }),
-    ).toBe('recorded');
+    ).toMatchObject({ status: 'recorded' });
     expect(
       log.record({ ...REF, inSeq: 3 }, { result: 'uncertain', reason: 'input-delivery-uncertain' }),
-    ).toBe('recorded');
+    ).toMatchObject({ status: 'recorded' });
     log.ackThrough(REF, 3);
     // The replay reads the log only: the host PTY is never called.
     const sync = log.sync(REF, 2);
@@ -249,7 +265,7 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
   it(`keeps at most the ${TRUNK_TERM_ACKED_WINDOW} most recent browser-acknowledged entries, pruning older ones eagerly`, () => {
     const log = createTrunkInputDedupLog();
     for (let inSeq = 1; inSeq <= 300; inSeq += 1) {
-      expect(log.record({ ...REF, inSeq }, { result: 'applied', reason: 'ok' })).toBe('recorded');
+      expect(log.record({ ...REF, inSeq }, { result: 'applied', reason: 'ok' })).toMatchObject({ status: 'recorded' });
     }
     log.ackThrough(REF, 300);
     // maxAckedInSeq - 255 = 45: entries 1..44 are eagerly pruned.
@@ -262,13 +278,13 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
   it(`fails closed with log-full only on active-epoch unacknowledged overflow at ${TRUNK_TERM_UNACKED_LOG_CAP} entries`, () => {
     const log = createTrunkInputDedupLog();
     for (let inSeq = 1; inSeq <= TRUNK_TERM_UNACKED_LOG_CAP; inSeq += 1) {
-      expect(log.record({ ...REF, inSeq }, { result: 'applied', reason: 'ok' })).toBe('recorded');
+      expect(log.record({ ...REF, inSeq }, { result: 'applied', reason: 'ok' })).toMatchObject({ status: 'recorded' });
     }
-    expect(log.record({ ...REF, inSeq: 513 }, { result: 'applied', reason: 'ok' })).toBe('log-full');
+    expect(log.record({ ...REF, inSeq: 513 }, { result: 'applied', reason: 'ok' })).toEqual({ status: 'log-full' });
     // Acknowledged overflow never triggers log-full: after the browser
     // acknowledges, the log is open again.
     log.ackThrough(REF, 512);
-    expect(log.record({ ...REF, inSeq: 513 }, { result: 'applied', reason: 'ok' })).toBe('recorded');
+    expect(log.record({ ...REF, inSeq: 513 }, { result: 'applied', reason: 'ok' })).toMatchObject({ status: 'recorded' });
   });
 
   it(`prunes acknowledged entries of an ended epoch immediately and FIFO-evicts past ${TRUNK_TERM_ENDED_EPOCHS} ended epochs`, () => {
@@ -299,6 +315,37 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
     const newest = log.sync({ ...REF, epoch: 7 + TRUNK_TERM_ENDED_EPOCHS }, 0);
     expect(newest.acks).toEqual([{ inSeq: 1, result: 'applied', reason: 'ok' }]);
     expect(newest.evicted).toBe(false);
+  });
+
+  it('answers a repeated inSeq from the log as duplicate without overwriting the stored outcome', () => {
+    const log = createTrunkInputDedupLog();
+    expect(log.record({ ...REF, inSeq: 1 }, { result: 'applied', reason: 'ok' })).toMatchObject({ status: 'recorded' });
+    expect(log.record({ ...REF, inSeq: 1 }, { result: 'refused', reason: 'excluded' })).toEqual({
+      status: 'duplicate',
+      ack: { inSeq: 1, result: 'applied', reason: 'ok' },
+    });
+    expect(log.sync(REF, 0).acks).toEqual([{ inSeq: 1, result: 'applied', reason: 'ok' }]);
+    expect(log.lookup({ ...REF, inSeq: 1 })).toEqual({ inSeq: 1, result: 'applied', reason: 'ok' });
+    expect(log.lookup({ ...REF, inSeq: 9 })).toBeUndefined();
+  });
+
+  it('answers an out-of-window acknowledged inSeq as pruned-already-acked, never as recorded', () => {
+    const log = createTrunkInputDedupLog();
+    for (let inSeq = 1; inSeq <= 300; inSeq += 1) {
+      log.record({ ...REF, inSeq }, { result: 'applied', reason: 'ok' });
+    }
+    log.ackThrough(REF, 300);
+    expect(log.record({ ...REF, inSeq: 10 }, { result: 'applied', reason: 'ok' })).toEqual({
+      status: 'pruned-already-acked',
+      ack: { inSeq: 10, result: 'refused', reason: 'already-acked' },
+    });
+    expect(log.lookup({ ...REF, inSeq: 10 })).toEqual({ inSeq: 10, result: 'refused', reason: 'already-acked' });
+    // An ended epoch prunes acknowledged entries at once: same answer.
+    const endedRef = { ...REF, epoch: 8 };
+    log.record({ ...endedRef, inSeq: 1 }, { result: 'applied', reason: 'ok' });
+    log.ackThrough(endedRef, 1);
+    log.endEpoch(endedRef);
+    expect(log.record({ ...endedRef, inSeq: 1 }, { result: 'applied', reason: 'ok' }).status).toBe('pruned-already-acked');
   });
 
   it('shapes term.in.sync, replayed term.in.ack and term.in.synced records on the wire', () => {
