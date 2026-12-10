@@ -93,6 +93,12 @@ export interface AccountTransportAcquisition {
   recordOutcome(outcome: AccountTransportOutcome): Promise<void>;
   /** Releases an unfinished reservation without changing account health. */
   release?(): Promise<void>;
+  /**
+   * Internal: set by the local account service when acquisition already
+   * refreshed this account's credential, so priority recovery does not
+   * spend a second refresh on the same request.
+   */
+  authRefreshedDuringAcquire?: boolean;
 }
 
 /**

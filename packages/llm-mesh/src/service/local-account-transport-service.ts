@@ -47,6 +47,9 @@ import type {
   PreparedRouteAttempt, RouteFailureClassification,
 } from '../routing-contracts.js';
 import {
+  AccountRecoveryError, type AccountRecoveryFailureKind,
+} from '../route-account-failure.js';
+import {
   sanitizeCustodianRefreshPolicy,
   shouldRefreshProactively,
   type CustodianAccountReport,
@@ -1184,6 +1187,7 @@ export class LocalAccountTransportService {
             ...(deviceGrant ? { museDeviceAccessToken: deviceGrant } : {}),
           });
 
+          acquisition.authRefreshedDuringAcquire = true;
           // Update material with refreshed token
           acquisition.material.accessToken = refreshed.accessToken;
           if (refreshed.refreshToken) {
@@ -1232,7 +1236,114 @@ export class LocalAccountTransportService {
         return this.routeAttempt(runtime, acquisition, input.target,
           `attempt_${this.routeAttemptSequence.toString(36)}`);
       },
+      recoverSameAccountAttempt: async (input) => this.recoverRouteAttempt(runtime, input),
     };
+  }
+
+  /**
+   * Same-account recovery for the priority executor (design §5): refresh
+   * the account's own grant through the existing single-flight/CAS refresh
+   * machinery, then reacquire a fresh attempt pinned to the same account.
+   * Never bypasses removal barriers, owner scope or status checks; Muse
+   * CLI-imported and externally custodied seats are unsupported because
+   * their refresh does not come from an independent per-account grant.
+   */
+  private async recoverRouteAttempt(
+    runtime: Pick<LlmMesh, 'generate' | 'stream'>,
+    input: {
+      readonly subject: import('../routing-contracts.js').VerifiedRoutingSubject;
+      readonly accountRef: string;
+      readonly target: PlannedRouteTarget;
+      readonly requestId: string;
+      readonly attemptIndex: number;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<PreparedRouteAttempt> {
+    const { subject, accountRef, target } = input;
+    function fail(kind: AccountRecoveryFailureKind, message: string): never {
+      throw new AccountRecoveryError(kind, message);
+    }
+    if (input.signal?.aborted) fail('transient', 'Account recovery cancelled');
+    await this.restorePersistedAccounts();
+    if (await this.isAccountRemoved(accountRef).catch(() => false)) {
+      fail('removed', `Account ${accountRef} has been removed`);
+    }
+    const account = this.accountsMap.get(accountRef);
+    if (!account) fail('removed', `Account ${accountRef} has been removed`);
+    if (account.ownerScopeRef !== subject.ownerScopeRef) {
+      fail('terminal', 'Account belongs to another owner scope');
+    }
+    if (account.status === 'reauth_required' || account.status === 'disabled') {
+      fail('definitive', 'Account requires reauthentication');
+    }
+    if (isExternalSeatAccount(account)) {
+      fail('unsupported', 'Externally custodied seats cannot refresh here');
+    }
+    const isMuseSeat = account.transportProviderId === 'muse'
+      || account.transportProviderId === 'muse-code'
+      || target.transportProviderId === 'muse-code';
+    if (isMuseSeat && !isDeviceFlowSeatAccount(account)) {
+      fail('unsupported', 'CLI-imported Muse seats cannot refresh from a shared CLI store');
+    }
+    try {
+      const version = this.credentialVersions.get(accountRef) ?? 'v1.0.0';
+      const deviceGrant = this.museDeviceGrants.get(accountRef);
+      await this.refreshToken({
+        accountId: accountRef,
+        refreshToken: account.refreshToken ?? undefined,
+        credentialVersion: version,
+        ...(deviceGrant ? { museDeviceAccessToken: deviceGrant } : {}),
+      });
+    } catch (error) {
+      if (error instanceof RefreshDeferredError) {
+        fail('transient', 'Token refresh deferred; retry later');
+      }
+      if (error instanceof AccountTransportAcquireError && /removed/i.test(error.message)) {
+        fail('removed', error.message);
+      }
+      fail('definitive', error instanceof Error ? error.message : 'Token refresh failed');
+    }
+    if (input.signal?.aborted) fail('transient', 'Account recovery cancelled');
+    const current = this.accountsMap.get(accountRef);
+    if (!current || current.ownerScopeRef !== subject.ownerScopeRef) {
+      fail('terminal', 'Recovered account identity or owner scope mismatch');
+    }
+    if (await this.isAccountRemoved(accountRef).catch(() => false)) {
+      fail('removed', `Account ${accountRef} has been removed`);
+    }
+    if (current.status === 'reauth_required' || current.status === 'disabled') {
+      fail('definitive', 'Account requires reauthentication after refresh');
+    }
+    let acquisition: AccountTransportAcquisition;
+    try {
+      acquisition = await this.acquire({
+        accountId: accountRef,
+        ownerScopeRef: subject.ownerScopeRef,
+        targetProviderId: target.providerId,
+        transportProviderId: target.transportProviderId,
+        modelId: target.modelId,
+        userId: subject.principalRef,
+        requestId: `${input.requestId}:${input.attemptIndex}:recovery`,
+      });
+    } catch (error) {
+      if (error instanceof RefreshDeferredError) {
+        fail('transient', 'Token refresh deferred; retry later');
+      }
+      if (error instanceof AccountTransportAcquireError && /removed/i.test(error.message)) {
+        fail('removed', error.message);
+      }
+      fail('definitive', error instanceof Error ? error.message : 'Account reacquisition failed');
+    }
+    if (acquisition.lease.accountId !== accountRef) {
+      await acquisition.release?.().catch(() => {});
+      fail('terminal', 'Recovered acquisition identity differs from the plan pin');
+    }
+    this.routeAttemptSequence += 1;
+    return this.routeAttempt(
+      runtime, acquisition, target,
+      `attempt_${this.routeAttemptSequence.toString(36)}`,
+      { authRefreshConsumed: true },
+    );
   }
 
   private async listRouteDiagnostics(
@@ -1349,6 +1460,7 @@ export class LocalAccountTransportService {
     acquisition: AccountTransportAcquisition,
     target: PlannedRouteTarget,
     attemptRef: string,
+    options?: { readonly authRefreshConsumed?: boolean },
   ): PreparedRouteAttempt {
     const routeRequest = <T extends Parameters<LlmMesh['generate']>[0]>(request: T): T => ({
       ...request,
@@ -1375,6 +1487,9 @@ export class LocalAccountTransportService {
     };
     return {
       attemptRef,
+      accountRef: acquisition.lease.accountId,
+      ...(options?.authRefreshConsumed || acquisition.authRefreshedDuringAcquire
+        ? { authRefreshConsumed: true as const } : {}),
       generate: (request) => runtime.generate(routeRequest(request)),
       stream: (request) => runtime.stream(routeRequest(request)),
       recordOutcome: record,
