@@ -122,5 +122,34 @@ export const prepareStoredRouteAttempt = async (input: {
       input.onCancelled(stored, candidate);
       await attempt.releaseCancelled();
     },
+    releaseForRecovery: async () => {
+      if (terminal) return { recordOutcome: async () => {}, discard: async () => {} };
+      terminal = true;
+      // Release the live acquisition before same-account reacquisition;
+      // a directory without the deferred hook keeps only the planner
+      // outcome below (its own deferred outcome is already released).
+      const deferredAttempt = attempt.releaseForRecovery
+        ? await attempt.releaseForRecovery()
+        : undefined;
+      if (!deferredAttempt) await attempt.releaseCancelled();
+      let settled = false;
+      return {
+        recordOutcome: async (classification, usage) => {
+          if (settled) return;
+          settled = true;
+          input.onOutcome(
+            stored, candidate,
+            committed ? { ...classification, committed: true } : classification,
+          );
+          await deferredAttempt?.recordOutcome(classification, usage);
+        },
+        discard: async () => {
+          if (settled) return;
+          settled = true;
+          input.onCancelled(stored, candidate);
+          await deferredAttempt?.discard();
+        },
+      };
+    },
   };
 };

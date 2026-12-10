@@ -94,6 +94,15 @@ export interface AccountTransportAcquisition {
   /** Releases an unfinished reservation without changing account health. */
   release?(): Promise<void>;
   /**
+   * Releases the reservation now while keeping a one-shot deferred
+   * outcome recorder, for same-account recovery reacquisition under a
+   * one-live-acquisition rule. Settle exactly once.
+   */
+  releaseWithDeferredOutcome?(): Promise<{
+    recordOutcome(outcome: AccountTransportOutcome): Promise<void>;
+    discard(): Promise<void>;
+  }>;
+  /**
    * Internal: set by the local account service when acquisition already
    * refreshed this account's credential, so priority recovery does not
    * spend a second refresh on the same request.
@@ -336,6 +345,22 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         if (outcomeRecorded) return;
         outcomeRecorded = true;
         this.reservations.delete(reservation.reservationId);
+      },
+      releaseWithDeferredOutcome: async () => {
+        if (outcomeRecorded) {
+          return { recordOutcome: async () => {}, discard: async () => {} };
+        }
+        outcomeRecorded = true;
+        this.reservations.delete(reservation.reservationId);
+        let settled = false;
+        return {
+          recordOutcome: async (outcome) => {
+            if (settled) return;
+            settled = true;
+            this.applyOutcome(account, outcome);
+          },
+          discard: async () => { settled = true; },
+        };
       },
     };
   }

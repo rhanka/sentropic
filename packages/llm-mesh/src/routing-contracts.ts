@@ -202,6 +202,18 @@ export interface RouteAttemptUsage extends NativeUsagePricing {
   readonly estimated: boolean;
 }
 
+/**
+ * One-shot deferred outcome recorder returned by
+ * `PreparedRouteAttempt.releaseForRecovery`. Exactly one of
+ * `recordOutcome` or `discard` settles it; later calls are no-ops.
+ */
+export interface DeferredRouteAttemptOutcome {
+  recordOutcome(
+    classification: RouteFailureClassification, usage?: RouteAttemptUsage,
+  ): Promise<void>;
+  discard(): Promise<void>;
+}
+
 export interface PreparedRouteAttempt {
   readonly attemptRef: string;
   /**
@@ -230,6 +242,16 @@ export interface PreparedRouteAttempt {
   markCommitted(): Promise<void>;
   complete(usage?: RouteAttemptUsage): Promise<void>;
   releaseCancelled(): Promise<void>;
+  /**
+   * Optional deferred finalization for same-account recovery (design
+   * §5): release the live acquisition now, so a directory enforcing one
+   * live acquisition per account can reacquire the same account, while
+   * keeping a one-shot recorder for the deferred auth outcome. The
+   * attempt is terminal afterwards; settle the recorder exactly once.
+   * Directories that enforce one live acquisition per account must
+   * implement this hook for priority recovery to replay.
+   */
+  releaseForRecovery?(): Promise<DeferredRouteAttemptOutcome>;
 }
 
 export interface AccountDirectoryPort {
