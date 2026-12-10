@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import {
@@ -18,6 +19,7 @@ import {
 } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
 import { authHonoCookiePort } from '../../src/services/auth/session-adapter';
+import { revokeSession, validateSession } from '../../src/services/session-manager';
 import {
   MEMORY_PATHS,
   createMemoryNamespaceModule,
@@ -180,6 +182,36 @@ it('enforces equivalent authentication decisions at both product mounts', async 
   }
 });
 
+it('refuses a validly signed session once revoked, at both product mounts', async () => {
+  // N5: beyond malformed tokens, a real session that was validly issued and
+  // then revoked must be refused. requireAuth is authentication only (no
+  // role gate on the memory fence), so the lowest role stays accepted while
+  // its session is live — proven with a guest below.
+  const user = await createAuthenticatedUser('editor');
+  const guest = await createAuthenticatedUser('guest');
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    expect((await authenticatedRequest(
+      productApp, 'GET', `${prefix}/v1/health`, user.sessionToken!,
+    )).status, prefix).toBe(200);
+    expect((await authenticatedRequest(
+      productApp, 'GET', `${prefix}/v1/health`, guest.sessionToken!,
+    )).status, prefix).toBe(200);
+  }
+
+  const validated = await validateSession(user.sessionToken!);
+  expect(validated).not.toBeNull();
+  await revokeSession(validated!.sessionId);
+
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    expect((await authenticatedRequest(
+      productApp, 'GET', `${prefix}/v1/health`, user.sessionToken!,
+    )).status, prefix).toBe(401);
+    expect((await postIngest(
+      `${prefix}/v1/session-front/ingest`, user.sessionToken!,
+    )).status, prefix).toBe(401);
+  }
+});
+
 it('keeps both mounts symmetric and confines the root plugin blast radius', async () => {
   // N2: the mounts remap carries no /memory entry, so the /api/v1 plugin and
   // the root plugin both mount the same module instance at its own namespace
@@ -258,25 +290,34 @@ it('keeps the disabled memory composition off the mesh without a fallback route'
 });
 
 // The vitest config aliases the cluster-mesh subpaths to TypeScript source, so
-// an import test cannot see the installed package. Production code resolves
-// through the installed export map instead: this smoke walks the real
-// node_modules link, reads the real manifest and requires the built artifact
-// behind each exported memory subpath, with no alias involved.
-const installedClusterMeshExportEntry = (subpath: string): string => {
+// an import through the bare specifier cannot see the installed package.
+// Production code resolves through the installed export map instead: this
+// smoke walks the real node_modules link, reads the real manifest, checks it
+// against the dependency api/package.json declares, then IMPORTS both memory
+// subpaths through their bare package specifiers in a clean child Node
+// process (no vitest alias there, and the cluster-mesh topology guard rightly
+// refuses a second evaluated copy inside this process) — a dist file with a
+// broken import graph fails here.
+const installedClusterMeshExport = (subpath: string): {
+  entry: string;
+  manifest: { name: string; version: string };
+} => {
   let dir = dirname(fileURLToPath(import.meta.url));
   for (;;) {
     const packageRoot = join(dir, 'node_modules', '@sentropic', 'cluster-mesh');
     const manifestPath = join(packageRoot, 'package.json');
     if (existsSync(manifestPath)) {
       const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+        name: string;
+        version: string;
         exports: Record<string, Record<string, string> | string>;
       };
-      const entry = manifest.exports[subpath];
-      const target = typeof entry === 'string' ? entry : entry?.import;
+      const exported = manifest.exports[subpath];
+      const target = typeof exported === 'string' ? exported : exported?.import;
       if (typeof target !== 'string') {
         throw new Error(`${subpath} is missing from the installed cluster-mesh export map`);
       }
-      return resolve(packageRoot, target);
+      return { entry: resolve(packageRoot, target), manifest };
     }
     const parent = dirname(dir);
     if (parent === dir) throw new Error('installed @sentropic/cluster-mesh package not found');
@@ -284,16 +325,40 @@ const installedClusterMeshExportEntry = (subpath: string): string => {
   }
 };
 
-it('resolves the row 21 memory subpaths through the installed package exports', () => {
-  for (const subpath of ['@sentropic/cluster-mesh/compose/memory', '@sentropic/cluster-mesh/memory']) {
-    const resolved = installedClusterMeshExportEntry(subpath.replace('@sentropic/cluster-mesh', '.'));
-    expect(resolved, subpath).toMatch(/[/\\]dist[/\\]/);
-    expect(existsSync(resolved), `${subpath} has no built artifact at its exported entry`)
-      .toBe(true);
+it('imports the row 21 memory subpaths through the installed package exports', () => {
+  const apiManifest = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    dependencies: Record<string, string>;
+  };
+  expect(apiManifest.dependencies['@sentropic/cluster-mesh']).toBeTruthy();
+
+  for (const subpath of ['./compose/memory', './memory']) {
+    const installed = installedClusterMeshExport(subpath);
+    expect(installed.manifest.name, subpath).toBe('@sentropic/cluster-mesh');
+    expect(installed.entry, subpath).toMatch(/[/\\]dist[/\\]/);
+    expect(existsSync(installed.entry), subpath).toBe(true);
   }
-  // The projection module consumed by the product mounts is the composed one.
-  expect(productMemoryModule.namespace).toBe('/memory');
-  expect(productMemoryModule.enabled).toBe(true);
+
+  const probe = execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    import { createMemoryNamespaceModule } from '@sentropic/cluster-mesh/compose/memory';
+    import { ClusterMeshMemoryDegradedError } from '@sentropic/cluster-mesh/memory';
+    const port = {
+      status: () => ({}), refreshHealth: async () => ({}),
+      ingestSessionTurn: async () => ({}), writeRecords: async () => ({}),
+    };
+    const installed = createMemoryNamespaceModule({ enabled: true, port });
+    const router = installed.createRouter({ context: {}, receipts: {} });
+    console.log(JSON.stringify({
+      namespace: installed.namespace,
+      paths: router.routes.filter((r) => r.method !== 'ALL').map((r) => r.path).sort(),
+      degradedIsError: new ClusterMeshMemoryDegradedError('probe') instanceof Error,
+    }));
+  `], { encoding: 'utf8', cwd: process.cwd() });
+  const result = JSON.parse(probe.trim().split('\n').at(-1)!) as {
+    namespace: string; paths: string[]; degradedIsError: boolean;
+  };
+  expect(result.namespace).toBe('/memory');
+  expect(result.paths).toEqual([...MEMORY_PATHS].sort());
+  expect(result.degradedIsError).toBe(true);
 });
 
 it('scopes the session cookie and the public proxy to the /memory root mount', () => {
