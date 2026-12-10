@@ -2235,6 +2235,13 @@ export class EnrolmentAuthority {
     if (Date.parse(nowIso) >= Date.parse(record.refreshExpiresAt)) {
       return { ok: false, code: 'enrolment-refresh-expired' };
     }
+    // Clause 16 day 1: only the personal workspace admits; shared
+    // workspace sync levels (clause 14) stay schema-only and
+    // refuse everything above none, as at approval.
+    if (record.workspaceScope !== 'personal'
+      && record.workspaceScope !== `personal:${record.userId}`) {
+      return { ok: false, code: 'workspace-scope-refused' };
+    }
     // Usage is mandatory (clauses 12/17): tenant switch, client
     // binding and the step-up gate always run for the named usage.
     if (!ENROLMENT_USAGES.includes(input.usage)) {
