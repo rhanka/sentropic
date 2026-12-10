@@ -69,16 +69,51 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     request: Request,
     maxBytes: number,
   ): Promise<{ ok: true; body: JsonRecord } | { ok: false; response: Response; status: number }> => {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).length > maxBytes) {
-      return {
-        ok: false,
+    const tooLarge = {
+      ok: false as const,
+      status: 413,
+      response: new Response(JSON.stringify({ code: 'request-too-large' }), {
         status: 413,
-        response: new Response(JSON.stringify({ code: 'request-too-large' }), {
-          status: 413,
-          headers: { 'content-type': 'application/json' },
-        }),
-      };
+        headers: { 'content-type': 'application/json' },
+      }),
+    };
+    // Stream-limit before buffering (clause 23): a declared length
+    // over the bound refuses without reading; otherwise bytes are
+    // counted as they arrive and the stream is cancelled at the cap.
+    const declared = Number(request.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await request.body?.cancel().catch(() => undefined);
+      return tooLarge;
+    }
+    let text: string;
+    if (request.body !== null) {
+      const reader = request.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return tooLarge;
+        }
+        chunks.push(value);
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      text = new TextDecoder().decode(merged);
+    } else {
+      text = await request.text();
+      if (new TextEncoder().encode(text).length > maxBytes) {
+        return tooLarge;
+      }
     }
     try {
       const parsed = JSON.parse(text || '{}') as JsonRecord;
