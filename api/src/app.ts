@@ -508,6 +508,14 @@ app.route('/api/v1', createClusterMeshPlugin({
   namespaces: MOUNTED_NAMESPACE_REGISTRY.map(({ module }) => module),
   mounts: PRODUCT_CLUSTER_MESH_MOUNTS,
 }));
+// 6A-S1d (row 22): the memory projection is served at both product mounts —
+// the /api/v1/memory prefix mount above and the direct mesh root /memory —
+// through the same productMemoryModule, so both mounts share one composition
+// handler chain and one auth fence.
+app.route('/', createClusterMeshPlugin({
+  runtime: clusterMeshAdapter.sessionControl!.runtime,
+  namespaces: [productMemoryModule],
+}));
 app.route('/api/v1', createArtifactCommentsNamespaceRouter());
 // Pane reader (lots 6-8): owner/node reads outside the conversation-workspace
 // binding. The pane router enforces its own session-principal authentication,
