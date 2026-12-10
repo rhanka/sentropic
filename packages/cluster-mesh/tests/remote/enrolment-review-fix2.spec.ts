@@ -201,3 +201,40 @@ describe('RM-E review fixes round 2: day-1 workspace scope at admission', () => 
     }
   });
 });
+
+describe('RM-E review fixes round 2: authority sync image detail', () => {
+  it('carries usages, scope and revocation detail for resume', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { approved } = await enrolNode(fixture, {
+        instances: [{ instanceId: 'inst-img', key: makeKey() }],
+      });
+      const enrolmentRef = approved.enrolment.enrolmentRef;
+      const revokedAt = fixture.clock.nowIso();
+      expect((await fixture.authority.revokeInstance({
+        enrolmentRef, instanceId: 'inst-img', actorUserId: USER_ID,
+      })).ok).toBe(true);
+      const image = await fixture.authority.buildAuthoritySyncImage({
+        tenantId: 'sentropic', userId: USER_ID,
+      });
+      const entry = image.enrolments.find((candidate) => candidate.enrolmentRef === enrolmentRef);
+      expect(entry?.usages).toEqual(['sessions.observe', 'sessions.operate']);
+      expect(entry?.workspaceScope).toBe('personal');
+      expect(entry?.instances).toEqual([{
+        instanceId: 'inst-img', status: 'revoked', revokedAt, revokedBy: 'user',
+      }]);
+      expect((await fixture.authority.revokeRecord({
+        enrolmentRef, actorUserId: USER_ID,
+      })).ok).toBe(true);
+      const fresh = await fixture.authority.buildAuthoritySyncImage({
+        tenantId: 'sentropic', userId: USER_ID,
+      });
+      const revoked = fresh.enrolments.find((candidate) => candidate.enrolmentRef === enrolmentRef);
+      expect(revoked?.status).toBe('revoked');
+      expect(revoked?.revokedAt).toBe(fixture.clock.nowIso());
+      expect(revoked?.revokedBy).toBe('user');
+    } finally {
+      fixture.close();
+    }
+  });
+});
