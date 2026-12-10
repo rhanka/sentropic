@@ -17,6 +17,7 @@ import {
   mountProductMemoryRoot,
 } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
+import { authHonoCookiePort } from '../../src/services/auth/session-adapter';
 import {
   MEMORY_PATHS,
   createMemoryNamespaceModule,
@@ -293,6 +294,37 @@ it('resolves the row 21 memory subpaths through the installed package exports', 
   // The projection module consumed by the product mounts is the composed one.
   expect(productMemoryModule.namespace).toBe('/memory');
   expect(productMemoryModule.enabled).toBe(true);
+});
+
+it('scopes the session cookie and the public proxy to the /memory root mount', () => {
+  // N4: auth is cookie-based and /memory sits at the origin root, outside
+  // /api. A session cookie scoped Path=/api would pass every injected-header
+  // test above yet never be sent by a browser to /memory/*. The product
+  // cookie port must serialize Path=/, which path-matches both mounts.
+  const cookie = authHonoCookiePort.serializeSessionCookie({
+    token: 'row22-probe',
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  const pathAttribute = cookie.split(';').map((part) => part.trim())
+    .find((part) => part.startsWith('Path='));
+  expect(pathAttribute).toBe('Path=/');
+  const cookiePath = pathAttribute!.slice('Path='.length);
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    expect(`${prefix}/v1/health`.startsWith(cookiePath), prefix).toBe(true);
+  }
+
+  // The public (UI) origin proxies only what nginx declares: without a
+  // /memory location the SPA answers /memory/* and no browser client ever
+  // reaches the API root mount. The location must proxy to the api service
+  // with the same single-hop X-Forwarded-* provenance as /api/v1/.
+  const nginx = readFileSync('../ui/nginx/default.conf', 'utf8');
+  const memoryLocation = nginx.search(/location ~ "\^\/memory\(\/\|/);
+  expect(memoryLocation).toBeGreaterThanOrEqual(0);
+  const block = nginx.slice(memoryLocation, nginx.indexOf('\n    }', memoryLocation));
+  expect(block).toContain('proxy_pass http://api:8787;');
+  expect(block).toContain('proxy_set_header X-Real-IP $remote_addr;');
+  expect(block).toContain('proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;');
+  expect(block).toContain('proxy_set_header X-Forwarded-Proto $scheme;');
 });
 
 it('keeps canonical memory persistence outside the application module', () => {
