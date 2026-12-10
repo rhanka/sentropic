@@ -19,10 +19,12 @@ export const prepareStoredRouteAttempt = async (input: {
   readonly attemptIndex: number;
   readonly directory: AccountDirectoryPort;
   /**
-   * Recovery reacquisition intentionally changes the credential revision
-   * (the refresh just landed); identity and readiness are still checked.
+   * Same-account recovery reacquisition: the refresh lands inside the
+   * directory call, so the candidate revision still guards entry, and
+   * the attested revision of the fresh acquisition is then compared
+   * against a fresh listing — never skipped (design §5 invariant 2).
    */
-  readonly skipRevisionCheck?: boolean;
+  readonly recovery?: boolean;
   readonly clock: Clock;
   readonly isNativeTarget?: (target: { readonly providerId: string; readonly modelId: string }) => boolean;
   readonly onOutcome: (
@@ -57,7 +59,7 @@ export const prepareStoredRouteAttempt = async (input: {
     (account) => account.accountRef === candidate.account.accountRef,
   );
   if (!current || current.readiness !== 'ready'
-    || (!input.skipRevisionCheck && current.revision !== candidate.account.revision)) {
+    || current.revision !== candidate.account.revision) {
     throw new RoutePlanError('Candidate account changed after planning', 'stale-candidate');
   }
   const attempt = await input.directory.prepareAttempt({
@@ -68,6 +70,15 @@ export const prepareStoredRouteAttempt = async (input: {
     requestId: input.requestId,
     attemptIndex: input.attemptIndex,
   });
+  if (input.recovery && attempt.revision !== undefined) {
+    const after = (await input.directory.listEligible(input.subject)).find(
+      (account) => account.accountRef === candidate.account.accountRef,
+    );
+    if (!after || after.readiness !== 'ready' || after.revision !== attempt.revision) {
+      await attempt.releaseCancelled().catch(() => {});
+      throw new RoutePlanError('Recovered credential revision changed', 'stale-candidate');
+    }
+  }
   const nativeMessages = (
     current.nativeMessages?.contractVersion === 1
     && current.nativeMessages.protocol === 'anthropic-messages'
@@ -80,6 +91,7 @@ export const prepareStoredRouteAttempt = async (input: {
   return {
     attemptRef: attempt.attemptRef,
     ...(attempt.accountRef !== undefined ? { accountRef: attempt.accountRef } : {}),
+    ...(attempt.revision !== undefined ? { revision: attempt.revision } : {}),
     ...(attempt.authRefreshConsumed ? { authRefreshConsumed: true as const } : {}),
     ...(nativeMessages ? { nativeMessages } : {}),
     generate: (request) => attempt.generate(request),

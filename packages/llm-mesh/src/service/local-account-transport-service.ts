@@ -1448,11 +1448,16 @@ export class LocalAccountTransportService {
           : account.status === 'reauth_required'
             ? 'reauth-required'
             : account.status,
-      revision: [
-        this.credentialVersions.get(account.accountId) ?? 'v1.0.0',
-        account.expiresAt ?? '', account.status ?? 'active', account.enrollmentCompletedAt ?? '',
-      ].join(':'),
+      revision: this.accountRevision(account),
       }));
+  }
+
+  /** Single source for the eligibility revision string (design §5). */
+  private accountRevision(account: AccountTransportAccount): string {
+    return [
+      this.credentialVersions.get(account.accountId) ?? 'v1.0.0',
+      account.expiresAt ?? '', account.status ?? 'active', account.enrollmentCompletedAt ?? '',
+    ].join(':');
   }
 
   private routeAttempt(
@@ -1485,9 +1490,11 @@ export class LocalAccountTransportService {
       const account = this.accountsMap.get(acquisition.lease.accountId);
       if (account) await this.persistAccountState(account);
     };
+    const attested = this.accountsMap.get(acquisition.lease.accountId);
     return {
       attemptRef,
       accountRef: acquisition.lease.accountId,
+      ...(attested ? { revision: this.accountRevision(attested) } : {}),
       ...(options?.authRefreshConsumed || acquisition.authRefreshedDuringAcquire
         ? { authRefreshConsumed: true as const } : {}),
       generate: (request) => runtime.generate(routeRequest(request)),

@@ -505,7 +505,7 @@ export class InMemoryRoutePlanner implements RoutePlanner {
           ...input, ...(signal ? { signal } : {}),
         }),
       },
-      skipRevisionCheck: true,
+      recovery: true,
       clock: this.clock,
       isNativeTarget: (target) => isNativeMessagesTarget(target, this.nativeMessagesModelIds),
       ...this.attemptHooks(),
