@@ -62,6 +62,7 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
   readonly refreshedDuringPrepare = new Set<string>();
   readonly wrongIdentityFor = new Set<string>();
   readonly recoverCalls: string[] = [];
+  recoverHook?: (accountRef: string) => void;
 
   constructor(readonly accounts: EligibleAccountDescriptor[] = priorityAccounts()) {}
 
@@ -115,6 +116,7 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
     accountRef: string; target: PlannedRouteTarget;
   }): Promise<PreparedRouteAttempt> {
     this.recoverCalls.push(input.accountRef);
+    this.recoverHook?.(input.accountRef);
     const error = this.shift(this.recoverErrors, input.accountRef);
     if (error !== undefined) throw error;
     return this.makeAttempt(input.accountRef, 'recover');
