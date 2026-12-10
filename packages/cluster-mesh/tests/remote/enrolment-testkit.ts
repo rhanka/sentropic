@@ -82,6 +82,10 @@ export const makeAuthority = async (options: {
   }) => void;
   readonly allowIsolationFixtureTenant?: boolean;
   readonly onInstanceRevoked?: (event: { enrolmentRef: string; instanceId: string }) => void;
+  readonly onDisplacementProbe?: (event: {
+    enrolmentRef: string; priorGeneration: number; probeId: string;
+  }) => Promise<string | null | undefined>;
+  readonly displacementProbeTimeoutMs?: number;
 } = {}): Promise<AuthorityFixture> => {
   const shared = options.sharedStore;
   const database = shared?.database ?? new DatabaseSync(':memory:');
@@ -116,6 +120,8 @@ export const makeAuthority = async (options: {
     onLifecycle: options.onLifecycle as never,
     allowIsolationFixtureTenant: options.allowIsolationFixtureTenant,
     onInstanceRevoked: options.onInstanceRevoked as never,
+    onDisplacementProbe: options.onDisplacementProbe as never,
+    displacementProbeTimeoutMs: options.displacementProbeTimeoutMs,
   });
   await authority.bootstrapFirstLogin({ tenantId: 'sentropic', subjectUserId: USER_ID });
   return {

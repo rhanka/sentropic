@@ -296,15 +296,13 @@ describe('RM-E anomaly engine (Suite 9)', () => {
     const closed: string[] = [];
     const fixture = await makeAuthority({
       onLinkClose: (event) => { closed.push(`${event.enrolmentRef}:${event.reason}`); },
+      onDisplacementProbe: async (event) => event.probeId,
     });
     try {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       expect((await doHandshake(fixture, key, record)).ok).toBe(true);
-      const id = probeId();
-      const proven = await doHandshake(fixture, key, record, {
-        displacement: { probeId: id, pongProbeId: id, pongAfterNewSocketOpened: true },
-      });
+      const proven = await doHandshake(fixture, key, record);
       expect(proven).toEqual({ ok: false, code: 'proven-custody', retryable: false });
       const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(stored?.status).toBe('revoked');
@@ -330,20 +328,24 @@ describe('RM-E anomaly engine (Suite 9)', () => {
   });
 
   it('produces no outcome for silent roams, routine pongs and buffered displacements', async () => {
-    const negatives: Array<{ name: string; make: (id: string) => unknown }> = [
-      { name: 'silent half-open socket', make: (id) => ({ probeId: id, pongProbeId: null, pongAfterNewSocketOpened: true }) },
-      { name: 'routine pong without probeId', make: (id) => ({ probeId: id, pongProbeId: undefined, pongAfterNewSocketOpened: true }) },
-      { name: 'pong echoing a stale probeId', make: (id) => ({ probeId: id, pongProbeId: probeId(), pongAfterNewSocketOpened: true }) },
-      { name: 'pong buffered from before the new socket', make: (id) => ({ probeId: id, pongProbeId: id, pongAfterNewSocketOpened: false }) },
+    const negatives: Array<{ name: string; answer: (id: string) => string | null }> = [
+      { name: 'silent half-open socket', answer: () => null },
+      { name: 'routine pong without probeId', answer: () => null },
+      { name: 'pong echoing a stale probeId', answer: () => probeId() },
+      { name: 'caller-claimed pong only', answer: () => null },
     ];
     for (const vector of negatives) {
-      const fixture = await makeAuthority();
+      const fixture = await makeAuthority({
+        displacementProbeTimeoutMs: 25,
+        onDisplacementProbe: async (event) => vector.answer(event.probeId),
+      });
       try {
         const { key, approved } = await enrolNode(fixture);
         const record = approved.enrolment;
         expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+        const claimed = probeId();
         const outcome = await doHandshake(fixture, key, record, {
-          displacement: vector.make(probeId()) as never,
+          displacement: { probeId: claimed, pongProbeId: claimed, pongAfterNewSocketOpened: true },
         });
         expect(outcome.ok, vector.name).toBe(true);
         const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
