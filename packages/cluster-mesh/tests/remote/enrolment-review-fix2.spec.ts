@@ -7,6 +7,7 @@ import {
   CLIENT_META,
   SESSION,
   USER_ID,
+  doHandshake,
   doRefresh,
   enrolNode,
   makeAuthority,
@@ -233,6 +234,48 @@ describe('RM-E review fixes round 2: authority sync image detail', () => {
       expect(revoked?.status).toBe('revoked');
       expect(revoked?.revokedAt).toBe(fixture.clock.nowIso());
       expect(revoked?.revokedBy).toBe('user');
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes round 2: link bookkeeping leaks', () => {
+  it('releases the per-record handshake queue after completion', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      const queues = (fixture.authority as unknown as {
+        handshakeQueues: Map<string, unknown>;
+      }).handshakeQueues;
+      expect(queues.size).toBe(0);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('drops an already hard-expired stale link exactly once', async () => {
+    const closes: string[] = [];
+    const fixture = await makeAuthority({
+      onLinkClose: (event) => { closes.push(event.reason); },
+    });
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      // Simulate a hard-expiry transition that left registry residue.
+      await fixture.authority.store.updateEnrolmentFields(record.enrolmentRef, {
+        status: 'hard-expired',
+      });
+      fixture.clock.advanceDays(91);
+      expect(await fixture.authority.closeStaleLinks()).toBe(1);
+      expect(fixture.authority.liveLink(record.enrolmentRef)).toBeUndefined();
+      expect(await fixture.authority.closeStaleLinks()).toBe(0);
+      // The transition already owned its close signal; none repeats.
+      expect(closes).toEqual([]);
     } finally {
       fixture.close();
     }
