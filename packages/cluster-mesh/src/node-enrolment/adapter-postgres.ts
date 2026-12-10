@@ -24,7 +24,9 @@ export interface PostgresEnrolmentAdapterOptions {
   readonly schema: string;
 }
 
-const clientContext = new AsyncLocalStorage<{ client: PgEnrolmentClient }>();
+// The transaction context is created per adapter instance (inside
+// the factory below), never module-global: a second adapter invoked
+// inside the first adapter's transaction must open its own client.
 
 /** Rewrites `?` placeholders to PostgreSQL `$n` ordinals. */
 const toPgPlaceholders = (sql: string): string => {
@@ -58,6 +60,7 @@ const isPgUniqueViolation = (error: unknown): boolean =>
 export const createPostgresEnrolmentAdapter = (
   options: PostgresEnrolmentAdapterOptions,
 ): EnrolmentSqlAdapter => {
+  const clientContext = new AsyncLocalStorage<{ client: PgEnrolmentClient }>();
   const { pool, schema } = options;
   const poolSession: EnrolmentSqlSession = {
     async all(sql, params = []) {
@@ -72,8 +75,10 @@ export const createPostgresEnrolmentAdapter = (
   return {
     ...poolSession,
     async execDDL(sql) {
+      // Serialize concurrent first-boots so racing pods cannot
+      // interleave DROP/CREATE INDEX migrations.
       await pool.query(
-        `BEGIN; SET LOCAL search_path = "${schema}";\n${sql}\nCOMMIT;`,
+        `BEGIN; SELECT pg_advisory_xact_lock(721408); SET LOCAL search_path = "${schema}";\n${sql}\nCOMMIT;`,
       );
     },
     async withTransaction<T>(operation: (session: EnrolmentSqlSession) => Promise<T>): Promise<T> {
