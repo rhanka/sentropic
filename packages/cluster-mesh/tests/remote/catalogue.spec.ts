@@ -246,10 +246,14 @@ describe('trunk catalogue staging', () => {
     if (!built.ok) throw new Error('expected build');
     expect(stage(staging, built.records[0]).ok).toBe(true);
     expect(stage(staging, built.records[0])).toMatchObject({ ok: false, code: 'catalogue-duplicate-part' });
-    expect(stage(staging, built.records[2])).toMatchObject({ ok: false, code: 'catalogue-skipped-part' });
-    expect(stage(staging, { ...built.records[1], catSeq: 1 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
-    expect(stage(staging, { ...built.records[1], catSeq: 3 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
-    expect(stage(staging, built.records[1]).ok).toBe(true);
+    // The refusal discards staging: part 1 now arrives with nothing open.
+    expect(stage(staging, built.records[1])).toMatchObject({ ok: false, code: 'catalogue-skipped-part' });
+    const repeated = createTrunkCatalogueStaging();
+    expect(stage(repeated, built.records[0]).ok).toBe(true);
+    expect(stage(repeated, { ...built.records[1], catSeq: 1 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
+    const skipped = createTrunkCatalogueStaging();
+    expect(stage(skipped, built.records[0]).ok).toBe(true);
+    expect(stage(skipped, { ...built.records[1], catSeq: 3 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
   });
 
   it('refuses an end with wrong counters and keeps the slice unapplied', () => {
@@ -266,10 +270,9 @@ describe('trunk catalogue staging', () => {
     stage(staging, built.records[1]);
     stage(staging, built.records[2]);
     expect(stage(staging, { ...built.records[3], partCount: 1 })).toMatchObject({ ok: false, code: 'catalogue-end-count-mismatch' });
-    expect(stage(staging, { ...built.records[3], totalRows: 16 })).toMatchObject({ ok: false, code: 'catalogue-end-count-mismatch' });
     expect(staging.slice('node-1')).toBeNull();
-    expect(stage(staging, built.records[3]).ok).toBe(true);
-    expect(staging.slice('node-1')?.rows).toHaveLength(33);
+    // A bad end discards staging: the correct end cannot resume it.
+    expect(stage(staging, built.records[3])).toMatchObject({ ok: false, code: 'catalogue-unknown-snapshot' });
   });
 
   it('refuses interleaved snapshots on one node but not sibling nodes on one socket', () => {
@@ -280,13 +283,13 @@ describe('trunk catalogue staging', () => {
     expect(stage(staging, a.records[0]).ok).toBe(true); // catSeq 1, node-a part 0
     expect(stage(staging, a.records[1]).ok).toBe(true); // catSeq 2, node-a part 1
     expect(stage(staging, { ...a.records[2], snapId: 'snap-x' })).toMatchObject({ ok: false, code: 'catalogue-interleaved' });
+    // The interleaved end discards node-a staging; node-b is unaffected.
     expect(stage(staging, b.records[0]).ok).toBe(true); // catSeq 3, node-b part 0
-    expect(stage(staging, { ...a.records[2], catSeq: 4 }).ok).toBe(true); // node-a end
-    expect(stage(staging, { ...b.records[1], catSeq: 5 }).ok).toBe(true); // node-b part 1
-    expect(stage(staging, { ...b.records[2], catSeq: 6 }).ok).toBe(true); // node-b end
-    expect(staging.slice('node-a')?.rows).toHaveLength(17);
+    expect(stage(staging, a.records[2]!)).toMatchObject({ ok: false, code: 'catalogue-unknown-snapshot' });
+    expect(stage(staging, b.records[1]).ok).toBe(true); // node-b part 1
+    expect(stage(staging, b.records[2]).ok).toBe(true); // node-b end
+    expect(staging.slice('node-a')).toBeNull();
     expect(staging.slice('node-b')?.rows).toHaveLength(17);
-    expect(staging.slice('node-a')?.rows[0]).toMatchObject({ sid: 'a-00' });
     expect(staging.slice('node-b')?.rows[0]).toMatchObject({ sid: 'b-00' });
   });
 
@@ -342,5 +345,67 @@ describe('trunk catalogue staging', () => {
     expect(slice?.rows).toHaveLength(2);
     expect(slice?.rows.map((row) => (row as { sid: string }).sid)).toEqual(['s-0', 's-1']);
     expect(slice?.rows[1]).toMatchObject({ workStatus: 'idle' });
+  });
+
+  it('refuses a delta interleaved into an open snapshot and discards staging', () => {
+    const staging = createTrunkCatalogueStaging();
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(17), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    expect(stage(staging, built.records[0]).ok).toBe(true);
+    const delta = { v: 1, t: 'cat.delta', ch: 1, s: 1, catSeq: 2, nodeId: 'node-1', upserts: [], removes: ['s-0'] };
+    expect(stage(staging, delta)).toMatchObject({ ok: false, code: 'catalogue-interleaved' });
+    expect(stage(staging, built.records[2]!)).toMatchObject({ ok: false, code: 'catalogue-unknown-snapshot' });
+    expect(staging.slice('node-1')).toBeNull();
+  });
+
+  it('discards staging on a bad end so the correct end cannot resume it', () => {
+    const staging = createTrunkCatalogueStaging();
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(17), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    for (const record of built.records.slice(0, 2)) expect(stage(staging, record).ok).toBe(true);
+    expect(stage(staging, { ...built.records[2], totalRows: 16 })).toMatchObject({ ok: false, code: 'catalogue-end-count-mismatch' });
+    expect(stage(staging, built.records[2]!)).toMatchObject({ ok: false, code: 'catalogue-unknown-snapshot' });
+    expect(staging.slice('node-1')).toBeNull();
+  });
+
+  it('refuses duplicate sids, inconsistent truncation, a gapped s and a first catSeq above 1 at end', () => {
+    const dupStaging = createTrunkCatalogueStaging();
+    const dup = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1', snapId: 'snap-d', catSeq: 1, s: 0,
+      rows: [sourceRow('s-1'), sourceRow('s-1')],
+    });
+    if (!dup.ok) throw new Error('expected build');
+    expect(stage(dupStaging, dup.records[0]!).ok).toBe(true);
+    expect(stage(dupStaging, dup.records[1]!)).toMatchObject({ ok: false, code: 'catalogue-duplicate-sid' });
+    expect(dupStaging.slice('node-1')).toBeNull();
+
+    const truncStaging = createTrunkCatalogueStaging();
+    const trunc = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-t', rows: rows(17), catSeq: 1, s: 0 });
+    if (!trunc.ok) throw new Error('expected build');
+    for (const record of trunc.records.slice(0, 2)) expect(stage(truncStaging, record).ok).toBe(true);
+    expect(stage(truncStaging, { ...trunc.records[2], truncatedRows: 1 })).toMatchObject({
+      ok: false, code: 'catalogue-truncated-inconsistent',
+    });
+
+    const gapStaging = createTrunkCatalogueStaging();
+    const gap = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-g', rows: rows(17), catSeq: 1, s: 0 });
+    if (!gap.ok) throw new Error('expected build');
+    expect(stage(gapStaging, gap.records[0]!).ok).toBe(true);
+    expect(stage(gapStaging, { ...gap.records[1], s: 5 })).toMatchObject({ ok: false, code: 'catalogue-s-sequence' });
+    expect(stage(gapStaging, gap.records[1]!)).toMatchObject({ ok: false, code: 'catalogue-skipped-part' });
+
+    const firstStaging = createTrunkCatalogueStaging();
+    const first = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-f', rows: rows(1), catSeq: 5, s: 0 });
+    if (!first.ok) throw new Error('expected build');
+    expect(stage(firstStaging, first.records[0]!)).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
+  });
+
+  it('refuses a record above the 8 192-byte guard before schema checks', () => {
+    const staging = createTrunkCatalogueStaging();
+    const oversize = {
+      v: 1, t: 'cat.snapshot.part', ch: 1, s: 0, catSeq: 1, nodeId: 'node-1', snapId: 'snap-1', part: 0,
+      rows: [sourceRow('s-0', { name: 'n'.repeat(9000) })],
+    };
+    expect(stage(staging, oversize)).toMatchObject({ ok: false, code: 'catalogue-record-oversize' });
   });
 });
