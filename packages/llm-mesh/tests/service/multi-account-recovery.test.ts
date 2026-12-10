@@ -122,6 +122,44 @@ describe('same-account recovery port', () => {
     void keyringHolder;
   });
 
+  it('fails closed when the credential is superseded during reacquisition (T31 revision)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-10T00:00:00.000Z'));
+    try {
+      let calls = 0;
+      const { directory, refresh, register, keyring, seenTokens } = setup(async (input) => {
+        calls += 1;
+        return calls === 1
+          ? {
+            ...refreshed(input.accountId), accessToken: 'first-refresh',
+            expiresAt: '2026-08-10T00:01:00.000Z',
+          }
+          : { ...refreshed(input.accountId), accessToken: 'second-refresh' };
+      });
+      // Once the recovery refresh lands, time passes its short expiry, so
+      // reacquisition refreshes again: the credential acquired no longer
+      // matches the revision the recovery refresh produced.
+      const originalGet = keyring.getSecret.bind(keyring);
+      let jumped = false;
+      keyring.getSecret = async (key: string) => {
+        const value = await originalGet(key);
+        if (!jumped && calls === 1 && key.endsWith(':removed')) {
+          jumped = true;
+          vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+        }
+        return value;
+      };
+      register({ auth_type: 'device-flow' });
+
+      const error = await recover(directory).catch((cause: unknown) => cause);
+      expect(accountRecoveryKindOf(error)).toBe('transient');
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(seenTokens).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shares one in-flight refresh between concurrent recoveries (T31)', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
