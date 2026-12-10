@@ -333,6 +333,57 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
   };
 }
 
+// §7.2 bounded authority synchronization: missing, stale, over-limit or
+// invalid synchronization fails closed with sync-state-invalid, or times
+// out and closes if it does not reach activation within 15 s of ready or
+// refresh begin. Until state.active, only sync and connection
+// maintenance/closure pass; watch/catalogue, terminal open/resume/control,
+// instance binding and propagation stay closed behind this gate.
+export const TRUNK_ACTIVATION_DEADLINE_MS = 15000;
+
+export interface TrunkActivationGate {
+  arm(atMs?: number): void;
+  activate(): boolean;
+  isOpen(): boolean;
+  expired(): boolean;
+  assertOpen(): { ok: true } | { ok: false; code: 'sync-state-invalid' };
+  reset(): void;
+}
+
+export function createTrunkActivationGate(options: {
+  now?: () => number;
+  deadlineMs?: number;
+} = {}): TrunkActivationGate {
+  const now = options.now ?? (() => Date.now());
+  const deadlineMs = options.deadlineMs ?? TRUNK_ACTIVATION_DEADLINE_MS;
+  let armedAtMs: number | null = null;
+  let active = false;
+  const expired = (): boolean => armedAtMs !== null && now() - armedAtMs > deadlineMs;
+  return {
+    arm(atMs?: number): void {
+      armedAtMs = atMs ?? now();
+      active = false;
+    },
+    activate(): boolean {
+      if (armedAtMs === null) armedAtMs = now();
+      if (expired()) return false;
+      active = true;
+      return true;
+    },
+    isOpen(): boolean {
+      return active && !expired();
+    },
+    expired,
+    assertOpen(): { ok: true } | { ok: false; code: 'sync-state-invalid' } {
+      return active && !expired() ? { ok: true } : { ok: false, code: 'sync-state-invalid' };
+    },
+    reset(): void {
+      armedAtMs = null;
+      active = false;
+    },
+  };
+}
+
 export function buildTrunkStateApplied(active: TrunkAppliedAuthority, firstS = 0): Record<string, unknown> {
   return {
     v: 1,
