@@ -71,6 +71,7 @@ export {
 export {
   EnrolmentAuthority,
   USAGE_OWNER_CLIENT,
+  parseStepUpProof,
   type AuthorityResult,
   type AuthoritySyncImage,
   type CeremonyInstanceRequest,

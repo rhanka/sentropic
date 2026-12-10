@@ -5,10 +5,13 @@ import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import {
   CLIENT_META,
+  SESSION,
   USER_ID,
   enrolNode,
   makeAuthority,
   makeKey,
+  makeProof,
+  openCeremony,
   type TestKey,
 } from './enrolment-testkit.js';
 import {
@@ -50,6 +53,42 @@ describe('RM-E review fixes: canonical blacklist keys (BLOCKER)', () => {
         sig: signEnrolmentPayload(key.privateKey, fixture.authority.ceremonyOpenPayload(core)),
       });
       expect(reopened).toEqual({ ok: false, code: 'public-key-revoked' });
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
+  it('rejects malformed proofs instead of trusting client JSON fields', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const key = makeKey();
+      const opened = await openCeremony(fixture, { key, nodeId: 'node-proof' });
+      const approve = (proof: unknown) => fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
+        proof: proof as never,
+      });
+      const now = fixture.clock.nowIso();
+      // A plain string satisfies String.includes but is not an amr array.
+      expect(await approve({
+        jti: 'jti-forged-1', purpose: 'enrol-approve', targetId: opened.ceremonyRef,
+        siteSessionId: SESSION.siteSessionId, userId: USER_ID, acr: 'passkey-fresh',
+        amr: 'hwk user mfa', authTime: now, stepUpIssuedAt: now,
+      })).toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      const valid = makeProof(fixture, { targetId: opened.ceremonyRef });
+      const { jti: _omit, ...missingJti } = valid;
+      expect(await approve(missingJti)).toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      expect(await approve({ ...valid, authTime: 12345 }))
+        .toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      expect(await approve({ ...valid, injected: true }))
+        .toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      expect(await approve({ ...valid, amr: ['hwk', 7, 'mfa'] }))
+        .toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      // Nothing was enrolled by any malformed proof.
+      expect(await fixture.authority.store.findEnrolmentByTuple({
+        meshId: 'remote-prod', tenantId: 'sentropic', userId: USER_ID, nodeId: 'node-proof',
+      })).toBeNull();
     } finally {
       fixture.close();
     }
