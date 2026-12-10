@@ -2,6 +2,7 @@
 // subpath export (§7.7) shared by DB-01 and the app — JCS framing, label
 // sanitization, the closed §7.2 record schemas, and the wire helper ports.
 export * from './wire.js';
+export * from './seq.js';
 export * from './labels.js';
 export * from './records.js';
 export * from './catalogue.js';

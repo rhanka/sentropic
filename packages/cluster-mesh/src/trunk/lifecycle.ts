@@ -14,6 +14,7 @@ import { createHmac, randomBytes, sign as edSign, verify as edVerify } from 'nod
 import type { KeyObject } from 'node:crypto';
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { validateTrunkRecord } from './records.js';
+import { takeTrunkS, type TrunkSInput } from './seq.js';
 
 export const TRUNK_REFRESH_NONCE_VERSION = 'wet-2.2/refresh-nonce/v1';
 export const TRUNK_REFRESH_NONCE_TTL_MS = 60_000;
@@ -70,13 +71,13 @@ export interface TrunkEnrolLifecycleInput {
 export function buildTrunkEnrolLifecycle(
   kind: TrunkEnrolLifecycleKind,
   input: TrunkEnrolLifecycleInput,
-  s: number,
+  s: TrunkSInput,
 ): TrunkRecordBuild {
   const record: Record<string, unknown> = {
     v: 1,
     t: 'enrol.lifecycle',
     ch: 0,
-    s,
+    s: takeTrunkS(s),
     kind,
     hardExpiresAt: input.hardExpiresAt,
   };
@@ -86,14 +87,14 @@ export function buildTrunkEnrolLifecycle(
 }
 
 /** §7.7 Suite 7 / §7.2 ping: optional 22-char probeId echoed verbatim by pong. */
-export function buildTrunkPing(s: number, probeId?: string): TrunkRecordBuild {
-  const record: Record<string, unknown> = { v: 1, t: 'ping', ch: 0, s };
+export function buildTrunkPing(s: TrunkSInput, probeId?: string): TrunkRecordBuild {
+  const record: Record<string, unknown> = { v: 1, t: 'ping', ch: 0, s: takeTrunkS(s) };
   if (probeId !== undefined) record.probeId = probeId;
   return buildRecord(record);
 }
 
-export function buildTrunkPong(s: number, probeId?: string): TrunkRecordBuild {
-  const record: Record<string, unknown> = { v: 1, t: 'pong', ch: 0, s };
+export function buildTrunkPong(s: TrunkSInput, probeId?: string): TrunkRecordBuild {
+  const record: Record<string, unknown> = { v: 1, t: 'pong', ch: 0, s: takeTrunkS(s) };
   if (probeId !== undefined) record.probeId = probeId;
   return buildRecord(record);
 }
