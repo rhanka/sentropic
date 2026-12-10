@@ -358,6 +358,8 @@ export interface EnrolmentStore {
   }): Promise<number>;
   sweepExpiredCeremonies(nowIso: string): Promise<number>;
   recordCeremonyWrongAttempt(ceremonyRef: string): Promise<number>;
+  countCeremonyWrongAttempts(userId: string, sinceIso: string): Promise<number>;
+  recordCeremonyWrongAttemptForUser(userId: string, ceremonyRef: string, attemptedAt: string): Promise<void>;
   setCeremonyPollNonce(ceremonyRef: string, pollNonce: string): Promise<void>;
   markCeremonyApproved(ceremonyRef: string, enrolmentRef: string): Promise<void>;
   markCeremonyDenied(ceremonyRef: string): Promise<void>;

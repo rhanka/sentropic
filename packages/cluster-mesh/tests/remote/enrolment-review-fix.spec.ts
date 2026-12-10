@@ -646,4 +646,31 @@ describe('RM-E review fixes: tenant inventory and day-1 scope (MAJOR)', () => {
       fixture.close();
     }
   });
+
+  it('limits wrong ceremony codes per account across ceremonies', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const view = (ref: string, code: string) => fixture.authority.ceremonyApprovalView({
+        ceremonyRef: ref, code, sessionUserId: USER_ID,
+      });
+      const first = await openCeremony(fixture, { key: makeKey(), nodeId: 'node-w1' });
+      for (let index = 0; index < 3; index += 1) {
+        expect(await view(first.ceremonyRef, 'XXXXXXXXXX'))
+          .toEqual({ ok: false, code: 'ceremony-code-invalid' });
+      }
+      const second = await openCeremony(fixture, { key: makeKey(), nodeId: 'node-w2' });
+      for (let index = 0; index < 2; index += 1) {
+        expect(await view(second.ceremonyRef, 'XXXXXXXXXX'))
+          .toEqual({ ok: false, code: 'ceremony-code-invalid' });
+      }
+      // Five wrong entries for the account: even the right code locks.
+      expect(await view(second.ceremonyRef, second.code))
+        .toEqual({ ok: false, code: 'ceremony-code-locked' });
+      fixture.clock.advanceMs(600_001);
+      const third = await openCeremony(fixture, { key: makeKey(), nodeId: 'node-w3' });
+      expect((await view(third.ceremonyRef, third.code)).ok).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
 });

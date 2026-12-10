@@ -1263,6 +1263,29 @@ class EnrolmentStoreImpl implements EnrolmentStore {
     return rows.length === 0 ? 0 : number(rows[0].wrong_attempts);
   }
 
+  async countCeremonyWrongAttempts(userId: string, sinceIso: string): Promise<number> {
+    const rows = await this.all(
+      `SELECT COUNT(*) AS total FROM ${this.table('ceremony_wrong_attempts')}
+       WHERE user_id = ? AND attempted_at >= ?`,
+      [userId, sinceIso],
+    );
+    return number(rows[0]?.total);
+  }
+
+  async recordCeremonyWrongAttemptForUser(
+    userId: string, ceremonyRef: string, attemptedAt: string,
+  ): Promise<void> {
+    await this.run(
+      `DELETE FROM ${this.table('ceremony_wrong_attempts')} WHERE attempted_at < ?`,
+      [oneHourBefore(attemptedAt)],
+    );
+    await this.run(
+      `INSERT INTO ${this.table('ceremony_wrong_attempts')} (user_id, ceremony_ref, attempted_at)
+       VALUES (?,?,?)`,
+      [userId, ceremonyRef, attemptedAt],
+    );
+  }
+
   async setCeremonyPollNonce(ceremonyRef: string, pollNonce: string): Promise<void> {
     await this.run(
       `UPDATE ${this.table('ceremonies')} SET poll_nonce = ? WHERE ceremony_ref = ?`,
