@@ -1,9 +1,23 @@
-import { readFileSync } from 'node:fs';
-import { afterEach, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
+import {
+  ClusterMeshMemoryDegradedError,
+  type SessionFrontIngestInput,
+} from '@sentropic/cluster-mesh/memory';
+import type { VerifiedInvocationContext } from '@sentropic/contracts';
+import { Hono } from 'hono';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { app as productApp } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
-import { MEMORY_PATHS } from '../../src/routes/namespaces/memory';
+import {
+  MEMORY_PATHS,
+  createMemoryNamespaceModule,
+  productMemoryModule,
+  productMemoryPort,
+} from '../../src/routes/namespaces/memory';
 import {
   CONTRACT_MANIFEST_JSON_SHA256,
   CONTRACT_MANIFEST_SHA256,
@@ -21,6 +35,21 @@ import {
 // by the same product module, so their handler chain and auth fence must be
 // equivalent.
 const PRODUCT_MEMORY_MOUNT_PREFIXES = ['/api/v1/memory', '/memory'] as const;
+
+const verified: VerifiedInvocationContext = {
+  invocationId: 'invocation-1', correlationId: 'correlation-1', generationId: 'generation-1',
+  principal: { principalId: 'principal-1', kind: 'human', verifierId: 'verifier-1' },
+  workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '7' },
+  scopes: ['memory:query'], policyRevision: 'policy-3', issuedAt: '2026-08-31T12:00:00.000Z',
+};
+
+const runtime = createClusterMeshRuntime({
+  generationId: 'generation-1',
+  config: { capacity: { poolSize: 1 } },
+  context: { verify: vi.fn(async () => verified) },
+  registration: { authorize: vi.fn(async () => ({ ok: false, reason: 'missing_registration' })) },
+  receipts: { append: vi.fn(async () => undefined) },
+});
 
 const ingestBody = {
   citation: {
@@ -131,6 +160,70 @@ it('serves no legacy query-intents route on any mount', async () => {
   ]) {
     expect((await productApp.request(path, { method: 'POST' })).status, path).toBe(404);
   }
+});
+
+it('fails closed on every product write while degraded', async () => {
+  await expect(productMemoryPort.refreshHealth()).resolves.toMatchObject({
+    state: 'degraded',
+    userVisibleBanner: expect.any(String),
+  });
+  await expect(productMemoryPort.ingestSessionTurn(
+    ingestBody as unknown as SessionFrontIngestInput,
+  )).rejects.toBeInstanceOf(ClusterMeshMemoryDegradedError);
+  await expect(productMemoryPort.writeRecords([])).rejects
+    .toBeInstanceOf(ClusterMeshMemoryDegradedError);
+});
+
+it('keeps the disabled memory composition off the mesh without a fallback route', async () => {
+  const disabledApp = new Hono().route('/', createClusterMeshPlugin({
+    runtime,
+    namespaces: [createMemoryNamespaceModule({ enabled: false, port: productMemoryPort })],
+  }));
+  expect((await disabledApp.request('/memory/v1/health')).status).toBe(404);
+  expect((await disabledApp.request('/memory/v1/session-front/ingest', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(ingestBody),
+  })).status).toBe(404);
+});
+
+// The vitest config aliases the cluster-mesh subpaths to TypeScript source, so
+// an import test cannot see the installed package. Production code resolves
+// through the installed export map instead: this smoke walks the real
+// node_modules link, reads the real manifest and requires the built artifact
+// behind each exported memory subpath, with no alias involved.
+const installedClusterMeshExportEntry = (subpath: string): string => {
+  let dir = dirname(fileURLToPath(import.meta.url));
+  for (;;) {
+    const packageRoot = join(dir, 'node_modules', '@sentropic', 'cluster-mesh');
+    const manifestPath = join(packageRoot, 'package.json');
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+        exports: Record<string, Record<string, string> | string>;
+      };
+      const entry = manifest.exports[subpath];
+      const target = typeof entry === 'string' ? entry : entry?.import;
+      if (typeof target !== 'string') {
+        throw new Error(`${subpath} is missing from the installed cluster-mesh export map`);
+      }
+      return resolve(packageRoot, target);
+    }
+    const parent = dirname(dir);
+    if (parent === dir) throw new Error('installed @sentropic/cluster-mesh package not found');
+    dir = parent;
+  }
+};
+
+it('resolves the row 21 memory subpaths through the installed package exports', () => {
+  for (const subpath of ['@sentropic/cluster-mesh/compose/memory', '@sentropic/cluster-mesh/memory']) {
+    const resolved = installedClusterMeshExportEntry(subpath.replace('@sentropic/cluster-mesh', '.'));
+    expect(resolved, subpath).toMatch(/[/\\]dist[/\\]/);
+    expect(existsSync(resolved), `${subpath} has no built artifact at its exported entry`)
+      .toBe(true);
+  }
+  // The projection module consumed by the product mounts is the composed one.
+  expect(productMemoryModule.namespace).toBe('/memory');
+  expect(productMemoryModule.enabled).toBe(true);
 });
 
 it('keeps canonical memory persistence outside the application module', () => {
