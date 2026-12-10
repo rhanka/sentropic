@@ -448,6 +448,15 @@ export class InMemoryRoutePlanner implements RoutePlanner {
   ): Promise<PriorityAccountExecutionResult<T>> {
     const stored = this.plans.get(planRef);
     if (!stored) return { kind: 'legacy' };
+    // A planRef resolved under another subject must never execute here
+    // (design §3.2 owner boundary), checked before any preparation.
+    if (stored.subjectRef !== subjectRef(subject)) {
+      return {
+        kind: 'terminal',
+        classification: { reason: 'invalid-request', retryable: false, healthScope: 'route' },
+        error: new RoutePlanError('Route plan belongs to another owner', 'invalid-plan'),
+      };
+    }
     const directory = this.options.directory;
     return executePriorityAccountPlanCore({
       active: stored.plan.accountFailover === 'priority',
@@ -456,6 +465,7 @@ export class InMemoryRoutePlanner implements RoutePlanner {
         candidateRef: candidate.candidateRef,
         accountRef: candidate.account.accountRef,
         target: candidate.target,
+        ownerScopeRef: subject.ownerScopeRef,
       })),
       prepare: (candidate, attemptIndex) =>
         this.prepareAttempt(subject, planRef, candidate.candidateRef, requestId, attemptIndex),
