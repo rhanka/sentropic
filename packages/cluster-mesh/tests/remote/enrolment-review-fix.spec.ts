@@ -556,3 +556,64 @@ describe('RM-E review fixes: startup wiring and stale links (MAJOR)', () => {
     }
   });
 });
+
+describe('RM-E review fixes: clause 23 abuse bounds (MAJOR)', () => {
+  it('never evicts a live handshake challenge under an unauthenticated flood', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const binding = { meshId: BINDING.meshId, endpoint: BINDING.endpoint, tenantId: 'sentropic' };
+      const first = fixture.authority.issueHandshakeChallenge(binding) as {
+        nonce: string; serverTime: string;
+      };
+      let busy = 0;
+      for (let index = 0; index < 1100; index += 1) {
+        try {
+          fixture.authority.issueHandshakeChallenge(binding);
+        } catch (error) {
+          expect((error as Error).message).toBe('handshake_busy');
+          busy += 1;
+        }
+      }
+      expect(busy).toBeGreaterThan(0);
+      const { signEnrolmentPayload: sign } = await import('../../src/node-enrolment/index.js');
+      const authCore = {
+        nonce: first.nonce, meshId: BINDING.meshId, endpoint: BINDING.endpoint,
+        tenantId: 'sentropic', serverTime: first.serverTime, nodeId: record.nodeId,
+        enrolmentRef: record.enrolmentRef, protocolVersions: ['trunk/1'],
+        clientMeta: CLIENT_META, clientTime: fixture.clock.nowIso(),
+      };
+      const outcome = await fixture.authority.verifyLinkHandshake({
+        enrolmentRef: record.enrolmentRef, authCore,
+        sig: sign(key.privateKey, authCore),
+      });
+      expect(outcome.ok).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('caps concurrent pre-auth and refresh-challenge work per endpoint', async () => {
+    const fixture = await makeAuthority();
+    try {
+      for (let index = 0; index < 64; index += 1) {
+        expect(fixture.authority.acquirePreAuthSlot()).toBe(true);
+      }
+      expect(fixture.authority.acquirePreAuthSlot()).toBe(false);
+      fixture.authority.releasePreAuthSlot();
+      expect(fixture.authority.acquirePreAuthSlot()).toBe(true);
+      for (let index = 0; index < 64; index += 1) {
+        fixture.authority.releasePreAuthSlot();
+      }
+      for (let index = 0; index < 64; index += 1) {
+        expect(fixture.authority.noteRefreshChallengeEnter()).toBe(true);
+      }
+      expect(fixture.authority.noteRefreshChallengeEnter()).toBe(false);
+      fixture.authority.noteRefreshChallengeExit();
+      expect(fixture.authority.noteRefreshChallengeEnter()).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
+});
