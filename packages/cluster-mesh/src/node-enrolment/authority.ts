@@ -155,12 +155,14 @@ export interface EnrolmentAuthorityOptions {
   }) => void | Promise<void>;
   readonly onLinkClose?: (event: {
     readonly enrolmentRef: string;
-    readonly reason: 'revoked' | 'proven-custody' | 'hard-expired' | 'superseded';
+    readonly reason: 'revoked' | 'proven-custody' | 'hard-expired' | 'superseded' | 'link-auth-expired';
     /** The single link generation to close (superseded prior link). */
     readonly generation?: number;
     /** Both generations for a proven-custody close. */
     readonly linkGenerations?: readonly number[];
   }) => void | Promise<void>;
+  /** Periodic sweep cadence for start(); 0 disables the timer. */
+  readonly sweepIntervalMs?: number;
   // Clause 17 probe transport (RM-S sends ping on the prior link).
   readonly onDisplacementProbe?: (event: {
     readonly enrolmentRef: string;
@@ -237,6 +239,9 @@ export class EnrolmentAuthority {
   private readonly onDisplacementProbe: EnrolmentAuthorityOptions['onDisplacementProbe'];
   private readonly displacementProbeTimeoutMs: number;
   private readonly handshakeQueues = new Map<string, Promise<unknown>>();
+  private readonly sweepIntervalMs: number;
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private started = false;
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
 
@@ -263,6 +268,7 @@ export class EnrolmentAuthority {
     this.displacementProbeTimeoutMs = Math.min(
       Math.max(options.displacementProbeTimeoutMs ?? 2000, 1), 2000,
     );
+    this.sweepIntervalMs = options.sweepIntervalMs ?? 60_000;
   }
 
   nowIso(): string {
@@ -986,7 +992,7 @@ export class EnrolmentAuthority {
     this.liveLinks.delete(enrolmentRef);
   }
 
-  async emitLinkClose(enrolmentRef: string, reason: 'revoked' | 'proven-custody' | 'hard-expired' | 'superseded'): Promise<void> {
+  async emitLinkClose(enrolmentRef: string, reason: 'revoked' | 'proven-custody' | 'hard-expired' | 'superseded' | 'link-auth-expired'): Promise<void> {
     this.liveLinks.delete(enrolmentRef);
     if (this.onLinkClose) {
       await this.onLinkClose({ enrolmentRef, reason });
@@ -1267,6 +1273,10 @@ export class EnrolmentAuthority {
       }
     }
     if (result.ok && this.liveLinks.has(input.enrolmentRef)) {
+      const link = this.liveLinks.get(input.enrolmentRef);
+      if (link) {
+        link.linkAuthExpiresAt = result.value.linkAuthExpiresAt;
+      }
       await this.emitLinkRefresh(input.enrolmentRef, result.value.linkAuthExpiresAt);
     }
     if (result.ok && newlyStepUp) {
@@ -1610,6 +1620,70 @@ export class EnrolmentAuthority {
       }
     }
     return fired;
+  }
+
+  // Clause 25: an open link that misses refresh past
+  // min(linkAuthExpiresAt + 5 min, effectiveHardExpiresAt) is closed.
+  async closeStaleLinks(): Promise<number> {
+    let closed = 0;
+    for (const [enrolmentRef, link] of [...this.liveLinks]) {
+      if (!link.linkAuthExpiresAt) {
+        continue;
+      }
+      const record = await this.store.findEnrolment(enrolmentRef);
+      if (!record || record.status === 'revoked') {
+        continue;
+      }
+      const bound = isoMin(isoAddMs(link.linkAuthExpiresAt, 300_000), this.effectiveHard(record));
+      if (Date.parse(this.nowIso()) < Date.parse(bound)) {
+        continue;
+      }
+      closed += 1;
+      if (Date.parse(this.nowIso()) >= Date.parse(this.effectiveHard(record))) {
+        await this.markHardExpired(enrolmentRef);
+      } else {
+        await this.emitLinkClose(enrolmentRef, 'link-auth-expired');
+      }
+    }
+    return closed;
+  }
+
+  /** One full maintenance pass; safe to call on any cadence. */
+  async runSweeps(): Promise<void> {
+    const nowIso = this.nowIso();
+    await this.store.sweepExpiredCeremonies(nowIso);
+    await this.store.sweepExpiredRefreshNonces(nowIso);
+    await this.store.sweepExpiredMintedStepUpProofs(nowIso);
+    await this.store.sweepExpiredStepUpJtis(nowIso);
+    await this.store.sweepHabitRetention(nowIso);
+    await this.evaluateExpiryWarnings();
+    await this.sweepHardExpiries();
+    await this.closeStaleLinks();
+  }
+
+  // Wired startup (clause 26): rewrite stored expiries before serving,
+  // run one sweep pass, then schedule the periodic sweeps.
+  async start(): Promise<void> {
+    if (this.started) {
+      return;
+    }
+    this.started = true;
+    await this.applyStartupHardExpiryRewrite();
+    await this.runSweeps();
+    if (this.sweepIntervalMs > 0) {
+      this.sweepTimer = setInterval(() => {
+        void this.runSweeps().catch(() => undefined);
+      }, this.sweepIntervalMs);
+      this.sweepTimer.unref?.();
+    }
+  }
+
+  stop(): void {
+    if (this.sweepTimer !== null) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    this.started = false;
   }
 
   // -- anomaly application (clause 27; confirmation in increment 4) -----------------
