@@ -2007,6 +2007,9 @@ export class EnrolmentAuthority {
           stepUpChallengeId: null,
           stepUpSetAt: null,
           stepUpSnapshot: null,
+          anomalyAction: null,
+          anomalySignalCodes: null,
+          anomalyLastEvaluatedAt: nowIso,
         });
         await this.audit({
           kind: 'enrolment.anomaly.step_up_cleared', meshId: current.meshId,

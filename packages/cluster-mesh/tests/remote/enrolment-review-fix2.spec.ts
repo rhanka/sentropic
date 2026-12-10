@@ -5,8 +5,11 @@ import { describe, expect, it } from 'vitest';
 import {
   BINDING,
   CLIENT_META,
+  SESSION,
+  doRefresh,
   enrolNode,
   makeAuthority,
+  mintProof,
 } from './enrolment-testkit.js';
 import {
   createPostgresEnrolmentAdapter,
@@ -125,6 +128,39 @@ describe('RM-E review fixes round 2: clause 23 challenge caps (PARTIAL)', () => 
       expect(() => issue()).toThrowError('handshake_busy');
       fixture.clock.advanceMs(61_000);
       expect(() => issue()).not.toThrow();
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes round 2: anomaly clear state', () => {
+  it('clears anomaly action and codes when step-up is confirmed', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+      })).ok).toBe(true);
+      const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(pending?.anomalyAction).toBe('step-up-2fa');
+      expect(pending?.anomalySignalCodes).toEqual(['client.meta_change']);
+      fixture.clock.advanceMs(1000);
+      const confirmed = await fixture.authority.confirmAnomalyStepUp({
+        enrolmentRef: record.enrolmentRef, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'anomaly-step-up',
+          targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
+          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
+        }),
+      });
+      expect(confirmed.ok).toBe(true);
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.status).toBe('live');
+      expect(stored?.stepUpRequired).toBe(false);
+      expect(stored?.anomalyAction ?? null).toBeNull();
+      expect(stored?.anomalySignalCodes ?? null).toBeNull();
     } finally {
       fixture.close();
     }
