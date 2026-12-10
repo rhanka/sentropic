@@ -175,6 +175,26 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     return proofJti === '' ? null : authority.mintedStepUpProof(proofJti);
   };
 
+  // Clause 26 wiring: this shipped composition starts the authority
+  // (startup LEAST rewrite, one sweep pass, periodic sweeps) and no
+  // route serves before that first pass completes. The memoized
+  // promise serializes concurrent first requests; stopping the
+  // cadence on shutdown stays the host's `authority.stop()` call.
+  let startPromise: Promise<void> | null = null;
+  const ensureStarted = (): Promise<void> => {
+    startPromise ??= authority.start();
+    return startPromise;
+  };
+  void ensureStarted().catch(() => undefined);
+  router.use('*', async (c, next) => {
+    try {
+      await ensureStarted();
+    } catch {
+      return jsonError(503, 'enrolment-not-ready');
+    }
+    return next();
+  });
+
   router.post('/enrolment/v1/ceremony/open', async (c) => {
     if (nonBrowserViolation(c.req.raw)) {
       return jsonError(400, 'non-browser-header-forbidden');

@@ -334,6 +334,39 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
     }
   });
 
+  it('runs clause 26 startup rewrite and sweeps through the mounted module', async () => {
+    const shared = await makeStore();
+    const first = await makeAuthority({ sharedStore: shared });
+    try {
+      const { approved } = await enrolNode(first);
+      const enrolmentRef = approved.enrolment.enrolmentRef;
+      const lifecycle: string[] = [];
+      const lowered = await makeAuthority({
+        sharedStore: shared,
+        config: { maxEnrolmentAgeDays: 30, refreshWindowDays: 14 },
+        onLifecycle: (event) => { lifecycle.push(event.kind); },
+      });
+      try {
+        lowered.clock.advanceDays(45);
+        // No manual start(): mounting wires clause 26 by itself.
+        const app = mountApp(lowered.authority);
+        const probe = await postJson(app, '/enrolment/v1/ceremony/poll', {
+          ceremonyRef: 'cerem_unknown', pollNonce: 'nonce', sig: 'AAAA',
+        });
+        expect(probe.status).toBe(200);
+        const stored = await lowered.authority.store.findEnrolment(enrolmentRef);
+        expect(stored?.hardExpiresAt).toBe('2027-01-08T10:00:00.000Z');
+        expect(stored?.status).toBe('hard-expired');
+        expect(lifecycle).toContain('hard-expired');
+      } finally {
+        lowered.authority.stop();
+        lowered.close();
+      }
+    } finally {
+      first.close();
+    }
+  });
+
   it('bootstraps first login on an empty store exactly once', async () => {
     const fixture = await makeAuthority();
     try {
