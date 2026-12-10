@@ -160,7 +160,7 @@ export const PREFIX_MOUNTED_NAMESPACE_REGISTRY = [
 const productHealthModule = createProductHealthNamespaceModule({
   state: {
     snapshot: () => ({
-      generation: clusterMeshAdapter.sessionControl!.runtime.generation,
+      generation: clusterMeshAdapter.sessionControl?.runtime.generation ?? 'cluster-mesh-unavailable',
       modules: MOUNTED_NAMESPACE_REGISTRY.map(({ namespace, module }) => ({
         namespace,
         enabled: module.enabled,
@@ -503,19 +503,37 @@ if (productGitHubAppRouter) app.route('/', productGitHubAppRouter);
 // RC2.receiver: frozen source routes + source/browser/relay middleware separation.
 // Source-gaps stay fail-closed in product (no public direct access to the inner mount).
 app.route('/', createProductSessionContentReceiver().app);
-app.route('/api/v1', createClusterMeshPlugin({
-  runtime: clusterMeshAdapter.sessionControl!.runtime,
-  namespaces: MOUNTED_NAMESPACE_REGISTRY.map(({ module }) => module),
-  mounts: PRODUCT_CLUSTER_MESH_MOUNTS,
-}));
+// Both cluster-mesh plugins share one runtime and one mounts map. Without
+// session control there is no runtime: skip both mounts so the API still
+// boots and every mesh path degrades to 404 instead of throwing at import.
+type ProductClusterMeshRuntime = Parameters<typeof createClusterMeshPlugin>[0]['runtime'];
+const productClusterMeshRuntime = clusterMeshAdapter.sessionControl?.runtime;
+if (productClusterMeshRuntime) {
+  app.route('/api/v1', createClusterMeshPlugin({
+    runtime: productClusterMeshRuntime,
+    namespaces: MOUNTED_NAMESPACE_REGISTRY.map(({ module }) => module),
+    mounts: PRODUCT_CLUSTER_MESH_MOUNTS,
+  }));
+}
 // 6A-S1d (row 22): the memory projection is served at both product mounts —
 // the /api/v1/memory prefix mount above and the direct mesh root /memory —
-// through the same productMemoryModule, so both mounts share one composition
-// handler chain and one auth fence.
-app.route('/', createClusterMeshPlugin({
-  runtime: clusterMeshAdapter.sessionControl!.runtime,
-  namespaces: [productMemoryModule],
-}));
+// through the same productMemoryModule and the same mounts map, so both
+// mounts share one composition handler chain and one auth fence. The mounts
+// map carries no /memory entry, so both plugins mount the module at its own
+// namespace. The plugin contributes only namespaced routes (no '*' handler),
+// so mounting it at '/' cannot change unrelated product routes.
+export const mountProductMemoryRoot = (
+  target: Hono,
+  runtime: ProductClusterMeshRuntime | undefined,
+): void => {
+  if (!runtime) return;
+  target.route('/', createClusterMeshPlugin({
+    runtime,
+    namespaces: [productMemoryModule],
+    mounts: PRODUCT_CLUSTER_MESH_MOUNTS,
+  }));
+};
+mountProductMemoryRoot(app, productClusterMeshRuntime);
 app.route('/api/v1', createArtifactCommentsNamespaceRouter());
 // Pane reader (lots 6-8): owner/node reads outside the conversation-workspace
 // binding. The pane router enforces its own session-principal authentication,
