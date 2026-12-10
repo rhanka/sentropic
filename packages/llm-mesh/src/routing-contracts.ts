@@ -174,6 +174,7 @@ export type RouteOutcomeReason =
   | 'reauth-required'
   | 'unsupported-model'
   | 'invalid-request'
+  | 'permission-denied'
   | 'cancelled';
 
 export interface RouteFailureClassification {

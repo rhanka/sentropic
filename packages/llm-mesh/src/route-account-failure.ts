@@ -131,10 +131,11 @@ export const classifyAccountFailure = (
       classification: { reason: 'auth-failed', retryable: false, healthScope: 'account' },
     };
   } else if (status === 403) {
-    // Ambiguous 403: assume neither auth nor quota exhaustion (design
-    // §4.2/§4.4). Route-scoped terminal: no account outcome is recorded
-    // against the seat, so a healthy account is never quarantined.
-    classified = terminal('invalid-request', 'route');
+    // Ambiguous 403: assume neither auth nor quota exhaustion, and do
+    // not call it a malformed request either (design §4.2/§4.4). The
+    // dedicated reason stays route-scoped and non-suppressing, so a
+    // healthy account is never quarantined by an unexplained denial.
+    classified = terminal('permission-denied', 'route');
   } else if (status !== undefined && status >= 400 && status < 500) {
     classified = terminal('invalid-request', 'route');
   } else if (status !== undefined && status >= 500) {
