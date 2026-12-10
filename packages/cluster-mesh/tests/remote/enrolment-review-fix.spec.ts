@@ -14,6 +14,7 @@ import {
   makeAuthority,
   makeKey,
   makeProof,
+  makeStore,
   openCeremony,
   type TestKey,
 } from './enrolment-testkit.js';
@@ -266,6 +267,43 @@ describe('RM-E review fixes: habit reset fence and admission usage (MAJOR)', () 
       expect(await fixture.authority.admitLink({ ...base, usage: 'artifacts.publish' }))
         .toEqual({ ok: false, code: 'usage-client-mismatch' });
       expect((await fixture.authority.admitLink({ ...base, usage: 'sessions.observe' })).ok).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes: verified revocation roles (MAJOR)', () => {
+  it('resolves roles from membership and never records a claimed role', async () => {
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared });
+    try {
+      const addMember = (userId: string, role: string) => shared.database.prepare(
+        'INSERT INTO cme_tenant_members (mesh_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run('remote-prod', 'sentropic', userId, role, fixture.clock.nowIso());
+      addMember('org-1', 'org-admin');
+      addMember('admin-2', 'tenant-admin');
+      const { approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      // An org-admin claiming tenant-admin is not a tenant-admin.
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: 'org-1', actorRole: 'tenant-admin',
+      })).toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // Day-1 organisations are schema-only (clause 16): no org revoke.
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: 'org-1', actorRole: 'org-admin',
+      })).toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // A caller-asserted workspace id without ownership proves nothing.
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: 'user-2',
+        actorRole: 'workspace-admin', actorWorkspaceId: record.workspaceScope,
+      })).toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // A verified tenant-admin revokes and is recorded as such.
+      expect((await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: 'admin-2', actorRole: 'tenant-admin',
+      })).ok).toBe(true);
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.revokedBy).toBe('tenant-admin');
     } finally {
       fixture.close();
     }

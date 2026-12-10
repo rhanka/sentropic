@@ -383,6 +383,7 @@ export interface EnrolmentStore {
   bootstrapTenant(input: TenantBootstrapInput): Promise<TenantBootstrapResult>;
   hasTenant(meshId: string, tenantId: string): Promise<boolean>;
   findTenantMemberRole(meshId: string, tenantId: string, userId: string): Promise<string | null>;
+  findWorkspaceOwner(meshId: string, tenantId: string, workspaceId: string): Promise<string | null>;
   readTenantPolicy(meshId: string, tenantId: string): Promise<TenantPolicy | null>;
   setTenantUsageEnabled(meshId: string, tenantId: string, usage: string, enabled: boolean, nowIso: string): Promise<void>;
 }
