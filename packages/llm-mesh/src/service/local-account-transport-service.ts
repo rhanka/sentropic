@@ -1141,7 +1141,12 @@ export class LocalAccountTransportService {
     // caller could mistake for a stale candidate (design §4.2).
     if (input.accountId) {
       const pinned = this.accountsMap.get(input.accountId);
-      if (pinned && (pinned.ownerScopeRef ?? undefined) !== (input.ownerScopeRef ?? undefined)) {
+      // Fail closed: a pinned acquire must present an owner scope, the
+      // pinned account must carry one, and they must be equal. Two
+      // absent scopes (omitted caller scope, legacy account) never
+      // count as a match.
+      if (pinned && (!input.ownerScopeRef || !pinned.ownerScopeRef
+        || pinned.ownerScopeRef !== input.ownerScopeRef)) {
         throw new AccountTransportAcquireError(
           `Account ${input.accountId} belongs to another owner scope`,
           'scope-mismatch',
@@ -1326,11 +1331,6 @@ export class LocalAccountTransportService {
     if (current.status === 'reauth_required' || current.status === 'disabled') {
       fail('definitive', 'Account requires reauthentication after refresh');
     }
-    // Snapshot the revision this recovery refresh produced. The replay
-    // attestation is bound to this snapshot, so a credential superseded
-    // during reacquisition no longer matches it and fails closed below
-    // instead of silently riding the newer credential (design §5).
-    const refreshedRevision = this.accountRevision(current);
     let acquisition: AccountTransportAcquisition;
     try {
       acquisition = await this.acquire({
@@ -1355,11 +1355,19 @@ export class LocalAccountTransportService {
       await acquisition.release?.().catch(() => {});
       fail('terminal', 'Recovered acquisition identity differs from the plan pin');
     }
+    // Snapshot the revision only now, after reacquisition: acquire may
+    // itself legitimately apply a shared in-flight refresh (or refresh
+    // a short-lived recovery token again), and the replay attestation
+    // must bind to the credential actually acquired, not to a
+    // pre-acquire snapshot that would misclassify that legitimate
+    // refresh as a supersession (design §5). Supersession after this
+    // point still fails closed at the planner's fresh-listing compare.
     const afterAcquire = this.accountsMap.get(accountRef);
-    if (!afterAcquire || this.accountRevision(afterAcquire) !== refreshedRevision) {
+    if (!afterAcquire || afterAcquire.ownerScopeRef !== subject.ownerScopeRef) {
       await acquisition.release?.().catch(() => {});
-      fail('transient', 'Credential superseded during recovery reacquisition');
+      fail('terminal', 'Recovered account identity or owner scope mismatch');
     }
+    const refreshedRevision = this.accountRevision(afterAcquire);
     this.routeAttemptSequence += 1;
     return this.routeAttempt(
       runtime, acquisition, target,

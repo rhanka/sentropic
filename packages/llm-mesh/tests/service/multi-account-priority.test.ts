@@ -66,6 +66,41 @@ describe('multi-account priority propagation', () => {
     expect((error as AccountTransportAcquireError).code).toBe('scope-mismatch');
   });
 
+  it('refuses a pinned acquire that omits the owner scope of a scoped account (T12 omitted)', async () => {
+    const service = new LocalAccountTransportService(
+      new InMemoryKeyring(), new Map(), { async resolveConfig() { return {}; } },
+    );
+    service.registerAccount(museAccount('acct_scoped', 100));
+
+    const error = await service.acquire({
+      accountId: 'acct_scoped',
+      targetProviderId: 'muse', transportProviderId: 'muse-code',
+      modelId: 'muse-spark-1.3',
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(AccountTransportAcquireError);
+    expect((error as AccountTransportAcquireError).code).toBe('scope-mismatch');
+  });
+
+  it('refuses a pinned acquire that omits the owner scope against a legacy unscoped account (T12 omitted legacy)', async () => {
+    const service = new LocalAccountTransportService(
+      new InMemoryKeyring(), new Map(), { async resolveConfig() { return {}; } },
+    );
+    // Registered before owner scopes existed: no ownerScopeRef at all. Two
+    // absent scopes must not count as a match for a pinned acquire.
+    const { ownerScopeRef: _dropped, ...legacy } = museAccount('acct_legacy', 100);
+    service.registerAccount(legacy as never);
+
+    const error = await service.acquire({
+      accountId: 'acct_legacy',
+      targetProviderId: 'muse', transportProviderId: 'muse-code',
+      modelId: 'muse-spark-1.3',
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(AccountTransportAcquireError);
+    expect((error as AccountTransportAcquireError).code).toBe('scope-mismatch');
+  });
+
   it('retains priority across a token refresh and a restore (T07, T08)', async () => {
     const keyring = new InMemoryKeyring();
     const refresh = vi.fn(async (input: { accountId: string }) => ({
