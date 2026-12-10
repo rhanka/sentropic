@@ -349,15 +349,25 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (!read.ok) return read.response;
     const enrolmentRef = stringField(read.body, 'enrolmentRef');
     const instanceId = typeof read.body.instanceId === 'string' ? read.body.instanceId : undefined;
+    // Clauses 13-16: the body names the capacity acted in; the
+    // authority verifies it from tenant membership and workspace
+    // ownership, so a claimed role alone grants nothing.
+    const rawRole = read.body.actorRole;
+    const actorRole = rawRole === 'tenant-admin' || rawRole === 'org-admin' || rawRole === 'workspace-admin'
+      ? rawRole
+      : undefined;
+    const actorWorkspaceId = typeof read.body.actorWorkspaceId === 'string'
+      ? read.body.actorWorkspaceId
+      : undefined;
     if (instanceId !== undefined) {
       const result = await authority.revokeInstance({
-        enrolmentRef, instanceId, actorUserId: session.session.userId,
+        enrolmentRef, instanceId, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
       });
       if (!result.ok) return jsonError(statusForCode(result.code), result.code);
       return c.json(result.value, 200);
     }
     const result = await authority.revokeRecord({
-      enrolmentRef, actorUserId: session.session.userId,
+      enrolmentRef, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json({ revoked: true, enrolmentRef }, 200);
