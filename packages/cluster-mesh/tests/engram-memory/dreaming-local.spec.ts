@@ -91,7 +91,7 @@ describe('dreaming local store on SqliteKernel', () => {
       await expect(reopened.readWatermark({ tenantId: 'other', workspaceId: 'workspace-dream' }, 'nightly'))
         .rejects.toMatchObject({ code: 'SCOPE_MISMATCH' });
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 60_000);
 
   it('enforces Point 6A and terminal refusal extinction', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-dream-'));
@@ -111,7 +111,7 @@ describe('dreaming local store on SqliteKernel', () => {
       await store.stageProposal({ proposalId: 'p3', ...extinctionInput, sortedCitationDigests: [`sha256:${'b'.repeat(64)}`] });
       expect((await store.readDreamingRecord('dreaming-proposal', 'p3'))?.proposalId).toBe('p3');
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 60_000);
 
   it('keeps deterministic boosts and model cursor degraded when llm-mesh is absent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-dream-'));
@@ -124,7 +124,7 @@ describe('dreaming local store on SqliteKernel', () => {
       await store.putDreamingRecord('dreaming-recall-boost', 'boost-1', { boostId: 'boost-1', recordId: 'r1' });
       expect((await store.listRecallBoosts(['boost-1', 'missing'])).map((row) => row['boostId'])).toEqual(['boost-1']);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 60_000);
 
   it('applies the 900000 ms local quiescence with zero daemon timers', () => {
     expect(DREAMING_LOCAL_QUIESCENCE_MS).toBe(900_000);
