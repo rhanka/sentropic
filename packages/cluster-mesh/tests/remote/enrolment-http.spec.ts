@@ -14,7 +14,6 @@ import {
   enrolNode,
   makeAuthority,
   makeKey,
-  makeProof,
   mintProof,
   type AuthorityFixture,
   type TestKey,
@@ -149,7 +148,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
         ceremonyRef: openedBody.ceremonyRef,
         code: openedBody.code,
-        proof: await mintProof(fixture, { targetId: openedBody.ceremonyRef }),
+        proofJti: (await mintProof(fixture, { targetId: openedBody.ceremonyRef })).jti,
       }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(approved.status).toBe(200);
       expect(approved.headers.get('set-cookie')).toBeNull();
@@ -230,11 +229,11 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       });
       fixture.clock.advanceMs(1000);
       const unauthenticated = await postJson(app, '/enrolment/v1/step-up/confirm', {
-        enrolmentRef: record.enrolmentRef, proof,
+        enrolmentRef: record.enrolmentRef, proofJti: proof.jti,
       }, { origin: ORIGIN });
       expect(unauthenticated.status).toBe(401);
       const confirmed = await postJson(app, '/enrolment/v1/step-up/confirm', {
-        enrolmentRef: record.enrolmentRef, proof, heldAction: 'sessions.operate',
+        enrolmentRef: record.enrolmentRef, proofJti: proof.jti, heldAction: 'sessions.operate',
       }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(confirmed.status).toBe(200);
       const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
@@ -287,6 +286,30 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
     }
   });
 
+  it('ignores proof objects in the body and accepts only a minted proofJti', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture.authority);
+      const key = makeKey();
+      const opened = await postJson(app, '/enrolment/v1/ceremony/open', signedOpenBody(fixture, key, 'node-jti'));
+      const openedBody = await opened.json() as { ceremonyRef: string; code: string };
+      const headers = { origin: ORIGIN, cookie: '__Host-remote_session=ok' };
+      const minted = await mintProof(fixture, { targetId: openedBody.ceremonyRef });
+      // Even a verbatim copy of the minted proof in the body is not read.
+      const forged = await postJson(app, '/enrolment/v1/ceremony/approve', {
+        ceremonyRef: openedBody.ceremonyRef, code: openedBody.code, proof: minted,
+      }, headers);
+      expect(forged.status).toBe(401);
+      expect((await forged.json()).code).toBe('step-up-required');
+      const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
+        ceremonyRef: openedBody.ceremonyRef, code: openedBody.code, proofJti: minted.jti,
+      }, headers);
+      expect(approved.status).toBe(200);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('fences approval when the audit writer fails and persists nothing', async () => {
     const failingAudit = {
       async append(): Promise<void> {
@@ -303,7 +326,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
         ceremonyRef: openedBody.ceremonyRef,
         code: openedBody.code,
-        proof: await mintProof(fixture, { targetId: openedBody.ceremonyRef }),
+        proofJti: (await mintProof(fixture, { targetId: openedBody.ceremonyRef })).jti,
       }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(approved.status).toBe(503);
       expect((await approved.json()).code).toBe('audit-unavailable');

@@ -6,7 +6,7 @@
 // the app root as the single enabled `/apps` namespace module at `/`.
 import { Hono } from 'hono';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
-import type { CeremonyOpenInput, EnrolmentAuthority, StepUpProof } from './authority.js';
+import type { CeremonyOpenInput, EnrolmentAuthority } from './authority.js';
 
 export interface EnrolmentSiteSession {
   readonly userId: string;
@@ -47,7 +47,7 @@ const statusForCode = (code: string): number => {
   if (code === 'ceremony_busy' || code === 'refresh-rate-limited' || code === 'refresh-busy' || code === 'node-quota-exceeded') return 429;
   if (code === 'ceremony-expired') return 410;
   if (code.endsWith('-not-found') || code === 'unknown-enrolment' || code === 'tenant-not-found') return 404;
-  if (code.includes('bad-signature') || code === 'refresh-nonce-invalid' || code === 'step-up-required') return 401;
+  if (code.includes('bad-signature') || code === 'refresh-nonce-invalid' || code.startsWith('step-up-')) return 401;
   if (code.startsWith('enrolment-') || code.includes('refused') || code.includes('mismatch') || code === 'binding-mismatch') return 403;
   return 400;
 };
@@ -131,6 +131,13 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     return typeof value === 'string' ? value : '';
   };
 
+  // Clause 12 proofs are server-minted records keyed by jti. The body
+  // carries only `proofJti`; a `proof` object in the body is never read.
+  const mintedProofFor = async (body: JsonRecord) => {
+    const proofJti = stringField(body, 'proofJti');
+    return proofJti === '' ? null : authority.mintedStepUpProof(proofJti);
+  };
+
   router.post('/enrolment/v1/ceremony/open', async (c) => {
     if (nonBrowserViolation(c.req.raw)) {
       return jsonError(400, 'non-browser-header-forbidden');
@@ -186,7 +193,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       ceremonyRef: stringField(read.body, 'ceremonyRef'),
       code: stringField(read.body, 'code'),
       session: sessionContext(session.session),
-      proof: (read.body.proof ?? null) as StepUpProof | null,
+      proof: await mintedProofFor(read.body),
     });
     if (!result.ok) {
       return jsonError(statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
@@ -258,7 +265,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     const result = await authority.confirmAnomalyStepUp({
       enrolmentRef: stringField(read.body, 'enrolmentRef'),
       session: sessionContext(session.session),
-      proof: (read.body.proof ?? null) as StepUpProof | null,
+      proof: await mintedProofFor(read.body),
       heldAction: typeof read.body.heldAction === 'string' ? read.body.heldAction : undefined,
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
