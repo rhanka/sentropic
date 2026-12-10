@@ -33,9 +33,10 @@ describe('account failure classification', () => {
     }));
     expect(classified).toMatchObject({
       action: 'terminal',
-      classification: { reason: 'invalid-request', retryable: false, healthScope: 'route' },
+      classification: { reason: 'permission-denied', retryable: false, healthScope: 'route' },
     });
     expect(classified.classification.reason).not.toBe('auth-failed');
+    expect(classified.classification.reason).not.toBe('invalid-request');
   });
 
   it('never rotates on arbitrary quota-like text (T20)', () => {

@@ -68,7 +68,7 @@ describe('priority account executor guards', () => {
   it('terminates on a removal-barrier prepare failure by code, not message (T29 barrier)', async () => {
     const directory = new ScriptedRouteDirectory();
     directory.prepareErrors.set('acct_primary', [
-      new AccountTransportAcquireError('Account acct_primary has been removed', 'account-removed' as never),
+      new AccountTransportAcquireError('Account acct_primary has been removed', 'account-removed'),
     ]);
     const planner = new InMemoryRoutePlanner({ directory });
 
@@ -81,7 +81,7 @@ describe('priority account executor guards', () => {
   it('terminates on an owner-scope prepare failure by code (T29 scope)', async () => {
     const directory = new ScriptedRouteDirectory();
     directory.prepareErrors.set('acct_primary', [
-      new AccountTransportAcquireError('Account belongs to another owner scope', 'scope-mismatch' as never),
+      new AccountTransportAcquireError('Account belongs to another owner scope', 'scope-mismatch'),
     ]);
     const planner = new InMemoryRoutePlanner({ directory });
 
@@ -120,6 +120,57 @@ describe('priority account executor guards', () => {
 
     expect(result.kind).toBe('terminal');
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('advances past an access-unavailable seat instead of terminating (T27 access)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.prepareErrors.set('acct_primary', [
+      new AccountTransportAcquireError(
+        'Seat acct_primary is access-unavailable; awaiting the next imported projection',
+        'access-unavailable',
+      ),
+    ]);
+    const planner = new InMemoryRoutePlanner({ directory });
+
+    const result = await run(planner, await plan(planner));
+
+    expect(result.kind).toBe('served');
+    expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_secondary']);
+  });
+
+  it('refuses active candidates that carry no owner scope (T13 scope required)', async () => {
+    const prepare = vi.fn(async () => { throw new Error('must not prepare'); });
+    const target = {
+      requestedModel: 'gemini-3.5-flash', providerId: 'gemini',
+      modelId: 'gemini-3.5-flash', transportProviderId: 'cloud-code', reason: 'exact' as const,
+    };
+    const result = await executePriorityAccountPlan({
+      active: true, maxAttempts: 8,
+      candidates: [
+        { candidateRef: 'c1', accountRef: 'acct_primary', target },
+        { candidateRef: 'c2', accountRef: 'acct_secondary', target },
+      ],
+      prepare,
+    }, 'req-1', { dispatch: generateDispatch });
+
+    expect(result.kind).toBe('terminal');
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('refuses to execute a stored plan under a foreign subject (T13 planner)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    const planner = new InMemoryRoutePlanner({ directory });
+    const routePlan = await plan(planner);
+    const dispatch = vi.fn(generateDispatch);
+
+    const result = await planner.executePriorityAccountPlan!(
+      { principalRef: 'user-b', ownerScopeRef: 'user-b' },
+      routePlan.planRef, 'req-1', { dispatch },
+    );
+
+    expect(result.kind).toBe('terminal');
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(directory.records).toEqual([]);
   });
 
   it('does not dispatch when cancellation lands right after prepare (T36)', async () => {

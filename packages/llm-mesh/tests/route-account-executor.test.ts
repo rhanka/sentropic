@@ -84,11 +84,11 @@ describe('priority account executor', () => {
 
     expect(result).toMatchObject({
       kind: 'terminal',
-      classification: { reason: 'invalid-request', retryable: false, healthScope: 'route' },
+      classification: { reason: 'permission-denied', retryable: false, healthScope: 'route' },
     });
     expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_primary']);
     expect(directory.records[0]?.outcomes).toEqual([expect.objectContaining({
-      reason: 'invalid-request', healthScope: 'route',
+      reason: 'permission-denied', healthScope: 'route',
     })]);
     expect(terminalCount(directory.records[0]!)).toBe(1);
   });
