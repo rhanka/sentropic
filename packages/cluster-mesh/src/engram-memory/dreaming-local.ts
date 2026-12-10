@@ -5,7 +5,8 @@
 // local behavior; no remote call and no in-memory fallback state.
 import { createHash } from 'node:crypto';
 import type { SqliteKernel } from '../storage/sqlite/index.js';
-import type { RootScopedRuntime, ScopeGrant } from '../storage/root-facade.js';
+import type { RootScopedRuntime } from '../storage/root-facade.js';
+import type { ScopeGrant } from '../storage/authority.js';
 import type { AtomicUnit } from '../storage/atomic.js';
 import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
 import { canonicalizeMemoryJcs, isCanonicalU64, memoryJcs } from './codec.js';
@@ -120,7 +121,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       if (cursor !== undefined && !isCanonicalU64(cursor)) throw new StorageInvalidCommandError('dreaming watermark cursor must be a canonical u64');
     }
     const key = watermarkKey(triggerKind);
-    const row = await bound.transact({}, async (tx) => {
+    let row: DreamingWatermarkRowV1 | undefined;
+    await bound.transact({}, async (tx) => {
       const found = await tx.readAggregate(key);
       const current = found ? decodeValue(found.value) : null;
       const currentDeterministic = String(current?.['deterministic_through_cursor'] ?? '0');
@@ -135,8 +137,9 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
         value: memoryJcs({ deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model }) }] });
       await validateMemoryEffects(unit, resolveMemoryCurrentFromAggregates(async (k) => tx.readAggregate(k)));
       await tx.apply(unit);
-      return { ...scope, triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model };
+      row = { ...scope, triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model };
     });
+    if (!row) throw new StorageInvalidCommandError('dreaming watermark advance produced no row');
     await options.outbox?.appendOutboxSegment({ kind: 'dreaming-watermark', triggerKind,
       deterministicThroughCursor: row.deterministicThroughCursor, modelSynthesisThroughCursor: row.modelSynthesisThroughCursor });
     return row;

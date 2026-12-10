@@ -102,6 +102,7 @@ export const validateDreamingQueryInput = (name: DreamingQueryName, supplied: un
       return { extinctionMarkerDigest: digest };
     }
   }
+  throw new StorageInvalidCommandError(`unknown dreaming query: ${String(name)}`);
 };
 
 /**
