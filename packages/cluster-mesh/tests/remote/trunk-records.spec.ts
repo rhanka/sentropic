@@ -64,7 +64,7 @@ const CORPUS: Record<string, Record<string, unknown>> = {
     endpoint: 'wss://remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     serverTime: ISO,
-    protocolVersions: ['1'],
+    protocolVersions: ['trunk/1'],
   }),
   auth: rec('auth', 0, {
     nonce: NONCE,
@@ -74,7 +74,7 @@ const CORPUS: Record<string, Record<string, unknown>> = {
     serverTime: ISO,
     nodeId: 'node-001',
     enrolmentRef: 'er-001',
-    protocolVersions: ['1'],
+    protocolVersions: ['trunk/1'],
     clientMeta: { clientVersion: 'h2a/0.27.0', platform: 'linux', arch: 'x64' },
     clientTime: ISO,
     sig: SIG_64B,
@@ -344,7 +344,7 @@ describe('trunk record schemas', () => {
     expect(refusedCode({ ...CORPUS.hello, tenantId: 't'.repeat(65) })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS.hello, serverTime: '2025-06-01T12:00:00.1234Z' })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS.hello, protocolVersions: [] })).toBe('trunk_schema_bad_field');
-    expect(refusedCode({ ...CORPUS.hello, protocolVersions: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] })).toBe(
+    expect(refusedCode({ ...CORPUS.hello, protocolVersions: ['trunk/1', 'trunk/2', 'trunk/3', 'trunk/4', 'trunk/5', 'trunk/6', 'trunk/7', 'trunk/8', 'trunk/9'] })).toBe(
       'trunk_schema_bad_field',
     );
     expect(refusedCode({ ...CORPUS.hello, protocolVersions: ['v'.repeat(17)] })).toBe('trunk_schema_bad_field');

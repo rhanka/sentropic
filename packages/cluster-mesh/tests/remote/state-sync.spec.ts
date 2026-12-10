@@ -17,6 +17,7 @@ import {
   buildTrunkReady,
   checkTrunkUpgradeLimits,
   createTrunkLinkVerifier,
+  negotiateTrunkProtocolVersion,
   rawEd25519PublicKey,
   signTrunkAuth,
   trunkEd25519Fingerprint,
@@ -118,7 +119,45 @@ describe('RM-C handshake: clause 17 challenge, signed binding and clause 24 fing
 
     const skewed = authCore(challenge, { clientTime: '2025-06-01T13:00:00.000Z' });
     const result = verifier.verifyAuth(authRecord(skewed, signTrunkAuth(node.privateKey, skewed)));
-    expect(result).toEqual({ ok: true, bindNonce: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) });
+    expect(result).toEqual({
+      ok: true,
+      bindNonce: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/),
+      protocolVersion: 'trunk/1',
+    });
+  });
+
+  it('negotiates the highest common protocol version and refuses an unsupported one', () => {
+    expect(negotiateTrunkProtocolVersion(['trunk/1', 'trunk/2'], ['trunk/2', 'trunk/3'])).toBe('trunk/2');
+    expect(negotiateTrunkProtocolVersion(['trunk/1'], ['trunk/9'])).toBeNull();
+
+    const node = keypair();
+    const verifier = createTrunkLinkVerifier({
+      publicKey: node.publicKey,
+      now: () => new Date(T0),
+      protocolVersions: ['trunk/2'],
+    });
+    const challenge = verifier.issueChallenge({
+      meshId: BINDING.meshId,
+      endpoint: BINDING.endpoint,
+      tenantId: BINDING.tenantId,
+    });
+    expect(challenge.protocolVersions).toEqual(['trunk/2']);
+    const unsupported = authCore(challenge, { protocolVersions: ['trunk/1'] });
+    expect(verifier.verifyAuth(authRecord(unsupported, signTrunkAuth(node.privateKey, unsupported)))).toEqual({
+      ok: false,
+      code: 'auth-unsupported-protocol-version',
+    });
+
+    const challenge2 = verifier.issueChallenge({
+      meshId: BINDING.meshId,
+      endpoint: BINDING.endpoint,
+      tenantId: BINDING.tenantId,
+    });
+    const supported = authCore(challenge2, { protocolVersions: ['trunk/9', 'trunk/2'] });
+    expect(verifier.verifyAuth(authRecord(supported, signTrunkAuth(node.privateKey, supported)))).toMatchObject({
+      ok: true,
+      protocolVersion: 'trunk/2',
+    });
   });
 
   it('refuses a wrong-key signature without lockout and replays to a second tenant or endpoint', () => {
@@ -200,6 +239,7 @@ describe('RM-C handshake: clause 17 challenge, signed binding and clause 24 fing
     expect(verifier.verifyAuth(authRecord(core, sig))).toEqual({
       ok: true,
       bindNonce: expect.any(String),
+      protocolVersion: 'trunk/1',
     });
     // Single-use nonce: replay of the same proof is refused.
     expect(verifier.verifyAuth(authRecord(core, sig))).toEqual({ ok: false, code: 'auth-bad-challenge' });
