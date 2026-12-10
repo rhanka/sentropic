@@ -169,11 +169,14 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       const version = Number(rows[0].value);
       return Number.isInteger(version) && version >= 0 ? version : 0;
     } catch (error) {
-      // Only a missing meta table means a fresh database; every
-      // other failure (connection, permissions) must surface.
+      // Only a missing meta table means a fresh database:
+      // PostgreSQL 42P01 (undefined table) or SQLite "no such
+      // table". Matching the message text instead would also
+      // swallow 3D000 (unknown database) and 42703 (undefined
+      // column), which must surface like every other failure.
       const message = error instanceof Error ? error.message : String(error);
       const code = (error as { code?: unknown } | null)?.code;
-      if (code === '42P01' || message.includes('no such table') || message.includes('does not exist')) {
+      if (code === '42P01' || message.includes('no such table')) {
         return 0;
       }
       throw error;
