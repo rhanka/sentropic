@@ -14,6 +14,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import {
   MOUNTED_NAMESPACE_REGISTRY,
   PRODUCT_CLUSTER_MESH_MOUNTS,
+  ROOT_MOUNT_REMAPS,
   app as productApp,
   mountProductMemoryRoot,
 } from '../../src/app';
@@ -126,20 +127,21 @@ it('/api/v1/memory/v1/* and /memory/v1/* are both projected, and the 38-route re
     )).status, probe).toBe(404);
   }
 
-  // Route coverage (N1): every route the row 21 composition produces sits
-  // under the fenced /v1/ prefix, and MEMORY_PATHS names exactly that set.
-  // A new composition route outside /v1/ (unfenced) or missing from
-  // MEMORY_PATHS (stale registry) fails here instead of shipping open.
-  const innerRouter = createMemoryNamespaceModule({
-    enabled: true, port: productMemoryPort,
-  }).createRouter({ context: runtime.context, receipts: runtime.receiptPort });
-  const innerPaths = innerRouter.routes
-    .filter((route) => route.method !== 'ALL')
-    .map((route) => route.path)
-    .sort();
-  expect(innerPaths).toEqual([...MEMORY_PATHS].sort());
-  for (const path of innerPaths) {
-    expect(path.startsWith('/v1/'), path).toBe(true);
+  // Route coverage (D2): assert on the mounted table, not a test-built copy
+  // of the wrapper wiring. For each prefix, every non-ALL route the product
+  // app actually serves under that prefix must match ${prefix}/v1/... (inside
+  // the fence), and together they must be exactly MEMORY_PATHS. A composition
+  // route added outside /v1/, a route the real productMemoryModule stops
+  // threading, or a stale MEMORY_PATHS registry fails here.
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    const mountedPaths = productApp.routes
+      .filter((route) => route.method !== 'ALL' && route.path.startsWith(`${prefix}/`))
+      .map((route) => route.path.slice(prefix.length))
+      .sort();
+    expect(mountedPaths, prefix).toEqual([...MEMORY_PATHS].sort());
+    for (const path of mountedPaths) {
+      expect(path.startsWith('/v1/'), `${prefix}${path}`).toBe(true);
+    }
   }
 
   // The frozen RC2 receiver table is untouched by the memory projection: both
@@ -217,11 +219,35 @@ it('keeps both mounts symmetric and confines the root plugin blast radius', asyn
   // the root plugin both mount the same module instance at its own namespace
   // through the same mounts map; nothing on the mounts path can add middleware
   // to one mount that the other lacks.
+  // D3: one mounts map is handed to both plugin instances, so it is frozen
+  // at declaration and neither registration (nor any later code) can mutate
+  // it to remap one mount. Both plugins have already registered by import
+  // time, so the map must still equal its declared shape exactly.
+  expect(Object.isFrozen(PRODUCT_CLUSTER_MESH_MOUNTS)).toBe(true);
+  expect(() => {
+    (PRODUCT_CLUSTER_MESH_MOUNTS as unknown as Record<string, string>)['/memory'] = '/';
+  }).toThrow(TypeError);
+  expect({ ...PRODUCT_CLUSTER_MESH_MOUNTS }).toEqual({
+    '/session': '/auth', ...ROOT_MOUNT_REMAPS,
+  });
   expect(PRODUCT_CLUSTER_MESH_MOUNTS).not.toHaveProperty('/memory');
   const registration = MOUNTED_NAMESPACE_REGISTRY.find(
     (entry) => entry.namespace === '/memory',
   );
   expect(registration?.module).toBe(productMemoryModule);
+  // Registry equality stays as the drift alarm beside the mounted-table
+  // coverage above (D2).
+  expect(registration?.authPaths).toEqual(MEMORY_PATHS);
+
+  // D3: the two mounts share handler identity on the fence — the same
+  // requireAuth reference guards /api/v1/memory/v1/* and /memory/v1/*, so
+  // the mounts map contributes no divergent middleware to /memory.
+  const fenceHandlers = PRODUCT_MEMORY_MOUNT_PREFIXES.map((prefix) =>
+    productApp.routes.find(
+      (route) => route.method === 'ALL' && route.path === `${prefix}/v1/*`,
+    )?.handler);
+  expect(fenceHandlers[0]).toBe(requireAuth);
+  expect(fenceHandlers[1]).toBe(fenceHandlers[0]);
 
   // N3 boot path: no non-null session-control dereference remains, so an
   // environment without session control degrades to a 404 projection instead

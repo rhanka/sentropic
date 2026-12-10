@@ -485,10 +485,13 @@ app.route('/.well-known', createOAuthWellKnownProjection({
   compositionRoot: 'product',
   publicPath: '/api/v1/oauth',
 }));
-export const PRODUCT_CLUSTER_MESH_MOUNTS = {
+// One mounts map is handed to both cluster-mesh plugin instances, so it is
+// frozen at declaration: neither registration can mutate it to remap one
+// mount (row 22 r3, D3).
+export const PRODUCT_CLUSTER_MESH_MOUNTS = Object.freeze({
   '/session': '/auth',
   ...ROOT_MOUNT_REMAPS,
-} as const;
+} as const);
 app.route('/api/v1/cluster-mesh/qualification', clusterMeshLiveQualificationRouter);
 // Notify L1: service-authenticated OpsJobFailureV1 ingestion (`POST /api/v1/ops/ingest`).
 app.route('/api/v1/ops', createOpsJobFailuresRouter());
