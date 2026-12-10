@@ -22,6 +22,8 @@ import {
   trunkLabelJcsBytes,
   trunkLabelUtf8Bytes,
 } from '../../src/trunk/labels.js';
+import { buildTrunkCatalogueSnapshot } from '../../src/trunk/catalogue.js';
+import { validateTrunkRecord } from '../../src/trunk/records.js';
 
 const decoder = new TextDecoder();
 
@@ -231,5 +233,36 @@ describe('RM-C codec: trunk binary framing, JCS escapes and label truncation', (
       expect(sanitizeTrunkLabel(sanitized)).toBe(sanitized);
       expect(sanitizeTrunkLabel(value)).toBe(sanitized);
     }
+  });
+
+  it('verifies a legal max-shape catalogue part against schema and byte checks, and refuses the legacy monolith', () => {
+    const maxRow = (i: number) => ({
+      sid: `sess-${String(i).padStart(31, '0')}`,
+      name: 'n'.repeat(64),
+      workspaceLabel: 'w'.repeat(64),
+      cliHost: 'c'.repeat(16),
+      workStatus: 'w'.repeat(16),
+      terminalHost: 't'.repeat(8),
+      startedAt: '2025-06-01T12:00:00.000Z',
+      instanceId: `inst-${String(i).padStart(31, '0')}`,
+      instanceStatus: 'live' as const,
+    });
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1', snapId: 'snap-max', catSeq: 1, s: 0,
+      rows: Array.from({ length: 16 }, (_, i) => maxRow(i)),
+    });
+    if (!built.ok) throw new Error('expected max-shape snapshot to build');
+    const part = built.records[0]!;
+    expect(validateTrunkRecord(part)).toEqual({ ok: true });
+    const bytes = trunkRecordJcsBytes(part);
+    expect(bytes.length).toBeLessThanOrEqual(8192);
+    expect(bytes.length).toBeLessThanOrEqual(16 * 480 + 256);
+    expect(decodeTrunkFrame(encodeTrunkFrame(part))).toEqual(part);
+
+    const legacy = { v: 1, t: 'cat.snapshot', ch: 1, s: 0, nodeId: 'node-1', rows: [] };
+    const decoded = decodeTrunkFrame(encodeTrunkFrame(legacy));
+    expect(validateTrunkRecord(decoded)).toEqual({
+      ok: false, code: 'trunk_schema_unknown_type', field: 't',
+    });
   });
 });
