@@ -11,6 +11,11 @@
   records and the terminal wire records. Versions 0.30.4 and 0.30.5 are
   taken by other rows, so this row ships at 0.30.6.
 
+## 0.30.5
+
+- Session context binding for memory (row 26, SJ-7c): one binding builder
+  for both transports, mandate cases, pinned V-session carrier vector.
+
 ## 0.30.1
 
 - SECURITY: `runtime/h2a-mandate-verifier` now holds the signed bytes on both
