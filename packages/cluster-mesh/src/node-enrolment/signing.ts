@@ -48,6 +48,17 @@ export function decodePublicKey(stored: string): Uint8Array | null {
   return null;
 }
 
+/**
+ * Canonical stored encoding of any accepted public-key form: base64 of
+ * the raw 32-byte key. Every persisted key and every blacklist lookup
+ * uses this form so the SPKI encoding of the same key cannot bypass a
+ * clause 18 revocation. Returns null on an undecodable value.
+ */
+export function canonicalPublicKeyBase64(stored: string): string | null {
+  const raw = decodePublicKey(stored);
+  return raw === null ? null : Buffer.from(raw).toString('base64');
+}
+
 export function publicKeyObject(raw: Uint8Array): KeyObject {
   return createPublicKey({
     key: Buffer.concat([SPKI_ED25519_PREFIX, Buffer.from(raw)]),

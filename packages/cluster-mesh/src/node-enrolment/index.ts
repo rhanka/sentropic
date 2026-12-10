@@ -105,6 +105,7 @@ export {
   type VerifiedObservation,
 } from './anomaly.js';
 export {
+  canonicalPublicKeyBase64,
   decodePublicKey,
   effectiveHardExpiresAt,
   isBoundedClientMeta,

@@ -34,9 +34,11 @@ import {
   type StepUpJtiResult,
   type UserGrantInput,
 } from './store-contract.js';
+import { canonicalPublicKeyBase64, decodePublicKey } from './signing.js';
 import {
   ENROLMENT_MAX_INSTANCES_PER_RECORD,
   PROPAGATION_MAX_GRANT_TUPLES,
+  enrolmentFingerprint,
   isoAddDays,
   type ClientMetaTuple,
   type EnrolmentRecord,
@@ -65,6 +67,12 @@ const flag = (value: unknown): boolean => value === 1 || value === '1' || value 
 
 const oneHourBefore = (iso: string): string =>
   new Date(Date.parse(iso) - 3_600_000).toISOString();
+
+// Clause 18 keys rest only in canonical raw-32 base64 form; an
+// undecodable value (never produced by the authority) is kept verbatim
+// so direct store fixtures stay readable.
+const canonicalKey = (value: string): string =>
+  canonicalPublicKeyBase64(value) ?? value;
 
 /**
  * WET-2.2 clause 8 enrolment store over a dialect-neutral SQL adapter.
@@ -193,7 +201,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
             record.tenantId,
             record.userId,
             record.nodeId,
-            record.publicKey,
+            canonicalKey(record.publicKey),
             record.fingerprint,
             record.deviceName,
             jsonText(record.usages),
@@ -248,7 +256,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
         params.push(
           record.enrolmentRef,
           instance.instanceId,
-          instance.instancePublicKey,
+          canonicalKey(instance.instancePublicKey),
           instance.instanceFingerprint,
           'live',
           instance.boundAt,
@@ -383,7 +391,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
         [
           enrolmentRef,
           instance.instanceId,
-          instance.instancePublicKey,
+          canonicalKey(instance.instancePublicKey),
           instance.instanceFingerprint,
           'live',
           instance.boundAt,
@@ -732,15 +740,19 @@ class EnrolmentStoreImpl implements EnrolmentStore {
          public_key, fingerprint, revoked_at, reason
        ) VALUES (?,?,?,?)
        ON CONFLICT(public_key) DO NOTHING`,
-      [input.publicKey, input.fingerprint, input.revokedAt, input.reason],
+      [canonicalKey(input.publicKey), input.fingerprint, input.revokedAt, input.reason],
     );
   }
 
   async isPublicKeyBlacklisted(publicKey: string): Promise<boolean> {
+    // Canonical key match, with the clause 24 fingerprint as fallback so
+    // rows written before canonicalisation (either encoding) still hit.
+    const raw = decodePublicKey(publicKey);
+    const fingerprint = raw === null ? null : enrolmentFingerprint(raw);
     const rows = await this.all(
       `SELECT 1 AS found FROM ${this.table('revoked_public_keys')}
-       WHERE public_key = ?`,
-      [publicKey],
+       WHERE public_key = ? OR fingerprint = ?`,
+      [canonicalKey(publicKey), fingerprint],
     );
     return rows.length > 0;
   }
@@ -1075,7 +1087,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           record.ceremonyRef, record.meshId, record.endpoint, record.tenantId,
-          record.userId, record.nodeId, record.publicKey, record.fingerprint,
+          record.userId, record.nodeId, canonicalKey(record.publicKey), record.fingerprint,
           record.deviceName, jsonText(record.clientMeta),
           jsonText(record.requestedUsages), record.workspaceScope,
           jsonText(record.instances), record.codeHash, record.createdAt,
@@ -1252,7 +1264,7 @@ class EnrolmentStoreImpl implements EnrolmentStore {
            public_key, fingerprint, revoked_at, reason
          ) VALUES (?,?,?,?)
          ON CONFLICT(public_key) DO NOTHING`,
-        [String(rows[0].public_key), String(rows[0].fingerprint), revokedAt, blacklistReason],
+        [canonicalKey(String(rows[0].public_key)), String(rows[0].fingerprint), revokedAt, blacklistReason],
       );
     }
     await tx.run(
