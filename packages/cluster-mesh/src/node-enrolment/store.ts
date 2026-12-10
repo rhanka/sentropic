@@ -1443,6 +1443,15 @@ class EnrolmentStoreImpl implements EnrolmentStore {
     return rows.length === 0 ? null : String(rows[0].role);
   }
 
+  async findWorkspaceOwner(meshId: string, tenantId: string, workspaceId: string): Promise<string | null> {
+    const rows = await this.all(
+      `SELECT user_id FROM ${this.table('workspaces')}
+       WHERE mesh_id = ? AND tenant_id = ? AND workspace_id = ?`,
+      [meshId, tenantId, workspaceId],
+    );
+    return rows.length === 0 ? null : String(rows[0].user_id);
+  }
+
   async readTenantPolicy(meshId: string, tenantId: string): Promise<TenantPolicy | null> {
     const rows = await this.all(
       `SELECT usages_enabled, max_nodes_per_user FROM ${this.table('tenant_policies')}

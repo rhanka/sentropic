@@ -1910,15 +1910,29 @@ export class EnrolmentAuthority {
     if (input.actorTenantId !== undefined && input.actorTenantId !== record.tenantId) {
       return { ok: false, code: 'revoke-not-authorized' };
     }
-    if (input.actorRole === 'tenant-admin' || input.actorRole === 'org-admin') {
+    // Roles and scope resolve from the membership store only; the
+    // recorded `revokedBy` is always the verified role.
+    if (input.actorRole === 'tenant-admin') {
       const role = await this.store.findTenantMemberRole(record.meshId, record.tenantId, input.actorUserId);
-      if (role !== 'tenant-admin' && role !== 'org-admin') {
+      if (role !== 'tenant-admin') {
         return { ok: false, code: 'revoke-not-authorized' };
       }
-      return { ok: true, value: { revokedBy: input.actorRole } };
+      return { ok: true, value: { revokedBy: 'tenant-admin' } };
+    }
+    if (input.actorRole === 'org-admin') {
+      // Clause 16 day 1: organisations are schema-only, so no
+      // organisation scope can be verified and no org revoke runs.
+      return { ok: false, code: 'revoke-not-authorized' };
     }
     if (input.actorRole === 'workspace-admin') {
       if (input.actorWorkspaceId === undefined || input.actorWorkspaceId !== record.workspaceScope) {
+        return { ok: false, code: 'revoke-not-authorized' };
+      }
+      const workspaceId = record.workspaceScope === 'personal'
+        ? `personal:${record.userId}`
+        : record.workspaceScope;
+      const owner = await this.store.findWorkspaceOwner(record.meshId, record.tenantId, workspaceId);
+      if (owner === null || owner !== input.actorUserId) {
         return { ok: false, code: 'revoke-not-authorized' };
       }
       return { ok: true, value: { revokedBy: 'workspace-admin' } };
