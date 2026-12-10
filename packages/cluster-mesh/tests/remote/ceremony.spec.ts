@@ -12,6 +12,7 @@ import {
   makeAuthority,
   makeKey,
   makeProof,
+  mintProof,
   openCeremony,
   pollCeremony,
 } from './enrolment-testkit.js';
@@ -166,7 +167,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       expect(await approveWith(makeProof(fixture, {
         targetId: opened.ceremonyRef, amr: ['hwk', 'user'],
       }))).toEqual({ ok: false, code: 'step-up-assurance-refused' });
-      const good = makeProof(fixture, { targetId: opened.ceremonyRef });
+      const good = await mintProof(fixture, { targetId: opened.ceremonyRef });
       const approved = await approveWith(good);
       expect(approved.ok).toBe(true);
       // The same jti cannot approve a second ceremony.
@@ -203,7 +204,7 @@ describe('RM-E ceremony (Suite 8)', () => {
           ceremonyRef: opened.ceremonyRef,
           code: opened.code,
           session: SESSION,
-          proof: makeProof(fixture, { targetId: opened.ceremonyRef, authTime, stepUpIssuedAt: issuedAt }),
+          proof: await mintProof(fixture, { targetId: opened.ceremonyRef, authTime, stepUpIssuedAt: issuedAt }),
         });
       };
       // auth_time 4 s before issuance: inside the floor(issued)-5 window.
@@ -229,7 +230,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       const opened = await openCeremony(remoteFixture, { key, usages: ['artifacts.publish'] });
       const refused = await remoteFixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
-        proof: makeProof(remoteFixture, { targetId: opened.ceremonyRef }),
+        proof: await mintProof(remoteFixture, { targetId: opened.ceremonyRef }),
       });
       expect(refused).toEqual({ ok: false, code: 'usage-client-mismatch' });
     } finally {
@@ -241,7 +242,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       const opened = await openCeremony(pagesFixture, { key, usages: ['sessions.operate'] });
       const refused = await pagesFixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
-        proof: makeProof(pagesFixture, { targetId: opened.ceremonyRef }),
+        proof: await mintProof(pagesFixture, { targetId: opened.ceremonyRef }),
       });
       expect(refused).toEqual({ ok: false, code: 'usage-client-mismatch' });
       const pagesKey = makeKey();
@@ -360,7 +361,7 @@ const enrolNodeInner = async (
 ) => {
   const approved = await fixture.authority.approveCeremony({
     ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
-    proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
+    proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
   });
   if (!approved.ok) {
     throw new Error(`approve refused: ${approved.code}`);
