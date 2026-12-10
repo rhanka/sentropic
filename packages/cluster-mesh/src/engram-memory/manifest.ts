@@ -285,3 +285,66 @@ export const checkMemoryMetamodelContractDigest = (
 };
 
 checkMemoryMetamodelContractDigest();
+
+// Dreaming declarations under memory-binding-v2 (lot 3-S1a, spec section
+// 1.4): record kinds, aggregate kinds and query names for dormant dreaming.
+// Additive only: v1 and metamodel bytes stay frozen; own pinned digest.
+export const MEMORY_DREAMING_CONTRACT_DIGEST =
+  'sha256:361258b935ec65f92ce3f7e554b1e64ca0b8331979235bfdcac7e9c8fd8d92d5' as const;
+
+export const MEMORY_DREAMING_RECORD_KINDS = Object.freeze({
+  'dreaming-pass-receipt-v1': 'dreaming-pass-receipt',
+  'dreaming-recall-boost-v1': 'dreaming-recall-boost',
+  'dreaming-shadow-draft-v1': 'dreaming-shadow-draft',
+  'dreaming-proposal-v1': 'dreaming-proposal',
+  'dreaming-refusal-extinction-v1': 'dreaming-refusal-extinction',
+});
+
+export const MEMORY_DREAMING_AGGREGATE_KINDS = Object.freeze({
+  'dreaming-watermark-v1': 'dreaming-watermark',
+  'dreaming-shadow-gate-v1': 'dreaming-shadow-gate-state',
+});
+
+export const MEMORY_DREAMING_QUERY_NAMES = Object.freeze([
+  'dreaming.readWatermark',
+  'dreaming.readShadowGateState',
+  'dreaming.listRecallBoosts',
+  'dreaming.listProposals',
+  'dreaming.findRefusalExtinction',
+]);
+
+export const MEMORY_DREAMING_TRIGGER_KINDS = Object.freeze([
+  'nightly', 'mid-day', 'context-saturation', 'weekly', 'monthly',
+  'cross-repository', 'late-sync-amendment',
+]);
+
+export const MEMORY_DREAMING_KEY_FORMATS: readonly string[] = Object.freeze([
+  '["dreaming-pass-receipt-v1","<pass_idempotency_key>"]',
+  '["dreaming-recall-boost-v1","<boost_id>"]',
+  '["dreaming-shadow-draft-v1","<draft_id>"]',
+  '["dreaming-proposal-v1","<proposal_id>"]',
+  '["dreaming-refusal-extinction-v1","<extinction_marker_digest>"]',
+  '["dreaming-watermark-v1","<trigger_kind>"]',
+  '["dreaming-shadow-gate-v1","<lineage>","<target_domain>","<cohort_key>"]',
+]);
+
+/** The dreaming manifest covered by the dreaming contract digest. */
+export const memoryDreamingContractManifest = (): Record<string, unknown> => ({
+  contractVersion: MEMORY_METAMODEL_CONTRACT_VERSION,
+  recordKinds: { ...MEMORY_DREAMING_RECORD_KINDS },
+  aggregateKinds: { ...MEMORY_DREAMING_AGGREGATE_KINDS },
+  queryNames: [...MEMORY_DREAMING_QUERY_NAMES],
+  triggerKinds: [...MEMORY_DREAMING_TRIGGER_KINDS],
+  keyFormats: [...MEMORY_DREAMING_KEY_FORMATS],
+});
+
+export const checkMemoryDreamingContractDigest = (
+  manifest: Record<string, unknown> = memoryDreamingContractManifest(),
+): void => {
+  const recomputed = descriptorDigest(manifest);
+  if (recomputed !== MEMORY_DREAMING_CONTRACT_DIGEST) {
+    throw new Error(`Memory dreaming contract digest mismatch: expected ${MEMORY_DREAMING_CONTRACT_DIGEST}, computed ${recomputed}`);
+  }
+};
+
+checkMemoryDreamingContractDigest();
