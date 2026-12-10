@@ -63,7 +63,14 @@ export interface DreamingLocalStore {
     state: { readonly lineage: string; readonly targetDomain: string; readonly cohortKey: string; readonly gateState: DreamingGateStateV1 }): Promise<DreamingShadowGateStateV1>;
   putDreamingRecord(kind: DreamingRecordKindV1, id: string, value: Record<string, unknown>): Promise<void>;
   readDreamingRecord(kind: DreamingRecordKindV1, id: string): Promise<Record<string, unknown> | null>;
+  listRecallBoosts(ids: readonly string[]): Promise<readonly Record<string, unknown>[]>;
+  recordRefusalExtinction(input: DreamingExtinctionInputV1): Promise<string>;
+  findRefusalExtinction(extinctionMarkerDigest: string): Promise<Record<string, unknown> | null>;
+  stageProposal(proposal: DreamingStageProposalV1): Promise<void>;
 }
+export type DreamingStageProposalV1 = DreamingExtinctionInputV1 & {
+  readonly proposalId: string; readonly trackControlled?: boolean; readonly [field: string]: unknown;
+};
 export interface DreamingLocalStoreOptions {
   readonly kernel: SqliteKernel; readonly grant: ScopeGrant<unknown>;
   readonly llm?: DreamingLlmPortV1; readonly outbox?: DreamingScopeOutboxPortV1;
@@ -112,17 +119,27 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     for (const cursor of [cursors.deterministicThroughCursor, cursors.modelSynthesisThroughCursor]) {
       if (cursor !== undefined && !isCanonicalU64(cursor)) throw new StorageInvalidCommandError('dreaming watermark cursor must be a canonical u64');
     }
-    const current = await readWatermark(scope, triggerKind);
-    const deterministic = cursors.deterministicThroughCursor ?? current?.deterministicThroughCursor ?? '0';
-    const model = options.llm?.modelSynthesisAvailable
-      ? cursors.modelSynthesisThroughCursor ?? current?.modelSynthesisThroughCursor ?? '0' : current?.modelSynthesisThroughCursor ?? '0';
-    if (BigInt(deterministic) < BigInt(current?.deterministicThroughCursor ?? '0')
-      || BigInt(model) < BigInt(current?.modelSynthesisThroughCursor ?? '0')) {
-      throw new StorageInvalidCommandError('dreaming watermark cursor must not regress');
-    }
-    await writeAggregate(watermarkKey(triggerKind), { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model });
-    await options.outbox?.appendOutboxSegment({ kind: 'dreaming-watermark', triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model });
-    return { ...scope, triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model };
+    const key = watermarkKey(triggerKind);
+    const row = await bound.transact({}, async (tx) => {
+      const found = await tx.readAggregate(key);
+      const current = found ? decodeValue(found.value) : null;
+      const currentDeterministic = String(current?.['deterministic_through_cursor'] ?? '0');
+      const currentModel = String(current?.['model_synthesis_through_cursor'] ?? '0');
+      const deterministic = cursors.deterministicThroughCursor ?? currentDeterministic;
+      const model = options.llm?.modelSynthesisAvailable
+        ? cursors.modelSynthesisThroughCursor ?? currentModel : currentModel;
+      if (BigInt(deterministic) < BigInt(currentDeterministic) || BigInt(model) < BigInt(currentModel)) {
+        throw new StorageInvalidCommandError('dreaming watermark cursor must not regress');
+      }
+      const unit = emptyUnit({ updates: [{ key, version: (found?.version ?? 0) + 1,
+        value: memoryJcs({ deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model }) }] });
+      await validateMemoryEffects(unit, resolveMemoryCurrentFromAggregates(async (k) => tx.readAggregate(k)));
+      await tx.apply(unit);
+      return { ...scope, triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model };
+    });
+    await options.outbox?.appendOutboxSegment({ kind: 'dreaming-watermark', triggerKind,
+      deterministicThroughCursor: row.deterministicThroughCursor, modelSynthesisThroughCursor: row.modelSynthesisThroughCursor });
+    return row;
   };
   const gateKey = (lineage: string, targetDomain: string, cohortKey: string): string => {
     const key = JSON.stringify(['dreaming-shadow-gate-v1', lineage, targetDomain, cohortKey]);
@@ -154,8 +171,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const contentHash = sha256Hex(data);
     await bound.transact({}, async (tx) => {
       const existing = await tx.readRecord(key);
-      if (existing) {
-        if (existing.bytes.data === data && existing.contentHash === contentHash) return;
+      if (existing && !(existing.bytes.data === data && existing.contentHash === contentHash)) {
         if (decodeValue(existing.bytes)['trackControlled'] === true) {
           throw new DreamingLocalRefusalError('TRACK_CONTROLLED_IMMUTABLE', 'track-controlled dreaming record is immutable (Point 6A)');
         }
@@ -170,5 +186,37 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const found = await bound.readRecord(recordKey(kind, id));
     return found ? decodeValue(found.bytes) : null;
   };
-  return Object.freeze({ scope, readWatermark, advanceWatermark, readShadowGateState, writeShadowGateState, putDreamingRecord, readDreamingRecord });
+  const listRecallBoosts: DreamingLocalStore['listRecallBoosts'] = async (ids) => {
+    if (!Array.isArray(ids) || ids.length > 2000 || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+      throw new StorageInvalidCommandError('dreaming listRecallBoosts requires bounded string ids');
+    }
+    const rows: Record<string, unknown>[] = [];
+    for (const id of ids) {
+      const found = await bound.readRecord(recordKey('dreaming-recall-boost', id));
+      if (found) rows.push(decodeValue(found.bytes));
+    }
+    return rows;
+  };
+  const findRefusalExtinction: DreamingLocalStore['findRefusalExtinction'] = async (digest) => {
+    if (!DIGEST_RE.test(digest)) throw new StorageInvalidCommandError('extinction marker digest must be a sha256 digest');
+    return readDreamingRecord('dreaming-refusal-extinction', digest);
+  };
+  const recordRefusalExtinction: DreamingLocalStore['recordRefusalExtinction'] = async (input) => {
+    const digest = dreamingExtinctionMarkerDigest(input);
+    await putDreamingRecord('dreaming-refusal-extinction', digest, { extinctionMarkerDigest: digest,
+      targetDomain: input.targetDomain, canonicalSubjectKey: input.canonicalSubjectKey,
+      sortedCitationDigests: [...input.sortedCitationDigests].sort(), trackTemplateVersion: input.trackTemplateVersion });
+    return digest;
+  };
+  const stageProposal: DreamingLocalStore['stageProposal'] = async (proposal) => {
+    const digest = dreamingExtinctionMarkerDigest(proposal);
+    if (await findRefusalExtinction(digest)) {
+      throw new DreamingLocalRefusalError('REFUSED_PROPOSAL_EXTINCT',
+        'proposal matches a terminal Track refusal extinction marker', 409);
+    }
+    await putDreamingRecord('dreaming-proposal', proposal.proposalId, { ...proposal,
+      sortedCitationDigests: [...proposal.sortedCitationDigests].sort() });
+  };
+  return Object.freeze({ scope, readWatermark, advanceWatermark, readShadowGateState, writeShadowGateState,
+    putDreamingRecord, readDreamingRecord, listRecallBoosts, recordRefusalExtinction, findRefusalExtinction, stageProposal });
 };
