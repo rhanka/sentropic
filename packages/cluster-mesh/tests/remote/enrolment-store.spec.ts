@@ -255,11 +255,11 @@ const storeScenarios = (label: string, setup: () => Promise<StoreFixture>, timeo
         expect(profile.knownNetworks.length).toBe(16);
         expect(profile.knownFingerprints.find((entry) => entry.clientFamily === 'h2a/0')?.lastSeenAt).toBe(LATER);
         expect(profile.lastObserved?.observedAt).toBe(LATER);
-        expect(await fixture.store.sweepHabitRetention('2027-03-09T10:05:01.000Z')).toBe(20);
+        expect(await fixture.store.sweepHabitRetention('2027-03-09T10:05:01.000Z')).toBe(21);
         const expired = await fixture.store.readHabitProfile(scope);
         expect(expired.knownNetworks.length).toBe(0);
         expect(expired.knownFingerprints.length).toBe(0);
-        expect(expired.lastObserved).not.toBeNull();
+        expect(expired.lastObserved).toBeNull();
         await fixture.store.wipeHabitProfile(scope);
         expect(await fixture.store.readHabitProfile(scope)).toEqual({ knownNetworks: [], knownFingerprints: [], lastObserved: null });
       } finally {

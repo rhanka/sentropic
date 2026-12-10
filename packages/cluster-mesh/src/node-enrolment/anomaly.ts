@@ -150,10 +150,11 @@ export function ipInCidr(ip: string, cidr: string): boolean {
 /**
  * CIDR-only resolver with zero hop-count fallback: the peer is trusted
  * only when trustedProxyCidrs is non-empty and the peer IP is inside a
- * listed CIDR. The client address is then the first X-Forwarded-For entry
- * when present, else the peer itself (the PROXY-protocol case). Every
- * other shape fails closed to `unavailable` and caller-supplied forwarding
- * headers from an untrusted peer are ignored.
+ * listed CIDR. The client address is the first untrusted entry seen
+ * walking X-Forwarded-For from the right (the end appended by trusted
+ * proxies); the left-hand prefix is client-controlled and never read.
+ * A chain naming no untrusted client fails closed. With no header the
+ * peer itself is the client (the PROXY-protocol case).
  */
 export function resolveTrustedClientIp(
   peerIp: string,
@@ -167,10 +168,18 @@ export function resolveTrustedClientIp(
     return { mode: 'unavailable' };
   }
   if (xffHeader) {
-    const first = xffHeader.split(',')[0]?.trim() ?? '';
-    if (first && isIP(first) !== 0) {
-      return { mode: 'trusted-proxy', ip: first };
+    const entries = xffHeader.split(',').map((entry) => entry.trim()).filter((entry) => entry !== '');
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      if (isIP(entry) === 0) {
+        return { mode: 'unavailable' };
+      }
+      if (trustedProxyCidrs.some((cidr) => ipInCidr(entry, cidr))) {
+        continue;
+      }
+      return { mode: 'trusted-proxy', ip: entry };
     }
+    return { mode: 'unavailable' };
   }
   if (isIP(peerIp) !== 0) {
     return { mode: 'trusted-proxy', ip: peerIp };

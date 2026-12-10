@@ -445,3 +445,62 @@ describe('RM-E review fixes: adapter transaction isolation (MAJOR)', () => {
     expect(result).toEqual({ ok: false, code: 'duplicate-tuple' });
   });
 });
+
+describe('RM-E review fixes: trusted client IP and habit retention (MAJOR)', () => {
+  it('takes the proxy-appended address, never the forged XFF prefix', async () => {
+    const { resolveTrustedClientIp } = await import('../../src/node-enrolment/index.js');
+    // 8.8.8.8 is a client-forged prefix; 203.0.113.5 was appended by
+    // the trusted peer that directly connected to the app.
+    expect(resolveTrustedClientIp('198.51.100.9', '8.8.8.8, 203.0.113.5', ['198.51.100.0/24']))
+      .toEqual({ mode: 'trusted-proxy', ip: '203.0.113.5' });
+    expect(resolveTrustedClientIp(
+      '198.51.100.9', '8.8.8.8, 203.0.113.5, 198.51.100.1', ['198.51.100.0/24'],
+    )).toEqual({ mode: 'trusted-proxy', ip: '203.0.113.5' });
+    // A chain of only trusted proxies names no client: fail closed.
+    expect(resolveTrustedClientIp('198.51.100.9', '198.51.100.7', ['198.51.100.0/24']))
+      .toEqual({ mode: 'unavailable' });
+  });
+
+  it('purges stale lastObserved and unrenewed hard-expired profiles', async () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
+      await store.applySchema();
+      const key = makeKey();
+      const now = '2026-12-09T10:00:00.000Z';
+      await store.insertEnrolment({
+        enrolmentRef: 'er-purge', meshId: 'remote-prod',
+        endpoint: 'wss://remote.sent-tech.ca/trunk/v1', tenantId: 'sentropic',
+        userId: USER_ID, nodeId: 'node-purge', publicKey: key.publicKey,
+        fingerprint: 'AAAA-BBBB-CCCC-DDDD', deviceName: 'purge',
+        usages: ['sessions.observe'], workspaceScope: 'personal',
+        approval: { client: 'remote', acr: 'passkey-fresh', amr: ['hwk'], authTime: now, jti: 'jti-purge' },
+        approvedAt: now, hardExpiresAt: '2027-03-09T10:00:00.000Z', lastRefreshedAt: now,
+        refreshExpiresAt: '2026-12-23T10:00:00.000Z', linkAuthExpiresAt: '2026-12-10T10:00:00.000Z',
+        status: 'hard-expired', stepUpRequired: false, instances: [],
+      });
+      const scope = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-purge' };
+      await store.insertKnownNetwork(scope, {
+        asn: 'AS64500', country: 'CA', firstSeenAt: now, lastSeenAt: now,
+      });
+      await store.recordLastObserved(scope, {
+        observedAt: now, asn: 'AS64500', country: 'CA', clientMeta: CLIENT_META,
+      });
+      // 31 days after hard expiry with no renewal: profile is purged.
+      await store.sweepHabitRetention('2027-04-09T10:00:00.000Z');
+      expect(await store.readHabitProfile(scope))
+        .toEqual({ knownNetworks: [], knownFingerprints: [], lastObserved: null });
+      // A live record keeps fresh entries; only stale rows expire.
+      const liveScope = { ...scope, enrolmentRef: 'er-live' };
+      await store.recordLastObserved(liveScope, {
+        observedAt: '2027-04-09T10:00:00.000Z', asn: 'AS64500', country: 'CA', clientMeta: CLIENT_META,
+      });
+      await store.sweepHabitRetention('2027-04-10T10:00:00.000Z');
+      expect((await store.readHabitProfile(liveScope)).lastObserved).not.toBeNull();
+      await store.sweepHabitRetention('2027-12-31T10:00:00.000Z');
+      expect((await store.readHabitProfile(liveScope)).lastObserved).toBeNull();
+    } finally {
+      database.close();
+    }
+  });
+});

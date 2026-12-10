@@ -805,7 +805,37 @@ class EnrolmentStoreImpl implements EnrolmentStore {
       `DELETE FROM ${this.table('habit_fingerprints')} WHERE last_seen_at < ?`,
       [cutoff],
     );
-    return networks.changes + fingerprints.changes;
+    // Coarse location in lastObserved rests under the same retention.
+    const observed = await this.run(
+      `DELETE FROM ${this.table('habit_last_observed')} WHERE observed_at < ?`,
+      [cutoff],
+    );
+    // Clause 27: purge the whole profile 30 days after an unrenewed
+    // hard expiry, snapshot included.
+    const purgeBefore = isoAddDays(nowIso, -30);
+    const expiredRefs = `SELECT enrolment_ref FROM ${this.table('enrolments')}
+       WHERE status = 'hard-expired' AND hard_expires_at <= ?`;
+    const purgedNetworks = await this.run(
+      `DELETE FROM ${this.table('habit_networks')} WHERE enrolment_ref IN (${expiredRefs})`,
+      [purgeBefore],
+    );
+    const purgedFingerprints = await this.run(
+      `DELETE FROM ${this.table('habit_fingerprints')} WHERE enrolment_ref IN (${expiredRefs})`,
+      [purgeBefore],
+    );
+    const purgedObserved = await this.run(
+      `DELETE FROM ${this.table('habit_last_observed')} WHERE enrolment_ref IN (${expiredRefs})`,
+      [purgeBefore],
+    );
+    await this.run(
+      `UPDATE ${this.table('enrolments')}
+       SET step_up_required = 0, step_up_challenge_id = NULL,
+           step_up_set_at = NULL, step_up_snapshot = NULL
+       WHERE status = 'hard-expired' AND hard_expires_at <= ?`,
+      [purgeBefore],
+    );
+    return networks.changes + fingerprints.changes + observed.changes
+      + purgedNetworks.changes + purgedFingerprints.changes + purgedObserved.changes;
   }
 
   // -- revoked public keys (clause 18) -----------------------------------------
