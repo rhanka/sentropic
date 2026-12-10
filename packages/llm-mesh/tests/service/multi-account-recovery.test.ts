@@ -122,7 +122,7 @@ describe('same-account recovery port', () => {
     void keyringHolder;
   });
 
-  it('fails closed when the credential is superseded during reacquisition (T31 revision)', async () => {
+  it('attests the credential reacquisition actually acquired after its own refresh (T31 revision)', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-10T00:00:00.000Z'));
     try {
@@ -137,8 +137,9 @@ describe('same-account recovery port', () => {
           : { ...refreshed(input.accountId), accessToken: 'second-refresh' };
       });
       // Once the recovery refresh lands, time passes its short expiry, so
-      // reacquisition refreshes again: the credential acquired no longer
-      // matches the revision the recovery refresh produced.
+      // reacquisition legitimately refreshes again. The attested revision
+      // is the post-acquire snapshot (the credential actually acquired),
+      // so the replay serves on it instead of being dropped as superseded.
       const originalGet = keyring.getSecret.bind(keyring);
       let jumped = false;
       keyring.getSecret = async (key: string) => {
@@ -151,10 +152,12 @@ describe('same-account recovery port', () => {
       };
       register({ auth_type: 'device-flow' });
 
-      const error = await recover(directory).catch((cause: unknown) => cause);
-      expect(accountRecoveryKindOf(error)).toBe('transient');
+      const attempt = await recover(directory);
       expect(refresh).toHaveBeenCalledTimes(2);
-      expect(seenTokens).toEqual([]);
+      const eligible = await directory.listEligible(subject);
+      expect(attempt.revision).toBe(eligible[0]?.revision);
+      await attempt.generate({ messages: [{ role: 'user', content: 'hi' }] });
+      expect(seenTokens).toEqual(['second-refresh']);
     } finally {
       vi.useRealTimers();
     }
