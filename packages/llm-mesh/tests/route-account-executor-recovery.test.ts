@@ -81,6 +81,38 @@ describe('priority executor same-account recovery', () => {
     directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
   });
 
+  it('refuses a recovery replay when the port attests no revision (T31 revision required)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.omitRecoverRevisionFor.add('acct_primary');
+    directory.generateBehaviors.set('acct_primary', [unauthorized]);
+
+    const result = await run(directory);
+
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_secondary' });
+    expect(directory.records.map((r) => [r.accountRef, r.source])).toEqual([
+      ['acct_primary', 'prepare'], ['acct_primary', 'recover'], ['acct_secondary', 'prepare'],
+    ]);
+    expect(directory.records[1]?.cancelled).toBe(1);
+    expect(directory.records[1]?.completed).toBe(0);
+    directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
+  });
+
+  it('releases the failed acquisition before reacquiring the same account (T39 recovery)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.refuseConcurrentAcquisition = true;
+    directory.generateBehaviors.set('acct_primary', [
+      unauthorized, async () => successResponse('recovered-primary'),
+    ]);
+
+    const result = await run(directory);
+
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_primary' });
+    expect(directory.records[0]?.deferred).toBe(true);
+    expect(directory.records[0]?.cancelled).toBe(1);
+    expect(directory.records[0]?.outcomes).toEqual([]);
+    directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
+  });
+
   it('advances after a transient refresh deferral without quarantine (T25)', async () => {
     const directory = new ScriptedRouteDirectory();
     directory.generateBehaviors.set('acct_primary', [unauthorized]);
