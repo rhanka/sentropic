@@ -199,6 +199,26 @@ describe('priority executor same-account recovery', () => {
     ]);
   });
 
+  it('records the auth failure and skips recovery when the deferred release rejects (T39 release)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.releaseForRecoveryErrorsFor.add('acct_primary');
+    directory.generateBehaviors.set('acct_primary', [
+      unauthorized, async () => successResponse('recovered-primary'),
+    ]);
+
+    const result = await run(directory);
+
+    // The failed acquisition was never released, so recovery must not run
+    // against it (two live acquisitions); the auth failure is recorded
+    // deterministically instead of being swallowed, and failover advances.
+    expect(result).toMatchObject({ kind: 'served', accountId: 'acct_secondary' });
+    expect(directory.recoverCalls).toEqual([]);
+    expect(directory.records[0]?.outcomes).toEqual([expect.objectContaining({
+      reason: 'auth-failed', healthScope: 'account',
+    })]);
+    directory.records.forEach((record) => expect(terminalCount(record)).toBe(1));
+  });
+
   it('records auth-failed and advances when no recovery capability exists', async () => {
     const directory = new ScriptedRouteDirectory();
     (directory as { recoverSameAccountAttempt?: unknown }).recoverSameAccountAttempt = undefined;

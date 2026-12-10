@@ -133,14 +133,17 @@ export const prepareStoredRouteAttempt = async (input: {
     },
     releaseForRecovery: async () => {
       if (terminal) return { recordOutcome: async () => {}, discard: async () => {} };
-      terminal = true;
       // Release the live acquisition before same-account reacquisition;
       // a directory without the deferred hook keeps only the planner
       // outcome below (its own deferred outcome is already released).
+      // Terminal latches only once the release actually happened: a
+      // rejected release leaves the attempt finalizable so the caller
+      // can still record the outcome deterministically.
       const deferredAttempt = attempt.releaseForRecovery
         ? await attempt.releaseForRecovery()
         : undefined;
       if (!deferredAttempt) await attempt.releaseCancelled();
+      terminal = true;
       let settled = false;
       return {
         recordOutcome: async (classification, usage) => {

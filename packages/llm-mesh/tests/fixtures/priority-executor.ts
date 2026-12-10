@@ -66,6 +66,7 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
   readonly staleRecoverRevisionFor = new Set<string>();
   readonly omitRecoverRevisionFor = new Set<string>();
   readonly sensitiveFor = new Set<string>();
+  readonly releaseForRecoveryErrorsFor = new Set<string>();
   /** Model a directory enforcing one live acquisition per account. */
   refuseConcurrentAcquisition = false;
   readonly recoverCalls: string[] = [];
@@ -121,6 +122,9 @@ export class ScriptedRouteDirectory implements AccountDirectoryPort {
     }
     Object.assign(attempt, {
       releaseForRecovery: async () => {
+        if (this.releaseForRecoveryErrorsFor.has(accountRef)) {
+          throw new Error('deferred release failed');
+        }
         record.deferred = true;
         let settled = false;
         return {
