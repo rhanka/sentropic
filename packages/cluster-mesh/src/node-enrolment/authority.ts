@@ -2499,9 +2499,15 @@ export class EnrolmentAuthority {
         enrolmentRef: record.enrolmentRef,
         nodeId: record.nodeId,
         status: record.status,
+        usages: [...record.usages],
+        workspaceScope: record.workspaceScope,
+        revokedAt: record.revokedAt,
+        revokedBy: record.revokedBy,
         instances: record.instances.map((instance) => ({
           instanceId: instance.instanceId,
           status: instance.status,
+          revokedAt: instance.revokedAt,
+          revokedBy: instance.revokedBy,
         })),
       })),
       propagationGrants: effective,
@@ -2577,7 +2583,16 @@ export interface AuthoritySyncImage {
     readonly enrolmentRef: string;
     readonly nodeId: string;
     readonly status: string;
-    readonly instances: readonly { readonly instanceId: string; readonly status: string }[];
+    readonly usages: readonly string[];
+    readonly workspaceScope: string;
+    readonly revokedAt?: string;
+    readonly revokedBy?: string;
+    readonly instances: readonly {
+      readonly instanceId: string;
+      readonly status: string;
+      readonly revokedAt?: string;
+      readonly revokedBy?: string;
+    }[];
   }[];
   readonly propagationGrants: readonly {
     readonly fromMeshId: string;
