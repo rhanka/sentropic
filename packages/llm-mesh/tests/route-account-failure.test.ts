@@ -27,12 +27,15 @@ describe('account failure classification', () => {
       .toBe('recover');
   });
 
-  it('fails closed on an unknown 403 with status-derived auth code (T19)', () => {
-    expect(failure(Object.assign(new Error('Muse HTTP error (403)'), {
+  it('fails closed on an unknown 403 without assuming auth or quota (T19)', () => {
+    const classified = failure(Object.assign(new Error('Muse HTTP error (403)'), {
       status: 403, code: 'AUTHENTICATION_FAILED',
-    }))).toMatchObject({
-      action: 'terminal', classification: { reason: 'auth-failed', retryable: false },
+    }));
+    expect(classified).toMatchObject({
+      action: 'terminal',
+      classification: { reason: 'invalid-request', retryable: false, healthScope: 'route' },
     });
+    expect(classified.classification.reason).not.toBe('auth-failed');
   });
 
   it('never rotates on arbitrary quota-like text (T20)', () => {

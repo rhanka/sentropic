@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { InMemoryRoutePlanner } from '../src/route-planner.js';
 import { AccountTransportAcquireError } from '../src/account-transports.js';
 import { RoutePlanError } from '../src/route-planner-state.js';
-import { executePriorityAccountPlan } from '../src/route-account-executor.js';
+import {
+  executePriorityAccountPlan,
+  type PriorityAccountCandidate,
+} from '../src/route-account-executor.js';
 import {
   ScriptedRouteDirectory, priorityPolicyOverride, prioritySubject,
 } from './fixtures/priority-executor.js';
@@ -60,6 +63,63 @@ describe('priority account executor guards', () => {
     expect(result.kind).toBe('terminal');
     expect(dispatch).not.toHaveBeenCalled();
     expect(directory.records[0]?.cancelled).toBe(1);
+  });
+
+  it('terminates on a removal-barrier prepare failure by code, not message (T29 barrier)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.prepareErrors.set('acct_primary', [
+      new AccountTransportAcquireError('Account acct_primary has been removed', 'account-removed' as never),
+    ]);
+    const planner = new InMemoryRoutePlanner({ directory });
+
+    const result = await run(planner, await plan(planner));
+
+    expect(result.kind).toBe('terminal');
+    expect(directory.records).toEqual([]);
+  });
+
+  it('terminates on an owner-scope prepare failure by code (T29 scope)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.prepareErrors.set('acct_primary', [
+      new AccountTransportAcquireError('Account belongs to another owner scope', 'scope-mismatch' as never),
+    ]);
+    const planner = new InMemoryRoutePlanner({ directory });
+
+    const result = await run(planner, await plan(planner));
+
+    expect(result.kind).toBe('terminal');
+    expect(directory.records).toEqual([]);
+  });
+
+  it('advances past a benign acquire error whose message mentions removal (T29)', async () => {
+    const directory = new ScriptedRouteDirectory();
+    directory.prepareErrors.set('acct_primary', [
+      new AccountTransportAcquireError('token refresh failed; account not removed', 'no_active_account'),
+    ]);
+    const planner = new InMemoryRoutePlanner({ directory });
+
+    const result = await run(planner, await plan(planner));
+
+    expect(result.kind).toBe('served');
+    expect(directory.records.map((r) => r.accountRef)).toEqual(['acct_secondary']);
+  });
+
+  it('rejects a candidate set crossing owner scopes before dispatch (T13 owner)', async () => {
+    const prepare = vi.fn(async () => { throw new Error('must not prepare'); });
+    const target = {
+      requestedModel: 'gemini-3.5-flash', providerId: 'gemini',
+      modelId: 'gemini-3.5-flash', transportProviderId: 'cloud-code', reason: 'exact' as const,
+    };
+    const candidates = [
+      { candidateRef: 'c1', accountRef: 'acct_primary', target, ownerScopeRef: 'user-a' },
+      { candidateRef: 'c2', accountRef: 'acct_secondary', target, ownerScopeRef: 'user-b' },
+    ] as unknown as PriorityAccountCandidate[];
+    const result = await executePriorityAccountPlan({
+      active: true, maxAttempts: 8, candidates, prepare,
+    }, 'req-1', { dispatch: generateDispatch });
+
+    expect(result.kind).toBe('terminal');
+    expect(prepare).not.toHaveBeenCalled();
   });
 
   it('rejects a mixed-route candidate set before dispatch (T13)', async () => {
