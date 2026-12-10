@@ -14,6 +14,7 @@ import {
   enrolNode,
   makeAuthority,
   makeKey,
+  makeStore,
   mintProof,
   type AuthorityFixture,
   type TestKey,
@@ -265,6 +266,69 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       expect(revoked.status).toBe(200);
       const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(stored?.status).toBe('revoked');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('revokes as verified tenant-admin and workspace-admin over HTTP', async () => {
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared });
+    try {
+      const app = mountApp(fixture.authority);
+      const adminHeaders = { origin: ORIGIN, cookie: '__Host-remote_session=other' };
+      const first = await enrolNode(fixture, { nodeId: 'node-admin-1' });
+      const firstRef = first.approved.enrolment.enrolmentRef;
+      // A claimed role without the membership row still refuses.
+      const claimed = await postJson(app, '/enrolment/v1/revoke', {
+        enrolmentRef: firstRef, actorRole: 'tenant-admin',
+      }, adminHeaders);
+      expect(claimed.status).toBe(400);
+      expect((await claimed.json()).code).toBe('revoke-not-authorized');
+      shared.database.prepare(
+        'INSERT INTO cme_tenant_members (mesh_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run('remote-prod', 'sentropic', 'user-2', 'tenant-admin', fixture.clock.nowIso());
+      const revoked = await postJson(app, '/enrolment/v1/revoke', {
+        enrolmentRef: firstRef, actorRole: 'tenant-admin',
+      }, adminHeaders);
+      expect(revoked.status).toBe(200);
+      expect((await fixture.authority.store.findEnrolment(firstRef))?.revokedBy)
+        .toBe('tenant-admin');
+      const second = await enrolNode(fixture, { nodeId: 'node-admin-2' });
+      const secondRef = second.approved.enrolment.enrolmentRef;
+      const wsRevoked = await postJson(app, '/enrolment/v1/revoke', {
+        enrolmentRef: secondRef, actorRole: 'workspace-admin', actorWorkspaceId: 'personal',
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      expect(wsRevoked.status).toBe(200);
+      expect((await fixture.authority.store.findEnrolment(secondRef))?.revokedBy)
+        .toBe('workspace-admin');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('revokes one instance as verified tenant-admin over HTTP', async () => {
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared });
+    try {
+      shared.database.prepare(
+        'INSERT INTO cme_tenant_members (mesh_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run('remote-prod', 'sentropic', 'user-2', 'tenant-admin', fixture.clock.nowIso());
+      const app = mountApp(fixture.authority);
+      const { approved } = await enrolNode(fixture, {
+        instances: [{ instanceId: 'inst-http', key: makeKey() }],
+      });
+      const revoked = await postJson(app, '/enrolment/v1/revoke', {
+        enrolmentRef: approved.enrolment.enrolmentRef,
+        instanceId: 'inst-http',
+        actorRole: 'tenant-admin',
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=other' });
+      expect(revoked.status).toBe(200);
+      const stored = await fixture.authority.store.findEnrolment(approved.enrolment.enrolmentRef);
+      expect(stored?.status).toBe('live');
+      const instance = stored?.instances.find((entry) => entry.instanceId === 'inst-http');
+      expect(instance?.status).toBe('revoked');
+      expect(instance?.revokedBy).toBe('tenant-admin');
     } finally {
       fixture.close();
     }
