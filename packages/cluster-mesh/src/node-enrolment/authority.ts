@@ -1403,7 +1403,16 @@ export class EnrolmentAuthority {
   private runHandshakeSerialized<T>(enrolmentRef: string, operation: () => Promise<T>): Promise<T> {
     const prior = this.handshakeQueues.get(enrolmentRef) ?? Promise.resolve();
     const run = prior.then(operation, operation);
-    this.handshakeQueues.set(enrolmentRef, run.catch(() => undefined));
+    const stored = run.catch(() => undefined);
+    this.handshakeQueues.set(enrolmentRef, stored);
+    // Release the queue slot once this run settles, unless a
+    // later handshake for the same record already chained onto it.
+    const cleanup = (): void => {
+      if (this.handshakeQueues.get(enrolmentRef) === stored) {
+        this.handshakeQueues.delete(enrolmentRef);
+      }
+    };
+    void run.then(cleanup, cleanup);
     return run;
   }
 
@@ -1725,6 +1734,8 @@ export class EnrolmentAuthority {
       }
       const record = await this.store.findEnrolment(enrolmentRef);
       if (!record || record.status === 'revoked') {
+        // Revocation already emitted its close; drop registry residue.
+        this.dropLiveLink(enrolmentRef);
         continue;
       }
       const bound = isoMin(isoAddMs(link.linkAuthExpiresAt, 300_000), this.effectiveHard(record));
@@ -1733,7 +1744,12 @@ export class EnrolmentAuthority {
       }
       closed += 1;
       if (Date.parse(this.nowIso()) >= Date.parse(this.effectiveHard(record))) {
-        await this.markHardExpired(enrolmentRef);
+        const marked = await this.markHardExpired(enrolmentRef);
+        if (!marked) {
+          // Already hard-expired: its transition emitted the close,
+          // so drop the stale entry once without signalling again.
+          this.dropLiveLink(enrolmentRef);
+        }
       } else {
         await this.emitLinkClose(enrolmentRef, 'link-auth-expired');
       }
