@@ -1,63 +1,26 @@
 import { readFileSync } from 'node:fs';
-import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
-import type {
-  ClusterMeshMemoryHealthStatus,
-  MemoryAccessPort,
-  SessionFrontIngestInput,
-  SessionFrontIngestReceipt,
-} from '@sentropic/cluster-mesh/memory';
-import type { VerifiedInvocationContext } from '@sentropic/contracts';
-import { Hono } from 'hono';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 
 import { app as productApp } from '../../src/app';
-import { createMemoryNamespaceModule } from '../../src/routes/namespaces/memory';
+import { requireAuth } from '../../src/middleware/auth';
+import { MEMORY_PATHS } from '../../src/routes/namespaces/memory';
 import {
   CONTRACT_MANIFEST_JSON_SHA256,
   CONTRACT_MANIFEST_SHA256,
   RECEIVER_ROUTE_TABLE,
 } from '../../src/routes/session-content/route-table';
+import {
+  authenticatedRequest,
+  cleanupAuthData,
+  createAuthenticatedUser,
+  unauthenticatedRequest,
+} from '../utils/auth-helper';
 
-const verified: VerifiedInvocationContext = {
-  invocationId: 'invocation-1', correlationId: 'correlation-1', generationId: 'generation-1',
-  principal: { principalId: 'principal-1', kind: 'human', verifierId: 'verifier-1' },
-  workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '7' },
-  scopes: ['memory:query'], policyRevision: 'policy-3', issuedAt: '2026-08-31T12:00:00.000Z',
-};
-
-const runtime = createClusterMeshRuntime({
-  generationId: 'generation-1',
-  config: { capacity: { poolSize: 1 } },
-  context: { verify: vi.fn(async () => verified) },
-  registration: { authorize: vi.fn(async () => ({ ok: false, reason: 'missing_registration' })) },
-  receipts: { append: vi.fn(async () => undefined) },
-});
-
-// A healthy in-process port. The projection cases prove route wiring, not the
-// storage contract (covered by the cluster-mesh access-port suite), so the
-// double serves canned health and ingest results.
-const healthyStatus: ClusterMeshMemoryHealthStatus = {
-  state: 'healthy',
-  mode: 'embedded-local',
-  userVisibleBanner: null,
-  pendingOutboxUnits: 0,
-  localFenceId: 'test-memory-fence',
-};
-
-const healthyPort: MemoryAccessPort = {
-  status: () => healthyStatus,
-  refreshHealth: async () => healthyStatus,
-  ingestSessionTurn: async (input: SessionFrontIngestInput): Promise<SessionFrontIngestReceipt> => ({
-    commitId: 'commit-1',
-    journalCursor: 'cursor-1',
-    citation: input.citation,
-    degraded: false,
-    pendingOutboxUnits: 0,
-  }),
-  writeRecords: async () => {
-    throw new Error('writeRecords is not part of the /memory/v1 HTTP projection');
-  },
-};
+// The two deployed product mounts of the /memory projection: the
+// cluster-mesh prefix mount and the direct mesh root mount. Both are served
+// by the same product module, so their handler chain and auth fence must be
+// equivalent.
+const PRODUCT_MEMORY_MOUNT_PREFIXES = ['/api/v1/memory', '/memory'] as const;
 
 const ingestBody = {
   citation: {
@@ -72,49 +35,51 @@ const ingestBody = {
   transcriptUtf8: 'sample turn',
 };
 
-const postIngest = (path: string, app: Hono) => app.request(path, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(ingestBody),
+const postIngest = (path: string, sessionToken: string) =>
+  authenticatedRequest(productApp, 'POST', path, sessionToken, ingestBody);
+
+afterEach(async () => {
+  await cleanupAuthData();
 });
 
 it('/api/v1/memory/v1/* and /memory/v1/* are both projected, and the 38-route receiver table is untouched', async () => {
-  // Direct mesh projection: the composition mounted at its own namespace root.
-  const meshApp = new Hono().route('/', createClusterMeshPlugin({
-    runtime,
-    namespaces: [createMemoryNamespaceModule({ enabled: true, port: healthyPort })],
+  const user = await createAuthenticatedUser('editor');
+
+  const healthBodies = await Promise.all(PRODUCT_MEMORY_MOUNT_PREFIXES.map(async (prefix) => {
+    const response = await authenticatedRequest(
+      productApp, 'GET', `${prefix}/v1/health`, user.sessionToken!,
+    );
+    expect(response.status, prefix).toBe(200);
+    return response.json();
   }));
-
-  const health = await meshApp.request('/memory/v1/health');
-  expect(health.status).toBe(200);
-  await expect(health.json()).resolves.toEqual(healthyStatus);
-
-  const ingest = await postIngest('/memory/v1/session-front/ingest', meshApp);
-  expect(ingest.status).toBe(200);
-  await expect(ingest.json()).resolves.toEqual({
-    ok: true,
-    commitId: 'commit-1',
-    journalCursor: 'cursor-1',
-    citation: ingestBody.citation,
-    degraded: false,
+  expect(healthBodies[1]).toEqual(healthBodies[0]);
+  expect(healthBodies[0]).toMatchObject({
+    state: 'degraded',
+    degradedReason: 'remote_unreachable',
+    userVisibleBanner: expect.any(String),
     pendingOutboxUnits: 0,
   });
 
-  // Product projection: the same composition served under /api/v1 by the
-  // product app. No memory backend is bound in this deployment yet, so the
-  // health route reports the D17 degraded state with a banner and ingest
-  // fails closed.
-  const productHealth = await productApp.request('/api/v1/memory/v1/health');
-  expect(productHealth.status).toBe(200);
-  const productStatus = await productHealth.json();
-  expect(productStatus.state).toBe('degraded');
-  expect(productStatus.userVisibleBanner).toEqual(expect.any(String));
-
-  const productIngest = await postIngest('/api/v1/memory/v1/session-front/ingest', productApp);
-  expect(productIngest.status).toBe(503);
-  await expect(productIngest.json()).resolves.toMatchObject({
+  const ingestBodies = await Promise.all(PRODUCT_MEMORY_MOUNT_PREFIXES.map(async (prefix) => {
+    const response = await postIngest(`${prefix}/v1/session-front/ingest`, user.sessionToken!);
+    expect(response.status, prefix).toBe(503);
+    return response.json();
+  }));
+  expect(ingestBodies[1]).toEqual(ingestBodies[0]);
+  expect(ingestBodies[0]).toMatchObject({
     error: { code: 'cluster_mesh_memory_degraded', retriable: true },
   });
+
+  // Both mounts share one auth fence: every product memory path runs the same
+  // requireAuth middleware ahead of the composition handler.
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    const fences = MEMORY_PATHS.map((path) => productApp.routes.find(
+      (route) => route.method === 'ALL' && route.path === `${prefix}${path}`,
+    ));
+    expect(fences.map((fence) => fence?.handler), prefix).toEqual(
+      MEMORY_PATHS.map(() => requireAuth),
+    );
+  }
 
   // The frozen RC2 receiver table is untouched by the memory projection: both
   // sealed manifest pins hold, all 38 routes are still there and none of them
@@ -127,17 +92,49 @@ it('/api/v1/memory/v1/* and /memory/v1/* are both projected, and the 38-route re
   }
 });
 
-it('keeps the disabled memory composition off the mesh without a fallback route', async () => {
-  const disabledApp = new Hono().route('/', createClusterMeshPlugin({
-    runtime,
-    namespaces: [createMemoryNamespaceModule({ enabled: false, port: healthyPort })],
-  }));
-  expect((await disabledApp.request('/memory/v1/health')).status).toBe(404);
-  expect((await postIngest('/memory/v1/session-front/ingest', disabledApp)).status).toBe(404);
+it('enforces equivalent authentication decisions at both product mounts', async () => {
+  const user = await createAuthenticatedUser('editor');
+
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    const anonymousHealth = await unauthenticatedRequest(productApp, 'GET', `${prefix}/v1/health`);
+    expect(anonymousHealth.status, prefix).toBe(401);
+
+    const anonymousIngest = await unauthenticatedRequest(
+      productApp, 'POST', `${prefix}/v1/session-front/ingest`, ingestBody,
+    );
+    expect(anonymousIngest.status, prefix).toBe(401);
+
+    const rejectedHealth = await unauthenticatedRequest(
+      productApp, 'GET', `${prefix}/v1/health`, undefined,
+      { Cookie: 'session=rejected-identity-token' },
+    );
+    expect(rejectedHealth.status, prefix).toBe(401);
+
+    const acceptedHealth = await authenticatedRequest(
+      productApp, 'GET', `${prefix}/v1/health`, user.sessionToken!,
+    );
+    expect(acceptedHealth.status, prefix).toBe(200);
+    const acceptedIngest = await postIngest(
+      `${prefix}/v1/session-front/ingest`, user.sessionToken!,
+    );
+    expect(acceptedIngest.status, prefix).toBe(503);
+  }
+});
+
+it('serves no legacy query-intents route on any mount', async () => {
+  // The row 21 composition replaced the legacy shadow adapter: the old route
+  // is gone from both mounts and the double-prefix regression stays rejected.
+  for (const path of [
+    '/api/v1/memory/query-intents',
+    '/memory/query-intents',
+    '/api/v1/api/v1/memory/query-intents',
+  ]) {
+    expect((await productApp.request(path, { method: 'POST' })).status, path).toBe(404);
+  }
 });
 
 it('keeps canonical memory persistence outside the application module', () => {
   const source = readFileSync('src/routes/namespaces/memory.ts', 'utf8');
-  expect(source).not.toMatch(/from ['"][^'"]*(?:db|schema|storage|persistence)[^'"]*['"]/);
+  expect(source).not.toMatch(/from ['\"][^'\"]*(?:db|schema|storage|persistence)[^'\"]*['\"]/);
   expect(source).not.toMatch(/\bnew (?:Map|Set)\b|\b(?:writeFile|appendFile)\b/);
 });
