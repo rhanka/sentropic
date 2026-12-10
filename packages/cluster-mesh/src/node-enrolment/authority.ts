@@ -1852,7 +1852,7 @@ export class EnrolmentAuthority {
     readonly deviceName: string;
     readonly stepUpChallengeId: string;
     readonly stepUpSetAt: string;
-    readonly snapshot: StepUpSnapshot;
+    readonly snapshot: import('./types.js').StepUpSnapshot;
   }>> {
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
