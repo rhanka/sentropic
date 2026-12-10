@@ -9,6 +9,34 @@ import type { RouteFailureClassification } from './routing-contracts.js';
  */
 export type AccountFailureAction = 'rotate' | 'recover' | 'terminal' | 'provider-failure';
 
+/**
+ * Typed refusal of the same-account recovery port. `definitive` and
+ * `transient` advance to the next account; `removed`, `unsupported` and
+ * `terminal` fail closed without a replay (design §4.2/§5).
+ */
+export type AccountRecoveryFailureKind =
+  | 'definitive' | 'transient' | 'removed' | 'unsupported' | 'terminal';
+
+export class AccountRecoveryError extends Error {
+  readonly code = 'account-recovery';
+
+  constructor(
+    readonly kind: AccountRecoveryFailureKind,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AccountRecoveryError';
+  }
+}
+
+export const accountRecoveryKindOf = (error: unknown): AccountRecoveryFailureKind | undefined => {
+  if (error instanceof AccountRecoveryError) return error.kind;
+  const record = asRecord(error);
+  if (record?.code !== 'account-recovery' || typeof record.kind !== 'string') return undefined;
+  const kinds: readonly string[] = ['definitive', 'transient', 'removed', 'unsupported', 'terminal'];
+  return kinds.includes(record.kind) ? record.kind as AccountRecoveryFailureKind : undefined;
+};
+
 export interface ClassifiedAccountFailure {
   readonly action: AccountFailureAction;
   readonly classification: RouteFailureClassification;

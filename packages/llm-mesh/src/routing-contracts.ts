@@ -203,6 +203,18 @@ export interface RouteAttemptUsage extends NativeUsagePricing {
 
 export interface PreparedRouteAttempt {
   readonly attemptRef: string;
+  /**
+   * Account this attempt was actually acquired for, when the directory can
+   * attest it. The priority executor verifies it against the plan pin
+   * before dispatch; absent keeps legacy directories compatible.
+   */
+  readonly accountRef?: string;
+  /**
+   * True when preparation already consumed this account's one refresh for
+   * the request (expiry refresh during acquisition), so a serving auth
+   * failure must not refresh again.
+   */
+  readonly authRefreshConsumed?: boolean;
   readonly nativeMessages?: PreparedNativeMessages;
   generate(request: GenerateRequest): Promise<GenerateResponse>;
   stream(request: StreamRequest): Promise<StreamResult>;
@@ -226,6 +238,62 @@ export interface AccountDirectoryPort {
     readonly requestId: string;
     readonly attemptIndex: number;
   }): Promise<PreparedRouteAttempt>;
+  /**
+   * Optional same-account recovery for the priority executor: refresh the
+   * account's own grant through existing machinery, reacquire a fresh
+   * attempt pinned to the same account, and return it. Implementations
+   * throw `AccountRecoveryError` kinds for removed/unsupported/transient/
+   * definitive outcomes; secrets never cross this port.
+   */
+  recoverSameAccountAttempt?(input: {
+    readonly subject: VerifiedRoutingSubject;
+    readonly accountRef: string;
+    readonly target: PlannedRouteTarget;
+    readonly requestId: string;
+    readonly attemptIndex: number;
+    readonly signal?: AbortSignal;
+  }): Promise<PreparedRouteAttempt>;
+}
+
+/** Emitted once per logical request by the account that served it. */
+export interface AccountServedEvent {
+  readonly type: 'account-served';
+  readonly accountId: string;
+}
+
+export type PriorityAccountExecutionResult<T> =
+  | { readonly kind: 'legacy' }
+  | { readonly kind: 'served'; readonly value: T; readonly accountId: string }
+  | {
+    readonly kind: 'accounts-exhausted';
+    readonly classification: RouteFailureClassification;
+    readonly error: unknown;
+  }
+  | {
+    readonly kind: 'provider-failure';
+    readonly classification: RouteFailureClassification;
+    readonly error: unknown;
+  }
+  | {
+    readonly kind: 'terminal';
+    readonly classification: RouteFailureClassification;
+    readonly error: unknown;
+  };
+
+export interface PriorityAccountExecutionOptions<T> {
+  /**
+   * Consumer dispatch for one prepared attempt. It must not retry or
+   * finalize the attempt itself; the executor owns finalization.
+   */
+  readonly dispatch: (
+    attempt: PreparedRouteAttempt,
+    controls: {
+      readonly markCommitted: () => Promise<void>;
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<T>;
+  readonly signal?: AbortSignal;
+  readonly onAccountServed?: (event: AccountServedEvent) => void | Promise<void>;
 }
 
 export interface Clock {
@@ -277,6 +345,18 @@ export interface RoutePlanner {
     requestId: string,
     attemptIndex: number,
   ): Promise<PreparedRouteAttempt>;
+  /**
+   * Mesh-owned sequential execution of an active priority plan (design
+   * §4.1). Optional so hand-rolled planners stay compatible; when the plan
+   * carries no priority marker the result is `legacy` and nothing was
+   * dispatched.
+   */
+  executePriorityAccountPlan?<T>(
+    subject: VerifiedRoutingSubject,
+    planRef: string,
+    requestId: string,
+    options: PriorityAccountExecutionOptions<T>,
+  ): Promise<PriorityAccountExecutionResult<T>>;
   describeAffinity(
     subject: VerifiedRoutingSubject, affinityKey: string, workspaceId?: string,
   ): AffinityDescription | null;
