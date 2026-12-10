@@ -7,6 +7,7 @@ import {
   CLIENT_META,
   SESSION,
   USER_ID,
+  doHandshake,
   enrolNode,
   makeAuthority,
   makeKey,
@@ -141,6 +142,69 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
       expect(approved.ok).toBe(true);
     } finally {
       fixture.close();
+    }
+  });
+});
+
+describe('RM-E review fixes: clause 17 server displacement probe (BLOCKER)', () => {
+  it('ignores a caller-claimed pong and supersedes without revoking', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      const claimed = 'a'.repeat(22);
+      const second = await doHandshake(fixture, key, record, {
+        displacement: { probeId: claimed, pongProbeId: claimed, pongAfterNewSocketOpened: true },
+      });
+      expect(second.ok).toBe(true);
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.status).toBe('live');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('revokes only when the prior link answers the server probeId', async () => {
+    const probed: string[] = [];
+    const fixture = await makeAuthority({
+      onDisplacementProbe: async (event) => {
+        probed.push(event.probeId);
+        return event.probeId;
+      },
+    });
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      const second = await doHandshake(fixture, key, record);
+      expect(second).toEqual({ ok: false, code: 'proven-custody', retryable: false });
+      expect(probed).toHaveLength(1);
+      expect(probed[0]).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+      expect(stored?.status).toBe('revoked');
+      expect(stored?.revokedBy).toBe('anomaly-engine');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('treats a wrong pong and a silent prior link as not proven', async () => {
+    for (const answer of ['wrong-probe-id-value22', null] as const) {
+      const fixture = await makeAuthority({
+        displacementProbeTimeoutMs: 25,
+        onDisplacementProbe: async () => answer,
+      });
+      try {
+        const { key, approved } = await enrolNode(fixture);
+        const record = approved.enrolment;
+        expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+        expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+        const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
+        expect(stored?.status).toBe('live');
+      } finally {
+        fixture.close();
+      }
     }
   });
 });
