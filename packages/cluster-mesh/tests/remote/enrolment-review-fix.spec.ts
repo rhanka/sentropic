@@ -504,3 +504,55 @@ describe('RM-E review fixes: trusted client IP and habit retention (MAJOR)', () 
     }
   });
 });
+
+describe('RM-E review fixes: startup wiring and stale links (MAJOR)', () => {
+  it('runs the clause 26 rewrite and expiry sweeps from start()', async () => {
+    const shared = await makeStore();
+    const first = await makeAuthority({ sharedStore: shared });
+    const lifecycle: string[] = [];
+    try {
+      const { approved } = await enrolNode(first);
+      const record = approved.enrolment;
+      expect(record.hardExpiresAt).toBe('2027-03-09T10:00:00.000Z');
+      const lowered = await makeAuthority({
+        sharedStore: shared,
+        config: { maxEnrolmentAgeDays: 30, refreshWindowDays: 14 },
+        onLifecycle: (event) => { lifecycle.push(event.kind); },
+      });
+      try {
+        lowered.clock.advanceDays(45);
+        await lowered.authority.start();
+        const stored = await lowered.authority.store.findEnrolment(record.enrolmentRef);
+        expect(stored?.hardExpiresAt).toBe('2027-01-08T10:00:00.000Z');
+        expect(stored?.status).toBe('hard-expired');
+        expect(lifecycle).toContain('hard-expired');
+      } finally {
+        lowered.authority.stop();
+        lowered.close();
+      }
+    } finally {
+      first.close();
+    }
+  });
+
+  it('closes an open link that misses refresh past its bound', async () => {
+    const closes: string[] = [];
+    const fixture = await makeAuthority({
+      onLinkClose: (event) => { closes.push(event.reason); },
+    });
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doHandshake(fixture, key, record)).ok).toBe(true);
+      fixture.clock.advanceMs(24 * 3_600_000 + 4 * 60_000);
+      await fixture.authority.runSweeps();
+      expect(closes).toEqual([]);
+      fixture.clock.advanceMs(2 * 60_000);
+      await fixture.authority.runSweeps();
+      expect(closes).toEqual(['link-auth-expired']);
+      expect(fixture.authority.liveLink(record.enrolmentRef)).toBeUndefined();
+    } finally {
+      fixture.close();
+    }
+  });
+});
