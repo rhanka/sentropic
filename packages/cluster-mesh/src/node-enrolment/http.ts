@@ -225,20 +225,27 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (nonBrowserViolation(c.req.raw)) {
       return jsonError(400, 'non-browser-header-forbidden');
     }
-    const read = await readBody(c.req.raw, 1024);
-    if (!read.ok) return read.response;
-    const required = ['meshId', 'endpoint', 'tenantId', 'enrolmentRef', 'nodeId'] as const;
-    if (!required.every((field) => typeof read.body[field] === 'string' && read.body[field] !== '')) {
-      return jsonError(400, 'request-invalid');
+    if (!authority.noteRefreshChallengeEnter()) {
+      return jsonError(429, 'refresh-busy', { retryable: true, retryAfterSec: 1 });
     }
-    const challenge = authority.issueRefreshChallenge({
-      meshId: stringField(read.body, 'meshId'),
-      endpoint: stringField(read.body, 'endpoint'),
-      tenantId: stringField(read.body, 'tenantId'),
-      enrolmentRef: stringField(read.body, 'enrolmentRef'),
-      nodeId: stringField(read.body, 'nodeId'),
-    });
-    return c.json(challenge, 200);
+    try {
+      const read = await readBody(c.req.raw, 1024);
+      if (!read.ok) return read.response;
+      const required = ['meshId', 'endpoint', 'tenantId', 'enrolmentRef', 'nodeId'] as const;
+      if (!required.every((field) => typeof read.body[field] === 'string' && read.body[field] !== '')) {
+        return jsonError(400, 'request-invalid');
+      }
+      const challenge = authority.issueRefreshChallenge({
+        meshId: stringField(read.body, 'meshId'),
+        endpoint: stringField(read.body, 'endpoint'),
+        tenantId: stringField(read.body, 'tenantId'),
+        enrolmentRef: stringField(read.body, 'enrolmentRef'),
+        nodeId: stringField(read.body, 'nodeId'),
+      });
+      return c.json(challenge, 200);
+    } finally {
+      authority.noteRefreshChallengeExit();
+    }
   });
 
   router.post('/enrolment/v1/refresh', async (c) => {

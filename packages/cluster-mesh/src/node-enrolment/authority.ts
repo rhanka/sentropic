@@ -244,6 +244,8 @@ export class EnrolmentAuthority {
   private started = false;
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
+  private preAuthInFlight = 0;
+  private refreshChallengeInFlight = 0;
 
   constructor(options: EnrolmentAuthorityOptions) {
     this.store = options.store;
@@ -980,6 +982,34 @@ export class EnrolmentAuthority {
     this.refreshInFlight = Math.max(0, this.refreshInFlight - 1);
   }
 
+  // Clause 23 endpoint bounds (per authority instance = per mesh
+  // endpoint). The socket owner acquires a pre-auth slot on upgrade
+  // and releases it on close or ready; each slot gets one challenge
+  // and therefore at most one auth attempt.
+  acquirePreAuthSlot(): boolean {
+    if (this.preAuthInFlight >= 64) {
+      return false;
+    }
+    this.preAuthInFlight += 1;
+    return true;
+  }
+
+  releasePreAuthSlot(): void {
+    this.preAuthInFlight = Math.max(0, this.preAuthInFlight - 1);
+  }
+
+  noteRefreshChallengeEnter(): boolean {
+    if (this.refreshChallengeInFlight >= 64) {
+      return false;
+    }
+    this.refreshChallengeInFlight += 1;
+    return true;
+  }
+
+  noteRefreshChallengeExit(): void {
+    this.refreshChallengeInFlight = Math.max(0, this.refreshChallengeInFlight - 1);
+  }
+
   liveLink(enrolmentRef: string): LiveLink | undefined {
     return this.liveLinks.get(enrolmentRef);
   }
@@ -1291,17 +1321,23 @@ export class EnrolmentAuthority {
   // -- clause 17 handshake (reconnect refresh, exempt from the 6/h cap) -----------
 
   issueHandshakeChallenge(binding: { meshId: string; endpoint: string; tenantId: string }): Record<string, unknown> {
+    // TTL-driven storage only: prune expired/consumed challenges and
+    // refuse new work at the cap. A live challenge is never evicted,
+    // so an unauthenticated flood cannot throttle valid proofs.
+    const nowMs = this.nowMs();
+    for (const [nonce, challenge] of this.handshakeChallenges) {
+      if (challenge.consumed || nowMs - challenge.issuedAtMs > 60_000) {
+        this.handshakeChallenges.delete(nonce);
+      }
+    }
+    if (this.handshakeChallenges.size >= 1024) {
+      throw new Error('handshake_busy');
+    }
     const serverTime = this.nowIso();
     const nonce = randomBytes(16).toString('base64url');
     this.handshakeChallenges.set(nonce, {
-      ...binding, serverTime, issuedAtMs: this.nowMs(), consumed: false,
+      ...binding, serverTime, issuedAtMs: nowMs, consumed: false,
     });
-    if (this.handshakeChallenges.size > 1024) {
-      const oldest = this.handshakeChallenges.keys().next().value;
-      if (oldest !== undefined) {
-        this.handshakeChallenges.delete(oldest);
-      }
-    }
     return {
       v: 1, t: 'hello', ch: 0, s: 0, nonce,
       meshId: binding.meshId, endpoint: binding.endpoint, tenantId: binding.tenantId,
