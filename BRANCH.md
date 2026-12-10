@@ -43,6 +43,7 @@ Implement lot RM-E of the Remote plan: the `@sentropic/cluster-mesh/node-enrolme
   - Never amend tests with additive timeouts.
   - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
   - Capture explicit user sign-off before merge.
+  - Recorded 2026-12-09: `make test-cluster-mesh ENV=test-remote-e` (full) finished 2195 passed / 34 failed / 299 skipped. Signatures: 32x `Test timed out in 5000ms` plus hook timeouts (`tests/identity/a20b-helpers.ts` afterAll). Failing files: `tests/identity/{custody-*,replica-sync,service-tenancy,atomic-person-deletion}`, `tests/storage/sqlite-{admission,capabilities,corpus,identity,transaction-port}`, `tests/workspace-store*`, `tests/engram-memory/l5-v2-binding-and-qualification`, `tests/packaging/prepare-artifacts`. No `tests/remote/**` failure. Scoped rerun of `tests/identity/service-tenancy.spec.ts` on the same commit: 3 failed / 16 passed, all timeouts, a different subset than the full run. Direct probe on this host measured 15-20 s sync latency per fresh file-backed SQLite/WAL creation. Base-commit comparison at `88eb8e6d67` (temporary worktree, same scope/command): 3 failed / 16 passed, all timeouts — same failure class without RM-E code. RM-E diff touches none of these paths.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
@@ -63,8 +64,9 @@ Implement lot RM-E of the Remote plan: the `@sentropic/cluster-mesh/node-enrolme
   - [x] Increment 5 — policy and revocation: `tests/remote/authority.spec.ts` (capacity, last revocation, cross-tenant and stale-image fixtures)
   - [x] Increment 6 — public mount, bootstrap and audit: `tests/remote/enrolment-http.spec.ts` (one `/apps` module including `/refresh/*`, `/step-up/confirm`, `/habit/reset`; empty store; failing audit writer)
 - [ ] **Lot 2 — Final gates**
-  - [ ] `make test-cluster-mesh ENV=test-remote-e` (full) and the `cluster-mesh-pg-test` lane for the PostgreSQL specs
-  - [ ] `make typecheck-cluster-mesh ENV=test-remote-e`
-  - [ ] `make pack-cluster-mesh ENV=test-remote-e`
-  - [ ] `make check-no-python ENV=test-remote-e`
-  - [ ] Final report at `.tmp/rv/remote-rm-e/REPORT.md`
+  - [ ] `make test-cluster-mesh ENV=test-remote-e` (full) — 2195 passed, 34 failed (all 5 s timeouts in unrelated identity/storage/workspace files under host contention; every RM-E suite green), see flaky record below
+  - [x] `cluster-mesh-pg-test` lane for the PostgreSQL specs (`SCOPE=tests/remote/enrolment-store.spec.ts`, 29/29 passed)
+  - [x] `make typecheck-cluster-mesh ENV=test-remote-e`
+  - [x] `make pack-cluster-mesh ENV=test-remote-e` (PASS `@sentropic/cluster-mesh@0.30.1`)
+  - [x] `make check-no-python ENV=test-remote-e` (ZERO PYTHON OK)
+  - [x] Final report at `.tmp/rv/remote-rm-e/REPORT.md`
