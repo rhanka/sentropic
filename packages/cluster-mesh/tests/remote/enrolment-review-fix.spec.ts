@@ -389,4 +389,59 @@ describe('RM-E review fixes: adapter transaction isolation (MAJOR)', () => {
     await adapterB.execDDL('CREATE TABLE IF NOT EXISTS t (x TEXT);');
     expect(fakeB.calls.some((call) => call.includes('pg_advisory_xact_lock'))).toBe(true);
   });
+
+  it('classifies a raced unique violation without an aborted-transaction error', async () => {
+    // PostgreSQL semantics: after a unique violation the transaction
+    // is aborted (25P02) until ROLLBACK TO SAVEPOINT.
+    let aborted = false;
+    const guard = (sql: string): void => {
+      if (sql.startsWith('ROLLBACK TO SAVEPOINT')) {
+        aborted = false;
+        return;
+      }
+      if (sql.startsWith('SAVEPOINT') || sql.startsWith('RELEASE SAVEPOINT')) {
+        return;
+      }
+      if (aborted) {
+        throw Object.assign(new Error('current transaction is aborted'), { code: '25P02' });
+      }
+    };
+    const session = {
+      all: async (sql: string) => {
+        guard(sql);
+        return [];
+      },
+      run: async (sql: string) => {
+        guard(sql);
+        if (sql.startsWith('INSERT INTO') && sql.includes('enrolments')) {
+          aborted = true;
+          throw Object.assign(new Error('duplicate key'), { code: '23505' });
+        }
+        return { changes: 1 };
+      },
+    };
+    const adapter = {
+      ...session,
+      execDDL: async () => undefined,
+      withTransaction: async (operation: (s: typeof session) => Promise<unknown>) => operation(session),
+      qualify: (table: string) => table,
+      isUniqueViolation: (error: unknown) =>
+        (error as { code?: string } | null)?.code === '23505',
+    };
+    const store = createEnrolmentStore(adapter as never, {});
+    const key = makeKey();
+    const now = '2026-12-09T10:00:00.000Z';
+    const result = await store.insertEnrolment({
+      enrolmentRef: 'er-race', meshId: 'remote-prod',
+      endpoint: 'wss://remote.sent-tech.ca/trunk/v1', tenantId: 'sentropic',
+      userId: USER_ID, nodeId: 'node-race', publicKey: key.publicKey,
+      fingerprint: 'AAAA-BBBB-CCCC-DDDD', deviceName: 'race',
+      usages: ['sessions.observe'], workspaceScope: 'personal',
+      approval: { client: 'remote', acr: 'passkey-fresh', amr: ['hwk'], authTime: now, jti: 'jti-race' },
+      approvedAt: now, hardExpiresAt: '2027-03-09T10:00:00.000Z', lastRefreshedAt: now,
+      refreshExpiresAt: '2026-12-23T10:00:00.000Z', linkAuthExpiresAt: '2026-12-10T10:00:00.000Z',
+      status: 'live', stepUpRequired: false, instances: [],
+    });
+    expect(result).toEqual({ ok: false, code: 'duplicate-tuple' });
+  });
 });
