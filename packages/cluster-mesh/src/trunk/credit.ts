@@ -15,6 +15,7 @@ import {
   REMOTE_CATALOGUE_RECORD_MAX_BYTES,
   type RemoteCreditGrant,
 } from '../remote/credit-baseline.js';
+import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
 
 export interface TrunkCreditLaneOptions {
   readonly hopId: string;
@@ -31,9 +32,14 @@ export interface TrunkCreditLanePull {
   readonly cumulativeBytes: number;
 }
 
+export interface TrunkCreditLaneRefusal {
+  readonly code: 'record_oversize' | 'invalid_node_id';
+}
+
 export interface TrunkCreditLane {
   push(nodeId: string, record: Record<string, unknown>): void;
   pull(): TrunkCreditLanePull | null;
+  pullRefusal(): TrunkCreditLaneRefusal | null;
   applyCredit(grant: RemoteCreditGrant): FrameDecision;
   pendingCount(): number;
   linkGeneration(): number;
@@ -47,19 +53,24 @@ const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(valu
 
 export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCreditLane {
   const ch = options.ch ?? 1;
+  // §7.1/§7.4 rule 2: the encoded cap is per channel class — 8 192 bytes on
+  // ch = 1 (catalogue), the full 32 768-byte trunk bound on ch >= 2
+  // (terminal records such as a coalesced term.out of 16 384 raw bytes).
+  const maxRecordBytes = ch >= 2 ? TRUNK_RECORD_MAX_BYTES : REMOTE_CATALOGUE_RECORD_MAX_BYTES;
   const createWindow = (linkGeneration: number) =>
     createRemoteChannelCreditWindow({
       hopId: options.hopId,
       direction: options.direction,
       ch,
       linkGeneration,
-      maxRecordBytes: REMOTE_CATALOGUE_RECORD_MAX_BYTES,
+      maxRecordBytes,
     });
 
   let linkGeneration = options.linkGeneration;
   let creditRevision = 1;
   let window = createWindow(linkGeneration);
   let nextS = 0;
+  let refusal: TrunkCreditLaneRefusal | null = null;
   const queue: { nodeId: string; record: Record<string, unknown> }[] = [];
 
   return {
@@ -83,12 +94,18 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       queue.push({ nodeId, record });
     },
     pull(): TrunkCreditLanePull | null {
+      refusal = null;
       const head = queue[0];
       if (!head) return null;
       const result = window.send(head.nodeId, jcsBytes(head.record));
       if (!result.ok) {
         if (result.reason === 'credit_exhausted') return null; // paused; record stays queued
-        throw new RangeError(`trunk credit lane record refused: ${result.reason}`);
+        // Typed refusal instead of throwing: an oversize (or badly keyed)
+        // record can never cross, so it leaves the queue and the caller
+        // reads the refusal from pullRefusal().
+        refusal = { code: result.reason };
+        queue.shift();
+        return null;
       }
       head.record.catSeq = result.seq;
       head.record.s = nextS;
@@ -100,6 +117,9 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
         s: head.record.s as number,
         cumulativeBytes: result.cumulativeBytes,
       };
+    },
+    pullRefusal(): TrunkCreditLaneRefusal | null {
+      return refusal;
     },
     applyCredit(grant: RemoteCreditGrant): FrameDecision {
       const decision = window.applyCredit(grant);

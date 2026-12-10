@@ -372,4 +372,28 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(resumed?.catSeq).toBe(9);
     expect(resumed?.record.nodeId).toBe('node-B');
   });
+
+  it('sizes the record cap per channel: a legal 16 KiB term.out crosses a ch >= 2 lane', () => {
+    const lane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1 });
+    const record = {
+      v: 1, t: 'term.out', ch: 2, s: 0, sid: 'sess-1', incarnation: 1,
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true,
+      dataB64: Buffer.alloc(16384, 65).toString('base64'),
+    };
+    lane.push('node-1', record);
+    const pulled = lane.pull();
+    if (!pulled) throw new Error('expected the legal term.out record to send');
+    expect(pulled.record.t).toBe('term.out');
+  });
+
+  it('returns a typed refusal instead of throwing when a record exceeds its channel cap', () => {
+    const lane = createTrunkCreditLane({ hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 1 });
+    lane.push('node-1', {
+      v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1',
+      upserts: [{ ...creditRow('a-00'), name: 'n'.repeat(9000) }], removes: [],
+    });
+    expect(() => lane.pull()).not.toThrow();
+    expect(lane.pullRefusal()).toEqual({ code: 'record_oversize' });
+    expect(lane.pendingCount()).toBe(0);
+  });
 });
