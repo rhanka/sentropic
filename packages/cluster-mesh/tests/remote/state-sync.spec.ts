@@ -29,6 +29,7 @@ import {
   buildTrunkAuthorityImage,
   buildTrunkStateActive,
   buildTrunkStateApplied,
+  createTrunkActivationGate,
   createTrunkAuthorityStaging,
   type TrunkGrantEntry,
   type TrunkRevocationEntry,
@@ -689,5 +690,26 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
       code: 'sync-state-invalid',
     });
     expect(staging.appliedRevision()).toBe(10);
+  });
+
+  it('keeps every gated surface closed until activation inside the 15 s deadline', () => {
+    let nowMs = 0;
+    const gate = createTrunkActivationGate({ now: () => nowMs });
+    expect(gate.isOpen()).toBe(false);
+    expect(gate.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    gate.arm();
+    nowMs = 14_999;
+    expect(gate.activate()).toBe(true);
+    expect(gate.isOpen()).toBe(true);
+    expect(gate.assertOpen()).toEqual({ ok: true });
+
+    const late = createTrunkActivationGate({ now: () => nowMs });
+    nowMs = 0;
+    late.arm();
+    nowMs = 15_001;
+    expect(late.expired()).toBe(true);
+    expect(late.activate()).toBe(false);
+    expect(late.isOpen()).toBe(false);
+    expect(late.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
   });
 });
