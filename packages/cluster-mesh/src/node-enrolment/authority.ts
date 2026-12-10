@@ -35,6 +35,7 @@ import {
 import type {
   CeremonyRecord,
   EnrolmentStore,
+  MintedStepUpProof,
   TenantPolicy,
 } from './store-contract.js';
 import {
@@ -351,6 +352,67 @@ export class EnrolmentAuthority {
       return { ok: false, code: 'step-up-proof-expired' };
     }
     return { ok: true, value: proof };
+  }
+
+  // Records a proof minted server-side by site-login (RM-L); approval
+  // refuses any proof without an identical minted row (clause 12).
+  async registerMintedStepUpProof(proof: StepUpProof): Promise<AuthorityResult<{ registered: true }>> {
+    const parsed = parseStepUpProof(proof);
+    if (!parsed) {
+      return { ok: false, code: 'step-up-proof-invalid' };
+    }
+    const registered = await this.store.registerMintedStepUpProof({
+      ...parsed,
+      amr: [...parsed.amr],
+      expiresAt: isoAddMs(parsed.authTime, this.config.maxStepUpProofAgeSec * 1000 + 600_000),
+    });
+    if (!registered.ok) {
+      return registered;
+    }
+    return { ok: true, value: { registered: true } };
+  }
+
+  /** The server-minted proof for a `jti`, or null; never client data. */
+  async mintedStepUpProof(jti: string): Promise<StepUpProof | null> {
+    if (typeof jti !== 'string' || jti.length === 0) {
+      return null;
+    }
+    const minted: MintedStepUpProof | null = await this.store.findMintedStepUpProof(jti);
+    if (!minted || Date.parse(this.nowIso()) >= Date.parse(minted.expiresAt)) {
+      return null;
+    }
+    const { expiresAt: _expiresAt, ...proof } = minted;
+    return parseStepUpProof(proof);
+  }
+
+  /** Shape + semantics + server-minted record, in that order. */
+  async verifyMintedStepUpProof(input: {
+    readonly proof: StepUpProof | null | undefined;
+    readonly expectedPurpose: string;
+    readonly expectedTargetId: string;
+    readonly session: SiteSessionContext;
+  }): Promise<AuthorityResult<StepUpProof>> {
+    const checked = this.validateStepUpProof(input);
+    if (!checked.ok) {
+      return checked;
+    }
+    const proof = checked.value;
+    const minted = await this.mintedStepUpProof(proof.jti);
+    if (minted !== null
+      && (minted.purpose !== proof.purpose || minted.targetId !== proof.targetId
+        || minted.siteSessionId !== proof.siteSessionId || minted.userId !== proof.userId)) {
+      // A real jti presented for another request is a target mismatch.
+      return { ok: false, code: 'step-up-target-mismatch' };
+    }
+    const identical = minted !== null
+      && minted.acr === proof.acr && minted.authTime === proof.authTime
+      && minted.stepUpIssuedAt === proof.stepUpIssuedAt
+      && minted.amr.length === proof.amr.length
+      && minted.amr.every((entry, index) => entry === proof.amr[index]);
+    if (!identical) {
+      return { ok: false, code: 'step-up-proof-unregistered' };
+    }
+    return checked;
   }
 
   // -- tenant bootstrap (clause 1, §5.2) ----------------------------------------
@@ -698,7 +760,7 @@ export class EnrolmentAuthority {
     if (ceremony.userId !== input.session.userId) {
       return { ok: false, code: 'ceremony-user-mismatch' };
     }
-    const proofCheck = this.validateStepUpProof({
+    const proofCheck = await this.verifyMintedStepUpProof({
       proof: input.proof,
       expectedPurpose: 'enrol-approve',
       expectedTargetId: input.ceremonyRef,
@@ -1589,7 +1651,7 @@ export class EnrolmentAuthority {
     if (record.userId !== input.session.userId) {
       return { ok: false, code: 'step-up-target-mismatch' };
     }
-    const proofCheck = this.validateStepUpProof({
+    const proofCheck = await this.verifyMintedStepUpProof({
       proof: input.proof,
       expectedPurpose: 'anomaly-step-up',
       expectedTargetId: `${input.enrolmentRef}:${record.stepUpChallengeId}`,

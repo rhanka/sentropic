@@ -16,6 +16,7 @@ import {
   makeKey,
   makeProof,
   makeStore,
+  mintProof,
   openCeremony,
   type AuthorityFixture,
 } from './enrolment-testkit.js';
@@ -48,7 +49,7 @@ const enrolOnTenant = async (
     ceremonyRef: opened.ceremonyRef,
     code: opened.code,
     session: SESSION,
-    proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
+    proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
   });
   if (!approved.ok) {
     throw new Error(`approve refused: ${approved.code}`);
@@ -132,7 +133,7 @@ describe('RM-E policy and revocation', () => {
       const opened = await openCeremony(fixture, { key, nodeId: 'node-q3', tenantId: 'quota-tenant' });
       const refused = await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
-        proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
+        proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
       });
       expect(refused).toEqual({ ok: false, code: 'node-quota-exceeded' });
     } finally {

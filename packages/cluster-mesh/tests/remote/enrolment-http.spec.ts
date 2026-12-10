@@ -15,6 +15,7 @@ import {
   makeAuthority,
   makeKey,
   makeProof,
+  mintProof,
   type AuthorityFixture,
   type TestKey,
 } from './enrolment-testkit.js';
@@ -148,7 +149,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
         ceremonyRef: openedBody.ceremonyRef,
         code: openedBody.code,
-        proof: makeProof(fixture, { targetId: openedBody.ceremonyRef }),
+        proof: await mintProof(fixture, { targetId: openedBody.ceremonyRef }),
       }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(approved.status).toBe(200);
       expect(approved.headers.get('set-cookie')).toBeNull();
@@ -222,7 +223,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       });
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(pending?.stepUpRequired).toBe(true);
-      const proof = makeProof(fixture, {
+      const proof = await mintProof(fixture, {
         purpose: 'anomaly-step-up',
         targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
         stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
@@ -302,7 +303,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const approved = await postJson(app, '/enrolment/v1/ceremony/approve', {
         ceremonyRef: openedBody.ceremonyRef,
         code: openedBody.code,
-        proof: makeProof(fixture, { targetId: openedBody.ceremonyRef }),
+        proof: await mintProof(fixture, { targetId: openedBody.ceremonyRef }),
       }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(approved.status).toBe(503);
       expect((await approved.json()).code).toBe('audit-unavailable');

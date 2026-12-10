@@ -16,6 +16,7 @@ import {
   makeKey,
   makeProof,
   makeStore,
+  mintProof,
   type AuthorityFixture,
 } from './enrolment-testkit.js';
 import {
@@ -45,7 +46,7 @@ const confirmProof = (fixture: AuthorityFixture, record: {
   enrolmentRef: string;
   stepUpChallengeId?: string;
   stepUpSetAt?: string;
-}) => makeProof(fixture, {
+}) => mintProof(fixture, {
   purpose: 'anomaly-step-up',
   targetId: `${record.enrolmentRef}:${record.stepUpChallengeId}`,
   stepUpIssuedAt: record.stepUpSetAt
@@ -187,7 +188,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const stale = await fixture.authority.confirmAnomalyStepUp({
         enrolmentRef: record.enrolmentRef,
         session: SESSION,
-        proof: makeProof(fixture, {
+        proof: await mintProof(fixture, {
           purpose: 'anomaly-step-up', targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
           stepUpIssuedAt: pending?.stepUpSetAt ?? '',
         }),
@@ -197,7 +198,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const confirmed = await fixture.authority.confirmAnomalyStepUp({
         enrolmentRef: record.enrolmentRef,
         session: SESSION,
-        proof: confirmProof(fixture, pending as never),
+        proof: await confirmProof(fixture, pending as never),
         heldAction: 'sessions.operate',
       });
       expect(confirmed.ok).toBe(true);
@@ -267,7 +268,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const confirmed = await fixture.authority.confirmAnomalyStepUp({
         enrolmentRef: record.enrolmentRef,
         session: SESSION,
-        proof: confirmProof(fixture, pendingG1 as never),
+        proof: await confirmProof(fixture, pendingG1 as never),
         heldAction: 'sessions.operate',
       });
       expect(confirmed).toMatchObject({ ok: true, value: { cleared: true, heldActionReleased: false, freshStepUp: true } });
@@ -282,7 +283,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const confirmedG2 = await fixture.authority.confirmAnomalyStepUp({
         enrolmentRef: record.enrolmentRef,
         session: SESSION,
-        proof: confirmProof(fixture, fresh as never),
+        proof: await confirmProof(fixture, fresh as never),
         heldAction: 'sessions.operate',
       });
       expect(confirmedG2).toMatchObject({ ok: true, value: { cleared: true, heldActionReleased: true, freshStepUp: false } });

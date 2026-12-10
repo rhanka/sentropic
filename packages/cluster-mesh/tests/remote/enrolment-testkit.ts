@@ -166,6 +166,23 @@ export const makeProof = (fixture: AuthorityFixture, overrides: {
   };
 };
 
+/**
+ * `makeProof` alone is only client-shaped data and must be refused;
+ * tests that need an acceptable proof use `mintProof`, which plays
+ * the RM-L site-login minting role of clause 12.
+ */
+export const mintProof = async (
+  fixture: AuthorityFixture,
+  overrides: Parameters<typeof makeProof>[1],
+): Promise<StepUpProof> => {
+  const proof = makeProof(fixture, overrides);
+  const registered = await fixture.authority.registerMintedStepUpProof(proof);
+  if (!registered.ok) {
+    throw new Error(`mintProof refused: ${registered.code}`);
+  }
+  return proof;
+};
+
 export interface OpenCeremonyResult {
   readonly ceremonyRef: string;
   readonly code: string;
@@ -339,7 +356,7 @@ export const enrolNode = async (fixture: AuthorityFixture, options: {
     ceremonyRef: opened.ceremonyRef,
     code: opened.code,
     session: SESSION,
-    proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
+    proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
   });
   if (!approved.ok) {
     throw new Error(`approveCeremony refused: ${approved.code}`);

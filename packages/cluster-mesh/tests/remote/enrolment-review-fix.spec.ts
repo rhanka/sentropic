@@ -117,4 +117,30 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
       fixture.close();
     }
   });
+
+  it('refuses a well-shaped proof that no server minted, then accepts the minted one', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const key = makeKey();
+      const opened = await openCeremony(fixture, { key, nodeId: 'node-mint' });
+      const forged = makeProof(fixture, { targetId: opened.ceremonyRef, jti: 'jti-forged-mint' });
+      expect(await fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: forged,
+      })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
+      const minted = makeProof(fixture, { targetId: opened.ceremonyRef, jti: 'jti-real-mint' });
+      expect(await fixture.authority.registerMintedStepUpProof(minted))
+        .toEqual({ ok: true, value: { registered: true } });
+      // A tampered copy of the minted proof does not match the minted row.
+      expect(await fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
+        proof: { ...minted, acr: 'passkey-fresh', userId: USER_ID, targetId: opened.ceremonyRef, amr: ['user', 'hwk', 'mfa'] },
+      })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
+      const approved = await fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: minted,
+      });
+      expect(approved.ok).toBe(true);
+    } finally {
+      fixture.close();
+    }
+  });
 });
