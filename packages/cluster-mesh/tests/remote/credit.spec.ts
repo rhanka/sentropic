@@ -385,6 +385,20 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     const pulled = lane.pull();
     if (!pulled) throw new Error('expected the legal term.out record to send');
     expect(pulled.record.t).toBe('term.out');
+    // NEW-1: catSeq exists only on ch = 1 catalogue records; the closed
+    // §7.2 schemas refuse it as an unknown field on every other record.
+    expect(pulled.record).not.toHaveProperty('catSeq');
+    expect(validateTrunkRecord(pulled.record)).toEqual({ ok: true });
+  });
+
+  it('validates the stamped record in pull and refuses a schema-invalid one without sending it', () => {
+    const lane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1 });
+    lane.push('node-1', {
+      v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 10, toSeq: 10,
+    });
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'invalid_record' });
+    expect(lane.pendingCount()).toBe(0);
   });
 
   it('returns a typed refusal instead of throwing when a record exceeds its channel cap', () => {

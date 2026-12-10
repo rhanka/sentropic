@@ -16,6 +16,7 @@ import {
   type RemoteCreditGrant,
 } from '../remote/credit-baseline.js';
 import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
+import { validateTrunkRecord } from './records.js';
 import { createTrunkLinkSequencer, type TrunkLinkSequencer } from './seq.js';
 
 export interface TrunkCreditLaneOptions {
@@ -38,7 +39,7 @@ export interface TrunkCreditLanePull {
 }
 
 export interface TrunkCreditLaneRefusal {
-  readonly code: 'record_oversize' | 'invalid_node_id';
+  readonly code: 'record_oversize' | 'invalid_node_id' | 'invalid_record';
 }
 
 export interface TrunkCreditLane {
@@ -179,8 +180,19 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
         queue.shift();
         return null;
       }
-      head.record.catSeq = result.seq;
+      // catSeq is a ch = 1 catalogue field only (§7.2): the closed
+      // schemas refuse it as an unknown field on every other record, so
+      // a ch >= 2 lane stamps only the window ordinal into its result.
+      if (ch === 1) head.record.catSeq = result.seq;
       head.record.s = sequencer.next();
+      // The final wire form is validated before it leaves the lane, so
+      // a schema-invalid record is a typed refusal here, never a
+      // receiver-side refusal after sending.
+      if (!validateTrunkRecord(head.record).ok) {
+        refusal = { code: 'invalid_record' };
+        queue.shift();
+        return null;
+      }
       queue.shift();
       return {
         record: head.record,
