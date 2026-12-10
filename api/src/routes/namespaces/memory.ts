@@ -5,6 +5,7 @@
 // deployment yet (plan/10 rows 23/24 wire the registry dispatch and the
 // transports), so the product port serves the D17 degraded state with a banner
 // and fails closed on every write.
+import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import {
   createMemoryNamespaceModule,
   type MemoryNamespaceOptions,
@@ -18,6 +19,9 @@ import {
   type SessionFrontIngestInput,
   type SessionFrontIngestReceipt,
 } from '@sentropic/cluster-mesh/memory';
+import { Hono } from 'hono';
+
+import { requireAuth } from '../../middleware/auth';
 
 export { createMemoryNamespaceModule };
 export type { MemoryNamespaceOptions };
@@ -41,18 +45,34 @@ const refuseMemoryWrite = (): Promise<never> =>
   Promise.reject(new ClusterMeshMemoryDegradedError(DEGRADED_MEMORY_BANNER));
 
 // Truthful product port: the projection serves the degraded state; it never
-// fakes a store. Rows 23/24/28 replace it with the bound memory backend.
-const productMemoryPort: MemoryAccessPort = {
+// fakes a store. Health reads report the degraded truth; every write fails
+// closed. Rows 23/24/28 replace it with the bound memory backend.
+export const productMemoryPort: MemoryAccessPort = {
   status: degradedStatus,
-  refreshHealth: refuseMemoryWrite,
+  refreshHealth: async () => degradedStatus(),
   ingestSessionTurn: (_input: SessionFrontIngestInput): Promise<SessionFrontIngestReceipt> =>
     refuseMemoryWrite(),
   writeRecords: (_envelopes: readonly DomainBlindRecordEnvelope[]): Promise<MemoryWriteReceipt> =>
     refuseMemoryWrite(),
 };
 
-// Product exposure serves the degraded truth under /api/v1/memory/v1/*.
-export const productMemoryModule = createMemoryNamespaceModule({
+// Product exposure serves the degraded truth under /api/v1/memory/v1/* and at
+// the direct mesh root /memory/v1/*: one composition module, two mounts. The
+// row 21 composition is transport-agnostic, so the api projection owns the
+// HTTP fence — every product memory path runs requireAuth ahead of the
+// composition handler on both mounts.
+export const productMemoryModule: ClusterMeshHonoNamespaceModule = {
+  namespace: '/memory',
   enabled: true,
-  port: productMemoryPort,
-});
+  createRouter(input) {
+    const router = new Hono();
+    for (const path of MEMORY_PATHS) {
+      router.use(path, requireAuth);
+    }
+    router.route('/', createMemoryNamespaceModule({
+      enabled: true,
+      port: productMemoryPort,
+    }).createRouter(input));
+    return router;
+  },
+};
