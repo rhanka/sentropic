@@ -3,8 +3,9 @@ import { prepareStoredRouteAttempt } from './route-attempt.js';
 import { InMemoryRouteHealth } from './route-health.js';
 import {
   affinityRef, RoutePlanError, SequentialIdFactory,
-  routingOwnerRef, subjectRef, type StoredAffinity, type StoredPlan,
+  routingOwnerRef, subjectRef, type StoredAffinity, type StoredCandidate, type StoredPlan,
 } from './route-planner-state.js';
+import { executePriorityAccountPlan as executePriorityAccountPlanCore } from './route-account-executor.js';
 import {
   isNativeMessagesTarget, NATIVE_ANTHROPIC_MESSAGES_MODEL_IDS,
   validateNativeModelAllowlist,
@@ -12,7 +13,8 @@ import {
 import { resolveRequestedTargets, selectRouteCandidates, type RankedRouteCandidate } from './route-selection.js';
 import type {
   AccountDirectoryPort, AffinityDescription, Clock, IdFactory, PreparedRouteAttempt,
-  AffinityMutationEvent, RouteAvailabilityDiagnostic, RoutePlan, RoutePlanInput, RoutePlanner,
+  AffinityMutationEvent, PriorityAccountExecutionOptions, PriorityAccountExecutionResult,
+  RouteAvailabilityDiagnostic, RouteFailureClassification, RoutePlan, RoutePlanInput, RoutePlanner,
   VerifiedRoutingSubject,
   RouteModelInventoryEntry, RouteQuote, RouteQuoteInput,
 } from './routing-contracts.js';
@@ -410,17 +412,7 @@ export class InMemoryRoutePlanner implements RoutePlanner {
         stored, subject, planRef, candidateRef, requestId, attemptIndex,
         directory: this.options.directory, clock: this.clock,
         isNativeTarget: (target) => isNativeMessagesTarget(target, this.nativeMessagesModelIds),
-        onOutcome: (activePlan, candidate, failure) => {
-          this.health.record(candidate, failure, activePlan.policy);
-          const terminalCandidate = activePlan.candidates.at(-1) === candidate;
-          if (!failure.retryable || terminalCandidate) this.releaseRoundRobin(activePlan);
-        },
-        onCommitted: (activePlan, candidate) => this.bind(activePlan, candidate),
-        onSuccess: (activePlan, candidate) => {
-          this.health.clear(candidate);
-          return this.bind(activePlan, candidate);
-        },
-        onCancelled: (activePlan) => this.releaseRoundRobin(activePlan),
+        ...this.attemptHooks(),
       });
     } catch (error) {
       if (stored && attemptIndex + 1 >= stored.candidates.length) {
@@ -428,6 +420,86 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       }
       throw error;
     }
+  }
+
+  private attemptHooks() {
+    return {
+      onOutcome: (activePlan: StoredPlan, candidate: RankedRouteCandidate,
+        failure: RouteFailureClassification) => {
+        this.health.record(candidate, failure, activePlan.policy);
+        const terminalCandidate = activePlan.candidates.at(-1) === candidate;
+        if (!failure.retryable || terminalCandidate) this.releaseRoundRobin(activePlan);
+      },
+      onCommitted: (activePlan: StoredPlan, candidate: RankedRouteCandidate) =>
+        this.bind(activePlan, candidate),
+      onSuccess: (activePlan: StoredPlan, candidate: RankedRouteCandidate) => {
+        this.health.clear(candidate);
+        return this.bind(activePlan, candidate);
+      },
+      onCancelled: (activePlan: StoredPlan) => this.releaseRoundRobin(activePlan),
+    };
+  }
+
+  async executePriorityAccountPlan<T>(
+    subject: VerifiedRoutingSubject,
+    planRef: string,
+    requestId: string,
+    options: PriorityAccountExecutionOptions<T>,
+  ): Promise<PriorityAccountExecutionResult<T>> {
+    const stored = this.plans.get(planRef);
+    if (!stored) return { kind: 'legacy' };
+    const directory = this.options.directory;
+    return executePriorityAccountPlanCore({
+      active: stored.plan.accountFailover === 'priority',
+      maxAttempts: stored.policy.maxAttempts,
+      candidates: stored.candidates.map((candidate) => ({
+        candidateRef: candidate.candidateRef,
+        accountRef: candidate.account.accountRef,
+        target: candidate.target,
+      })),
+      prepare: (candidate, attemptIndex) =>
+        this.prepareAttempt(subject, planRef, candidate.candidateRef, requestId, attemptIndex),
+      ...(directory.recoverSameAccountAttempt ? {
+        recover: (candidate, attemptIndex) => {
+          const storedCandidate = stored.candidates
+            .find((entry) => entry.candidateRef === candidate.candidateRef)!;
+          return this.prepareRecoveryAttempt(
+            subject, stored, storedCandidate, requestId, attemptIndex, options.signal,
+          );
+        },
+      } : {}),
+    }, requestId, options);
+  }
+
+  private async prepareRecoveryAttempt(
+    subject: VerifiedRoutingSubject,
+    stored: StoredPlan,
+    candidate: StoredCandidate,
+    requestId: string,
+    attemptIndex: number,
+    signal?: AbortSignal,
+  ): Promise<PreparedRouteAttempt> {
+    const directory = this.options.directory;
+    if (!directory.recoverSameAccountAttempt) {
+      throw new RoutePlanError('Account recovery is unavailable', 'invalid-plan');
+    }
+    return prepareStoredRouteAttempt({
+      stored, subject,
+      planRef: stored.plan.planRef,
+      candidateRef: candidate.candidateRef,
+      requestId: `${requestId}:recovery`,
+      attemptIndex,
+      directory: {
+        listEligible: (entrySubject) => directory.listEligible(entrySubject),
+        prepareAttempt: (input) => directory.recoverSameAccountAttempt!({
+          ...input, ...(signal ? { signal } : {}),
+        }),
+      },
+      skipRevisionCheck: true,
+      clock: this.clock,
+      isNativeTarget: (target) => isNativeMessagesTarget(target, this.nativeMessagesModelIds),
+      ...this.attemptHooks(),
+    });
   }
 
   describeAffinity(subject: VerifiedRoutingSubject, key: string, workspaceId?: string): AffinityDescription | null {
