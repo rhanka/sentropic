@@ -1,6 +1,6 @@
 import { AccountTransportAcquireError } from './account-transports.js';
 import {
-  classifyAccountFailure,
+  accountRecoveryKindOf, classifyAccountFailure,
 } from './route-account-failure.js';
 import { RoutePlanError } from './route-planner-state.js';
 import type {
@@ -101,45 +101,80 @@ export const executePriorityAccountPlan = async <T>(
         error: new Error('Acquired account identity differs from the plan pin'),
       };
     }
-    let committed = false;
-    const markCommitted = async (): Promise<void> => {
-      if (committed) return;
-      committed = true;
-      await attempt.markCommitted();
-    };
-    let value: T;
-    try {
-      value = await options.dispatch(attempt, {
-        markCommitted,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-    } catch (error) {
-      if (aborted()) {
-        await attempt.releaseCancelled().catch(() => {});
-        return cancelledResult();
+    let current = attempt;
+    let replayUsed = false;
+    let advance = false;
+    while (!advance) {
+      let committed = false;
+      const markCommitted = async (): Promise<void> => {
+        if (committed) return;
+        committed = true;
+        await current.markCommitted();
+      };
+      let value: T;
+      try {
+        value = await options.dispatch(current, {
+          markCommitted,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+      } catch (error) {
+        if (aborted()) {
+          await current.releaseCancelled().catch(() => {});
+          return cancelledResult();
+        }
+        const classified = classifyAccountFailure(error, { committed });
+        const { classification } = classified;
+        const mayRecover = classified.action === 'recover' && !committed && !replayUsed
+          && !current.authRefreshConsumed && deps.recover !== undefined;
+        if (mayRecover) {
+          replayUsed = true;
+          // Defer the auth outcome: release without recording, then refresh
+          // and reacquire the same account exactly once (design §5).
+          await current.releaseCancelled().catch(() => {});
+          let recovered: PreparedRouteAttempt;
+          try {
+            recovered = await deps.recover!(candidate, index);
+          } catch (recoveryError) {
+            if (aborted()) return cancelledResult();
+            const kind = accountRecoveryKindOf(recoveryError);
+            if (kind === 'removed' || kind === 'unsupported' || kind === 'terminal') {
+              return { kind: 'terminal', classification, error: recoveryError };
+            }
+            lastClassification = classification;
+            lastError = error;
+            advance = true;
+            break;
+          }
+          if (aborted()) {
+            await recovered.releaseCancelled().catch(() => {});
+            return cancelledResult();
+          }
+          if (recovered.accountRef !== undefined
+            && recovered.accountRef !== candidate.accountRef) {
+            await recovered.releaseCancelled().catch(() => {});
+            return {
+              kind: 'terminal', classification: INVALID_REQUEST,
+              error: new Error('Recovered account identity differs from the plan pin'),
+            };
+          }
+          current = recovered;
+          continue;
+        }
+        await current.recordOutcome(classification).catch(() => {});
+        if (classified.action === 'rotate' || classified.action === 'recover') {
+          lastClassification = classification;
+          lastError = error;
+          advance = true;
+          break;
+        }
+        return classified.action === 'provider-failure'
+          ? { kind: 'provider-failure', classification, error }
+          : { kind: 'terminal', classification, error };
       }
-      const classified = classifyAccountFailure(error, { committed });
-      const { classification } = classified;
-      if (classified.action === 'rotate') {
-        await attempt.recordOutcome(classification).catch(() => {});
-        lastClassification = classification;
-        lastError = error;
-        continue;
-      }
-      if (classified.action === 'recover') {
-        await attempt.recordOutcome(classification).catch(() => {});
-        lastClassification = classification;
-        lastError = error;
-        continue;
-      }
-      await attempt.recordOutcome(classification).catch(() => {});
-      return classified.action === 'provider-failure'
-        ? { kind: 'provider-failure', classification, error }
-        : { kind: 'terminal', classification, error };
+      await current.complete().catch(() => {});
+      await options.onAccountServed?.({ type: 'account-served', accountId: candidate.accountRef });
+      return { kind: 'served', value, accountId: candidate.accountRef };
     }
-    await attempt.complete().catch(() => {});
-    await options.onAccountServed?.({ type: 'account-served', accountId: candidate.accountRef });
-    return { kind: 'served', value, accountId: candidate.accountRef };
   }
   return { kind: 'accounts-exhausted', classification: lastClassification, error: lastError };
 };
