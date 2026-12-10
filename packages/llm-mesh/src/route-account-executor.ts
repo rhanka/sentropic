@@ -219,35 +219,48 @@ export const executePriorityAccountPlan = async <T>(
         if (mayRecover) {
           replayUsed = true;
           // Defer the auth outcome while refreshing the same account
-          // exactly once (design §5): the original attempt stays open
-          // until the refresh outcome is known. A definitive refusal
-          // records the deferred auth failure on it (§4.2); a transient
-          // refusal releases it without quarantine; success releases it
-          // without an outcome and replays on the fresh acquisition.
+          // exactly once (design §5): release the failed acquisition
+          // first when the attempt offers the deferred hook, so the
+          // same account never holds two live acquisitions during
+          // refresh and reacquisition. A definitive refusal records the
+          // deferred auth failure (§4.2); a transient refusal discards
+          // it without quarantine; success discards it and replays on
+          // the fresh acquisition. Attempts without the hook stay held
+          // open until the refresh outcome is known (legacy ports).
+          const deferred = current.releaseForRecovery
+            ? await current.releaseForRecovery().catch(() => undefined)
+            : undefined;
+          const settleDeferred = async (recordIt: boolean): Promise<void> => {
+            if (deferred) {
+              await (recordIt
+                ? deferred.recordOutcome(classification)
+                : deferred.discard()).catch(() => {});
+            } else if (recordIt) {
+              await current.recordOutcome(classification).catch(() => {});
+            } else {
+              await current.releaseCancelled().catch(() => {});
+            }
+          };
           let recovered: PreparedRouteAttempt;
           try {
             recovered = await deps.recover!(candidate, index);
           } catch (recoveryError) {
             if (aborted()) {
-              await current.releaseCancelled().catch(() => {});
+              await settleDeferred(false);
               return cancelledResult();
             }
             const kind = accountRecoveryKindOf(recoveryError);
             if (kind === 'removed' || kind === 'unsupported' || kind === 'terminal') {
-              await current.releaseCancelled().catch(() => {});
+              await settleDeferred(false);
               return { kind: 'terminal', classification, error: recoveryError };
             }
-            if (kind === 'definitive') {
-              await current.recordOutcome(classification).catch(() => {});
-            } else {
-              await current.releaseCancelled().catch(() => {});
-            }
+            await settleDeferred(kind === 'definitive');
             lastClassification = classification;
             lastError = error;
             advance = true;
             break;
           }
-          await current.releaseCancelled().catch(() => {});
+          await settleDeferred(false);
           if (aborted()) {
             await recovered.releaseCancelled().catch(() => {});
             return cancelledResult();
