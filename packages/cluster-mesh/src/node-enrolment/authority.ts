@@ -1842,6 +1842,40 @@ export class EnrolmentAuthority {
     return { ok: true, value: { allowed: true } };
   }
 
+  // The exact snapshot the site must display before POST /auth/step-up
+  // (clause 12). Owner-only; returns no profile entries.
+  async stepUpConfirmationView(input: {
+    readonly enrolmentRef: string;
+    readonly session: SiteSessionContext;
+  }): Promise<AuthorityResult<{
+    readonly enrolmentRef: string;
+    readonly deviceName: string;
+    readonly stepUpChallengeId: string;
+    readonly stepUpSetAt: string;
+    readonly snapshot: StepUpSnapshot;
+  }>> {
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record) {
+      return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (record.userId !== input.session.userId) {
+      return { ok: false, code: 'step-up-target-mismatch' };
+    }
+    if (!record.stepUpRequired || !record.stepUpChallengeId || !record.stepUpSnapshot || !record.stepUpSetAt) {
+      return { ok: false, code: 'step-up-not-pending' };
+    }
+    return {
+      ok: true,
+      value: {
+        enrolmentRef: record.enrolmentRef,
+        deviceName: record.deviceName,
+        stepUpChallengeId: record.stepUpChallengeId,
+        stepUpSetAt: record.stepUpSetAt,
+        snapshot: record.stepUpSnapshot,
+      },
+    };
+  }
+
   /**
    * Snapshot-bound step-up confirmation (clauses 12/27): a NEW post-step-up
    * 2FA proof promotes exactly the displayed snapshot, then the current
@@ -1867,6 +1901,11 @@ export class EnrolmentAuthority {
     }
     if (record.userId !== input.session.userId) {
       return { ok: false, code: 'step-up-target-mismatch' };
+    }
+    if (input.heldAction !== undefined
+      && input.heldAction !== 'sessions.operate'
+      && input.heldAction !== 'artifacts.publish') {
+      return { ok: false, code: 'held-action-invalid' };
     }
     const proofCheck = await this.verifyMintedStepUpProof({
       proof: input.proof,

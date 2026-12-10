@@ -34,6 +34,7 @@ export const ENROLMENT_HTTP_ROUTES = [
   'POST /enrolment/v1/ceremony/deny',
   'POST /enrolment/v1/refresh/challenge',
   'POST /enrolment/v1/refresh',
+  'POST /enrolment/v1/step-up/view',
   'POST /enrolment/v1/step-up/confirm',
   'POST /enrolment/v1/habit/reset',
   'POST /enrolment/v1/revoke',
@@ -47,6 +48,7 @@ const statusForCode = (code: string): number => {
   if (code === 'ceremony_busy' || code === 'refresh-rate-limited' || code === 'refresh-busy' || code === 'node-quota-exceeded') return 429;
   if (code === 'ceremony-expired') return 410;
   if (code.endsWith('-not-found') || code === 'unknown-enrolment' || code === 'tenant-not-found') return 404;
+  if (code === 'step-up-target-mismatch') return 403;
   if (code.includes('bad-signature') || code === 'refresh-nonce-invalid' || code.startsWith('step-up-')) return 401;
   if (code.startsWith('enrolment-') || code.includes('refused') || code.includes('mismatch') || code === 'binding-mismatch') return 403;
   return 400;
@@ -296,6 +298,19 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
         ...(result.retryAfterSec !== undefined ? { retryAfterSec: result.retryAfterSec } : {}),
       });
     }
+    return c.json(result.value, 200);
+  });
+
+  router.post('/enrolment/v1/step-up/view', async (c) => {
+    const session = await resolveSession(c.req.raw);
+    if (!session.ok) return jsonError(session.status, session.code);
+    const read = await readBody(c.req.raw, 4096);
+    if (!read.ok) return read.response;
+    const result = await authority.stepUpConfirmationView({
+      enrolmentRef: stringField(read.body, 'enrolmentRef'),
+      session: sessionContext(session.session),
+    });
+    if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
   });
 
