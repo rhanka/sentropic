@@ -227,9 +227,23 @@ export const executePriorityAccountPlan = async <T>(
           // it without quarantine; success discards it and replays on
           // the fresh acquisition. Attempts without the hook stay held
           // open until the refresh outcome is known (legacy ports).
-          const deferred = current.releaseForRecovery
-            ? await current.releaseForRecovery().catch(() => undefined)
-            : undefined;
+          let deferred: Awaited<ReturnType<NonNullable<
+            PreparedRouteAttempt['releaseForRecovery']>>> | undefined;
+          if (current.releaseForRecovery) {
+            try {
+              deferred = await current.releaseForRecovery();
+            } catch {
+              // The release was rejected, so the failed acquisition may
+              // still be live: never recover against it (two live
+              // acquisitions). Record the auth outcome deterministically
+              // on the still-finalizable attempt and advance.
+              await current.recordOutcome(classification).catch(() => {});
+              lastClassification = classification;
+              lastError = error;
+              advance = true;
+              break;
+            }
+          }
           const settleDeferred = async (recordIt: boolean): Promise<void> => {
             if (deferred) {
               await (recordIt
