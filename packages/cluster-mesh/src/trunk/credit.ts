@@ -26,6 +26,8 @@ export interface TrunkCreditLaneOptions {
   readonly linkGeneration: number;
   /** Shared link-wide `s` sequencer for this lane's direction; an internal one is kept when omitted. */
   readonly sSequencer?: TrunkLinkSequencer;
+  /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing. */
+  readonly attachmentKey?: string;
 }
 
 export interface TrunkCreditLanePull {
@@ -54,6 +56,7 @@ const DELTA_MAX_ENTRIES = 16;
 
 interface QueuedRecord {
   nodeId: string;
+  scopeKey: string;
   record: Record<string, unknown>;
 }
 
@@ -128,10 +131,11 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
+      const scopeKey = options.attachmentKey ? `${options.attachmentKey}\u0000${nodeId}` : nodeId;
       if (record.t === 'cat.delta') {
         let index = -1;
         for (let i = queue.length - 1; i >= 0; i -= 1) {
-          if (queue[i]!.nodeId === nodeId && queue[i]!.record.t === 'cat.delta') {
+          if (queue[i]!.scopeKey === scopeKey && queue[i]!.record.t === 'cat.delta') {
             index = i;
             break;
           }
@@ -139,7 +143,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
         if (index >= 0) {
           const merged = mergeDeltaRecords(queue[index]!.record, record);
           const parts = splitDeltaRecords(queue[index]!.record, merged);
-          queue.splice(index, 1, ...parts.map((part) => ({ nodeId, record: part })));
+          queue.splice(index, 1, ...parts.map((part) => ({ nodeId, scopeKey, record: part })));
           return;
         }
       }
@@ -149,7 +153,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
         // abandoned parts later would interleave into the new staging.
         for (let i = queue.length - 1; i >= 0; i -= 1) {
           const queued = queue[i]!;
-          if (queued.nodeId !== nodeId) continue;
+          if (queued.scopeKey !== scopeKey) continue;
           if (
             queued.record.t === 'cat.delta'
             || ((queued.record.t === 'cat.snapshot.part' || queued.record.t === 'cat.snapshot.end')
@@ -159,7 +163,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
           }
         }
       }
-      queue.push({ nodeId, record });
+      queue.push({ nodeId, scopeKey, record });
     },
     pull(): TrunkCreditLanePull | null {
       refusal = null;

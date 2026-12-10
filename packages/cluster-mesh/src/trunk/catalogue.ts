@@ -221,11 +221,27 @@ export interface TrunkCatalogueTruncationAudit {
   readonly truncatedRows: number;
 }
 
+// §7.2: link, catalogue and terminal state are keyed internally by the
+// authenticated attachment (meshId, tenantId, enrolmentRef), with nodeId
+// and sid scoped inside it. Two tenants enrolling the same nodeId never
+// share a slice (§7.7 Suite 5).
+export interface TrunkAttachmentScope {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+}
+
+export function trunkAttachmentKey(scope: TrunkAttachmentScope, nodeId: string): string {
+  return [scope.meshId, scope.tenantId, scope.enrolmentRef, nodeId].join('\u0000');
+}
+
 export interface TrunkCatalogueStagingOptions {
   nodeId?: string;
   snapshotMaxJcsBytes?: number;
   /** §7.2: changes in the omission count are audited (and exposed on the slice). */
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
+  /** The authenticated attachment this staging instance serves. */
+  attachment?: TrunkAttachmentScope;
 }
 
 export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
@@ -240,6 +256,8 @@ interface OpenSnapshot {
 export interface TrunkCatalogueStaging {
   stage(record: Record<string, unknown>): TrunkCatalogueStagingResult;
   slice(nodeId: string): TrunkCatalogueSlice | null;
+  sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null;
+  reset(): void;
 }
 
 // Receiver-side catalogue staging: at most one open snapshot per node,
@@ -255,6 +273,8 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   let lastS: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
+  const keyOf = (nodeId: string): string =>
+    options.attachment ? trunkAttachmentKey(options.attachment, nodeId) : nodeId;
 
   // §7.2: catSeq starts at 1 and advances by exactly 1 per catalogue record.
   const catSeqContinues = (catSeq: number): boolean =>
@@ -275,23 +295,25 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
     const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
     const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
+    const nodeKey = nodeOf === undefined ? undefined : keyOf(nodeOf);
     // §7.7 Suite 1: the 8 192-byte encoded guard runs before schema checks.
     if (isObject && jcsBytes(record) > CATALOGUE_RECORD_MAX_BYTES) {
-      return refuse('catalogue-record-oversize', nodeOf);
+      return refuse('catalogue-record-oversize', nodeKey);
     }
     const schema = validateTrunkRecord(record);
-    if (!schema.ok) return refuse('catalogue-invalid-record', nodeOf);
+    if (!schema.ok) return refuse('catalogue-invalid-record', nodeKey);
     if (
       record.t !== 'cat.snapshot.part' &&
       record.t !== 'cat.snapshot.end' &&
       record.t !== 'cat.delta'
     ) {
-      return refuse('catalogue-unknown-record', nodeOf);
+      return refuse('catalogue-unknown-record', nodeKey);
     }
     if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
       return { ok: false, code: 'catalogue-node-mismatch' };
     }
-    const nodeId = record.nodeId as string;
+    // From here on nodeId is the internal attachment-scoped map key.
+    const nodeId = keyOf(record.nodeId as string);
     if (record.t === 'cat.snapshot.part') {
       const snapId = record.snapId as string;
       const current = open.get(nodeId);
@@ -339,7 +361,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
         truncatedRows: record.truncatedRows as number,
       });
       if ((record.truncatedRows as number) !== previousTruncated) {
-        options.onTruncatedRows?.({ nodeId, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+        options.onTruncatedRows?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
       }
       open.delete(nodeId);
       advance(record);
@@ -361,6 +383,20 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
 
   return {
     stage,
-    slice: (nodeId: string) => slices.get(nodeId) ?? null,
+    slice: (nodeId: string) => slices.get(keyOf(nodeId)) ?? null,
+    sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null {
+      const bound = options.attachment;
+      if (!bound) return null;
+      if (scope.meshId !== bound.meshId || scope.tenantId !== bound.tenantId || scope.enrolmentRef !== bound.enrolmentRef) {
+        return null;
+      }
+      return slices.get(trunkAttachmentKey(scope, nodeId)) ?? null;
+    },
+    reset(): void {
+      open.clear();
+      slices.clear();
+      lastCatSeq = null;
+      lastS = null;
+    },
   };
 }
