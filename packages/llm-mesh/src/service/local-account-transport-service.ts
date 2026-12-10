@@ -1511,6 +1511,37 @@ export class LocalAccountTransportService {
         terminal = true;
         await this.release(acquisition);
       },
+      releaseForRecovery: async () => {
+        if (terminal) return { recordOutcome: async () => {}, discard: async () => {} };
+        terminal = true;
+        const deferred = await acquisition.releaseWithDeferredOutcome?.();
+        if (!deferred) await this.release(acquisition);
+        let settled = false;
+        return {
+          recordOutcome: async (classification) => {
+            if (settled) return;
+            settled = true;
+            if (deferred) {
+              await deferred.recordOutcome({
+                status: classification.reason === 'auth-failed' ? 'auth_failed'
+                  : classification.reason === 'rate-limited' ? 'rate_limited' : 'failed',
+                ...(classification.retryAfterMs !== undefined
+                  ? { retryAfterMs: classification.retryAfterMs }
+                  : {}),
+              });
+              const account = this.accountsMap.get(acquisition.lease.accountId);
+              if (account) await this.persistAccountState(account);
+            } else if (classification.reason === 'auth-failed') {
+              await this.markReauthRequired(acquisition.lease.accountId).catch(() => {});
+            }
+          },
+          discard: async () => {
+            if (settled) return;
+            settled = true;
+            await deferred?.discard();
+          },
+        };
+      },
     };
   }
 
