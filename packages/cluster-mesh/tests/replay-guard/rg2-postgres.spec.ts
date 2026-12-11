@@ -4,7 +4,13 @@
 
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { createPostgresReplayGuard, digestReplayIdentifier, type VerifiedReplayProof } from '../../src/replay-guard/index.js';
+import {
+  ReplayGuardUnavailableError,
+  createPostgresReplayGuard,
+  digestReplayIdentifier,
+  type ReplaySqlSession,
+  type VerifiedReplayProof,
+} from '../../src/replay-guard/index.js';
 import { makeReplayEnv, newPgPool, type ReplayPgPool } from './pg-fixture.js';
 
 const POLICY = { domain: 'r22-status' } as const;
@@ -39,6 +45,18 @@ const beginUncommittedInsert = async (env: ReplayEnv, proof: VerifiedReplayProof
     ],
   );
   return client;
+};
+
+const resetEffects = async (env: ReplayEnv): Promise<string> => {
+  const table = `"${env.schema}".rg_effects`;
+  await env.pool.query(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY)`);
+  await env.pool.query(`TRUNCATE ${table}`);
+  return table;
+};
+
+const effectIds = async (env: ReplayEnv): Promise<string[]> => {
+  const { rows } = await env.pool.query(`SELECT id FROM "${env.schema}".rg_effects ORDER BY id`);
+  return rows.map((r) => String(r.id));
 };
 
 describe('RG2 replay-guard on PostgreSQL', () => {
@@ -105,26 +123,68 @@ describe('RG2 replay-guard on PostgreSQL', () => {
     }
   });
 
-  it('rolls back transactional consumption and commits it atomically', async () => {
+  it('rolls back transactional consumption and commits it atomically with domain writes', async () => {
     const env = await makeReplayEnv();
     try {
       env.guard.registerPolicy(POLICY);
-      const proof = env.signedProof();
+      const effects = await resetEffects(env);
+      const proof = env.signedProof({ nonceId: 'atomic-1' });
       await expect(
         env.guard.withTransaction(async (tx) => {
           expect((await env.guard.consumeInTransaction(tx, proof)).outcome).toBe('accepted');
+          await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['rolled-back']);
           throw new Error('rollback please');
         }),
       ).rejects.toThrow('rollback please');
+      expect(await effectIds(env)).toEqual([]);
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
       // Rolled back: the same proof may be attempted again, exactly once.
       expect((await env.guard.consume(proof)).outcome).toBe('accepted');
       expect((await env.guard.consume(proof)).outcome).toBe('replay');
-      // Committed transactional consumption is durable.
-      const proof2 = env.signedProof({ nonceId: 'nonce-2' });
-      const committed = await env.guard.withTransaction((tx) => env.guard.consumeInTransaction(tx, proof2));
+      // Committed transactional consumption and domain write land together.
+      const proof2 = env.signedProof({ nonceId: 'atomic-2' });
+      const committed = await env.guard.withTransaction(async (tx) => {
+        const decision = await env.guard.consumeInTransaction(tx, proof2);
+        await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['committed']);
+        return decision;
+      });
       expect(committed.outcome).toBe('accepted');
+      expect(await effectIds(env)).toEqual(['committed']);
       expect((await env.guard.consume(proof2)).outcome).toBe('replay');
     } finally {
+      await env.teardown();
+    }
+  });
+
+  it('rejects consumption outside a transaction issued by this guard', async () => {
+    const env = await makeReplayEnv();
+    const replica = await env.replica();
+    try {
+      env.guard.registerPolicy(POLICY);
+      replica.guard.registerPolicy(POLICY);
+      const toPgPlaceholders = (sql: string): string => {
+        let index = 0;
+        return sql.replace(/\?/g, () => `$${(index += 1)}`);
+      };
+      const autocommitTx: ReplaySqlSession = {
+        all: async (sql, params = []) => (await env.pool.query(toPgPlaceholders(sql), params)).rows,
+        run: async (sql, params = []) => ({ changes: (await env.pool.query(toPgPlaceholders(sql), params)).rowCount ?? 0 }),
+      };
+      const proof = env.signedProof({ nonceId: 'brand-1' });
+      await expect(env.guard.consumeInTransaction(autocommitTx, proof)).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      let captured: ReplaySqlSession | undefined;
+      await env.guard.withTransaction(async (tx) => {
+        captured = tx;
+      });
+      await expect(env.guard.consumeInTransaction(captured as ReplaySqlSession, proof)).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      await replica.guard.withTransaction(async (tx) => {
+        await expect(env.guard.consumeInTransaction(tx, proof)).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      });
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await replica.close();
       await env.teardown();
     }
   });
