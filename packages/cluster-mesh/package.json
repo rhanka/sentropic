@@ -228,6 +228,10 @@
       "types": "./dist/compose/mcp.d.ts",
       "import": "./dist/compose/mcp.js"
     },
+    "./compose/pages": {
+      "types": "./dist/compose/pages.d.ts",
+      "import": "./dist/compose/pages.js"
+    },
     "./mcp/artifacts": {
       "types": "./dist/integrations/mcp/artifacts.d.ts",
       "import": "./dist/integrations/mcp/artifacts.js"
