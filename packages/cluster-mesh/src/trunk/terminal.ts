@@ -609,8 +609,14 @@ export interface TrunkTerminalChannelsOptions {
   readonly attachment: TrunkAttachmentScope;
   /** Mandatory activation gate: a closed gate opens no terminal (§7.2). */
   readonly activationGate: TrunkActivationGate;
-  /** Node pinned by the authenticated attachment, when the link carries one. */
-  readonly nodeId?: string;
+  /** §7.2: the authenticated node set of the attachment; a requested node outside it holds no channel. */
+  readonly authorizedNodes: readonly string[];
+  /**
+   * §7.5: the link generation this registry belongs to. A transition that
+   * moves it invalidates every binding, so no channel outlives the
+   * generation that authorized it.
+   */
+  readonly linkGeneration?: () => number;
 }
 
 export interface TrunkTerminalOpenRequest {
@@ -631,7 +637,8 @@ export type TrunkTerminalChannelRefusal =
   | { ok: false; code: 'terminal-cross-attachment' }
   | { ok: false; code: 'terminal-node-mismatch' }
   | { ok: false; code: 'terminal-channel-invalid' }
-  | { ok: false; code: 'terminal-channel-mismatch' };
+  | { ok: false; code: 'terminal-channel-mismatch' }
+  | { ok: false; code: 'terminal-unauthorized' };
 
 export type TrunkTerminalChannelBind =
   | { ok: true; key: string; channel: TrunkTerminalChannel }
@@ -653,7 +660,37 @@ export function createTrunkTerminalChannels(options: TrunkTerminalChannelsOption
   }
   const gate = requireGate(options.activationGate);
   const bound = options.attachment;
+  const nodes = options.authorizedNodes;
+  if (!Array.isArray(nodes) || nodes.length === 0 || nodes.some((nodeId) => typeof nodeId !== 'string' || nodeId.length === 0)) {
+    throw new TypeError('trunk terminal channels require the authenticated node set of the attachment (§7.2)');
+  }
+  const authorized = new Set(nodes);
+  const currentGeneration = options.linkGeneration ?? (() => 1);
+  let registryGeneration = currentGeneration();
   const channels = new Map<string, TrunkTerminalChannel>();
+  // §7.2/§7.4 rule 2: term.gap names `ch` and no `sid`, and credit is
+  // accounted per allocated ch — one channel maps to exactly one terminal.
+  const byChannel = new Map<number, string>();
+
+  const clear = (): void => {
+    channels.clear();
+    byChannel.clear();
+  };
+  // §7.5: a binding belongs to one link generation. Once the link moves on,
+  // every binding of the previous generation is gone — including when the
+  // gate has already reopened, with no refused bind in between.
+  const syncGeneration = (): void => {
+    const generation = currentGeneration();
+    if (generation === registryGeneration) return;
+    registryGeneration = generation;
+    clear();
+  };
+  // §7.2: lookups are operational entries too — a closed gate exposes no
+  // terminal state at all.
+  const active = (): boolean => {
+    syncGeneration();
+    return gate.assertOpen().ok;
+  };
 
   // The attachment tuple plus sid, never sid alone: two tenants may hold the
   // same session id without ever sharing a channel.
@@ -668,18 +705,18 @@ export function createTrunkTerminalChannels(options: TrunkTerminalChannelsOption
   const bind = (mode: 'open' | 'resume', request: TrunkTerminalOpenRequest): TrunkTerminalChannelBind => {
     // A closed gate opens nothing and, fail-closed, keeps nothing: channels
     // never outlive the activation that authorized them.
-    if (!gate.assertOpen().ok) {
-      channels.clear();
+    if (!active()) {
+      clear();
       return CLOSED;
     }
     if (!request?.attachment || !sameScope(request.attachment)) {
       return { ok: false, code: 'terminal-cross-attachment' };
     }
-    if (options.nodeId && request.nodeId && request.nodeId !== options.nodeId) {
-      return { ok: false, code: 'terminal-node-mismatch' };
-    }
-    const nodeId = request.nodeId ?? options.nodeId;
-    if (!nodeId) return { ok: false, code: 'terminal-channel-invalid' };
+    // §7.2: authorization resolves from the attachment's authenticated node
+    // set, never from the requested id alone.
+    const nodeId = request.nodeId ?? (nodes.length === 1 ? nodes[0] : undefined);
+    if (nodeId === undefined) return { ok: false, code: 'terminal-channel-invalid' };
+    if (!authorized.has(nodeId)) return { ok: false, code: 'terminal-node-mismatch' };
     if (typeof request.sid !== 'string' || request.sid.length === 0) {
       return { ok: false, code: 'terminal-channel-invalid' };
     }
@@ -698,6 +735,11 @@ export function createTrunkTerminalChannels(options: TrunkTerminalChannelsOption
     if (existing && (existing.nodeId !== nodeId || existing.ch !== ch)) {
       return { ok: false, code: 'terminal-channel-mismatch' };
     }
+    // A second session never acquires a channel another session holds.
+    const holder = byChannel.get(ch);
+    if (holder !== undefined && holder !== key) {
+      return { ok: false, code: 'terminal-channel-mismatch' };
+    }
     const channel: TrunkTerminalChannel = {
       sid: request.sid,
       nodeId,
@@ -707,21 +749,25 @@ export function createTrunkTerminalChannels(options: TrunkTerminalChannelsOption
       receivedSegBytes,
     };
     channels.set(key, channel);
+    byChannel.set(ch, key);
     return { ok: true, key, channel };
   };
 
   return {
     open: (request: TrunkTerminalOpenRequest) => bind('open', request),
     resume: (request: TrunkTerminalResumeRequest) => bind('resume', request),
-    channel: (sid: string) => channels.get(channelKey(bound, sid)) ?? null,
+    channel: (sid: string) => {
+      if (!active()) return null;
+      return channels.get(channelKey(bound, sid)) ?? null;
+    },
     channelsFor(scope: TrunkAttachmentScope, sid: string): TrunkTerminalChannel | null {
-      if (!sameScope(scope)) return null;
+      if (!active() || !sameScope(scope)) return null;
       return channels.get(channelKey(scope, sid)) ?? null;
     },
     reset(): void {
-      channels.clear();
-      // The activation gate belongs to the link generation, not to this
-      // registry: link teardown resets it, never channel bookkeeping.
+      clear();
+      // The activation gate and the generation belong to the link, not to
+      // this registry: link teardown resets them, never channel bookkeeping.
     },
   };
 }
