@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  BINDING, SESSION, USER_ID, enrolNode, makeAuthority, makeKey, mintProof,
+  BINDING, SESSION, USER_ID, enrolNode, makeAuthority, makeCountedStore, makeKey, mintProof,
   type AuthorityFixture, type TestKey,
 } from './enrolment-testkit.js';
 import {
@@ -30,11 +30,14 @@ const statusBody = (
   return { ...core, sig: signEnrolmentPayload(signKey.privateKey, fixture.authority.statusPayload(core)) };
 };
 
-const mountApp = (fixture: AuthorityFixture) => {
+const mountApp = async (fixture: AuthorityFixture) => {
   const app = new Hono();
   app.route('/', createEnrolmentRouter({
     authority: fixture.authority, publicOrigin: 'https://remote.sent-tech.ca',
   }));
+  // The host owns the lifecycle and awaits the pass assembling the router
+  // started, so no sweep can land in the middle of a measurement.
+  await fixture.authority.start();
   return app;
 };
 
@@ -47,7 +50,7 @@ describe('RM-E2 enrolment status (R22)', () => {
   it('answers active for a valid signature and mutates nothing', async () => {
     const fixture = await makeAuthority();
     try {
-      const app = mountApp(fixture);
+      const app = await mountApp(fixture);
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       const warm = await postStatus(app, statusBody(fixture, key, record));
@@ -88,7 +91,7 @@ describe('RM-E2 enrolment status (R22)', () => {
   it('answers revoked with revokedAt and reason after revocation', async () => {
     const fixture = await makeAuthority();
     try {
-      const app = mountApp(fixture);
+      const app = await mountApp(fixture);
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       expect((await fixture.authority.revokeRecord({
@@ -111,7 +114,7 @@ describe('RM-E2 enrolment status (R22)', () => {
   it('honours a signed status body exactly once and refuses its replay', async () => {
     const fixture = await makeAuthority();
     try {
-      const app = mountApp(fixture);
+      const app = await mountApp(fixture);
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       const body = statusBody(fixture, key, record);
@@ -129,36 +132,45 @@ describe('RM-E2 enrolment status (R22)', () => {
   });
 
   it('serves the first status request of a cold process without starting or writing', async () => {
-    const fixture = await makeAuthority();
+    const counted = await makeCountedStore();
+    const fixture = await makeAuthority({ sharedStore: counted });
     try {
-      const startSpy = vi.spyOn(fixture.authority, 'start');
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
-      const app = mountApp(fixture);
+      // The record is already hard-expired when the router is assembled: the
+      // startup rewrite and the sweeps have their chance at it, and a lazy
+      // route would take that chance on the probe itself.
+      fixture.clock.advanceDays(91);
+      const startSpy = vi.spyOn(fixture.authority, 'start');
+      // Startup is the host lifecycle's: assembling the router starts the
+      // pass, with no request in sight.
+      const app = new Hono();
+      app.route('/', createEnrolmentRouter({
+        authority: fixture.authority, publicOrigin: 'https://remote.sent-tech.ca',
+      }));
+      expect(startSpy).toHaveBeenCalledTimes(1);
+      // Deterministically join the pass the assembly already started.
+      await fixture.authority.start();
       const before = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       const auditBefore = fixture.audit.events.length;
       const habitBefore = await fixture.authority.store.readHabitProfile({
         meshId: record.meshId, tenantId: record.tenantId, enrolmentRef: record.enrolmentRef,
       });
+      counted.resetWrites();
       // The very first HTTP request this process serves is the status probe.
       const response = await postStatus(app, statusBody(fixture, key, record));
       expect(response.status).toBe(200);
-      expect((await response.json()).status).toBe('active');
-      expect(startSpy).not.toHaveBeenCalled();
+      expect(await response.json()).toMatchObject({ status: 'hard-expired' });
+      // Zero writes at the driver, not merely an unchanged snapshot.
+      expect(counted.writes()).toBe(0);
       expect(await fixture.authority.store.findEnrolment(record.enrolmentRef)).toEqual(before);
       expect(await fixture.authority.store.readHabitProfile({
         meshId: record.meshId, tenantId: record.tenantId, enrolmentRef: record.enrolmentRef,
       })).toEqual(habitBefore);
       expect(fixture.audit.events.length).toBe(auditBefore);
-      // An expired persisted record is the case a startup sweep would rewrite;
-      // the status probe still reports it without mutating anything.
-      fixture.clock.advanceDays(91);
-      const expired = await postStatus(app, statusBody(fixture, key, record));
-      expect(expired.status).toBe(200);
-      expect((await expired.json()).status).toBe('hard-expired');
-      expect(startSpy).not.toHaveBeenCalled();
-      expect(await fixture.authority.store.findEnrolment(record.enrolmentRef)).toEqual(before);
-      expect(fixture.audit.events.length).toBe(auditBefore);
+      // The probe neither started a pass nor rejoined one: only the two calls
+      // this test made (assembly, then the join above) reached the authority.
+      expect(startSpy).toHaveBeenCalledTimes(2);
     } finally {
       fixture.close();
     }
@@ -167,10 +179,10 @@ describe('RM-E2 enrolment status (R22)', () => {
   it('reports hard expiry without marking the record', async () => {
     const fixture = await makeAuthority();
     try {
-      const app = mountApp(fixture);
+      const app = await mountApp(fixture);
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
-      // Warm the router startup sweep first, so only the status call itself
+      // The startup pass is already complete, so only the status call itself
       // is measured against the stored row after the clock advances.
       expect((await (await postStatus(app, statusBody(fixture, key, record))).json()).status).toBe('active');
       fixture.clock.advanceDays(91);
@@ -185,7 +197,7 @@ describe('RM-E2 enrolment status (R22)', () => {
   it('bounds body size, browser headers and concurrent requests', async () => {
     const fixture = await makeAuthority();
     try {
-      const app = mountApp(fixture);
+      const app = await mountApp(fixture);
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       const withCookie = await postStatus(app, statusBody(fixture, key, record), { cookie: 'a=1' });

@@ -252,6 +252,7 @@ export class EnrolmentAuthority {
   private readonly sweepIntervalMs: number;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
+  private startPromise: Promise<void> | null = null;
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
   private statusInFlight = 0;
@@ -2069,7 +2070,20 @@ export class EnrolmentAuthority {
 
   // Wired startup (clause 26): rewrite stored expiries before serving,
   // run one sweep pass, then schedule the periodic sweeps.
-  async start(): Promise<void> {
+  //
+  // The pass is latched, so a host lifecycle and the assembled router share
+  // exactly one initialization and any later caller awaits its completion
+  // instead of returning early while the rewrite and sweeps are still running.
+  // A failed pass unlatches: startup is retried, never silently skipped.
+  start(): Promise<void> {
+    this.startPromise ??= this.startOnce().catch((error: unknown) => {
+      this.startPromise = null;
+      throw error;
+    });
+    return this.startPromise;
+  }
+
+  private async startOnce(): Promise<void> {
     if (this.started) {
       return;
     }
@@ -2090,6 +2104,7 @@ export class EnrolmentAuthority {
       this.sweepTimer = null;
     }
     this.started = false;
+    this.startPromise = null;
   }
 
   // -- anomaly application (clause 27; confirmation in increment 4) -----------------
