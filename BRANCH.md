@@ -60,37 +60,37 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] Confirm command style: `make ... <vars> ENV=test-replay-guard` with `ENV` last.
   - [x] Confirm scope: Allowed `packages/cluster-mesh/**` + `BRANCH.md`; Forbidden `Makefile`, `docker-compose*.yml`, any other package.
 
-- [ ] **Lot RG1 — Capability contract, schema and mesh assembly**
+- [x] **Lot RG1 — Capability contract, schema and mesh assembly**
   - [x] RED: `tests/replay-guard/rg1-contract.spec.ts` (missing guard refuses startup or protected access; duplicate consumption refused; namespace isolation across tenant, mesh, domain and principal).
   - [x] GREEN: `src/replay-guard/` contract, `cm_replay_ledger` schema and PostgreSQL assembly; unregistered domain fails closed.
   - [ ] Lot gate:
     - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
     - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg1-contract.spec.ts ENV=test-replay-guard`
 
-- [ ] **Lot RG2 — PostgreSQL concurrency and transaction integration**
+- [x] **Lot RG2 — PostgreSQL concurrency and transaction integration**
   - [x] RED: `tests/replay-guard/rg2-postgres.spec.ts` (two independent replicas, concurrent consumption, process restart, rollback, database outage, ambiguous commit; real PostgreSQL, no mocks).
   - [x] GREEN: transactional consumption (`consumeInTransaction`) composed with the caller's transaction; outage and ambiguous commit fail closed.
   - [ ] Lot gate:
     - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
     - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg2-postgres.spec.ts ENV=test-replay-guard`
 
-- [ ] **Lot RG3 — Freshness, purge and operational controls**
+- [x] **Lot RG3 — Freshness, purge and operational controls**
   - [x] RED: `tests/replay-guard/rg3-freshness.spec.ts` (future-dated proof retention from the signed acceptance deadline, expiry boundary, clock regression, saturation, purge safety).
   - [x] GREEN: DB-time freshness with signed-deadline expiry, bounded purge that never evicts unexpired entries, saturation refusal, decision metrics.
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
-    - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg3-freshness.spec.ts ENV=test-replay-guard`
+    - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
+    - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg3-freshness.spec.ts ENV=test-replay-guard`
 
-- [ ] **Lot RG4 — Public API and conformance helper for RM-E2**
+- [x] **Lot RG4 — Public API and conformance helper for RM-E2**
   - [x] RED: `tests/replay-guard/rg4-conformance.spec.ts` (the conformance helper RM-E2 will call rejects a guard that accepts duplicates and passes a conforming guard).
   - [x] GREEN: package export `./replay-guard`, documented public API, conformance test helper.
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
-    - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg4-conformance.spec.ts ENV=test-replay-guard`
+    - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
+    - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg4-conformance.spec.ts ENV=test-replay-guard`
 
-- [ ] **Lot N — Final validation**
-  - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
-  - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard ENV=test-replay-guard`
-  - [ ] `make check-no-python ENV=test-replay-guard`
+- [x] **Lot N — Final validation**
+  - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
+  - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard ENV=test-replay-guard`
+  - [x] `make check-no-python ENV=test-replay-guard`
   - [x] Bumped `packages/cluster-mesh/package.json` to the next free minor above main and open PRs (0.32.0) with a CHANGELOG entry.
-  - [ ] Report written to `.tmp/cm-replay/RG-REPORT.md`; worktree clean; no push.
+  - [x] Report written to `.tmp/cm-replay/RG-REPORT.md`; worktree clean; no push.
