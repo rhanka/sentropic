@@ -69,6 +69,27 @@ describe('RM-E2 replay retention covers the signed acceptance window (N3)', () =
     }
   });
 
+  it('retains a nonce signed at the future acceptance boundary to its signed deadline', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const app = mountApp(fixture);
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      // Signed exactly at the +300 s future boundary: its final acceptance
+      // deadline is receipt + 600 s (plus the 5 s skew), so retention must
+      // run to the signed instant + 305 s, never receipt + 305 s.
+      const futureIso = new Date(Date.parse(fixture.clock.nowIso()) + 300_000).toISOString();
+      const body = statusBody(fixture, key, record, { clientTime: futureIso });
+      expect((await (await postStatus(app, body)).json()).status).toBe('active');
+      fixture.clock.advanceMs(590_000);
+      expect((await (await postStatus(app, body)).json()).status).toBe('unknown');
+      fixture.clock.advanceMs(20_000);
+      expect((await (await postStatus(app, body)).json()).status).toBe('unknown');
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('asks the replay-guard port with the signed acceptance deadline', async () => {
     const admissions: ReplayAdmission[] = [];
     const gate: ReplayGuardPort = {
