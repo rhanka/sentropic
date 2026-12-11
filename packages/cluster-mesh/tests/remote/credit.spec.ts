@@ -171,20 +171,33 @@ const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptio
   createTrunkCatalogueStagingRaw({
     sSequencer: createTrunkLinkSequencer(1),
     attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' },
+    activationGate: openGate(),
     ...options,
   } as TrunkCatalogueStagingOptions);
 import {
   createTrunkCreditLane as createTrunkCreditLaneRaw,
   type TrunkCreditLaneOptions,
 } from '../../src/trunk/credit.js';
+import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
+
+// §7.2: the activation gate is mandatory on every trunk runtime surface, so
+// a lane under test runs on an explicitly open one unless it supplies its
+// own (the closed-gate and reconnect vectors own their gate).
+const openGate = () => {
+  const gate = createTrunkActivationGate({ now: () => 0 });
+  gate.activate();
+  return gate;
+};
 
 // One fresh link direction (§7.1) per lane, unless the test supplies the
 // shared sequencer explicitly.
 const createTrunkCreditLane = (
-  options: Omit<TrunkCreditLaneOptions, 'sSequencer' | 'attachmentKey'> & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer' | 'attachmentKey'>>,
+  options: Omit<TrunkCreditLaneOptions, 'sSequencer' | 'attachmentKey' | 'activationGate'>
+    & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer' | 'attachmentKey' | 'activationGate'>>,
 ) => createTrunkCreditLaneRaw({
   sSequencer: createTrunkLinkSequencer(options.linkGeneration),
   attachmentKey: 'test-attachment',
+  activationGate: openGate(),
   ...options,
 } as TrunkCreditLaneOptions);
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
@@ -286,11 +299,13 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
   });
 
   it('reconnects with catSeq 1 and fresh slices after a mid-parts interrupt', () => {
+    const gate = openGate();
     const lane = createTrunkCreditLane({
       hopId: 'browser-sock-1',
       direction: 'app-to-browser',
       ch: 1,
       linkGeneration: 1,
+      activationGate: gate,
     });
     const interrupted = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
     if (!interrupted.ok) throw new Error('expected build');
@@ -299,6 +314,7 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
       if (!lane.pull()) throw new Error('expected send');
     }
     lane.reconnect(2);
+    expect(gate.activate()).toBe(true);
     expect(lane.pendingCount()).toBe(0);
     expect(lane.linkGeneration()).toBe(2);
 
@@ -502,6 +518,7 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
   });
 
   it('stamps s from the shared link sequencer when one is supplied', () => {
+    const gate = openGate();
     const seq = createTrunkLinkSequencer(1);
     expect(seq.next()).toBe(0); // hello already took s 0 on this direction
     const lane = createTrunkCreditLane({
@@ -510,13 +527,57 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
       ch: 1,
       linkGeneration: 1,
       sSequencer: seq,
+      activationGate: gate,
     });
     lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
     const pulled = lane.pull();
     if (!pulled) throw new Error('expected send');
     expect(pulled.s).toBe(1);
     lane.reconnect(2);
+    expect(gate.activate()).toBe(true);
     lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-01'] });
     expect(lane.pull()?.s).toBe(0);
+  });
+
+  it('requires the trunk activation gate and holds the queue untouched while the link is closed', () => {
+    expect(() => createTrunkCreditLaneRaw({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
+      sSequencer: createTrunkLinkSequencer(1), attachmentKey: 'test-attachment',
+    } as never)).toThrow(TypeError);
+    const gate = createTrunkActivationGate({ now: () => 0 });
+    gate.arm();
+    const seq = createTrunkLinkSequencer(1);
+    const lane = createTrunkCreditLane({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
+      sSequencer: seq, activationGate: gate,
+    });
+    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
+    // §7.2: only sync and connection maintenance cross before state.active;
+    // the lane pauses with its queue and its s untouched.
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'sync-state-invalid' });
+    expect(lane.pendingCount()).toBe(1);
+    expect(seq.peek()).toBe(0);
+    expect(gate.activate()).toBe(true);
+    expect(lane.pull()?.s).toBe(0);
+    expect(lane.pullRefusal()).toBeNull();
+  });
+
+  it('treats reconnect as link-generation teardown: sequencer and gate both reset', () => {
+    const gate = openGate();
+    const seq = createTrunkLinkSequencer(1);
+    const lane = createTrunkCreditLane({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
+      sSequencer: seq, activationGate: gate,
+    });
+    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
+    expect(lane.pull()?.s).toBe(0);
+    lane.reconnect(2);
+    // §7.5: a new generation re-syncs authority before state.active, and
+    // the link-wide s restarts at 0 for that generation.
+    expect(gate.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(seq.peek()).toBe(0);
+    expect(seq.generation()).toBe(2);
+    expect(lane.pull()).toBeNull();
   });
 });

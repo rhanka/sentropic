@@ -18,6 +18,7 @@ import {
 import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
 import { validateTrunkRecord } from './records.js';
 import type { TrunkLinkSequencer } from './seq.js';
+import type { TrunkActivationGate } from './state-sync.js';
 
 export interface TrunkCreditLaneOptions {
   readonly hopId: string;
@@ -29,6 +30,8 @@ export interface TrunkCreditLaneOptions {
   readonly sSequencer: TrunkLinkSequencer;
   /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing (§7.2). */
   readonly attachmentKey: string;
+  /** §7.2: mandatory — nothing but sync and link maintenance crosses until state.active. */
+  readonly activationGate: TrunkActivationGate;
 }
 
 export interface TrunkCreditLanePull {
@@ -39,7 +42,12 @@ export interface TrunkCreditLanePull {
 }
 
 export interface TrunkCreditLaneRefusal {
-  readonly code: 'record_oversize' | 'invalid_node_id' | 'invalid_record';
+  /**
+   * `sync-state-invalid` is the closed-activation refusal (§7.2): nothing
+   * crossed and the lane stays paused with its queue intact until
+   * state.active. Every other code drops the head record for good.
+   */
+  readonly code: 'record_oversize' | 'invalid_node_id' | 'invalid_record' | 'sync-state-invalid';
 }
 
 export interface TrunkCreditLane {
@@ -115,6 +123,9 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   if (!options?.attachmentKey) {
     throw new TypeError('trunk credit lane requires the authenticated attachmentKey (§7.2)');
   }
+  if (!options?.activationGate) {
+    throw new TypeError('trunk credit lane requires the trunk activation gate (§7.2)');
+  }
   const ch = options.ch ?? 1;
   // §7.1/§7.4 rule 2: the encoded cap is per channel class — 8 192 bytes on
   // ch = 1 (catalogue), the full 32 768-byte trunk bound on ch >= 2
@@ -174,6 +185,13 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
     },
     pull(): TrunkCreditLanePull | null {
       refusal = null;
+      // §7.2: until state.active only sync and connection maintenance may
+      // cross. The lane pauses without consuming the head record, stamping
+      // a catSeq or taking an s, so activation alone releases the queue.
+      if (!options.activationGate.assertOpen().ok) {
+        refusal = { code: 'sync-state-invalid' };
+        return null;
+      }
       const head = queue[0];
       if (!head) return null;
       const result = window.send(head.nodeId, jcsBytes(head.record));
@@ -230,7 +248,11 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       linkGeneration = nextGeneration;
       creditRevision = 1;
       window = createWindow(linkGeneration);
+      // Link-generation teardown owns both resets (§7.5): the shared
+      // direction sequencer restarts for the new generation and the link is
+      // closed again until the next state.active.
       sequencer.reset(nextGeneration);
+      options.activationGate.reset();
       queue.length = 0;
     },
   };
