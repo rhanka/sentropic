@@ -26,17 +26,30 @@ const EXCERPT = /^([0-9a-f]{4,16})(?:…|\.\.\.)([0-9a-f]{4,16})$/i;
 
 interface DigestPair { readonly full: string | null; readonly excerpt: string | null }
 
+type DigestField =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'full'; readonly value: string }
+  | { readonly kind: 'excerpt'; readonly value: string };
+
+const digestField = (value: string | null, malformed: string): DigestField => {
+  if (value === null) return { kind: 'none' };
+  if (FULL_DIGEST.test(value)) return { kind: 'full', value: value.toLowerCase() };
+  if (EXCERPT.test(value)) return { kind: 'excerpt', value };
+  return fail(malformed);
+};
+
+// Both digest fields are operator-supplied evidence: a full digest in either
+// one is authoritative, and two different full digests are a contradiction to
+// refuse, never a value to overwrite (RED 1.5).
 const digestPair = (fullRaw: unknown, excerptRaw: unknown, where: string): DigestPair => {
-  let full = stringOrNull(fullRaw, `${where} full digest`);
-  let excerpt = stringOrNull(excerptRaw, `${where} excerpt`);
-  if (full !== null && FULL_DIGEST.test(full)) full = full.toLowerCase();
-  else if (full !== null && EXCERPT.test(full)) {
-    if (excerpt !== null && excerpt !== full) fail(`${where} excerpt conflicts with the full-digest field`);
-    excerpt = full;
-    full = null;
-  } else if (full !== null) fail(`${where} full digest must be 64 hex characters or an excerpt`);
-  if (excerpt !== null && FULL_DIGEST.test(excerpt)) { full = excerpt.toLowerCase(); excerpt = null; }
-  if (full === null && excerpt !== null && !EXCERPT.test(excerpt)) fail(`${where} excerpt is malformed`);
+  const fullField = digestField(stringOrNull(fullRaw, `${where} full digest`), `${where} full digest must be 64 hex characters or an excerpt`);
+  const excerptField = digestField(stringOrNull(excerptRaw, `${where} excerpt`), `${where} excerpt is malformed`);
+  const fulls = [fullField, excerptField].flatMap((field) => (field.kind === 'full' ? [field.value] : []));
+  if (fulls.length === 2 && fulls[0] !== fulls[1]) fail(`${where} carries two contradicting full digests`);
+  const excerpts = [fullField, excerptField].flatMap((field) => (field.kind === 'excerpt' ? [field.value] : []));
+  if (excerpts.length === 2 && excerpts[0] !== excerpts[1]) fail(`${where} carries two different digest excerpts`);
+  const full = fulls[0] ?? null;
+  const excerpt = excerpts[0] ?? null;
   if (full !== null && excerpt !== null) {
     const match = EXCERPT.exec(excerpt);
     if (!match || !full.startsWith(match[1]!.toLowerCase()) || !full.endsWith(match[2]!.toLowerCase())) {
@@ -100,17 +113,19 @@ const parseEntry = (raw: unknown, prefix: string, index: number): LegacyAdoption
   if (evidenceLevels.length === 0 || new Set(evidenceLevels).size !== evidenceLevels.length) fail(`${where}.provenance.evidenceLevels must be non-empty and unique`);
   if (evidenceLevels.some((level) => level !== 'OPERATOR_REPORTED' && level !== 'LOCAL_OBSERVED' && level !== 'REMOTE_VERIFIED')) fail(`${where}.provenance.evidenceLevels has an unknown level`);
   if (evidenceLevels.includes('REMOTE_VERIFIED')) fail(`${where} claims REMOTE_VERIFIED, which phase A cannot accept`);
+  if (evidenceLevels.includes('LOCAL_OBSERVED') && localPath === null) fail(`${where} claims LOCAL_OBSERVED without a local.path to observe`);
   if (raw.completeness !== 'UNKNOWN' && raw.completeness !== 'PROVEN') fail(`${where}.completeness must be UNKNOWN or PROVEN`);
-  if (raw.completeness === 'PROVEN' && (remoteReceipt.versionId === null || remoteReceipt.ciphertextSha256 === null || remoteReceipt.ciphertextSizeBytes === null || plain.full === null || sizeOrNull(raw.plaintext.compressedSizeBytes, `${where}.plaintext.compressedSizeBytes`) === null)) {
-    fail(`${where} claims PROVEN completeness without full remote and plaintext evidence`);
-  }
+  // Phase A has no remote verification path, so a declared PROVEN state can
+  // never be established here: refuse it instead of persisting a claim
+  // (MAJOR 10). Completeness is re-derived from observed evidence.
+  if (raw.completeness === 'PROVEN') fail(`${where} claims PROVEN completeness, which phase A cannot establish`);
   return {
     objectKey, tool: raw.tool as LegacyAdoptionEntry['tool'], crypto: { format: 'SAE1', kid },
     remoteReceipt,
     plaintext: { compressedSizeBytes: sizeOrNull(raw.plaintext.compressedSizeBytes, `${where}.plaintext.compressedSizeBytes`), compressedSha256: plain.full, compressedSha256Excerpt: plain.excerpt },
     local: { path: localPath },
     placement: { sourceRoot: stringOrNull(raw.placement.sourceRoot, `${where}.placement.sourceRoot`), sessionIds: stringArray(raw.placement.sessionIds, `${where}.placement.sessionIds`) },
-    completeness: raw.completeness as LegacyAdoptionEntry['completeness'],
+    completeness: 'UNKNOWN',
     provenance: { receiptRefs: stringArray(raw.provenance.receiptRefs, `${where}.provenance.receiptRefs`), evidenceLevels },
   };
 };
@@ -131,5 +146,10 @@ export const parseLegacyAdoptionManifest = (text: string): LegacyAdoptionManifes
   if (!Array.isArray(raw.entries) || raw.entries.length === 0) fail('entries must be a non-empty array');
   const entries = (raw.entries as unknown[]).map((item: unknown, index: number) => parseEntry(item, prefix, index));
   if (new Set(entries.map((item) => item.objectKey)).size !== entries.length) fail('entries contain a duplicate objectKey');
+  // One retained file and one session can only be evidence for one upload.
+  const localPaths = entries.flatMap((item) => (item.local.path === null ? [] : [item.local.path]));
+  if (new Set(localPaths).size !== localPaths.length) fail('entries reuse the same local.path');
+  const sessionIds = entries.flatMap((item) => item.placement.sessionIds);
+  if (new Set(sessionIds).size !== sessionIds.length) fail('entries reuse the same placement.sessionIds');
   return { schema: 'legacy-adoption-v1', namespace: { namespaceId, bucket, prefix }, entries };
 };
