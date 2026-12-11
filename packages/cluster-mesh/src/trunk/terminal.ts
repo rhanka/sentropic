@@ -18,8 +18,8 @@ import { Buffer } from 'node:buffer';
 import type { TrunkAttachmentScope } from './catalogue.js';
 import type { TrunkRecordBuild } from './lifecycle.js';
 import { validateTrunkRecord } from './records.js';
-import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
-import type { TrunkActivationGate } from './state-sync.js';
+import { takeTrunkS, type TrunkSequencePort, type TrunkSInput } from './seq.js';
+import type { TrunkActivationPredicate } from './state-sync.js';
 
 // §7.3 rule 1 / §7.4 rule 3: a term.out record carries at most 16 384 raw
 // UTF-8 bytes; bigger single chunks are segmented at exactly this boundary.
@@ -50,7 +50,7 @@ const buildRecord = (record: Record<string, unknown>): TrunkRecordBuild => {
 // §7.2: the activation gate is mandatory on every trunk terminal surface —
 // an omitted gate is a programming error refused at the door, never a
 // silently open link.
-const requireGate = (activationGate: TrunkActivationGate): TrunkActivationGate => {
+const requireGate = (activationGate: TrunkActivationPredicate): TrunkActivationPredicate => {
   if (!activationGate) {
     throw new TypeError('trunk terminal surface requires the trunk activation gate (§7.2)');
   }
@@ -74,7 +74,7 @@ export interface TrunkTermEmitContext {
   /** First link-wide `s` of the emission (§7.1): explicit, never defaulted. */
   readonly firstS: TrunkSInput;
   /** §7.2: mandatory — emission stays closed until the gate opens at state.active. */
-  readonly activationGate: TrunkActivationGate;
+  readonly activationGate: TrunkActivationPredicate;
 }
 
 export type TrunkTermOutBatch =
@@ -104,7 +104,7 @@ export function buildTrunkTermOutRecords(
   // §7.2: term.out is a terminal-channel record, so it stays closed until
   // state.active — a typed refusal, never a throw, and no consumed s.
   if (!requireGate(context.activationGate).assertOpen().ok) return CLOSED;
-  const sequencer: TrunkLinkSequencer | null =
+  const sequencer: TrunkSequencePort | null =
     typeof context.firstS === 'object' ? context.firstS : null;
   let s = sequencer ? 0 : takeTrunkS(context.firstS);
   const emit = (parts: {
@@ -466,7 +466,7 @@ export interface TrunkTermInSyncInput {
 export function buildTrunkTermInSync(
   input: TrunkTermInSyncInput,
   s: TrunkSInput,
-  activationGate: TrunkActivationGate,
+  activationGate: TrunkActivationPredicate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
@@ -489,14 +489,14 @@ export type TrunkTermAckBatch =
 
 export function buildTrunkTermAckRecords(
   acks: readonly TrunkTermInputAck[],
-  envelope: { ch?: number; firstS: TrunkSInput; activationGate: TrunkActivationGate },
+  envelope: { ch?: number; firstS: TrunkSInput; activationGate: TrunkActivationPredicate },
 ): TrunkTermAckBatch {
   if (envelope?.firstS === undefined) {
     throw new TypeError('term.in.ack records require an explicit firstS (§7.1)');
   }
   if (!requireGate(envelope.activationGate).assertOpen().ok) return CLOSED;
   const records: Record<string, unknown>[] = [];
-  const sequencer: TrunkLinkSequencer | null =
+  const sequencer: TrunkSequencePort | null =
     typeof envelope.firstS === 'object' ? envelope.firstS : null;
   let s = sequencer ? 0 : takeTrunkS(envelope.firstS);
   for (const ack of acks) {
@@ -516,7 +516,7 @@ export function buildTrunkTermSynced(
     readonly evicted: boolean;
   },
   s: TrunkSInput,
-  activationGate: TrunkActivationGate,
+  activationGate: TrunkActivationPredicate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
@@ -527,7 +527,7 @@ export function buildTrunkTermGap(
   fromSeq: number,
   toSeq: number,
   s: TrunkSInput,
-  activationGate: TrunkActivationGate,
+  activationGate: TrunkActivationPredicate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
@@ -550,7 +550,7 @@ export function buildTrunkTermOpened(
     readonly size: { readonly cols: number; readonly rows: number };
   },
   s: TrunkSInput,
-  activationGate: TrunkActivationGate,
+  activationGate: TrunkActivationPredicate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
@@ -569,13 +569,52 @@ export function buildTrunkResume(
     readonly lastAckedInSeq: number;
   },
   s: TrunkSInput,
-  activationGate: TrunkActivationGate,
+  activationGate: TrunkActivationPredicate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
   // §7.5: resume names afterSeq = appliedSeq (the last fully applied
   // sequence), plus receivedSegBytes for an in-progress segmented chunk.
   return buildRecord({ v: 1, t: 'resume', ch, s: takeTrunkS(s), ...input });
+}
+
+export interface TrunkTermOpenInput {
+  readonly sid: string;
+  readonly mode: 'observe' | 'control';
+  readonly afterSeq: number | null;
+  readonly receivedSegBytes: number;
+  readonly cols: number;
+  readonly rows: number;
+  /** Browser→app only; on the already bound trunk the node is implied. */
+  readonly nodeId?: string;
+}
+
+/**
+ * §7.5 app→node reopen: the trunk re-opens each channel still wanted by a
+ * browser with the prescribed `term.open { afterSeq, receivedSegBytes }` —
+ * never with `resume`, which §7.2 reserves for the browser→app hop.
+ */
+export function buildTrunkTermOpen(
+  input: TrunkTermOpenInput,
+  s: TrunkSInput,
+  activationGate: TrunkActivationPredicate,
+  ch = TRUNK_TERM_DEFAULT_CHANNEL,
+): TrunkRecordBuild {
+  if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
+  const record: Record<string, unknown> = {
+    v: 1,
+    t: 'term.open',
+    ch,
+    s: takeTrunkS(s),
+    sid: input.sid,
+    mode: input.mode,
+    afterSeq: input.afterSeq,
+    receivedSegBytes: input.receivedSegBytes,
+    cols: input.cols,
+    rows: input.rows,
+  };
+  if (input.nodeId !== undefined) record.nodeId = input.nodeId;
+  return buildRecord(record);
 }
 
 /** §7.4 rule 5: the browser never holds more than 256 unacknowledged term.in records and 16 KiB raw bytes in flight. */
@@ -608,7 +647,7 @@ export interface TrunkTerminalChannelsOptions {
   /** The link's authenticated attachment (§7.2); terminal channels exist only inside it. */
   readonly attachment: TrunkAttachmentScope;
   /** Mandatory activation gate: a closed gate opens no terminal (§7.2). */
-  readonly activationGate: TrunkActivationGate;
+  readonly activationGate: TrunkActivationPredicate;
   /** §7.2: the authenticated node set of the attachment; a requested node outside it holds no channel. */
   readonly authorizedNodes: readonly string[];
   /**

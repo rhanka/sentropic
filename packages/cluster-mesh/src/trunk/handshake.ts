@@ -13,7 +13,7 @@ import { createHash, createPublicKey, randomBytes, sign as edSign, verify as edV
 import type { KeyObject } from 'node:crypto';
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { validateTrunkRecord } from './records.js';
-import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
+import { takeTrunkS, type TrunkSequencePort, type TrunkSInput } from './seq.js';
 
 export const TRUNK_UPGRADE_MIN_MESSAGE_BYTES = 32_772;
 export const TRUNK_CHALLENGE_TTL_MS = 60_000;
@@ -116,7 +116,7 @@ export interface TrunkLinkVerifierOptions {
   readonly now?: () => Date;
   readonly challengeTtlMs?: number;
   /** Shared link-wide `s` sequencer for this direction (§7.1). */
-  readonly sSequencer: TrunkLinkSequencer;
+  readonly sSequencer: TrunkSequencePort;
   /** Versions advertised in hello and negotiated in verifyAuth; defaults to [TRUNK_PROTOCOL_VERSION]. */
   readonly protocolVersions?: readonly string[];
 }

@@ -162,6 +162,14 @@ export interface TrunkAppliedAuthority {
   readonly grants: readonly TrunkGrantEntry[];
 }
 
+/**
+ * §2.1: the activation gate is a derived predicate supplied by the link
+ * owner, never an independently writable flag a surface may flip.
+ */
+export interface TrunkActivationPredicate {
+  assertOpen(): { ok: true } | { ok: false; code: 'sync-state-invalid' };
+}
+
 export type TrunkAuthorityStageResult = { ok: true } | { ok: false; code: 'sync-state-invalid' };
 
 export interface TrunkAuthorityStaging {
@@ -175,8 +183,12 @@ export interface TrunkAuthorityStaging {
 }
 
 export interface TrunkAuthorityStagingOptions {
-  /** §7.2: mandatory — no instance acts until the gate opens at state.active. */
-  readonly activationGate: TrunkActivationGate;
+  /**
+   * §7.2: mandatory — no instance acts until the link owner's activation
+   * predicate opens at state.active. The owner supplies the predicate; a
+   * bounded algorithm never owns an activation flag of its own (§2.1).
+   */
+  readonly activationGate: TrunkActivationPredicate;
 }
 
 interface PendingImage {
@@ -342,10 +354,11 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
     },
     reset(): void {
       // New link: the previous link grants no authority and its generation
-      // scope restarts at 1; the revision floor persists (§7.5).
+      // scope restarts at 1; the revision floor persists (§7.5). The
+      // activation predicate belongs to the link owner, which closes it once
+      // per generation transition — staging never resets it a second time.
       pending = null;
       applied = null;
-      options.activationGate.reset();
     },
   };
 }

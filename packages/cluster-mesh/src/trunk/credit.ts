@@ -19,9 +19,9 @@ import {
 } from '../remote/credit-baseline.js';
 import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
 import { validateTrunkRecord } from './records.js';
-import type { TrunkLink, TrunkLinkDirection } from './link.js';
-import type { TrunkLinkSequencer } from './seq.js';
-import type { TrunkActivationGate } from './state-sync.js';
+import type { TrunkLinkOwner, TrunkLinkDirection } from './link.js';
+import type { TrunkSequencePort } from './seq.js';
+import type { TrunkActivationPredicate } from './state-sync.js';
 
 export interface TrunkCreditLaneOptions {
   readonly hopId: string;
@@ -33,15 +33,15 @@ export interface TrunkCreditLaneOptions {
    * activation gate and the direction sequencer, and this lane resets none
    * of them.
    */
-  readonly link?: TrunkLink;
+  readonly link?: TrunkLinkOwner;
   /** Standalone wiring: the link generation of this lane (§7.5). */
   readonly linkGeneration?: number;
   /** Standalone wiring: the shared link-wide `s` sequencer for this lane's direction (§7.1). */
-  readonly sSequencer?: TrunkLinkSequencer;
+  readonly sSequencer?: TrunkSequencePort;
   /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing (§7.2). */
   readonly attachmentKey: string;
   /** Standalone wiring: the trunk activation gate (§7.2) — nothing but sync crosses until state.active. */
-  readonly activationGate?: TrunkActivationGate;
+  readonly activationGate?: TrunkActivationPredicate;
 }
 
 export interface TrunkCreditLanePull {
@@ -175,10 +175,12 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   let window = createWindow(linkGeneration);
   // §7.5: the link owns the generation, the gate and the shared `s`; a lane
   // wired to it only ever resets its own window, revision and queue.
-  const sequencer = link === undefined ? options.sSequencer as TrunkLinkSequencer : link.sequencer(linkDirectionOf(options.direction));
+  const sequencer: TrunkSequencePort = link === undefined
+    ? options.sSequencer as TrunkSequencePort
+    : link.issueCapability({ purpose: 'credit-lane', direction: linkDirectionOf(options.direction) });
   const standaloneGate = options.activationGate;
   const active = (): boolean => (link === undefined
-    ? (standaloneGate as TrunkActivationGate).assertOpen().ok
+    ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
     : link.assertActive().ok);
   let refusal: TrunkCreditLaneRefusal | null = null;
   const queue: QueuedRecord[] = [];
@@ -189,7 +191,11 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
     refusal = null;
     queue.length = 0;
   };
-  link?.onTransition(resetLane);
+  // §7.5 / I8: a lane never subscribes to the link's generation change. The
+  // owner installs a fresh lane per generation; a lane of a previous
+  // generation keeps failing closed through its stale capability instead of
+  // being called back during the transition. Lot D moves the ledger under the
+  // owner's channel table.
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
