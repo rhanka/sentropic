@@ -52,15 +52,23 @@ const isAsyncIterable = (value: unknown): value is AsyncIterable<unknown> =>
   typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 
 /**
- * A stream may report a pre-commit refusal as a typed error event
+ * A stream may report a pre-commit quota refusal as a typed error event
  * (mesh `StreamEvent` `{ type: 'error', data }`, or a provider event
- * `{ kind: 'error', ... }`) instead of throwing. As the first event it
- * must classify exactly like a thrown dispatch failure — never latch
- * commitment or mark the refused account as served. Returned as a
- * thrown-shaped error carrying the event's structured fields so the
- * existing classification/recovery/rotation path handles it.
+ * `{ kind: 'error', ... }`) instead of throwing. As the first event a
+ * quota refusal must classify exactly like a thrown dispatch failure —
+ * never latch commitment or mark the refused account as served. Returned
+ * as a thrown-shaped error carrying the event's structured fields so the
+ * existing classification/rotation path handles it.
+ *
+ * Only quota evidence is pulled ahead of commitment. Every other
+ * first-event error (authentication, malformed request, provider 5xx,
+ * transport failure) keeps its previous behaviour: the first event
+ * latches commitment and the frame is yielded on the served stream,
+ * because genuine auth recovery, terminal refusals and provider failures
+ * are owned by the transport's own recorder (design §4.2/§5) and must not
+ * be moved before commitment by an in-stream frame.
  */
-const streamErrorEventError = (value: unknown): Error | undefined => {
+const streamQuotaRefusalError = (value: unknown): Error | undefined => {
   if (!value || typeof value !== 'object') return undefined;
   const record = value as Record<string, unknown>;
   const data = record.type === 'error' && record.data && typeof record.data === 'object'
@@ -71,7 +79,12 @@ const streamErrorEventError = (value: unknown): Error | undefined => {
   const message = typeof fields.message === 'string' && fields.message
     ? fields.message
     : 'Stream error event';
-  return Object.assign(new Error(message), fields);
+  const refusal = Object.assign(new Error(message), fields);
+  // Structured quota evidence only (status 429 or a typed rate-limit
+  // code); message prose never qualifies.
+  return classifyAccountFailure(refusal).classification.reason === 'rate-limited'
+    ? refusal
+    : undefined;
 };
 
 const sameRoute = (
@@ -189,13 +202,14 @@ export const executePriorityAccountPlan = async <T>(
         if (isAsyncIterable(value)) {
           // Pull the first event before accepting the stream: a failure
           // here is pre-commit and classifies like a dispatch failure,
-          // while the first event latches commitment (design §4.5).
+          // while the first event latches commitment (design §4.5). Only
+          // a quota refusal is converted into that failure.
           const iterator = value[Symbol.asyncIterator]();
           const first = await iterator.next();
-          const firstError = first.done ? undefined : streamErrorEventError(first.value);
-          if (firstError) {
+          const quotaRefusal = first.done ? undefined : streamQuotaRefusalError(first.value);
+          if (quotaRefusal) {
             await iterator.return?.().catch(() => {});
-            throw firstError;
+            throw quotaRefusal;
           }
           const servedId = current.accountRef ?? candidate.accountRef;
           if (first.done) {
