@@ -68,6 +68,12 @@ const seedPersistedAccount = async (
   }));
 };
 
+// Two wirings carry the same quota evidence: a 403 body on the HTTP
+// response, and the HTTP 200 SSE frame Gemini sends when the quota is hit
+// while the stream is already open. The second one is the case under test:
+// the refusal is the stream's first event, not an HTTP status.
+type QuotaWire = 'http-403' | 'sse-200';
+
 const quotaRefusal = () => new Response(JSON.stringify({
   error: {
     code: 403,
@@ -76,14 +82,31 @@ const quotaRefusal = () => new Response(JSON.stringify({
   },
 }), { status: 403, headers: { 'Retry-After': '12' } });
 
+const sseQuotaRefusal = () => new Response(
+  `data: ${JSON.stringify({
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: 'Quota exceeded for quota metric "GenerateRequests"',
+      details: [{
+        '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+        retryDelay: '7s',
+      }],
+    },
+  })}\n\n`,
+  { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+);
+
 const sseDone = () => new Response(
   'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"usageMetadata":{}}]}\n\n',
   { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
 );
 
 // quotaFor: account ids whose generation call answers the quota refusal;
-// every other generation call succeeds.
-const cloudCodeFetch = (quotaFor: ReadonlySet<string>) =>
+// every other generation call succeeds. quotaWire selects how the refusal
+// reaches the client: an HTTP 403, or an HTTP 200 stream whose first event
+// is the quota error.
+const cloudCodeFetch = (quotaFor: ReadonlySet<string>, quotaWire: QuotaWire = 'http-403') =>
   vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes(':fetchAvailableModels')) {
@@ -92,10 +115,11 @@ const cloudCodeFetch = (quotaFor: ReadonlySet<string>) =>
     const authorization = new Headers(init?.headers as HeadersInit | undefined)
       .get('authorization') ?? '';
     const accountId = [...quotaFor].find((id) => authorization.includes(id));
-    return accountId ? quotaRefusal() : sseDone();
+    if (!accountId) return sseDone();
+    return quotaWire === 'sse-200' ? sseQuotaRefusal() : quotaRefusal();
   });
 
-const setup = async (quotaFor: ReadonlySet<string>) => {
+const setup = async (quotaFor: ReadonlySet<string>, quotaWire: QuotaWire = 'http-403') => {
   const keyring = new InMemoryKeyring();
   await seedPersistedAccount(keyring, 'cc_primary', 100);
   await seedPersistedAccount(keyring, 'cc_secondary', 50);
@@ -106,7 +130,7 @@ const setup = async (quotaFor: ReadonlySet<string>) => {
   const mesh = createLlmMesh({
     registry: createProviderRegistry([
       new GeminiAdapter({
-        client: new CloudCodeRuntimeClient(cloudCodeFetch(quotaFor) as unknown as typeof fetch),
+        client: new CloudCodeRuntimeClient(cloudCodeFetch(quotaFor, quotaWire) as unknown as typeof fetch),
       }),
     ]),
   });
@@ -225,6 +249,47 @@ describe('cloud-code quota refusal under the 0.38.16 priority executor', () => {
     expect(JSON.parse(persistedPrimary!).status).toBe('cooldown');
     expect(persistedPrimary).not.toContain('reauth_required');
     const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+    expect(diagnostics.some((entry) => entry.code === 'reauth-required')).toBe(false);
+  });
+
+  it('fails over on an SSE quota error carried by an HTTP 200 stream before any content commits', async () => {
+    const { keyring, directory, planner } = await setup(new Set(['cc_primary']), 'sse-200');
+    const recover = vi.spyOn(directory, 'recoverSameAccountAttempt' as never);
+    const served: { type: 'account-served'; accountId: string }[] = [];
+
+    const result = await executePriorityStream(planner, 'req-failover-4', (event) => { served.push(event); });
+
+    expect(result.kind).toBe('served');
+    if (result.kind === 'served') {
+      expect(result.accountId).toBe('cc_secondary');
+      const deltas: string[] = [];
+      for await (const event of result.value as AsyncIterable<
+        { type: string; data: { delta?: string } }
+      >) {
+        // The refused frame never reaches the client: it was consumed
+        // before commitment, so the served stream carries only the
+        // secondary's content.
+        expect(event.type).not.toBe('error');
+        if (event.type === 'content_delta') deltas.push(event.data.delta ?? '');
+      }
+      expect(deltas.join('')).toBe('ok');
+    }
+    expect(served).toEqual([{ type: 'account-served', accountId: 'cc_secondary' }]);
+    // Quota evidence rotates; it must not spend the same-account auth
+    // recovery that exists only for definitive credential failures.
+    expect(recover).not.toHaveBeenCalled();
+
+    const persistedPrimary = await keyring.getSecret('sentropic-llm-mesh:cc_primary:public');
+    expect(JSON.parse(persistedPrimary!).status).toBe('cooldown');
+    // The retry delay comes from the SSE frame's RetryInfo detail.
+    expect(persistedPrimary).toContain('"lastRateLimitRetryAfterMs":7000');
+    expect(persistedPrimary).not.toContain('reauth_required');
+    const persistedSecondary = await keyring.getSecret('sentropic-llm-mesh:cc_secondary:public');
+    expect(JSON.parse(persistedSecondary!).status).toBe('active');
+
+    const diagnostics = await directory.listDiagnostics?.(SUBJECT) ?? [];
+    expect(diagnostics.filter((entry) => entry.code === 'rate-limited')
+      .map((entry) => entry.transportProviderId)).toEqual(['cloud-code']);
     expect(diagnostics.some((entry) => entry.code === 'reauth-required')).toBe(false);
   });
 });
