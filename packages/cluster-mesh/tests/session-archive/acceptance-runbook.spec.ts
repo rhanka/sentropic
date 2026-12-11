@@ -18,9 +18,13 @@ const MISSING = [
   'remoteReceipt.ciphertextSha256', 'plaintext.compressedSha256', 'local.path',
 ];
 
+// Same tmpfs test medium as register-legacy.spec.ts (BLOCKER 3 probe:
+// container overlay fsyncs measured 2.4-11.4s each; logic under test is
+// unchanged, production durability stays synchronous=FULL).
+const tempBase = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
 const tempDirs: string[] = [];
 const makeTemp = async (prefix: string): Promise<string> => {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const dir = await mkdtemp(join(tempBase, prefix));
   tempDirs.push(dir);
   return dir;
 };

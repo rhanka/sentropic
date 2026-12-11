@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
-import { openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
+import { legacyArchiveId, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import { parseLegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
 import { planLegacyRegistration, registerLegacyArchives } from '../../src/session-archive/register.js';
@@ -32,9 +32,14 @@ const manifestOf = (entries: unknown[], namespace: Record<string, unknown> = {})
   entries,
 }));
 
+// Test state lives on tmpfs when available: measured container overlay
+// fsync latency is 2.4-11.4s per sync (BLOCKER 3 probe), which is host
+// infrastructure cost, not code cost. Production ledgers keep
+// synchronous=FULL on the operator's disk; only the test medium changes.
+const tempBase = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
 const tempDirs: string[] = [];
 const makeTemp = async (prefix: string): Promise<string> => {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const dir = await mkdtemp(join(tempBase, prefix));
   tempDirs.push(dir);
   return dir;
 };
@@ -269,8 +274,19 @@ describe('registration (RED 1.4 + 1.5)', () => {
 describe('ledger privacy and schema (MAJOR 9)', () => {
   it('keeps the database and its WAL private while the ledger is open', async () => {
     const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    await registerLegacyArchives({ manifest, stateDir });
     const ledger = openSessionArchiveLedger(stateDir);
     try {
+      const now = new Date().toISOString();
+      const manifestEntry = manifest.entries[0]!;
+      ledger.applyArchives([{
+        archiveId: legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: manifestEntry.objectKey, versionId: null }),
+        namespaceId: manifest.namespace.namespaceId, bucket: manifest.namespace.bucket, prefix: manifest.namespace.prefix,
+        objectKey: manifestEntry.objectKey, versionId: null, status: 'ADOPTION_PENDING', completeness: 'UNKNOWN',
+        kid: manifestEntry.crypto.kid, ciphertextSizeBytes: manifestEntry.remoteReceipt.ciphertextSizeBytes,
+        metadata: { entry: manifestEntry, manifestDigest: 'probe', localObserved: null, discrepancies: [], missingFields: [], registeredAt: now },
+      }], now);
       const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
       expect(statSync(dbPath).mode & 0o777).toBe(0o600);
       for (const suffix of ['-wal', '-shm']) {
