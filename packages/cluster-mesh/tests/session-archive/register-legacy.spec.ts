@@ -559,3 +559,107 @@ describe('adoption eligibility (N2)', () => {
     await expect(registerLegacyArchives({ manifest, stateDir })).rejects.toThrow(/lifecycle state CLEANUP_FENCED/iu);
   });
 });
+
+describe('merged digest evidence (MAJOR 6, N3)', () => {
+  const cipherEntry = (full: string | null, excerpt: string | null) => entry(KEYS[0]!, {
+    remoteReceipt: {
+      versionId: null, etag: null, ciphertextSizeBytes: 100,
+      ciphertextSha256: full, ciphertextSha256Excerpt: excerpt,
+      retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10',
+    },
+  });
+  const consistentFull = `8e07733f${'c'.repeat(51)}aa35f`;
+
+  it('refuses a contradicting full digest after an excerpt, and the inverse order', async () => {
+    const excerptFirst = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([cipherEntry(null, '8e07733f…aa35f')]), stateDir: excerptFirst });
+    await expect(registerLegacyArchives({ manifest: manifestOf([cipherEntry('a'.repeat(64), null)]), stateDir: excerptFirst }))
+      .rejects.toThrow(/contradict|conflict/iu);
+
+    const fullFirst = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([cipherEntry('a'.repeat(64), null)]), stateDir: fullFirst });
+    await expect(registerLegacyArchives({ manifest: manifestOf([cipherEntry(null, '8e07733f…aa35f')]), stateDir: fullFirst }))
+      .rejects.toThrow(/contradict|conflict/iu);
+  });
+
+  it('accepts a full digest that agrees with the stored excerpt', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([cipherEntry(null, '8e07733f…aa35f')]), stateDir });
+    const merged = await registerLegacyArchives({ manifest: manifestOf([cipherEntry(consistentFull, null)]), stateDir });
+    expect(merged.archives).toHaveLength(1);
+    expect(merged.archives[0]?.evidenceLevels).toEqual(['OPERATOR_REPORTED']);
+  });
+
+  it('refuses a changed plaintext excerpt instead of overwriting it', async () => {
+    const stateDir = await freshStateDir();
+    const withExcerpt = (excerpt: string) => manifestOf([entry(KEYS[0]!, {
+      plaintext: { compressedSizeBytes: null, compressedSha256: null, compressedSha256Excerpt: excerpt },
+    })]);
+    await registerLegacyArchives({ manifest: withExcerpt('b9edb622…f22f7'), stateDir });
+    await expect(registerLegacyArchives({ manifest: withExcerpt('c796d263…281f'), stateDir }))
+      .rejects.toThrow(/compressedSha256Excerpt/iu);
+  });
+});
+
+describe('identity transitions (MAJOR 7)', () => {
+  it('refuses a transition into an identity that already owns a hold or receipt', async () => {
+    const stateDir = await freshStateDir();
+    const provisional = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    const finalManifest = manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]);
+    // Another process registers the final identity first: it owns its own hold
+    // and receipt.
+    concurrentWrite(stateDir, upsertOf(finalManifest, finalManifest.entries[0]!), [provisional.archives[0]!.archiveId]);
+    // Migrating the earlier evidence would skip the destination's records and
+    // then delete the earlier row, so the transition is refused instead.
+    await expect(registerLegacyArchives({ manifest: finalManifest, stateDir })).rejects.toThrow(/already owns a hold or receipt/iu);
+    const rows = ledgerProbe(stateDir);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.status)).toEqual(['ADOPTION_PENDING', 'ADOPTION_PENDING']);
+    expect(rows.map((row) => row.kind)).toEqual(['ADOPTION_HOLD', 'ADOPTION_HOLD']);
+  });
+});
+
+describe('ledger durability and schema (MINOR 17, N7)', () => {
+  it('binds metadata to an unambiguous identity', () => {
+    const key = Buffer.alloc(32, 7);
+    const metadata = {
+      entry: parseLegacyAdoptionManifest(runbookManifestText()).entries[0]!,
+      manifestDigest: 'probe', localObserved: null as StoredLocalObservation | null,
+      discrepancies: [], missingFields: [], registeredAt: new Date().toISOString(),
+    };
+    // Two triples a delimiter-joined AAD would collapse into the same bytes.
+    const blob = encryptBlob(key, { archiveId: 'a|b', namespaceId: 'c', objectKey: 'd' }, metadata);
+    expect(() => decryptBlob(key, { archiveId: 'a', namespaceId: 'b|c', objectKey: 'd' }, blob)).toThrow();
+  });
+
+  it('refuses an unversioned database that already carries tables', async () => {
+    const stateDir = await freshStateDir();
+    const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
+    try { db.exec('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY)'); } finally { db.close(); }
+    expect(() => openSessionArchiveLedger(stateDir)).toThrow(/unversioned/iu);
+  });
+
+  it('reports a post-commit failure as committed instead of rolling back', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
+    const ledger = openSessionArchiveLedger(stateDir, { afterCommit: () => { throw new Error('permission repair failed'); } });
+    try {
+      expect(() => ledger.applyArchives(prepared.writes, new Date().toISOString())).toThrow(/committed/iu);
+    } finally {
+      ledger.close();
+    }
+    // The rows are durable: the failure is reported as committed state, and no
+    // rollback was attempted after the commit (N7).
+    expect(ledgerProbe(stateDir).map((row) => row.object_key)).toEqual([manifest.entries[0]!.objectKey]);
+  });
+
+  it('repairs a world-readable ledger key file', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const keyPath = join(stateDir, 'ledger.key');
+    chmodSync(keyPath, 0o644);
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir });
+    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+  });
+});
