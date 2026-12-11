@@ -9,12 +9,12 @@
 // and pass receipt — travels in the same AtomicUnit, so a crash cannot leave
 // a committed row without its segment and a redelivery has one identity to
 // deduplicate on.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { SqliteKernel } from '../storage/sqlite/index.js';
 import type { KernelTransaction } from '../storage/scope-runtime.js';
 import type { ScopeGrant } from '../storage/authority.js';
 import type { AtomicUnit } from '../storage/atomic.js';
-import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
+import { StorageCasConflictError, StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import { canonicalizeMemoryJcs, isCanonicalU64, memoryJcs } from './codec.js';
 import { MEMORY_DREAMING_RECORD_KINDS, MEMORY_DREAMING_TRIGGER_KINDS, MEMORY_LINEAGES } from './manifest.js';
 import { parseDreamingAggregateKey, parseDreamingRecordKey } from './projection.js';
@@ -67,13 +67,70 @@ export interface DreamingPassReceiptV1 extends DreamingPassTupleV1 {
   readonly passIdempotencyKey: string; readonly batchDigest: string; readonly outboxSegmentKey: string;
   readonly receiptDigest: string;
 }
-export interface DreamingPassOutcomeV1 extends DreamingPassReceiptV1 { readonly synthesised: boolean }
+/** A pass that settled a receipt: `synthesised` is true only for the writer. */
+export interface DreamingPassOutcomeV1 extends DreamingPassReceiptV1 {
+  readonly kind: 'receipt';
+  readonly synthesised: boolean;
+}
+/**
+ * A pass with zero model calls: deterministic work only. The model cursor is
+ * preserved, so no pass receipt exists to deduplicate on. `degraded` reports
+ * whether the model port itself was unavailable (D17).
+ */
+export interface DreamingDeterministicPassV1 extends DreamingScopeV1 {
+  readonly kind: 'deterministic_only';
+  readonly passIdempotencyKey: string;
+  readonly triggerKind: string;
+  readonly deterministicThroughCursor: string;
+  readonly modelSynthesisThroughCursor: string;
+  readonly degradedDeterministicOnly: boolean;
+}
+export type DreamingPassResultV1 = DreamingPassOutcomeV1 | DreamingDeterministicPassV1;
+export type DreamingPassRefusalCodeV1 = 'PASS_IN_FLIGHT' | 'PASS_EFFECT_UNKNOWN' | 'PASS_OWNERSHIP_LOST';
+/**
+ * Pre-synthesis reservation refusals (never a Track refusal): a held
+ * reservation means another writer owns synthesis; an expired one means its
+ * external effect is unknown, so re-execution needs an idempotent adapter.
+ */
+export class DreamingPassRefusal extends Error {
+  readonly code: DreamingPassRefusalCodeV1; readonly status = 409;
+  constructor(code: DreamingPassRefusalCodeV1, message: string) {
+    super(message); this.name = 'DreamingPassRefusal'; this.code = code;
+  }
+}
+export const DREAMING_PASS_RESERVATION_LEASE_MS = 60_000 as const;
+/**
+ * D10 mandate: a dreaming pass executes on the local plane only. The
+ * admission context carries the quiescence clock the scheduler seam owns, so
+ * the runner refuses a non-quiescent scope instead of trusting arithmetic.
+ */
+export interface DreamingPassAdmissionV1 {
+  readonly plane: 'local';
+  readonly nowMs: number;
+  readonly lastActivityMs: number;
+  readonly reservationLeaseMs?: number;
+}
+/**
+ * Model-synthesis adapter. `idempotentOnRecovery` is an adapter-level
+ * capability: only an adapter that declares it may re-execute after an
+ * interrupted reservation, because the previous external effect is unknown.
+ */
+export interface DreamingSynthesisAdapterV1 {
+  readonly idempotentOnRecovery: boolean;
+  synthesise(input: DreamingPassTupleV1): Promise<{ readonly batchDigest: string }>;
+}
 export const DREAMING_LOCAL_QUIESCENCE_MS = 900_000 as const;
+/** Bounded optimistic-retry budget for one dreaming transaction. */
+const DREAMING_TRANSACTION_ATTEMPTS = 5 as const;
 /** Local quiescence predicate: pure time math, zero timers, zero daemons. */
 export const isDreamingLocalQuiescent = (nowMs: number, lastActivityMs: number): boolean =>
   Number.isFinite(nowMs) && Number.isFinite(lastActivityMs) && nowMs - lastActivityMs >= DREAMING_LOCAL_QUIESCENCE_MS;
 const GATE_STATES: readonly DreamingGateStateV1[] = ['shadow_below_threshold', 'threshold_met_eligible', 'pending_independent_family'];
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+const PASS_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
+/** Reservation entries share one append-only digest: only the ownership
+ * token changes, so a takeover replaces the entry instead of conflicting. */
+const RESERVATION_DIGEST = 'dreaming-pass-reservation-v1';
 const sha256Hex = (data: string): string => createHash('sha256').update(data, 'utf8').digest('hex');
 /** sha256_jcs extinction marker over the refused proposal tuple (spec 1.4). */
 export const dreamingExtinctionMarkerDigest = (input: DreamingExtinctionInputV1): string =>
@@ -96,7 +153,6 @@ export const dreamingPassIdempotencyKey = (input: DreamingPassTupleV1): string =
     from_journal_cursor: input.fromJournalCursor, through_journal_cursor: input.throughJournalCursor,
     policy_digest: input.policyDigest,
   }))}`;
-export type DreamingSynthesisV1 = (input: DreamingPassTupleV1) => Promise<{ readonly batchDigest: string }>;
 export interface DreamingStageProposalV1 extends DreamingExtinctionInputV1 {
   readonly proposalId: string; readonly trackControlled?: boolean; readonly [field: string]: unknown;
 }
@@ -115,7 +171,8 @@ export interface DreamingLocalStore extends DreamingQueryReader {
   findRefusalExtinction(extinctionMarkerDigest: string): Promise<Record<string, unknown> | null>;
   stageProposal(proposal: DreamingStageProposalV1): Promise<void>;
   findPassReceipt(passIdempotencyKey: string): Promise<DreamingPassReceiptV1 | null>;
-  runPass(input: DreamingPassTupleV1, synthesise: DreamingSynthesisV1): Promise<DreamingPassOutcomeV1>;
+  runPass(input: DreamingPassTupleV1, admission: DreamingPassAdmissionV1,
+    adapter?: DreamingSynthesisAdapterV1): Promise<DreamingPassResultV1>;
 }
 export interface DreamingLocalStoreOptions {
   readonly kernel: SqliteKernel; readonly grant: ScopeGrant<unknown>;
@@ -182,6 +239,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   const scope: DreamingScopeV1 = { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId };
   if (!scope.tenantId || !scope.workspaceId) throw new StorageInvalidCommandError('dreaming scope requires tenant and workspace');
   const bound = asDreamingBoundRuntime(options.kernel.bindNew(grant));
+  /** This store's reservation owner identity: two bindings never share one. */
+  const ownerId = randomUUID();
   const assertScope = (candidate: DreamingScopeV1): void => {
     if (candidate?.tenantId !== scope.tenantId || candidate?.workspaceId !== scope.workspaceId) {
       throw new StorageDeniedError('dreaming operation is bound to its tenant and workspace scope');
