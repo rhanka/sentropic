@@ -32,15 +32,20 @@ import {
   type TrunkTerminalOpenRequest,
 } from './terminal.js';
 import { validateTrunkRecord } from './records.js';
+import {
+  isTrunkLifecycleRecord,
+  trunkInboundVerdict,
+  trunkOutboundVerdict,
+  type TrunkLinkPhase,
+  type TrunkLinkRole,
+  type TrunkRecordVerdict,
+} from './lifecycle.js';
 
 /** §7.1: `s` is scoped per hop and per direction; one trunk link has exactly these two. */
 export type TrunkLinkDirection = 'node-to-app' | 'app-to-node';
 
-/** §2.1: the endpoint role decides which direction is inbound and what may cross. */
-export type TrunkLinkRole = 'node' | 'app';
-
-/** §2.1: the lifecycle phases of one connection, in order. */
-export type TrunkLinkPhase = 'HANDSHAKING' | 'INITIAL_SYNC' | 'ACTIVE' | 'REFRESHING' | 'TERMINATED';
+/** §2.1: the endpoint role and the lifecycle phases live in the matrix module. */
+export type { TrunkLinkPhase, TrunkLinkRole } from './lifecycle.js';
 
 export type TrunkOpenVerdict = { ok: true } | { ok: false; code: 'sync-state-invalid' };
 
@@ -153,6 +158,11 @@ export interface TrunkInboundRefusal {
 
 export type TrunkInboundResult = TrunkInboundAcceptance | TrunkInboundRefusal;
 
+/** §3.3: a locally originated record, emitted only once every check passed. */
+export type TrunkOutboundResult =
+  | { readonly ok: true; readonly record: Record<string, unknown>; readonly s: number }
+  | { readonly ok: false; readonly code: string };
+
 export interface TrunkLinkOwner {
   attachment(): TrunkAttachmentScope;
   authorizedNodes(): readonly string[];
@@ -182,32 +192,18 @@ export interface TrunkLinkOwner {
   assertActive(): TrunkOpenVerdict;
   /** §3.1: the one inbound entry of this connection. */
   dispatchInbound(transport: TrunkTransport, record: unknown): TrunkInboundResult;
+  /** §3.3: the one outbound entry; a refused candidate consumes no `s`. */
+  dispatchOutbound(candidate: unknown): TrunkOutboundResult;
   terminate(code: string, options?: { readonly preAdmission?: boolean }): void;
   termination(): TrunkLinkTermination | null;
 }
 
 /**
- * Lot A admission set: the handshake, the authority image, connection
- * maintenance and closure. Every operational family (catalogue, terminal,
- * credit, instance, propagation, watch) keeps its domain algorithm in its own
- * module and is refused here rather than admitted without one.
+ * Lot B: the matrix in `lifecycle.ts` decides admission. Every operational
+ * family (catalogue, terminal, credit, instance, propagation, watch) still
+ * keeps its domain algorithm in its own module: the link observes the slot
+ * and refuses the record as not admitted until that owner is wired (Lots C–E).
  */
-const LIFECYCLE_RECORD_TYPES: ReadonlySet<string> = new Set([
-  'hello',
-  'ready',
-  'state.begin',
-  'state.part',
-  'state.end',
-  'state.active',
-  'ping',
-  'pong',
-  'enrol.lifecycle',
-  'revoked',
-  'superseded',
-  'kill',
-  'bye',
-  'err',
-]);
 
 const CLOSED = (): TrunkOpenVerdict => ({ ok: false, code: 'sync-state-invalid' });
 
@@ -446,9 +442,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const type = (record as Record<string, unknown>).t as string;
     // 2–3. Lifecycle and authorization verdicts are computed first and never
     // return early: a complete current record always reaches observation.
+    // §2.1: an expired activation or refresh deadline closes the link, and the
+    // matrix refuses a record that the current role or phase does not admit.
+    const matrix: TrunkRecordVerdict = trunkInboundVerdict(type, role, phase);
     let verdict: 'expired' | 'not-permitted' | null = null;
     if (expired()) verdict = 'expired';
-    else if (!LIFECYCLE_RECORD_TYPES.has(type)) verdict = 'not-permitted';
+    else if (!matrix.ok) verdict = 'not-permitted';
 
     // 4. Sequence observation, exactly once.
     const s = (record as Record<string, unknown>).s;
@@ -496,9 +495,24 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'state.begin' || type === 'state.part' || type === 'state.end') {
-      if (phase !== 'INITIAL_SYNC' && phase !== 'REFRESHING') return refusal('sync-state-invalid');
-      const staged = authority.stage(record);
+      // §2.2: an authority change on an operational link re-opens
+      // synchronization without touching the connection generation, the
+      // terminal bindings, the catalogue counters or the credit ledgers.
+      const enteringRefresh = type === 'state.begin' && phase === 'ACTIVE';
+      if (enteringRefresh) {
+        phase = 'REFRESHING';
+        if (deadlineAt === null) deadlineAt = now() + deadlineMs;
+        authority.reset();
+      }
+      let staged = authority.stage(record);
+      if (!staged.ok && type === 'state.begin' && !enteringRefresh) {
+        // §2.2: a newer image restarts synchronization with the next
+        // syncGeneration and preserves the original activation deadline.
+        authority.reset();
+        staged = authority.stage(record);
+      }
       if (!staged.ok) return refusal('sync-state-invalid');
+      if (type === 'state.begin') syncGeneration = fields.syncGeneration as number;
       const emitted: Record<string, unknown>[] = [];
       if (type === 'state.end') {
         const applied = authority.activeImage();
@@ -511,7 +525,6 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return { ok: true, observed: true, emitted };
     }
     if (type === 'state.active') {
-      if (phase !== 'INITIAL_SYNC' && phase !== 'REFRESHING') return refusal('sync-state-invalid');
       const applied = authority.activeImage();
       if (applied === null) return refusal('sync-state-invalid');
       if (
@@ -525,7 +538,82 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       deadlineAt = null;
       return { ok: true, observed: true, emitted: [] };
     }
+    if (type === 'state.applied') {
+      // §7.2/§7.5: the node's acknowledgement completes the app-side refresh.
+      phase = 'ACTIVE';
+      deadlineAt = null;
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (!isTrunkLifecycleRecord(type)) {
+      // §3.1: the link owns the slot, the family owner owns the record. Until
+      // that owner is wired the record is refused, never silently applied.
+      return {
+        ok: false, code: 'record-not-admitted', observed: true, terminated: false, preAdmission: false,
+      };
+    }
     return { ok: true, observed: true, emitted: [] };
+  };
+
+  const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (candidate) => {
+    if (terminated !== null) return { ok: false, code: 'link-terminated' };
+    const type = (candidate as Record<string, unknown> | undefined)?.t;
+    if (typeof type !== 'string' || type.length === 0) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
+    // §3.3: currentness, lifecycle and authorization come first, so a refused
+    // local request never consumes a sequence number.
+    if (!trunkOutboundVerdict(type, role, phase).ok) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
+    // Validate the candidate against its prospective `s`, then commit the
+    // allocation and the ordered admission together.
+    const prospective: Record<string, unknown> = {
+      ...(candidate as Record<string, unknown>),
+      s: sequences[directions.outbound].peek(),
+    };
+    const schema = validateTrunkRecord(prospective);
+    if (!schema.ok) return { ok: false, code: schema.code };
+    if (!isTrunkLifecycleRecord(type)) {
+      return { ok: false, code: 'record-not-admitted' };
+    }
+    if (type === 'state.begin') {
+      if (phase === 'ACTIVE') {
+        phase = 'REFRESHING';
+        if (deadlineAt === null) deadlineAt = now() + deadlineMs;
+        authority.reset();
+      }
+      if (!authority.stage(prospective).ok) return { ok: false, code: 'sync-state-invalid' };
+      syncGeneration = prospective.syncGeneration as number;
+    } else if (type === 'state.part' || type === 'state.end') {
+      if (!authority.stage(prospective).ok) return { ok: false, code: 'sync-state-invalid' };
+      if (type === 'state.end') {
+        const applied = authority.activeImage();
+        if (applied === null) return { ok: false, code: 'sync-state-invalid' };
+        syncGeneration = applied.syncGeneration;
+      }
+    } else if (type === 'state.active') {
+      const applied = authority.activeImage();
+      if (applied === null) return { ok: false, code: 'sync-state-invalid' };
+      if (
+        prospective.syncGeneration !== applied.syncGeneration
+        || prospective.stateRevision !== applied.stateRevision
+        || prospective.imageSha256 !== applied.imageSha256
+      ) {
+        return { ok: false, code: 'sync-state-invalid' };
+      }
+    }
+    const s = sequences[directions.outbound].next();
+    if (type === 'ready') {
+      // §2.2/§7.2: the node's readiness starts the activation deadline.
+      syncGeneration = prospective.syncGeneration as number;
+      deadlineAt = now() + deadlineMs;
+      phase = 'INITIAL_SYNC';
+    }
+    if (type === 'state.active') {
+      phase = 'ACTIVE';
+      deadlineAt = null;
+    }
+    return { ok: true, record: Object.freeze(prospective), s };
   };
 
   return {
@@ -602,7 +690,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           cols: input.cols,
           rows: input.rows,
         },
-        sequences['app-to-node'],
+        sequences[directions.outbound],
         { assertOpen },
         bound.channel.ch,
       );
@@ -610,6 +698,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     },
     assertActive,
     dispatchInbound,
+    dispatchOutbound,
     terminate(code, terminateOptions) {
       if (terminated === null) {
         terminateNow(code, terminateOptions?.preAdmission === true);
