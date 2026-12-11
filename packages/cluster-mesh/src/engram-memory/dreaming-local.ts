@@ -254,10 +254,11 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       }
       const value = { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model,
         degraded_deterministic_only: !synthesising };
-      const segmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT)
-        .segmentKey(deterministic, `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`);
-      const segment = canonicalizeMemoryJcs({ segment_key: segmentKey, trigger_kind: triggerKind,
-        deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model });
+      const batchDigest = `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`;
+      const segmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(deterministic, batchDigest);
+      // Segment bytes derive from the segment identity alone: redelivery of
+      // the same (cursor, digest) segment is byte-identical by construction.
+      const segment = canonicalizeMemoryJcs({ segment_key: segmentKey, through_cursor: deterministic, batch_digest: batchDigest });
       const unit = emptyUnit({
         updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs(value) }],
         // The outbox segment is committed with the watermark it publishes.
@@ -415,7 +416,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
         if (priorRecord) raced = decodeValue(priorRecord.bytes) as unknown as DreamingPassReceiptV1;
         return;
       }
-      const segment = canonicalizeMemoryJcs({ segment_key: outboxSegmentKey, pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest });
+      const segment = canonicalizeMemoryJcs({ segment_key: outboxSegmentKey, through_cursor: input.throughJournalCursor, batch_digest: batchDigest });
       const unit = emptyUnit({
         records: [
           { key: receiptKey(passIdempotencyKey), bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) },
