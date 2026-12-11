@@ -1,63 +1,109 @@
 // engram-memory dreaming-local: local SQLite dreaming store (lot 3-S1a).
 // Seam: durable scope-outbox-v1/fenced-writers-v1 activation (6A-S0b),
 // memory-binding-v2 registration (6A-S1a) and SJ-9 surfaces are consumed
-// only through the ports below. Absent ports degrade to deterministic-only
+// only through the types below. Absent ports degrade to deterministic-only
 // local behavior; no remote call and no in-memory fallback state.
+//
+// Write discipline: one kernel transaction per logical operation. Every
+// effect of that operation — aggregate update, record write, outbox segment
+// and pass receipt — travels in the same AtomicUnit, so a crash cannot leave
+// a committed row without its segment and a redelivery has one identity to
+// deduplicate on.
 import { createHash } from 'node:crypto';
 import type { SqliteKernel } from '../storage/sqlite/index.js';
-import type { RootScopedRuntime } from '../storage/root-facade.js';
+import type { KernelTransaction } from '../storage/scope-runtime.js';
 import type { ScopeGrant } from '../storage/authority.js';
 import type { AtomicUnit } from '../storage/atomic.js';
 import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
 import { canonicalizeMemoryJcs, isCanonicalU64, memoryJcs } from './codec.js';
 import { MEMORY_DREAMING_RECORD_KINDS, MEMORY_DREAMING_TRIGGER_KINDS, MEMORY_LINEAGES } from './manifest.js';
 import { parseDreamingAggregateKey, parseDreamingRecordKey } from './projection.js';
-import { resolveMemoryCurrentFromAggregates, validateMemoryEffects } from './postgres.js';
+import { validateMemoryEffects } from './effects-validation.js';
+import { MEMORY_STORAGE_LIMITS } from './limits.js';
+import type { DreamingQueryReader } from './dreaming-queries.js';
 
 export type DreamingTriggerKindV1 = (typeof MEMORY_DREAMING_TRIGGER_KINDS)[number];
-export type DreamingRecordKindV1 = (typeof MEMORY_DREAMING_RECORD_KINDS)[keyof typeof MEMORY_DREAMING_RECORD_KINDS];
+export type DreamingRecordKindV1 = string;
 export type DreamingGateStateV1 = 'shadow_below_threshold' | 'threshold_met_eligible' | 'pending_independent_family';
 export interface DreamingScopeV1 { readonly tenantId: string; readonly workspaceId: string }
 export interface DreamingWatermarkRowV1 extends DreamingScopeV1 {
-  readonly triggerKind: DreamingTriggerKindV1;
+  readonly triggerKind: string;
   readonly deterministicThroughCursor: string;
   readonly modelSynthesisThroughCursor: string;
+  /** D17/D23: llm-mesh is absent, only deterministic boosts were produced. */
+  readonly degradedDeterministicOnly: boolean;
 }
 export interface DreamingShadowGateStateV1 extends DreamingScopeV1 {
   readonly lineage: string; readonly targetDomain: string; readonly cohortKey: string; readonly gateState: DreamingGateStateV1;
 }
-export type DreamingRefusalCodeV1 = 'TRACK_CONTROLLED_IMMUTABLE' | 'REFUSED_PROPOSAL_EXTINCT' | 'SCOPE_MISMATCH';
-export class DreamingLocalRefusalError extends Error {
+export type DreamingRefusalCodeV1 = 'TRACK_CONTROLLED_IMMUTABLE' | 'REFUSED_PROPOSAL_EXTINCT';
+/** Frozen refusal taxonomy: a Track refusal is a refusal, a scope breach is a denial. */
+export class DreamingRefusal extends Error {
   readonly code: DreamingRefusalCodeV1; readonly status: number;
   constructor(code: DreamingRefusalCodeV1, message: string, status = 403) {
-    super(message); this.name = 'DreamingLocalRefusalError'; this.code = code; this.status = status;
+    super(message); this.name = 'DreamingRefusal'; this.code = code; this.status = status;
   }
 }
 /** Seam port: model synthesis availability (llm-mesh; absent = D17 degraded). */
 export interface DreamingLlmPortV1 { readonly modelSynthesisAvailable: boolean }
-/** Seam port: durable scope-outbox-v1 segment append (6A-S0b), when present. */
-export interface DreamingScopeOutboxPortV1 { appendOutboxSegment(segment: Readonly<Record<string, unknown>>): Promise<void> }
+/**
+ * Seam port: durable scope-outbox-v1 segment identity (6A-S0b). The segment
+ * is written inside the same atomic unit as the watermark it publishes; the
+ * port supplies the frozen key tuple only.
+ */
+export interface DreamingScopeOutboxPortV1 {
+  segmentKey(throughCursor: string, batchDigest: string): string;
+}
 export interface DreamingExtinctionInputV1 {
   readonly targetDomain: string; readonly canonicalSubjectKey: string;
   readonly sortedCitationDigests: readonly string[]; readonly trackTemplateVersion: string;
 }
+export interface DreamingPassTupleV1 {
+  readonly tenantId: string; readonly workspaceId: string; readonly moduleId: string;
+  readonly triggerKind: string; readonly canonicalWindowId: string;
+  readonly fromJournalCursor: string; readonly throughJournalCursor: string; readonly policyDigest: string;
+}
+export interface DreamingPassReceiptV1 extends DreamingPassTupleV1 {
+  readonly passIdempotencyKey: string; readonly batchDigest: string; readonly outboxSegmentKey: string;
+  readonly receiptDigest: string;
+}
+export interface DreamingPassOutcomeV1 extends DreamingPassReceiptV1 { readonly synthesised: boolean }
 export const DREAMING_LOCAL_QUIESCENCE_MS = 900_000 as const;
 /** Local quiescence predicate: pure time math, zero timers, zero daemons. */
 export const isDreamingLocalQuiescent = (nowMs: number, lastActivityMs: number): boolean =>
   Number.isFinite(nowMs) && Number.isFinite(lastActivityMs) && nowMs - lastActivityMs >= DREAMING_LOCAL_QUIESCENCE_MS;
-/** sha256_jcs extinction marker over the refused proposal tuple (spec 1.4). */
-export const dreamingExtinctionMarkerDigest = (input: DreamingExtinctionInputV1): string =>
-  `sha256:${createHash('sha256').update(canonicalizeMemoryJcs({
-    target_domain: input.targetDomain, canonical_subject_key: input.canonicalSubjectKey,
-    sorted_citation_digests: [...input.sortedCitationDigests].sort(), track_template_version: input.trackTemplateVersion,
-  }), 'utf8').digest('hex')}`;
 const GATE_STATES: readonly DreamingGateStateV1[] = ['shadow_below_threshold', 'threshold_met_eligible', 'pending_independent_family'];
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 const sha256Hex = (data: string): string => createHash('sha256').update(data, 'utf8').digest('hex');
-export interface DreamingLocalStore {
+/** sha256_jcs extinction marker over the refused proposal tuple (spec 1.4). */
+export const dreamingExtinctionMarkerDigest = (input: DreamingExtinctionInputV1): string =>
+  `sha256:${sha256Hex(canonicalizeMemoryJcs({
+    target_domain: input.targetDomain, canonical_subject_key: input.canonicalSubjectKey,
+    sorted_citation_digests: [...input.sortedCitationDigests].sort(), track_template_version: input.trackTemplateVersion,
+  }))}`;
+/** Frozen scope-outbox-v1 segment key: ["memory-outbox-v1", through_cursor, batch_digest]. */
+export const dreamingOutboxSegmentKey = (throughCursor: string, batchDigest: string): string => {
+  if (!isCanonicalU64(throughCursor)) throw new StorageInvalidCommandError('dreaming outbox segment requires a canonical u64 cursor');
+  if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming outbox segment requires a sha256 batch digest');
+  return JSON.stringify(['memory-outbox-v1', throughCursor, batchDigest]);
+};
+const DREAMING_OUTBOX_PORT: DreamingScopeOutboxPortV1 = Object.freeze({ segmentKey: dreamingOutboxSegmentKey });
+/** Layer 1 idempotency key: one pass, one identity (spec section 1.4). */
+export const dreamingPassIdempotencyKey = (input: DreamingPassTupleV1): string =>
+  `idem:dream:v1:${sha256Hex(canonicalizeMemoryJcs({
+    tenant_id: input.tenantId, workspace_id: input.workspaceId, module_id: input.moduleId,
+    trigger_kind: input.triggerKind, canonical_window_id: input.canonicalWindowId,
+    from_journal_cursor: input.fromJournalCursor, through_journal_cursor: input.throughJournalCursor,
+    policy_digest: input.policyDigest,
+  }))}`;
+export type DreamingSynthesisV1 = (input: DreamingPassTupleV1) => Promise<{ readonly batchDigest: string }>;
+export interface DreamingStageProposalV1 extends DreamingExtinctionInputV1 {
+  readonly proposalId: string; readonly trackControlled?: boolean; readonly [field: string]: unknown;
+}
+export interface DreamingLocalStore extends DreamingQueryReader {
   readonly scope: DreamingScopeV1;
-  readWatermark(scope: DreamingScopeV1, triggerKind: DreamingTriggerKindV1): Promise<DreamingWatermarkRowV1 | null>;
-  advanceWatermark(scope: DreamingScopeV1, triggerKind: DreamingTriggerKindV1,
+  readWatermark(scope: DreamingScopeV1, triggerKind: string): Promise<DreamingWatermarkRowV1 | null>;
+  advanceWatermark(scope: DreamingScopeV1, triggerKind: string,
     cursors: { readonly deterministicThroughCursor?: string; readonly modelSynthesisThroughCursor?: string }): Promise<DreamingWatermarkRowV1>;
   readShadowGateState(scope: DreamingScopeV1, lineage: string, targetDomain: string, cohortKey: string): Promise<DreamingShadowGateStateV1 | null>;
   writeShadowGateState(scope: DreamingScopeV1,
@@ -68,10 +114,9 @@ export interface DreamingLocalStore {
   recordRefusalExtinction(input: DreamingExtinctionInputV1): Promise<string>;
   findRefusalExtinction(extinctionMarkerDigest: string): Promise<Record<string, unknown> | null>;
   stageProposal(proposal: DreamingStageProposalV1): Promise<void>;
+  findPassReceipt(passIdempotencyKey: string): Promise<DreamingPassReceiptV1 | null>;
+  runPass(input: DreamingPassTupleV1, synthesise: DreamingSynthesisV1): Promise<DreamingPassOutcomeV1>;
 }
-export type DreamingStageProposalV1 = DreamingExtinctionInputV1 & {
-  readonly proposalId: string; readonly trackControlled?: boolean; readonly [field: string]: unknown;
-};
 export interface DreamingLocalStoreOptions {
   readonly kernel: SqliteKernel; readonly grant: ScopeGrant<unknown>;
   readonly llm?: DreamingLlmPortV1; readonly outbox?: DreamingScopeOutboxPortV1;
