@@ -39,13 +39,14 @@ function versionedS3(options: { served?: Map<string, string>; versions?: boolean
       const found = versionId === null ? versions.at(-1) : versions.find((entry) => entry.versionId === versionId);
       if (!found) return fail('NoSuchVersion', 404);
       const text = options.served?.get(found.versionId) ?? found.text;
-      let bytes = encoder.encode(text);
-      if (range !== null) {
-        const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? [];
-        bytes = bytes.subarray(Number(start), Number(end) + 1);
-      }
+      const full = encoder.encode(text);
+      const match = range === null ? null : /^bytes=(\d+)-(\d+)$/.exec(range);
+      const start = Number(match?.[1] ?? 0);
+      const end = match === null ? full.byteLength - 1 : Number(match[2]);
+      const bytes = full.subarray(start, end + 1);
       return new Response(method === 'HEAD' ? null : bytes, { status: 200,
         headers: { 'content-type': 'text/html', 'content-length': String(bytes.byteLength),
+          ...(match === null ? {} : { 'content-range': `bytes ${start}-${end}/${full.byteLength}` }),
           ...(versionId === null ? {} : { 'x-amz-version-id': found.versionId }) } });
     }
     return fail('NotImplemented', 501);
