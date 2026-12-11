@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- Widen the `jose` peer range to `^5.10.0 || ^6.0.0`, proven by this package's typecheck and tests on jose 6.2.18 (`JOSE_VERSION=6.2.18`); the default gate stays on jose 5.10.0. No runtime changes: verification still delegates to `@sentropic/oauth-verify`.
+
 ## 0.2.2
 
 - Stop forwarding `requiredScopes` to the token verifier so a missing scope returns the documented `403 insufficient_scope` instead of `401 invalid_token`. Scope enforcement is now solely the local assertion in `src/core.ts`.
