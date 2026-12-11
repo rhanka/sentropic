@@ -109,6 +109,8 @@ describe('RG4 replay-guard conformance helper', () => {
       signedAtIso: new Date().toISOString(),
       ...over,
     });
-    await expect(runReplayGuardConformance({ guard: broken, signedProof })).rejects.toThrow('duplicate consumption');
+    await expect(
+      runReplayGuardConformance({ guard: broken, replicaGuard: broken, reconstructedGuard: broken, signedProof }),
+    ).rejects.toThrow('duplicate consumption');
   });
 });
