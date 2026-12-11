@@ -2,8 +2,10 @@
 // egress primitive a storage client would use, and a static walk of the
 // module graph reachable from session-archive.
 import { readFileSync, readdirSync } from 'node:fs';
+import dgram from 'node:dgram';
 import dns from 'node:dns';
 import http from 'node:http';
+import http2 from 'node:http2';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
@@ -44,8 +46,25 @@ export const installNetworkDeny = (): NetworkDeny => {
   patch(http, 'get', 'http.get');
   patch(https, 'request', 'https.request');
   patch(https, 'get', 'https.get');
+  patch(http2, 'connect', 'http2.connect');
+  patch(dgram, 'createSocket', 'dgram.createSocket');
   patch(globalThis, 'fetch', 'fetch');
   return { attempts, restore: () => { for (const step of undo.reverse()) step(); } };
+};
+
+/**
+ * Install the deny, then run `body`. Evaluating the module graph inside the
+ * guarded window covers import-time egress and snapshots built-in ESM
+ * bindings through the patched functions, which installing the deny after the
+ * static imports cannot do (MAJOR 4).
+ */
+export const withNetworkDeny = async <T>(body: () => Promise<T>): Promise<{ readonly result: T; readonly attempts: readonly string[] }> => {
+  const deny = installNetworkDeny();
+  try {
+    return { result: await body(), attempts: deny.attempts };
+  } finally {
+    deny.restore();
+  }
 };
 
 const NETWORK_SPECIFIERS: readonly RegExp[] = [
@@ -86,3 +105,29 @@ export const sessionArchiveSources = (): string => {
 
 export const networkSpecifiersIn = (bare: readonly string[]): string[] =>
   bare.filter((specifier) => NETWORK_SPECIFIERS.some((pattern) => pattern.test(specifier)));
+
+/**
+ * Phase A may reach these built-ins and nothing else. A bare specifier outside
+ * this list is a failure rather than an unscanned edge: the walk cannot audit
+ * a package's own imports, so no package is admissible at all (MAJOR 4).
+ */
+export const ALLOWED_BARE_SPECIFIERS: readonly string[] = [
+  'node:crypto', 'node:fs', 'node:fs/promises', 'node:os', 'node:path', 'node:sqlite',
+];
+
+/** Bare specifiers outside the audited set. Must stay empty. */
+export const unauditedBareSpecifiers = (bare: readonly string[]): string[] =>
+  bare.filter((specifier) => !ALLOWED_BARE_SPECIFIERS.includes(specifier));
+
+const NON_LITERAL_IMPORT = /(?:\bimport\s*\(|\brequire\s*\()\s*(?!["'])/u;
+
+/**
+ * Files that import a specifier only known at run time. Such an edge cannot be
+ * resolved statically, so it must not exist at all (MAJOR 4).
+ */
+export const nonLiteralImports = (): string[] => {
+  const root = fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
+  return readdirSync(root).filter((file) => file.endsWith('.ts'))
+    .filter((file) => NON_LITERAL_IMPORT.test(readFileSync(join(root, file), 'utf8')))
+    .sort();
+};
