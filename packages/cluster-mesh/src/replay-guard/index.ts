@@ -13,6 +13,7 @@ export {
   type ReplayGuard,
   type ReplayMetricsSnapshot,
   type ReplayOutcome,
+  type PeriodicPurgeHandle,
   type ReplayPolicy,
   type ReplaySqlSession,
   type ResolvedReplayPolicy,
@@ -22,6 +23,7 @@ export {
   digestReplayIdentifier,
   evaluateReplayFreshness,
   isValidVerifiedReplayProof,
+  parseCanonicalReplayTimestampMs,
   replayExpiresAtMs,
   type ReplayFreshness,
 } from './freshness.js';

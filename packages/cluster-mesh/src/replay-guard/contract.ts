@@ -20,6 +20,8 @@ export interface ReplayPolicy {
   readonly safetyMarginSec?: number;
   /** Refuse new admissions for a principal at this many live entries. */
   readonly maxLiveEntriesPerPrincipal?: number;
+  /** Refuse new admissions for a domain at this many live entries (all principals). */
+  readonly maxLiveEntriesGlobal?: number;
   /** Bound on every identifier length; default 512 chars. */
   readonly maxIdentifierLength?: number;
 }
@@ -29,7 +31,12 @@ export interface ResolvedReplayPolicy {
   readonly windowMs: number;
   readonly safetyMarginMs: number;
   readonly maxLiveEntriesPerPrincipal?: number;
+  readonly maxLiveEntriesGlobal?: number;
   readonly maxIdentifierLength: number;
+}
+
+export interface PeriodicPurgeHandle {
+  stop(): void;
 }
 
 export interface VerifiedReplayProof {
@@ -56,6 +63,9 @@ export interface ReplayMetricsSnapshot {
   readonly liveEntries: number;
   readonly purgeLagSeconds: number;
   readonly ready: boolean;
+  /** Bounded duration histogram of public consumption calls, bucket -> count. */
+  readonly durationBucketsMs: Readonly<Record<string, number>>;
+  readonly purgeRuns: number;
 }
 
 export interface ReplayGuard {
@@ -75,6 +85,8 @@ export interface ReplayGuard {
   withTransaction<T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T>;
   /** Delete only expired rows, in one bounded batch. Returns rows deleted. */
   purgeExpired(options?: { readonly batchSize?: number }): Promise<number>;
+  /** Periodic purge entry point (default every 60s); stop() cancels the timer. */
+  startPeriodicPurge(options?: { readonly intervalMs?: number; readonly batchSize?: number }): PeriodicPurgeHandle;
   snapshot(): Promise<ReplayMetricsSnapshot>;
 }
 
@@ -112,10 +124,13 @@ export const resolveReplayPolicy = (policy: ReplayPolicy): ResolvedReplayPolicy 
   const safetyMarginSec = policy.safetyMarginSec ?? DEFAULT_REPLAY_SAFETY_MARGIN_SEC;
   const maxIdentifierLength = policy.maxIdentifierLength ?? DEFAULT_REPLAY_MAX_IDENTIFIER_LENGTH;
   if (!Number.isFinite(windowSec) || windowSec <= 0) throw new ReplayGuardConfigError('replay windowSec must be positive');
-  if (!Number.isFinite(safetyMarginSec) || safetyMarginSec < 0) throw new ReplayGuardConfigError('replay safetyMarginSec must be >= 0');
+  if (!Number.isFinite(safetyMarginSec) || safetyMarginSec <= 0) throw new ReplayGuardConfigError('replay safetyMarginSec must be positive');
   if (!Number.isInteger(maxIdentifierLength) || maxIdentifierLength <= 0) throw new ReplayGuardConfigError('replay maxIdentifierLength must be a positive integer');
   if (policy.maxLiveEntriesPerPrincipal !== undefined && (!Number.isInteger(policy.maxLiveEntriesPerPrincipal) || policy.maxLiveEntriesPerPrincipal <= 0)) {
     throw new ReplayGuardConfigError('replay maxLiveEntriesPerPrincipal must be a positive integer');
+  }
+  if (policy.maxLiveEntriesGlobal !== undefined && (!Number.isInteger(policy.maxLiveEntriesGlobal) || policy.maxLiveEntriesGlobal <= 0)) {
+    throw new ReplayGuardConfigError('replay maxLiveEntriesGlobal must be a positive integer');
   }
   return {
     domain: policy.domain,
@@ -123,5 +138,6 @@ export const resolveReplayPolicy = (policy: ReplayPolicy): ResolvedReplayPolicy 
     safetyMarginMs: safetyMarginSec * 1000,
     maxIdentifierLength,
     ...(policy.maxLiveEntriesPerPrincipal !== undefined ? { maxLiveEntriesPerPrincipal: policy.maxLiveEntriesPerPrincipal } : {}),
+    ...(policy.maxLiveEntriesGlobal !== undefined ? { maxLiveEntriesGlobal: policy.maxLiveEntriesGlobal } : {}),
   };
 };

@@ -32,7 +32,8 @@ const makeProcessLocalGuard = (): ReplayGuard => {
     consumeInTransaction: async (_tx, proof) => decide(proof),
     withTransaction: async (operation) => operation(tx),
     purgeExpired: async () => 0,
-    snapshot: async () => ({ decisions: {}, liveEntries: seen.size, purgeLagSeconds: 0, ready: true }),
+    startPeriodicPurge: () => ({ stop: () => undefined }),
+    snapshot: async () => ({ decisions: {}, liveEntries: seen.size, purgeLagSeconds: 0, ready: true, durationBucketsMs: {}, purgeRuns: 0 }),
   };
 };
 
@@ -96,7 +97,8 @@ describe('RG4 replay-guard conformance helper', () => {
       consumeInTransaction: async (proof: VerifiedReplayProof) => ({ outcome: 'accepted' as const, domain: proof.domain }),
       withTransaction: async <T>(operation: (tx: never) => Promise<T>): Promise<T> => operation(undefined as never),
       purgeExpired: async () => 0,
-      snapshot: async () => ({ decisions: {}, liveEntries: 0, purgeLagSeconds: 0, ready: true }),
+      startPeriodicPurge: () => ({ stop: () => undefined }),
+      snapshot: async () => ({ decisions: {}, liveEntries: 0, purgeLagSeconds: 0, ready: true, durationBucketsMs: {}, purgeRuns: 0 }),
     } satisfies ReplayGuard;
     const signedProof = (over: Partial<VerifiedReplayProof> = {}): VerifiedReplayProof => ({
       tenantId: 'tenant-1',
