@@ -11,6 +11,7 @@ import {
   doHandshake,
   doRefresh,
   enrolNode,
+  makeAssurance,
   makeAuthority,
   makeKey,
   makeProof,
@@ -24,6 +25,7 @@ import {
   createEnrolmentStore,
   createPostgresEnrolmentAdapter,
   createSqliteEnrolmentAdapter,
+  enrolRevokeTargetId,
   signEnrolmentPayload,
 } from '../../src/node-enrolment/index.js';
 
@@ -39,7 +41,10 @@ describe('RM-E review fixes: canonical blacklist keys (BLOCKER)', () => {
       const { key, approved } = await enrolNode(fixture, { nodeId: 'node-bl' });
       const record = approved.enrolment;
       expect((await fixture.authority.revokeRecord({
-        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID,
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: enrolRevokeTargetId(record.enrolmentRef),
+        }),
       })).ok).toBe(true);
       expect(await fixture.authority.store.isPublicKeyBlacklisted(key.publicKey)).toBe(true);
       // The same key in SPKI DER base64 must hit the same blacklist entry.
@@ -78,21 +83,19 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
         proof: proof as never,
       });
-      const now = fixture.clock.nowIso();
-      // A plain string satisfies String.includes but is not an amr array.
-      expect(await approve({
-        jti: 'jti-forged-1', purpose: 'enrol-approve', targetId: opened.ceremonyRef,
-        siteSessionId: SESSION.siteSessionId, userId: USER_ID, acr: 'passkey-fresh',
-        amr: 'hwk user mfa', authTime: now, stepUpIssuedAt: now,
-      })).toEqual({ ok: false, code: 'step-up-proof-invalid' });
       const valid = makeProof(fixture, { targetId: opened.ceremonyRef });
+      // The previous synthetic shape carried its own assurance; the canonical
+      // record carries none, so the extra fields are refused, never dropped.
+      expect(await approve({
+        ...valid, acr: 'passkey-fresh', amr: ['hwk', 'user', 'mfa'],
+      })).toEqual({ ok: false, code: 'step-up-proof-invalid' });
       const { jti: _omit, ...missingJti } = valid;
       expect(await approve(missingJti)).toEqual({ ok: false, code: 'step-up-proof-invalid' });
-      expect(await approve({ ...valid, authTime: 12345 }))
+      expect(await approve({ ...valid, authTime: fixture.clock.nowIso() }))
+        .toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      expect(await approve({ ...valid, expiresAt: 1.5 }))
         .toEqual({ ok: false, code: 'step-up-proof-invalid' });
       expect(await approve({ ...valid, injected: true }))
-        .toEqual({ ok: false, code: 'step-up-proof-invalid' });
-      expect(await approve({ ...valid, amr: ['hwk', 7, 'mfa'] }))
         .toEqual({ ok: false, code: 'step-up-proof-invalid' });
       // Nothing was enrolled by any malformed proof.
       expect(await fixture.authority.store.findEnrolmentByTuple({
@@ -110,7 +113,8 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
       const minted = {
         jti: 'jti-minted-1', purpose: 'enrol-approve', targetId: 'cerem_x',
         siteSessionId: SESSION.siteSessionId, userId: USER_ID,
-        acr: 'passkey-fresh', amr: ['hwk', 'user', 'mfa'],
+        client: 'sentropic-remote', tenantId: 'sentropic',
+        acr: 'urn:sentropic:loa:passkey-fresh', amr: ['hwk', 'user', 'mfa'],
         authTime: fixture.clock.nowIso(), stepUpIssuedAt: fixture.clock.nowIso(),
         expiresAt: '2026-12-09T10:10:00.000Z',
       };
@@ -137,12 +141,13 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: forged,
       })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
       const minted = makeProof(fixture, { targetId: opened.ceremonyRef, jti: 'jti-real-mint' });
-      expect(await fixture.authority.registerMintedStepUpProof(minted))
-        .toEqual({ ok: true, value: { registered: true } });
+      expect(await fixture.authority.registerMintedStepUpProof({
+        proof: minted, assurance: makeAssurance(),
+      })).toEqual({ ok: true, value: { registered: true } });
       // A tampered copy of the minted proof does not match the minted row.
       expect(await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
-        proof: { ...minted, acr: 'passkey-fresh', userId: USER_ID, targetId: opened.ceremonyRef, amr: ['user', 'hwk', 'mfa'] },
+        proof: { ...minted, client: 'some-other-client' },
       })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
       const approved = await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: minted,
@@ -290,22 +295,40 @@ describe('RM-E review fixes: verified revocation roles (MAJOR)', () => {
       addMember('admin-2', 'tenant-admin');
       const { approved } = await enrolNode(fixture);
       const record = approved.enrolment;
+      const target = enrolRevokeTargetId(record.enrolmentRef);
+      const revokeAs = (actorUserId: string, over: Record<string, unknown> = {}) =>
+        fixture.authority.revokeRecord({
+          enrolmentRef: record.enrolmentRef, actorUserId,
+          session: { userId: actorUserId, siteSessionId: SESSION.siteSessionId },
+          ...over,
+        } as never);
       // An org-admin claiming tenant-admin is not a tenant-admin.
-      expect(await fixture.authority.revokeRecord({
-        enrolmentRef: record.enrolmentRef, actorUserId: 'org-1', actorRole: 'tenant-admin',
+      expect(await revokeAs('org-1', {
+        actorRole: 'tenant-admin',
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: target, userId: 'org-1',
+        }),
       })).toEqual({ ok: false, code: 'revoke-not-authorized' });
       // Day-1 organisations are schema-only (clause 16): no org revoke.
-      expect(await fixture.authority.revokeRecord({
-        enrolmentRef: record.enrolmentRef, actorUserId: 'org-1', actorRole: 'org-admin',
+      expect(await revokeAs('org-1', {
+        actorRole: 'org-admin',
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: target, userId: 'org-1',
+        }),
       })).toEqual({ ok: false, code: 'revoke-not-authorized' });
       // A caller-asserted workspace id without ownership proves nothing.
-      expect(await fixture.authority.revokeRecord({
-        enrolmentRef: record.enrolmentRef, actorUserId: 'user-2',
+      expect(await revokeAs('user-2', {
         actorRole: 'workspace-admin', actorWorkspaceId: record.workspaceScope,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: target, userId: 'user-2',
+        }),
       })).toEqual({ ok: false, code: 'revoke-not-authorized' });
       // A verified tenant-admin revokes and is recorded as such.
-      expect((await fixture.authority.revokeRecord({
-        enrolmentRef: record.enrolmentRef, actorUserId: 'admin-2', actorRole: 'tenant-admin',
+      expect((await revokeAs('admin-2', {
+        actorRole: 'tenant-admin',
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: target, userId: 'admin-2',
+        }),
       })).ok).toBe(true);
       const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(stored?.revokedBy).toBe('tenant-admin');
@@ -699,7 +722,6 @@ describe('RM-E review fixes: minor correctness items', () => {
         proof: await mintProof(fixture, {
           purpose: 'anomaly-step-up',
           targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
-          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
         }),
       });
       expect(confirmed).toEqual({ ok: false, code: 'habit-capacity-exceeded' });
@@ -756,7 +778,6 @@ describe('RM-E review fixes: minor correctness items', () => {
         proof: await mintProof(fixture, {
           purpose: 'anomaly-step-up',
           targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
-          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
         }),
         heldAction: 'sessions.destroy-everything',
       });

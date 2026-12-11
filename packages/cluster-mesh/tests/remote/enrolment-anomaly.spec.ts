@@ -21,6 +21,7 @@ import {
 } from './enrolment-testkit.js';
 import {
   anomalyCountsView,
+  anomalyStepUpTargetId,
   canReadAnomalySink,
   canReadHabitDetail,
   classifySoftSignals,
@@ -45,13 +46,9 @@ const probeId = (): string => randomBytes(16).toString('base64url');
 const confirmProof = (fixture: AuthorityFixture, record: {
   enrolmentRef: string;
   stepUpChallengeId?: string;
-  stepUpSetAt?: string;
 }) => mintProof(fixture, {
   purpose: 'anomaly-step-up',
-  targetId: `${record.enrolmentRef}:${record.stepUpChallengeId}`,
-  stepUpIssuedAt: record.stepUpSetAt
-    ? new Date(Date.parse(record.stepUpSetAt) + 1000).toISOString()
-    : fixture.clock.nowIso(),
+  targetId: anomalyStepUpTargetId(record.enrolmentRef, record.stepUpChallengeId ?? ''),
 });
 
 const trustedFixture = async () => makeAuthority({
@@ -181,7 +178,6 @@ describe('RM-E anomaly engine (Suite 9)', () => {
         session: SESSION,
         proof: makeProof(fixture, {
           purpose: 'site-login', targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
-          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
         }),
       });
       expect(priorLogin).toEqual({ ok: false, code: 'step-up-target-mismatch' });
@@ -190,7 +186,6 @@ describe('RM-E anomaly engine (Suite 9)', () => {
         session: SESSION,
         proof: await mintProof(fixture, {
           purpose: 'anomaly-step-up', targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
-          stepUpIssuedAt: pending?.stepUpSetAt ?? '',
         }),
       });
       expect(stale).toEqual({ ok: false, code: 'step-up-proof-stale' });
