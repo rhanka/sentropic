@@ -46,7 +46,10 @@ test('response disconnect cancels the upstream stream and aborts the request sig
     client.on('error', () => undefined);
     client.end();
   });
-  await until(() => flags.cancelled || flags.aborted, 'upstream response cancellation');
+  await until(() => flags.cancelled, 'web body cancellation');
+  await until(() => flags.aborted, 'request signal abort');
+  assert.equal(flags.cancelled, true, 'response disconnect must cancel the upstream web body');
+  assert.equal(flags.aborted, true, 'response disconnect must abort the request signal');
   assert.ok(flags.chunks >= 1);
 });
 
@@ -71,6 +74,8 @@ test('request disconnect aborts the signal and stops the upstream body read', as
   client.write(Buffer.alloc(16 * 1024, 3));
   await new Promise((resolve) => setTimeout(resolve, 150));
   client.destroy();
-  await until(() => flags.aborted || flags.errored, 'upstream request cancellation');
+  await until(() => flags.aborted, 'request signal abort');
+  assert.equal(flags.aborted, true, 'request disconnect must abort the request signal');
+  await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(flags.completed, false);
 });
