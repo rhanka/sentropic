@@ -76,7 +76,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
 
 - [ ] **Lot RG3 — Freshness, purge and operational controls**
   - [x] RED: `tests/replay-guard/rg3-freshness.spec.ts` (future-dated proof retention from the signed acceptance deadline, expiry boundary, clock regression, saturation, purge safety).
-  - [ ] GREEN: DB-time freshness with signed-deadline expiry, bounded purge that never evicts unexpired entries, saturation refusal, decision metrics.
+  - [x] GREEN: DB-time freshness with signed-deadline expiry, bounded purge that never evicts unexpired entries, saturation refusal, decision metrics.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
     - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg3-freshness.spec.ts ENV=test-replay-guard`

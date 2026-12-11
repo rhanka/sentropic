@@ -1,9 +1,11 @@
 import {
+  DEFAULT_PURGE_BATCH_SIZE,
   ReplayGuardConfigError,
   ReplayGuardUnavailableError,
   resolveReplayPolicy,
   type ReplayDecision,
   type ReplayGuard,
+  type ReplayMetricsSnapshot,
   type ReplayPolicy,
   type ReplaySqlSession,
   type ResolvedReplayPolicy,
@@ -69,6 +71,11 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
   const { pool, schema } = options;
   const table = `${quoteIdent(schema)}.${quoteIdent(REPLAY_LEDGER_TABLE)}`;
   const policies = new Map<string, ResolvedReplayPolicy>();
+  const decisions = new Map<string, number>();
+  const record = (domain: string, outcome: ReplayDecision['outcome']): void => {
+    const key = `${domain}:${outcome}`;
+    decisions.set(key, (decisions.get(key) ?? 0) + 1);
+  };
   const poolSession: ReplaySqlSession = {
     async all(sql, params = []) {
       return (await pool.query(toPgPlaceholders(sql), params)).rows;
@@ -104,25 +111,45 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
   const decide = async (session: ReplaySqlSession, proof: VerifiedReplayProof): Promise<ReplayDecision> => {
     const domain = typeof proof?.domain === 'string' ? proof.domain : '';
     const policy = policies.get(domain);
-    if (!policy || !isValidVerifiedReplayProof(proof, policy)) return { outcome: 'invalid', domain };
+    if (!policy || !isValidVerifiedReplayProof(proof, policy)) {
+      record(domain, 'invalid');
+      return { outcome: 'invalid', domain };
+    }
     const nowMs = await dbNow(session);
     const signedAtMs = Date.parse(proof.signedAtIso);
     const freshness = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
-    if (freshness === 'expired') return { outcome: 'expired', domain };
-    if (freshness === 'future') return { outcome: 'invalid', domain };
+    if (freshness === 'expired') {
+      record(domain, 'expired');
+      return { outcome: 'expired', domain };
+    }
+    if (freshness === 'future') {
+      record(domain, 'invalid');
+      return { outcome: 'invalid', domain };
+    }
+    const principalDigest = digestReplayIdentifier('principal', proof.principalId);
+    const nonceDigest = digestReplayIdentifier('nonce', proof.nonceId);
+    if (policy.maxLiveEntriesPerPrincipal !== undefined) {
+      const rows = await session.all(
+        `SELECT count(*) AS live_count FROM ${table} WHERE tenant_id = ? AND mesh_id = ? AND replay_domain = ? AND principal_digest = ? AND expires_at > ?`,
+        [proof.tenantId, proof.meshId, domain, principalDigest, new Date(nowMs).toISOString()],
+      );
+      if (Number(rows[0]?.live_count ?? 0) >= policy.maxLiveEntriesPerPrincipal) {
+        // Saturation: refuse the new admission, never evict a live entry.
+        record(domain, 'unavailable');
+        return { outcome: 'unavailable', domain };
+      }
+    }
     const expiresAtIso = new Date(replayExpiresAtMs(signedAtMs, policy)).toISOString();
     const inserted = await session.run(
       `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-      [
-        proof.tenantId,
-        proof.meshId,
-        domain,
-        digestReplayIdentifier('principal', proof.principalId),
-        digestReplayIdentifier('nonce', proof.nonceId),
-        expiresAtIso,
-      ],
+      [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, expiresAtIso],
     );
-    return inserted.changes === 1 ? { outcome: 'accepted', domain, expiresAtIso } : { outcome: 'replay', domain };
+    if (inserted.changes === 1) {
+      record(domain, 'accepted');
+      return { outcome: 'accepted', domain, expiresAtIso };
+    }
+    record(domain, 'replay');
+    return { outcome: 'replay', domain };
   };
   return {
     registerPolicy(policy: ReplayPolicy) {
@@ -161,10 +188,12 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       }
     },
     async consume(proof) {
+      const domain = typeof proof?.domain === 'string' ? proof.domain : '';
       try {
         return await withTransaction((tx) => decide(tx, proof));
       } catch {
-        return { outcome: 'unavailable', domain: typeof proof?.domain === 'string' ? proof.domain : '' };
+        record(domain, 'unavailable');
+        return { outcome: 'unavailable', domain };
       }
     },
     async consumeInTransaction(tx, proof) {
@@ -175,5 +204,38 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       }
     },
     withTransaction,
+    async purgeExpired({ batchSize = DEFAULT_PURGE_BATCH_SIZE } = {}) {
+      if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
+        throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
+      }
+      try {
+        const nowIso = new Date(await dbNow(poolSession)).toISOString();
+        const result = await poolSession.run(
+          `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE expires_at <= ? ORDER BY expires_at LIMIT ?)`,
+          [nowIso, batchSize],
+        );
+        return result.changes;
+      } catch (error) {
+        throw new ReplayGuardUnavailableError('replay ledger purge failed', { cause: error });
+      }
+    },
+    async snapshot(): Promise<ReplayMetricsSnapshot> {
+      const snapshotDecisions = Object.fromEntries(decisions);
+      try {
+        const nowIso = new Date(await dbNow(poolSession)).toISOString();
+        const rows = await poolSession.all(
+          `SELECT count(*) FILTER (WHERE expires_at > ?::timestamptz) AS live_entries, COALESCE(max(EXTRACT(EPOCH FROM (?::timestamptz - expires_at))) FILTER (WHERE expires_at <= ?::timestamptz), 0) AS purge_lag_seconds FROM ${table}`,
+          [nowIso, nowIso, nowIso],
+        );
+        return {
+          decisions: snapshotDecisions,
+          liveEntries: Number(rows[0]?.live_entries ?? 0),
+          purgeLagSeconds: Number(rows[0]?.purge_lag_seconds ?? 0),
+          ready: true,
+        };
+      } catch {
+        return { decisions: snapshotDecisions, liveEntries: 0, purgeLagSeconds: 0, ready: false };
+      }
+    },
   };
 };
