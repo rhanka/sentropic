@@ -15,7 +15,11 @@ import {
   type TrunkCreditLaneOptions,
 } from '../../src/trunk/credit.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
-import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
+import { createTrunkActivationGate, type TrunkActivationGate } from '../../src/trunk/state-sync.js';
+import {
+  createTrunkTerminalChannels as createTrunkTerminalChannelsRaw,
+  type TrunkTerminalChannelsOptions,
+} from '../../src/trunk/terminal.js';
 
 // §7.2: the activation gate is mandatory on every trunk runtime surface;
 // these vectors exercise the post-activation runtime, so they run on an
@@ -43,6 +47,12 @@ const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptio
     activationGate: openGate(),
     ...options,
   } as TrunkCatalogueStagingOptions);
+
+const createTrunkTerminalChannels = (
+  options: Partial<TrunkTerminalChannelsOptions> & Pick<TrunkTerminalChannelsOptions, 'attachment'>,
+) => createTrunkTerminalChannelsRaw({ activationGate: openGate(), ...options });
+
+const closedGate = (): TrunkActivationGate => createTrunkActivationGate({ now: () => 0 });
 
 const row = (sid: string, name: string): TrunkCatalogueSourceRow => ({
   sid,
@@ -137,5 +147,86 @@ describe('RM-C Suite 5 attachment isolation', () => {
       sSequencer: createTrunkLinkSequencer(1),
       activationGate: openGate(),
     } as never)).toThrow(TypeError);
+  });
+});
+
+// M7: terminal open/resume carry the same authenticated attachment scope as
+// the catalogue and credit lanes — an unauthorized attachment or node never
+// acquires a channel, and a same-sid collision across tenants stays isolated.
+describe('RM-C Suite 5 terminal attachment isolation', () => {
+  it('keys terminal channels by the full attachment tuple, not sid alone', () => {
+    const a = createTrunkTerminalChannels({ attachment: TENANT_A });
+    const b = createTrunkTerminalChannels({ attachment: TENANT_B });
+    const openA = a.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    const openB = b.open({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' });
+    if (!openA.ok || !openB.ok) throw new Error('expected open');
+    expect(openA.key).not.toBe(openB.key);
+    expect(a.channel('s-1')?.nodeId).toBe('node-1');
+    expect(a.channelsFor(TENANT_A, 's-1')).not.toBeNull();
+    expect(a.channelsFor(TENANT_B, 's-1')).toBeNull();
+    expect(b.channelsFor(TENANT_A, 's-1')).toBeNull();
+    expect(b.channelsFor(TENANT_B, 's-1')).not.toBeNull();
+  });
+
+  it('refuses terminal open and resume for a foreign attachment scope', () => {
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A, nodeId: 'node-1' });
+    expect(channels.open({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
+      .toEqual({ ok: false, code: 'terminal-cross-attachment' });
+    expect(channels.resume({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1', afterSeq: 4, receivedSegBytes: 0 }))
+      .toEqual({ ok: false, code: 'terminal-cross-attachment' });
+    expect(channels.channel('s-1')).toBeNull();
+  });
+
+  it('refuses terminal open and resume for a node outside the authorized attachment', () => {
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A, nodeId: 'node-1' });
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
+      .toEqual({ ok: false, code: 'terminal-node-mismatch' });
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9', afterSeq: 0, receivedSegBytes: 0 }))
+      .toEqual({ ok: false, code: 'terminal-node-mismatch' });
+    expect(channels.channel('s-1')).toBeNull();
+  });
+
+  it('refuses to rebind an open sid to another node', () => {
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A });
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-2' }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(channels.channel('s-1')?.nodeId).toBe('node-1');
+  });
+
+  it('keeps every terminal channel closed until the activation gate opens', () => {
+    const gate = closedGate();
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A, activationGate: gate });
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', afterSeq: 2, receivedSegBytes: 12 }))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(channels.channel('s-1')).toBeNull();
+    gate.activate();
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    gate.reset();
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', afterSeq: 2, receivedSegBytes: 12 }))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(channels.channel('s-1')).toBeNull();
+  });
+
+  it('requires the authenticated attachment and clears channels on reset', () => {
+    expect(() => createTrunkTerminalChannelsRaw({ activationGate: openGate() } as never)).toThrow(TypeError);
+    expect(() => createTrunkTerminalChannelsRaw({ attachment: TENANT_A } as never)).toThrow(TypeError);
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A, nodeId: 'node-1' });
+    const opened = channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    if (!opened.ok) throw new Error('expected open');
+    expect(opened.channel).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2, mode: 'open', afterSeq: 0, receivedSegBytes: 0 });
+    const resumed = channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', afterSeq: 7, receivedSegBytes: 32 });
+    if (!resumed.ok) throw new Error('expected resume');
+    expect(resumed.channel).toMatchObject({ mode: 'resume', afterSeq: 7, receivedSegBytes: 32 });
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', afterSeq: -1, receivedSegBytes: 0 }))
+      .toEqual({ ok: false, code: 'terminal-channel-invalid' });
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', afterSeq: 0, receivedSegBytes: 20000 }))
+      .toEqual({ ok: false, code: 'terminal-channel-invalid' });
+    expect(channels.open({ attachment: TENANT_A, sid: '', nodeId: 'node-1' }))
+      .toEqual({ ok: false, code: 'terminal-channel-invalid' });
+    channels.reset();
+    expect(channels.channel('s-1')).toBeNull();
   });
 });
