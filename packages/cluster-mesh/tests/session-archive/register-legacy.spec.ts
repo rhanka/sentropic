@@ -1,16 +1,19 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
+import { decryptBlob, encryptBlob } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
-import { parseLegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
+import type { ArchiveUpsert, StoredLocalObservation } from '../../src/session-archive/ledger.js';
+import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
-import { planLegacyRegistration, registerLegacyArchives } from '../../src/session-archive/register.js';
+import { commitPreparedRegistration, planLegacyRegistration, prepareLegacyRegistration, registerLegacyArchives } from '../../src/session-archive/register.js';
 import { installNetworkDeny, networkSpecifiersIn, sessionArchiveGraph, sessionArchiveSources } from './offline-guard.js';
 import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
 
@@ -26,6 +29,13 @@ const entry = (suffix: string, extra: Record<string, unknown> = {}) => ({
   completeness: 'UNKNOWN', provenance: { receiptRefs: ['runbook'], evidenceLevels: ['OPERATOR_REPORTED'] },
   ...extra,
 });
+/** The same upload with a version id, as a later verification reports it.
+ * The full digest agrees with the excerpt the fixture already carries. */
+const RECEIPT_V2 = {
+  versionId: 'v-2', etag: null, ciphertextSizeBytes: 100,
+  ciphertextSha256: `8e07733f${'c'.repeat(51)}aa35f`, ciphertextSha256Excerpt: null,
+  retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10',
+} as const;
 const manifestOf = (entries: unknown[], namespace: Record<string, unknown> = {}) => parseLegacyAdoptionManifest(JSON.stringify({
   schema: 'legacy-adoption-v1',
   namespace: { namespaceId: 'ns-real-1', bucket: 'sentropic-session-archive', prefix: PREFIX, ...namespace },
@@ -62,12 +72,32 @@ const ledgerProbe = (stateDir: string): LedgerProbeRow[] => {
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
   try {
     return db.prepare(`SELECT a.object_key, a.status, a.completeness, a.ciphertext_size_bytes, h.kind, h.deletion_eligible
-      FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id ORDER BY a.object_key`).all() as unknown as LedgerProbeRow[];
+      FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id ORDER BY a.object_key, a.status`).all() as unknown as LedgerProbeRow[];
   } finally { db.close(); }
 };
 const ledgerExec = (stateDir: string, sql: string, ...params: Array<string | number | null>): void => {
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
   try { db.prepare(sql).run(...params); } finally { db.close(); }
+};
+/** An upsert for the ledger API, as a second writer would build it. */
+const upsertOf = (manifest: LegacyAdoptionManifest, entryOverride: LegacyAdoptionEntry, status = 'ADOPTION_PENDING'): ArchiveUpsert => ({
+  archiveId: legacyArchiveId({
+    namespaceId: manifest.namespace.namespaceId,
+    objectKey: entryOverride.objectKey,
+    versionId: entryOverride.remoteReceipt.versionId,
+  }),
+  namespaceId: manifest.namespace.namespaceId, bucket: manifest.namespace.bucket, prefix: manifest.namespace.prefix,
+  objectKey: entryOverride.objectKey, versionId: entryOverride.remoteReceipt.versionId, status,
+  completeness: 'UNKNOWN', kid: entryOverride.crypto.kid, ciphertextSizeBytes: entryOverride.remoteReceipt.ciphertextSizeBytes,
+  metadata: {
+    entry: entryOverride, manifestDigest: 'concurrent-writer', localObserved: null,
+    discrepancies: [], missingFields: [], registeredAt: new Date().toISOString(),
+  },
+});
+/** Write through the ledger as a concurrent process would, then close. */
+const concurrentWrite = (stateDir: string, upsert: ArchiveUpsert, observedArchiveIds: readonly string[]): void => {
+  const ledger = openSessionArchiveLedger(stateDir);
+  try { ledger.applyArchives([{ upsert, observedArchiveIds, validate: () => undefined }], new Date().toISOString()); } finally { ledger.close(); }
 };
 const cliJson = async (argv: readonly string[]): Promise<{ code: number; body: Record<string, unknown>; stderr: string }> => {
   const out: string[] = [];
