@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
+import { afterAll } from 'vitest';
 import {
   createPostgresReplayGuard,
   type ReplayGuard,
@@ -59,6 +60,21 @@ interface SharedSchema {
 }
 
 let shared: Promise<SharedSchema> | undefined;
+let fixtureCleaned = false;
+
+const cleanupReplayFixture = async (): Promise<void> => {
+  if (fixtureCleaned || !shared) return;
+  fixtureCleaned = true;
+  try {
+    const { pool, schema } = await shared;
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await pool.end();
+  } catch {
+    // Best-effort file cleanup; a failed drop must not mask test results.
+  }
+};
+
+afterAll(cleanupReplayFixture);
 
 const ensureShared = (): Promise<SharedSchema> => {
   shared ??= (async () => {
@@ -75,11 +91,12 @@ export const makeReplayEnv = async (
   options: { readonly dbNowMs?: number } = {},
 ): Promise<ReplayTestEnv> => {
   const { pool, schema } = await ensureShared();
-  await pool.query(`TRUNCATE "${schema}".cm_replay_ledger`);
+  const resetTables = `"${schema}".cm_replay_ledger, "${schema}".cm_replay_policy, "${schema}".cm_replay_clock_state`;
+  await pool.query(`TRUNCATE ${resetTables}`);
   const controlled = options.dbNowMs !== undefined;
   let now = options.dbNowMs ?? Date.now();
-  const dbNowMs = controlled ? () => now : undefined;
-  const guard = createPostgresReplayGuard({ pool, schema, ...(dbNowMs ? { dbNowMs } : {}) });
+  const testNowMs = controlled ? () => now : undefined;
+  const guard = createPostgresReplayGuard({ pool, schema, ...(testNowMs ? { testNowMs } : {}) });
   const env: ReplayTestEnv = {
     pool,
     schema,
@@ -93,8 +110,8 @@ export const makeReplayEnv = async (
       meshId: 'mesh-1',
       domain: 'r22-status',
       principalId: 'principal-1',
-      nonceId: 'nonce-1',
-      signedAtIso: new Date(controlled ? now : Date.now()).toISOString(),
+      nonceId: over.nonceId ?? `nonce-${randomBytes(8).toString('hex')}`,
+      signedAtIso: over.signedAtIso ?? new Date(controlled ? now : Date.now()).toISOString(),
       ...over,
     }),
     replica: async () => {
@@ -102,12 +119,12 @@ export const makeReplayEnv = async (
       const replicaGuard = createPostgresReplayGuard({
         pool: replicaPool,
         schema,
-        ...(dbNowMs ? { dbNowMs } : {}),
+        ...(testNowMs ? { testNowMs } : {}),
       });
       return { pool: replicaPool, guard: replicaGuard, close: () => replicaPool.end() };
     },
     teardown: async () => {
-      await pool.query(`TRUNCATE "${schema}".cm_replay_ledger`);
+      await pool.query(`TRUNCATE ${resetTables}`);
     },
   };
   return env;

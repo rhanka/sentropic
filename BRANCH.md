@@ -105,6 +105,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] RED-F: rg2 COMMIT tag verification and ambiguous commit both branches with domain writes.
   - [x] RED-G: rg4 conformance requires cross-replica, reconstructed guard, adapter-issued proofs; process-local fails.
   - [x] GREEN-1: canonical timestamps, positive margin, global-capacity and histogram types.
+  - [x] GREEN-2: policy/clock/meta schema, test-only clock seam, fixture cleanup and fresh nonces.
   - [ ] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
   - [ ] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
   - [ ] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
