@@ -227,6 +227,12 @@ describe('RM-E2 enrolment status (R22)', () => {
     let holdSweeps = false;
     let releaseStartup: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { releaseStartup = resolve; });
+    // Entry is a signal of its own, independent of the gate being armed: a pass
+    // that was never started never reaches the held sweep, so this resolves
+    // only once the assembly-time pass is provably suspended inside it.
+    let sweepsEntered = 0;
+    let onSweepEntered: () => void = () => undefined;
+    const sweepEntered = new Promise<void>((resolve) => { onSweepEntered = resolve; });
     const fixture = await makeAuthority({
       decorateStore: (store) => new Proxy(store, {
         get(target, property, receiver) {
@@ -235,6 +241,8 @@ describe('RM-E2 enrolment status (R22)', () => {
           }
           return async (...args: unknown[]) => {
             if (holdSweeps) {
+              sweepsEntered += 1;
+              onSweepEntered();
               await gate;
             }
             return (target.sweepExpiredCeremonies as (...a: unknown[]) => Promise<unknown>)(...args);
@@ -247,10 +255,17 @@ describe('RM-E2 enrolment status (R22)', () => {
       const record = approved.enrolment;
       fixture.clock.advanceDays(91);
       holdSweeps = true;
+      const passSpy = vi.spyOn(fixture.authority, 'runSweeps');
       const app = new Hono();
       app.route('/', createEnrolmentRouter({
         authority: fixture.authority, publicOrigin: 'https://remote.sent-tech.ca',
       }));
+      // Assembly is what starts the pass. Join it up to the held sweep before
+      // any request exists, so the probe below is measured against a pass that
+      // began and is still suspended — not against a latch nobody entered.
+      await sweepEntered;
+      expect(sweepsEntered).toBe(1);
+      expect(passSpy).toHaveBeenCalledTimes(1);
       const outcome = await Promise.race([
         postStatus(app, statusBody(fixture, key, record))
           .then(async (r) => ({ status: r.status, body: await r.json() as Record<string, unknown> })),
@@ -261,10 +276,15 @@ describe('RM-E2 enrolment status (R22)', () => {
         expect(outcome.status).toBe(200);
         expect(outcome.body.status).toBe('hard-expired');
       }
+      // The probe neither awaited nor joined the suspended pass.
+      expect(passSpy).toHaveBeenCalledTimes(1);
+      expect(sweepsEntered).toBe(1);
+    } finally {
       holdSweeps = false;
       releaseStartup();
-      await fixture.authority.start();
-    } finally {
+      // Release and join the pass before the store is torn down, including when
+      // an assertion above failed: no sweep may outlive the fixture.
+      await fixture.authority.start().catch(() => undefined);
       fixture.close();
     }
   });
