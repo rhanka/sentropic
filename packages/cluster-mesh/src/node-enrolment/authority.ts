@@ -98,6 +98,12 @@ export interface EnrolmentBinding {
 export interface SiteSessionContext {
   readonly userId: string;
   readonly siteSessionId: string;
+  /**
+   * The assurance the trusted adapter verified from the ID token when it
+   * resolved this session. Read paths require it; a self-declared `human`
+   * flag is never accepted in its place.
+   */
+  readonly assurance?: StepUpAssurance;
 }
 
 /**
@@ -416,6 +422,28 @@ export class EnrolmentAuthority {
   }
 
   /**
+   * Authoritative human-session gate (review MAJOR), independent of any
+   * action-specific proof: the host resolved a site session whose ID token the
+   * trusted adapter verified with the passkey-fresh ACR and the required AMR.
+   * A service principal, a bearer or password session and an unclassified
+   * legacy session are refused instead of inherited as trusted.
+   */
+  humanSessionRefusal(session: SiteSessionContext | null | undefined): string | null {
+    if (
+      !session
+      || typeof session.userId !== 'string' || session.userId.length === 0
+      || typeof session.siteSessionId !== 'string' || session.siteSessionId.length === 0
+    ) {
+      return 'owner-human-session-required';
+    }
+    const assurance = session.assurance;
+    if (!assurance || typeof assurance.acr !== 'string' || !Array.isArray(assurance.amr)) {
+      return 'owner-human-session-required';
+    }
+    return this.assuranceRefusal(assurance) === null ? null : 'owner-passkey-session-required';
+  }
+
+  /**
    * Records the proof the trusted site-login adapter minted after verifying the
    * fresh ID token, together with the assurance it verified there and the
    * instant it verified them (`issuedAt`). The browser never supplies assurance
@@ -567,6 +595,10 @@ export class EnrolmentAuthority {
     readonly expectedTenantId: string;
     readonly session: SiteSessionContext;
   }): Promise<AuthorityResult<{ proof: StepUpProof; minted: MintedStepUpProof }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const checked = this.validateStepUpProof(input);
     if (!checked.ok) {
       return checked;
@@ -827,6 +859,10 @@ export class EnrolmentAuthority {
     readonly workspaceScope: string;
     readonly maxEnrolmentAgeDays: number;
   }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const loaded = await this.loadPendingCeremony(input.ceremonyRef);
     if (!loaded.ok) {
       return { ok: false, code: loaded.code };
@@ -2159,6 +2195,10 @@ export class EnrolmentAuthority {
     readonly stepUpSetAt: string;
     readonly snapshot: import('./types.js').StepUpSnapshot;
   }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
@@ -2368,6 +2408,10 @@ export class EnrolmentAuthority {
     readonly enrolmentRef: string;
     readonly session: SiteSessionContext;
   }): Promise<AuthorityResult<{ reset: true }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };

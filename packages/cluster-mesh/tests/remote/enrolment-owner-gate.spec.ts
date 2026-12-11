@@ -30,7 +30,9 @@ const httpApp = (fixture: Awaited<ReturnType<typeof makeAuthority>>) => {
     publicOrigin: ORIGIN,
     resolveSiteSession: (request) => {
       const cookie = request.headers.get('cookie') ?? '';
-      if (cookie.includes('session=owner')) return { ...SESSION, via: 'site-login' };
+      if (cookie.includes('session=owner')) {
+        return { ...SESSION, via: 'site-login', acr: SESSION.assurance.acr, amr: SESSION.assurance.amr };
+      }
       if (cookie.includes('session=legacy')) return { ...SESSION, via: 'legacy' } as never;
       return null;
     },

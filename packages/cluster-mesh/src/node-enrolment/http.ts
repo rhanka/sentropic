@@ -25,6 +25,10 @@ export interface EnrolmentSiteSession {
   readonly userId: string;
   readonly siteSessionId: string;
   readonly via: string;
+  /** Verified ID-token ACR; the authority refuses a session without it. */
+  readonly acr?: string;
+  /** Verified AMR list from the same ID token. */
+  readonly amr?: readonly string[];
 }
 
 export interface EnrolmentHttpOptions {
@@ -174,13 +178,29 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (session.via !== 'site-login') {
       return { ok: false, status: 401, code: 'legacy-session-refused' };
     }
+    // The host resolved a session; its verified assurance is the human
+    // evidence. A session without it is refused here, before any read or act.
+    const refusal = authority.humanSessionRefusal(sessionContext(session));
+    if (refusal) {
+      return { ok: false, status: 403, code: refusal };
+    }
     return { ok: true, session };
   };
 
-  const sessionContext = (session: EnrolmentSiteSession) => ({
-    userId: session.userId,
-    siteSessionId: session.siteSessionId,
-  });
+  function sessionContext(session: EnrolmentSiteSession) {
+    return {
+      userId: session.userId,
+      siteSessionId: session.siteSessionId,
+      ...(typeof session.acr === 'string'
+        ? {
+          assurance: {
+            acr: session.acr,
+            amr: Array.isArray(session.amr) ? [...session.amr] : [],
+          },
+        }
+        : {}),
+    };
+  }
 
   const stringField = (body: JsonRecord, field: string): string => {
     const value = body[field];

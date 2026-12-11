@@ -423,7 +423,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       expect(anomalyCountsView(fixture.audit.events)).toEqual({ stepUpRequired: 0, stepUpCleared: 0, revoked: 0 });
       expect(await fixture.authority.resetHabits({
         enrolmentRef: record.enrolmentRef,
-        session: { userId: 'user-2', siteSessionId: 'site-x' },
+        session: { userId: 'user-2', siteSessionId: 'site-x', assurance: SESSION.assurance },
       })).toEqual({ ok: false, code: 'habit-reader-refused' });
       expect(await fixture.authority.resetHabits({
         enrolmentRef: record.enrolmentRef, session: SESSION,

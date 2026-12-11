@@ -174,7 +174,9 @@ describe('RM-E policy and revocation', () => {
       // A fully proven other user still has no capacity on this record.
       expect(await fixture.authority.revokeRecord({
         enrolmentRef: record.enrolmentRef, actorUserId: 'user-2',
-        session: { userId: 'user-2', siteSessionId: SESSION.siteSessionId },
+        session: {
+          userId: 'user-2', siteSessionId: SESSION.siteSessionId, assurance: SESSION.assurance,
+        },
         proof: await mintProof(fixture, {
           purpose: 'enrol-revoke', targetId: target, userId: 'user-2',
         }),
