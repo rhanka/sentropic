@@ -98,7 +98,9 @@ export function fromRemoteJwks(
   return {
     async resolveKey(header) {
       try {
-        return await remoteSet({ alg: header.alg, kid: header.kid });
+        // jose 5 types the remote JWKS key as structural KeyLike; the runtime
+        // key is a CryptoKey on both majors.
+        return (await remoteSet({ alg: header.alg, kid: header.kid })) as unknown as TokenKey;
       } catch (error) {
         throw new TokenVerifyError(
           `Unable to resolve signing key from remote JWKS: ${(error as Error).message}`,
