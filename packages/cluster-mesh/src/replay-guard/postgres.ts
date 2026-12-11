@@ -42,6 +42,15 @@ const toPgPlaceholders = (sql: string): string => {
   return sql.replace(/\?/g, () => `$${(index += 1)}`);
 };
 const quoteIdent = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
+const clientSession = (client: PgReplayClient): ReplaySqlSession => ({
+  async all(sql, params = []) {
+    return (await client.query(toPgPlaceholders(sql), params)).rows;
+  },
+  async run(sql, params = []) {
+    const result = await client.query(toPgPlaceholders(sql), params);
+    return { changes: result.rowCount ?? 0 };
+  },
+});
 const parseDbNow = (value: unknown): number => {
   if (value instanceof Date) return value.getTime();
   if (typeof value === 'number') return value;
@@ -74,17 +83,35 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     const rows = await session.all('SELECT clock_timestamp() AS now');
     return parseDbNow(rows[0]?.now);
   };
-  const decide = async (proof: VerifiedReplayProof): Promise<ReplayDecision> => {
+  const withTransaction = async <T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T> => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await operation(clientSession(client));
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // The original error is the one to surface.
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+  const decide = async (session: ReplaySqlSession, proof: VerifiedReplayProof): Promise<ReplayDecision> => {
     const domain = typeof proof?.domain === 'string' ? proof.domain : '';
     const policy = policies.get(domain);
     if (!policy || !isValidVerifiedReplayProof(proof, policy)) return { outcome: 'invalid', domain };
-    const nowMs = await dbNow(poolSession);
+    const nowMs = await dbNow(session);
     const signedAtMs = Date.parse(proof.signedAtIso);
     const freshness = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
     if (freshness === 'expired') return { outcome: 'expired', domain };
     if (freshness === 'future') return { outcome: 'invalid', domain };
     const expiresAtIso = new Date(replayExpiresAtMs(signedAtMs, policy)).toISOString();
-    const inserted = await poolSession.run(
+    const inserted = await session.run(
       `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
       [
         proof.tenantId,
@@ -135,10 +162,18 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     },
     async consume(proof) {
       try {
-        return await decide(proof);
+        return await withTransaction((tx) => decide(tx, proof));
       } catch {
         return { outcome: 'unavailable', domain: typeof proof?.domain === 'string' ? proof.domain : '' };
       }
     },
+    async consumeInTransaction(tx, proof) {
+      try {
+        return await decide(tx, proof);
+      } catch (error) {
+        throw new ReplayGuardUnavailableError('transactional replay consumption failed', { cause: error });
+      }
+    },
+    withTransaction,
   };
 };
