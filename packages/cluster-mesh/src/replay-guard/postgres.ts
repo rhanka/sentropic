@@ -205,13 +205,51 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       client.release(discard ? new Error('replay transaction connection discarded') : undefined);
     }
   };
+  const loadDbPolicy = async (session: ReplaySqlSession, local: ResolvedReplayPolicy): Promise<ResolvedReplayPolicy> => {
+    await session.run(
+      `INSERT INTO ${policyTable} (domain, window_ms, safety_margin_ms, max_live_per_principal, max_live_global, max_identifier_length) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (domain) DO NOTHING`,
+      [
+        local.domain,
+        local.windowMs,
+        local.safetyMarginMs,
+        local.maxLiveEntriesPerPrincipal ?? null,
+        local.maxLiveEntriesGlobal ?? null,
+        local.maxIdentifierLength,
+      ],
+    );
+    const rows = await session.all(
+      `SELECT window_ms, safety_margin_ms, max_live_per_principal, max_live_global, max_identifier_length FROM ${policyTable} WHERE domain = ?`,
+      [local.domain],
+    );
+    const row = rows[0];
+    if (!row) throw new ReplayGuardUnavailableError('replay namespace policy unavailable');
+    const dbPolicy: ResolvedReplayPolicy = {
+      domain: local.domain,
+      windowMs: Number(row.window_ms),
+      safetyMarginMs: Number(row.safety_margin_ms),
+      maxIdentifierLength: Number(row.max_identifier_length),
+      ...(row.max_live_per_principal != null ? { maxLiveEntriesPerPrincipal: Number(row.max_live_per_principal) } : {}),
+      ...(row.max_live_global != null ? { maxLiveEntriesGlobal: Number(row.max_live_global) } : {}),
+    };
+    if (
+      dbPolicy.windowMs !== local.windowMs ||
+      dbPolicy.safetyMarginMs !== local.safetyMarginMs ||
+      dbPolicy.maxIdentifierLength !== local.maxIdentifierLength ||
+      dbPolicy.maxLiveEntriesPerPrincipal !== local.maxLiveEntriesPerPrincipal ||
+      dbPolicy.maxLiveEntriesGlobal !== local.maxLiveEntriesGlobal
+    ) {
+      throw new ReplayGuardUnavailableError(`replay policy ${local.domain} does not match the database-stored namespace policy`);
+    }
+    return dbPolicy;
+  };
   const decide = async (session: ReplaySqlSession, proof: VerifiedReplayProof): Promise<ReplayDecision> => {
     const domain = typeof proof?.domain === 'string' ? proof.domain : '';
-    const policy = policies.get(domain);
-    if (!policy || !isValidVerifiedReplayProof(proof, policy)) {
+    const localPolicy = policies.get(domain);
+    if (!localPolicy || !isValidVerifiedReplayProof(proof, localPolicy)) {
       return finish(session, { outcome: 'invalid', domain });
     }
-    const nowMs = await ensureClockQualified(session);
+    let nowMs = await ensureClockQualified(session);
+    const policy = await loadDbPolicy(session, localPolicy);
     const signedAtMs = parseCanonicalReplayTimestampMs(proof.signedAtIso) ?? Number.NaN;
     const freshness = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
     if (freshness === 'expired') {
@@ -222,15 +260,38 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     }
     const principalDigest = digestReplayIdentifier('principal', proof.principalId);
     const nonceDigest = digestReplayIdentifier('nonce', proof.nonceId);
-    if (policy.maxLiveEntriesPerPrincipal !== undefined) {
-      const rows = await session.all(
-        `SELECT count(*) AS live_count FROM ${table} WHERE tenant_id = ? AND mesh_id = ? AND replay_domain = ? AND principal_digest = ? AND expires_at > ?`,
-        [proof.tenantId, proof.meshId, domain, principalDigest, new Date(nowMs).toISOString()],
-      );
-      if (Number(rows[0]?.live_count ?? 0) >= policy.maxLiveEntriesPerPrincipal) {
-        // Saturation: refuse the new admission, never evict a live entry.
-        return finish(session, { outcome: 'unavailable', domain });
+    if (policy.maxLiveEntriesPerPrincipal !== undefined || policy.maxLiveEntriesGlobal !== undefined) {
+      if (policy.maxLiveEntriesGlobal !== undefined) {
+        await session.run(`SELECT pg_advisory_xact_lock(727370, hashtext(?))`, [`cm-replay-global:${domain}`]);
       }
+      if (policy.maxLiveEntriesPerPrincipal !== undefined) {
+        await session.run(`SELECT pg_advisory_xact_lock(727370, hashtext(?))`, [
+          `cm-replay:${domain}:${proof.tenantId}:${proof.meshId}:${principalDigest}`,
+        ]);
+      }
+      const nowIso = new Date(nowMs).toISOString();
+      if (policy.maxLiveEntriesPerPrincipal !== undefined) {
+        const rows = await session.all(
+          `SELECT count(*) AS live_count FROM ${table} WHERE tenant_id = ? AND mesh_id = ? AND replay_domain = ? AND principal_digest = ? AND expires_at >= ?`,
+          [proof.tenantId, proof.meshId, domain, principalDigest, nowIso],
+        );
+        if (Number(rows[0]?.live_count ?? 0) >= policy.maxLiveEntriesPerPrincipal) {
+          return finish(session, { outcome: 'unavailable', domain });
+        }
+      }
+      if (policy.maxLiveEntriesGlobal !== undefined) {
+        const rows = await session.all(
+          `SELECT count(*) AS live_count FROM ${table} WHERE replay_domain = ? AND expires_at >= ?`,
+          [domain, nowIso],
+        );
+        if (Number(rows[0]?.live_count ?? 0) >= policy.maxLiveEntriesGlobal) {
+          return finish(session, { outcome: 'unavailable', domain });
+        }
+      }
+      nowMs = await ensureClockQualified(session);
+      const afterLock = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
+      if (afterLock === 'expired') return finish(session, { outcome: 'expired', domain });
+      if (afterLock === 'future') return finish(session, { outcome: 'invalid', domain });
     }
     const expiresAtIso = new Date(replayExpiresAtMs(signedAtMs, policy)).toISOString();
     const inserted = await session.run(
@@ -238,6 +299,10 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, expiresAtIso],
     );
     if (inserted.changes === 1) {
+      const recheckNowMs = await ensureClockQualified(session);
+      const recheck = evaluateReplayFreshness({ signedAtMs, nowMs: recheckNowMs, windowMs: policy.windowMs });
+      if (recheck === 'expired') throw new FreshnessRecheckError('expired', 'proof expired while waiting for consumption');
+      if (recheck === 'future') throw new FreshnessRecheckError('invalid', 'proof future-dated at consumption recheck');
       return finish(session, { outcome: 'accepted', domain, expiresAtIso });
     }
     return finish(session, { outcome: 'replay', domain });
