@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { PageSummary } from '../../core/src/ports/pages.ts';
 import type {
+  BlobRange,
   PageMetadata,
   PinnedReleaseReaderPort,
   ReleaseFileStream,
@@ -427,6 +428,33 @@ async function* splitBody(body: ReadableStream<Uint8Array> | null): AsyncGenerat
   }
 }
 
+/**
+ * The verified total length of one pinned object. A ranged request is only
+ * served from a partial response whose Content-Range names exactly the bytes
+ * asked for; a whole request only from a complete response that carries its
+ * length. Every other answer is refused instead of being served as if it were
+ * the requested bytes.
+ */
+async function verifiedLength(res: Response, key: string, range: BlobRange | undefined): Promise<number> {
+  const refuse = async (detail: string): Promise<never> => {
+    await res.body?.cancel().catch(() => undefined);
+    throw codedError('pinned_range_unverified', `S3 GET ${key}: ${detail}.`);
+  };
+  if (range === undefined) {
+    if (res.status !== 200) return refuse(`whole-version read answered ${res.status}`);
+    const length = Number(res.headers.get('content-length'));
+    return Number.isSafeInteger(length) && length >= 0 ? length : refuse('response carries no content length');
+  }
+  if (res.status !== 206) return refuse(`ranged read answered ${res.status} instead of a partial response`);
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('content-range')?.trim() ?? '');
+  if (!match) return refuse('partial response carries no verified Content-Range');
+  const [start, end, total] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (start !== range.start || end !== range.endInclusive) {
+    return refuse(`Content-Range ${match[1]}-${match[2]} does not match bytes ${range.start}-${range.endInclusive}`);
+  }
+  return total > end ? total : refuse(`Content-Range total ${total} cannot contain the requested span`);
+}
+
 export type PinnedSiteStore = SiteObjectStorePort & { putPinned: NonNullable<SiteObjectStorePort['putPinned']> };
 export type PinnedReleaseReader = PinnedReleaseReaderPort;
 
@@ -552,10 +580,7 @@ export function createReleaseReader(raw: S3StoreConfig): PinnedReleaseReader {
         throw codedError('pinned_version_missing', `S3 GET ${key}: pinned version ${input.versionId} is missing.`);
       }
       if (!res.ok) await s3Error('GET', key, res);
-      // The total length comes from the range response; a ranged body alone only says how much it sent.
-      const total = Number(/\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1] ??
-        res.headers.get('content-length'));
-      if (!Number.isSafeInteger(total) || total < 0) throw new Error(`S3 GET ${key}: bad pinned size.`);
+      const total = await verifiedLength(res, key, range);
       return {
         contentType: res.headers.get('content-type') ?? 'application/octet-stream',
         size: total,
