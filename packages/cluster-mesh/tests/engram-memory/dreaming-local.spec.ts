@@ -87,6 +87,10 @@ describe('dreaming registration under memory-binding-v2', () => {
       'dreaming-proposal-v1': 'dreaming-proposal',
       'dreaming-refusal-extinction-v1': 'dreaming-refusal-extinction',
     });
+    // Restored complete-list assertion (M4): the aggregate registry is pinned
+    // as a whole, so a dropped or renamed family fails here and not only in a
+    // per-key lookup.
+    expect(Object.values(MEMORY_DREAMING_AGGREGATE_KINDS)).toEqual(['dreaming-watermark', 'dreaming-shadow-gate-state']);
     expect(MEMORY_AGGREGATE_KINDS['dreaming-watermark-v1']).toBe('dreaming-watermark');
     expect(MEMORY_AGGREGATE_KINDS['dreaming-shadow-gate-v1']).toBe('dreaming-shadow-gate-state');
     expect([...MEMORY_DREAMING_QUERY_NAMES]).toEqual([
