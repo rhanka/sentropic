@@ -171,7 +171,7 @@ test('v1 raw dispatch redeems and serves through the artifact reader only', asyn
       hasReaderGrant: tripRaw('access.hasReaderGrant'), lookupPeople: tripRaw('access.lookupPeople'),
       listAccess: tripRaw('access.listAccess'), setAccess: tripRaw('access.setAccess') },
     currentReleaseId: tripRaw('currentReleaseId'), readOnly: false,
-  } as unknown as Parameters<typeof createRawRouter>[0]);
+  } as unknown as Parameters<typeof createRawRouter>[1]);
   const nonce = 'a'.repeat(43);
   const req = new IncomingMessage(new Socket());
   req.method = 'POST';
