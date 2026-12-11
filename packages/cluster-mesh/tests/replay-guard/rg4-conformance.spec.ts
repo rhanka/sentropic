@@ -7,18 +7,83 @@ import { describe, expect, it } from 'vitest';
 import {
   runReplayGuardConformance,
   type ReplayGuard,
+  type ReplaySqlSession,
   type VerifiedReplayProof,
 } from '../../src/replay-guard/index.js';
 import { makeReplayEnv } from './pg-fixture.js';
 
+const makeProcessLocalGuard = (): ReplayGuard => {
+  const seen = new Set<string>();
+  const tx: ReplaySqlSession = { all: async () => [], run: async () => ({ changes: 0 }) };
+  const decide = (proof: VerifiedReplayProof) => {
+    if (!proof.nonceId || !proof.principalId || !proof.domain) return { outcome: 'invalid' as const, domain: proof.domain };
+    if (Date.parse(proof.signedAtIso) < Date.now() - 300_000) return { outcome: 'expired' as const, domain: proof.domain };
+    const key = [proof.tenantId, proof.meshId, proof.domain, proof.principalId, proof.nonceId].join('|');
+    if (seen.has(key)) return { outcome: 'replay' as const, domain: proof.domain };
+    seen.add(key);
+    return { outcome: 'accepted' as const, domain: proof.domain };
+  };
+  return {
+    registerPolicy: () => undefined,
+    hasPolicy: () => true,
+    applySchema: async () => undefined,
+    assertReady: async () => undefined,
+    consume: async (proof) => decide(proof),
+    consumeInTransaction: async (_tx, proof) => decide(proof),
+    withTransaction: async (operation) => operation(tx),
+    purgeExpired: async () => 0,
+    snapshot: async () => ({ decisions: {}, liveEntries: seen.size, purgeLagSeconds: 0, ready: true }),
+  };
+};
+
 describe('RG4 replay-guard conformance helper', () => {
-  it('passes a conforming real-PostgreSQL guard', async () => {
+  it('passes a conforming real-PostgreSQL guard across replicas and reconstruction', async () => {
     const env = await makeReplayEnv();
+    const primary = await env.replica();
+    const replica = await env.replica();
+    const reconstructed = await env.replica();
+    let primaryClosed = false;
     try {
-      await expect(runReplayGuardConformance({ guard: env.guard, signedProof: env.signedProof })).resolves.toBeUndefined();
+      await expect(
+        runReplayGuardConformance({
+          guard: primary.guard,
+          replicaGuard: replica.guard,
+          reconstructedGuard: reconstructed.guard,
+          signedProof: env.signedProof,
+          closePrimaryPool: async () => {
+            primaryClosed = true;
+            await primary.close();
+          },
+        }),
+      ).resolves.toBeUndefined();
     } finally {
+      if (!primaryClosed) await primary.close().catch(() => undefined);
+      await replica.close().catch(() => undefined);
+      await reconstructed.close().catch(() => undefined);
       await env.teardown();
     }
+  });
+
+  it('rejects a process-local guard that cannot survive cross-replica checks', async () => {
+    let seq = 0;
+    const signedProof = (over: Partial<VerifiedReplayProof> = {}): VerifiedReplayProof => ({
+      tenantId: 'tenant-1',
+      meshId: 'mesh-1',
+      domain: 'replay-guard-conformance',
+      principalId: 'principal-1',
+      nonceId: `local-${(seq += 1)}`,
+      signedAtIso: new Date().toISOString(),
+      ...over,
+    });
+    await expect(
+      runReplayGuardConformance({
+        guard: makeProcessLocalGuard(),
+        replicaGuard: makeProcessLocalGuard(),
+        reconstructedGuard: makeProcessLocalGuard(),
+        signedProof,
+        closePrimaryPool: async () => undefined,
+      }),
+    ).rejects.toThrow(/cross-replica/);
   });
 
   it('rejects a guard that accepts duplicates', async () => {
