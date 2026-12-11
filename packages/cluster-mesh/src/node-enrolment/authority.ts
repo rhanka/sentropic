@@ -2078,6 +2078,7 @@ export class EnrolmentAuthority {
   start(): Promise<void> {
     this.startPromise ??= this.startOnce().catch((error: unknown) => {
       this.startPromise = null;
+      this.started = false;
       throw error;
     });
     return this.startPromise;

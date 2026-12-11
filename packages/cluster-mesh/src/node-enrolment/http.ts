@@ -221,16 +221,18 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
   // closed on 503 if it failed. The read-only status route is exempt: a status
   // probe must not rewrite, sweep or audit even when it is the very first
   // request the process serves.
-  const startup = authority.start();
   // Observe a rejection here so it surfaces on the routes that depend on the
-  // pass (as 503) instead of as an unhandled rejection.
-  startup.catch(() => undefined);
+  // pass (as 503) instead of as an unhandled rejection. The router never
+  // captures the assembly promise itself: each mutating route awaits the
+  // authority's current latch, so a failed pass is retried by the next
+  // request instead of poisoning this router forever (review N9).
+  authority.start().catch(() => undefined);
   router.use('*', async (c, next) => {
     if (c.req.path === ENROLMENT_WIRE_ROUTES.status) {
       return next();
     }
     try {
-      await startup;
+      await authority.start();
     } catch {
       return jsonError(503, 'enrolment-not-ready');
     }
