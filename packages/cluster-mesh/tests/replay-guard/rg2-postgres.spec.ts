@@ -19,15 +19,13 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 type ReplayEnv = Awaited<ReturnType<typeof makeReplayEnv>>;
 
 const waitForLedgerWaiter = async (env: ReplayEnv): Promise<void> => {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    const { rows } = await env.pool.query(
-      "SELECT count(*) AS c FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
-      [`%${env.schema}%cm_replay_ledger%`],
-    );
-    if (Number(rows[0]?.c ?? 0) > 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error('consume did not reach database contention');
+  await env.pool.query(
+    `DO $$ BEGIN FOR attempt IN 1..400 LOOP
+       IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1) THEN RETURN; END IF;
+       PERFORM pg_sleep(0.005);
+     END LOOP; RAISE EXCEPTION 'consume did not reach database contention'; END $$`,
+    [`%${env.schema}%cm_replay_ledger%`],
+  );
 };
 
 const beginUncommittedInsert = async (env: ReplayEnv, proof: VerifiedReplayProof, expiresAtIso: string) => {
@@ -89,9 +87,12 @@ describe('RG2 replay-guard on PostgreSQL', () => {
       try {
         await waitForLedgerWaiter(env);
         await competitor.query('COMMIT');
-      } finally {
+      } catch (error) {
+        await competitor.query('ROLLBACK').catch(() => undefined);
         competitor.release();
+        throw error;
       }
+      competitor.release();
       expect((await pending).outcome).toBe('replay');
       const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
       expect(Number(rows[0]?.c)).toBe(1);
@@ -112,9 +113,12 @@ describe('RG2 replay-guard on PostgreSQL', () => {
         await waitForLedgerWaiter(env);
         env.setDbNow(T0 + 301_000);
         await competitor.query('ROLLBACK');
-      } finally {
+      } catch (error) {
+        await competitor.query('ROLLBACK').catch(() => undefined);
         competitor.release();
+        throw error;
       }
+      competitor.release();
       expect((await pending).outcome).toBe('expired');
       const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
       expect(Number(rows[0]?.c)).toBe(0);
