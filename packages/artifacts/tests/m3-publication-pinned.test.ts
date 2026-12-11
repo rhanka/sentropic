@@ -1,0 +1,117 @@
+/**
+ * M3 fix1 — publication persists verified references (review r1 BLOCKER):
+ * every published blob is written through the versioned writer, and the
+ * create-only sidecar of verified references exists before the release
+ * becomes visible. A publication that cannot store its references publishes
+ * nothing at all.
+ */
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { createS3VersionedReferences } from '../src/adapters/s3-versioned.js';
+import {
+  parseVersionedReferenceDocument, type VerifiedBlobRef, type VersionedBlobReader,
+} from '../src/content/versioned-ref.js';
+import {
+  createMemoryBlobStore, createMemoryStateStore, createPublicationService,
+  type ReleaseReferencesStore,
+} from '../src/server/publication.js';
+import { createMemoryIntentStore } from '../src/server/object-intents.js';
+import { createIdempotencyStore, createMemoryIdempotencyKv } from '../src/server/idempotency.js';
+
+const SCOPE = 'scope-1';
+const ARTIFACT = '11111111-1111-4111-8111-111111111111';
+const FILES = [
+  { path: 'index.html', mimeType: 'text/html', bytes: new TextEncoder().encode('<p>one</p>') },
+  { path: 'app.js', mimeType: 'text/javascript', bytes: new TextEncoder().encode('two') },
+];
+
+const shaOf = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const keyFor = (bytes: Uint8Array) => `artifacts/${SCOPE}/blobs/sha256/${shaOf(bytes).slice(7)}`;
+
+function versionedWriter(order: string[] = []): BlobVersionStoreDouble {
+  const written: string[] = [];
+  return {
+    versioning: true, written,
+    async putVerifiedBlob(key: string, bytes: Uint8Array): Promise<VerifiedBlobRef> {
+      written.push(key);
+      order.push(`put:${key}`);
+      return { key, versionId: `v-${written.length}`, sha256: shaOf(bytes), byteLength: bytes.byteLength };
+    },
+    async *openVersionStream(): AsyncIterable<Uint8Array> { throw new Error('write-only double'); },
+  };
+}
+type BlobVersionStoreDouble = VersionedBlobReader & { versioning: true; written: string[];
+  putVerifiedBlob(key: string, bytes: Uint8Array): Promise<VerifiedBlobRef> };
+
+function service(overrides: { versions?: BlobVersionStoreDouble; references?: ReleaseReferencesStore } = {}) {
+  const blobs = createMemoryBlobStore();
+  const state = createMemoryStateStore();
+  const published = createPublicationService({ state, blobs, intents: createMemoryIntentStore(),
+    idempotency: createIdempotencyStore(createMemoryIdempotencyKv()),
+    ...(overrides.versions === undefined ? {} : { versions: overrides.versions }),
+    ...(overrides.references === undefined ? {} : { references: overrides.references }) });
+  return { published, state, blobs };
+}
+
+const input = { ownerId: 'owner', storageScopeId: SCOPE, artifactId: ARTIFACT, profile: {}, files: FILES };
+
+describe('pinned publication', () => {
+  it('writes every file through the versioned writer and stores its references first', async () => {
+    const order: string[] = [];
+    const versions = versionedWriter(order);
+    const created: unknown[] = [];
+    const references: ReleaseReferencesStore = {
+      async create(document) { order.push('references'); created.push(document); return true; },
+    };
+    const { published, state } = service({ versions, references });
+    const result = await published.publish(input);
+    expect(order.filter((step) => step.startsWith('put:'))).toHaveLength(2);
+    expect(order.at(-1)).toBe('references');
+    expect((await state.getRelease(result.releaseId))?.state).toBe('ready');
+    expect(versions.written).toEqual([keyFor(FILES[0].bytes), keyFor(FILES[1].bytes)]);
+    expect(parseVersionedReferenceDocument(created[0])).toEqual({ releaseId: result.releaseId, refs: {
+      'index.html': { versionId: 'v-1', sha256: shaOf(FILES[0].bytes), byteLength: FILES[0].bytes.byteLength },
+      'app.js': { versionId: 'v-2', sha256: shaOf(FILES[1].bytes), byteLength: FILES[1].bytes.byteLength },
+    } });
+  });
+
+  it('publishes no release when the references cannot be stored', async () => {
+    const { published, state } = service({ versions: versionedWriter(), references: {
+      async create() { throw new Error('sidecar unavailable'); },
+    } });
+    await expect(published.publish(input)).rejects.toThrow(/sidecar/);
+    expect(await state.getCurrentReleaseId(ARTIFACT)).toBeUndefined();
+  });
+
+  it('refuses a configuration with only half of the pinned stores', () => {
+    const base = { state: createMemoryStateStore(), blobs: createMemoryBlobStore(), intents: createMemoryIntentStore() };
+    expect(() => createPublicationService({ ...base, versions: versionedWriter() })).toThrow(/references/);
+    expect(() => createPublicationService({ ...base, references: { create: async () => true } })).toThrow(/versioned/);
+  });
+});
+
+describe('createS3VersionedReferences', () => {
+  it('writes the sidecar create-only under the scope layout', async () => {
+    const sent: Array<{ input: { Key: string; IfNoneMatch?: string } }> = [];
+    const client = { async send(command: unknown) { sent.push(command as never); return {}; } };
+    const store = createS3VersionedReferences({ client: client as never, bucket: 'b', scopeId: SCOPE });
+    expect(await store.create({ releaseId: 'r1', refs: {} })).toBe(true);
+    expect(sent[0].input.Key).toBe(`artifacts/${SCOPE}/releases/r1/versions.json`);
+    expect(sent[0].input.IfNoneMatch).toBe('*');
+  });
+
+  it('never replaces an existing sidecar', async () => {
+    const failing = { async send() { throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' }); } };
+    const store = createS3VersionedReferences({ client: failing as never, bucket: 'b', scopeId: SCOPE });
+    expect(await store.create({ releaseId: 'r1', refs: {} })).toBe(false);
+  });
+
+  it('reads the stored document and answers undefined only when it is absent', async () => {
+    const found = { async send() { return { Body: { transformToString: async () => '{"releaseId":"r1","refs":{}}' } }; } };
+    expect(await createS3VersionedReferences({ client: found as never, bucket: 'b', scopeId: SCOPE }).read('r1'))
+      .toEqual({ releaseId: 'r1', refs: {} });
+    const missing = { async send() { throw Object.assign(new Error('absent'), { name: 'NoSuchKey' }); } };
+    expect(await createS3VersionedReferences({ client: missing as never, bucket: 'b', scopeId: SCOPE }).read('r1'))
+      .toBeUndefined();
+  });
+});
