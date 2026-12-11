@@ -569,25 +569,95 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
           { key: receiptKey(passIdempotencyKey), bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) },
           { key: outboxSegmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) },
         ],
-        indexWrites: [{ key: passIdempotencyKey, digest: batchDigest, resultIds: [receiptKey(passIdempotencyKey)], resultHash: receipt.receiptDigest }],
+        indexWrites: [
+          { key: passIdempotencyKey, digest: batchDigest, resultIds: [receiptKey(passIdempotencyKey)], resultHash: receipt.receiptDigest },
+          { key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
+            resultIds: [receiptKey(passIdempotencyKey)], resultHash: receipt.receiptDigest },
+        ],
       });
       await validateMemoryEffects(unit);
       await tx.apply(unit);
+      return { raced: null, receipt };
     });
-    if (raced) return { ...raced, synthesised: false };
-    return { ...receipt, synthesised: true };
+  };
+  /** B4: the whole tuple is checked against the binding and the registered
+   * contract before any callback runs, so a mismatched pass has no effect. */
+  const assertPassTuple = (input: DreamingPassTupleV1): void => {
+    if (input.tenantId !== scope.tenantId || input.workspaceId !== scope.workspaceId) {
+      throw new StorageDeniedError('dreaming pass tuple is bound to its tenant and workspace scope');
+    }
+    if (input.moduleId !== grant.moduleId) {
+      throw new StorageDeniedError('dreaming pass tuple is bound to the engram-memory grant');
+    }
+    if (typeof input.triggerKind !== 'string'
+      || !(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(input.triggerKind)) {
+      throw new StorageInvalidCommandError(`unregistered dreaming trigger kind: ${String(input.triggerKind)}`);
+    }
+    if (typeof input.canonicalWindowId !== 'string' || input.canonicalWindowId.length === 0) {
+      throw new StorageInvalidCommandError('dreaming pass requires a canonical window id');
+    }
+    if (!isCanonicalU64(input.fromJournalCursor) || !isCanonicalU64(input.throughJournalCursor)) {
+      throw new StorageInvalidCommandError('dreaming pass cursors must be canonical u64');
+    }
+    if (BigInt(input.fromJournalCursor) > BigInt(input.throughJournalCursor)) {
+      throw new StorageInvalidCommandError('dreaming pass from cursor must not pass its through cursor');
+    }
+    if (!DIGEST_RE.test(input.policyDigest)) {
+      throw new StorageInvalidCommandError('dreaming pass requires a sha256 policy digest');
+    }
+  };
+  /** M3: D10 locality and the scheduler-owned quiescence clock, enforced by
+   * the runner rather than assumed from the arithmetic. */
+  const assertPassAdmission = (admission: DreamingPassAdmissionV1): void => {
+    if (admission?.plane !== 'local') {
+      throw new StorageDeniedError('dreaming local pass requires the local execution plane (D10)');
+    }
+    if (!isDreamingLocalQuiescent(admission.nowMs, admission.lastActivityMs)) {
+      throw new StorageDeniedError('dreaming local pass requires a quiescent scope');
+    }
+    if (admission.reservationLeaseMs !== undefined
+      && (!Number.isSafeInteger(admission.reservationLeaseMs) || admission.reservationLeaseMs < 1)) {
+      throw new StorageInvalidCommandError('dreaming pass reservation lease must be a positive integer');
+    }
+  };
+  const runPassOnce: (input: DreamingPassTupleV1, admission: DreamingPassAdmissionV1,
+    adapter?: DreamingSynthesisAdapterV1) => Promise<DreamingPassResultV1> = async (input, admission, adapter) => {
+    assertScope(input);
+    assertPassTuple(input);
+    assertPassAdmission(admission);
+    const passIdempotencyKey = dreamingPassIdempotencyKey(input);
+    const existing = await findPassReceipt(passIdempotencyKey);
+    if (existing) return { ...existing, kind: 'receipt', synthesised: false };
+    const modelAvailable = options.llm?.modelSynthesisAvailable === true;
+    // B3/D17: an unavailable (or absent) adapter never reaches synthesis. The
+    // deterministic pass advances its own cursor, preserves the model cursor
+    // and makes zero model calls.
+    if (!modelAvailable || adapter === undefined) {
+      const row = await transactWithRetry((tx) => watermarkWriteIn(tx, input.triggerKind,
+        { deterministicThroughCursor: input.throughJournalCursor }, modelAvailable));
+      return { kind: 'deterministic_only', ...scope, passIdempotencyKey, triggerKind: input.triggerKind,
+        deterministicThroughCursor: row.deterministicThroughCursor,
+        modelSynthesisThroughCursor: row.modelSynthesisThroughCursor,
+        degradedDeterministicOnly: !modelAvailable };
+    }
+    const reservation = await reservePass(passIdempotencyKey, admission, adapter.idempotentOnRecovery);
+    if (reservation.kind === 'replay') return { ...reservation.receipt, kind: 'receipt', synthesised: false };
+    const { batchDigest } = await adapter.synthesise(input);
+    if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming pass requires a sha256 batch digest');
+    const settled = await settlePass(input, passIdempotencyKey, reservation.token, batchDigest);
+    if (settled.raced) return { ...settled.raced, kind: 'receipt', synthesised: false };
+    return { ...settled.receipt, kind: 'receipt', synthesised: true };
   };
   // Overlapping wakeups in this process (drumbeatTick + SessionStart) queue
   // per pass identity, so the second caller observes the first caller's
-  // receipt instead of synthesising again. The in-transaction re-check
-  // above covers a receipt committed by another binder meanwhile.
-  const passChains = new Map<string, Promise<DreamingPassOutcomeV1>>();
-  const runPass: DreamingLocalStore['runPass'] = async (input, synthesise) => {
+  // receipt instead of taking the in-flight refusal.
+  const passChains = new Map<string, Promise<DreamingPassResultV1>>();
+  const runPass: DreamingLocalStore['runPass'] = async (input, admission, adapter) => {
     const key = dreamingPassIdempotencyKey(input);
-    const previous: Promise<DreamingPassOutcomeV1 | undefined> = passChains.get(key) ?? Promise.resolve(undefined);
-    const current: Promise<DreamingPassOutcomeV1> = previous.then(
-      () => runPassOnce(input, synthesise),
-      () => runPassOnce(input, synthesise),
+    const previous: Promise<DreamingPassResultV1 | undefined> = passChains.get(key) ?? Promise.resolve(undefined);
+    const current: Promise<DreamingPassResultV1> = previous.then(
+      () => runPassOnce(input, admission, adapter),
+      () => runPassOnce(input, admission, adapter),
     );
     passChains.set(key, current);
     const cleanup = (): void => { if (passChains.get(key) === current) passChains.delete(key); };
