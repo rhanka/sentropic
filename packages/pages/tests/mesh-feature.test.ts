@@ -5,7 +5,7 @@ import { serve } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import { createShell } from '../shell/svelte/host.ts';
 import { createPagesFeatureModule } from '../server/feature.ts';
-import type { PagesRequestHandlerDeps } from '../server/mesh.ts';
+import { createPagesRequestHandler, type PagesRequestHandlerDeps } from '../server/mesh.ts';
 import { client, rawBase, site } from './fixtures/v0/server-http.ts';
 
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
@@ -42,11 +42,11 @@ async function start(t: { after: (fn: () => void) => void }, app: ReturnType<typ
 test('registered pages feature starts through the cluster-mesh plugin at the root mount', async (t) => {
   const calls = { site: 0, raw: 0 };
   let created = 0;
-  const module = createPagesFeatureModule({ enabled: true, createHandler: () => { created += 1; return fakeDeps(calls); } });
+  const module = createPagesFeatureModule({ enabled: true, createHandler: () => { created += 1; return createPagesRequestHandler(fakeDeps(calls)); } });
   assert.equal(module.namespace, '/pages');
   assert.equal(module.enabled, true);
   assert.equal(created, 0, 'preparation must not build the pages handler');
-  const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module], mounts: { '/pages': '/' } });
+  const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module], mounts: { '/pages': '/' } as never });
   assert.equal(created, 1);
   const call = await start(t, plugin);
   const health = await call('/healthz');
@@ -62,10 +62,10 @@ test('registered pages feature starts through the cluster-mesh plugin at the roo
 
 test('disabled pages feature does not load its handler dependencies', async (t) => {
   let created = 0;
-  const module = createPagesFeatureModule({ enabled: false, createHandler: () => { created += 1; return fakeDeps({ site: 0, raw: 0 }); } });
+  const module = createPagesFeatureModule({ enabled: false, createHandler: () => { created += 1; return createPagesRequestHandler(fakeDeps({ site: 0, raw: 0 })); } });
   assert.equal(module.enabled, false);
   assert.throws(() => module.createRouter({ context: { verify: refused('x') }, receipts: { append: refused('y') } }), /disabled/);
-  const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module], mounts: { '/pages': '/' } });
+  const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module], mounts: { '/pages': '/' } as never });
   const call = await start(t, plugin);
   assert.equal((await call('/healthz')).status, 404);
   assert.equal(created, 0);
