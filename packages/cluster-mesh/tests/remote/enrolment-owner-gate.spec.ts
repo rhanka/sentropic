@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import {
-  SESSION, USER_ID, enrolNode, makeAssurance, makeAuthority, makeKey, makeProof,
+  SESSION, SITE_CLIENT_ID, USER_ID, enrolNode, makeAssurance, makeAuthority, makeKey, makeProof,
   mintProof, openCeremony,
 } from './enrolment-testkit.js';
 import {
@@ -58,20 +58,24 @@ describe('RM-E2 owner gate (R23)', () => {
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
         assurance: makeAssurance({ acr: 'urn:sentropic:loa:bearer' }),
+        issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       // The bare prose word is not the IdP wire value: only the URN passes.
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
         assurance: makeAssurance({ acr: 'passkey-fresh' }),
+        issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       // A service principal (client-credentials) carries no acr and no amr.
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
         assurance: makeAssurance({ acr: '', amr: [] }),
+        issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
         assurance: makeAssurance({ amr: ['hwk', 'user', 'pwd'] }),
+        issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       const proof = await mintProof(fixture, { targetId: opened.ceremonyRef });
       expect((await attempt(proof)).ok).toBe(true);
@@ -249,6 +253,7 @@ describe('RM-E2 owner gate (R23)', () => {
         targetId: enrolApproveTargetId(opened.ceremonyRef),
         jti: `jti-adapter-${adapterCounter += 1}`,
         nowMs: Date.parse(fixture.clock.nowIso()),
+        expectedClientId: SITE_CLIENT_ID,
       });
       // A service principal: sub == client_id, no acr/amr/auth_time.
       expect(mint({ sub: 'sentropic-remote', acr: undefined, amr: undefined }))

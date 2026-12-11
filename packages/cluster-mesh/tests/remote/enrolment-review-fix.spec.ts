@@ -142,13 +142,14 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
       })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
       const minted = makeProof(fixture, { targetId: opened.ceremonyRef, jti: 'jti-real-mint' });
       expect(await fixture.authority.registerMintedStepUpProof({
-        proof: minted, assurance: makeAssurance(),
+        proof: minted, assurance: makeAssurance(), issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: true, value: { registered: true } });
-      // A tampered copy of the minted proof does not match the minted row.
+      // A tampered copy of the minted proof does not match the minted row; a
+      // tampered RP client is refused earlier, by the configured binding.
       expect(await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
         proof: { ...minted, client: 'some-other-client' },
-      })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
+      })).toEqual({ ok: false, code: 'step-up-client-mismatch' });
       const approved = await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: minted,
       });

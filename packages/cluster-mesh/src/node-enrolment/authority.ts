@@ -126,6 +126,12 @@ export interface EnrolmentAuthorityOptions {
   readonly binding: EnrolmentBinding;
   readonly config?: EnrolmentSecurityConfig | Record<string, unknown>;
   readonly siteClient: 'remote' | 'pages';
+  /**
+   * The RP client every owner step-up proof must be issued for (the verified
+   * ID token's `client_id`). Required: without it the authority can only
+   * compare a proof against its own persisted copy, which authorizes nothing.
+   */
+  readonly ownerClientId: string;
   readonly audit?: EnrolmentAuditPort;
   readonly now?: () => Date;
   readonly refreshNonceKey?: Uint8Array;
@@ -214,6 +220,7 @@ export class EnrolmentAuthority {
   readonly binding: EnrolmentBinding;
   readonly config: EnrolmentSecurityConfig;
   readonly siteClient: 'remote' | 'pages';
+  private readonly ownerClientId: string;
   private readonly auditPort: EnrolmentAuditPort | null;
   private readonly clock: () => Date;
   private readonly refreshNonceKey: Uint8Array | null;
@@ -253,6 +260,7 @@ export class EnrolmentAuthority {
       ? DEFAULT_ENROLMENT_SECURITY_CONFIG
       : parseEnrolmentSecurityConfig(options.config);
     this.siteClient = options.siteClient;
+    this.ownerClientId = options.ownerClientId;
     this.auditPort = options.audit ?? null;
     this.clock = options.now ?? (() => new Date());
     this.refreshNonceKey = options.refreshNonceKey ?? null;
@@ -372,6 +380,11 @@ export class EnrolmentAuthority {
     ) {
       return { ok: false, code: 'step-up-target-mismatch' };
     }
+    // The proof must authorize THIS application: a proof minted for another RP
+    // client is refused even when the signature and every other field match.
+    if (proof.client !== this.ownerClientId) {
+      return { ok: false, code: 'step-up-client-mismatch' };
+    }
     const nowSec = Math.floor(this.nowMs() / 1000);
     // 5 s inter-pod NTP skew leeway (clause 12).
     if (proof.authTime > nowSec + 5) {
@@ -404,13 +417,16 @@ export class EnrolmentAuthority {
 
   /**
    * Records the proof the trusted site-login adapter minted after verifying the
-   * fresh ID token, together with the assurance it verified there. The browser
-   * never supplies assurance: a service or bearer principal cannot reach this
-   * call with the passkey-fresh assurance, so no owner act can be unlocked.
+   * fresh ID token, together with the assurance it verified there and the
+   * instant it verified them (`issuedAt`). The browser never supplies assurance
+   * or issuance metadata: a service or bearer principal cannot reach this call
+   * with the passkey-fresh assurance, so no owner act can be unlocked.
    */
   async registerMintedStepUpProof(input: {
     readonly proof: StepUpProof;
     readonly assurance: StepUpAssurance;
+    /** The trusted adapter's verified issuance instant (ISO-8601 UTC). */
+    readonly issuedAt: string;
   }): Promise<AuthorityResult<{ registered: true }>> {
     const parsed = parseStepUpProof(input.proof);
     if (!parsed) {
@@ -423,6 +439,24 @@ export class EnrolmentAuthority {
     if (refusedAssurance) {
       return { ok: false, code: refusedAssurance };
     }
+    const issuedMs = Date.parse(input.issuedAt);
+    const nowMs = this.nowMs();
+    if (
+      typeof input.issuedAt !== 'string'
+      || Number.isNaN(issuedMs)
+      || new Date(issuedMs).toISOString() !== input.issuedAt
+    ) {
+      return { ok: false, code: 'step-up-issued-at-invalid' };
+    }
+    // Issuance metadata is authoritative only if it is itself current: a mint
+    // claimed in the future (beyond the inter-pod skew) or older than the
+    // accepted proof age vouches for nothing.
+    if (issuedMs > nowMs + 5_000) {
+      return { ok: false, code: 'step-up-issued-at-invalid' };
+    }
+    if (nowMs - issuedMs > this.config.maxStepUpProofAgeSec * 1_000) {
+      return { ok: false, code: 'step-up-proof-expired' };
+    }
     const checked = this.validateStepUpProof({
       proof: parsed,
       expectedPurpose: parsed.purpose,
@@ -432,12 +466,20 @@ export class EnrolmentAuthority {
     if (!checked.ok) {
       return checked;
     }
+    const freshness = this.mintedFreshnessRefusal({
+      stepUpIssuedAt: input.issuedAt,
+      authTime: new Date(parsed.authTime * 1_000).toISOString(),
+      expiresAt: new Date(parsed.expiresAt).toISOString(),
+    }, nowMs);
+    if (freshness) {
+      return { ok: false, code: freshness };
+    }
     const registered = await this.store.registerMintedStepUpProof({
       ...parsed,
       acr: input.assurance.acr,
       amr: [...input.assurance.amr],
-      authTime: new Date(parsed.authTime * 1000).toISOString(),
-      stepUpIssuedAt: this.nowIso(),
+      authTime: new Date(parsed.authTime * 1_000).toISOString(),
+      stepUpIssuedAt: input.issuedAt,
       expiresAt: new Date(parsed.expiresAt).toISOString(),
     });
     if (!registered.ok) {
@@ -446,15 +488,64 @@ export class EnrolmentAuthority {
     return { ok: true, value: { registered: true } };
   }
 
+  /**
+   * Clause 12 freshness invariants over a persisted mint, evaluated against one
+   * authoritative clock instant: the authorization must still be inside its
+   * proof age, its expiry and the 5 s inter-pod skew, and the authentication it
+   * carries can never precede the issuance that vouches for it.
+   */
+  private mintedFreshnessRefusal(
+    minted: Pick<MintedStepUpProof, 'stepUpIssuedAt' | 'authTime' | 'expiresAt'>,
+    nowMs: number,
+  ): string | null {
+    const issuedMs = Date.parse(minted.stepUpIssuedAt);
+    const authMs = Date.parse(minted.authTime);
+    const expiresMs = Date.parse(minted.expiresAt);
+    if (Number.isNaN(issuedMs) || Number.isNaN(authMs) || Number.isNaN(expiresMs)) {
+      return 'step-up-proof-invalid';
+    }
+    if (nowMs >= expiresMs) {
+      return 'step-up-proof-expired';
+    }
+    if (issuedMs > nowMs + 5_000) {
+      return 'step-up-issued-at-invalid';
+    }
+    if (nowMs - issuedMs > this.config.maxStepUpProofAgeSec * 1_000) {
+      return 'step-up-proof-expired';
+    }
+    // Retained skew bound: authentication more than 5 s before the issuance
+    // that vouches for it is not the step-up this authority authorized.
+    if (authMs < issuedMs - 5_000) {
+      return 'step-up-auth-time-invalid';
+    }
+    if (nowMs - authMs > this.config.maxStepUpProofAgeSec * 1_000) {
+      return 'step-up-proof-expired';
+    }
+    return null;
+  }
+
+  /**
+   * Revalidates a verified mint inside the authorizing transaction: whatever
+   * expires between verification and commit refuses the act, so a slow
+   * transaction can never commit on an authorization that is no longer fresh.
+   */
+  private revalidateMintedStepUpProof(
+    minted: MintedStepUpProof,
+  ): { readonly ok: true } | { readonly ok: false; readonly code: string } {
+    const refusal = this.mintedFreshnessRefusal(minted, this.nowMs());
+    return refusal === null ? { ok: true } : { ok: false, code: refusal };
+  }
+
   /** The server-minted record for a `jti`, or null; never client data. */
   private async loadMintedStepUpProof(jti: string): Promise<MintedStepUpProof | null> {
     if (typeof jti !== 'string' || jti.length === 0) {
       return null;
     }
     const minted: MintedStepUpProof | null = await this.store.findMintedStepUpProof(jti);
-    if (!minted || Date.parse(this.nowIso()) >= Date.parse(minted.expiresAt)) {
+    if (!minted) {
       return null;
     }
+    return this.mintedFreshnessRefusal(minted, this.nowMs()) === null ? minted : null;
     return minted;
   }
 
@@ -812,6 +903,10 @@ export class EnrolmentAuthority {
       if (!checked.ok) {
         return checked;
       }
+      const revalidated = this.revalidateMintedStepUpProof(proof);
+      if (!revalidated.ok) {
+        return revalidated;
+      }
       const consumed = await tx.consumeStepUpJti({
         jti: proof.jti,
         purpose: proof.purpose,
@@ -1049,6 +1144,10 @@ export class EnrolmentAuthority {
               return { ok: false as const, code: 'usage-not-enabled-for-tenant' };
             }
           }
+        }
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
         }
         const consumed = await tx.consumeStepUpJti({
           jti: proof.jti,
@@ -2162,6 +2261,10 @@ export class EnrolmentAuthority {
             return { ok: false as const, code: 'habit-capacity-exceeded' };
           }
         }
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
         const consumed = await tx.consumeStepUpJti({
           jti: proof.jti,
           purpose: proof.purpose,
@@ -2507,6 +2610,10 @@ export class EnrolmentAuthority {
     const nowIso = this.nowIso();
     try {
       const outcome = await this.store.transaction(async (tx) => {
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
         const consumed = await tx.consumeStepUpJti({
           jti: minted.jti,
           purpose: minted.purpose,
@@ -2583,6 +2690,10 @@ export class EnrolmentAuthority {
     let outcome: AuthorityResult<{ revoked: true }>;
     try {
       outcome = await this.store.transaction(async (tx) => {
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
         const consumed = await tx.consumeStepUpJti({
           jti: minted.jti,
           purpose: minted.purpose,

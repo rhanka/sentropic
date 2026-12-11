@@ -100,12 +100,25 @@ export const makeAuthority = async (options: {
   }) => Promise<string | null | undefined>;
   readonly displacementProbeTimeoutMs?: number;
   readonly bootstrapTenantIds?: readonly string[];
+  readonly ownerClientId?: string;
+  readonly decorateStore?: (
+    store: import('../../src/node-enrolment/index.js').EnrolmentStore,
+    clock: { nowIso(): string; set(iso: string): void; advanceMs(ms: number): void },
+  ) => import('../../src/node-enrolment/index.js').EnrolmentStore;
 } = {}): Promise<AuthorityFixture> => {
   const shared = options.sharedStore;
   const database = shared?.database ?? new DatabaseSync(':memory:');
   const store = shared?.store ?? createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
   await store.applySchema();
   let nowMs = Date.parse(T0_ISO);
+  const clockController = {
+    nowIso: () => new Date(nowMs).toISOString(),
+    set: (iso: string) => { nowMs = Date.parse(iso); },
+    advanceMs: (ms: number) => { nowMs += ms; },
+  };
+  const authorityStore = options.decorateStore
+    ? options.decorateStore(store, clockController)
+    : store;
   const audit = createMemoryAuditPort();
   const config: Record<string, unknown> = {
     maxEnrolmentAgeDays: 90,
@@ -120,10 +133,11 @@ export const makeAuthority = async (options: {
     ...(options.config ?? {}),
   };
   const authority = new EnrolmentAuthority({
-    store,
+    store: authorityStore,
     binding: BINDING,
     config,
     siteClient: options.siteClient ?? 'remote',
+    ownerClientId: options.ownerClientId ?? SITE_CLIENT_ID,
     audit: options.audit ?? audit,
     now: () => new Date(nowMs),
     refreshNonceKey: new Uint8Array(32).fill(7),
@@ -221,9 +235,10 @@ export const mintProof = async (
   fixture: AuthorityFixture,
   overrides: ProofOverrides,
   assurance: StepUpAssurance = makeAssurance(),
+  issuedAt: string = fixture.clock.nowIso(),
 ): Promise<StepUpProof> => {
   const proof = makeProof(fixture, overrides);
-  const registered = await fixture.authority.registerMintedStepUpProof({ proof, assurance });
+  const registered = await fixture.authority.registerMintedStepUpProof({ proof, assurance, issuedAt });
   if (!registered.ok) {
     throw new Error(`mintProof refused: ${registered.code}`);
   }

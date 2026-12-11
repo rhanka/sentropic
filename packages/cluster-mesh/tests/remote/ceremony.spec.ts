@@ -172,10 +172,12 @@ describe('RM-E ceremony (Suite 8)', () => {
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
         assurance: makeAssurance({ acr: 'urn:sentropic:loa:bearer' }),
+        issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
         assurance: makeAssurance({ amr: ['hwk', 'user', 'pwd'] }),
+        issuedAt: fixture.clock.nowIso(),
       })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       const good = await mintProof(fixture, { targetId: opened.ceremonyRef });
       const approved = await approveWith(good);

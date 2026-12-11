@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BINDING,
   SESSION,
+  SITE_CLIENT_ID,
   USER_ID,
   enrolNode,
   makeAuthority,
@@ -74,6 +75,7 @@ describe('RM-E policy and revocation', () => {
         maxStepUpProofAgeSec: 300, edgeClientIpMode: 'unavailable',
       },
       siteClient: 'remote',
+      ownerClientId: SITE_CLIENT_ID,
       audit,
     });
     try {
