@@ -434,10 +434,6 @@ FROM ${TOOL_DEPS_IMAGE} AS ci-tools
 RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
       libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
 COPY apps/sandbox-node ./apps/sandbox-node
-# Public-proxy contract read by the cluster-mesh-memory cookie/proxy test;
-# the thin source layer otherwise carries no ui tree (cf. the e2e fixtures
-# negation in .dockerignore for files api unit tests import).
-COPY ui/nginx ./ui/nginx
 COPY --from=base /workspace/api /workspace/api
 COPY --from=base /workspace/packages /workspace/packages
 COPY --from=base /workspace/apps /workspace/apps
