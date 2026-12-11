@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -22,7 +22,9 @@ const KEY_ID = 'boundary-key';
 // from oauth-verify itself (remote JWKS), and pages' own jose use decodes
 // only the protected header alg.
 const pagesJosePath = createRequire(import.meta.url).resolve('jose');
-const oauthRequire = createRequire(new URL('../node_modules/@sentropic/oauth-verify/package.json', import.meta.url));
+// Resolve from oauth-verify's real location: Node loads symlinked workspace
+// packages by realpath, so its jose import starts from packages/oauth-verify.
+const oauthRequire = createRequire(realpathSync(new URL('../node_modules/@sentropic/oauth-verify/package.json', import.meta.url)));
 const oauthJosePath = oauthRequire.resolve('jose');
 const joseOauth = (await import(pathToFileURL(oauthJosePath).href)) as typeof import('jose');
 
