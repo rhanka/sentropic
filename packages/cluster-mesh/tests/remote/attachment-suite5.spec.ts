@@ -2,7 +2,7 @@
 // share catalogue or lane state. Ingestion resolves only the authorized
 // attachment (meshId, tenantId, enrolmentRef, nodeId); a same-sid collision
 // across tenants stays isolated; a tenant switch starts a fresh scope.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   buildTrunkCatalogueSnapshot,
   createTrunkCatalogueStaging as createTrunkCatalogueStagingRaw,
@@ -14,13 +14,14 @@ import {
   createTrunkCreditLane as createTrunkCreditLaneRaw,
   type TrunkCreditLaneOptions,
 } from '../../src/trunk/credit.js';
-import { createTrunkLink } from '../../src/trunk/link.js';
+import { createTrunkLinkOwner } from '../../src/trunk/link.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { createTrunkActivationGate, type TrunkActivationGate } from '../../src/trunk/state-sync.js';
 import {
   createTrunkTerminalChannels as createTrunkTerminalChannelsRaw,
   type TrunkTerminalChannelsOptions,
 } from '../../src/trunk/terminal.js';
+import { activateTrunkLink } from './link-testkit.js';
 
 // §7.2: the activation gate is mandatory on every trunk runtime surface;
 // these vectors exercise the post-activation runtime, so they run on an
@@ -71,6 +72,13 @@ const row = (sid: string, name: string): TrunkCatalogueSourceRow => ({
 
 const TENANT_A = { meshId: 'remote-prod', tenantId: 'tenant-a', enrolmentRef: 'er-a' } as const;
 const TENANT_B = { meshId: 'remote-prod', tenantId: 'tenant-b', enrolmentRef: 'er-b' } as const;
+
+// One owner per link under test, in the node role (§2.1).
+const openLink = (nodes: readonly string[] = ['node-1']) => createTrunkLinkOwner({
+  attachment: TENANT_A,
+  authorizedNodes: [...nodes],
+  role: 'node',
+});
 
 const feed = (
   staging: ReturnType<typeof createTrunkCatalogueStaging>,
@@ -308,89 +316,104 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
 });
 
 // N4/N5 root: one owner for link-wide state. The link owns the single
-// activation gate, the two per-direction `s` sequencers and the connection
+// activation predicate, the two per-direction `s` spaces and the connection
 // generation, so a generation transition resets shared state exactly once —
 // for every surface at once — and every operational entry consults the same
-// gate (§7.1, §7.5).
+// predicate (§7.1, §7.5).
 describe('RM-C trunk link owner', () => {
-  it('owns one activation gate and one sequencer per direction', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+  it('derives one activation predicate and one s space per direction', () => {
+    const link = openLink();
     expect(link.generation()).toBe(1);
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.activationGate().activate()).toBe(true);
+    activateTrunkLink(link, TENANT_A);
     expect(link.assertActive()).toEqual({ ok: true });
-    expect(link.sequencer('node-to-app')).toBe(link.sequencer('node-to-app'));
-    expect(link.sequencer('node-to-app')).not.toBe(link.sequencer('app-to-node'));
-    expect(link.sequencer('node-to-app').generation()).toBe(1);
+    // §1.2: capabilities, never a mutable gate; one `s` space per direction,
+    // shared by every capability of that direction.
+    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const sibling = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    expect(toApp.direction).toBe('node-to-app');
+    expect(toNode.direction).toBe('app-to-node');
+    expect(toApp.generation()).toBe(1);
+    expect(sibling.peek()).toBe(toApp.peek());
+    // §7.2: activation emitted state.applied on the first slot of this direction.
+    const start = toApp.peek();
+    expect(toApp.next()).toBe(start);
+    expect(sibling.next()).toBe(start + 1);
+    // The inbound space only ever moved by observation: hello, ready, the two
+    // image records and state.active consumed slots 0–4.
+    expect(toNode.peek()).toBe(5);
     expect(link.isNodeAuthorized('node-1')).toBe(true);
     expect(link.isNodeAuthorized('node-9')).toBe(false);
   });
 
-  it('resets the gate and both sequencers exactly once per generation transition', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
-    const gate = link.activationGate();
-    const resetSpy = vi.spyOn(gate, 'reset');
-    gate.activate();
-    const toApp = link.sequencer('node-to-app');
-    const toNode = link.sequencer('app-to-node');
-    expect(toApp.next()).toBe(0);
-    expect(toNode.next()).toBe(0);
-    const seen: number[] = [];
-    link.onTransition((generation: number) => seen.push(generation));
-    link.transition(2);
-    // One transition, one gate reset, whatever the number of bound surfaces.
-    expect(seen).toEqual([2]);
-    expect(resetSpy).toHaveBeenCalledTimes(1);
+  it('resets the activation predicate and both s spaces exactly once per generation transition', () => {
+    const link = openLink();
+    activateTrunkLink(link, TENANT_A);
+    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    const allocated = toApp.next();
+    // The activation records consumed slots 0–4; the next inbound slot is 5.
+    expect(toNode.observe(5)).toBe(true);
+    expect(link.snapshot().sequences).toEqual({
+      'node-to-app': allocated + 1,
+      'app-to-node': 6,
+    });
+    link.beginGeneration(2);
+    // One transition, one reset: the predicate closes and both spaces restart.
     expect(link.generation()).toBe(2);
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(toApp.peek()).toBe(0);
-    expect(toApp.generation()).toBe(2);
-    expect(toNode.peek()).toBe(0);
-    expect(toNode.generation()).toBe(2);
-    expect(() => link.transition(2)).toThrow(RangeError);
-    expect(() => link.transition(1)).toThrow(RangeError);
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 0, 'app-to-node': 0 });
+    // I1: the previous generation's capabilities are refusals, not handles.
+    expect(() => toApp.next()).toThrow(RangeError);
+    expect(toNode.observe(0)).toBe(false);
+    expect(() => link.beginGeneration(2)).toThrow(RangeError);
+    expect(() => link.beginGeneration(1)).toThrow(RangeError);
   });
 
   it('terminates the whole link on a protocol violation, for one generation only', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
-    link.activationGate().activate();
+    const link = openLink();
+    activateTrunkLink(link, TENANT_A);
     expect(link.assertActive()).toEqual({ ok: true });
     link.terminate('catalogue-cat-seq');
     expect(link.termination()).toEqual({ code: 'catalogue-cat-seq', preAdmission: false });
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    link.transition(2);
+    link.beginGeneration(2);
     expect(link.termination()).toBeNull();
   });
 
   it('requires the authenticated attachment, an authenticated node set and a forward generation', () => {
-    expect(() => createTrunkLink({ authorizedNodes: ['node-1'] } as never)).toThrow(TypeError);
-    expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: [] } as never)).toThrow(TypeError);
-    expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: [''] } as never)).toThrow(TypeError);
-    expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'], generation: 0 } as never))
-      .toThrow(RangeError);
+    expect(() => createTrunkLinkOwner({ authorizedNodes: ['node-1'], role: 'node' } as never)).toThrow(TypeError);
+    expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: [], role: 'node' } as never)).toThrow(TypeError);
+    expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: [''], role: 'node' } as never)).toThrow(TypeError);
+    // §2.1: the endpoint role decides the direction of every capability.
+    expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: ['node-1'] } as never)).toThrow(TypeError);
+    const link = createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: ['node-1'], role: 'node' });
+    expect(() => link.beginGeneration(0)).toThrow(RangeError);
+    expect(() => link.beginGeneration(1)).toThrow(RangeError);
   });
 
-  it('hands out one terminal registry per generation and drops its bindings on transition', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
-    link.activationGate().activate();
-    const registry = link.terminals();
-    expect(registry.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    expect(registry.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
+  it('hands out one terminal binding table per generation and drops its bindings on transition', () => {
+    const link = openLink();
+    activateTrunkLink(link, TENANT_A);
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
-    link.transition(2);
-    expect(registry.channel('s-1')).toBeNull();
-    const next = link.terminals();
-    expect(next).not.toBe(registry);
-    expect(link.activationGate().activate()).toBe(true);
-    expect(next.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }).ok).toBe(true);
-    expect(next.open({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-9' }))
+    link.beginGeneration(2);
+    expect(link.binding('s-1')).toBeNull();
+    activateTrunkLink(link, TENANT_A);
+    // I13: the previous generation's binding never comes back.
+    expect(link.binding('s-1')).toBeNull();
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
   });
 });
 
 // N1: terminal authorization is enforced at the operational dispatch
-// boundary, not only inside the registry — an unauthorized open or resume
-// never reaches the wire, and the bound channel decides the channel number.
+// boundary, not only inside the binding table — an unauthorized open or a
+// trunk re-open never reaches the wire, and the bound channel decides the
+// channel number.
 describe('RM-C terminal dispatch authorization', () => {
   const openedInput = {
     sid: 's-1',
@@ -405,61 +428,76 @@ describe('RM-C terminal dispatch authorization', () => {
     holderKind: 'none' as const,
     size: { cols: 80, rows: 24 },
   };
-  const resumeInput = {
+  // §7.5: a reconnect re-opens with `term.open`. §7.2 reserves `resume` for
+  // the browser→app hop, so no trunk owner exposes or emits one.
+  const reopenInput = {
     sid: 's-1',
     nodeId: 'node-1',
-    generation: 2,
-    incarnation: 3,
+    mode: 'observe' as const,
     afterSeq: 0,
     receivedSegBytes: 0,
-    epoch: null,
-    lastAckedInSeq: 0,
+    cols: 80,
+    rows: 24,
   };
 
-  it('refuses to dispatch term.opened and resume without an authorized channel binding', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
-    link.activationGate().activate();
-    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
-    expect(link.resumeTerminal(resumeInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+  it('refuses to dispatch term.opened and a trunk re-open without an authorized channel binding', () => {
+    const link = openLink();
+    activateTrunkLink(link, TENANT_A);
+    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    expect(link.openTerminal(toApp, openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    // §7.2/§7.5: the re-open travels app→node, so a node-side capability
+    // never emits it, bound or not.
+    expect(link.reopenTerminal(toNode, reopenInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    expect((link as unknown as Record<string, unknown>).resumeTerminal).toBeUndefined();
     // A foreign attachment and an unauthorized node never bind, so neither
     // can reach dispatch.
-    expect(link.terminals().open({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
+    expect(link.bindTerminal({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-cross-attachment' });
-    expect(link.terminals().open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
-    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
-    expect(link.resumeTerminal(resumeInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    expect(link.openTerminal(toApp, openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
   });
 
   it('dispatches only the bound channel and stamps the link sequence', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1', 'node-2'] });
-    link.activationGate().activate();
-    expect(link.terminals().open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    const opened = link.openTerminal(openedInput);
+    const link = openLink(['node-1', 'node-2']);
+    activateTrunkLink(link, TENANT_A);
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const opened = link.openTerminal(toApp, openedInput);
     if (!opened.ok) throw new Error('expected dispatch');
-    expect(opened.record).toMatchObject({ v: 1, t: 'term.opened', ch: 2, s: 0, sid: 's-1' });
+    // §7.1: the first slot of this direction already carried state.applied.
+    expect(opened.record).toMatchObject({ v: 1, t: 'term.opened', ch: 2, s: 1, sid: 's-1' });
     expect(opened.channel).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
-    expect(link.openTerminal({ ...openedInput, ch: 3 }))
+    expect(link.openTerminal(toApp, { ...openedInput, ch: 3 }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
-    expect(link.openTerminal({ ...openedInput, nodeId: 'node-2' }))
+    expect(link.openTerminal(toApp, { ...openedInput, nodeId: 'node-2' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
-    const resumed = link.resumeTerminal({ ...resumeInput, ch: 2 });
-    if (!resumed.ok) throw new Error('expected dispatch');
-    // §7.1: resume travels app→node, so it takes that direction's own `s`.
-    expect(resumed.record).toMatchObject({ v: 1, t: 'resume', ch: 2, s: 0, sid: 's-1' });
-    expect(link.openTerminal({ ...openedInput, sid: 's-9' }))
+    expect(link.openTerminal(toApp, { ...openedInput, sid: 's-9' }))
       .toEqual({ ok: false, code: 'terminal-unauthorized' });
   });
 
   it('closes every terminal dispatch when the link is not active', () => {
-    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
-    link.activationGate().activate();
-    expect(link.terminals().open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    link.activationGate().reset();
-    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.resumeTerminal(resumeInput)).toEqual({ ok: false, code: 'sync-state-invalid' });
-    link.activationGate().activate();
+    const link = openLink();
+    activateTrunkLink(link, TENANT_A);
+    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    // I1/I2: a fresh generation closes the predicate and drops the binding.
+    link.beginGeneration(2);
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.binding('s-1')).toBeNull();
+    expect(() => toApp.next()).toThrow(RangeError);
+    expect(link.openTerminal(link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }), openedInput))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    // §2.2: a terminated generation dispatches nothing either.
+    activateTrunkLink(link, TENANT_A);
+    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     link.terminate('catalogue-cat-seq');
-    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.openTerminal(link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }), openedInput))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.reopenTerminal(
+      link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' }),
+      reopenInput,
+    )).toEqual({ ok: false, code: 'terminal-unauthorized' });
   });
 });

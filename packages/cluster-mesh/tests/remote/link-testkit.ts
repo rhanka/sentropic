@@ -1,0 +1,86 @@
+// Shared fixture for the rebuilt trunk link owner (DESIGN-state-model.md
+// §2.1–§2.2): one clean §7.2 handshake and authority activation driven
+// through the single inbound dispatcher, so specs exercise the lifecycle
+// instead of hand-rolling records. Not a spec file: vitest collects
+// `*.spec.ts` only.
+import { expect } from 'vitest';
+import type { TrunkAttachmentScope } from '../../src/trunk/catalogue.js';
+import type { TrunkLinkOwner } from '../../src/trunk/link.js';
+import { buildTrunkReady } from '../../src/trunk/handshake.js';
+import { buildTrunkAuthorityImage } from '../../src/trunk/state-sync.js';
+
+export const TRUNK_TEST_NONCE = 'AAAAAAAAAAAAAAAAAAAAAA';
+export const TRUNK_TEST_SERVER_TIME = '2026-12-11T00:00:00.000Z';
+export const TRUNK_TEST_ATTACHMENT: TrunkAttachmentScope = Object.freeze({
+  meshId: 'remote-prod',
+  tenantId: 'sentropic',
+  enrolmentRef: 'er-1',
+});
+
+export const trunkTestHello = (
+  s: number,
+  attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT,
+): Record<string, unknown> => ({
+  v: 1,
+  t: 'hello',
+  ch: 0,
+  s,
+  nonce: TRUNK_TEST_NONCE,
+  meshId: attachment.meshId,
+  endpoint: 'wss://remote.example/trunk/v1',
+  tenantId: attachment.tenantId,
+  serverTime: TRUNK_TEST_SERVER_TIME,
+  protocolVersions: ['trunk/1'],
+});
+
+export const trunkTestReady = (s: number, linkGeneration = 1): Record<string, unknown> => {
+  const built = buildTrunkReady({
+    linkGeneration,
+    serverTime: TRUNK_TEST_SERVER_TIME,
+    bindNonce: TRUNK_TEST_NONCE,
+    syncGeneration: 1,
+    linkAuthExpiresAt: '2026-12-11T01:00:00.000Z',
+    refreshExpiresAt: '2026-12-12T00:00:00.000Z',
+    hardExpiresAt: '2027-03-11T00:00:00.000Z',
+    stepUpRequired: false,
+  }, s);
+  if (!built.ok) throw new Error(`expected ready to build: ${built.code}`);
+  return built.record;
+};
+
+export const trunkTestEmptyImage = (firstS: number) => {
+  const image = buildTrunkAuthorityImage({
+    syncGeneration: 1,
+    stateRevision: 1,
+    revocations: [],
+    grants: [],
+    firstS,
+  });
+  if (!image.ok) throw new Error(`expected image to build: ${image.code}`);
+  return image;
+};
+
+/** hello → ready → empty authority image → state.active, asserting ACTIVE. */
+export const activateTrunkLink = (
+  link: TrunkLinkOwner,
+  attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT,
+): void => {
+  const transport = link.transport();
+  expect(link.dispatchInbound(transport, trunkTestHello(0, attachment)).ok).toBe(true);
+  expect(link.dispatchInbound(transport, trunkTestReady(1, link.generation())).ok).toBe(true);
+  const image = trunkTestEmptyImage(2);
+  for (const record of image.records) {
+    expect(link.dispatchInbound(transport, record).ok).toBe(true);
+  }
+  const head = image.records[0];
+  expect(link.dispatchInbound(transport, {
+    v: 1,
+    t: 'state.active',
+    ch: 0,
+    s: 4,
+    syncGeneration: head?.syncGeneration,
+    stateRevision: head?.stateRevision,
+    imageSha256: image.imageSha256,
+  }).ok).toBe(true);
+  expect(link.phase()).toBe('ACTIVE');
+};
