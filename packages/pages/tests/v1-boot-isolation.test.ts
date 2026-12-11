@@ -5,7 +5,8 @@ import { test, type TestContext } from 'node:test';
 import pg from 'pg';
 import { createPagesServer } from '../server/app.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
-import { client, rawBase, sameOrigin, site } from './fixtures/v0/server-http.ts';
+import { startFakeIdp } from './fixtures/v0/oidc.ts';
+import { client, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-http.ts';
 
 const PAGE = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const LIST_XML = '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
@@ -164,3 +165,92 @@ test('healthy PAGES_ARTIFACTS=readonly boot dispatches v1 routes and never reach
   const { call, legacyCalls } = await healthyBoot(t, 'readonly');
   await probeHealthyBoot(call, legacyCalls);
 });
+
+// Authenticated dispatch through actual application construction (review fix
+// 5): the guards above probe an anonymous boot, so they prove the routing
+// table, not that a signed-in request reaches v1. These tests authenticate
+// against the fake IdP and drive v1 routes through the real createPagesServer
+// in both modes. The legacy S3 configuration is *omitted* instead of poisoned:
+// createS3ClientsFromEnv throws on any missing variable, so a healthy boot
+// without it is an observable lifecycle counter proving the legacy adapters
+// were never constructed; the control at the end proves that tripwire fires
+// when the legacy branch is the selected one.
+async function authenticatedBoot(t: TestContext, mode: 'on' | 'readonly') {
+  assert.ok(testDatabaseUrl);
+  const admin = new pg.Pool({ connectionString: testDatabaseUrl });
+  const name = 'pb2_' + randomUUID().replaceAll('-', '');
+  await admin.query(`CREATE DATABASE ${name}`);
+  const dbUrl = new URL('/' + name, testDatabaseUrl).href;
+  const pool = new pg.Pool({ connectionString: dbUrl });
+  const importEnv = await importEmptyPreprod(pool);
+  const idp = await startFakeIdp(t, site);
+  let legacyCalls = 0;
+  const s3Fetch = (async () => {
+    legacyCalls += 1;
+    throw new Error('legacy S3 tripwire');
+  }) as typeof fetch;
+  const server = createPagesServer({ env: {
+    PUBLIC_URL: site, PAGES_RAW_BASE: rawBase, OIDC_ISSUER: idp.issuer,
+    SESSION_ENCRYPTION_KEY: 'aa'.repeat(32), READER_TICKET_HMAC_KEY: 'ab'.repeat(32),
+    DATABASE_URL: dbUrl, ...importEnv,
+    PAGES_ARTIFACTS: mode,
+    PAGES_V1_S3_ENDPOINT: 'http://127.0.0.1:1', PAGES_V1_S3_REGION: 'bhs', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'test-writer-secret',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'test-reader-secret',
+  }, s3Fetch, log: () => undefined });
+  t.after(async () => {
+    await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+    await pool.end();
+    await admin.query(`DROP DATABASE ${name}`);
+    await admin.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const call = client(address.port);
+  const session = await signIn(call, (url) => idp.authorize(url, { claims: { sub: 'owner', email: 'owner@example.test' } }));
+  return { call, session, legacyCalls: () => legacyCalls };
+}
+
+async function probeAuthenticatedV1(t: TestContext, mode: 'on' | 'readonly') {
+  const { call, session, legacyCalls } = await authenticatedBoot(t, mode);
+  const headers = { Cookie: session };
+  const me = await call('/auth/me', { headers });
+  assert.deepEqual([me.status, JSON.parse(me.body).artifacts, JSON.parse(me.body).readOnly], [200, true, mode === 'readonly']);
+  // A 401 would mean the session never reached a handler; the codes below are
+  // emitted by the v1 ports themselves, so they prove the v1 dispatcher served
+  // the request. `/api/pages` is registered by the v1 block only, the empty
+  // import holds no page for the sharing and reader ports, and this boot has no
+  // S3_* configuration at all, so no legacy adapter can exist to answer instead.
+  const sharing = await call(`/api/artifacts_list_access?pageId=${PAGE}`, { headers });
+  assert.deepEqual([sharing.status, JSON.parse(sharing.body)], [404, { code: 'page_not_found' }]);
+  const owned = await call('/api/pages', { headers });
+  assert.deepEqual([owned.status, JSON.parse(owned.body)], [200, []]);
+  const gate = await call(`/reader-gate?pageId=${PAGE}`, { headers });
+  assert.deepEqual([gate.status, JSON.parse(gate.body)], [404, { code: 'not_found' }]);
+  assert.equal(legacyCalls(), 0, 'no legacy adapter may run for an authenticated v1 request');
+}
+
+test('authenticated PAGES_ARTIFACTS=on dispatch reaches v1 without constructing a legacy adapter', {
+  skip: !testDatabaseUrl && 'Run test-pages-db',
+}, async (t) => {
+  await probeAuthenticatedV1(t, 'on');
+});
+
+test('authenticated PAGES_ARTIFACTS=readonly dispatch reaches v1 without constructing a legacy adapter', {
+  skip: !testDatabaseUrl && 'Run test-pages-db',
+}, async (t) => {
+  await probeAuthenticatedV1(t, 'readonly');
+});
+
+test('control: the missing-S3 construction tripwire fires when the legacy branch is selected', () => {
+  // Same shape as authenticatedBoot without any S3_* variable: v1 boots, legacy
+  // cannot be constructed at all. That is only a proof if this control fails.
+  assert.throws(() => createPagesServer({ env: {
+    PUBLIC_URL: site, PAGES_RAW_BASE: rawBase, OIDC_ISSUER: 'https://auth.sent-tech.ca',
+    SESSION_ENCRYPTION_KEY: 'aa'.repeat(32), READER_TICKET_HMAC_KEY: 'ab'.repeat(32),
+    PAGES_ARTIFACTS: 'legacy',
+  }, s3Fetch: (async () => new Response(null)) as typeof fetch, log: () => undefined }), /Missing S3 configuration/);
+});
+
