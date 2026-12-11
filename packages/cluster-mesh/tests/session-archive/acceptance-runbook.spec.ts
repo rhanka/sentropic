@@ -11,7 +11,7 @@ import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
 import { SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import { planLegacyRegistration } from '../../src/session-archive/register.js';
 import { installNetworkDeny } from './offline-guard.js';
-import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
+import { RUNBOOK_ACCEPTANCE, RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
 
 const MISSING = [
   'remoteReceipt.versionId', 'remoteReceipt.etag',
@@ -32,8 +32,7 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-describe('runbook acceptance dry run', () => {
-  it('plans the four reported uploads with missing evidence kept unknown', async () => {
+describe('runbook acceptance dry run', () => {  it('plans the four reported uploads with missing evidence kept unknown', async () => {
     const report = await planLegacyRegistration({ manifest: runbookManifest() });
     expect(report.dryRun).toBe(true);
     expect(report.persisted).toBe(false);
@@ -49,6 +48,19 @@ describe('runbook acceptance dry run', () => {
       expect(archive.evidenceLevels).toEqual(['OPERATOR_REPORTED']);
     }
     expect(new Set(report.archives.map((archive) => archive.archiveId)).size).toBe(4);
+  });
+});
+
+describe('operational acceptance status (Lot 1)', () => {
+  it('stays unmet: no operational ledger and no retained archive hashed here', () => {
+    expect(RUNBOOK_ACCEPTANCE).toEqual({ operationalLedger: false, retainedArchivesHashed: false, status: 'UNMET' });
+    // The fixture never claims evidence the runbook does not carry: no local
+    // path to hash, no version id, operator-reported evidence only.
+    for (const archive of runbookManifest().entries) {
+      expect(archive.local.path).toBeNull();
+      expect(archive.remoteReceipt.versionId).toBeNull();
+      expect(archive.provenance.evidenceLevels).toEqual(['OPERATOR_REPORTED']);
+    }
   });
 });
 
