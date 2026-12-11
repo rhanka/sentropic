@@ -29,7 +29,7 @@ import { validateDreamingQueryInput } from '../../src/engram-memory/dreaming-que
 import {
   createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey,
   dreamingPassIdempotencyKey, DREAMING_LOCAL_QUIESCENCE_MS, isDreamingLocalQuiescent, type DreamingLlmPortV1,
-  type DreamingPassResultV1, type DreamingSynthesisAdapterV1,
+  type DreamingPassResultV1, type DreamingStageProposalV1, type DreamingSynthesisAdapterV1,
 } from '../../src/engram-memory/dreaming-local.js';
 
 const scope = { tenantId: 'tenant-dream', workspaceId: 'workspace-dream' };
@@ -238,20 +238,67 @@ describe('dreaming local store on SqliteKernel', () => {
     const kernel = openKernel(dir);
     try {
       const store = createDreamingLocalStore({ kernel, grant: grant() });
+      const proposal = (proposalId: string, overrides: Record<string, unknown> = {}): DreamingStageProposalV1 =>
+        ({ proposalId, ...extinctionInput, ...overrides });
       // A track-controlled record is created once, then frozen: even a
       // byte-identical rewrite is refused.
-      await store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'first' });
-      await expect(store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'first' }))
+      await store.stageProposal(proposal('p1', { trackControlled: true, body: 'first' }));
+      await expect(store.stageProposal(proposal('p1', { trackControlled: true, body: 'first' })))
         .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
-      await expect(store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'edited' }))
+      await expect(store.stageProposal(proposal('p1', { trackControlled: true, body: 'edited' })))
         .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
       expect((await store.readDreamingRecord('dreaming-proposal', 'p1'))?.['body']).toBe('first');
       // Incoming carries the flag: an ordinary incumbent is never promoted to
       // Track control by a dreaming amendment.
-      await store.putDreamingRecord('dreaming-proposal', 'p2', { proposalId: 'p2', body: 'plain' });
-      await expect(store.putDreamingRecord('dreaming-proposal', 'p2', { proposalId: 'p2', trackControlled: true, body: 'plain' }))
+      await store.stageProposal(proposal('p2', { body: 'plain' }));
+      await expect(store.stageProposal(proposal('p2', { trackControlled: true, body: 'plain' })))
         .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
       expect((await store.readDreamingRecord('dreaming-proposal', 'p2'))?.['trackControlled']).toBeUndefined();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('resolves a supersession target and refuses a Track-controlled incumbent', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant() });
+      const proposal = (proposalId: string, overrides: Record<string, unknown> = {}): DreamingStageProposalV1 =>
+        ({ proposalId, ...extinctionInput, ...overrides });
+      await store.stageProposal(proposal('s1'));
+      await store.stageProposal(proposal('s2', { supersedesProposalId: 's1' }));
+      const superseding = await store.readDreamingRecord('dreaming-proposal', 's2');
+      expect(superseding?.['supersedesProposalId']).toBe('s1');
+      // The resolution is durable: the incumbent content hash is recorded.
+      expect(superseding?.['supersedesDigest']).toMatch(/^sha256:[0-9a-f]{64}$/);
+      // A Track-controlled incumbent routes to a refusal, never a supersession.
+      await store.stageProposal(proposal('s3', { trackControlled: true }));
+      await expect(store.stageProposal(proposal('s4', { supersedesProposalId: 's3' })))
+        .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
+      // An unknown target is refused, never silently ignored.
+      await expect(store.stageProposal(proposal('s5', { supersedesProposalId: 'missing' })))
+        .rejects.toThrow(/supersession target does not exist/);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses a representation that does not match its registered family', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant() });
+      await expect(store.putDreamingRecord('dreaming-recall-boost', 'b1', { schema_version: 2, boost_row_id: 'b1' }))
+        .rejects.toThrow(/schema_version/);
+      await expect(store.putDreamingRecord('dreaming-recall-boost', 'b2', { boost_row_id: 'b2' }))
+        .rejects.toThrow(/schema_version/);
+      await expect(store.putDreamingRecord('dreaming-recall-boost', 'b3', boostRow('b3', { source_digest_sha256: 'nope' })))
+        .rejects.toThrow(/source_digest_sha256/);
+      await expect(store.putDreamingRecord('dreaming-recall-boost', 'b4', boostRow('b4', { projectedContextTrigger: 'late-sync-amendment' })))
+        .rejects.toThrow(/projectedContextTrigger/);
+      // cross-repository emits zero workspace boost rows.
+      await expect(store.putDreamingRecord('dreaming-recall-boost', 'b5', boostRow('b5', { source_trigger_kind: 'cross-repository' })))
+        .rejects.toThrow(/source_trigger_kind/);
+      // A shadow draft keeps its own family and requires its digest.
+      await expect(store.putDreamingRecord('dreaming-shadow-draft', 'd1', { schema_version: 1, draft_id: 'd1' }))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -269,6 +316,9 @@ describe('dreaming local store on SqliteKernel', () => {
       expect((await store.findRefusalExtinction(digest))?.extinctionMarkerDigest).toBe(digest);
       await expect(store.stageProposal({ proposalId: 'p2', ...extinctionInput }))
         .rejects.toMatchObject({ code: 'REFUSED_PROPOSAL_EXTINCT', status: 409 });
+      // The generic writer never bypasses the terminal guard (B2).
+      await expect(store.putDreamingRecord('dreaming-proposal', 'p4', { proposalId: 'p4', ...extinctionInput }))
+        .rejects.toThrow(/dedicated seam/);
       await store.stageProposal({ proposalId: 'p3', ...extinctionInput, sortedCitationDigests: [`sha256:${'b'.repeat(64)}`] });
       expect((await store.readDreamingRecord('dreaming-proposal', 'p3'))?.proposalId).toBe('p3');
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
