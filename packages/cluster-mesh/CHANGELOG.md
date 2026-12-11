@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.8
+
+- Joint Remote release: the RM-C `./trunk` protocol (0.30.6 row) and the
+  RM-E `./node-enrolment` authority (0.30.7 row) ship together at 0.30.8.
+  Trunk round-2 fixes: `catSeq` stamped on the catalogue channel only,
+  catalogue staging follows the per-direction link `s` across all
+  channels, builders and the credit lane require an explicit link `s`,
+  catalogue staging and the credit lane require the authenticated
+  attachment, the activation gate is wired into the catalogue, authority
+  and terminal surfaces, and `sx.input` is capped at record level.
+
 ## 0.30.7
 
 - RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
