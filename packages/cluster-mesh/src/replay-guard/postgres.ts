@@ -16,9 +16,10 @@ import {
   digestReplayIdentifier,
   evaluateReplayFreshness,
   isValidVerifiedReplayProof,
+  parseCanonicalReplayTimestampMs,
   replayExpiresAtMs,
 } from './freshness.js';
-import { REPLAY_LEDGER_DDL, REPLAY_LEDGER_TABLE } from './schema.js';
+import { REPLAY_CLOCK_TABLE, REPLAY_LEDGER_DDL, REPLAY_LEDGER_TABLE, REPLAY_POLICY_TABLE } from './schema.js';
 
 // Structural node-postgres surface, as in node-enrolment's PG adapter.
 export interface PgReplayQueryResult {
@@ -50,6 +51,16 @@ const toPgPlaceholders = (sql: string): string => {
   return sql.replace(/\?/g, () => `$${(index += 1)}`);
 };
 const quoteIdent = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
+class FreshnessRecheckError extends Error {
+  constructor(
+    readonly kind: 'expired' | 'invalid',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'FreshnessRecheckError';
+  }
+}
+
 interface TxMeta {
   readonly token: object;
   active: boolean;
@@ -79,6 +90,8 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
   }
   const { pool, schema } = options;
   const table = `${quoteIdent(schema)}.${quoteIdent(REPLAY_LEDGER_TABLE)}`;
+  const clockTable = `${quoteIdent(schema)}.${quoteIdent(REPLAY_CLOCK_TABLE)}`;
+  const policyTable = `${quoteIdent(schema)}.${quoteIdent(REPLAY_POLICY_TABLE)}`;
   const policies = new Map<string, ResolvedReplayPolicy>();
   const decisions = new Map<string, number>();
   const guardToken = {};
@@ -136,6 +149,30 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     const rows = await session.all('SELECT clock_timestamp() AS now');
     return parseDbNow(rows[0]?.now);
   };
+  const readHighWater = async (session: ReplaySqlSession): Promise<number | undefined> => {
+    const rows = await session.all(`SELECT high_water_at FROM ${clockTable} WHERE id = 1`);
+    if (rows.length === 0) return undefined;
+    return parseDbNow(rows[0]?.high_water_at);
+  };
+  /**
+   * Qualify the database clock against the persisted high-water mark.
+   * The singleton row is locked for the rest of the transaction: a clock
+   * reading behind the mark is a regression and refuses the operation.
+   */
+  const ensureClockQualified = async (session: ReplaySqlSession): Promise<number> => {
+    const nowMs = await dbNow(session);
+    const nowIso = new Date(nowMs).toISOString();
+    let rows = await session.all(`SELECT high_water_at FROM ${clockTable} WHERE id = 1 FOR UPDATE`);
+    if (rows.length === 0) {
+      await session.run(`INSERT INTO ${clockTable} (id, high_water_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING`, [nowIso]);
+      rows = await session.all(`SELECT high_water_at FROM ${clockTable} WHERE id = 1 FOR UPDATE`);
+    }
+    if (rows.length === 0) throw new ReplayGuardUnavailableError('database clock state unreadable');
+    const highWaterMs = parseDbNow(rows[0]?.high_water_at);
+    if (nowMs < highWaterMs) throw new ReplayGuardUnavailableError('database clock regression detected');
+    await session.run(`UPDATE ${clockTable} SET high_water_at = ? WHERE id = 1`, [nowIso]);
+    return nowMs;
+  };
   const withTransaction = async <T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
     let session: ReplaySqlSession | undefined;
@@ -174,8 +211,8 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     if (!policy || !isValidVerifiedReplayProof(proof, policy)) {
       return finish(session, { outcome: 'invalid', domain });
     }
-    const nowMs = await dbNow(session);
-    const signedAtMs = Date.parse(proof.signedAtIso);
+    const nowMs = await ensureClockQualified(session);
+    const signedAtMs = parseCanonicalReplayTimestampMs(proof.signedAtIso) ?? Number.NaN;
     const freshness = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
     if (freshness === 'expired') {
       return finish(session, { outcome: 'expired', domain });
@@ -246,7 +283,12 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       const started = performance.now();
       try {
         return await withTransaction((tx) => decide(tx, proof));
-      } catch {
+      } catch (error) {
+        if (error instanceof FreshnessRecheckError) {
+          const outcome = error.kind === 'expired' ? 'expired' : 'invalid';
+          record(domain, outcome);
+          return { outcome, domain };
+        }
         record(domain, 'unavailable');
         return { outcome: 'unavailable', domain };
       } finally {
@@ -263,6 +305,9 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
         return await decide(tx, proof);
       } catch (error) {
         if (error instanceof ReplayGuardUnavailableError) throw error;
+        if (error instanceof FreshnessRecheckError) {
+          throw new ReplayGuardUnavailableError('freshness revalidation failed after contention', { cause: error });
+        }
         throw new ReplayGuardUnavailableError('transactional replay consumption failed', { cause: error });
       } finally {
         recordDuration(performance.now() - started);
