@@ -1,22 +1,14 @@
-// Public enrolment wire contract (RM-E2 R21): types, JCS canonicalization,
-// Ed25519 signing helpers and payload builders shared by the authority and
-// workstation clients, exported at ./node-enrolment/wire so clients never
-// import authority internals. Payload shapes mirror the authority builders
-// exactly; the conformance vectors under tests/remote/conformance replay
-// both sides byte-for-byte.
+// Public enrolment wire contract (RM-E2 R21/R23): the canonical step-up
+// proof shared with `@sentropic/auth-hono/site-login`, request/outcome types
+// with strict runtime codecs, JCS canonicalization, Ed25519 signing helpers,
+// payload builders, route constants and approval URLs. Both sides replay the
+// versioned corpus under tests/remote/conformance, so a workstation client
+// never imports authority internals to speak the protocol.
 import type { KeyObject } from 'node:crypto';
-import { ownerHumanSessionRefusal, parseStepUpProof } from './authority.js';
-import type {
-  CeremonyInstanceRequest, CeremonyOpenInput, EnrolmentStatusInput, RefreshInput, StepUpProof,
-} from './authority.js';
-import { signEnrolmentPayload } from './signing.js';
+import { isBoundedClientMeta, signEnrolmentPayload } from './signing.js';
+import type { ClientMetaTuple, EnrolmentUsage } from './types.js';
 
 export { jcsCanonicalize } from '../sessions/relay-wire.js';
-export { ownerHumanSessionRefusal, parseStepUpProof };
-export type {
-  CeremonyInstanceRequest, CeremonyOpenInput, EnrolmentPrincipalKind, EnrolmentStatusInput,
-  EnrolmentStatusOutcome, RefreshInput, RefreshOutcome, StepUpProof,
-} from './authority.js';
 export {
   canonicalPublicKeyBase64, decodePublicKey, effectiveHardExpiresAt, isBoundedClientMeta,
   publicKeyObject, rawPublicKeyBase64, rawPublicKeyBytes, signEnrolmentPayload,
@@ -29,6 +21,177 @@ export {
 export type {
   ApprovalRecord, ClientMetaTuple, EnrolmentRecord, EnrolmentStatus, EnrolmentUsage,
 } from './types.js';
+
+/**
+ * The one canonical clause-12 step-up proof: the exact record
+ * `@sentropic/auth-hono/site-login` mints after verifying the fresh ID token
+ * (`site-login/types.ts`). `authTime` is epoch seconds, `expiresAt` epoch
+ * milliseconds. Assurance (`acr`/`amr`) is deliberately absent: it is verified
+ * server-side from the ID token and never travels in the client record.
+ */
+export interface StepUpProof {
+  readonly jti: string;
+  readonly purpose: string;
+  readonly targetId: string;
+  readonly siteSessionId: string;
+  readonly userId: string;
+  readonly client: string;
+  readonly tenantId: string;
+  readonly authTime: number;
+  readonly expiresAt: number;
+}
+
+const STEP_UP_PROOF_FIELDS = [
+  'jti', 'purpose', 'targetId', 'siteSessionId', 'userId',
+  'client', 'tenantId', 'authTime', 'expiresAt',
+] as const;
+
+/**
+ * Server-side assurance verified from the ID token by the trusted site-login
+ * adapter, returned alongside the proof at mint time. Never accepted from a
+ * browser body and never inferred from `sub`.
+ */
+export interface StepUpAssurance {
+  readonly acr: string;
+  readonly amr: readonly string[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isText = (value: unknown, max: number = 512): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= max;
+
+const isEpochSeconds = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0;
+
+const isEpochMillis = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0;
+
+const isIsoInstant = (value: unknown): value is string =>
+  typeof value === 'string'
+  && !Number.isNaN(Date.parse(value))
+  && new Date(Date.parse(value)).toISOString() === value;
+
+const isTextArray = (value: unknown, max: number): value is readonly string[] =>
+  Array.isArray(value) && value.every((entry) => isText(entry, 64)) && value.length <= max;
+
+const hasExactKeys = (record: Record<string, unknown>, fields: readonly string[]): boolean =>
+  Object.keys(record).length === fields.length && fields.every((field) => field in record);
+
+/**
+ * Strict shape gate for the canonical proof (review BLOCKER): exactly the nine
+ * typed fields, every string non-empty and bounded, `authTime` integer epoch
+ * seconds, `expiresAt` integer epoch milliseconds. Anything else — a string
+ * `amr`, a synthesized `acr`, a missing `jti`, an injected field — is refused
+ * before any field is trusted.
+ */
+export function parseStepUpProof(value: unknown): StepUpProof | null {
+  if (!isRecord(value) || !hasExactKeys(value, STEP_UP_PROOF_FIELDS)) {
+    return null;
+  }
+  for (const field of STEP_UP_PROOF_FIELDS) {
+    if (field === 'authTime' || field === 'expiresAt') {
+      continue;
+    }
+    if (!isText(value[field])) {
+      return null;
+    }
+  }
+  if (!isEpochSeconds(value.authTime) || !isEpochMillis(value.expiresAt)) {
+    return null;
+  }
+  return value as unknown as StepUpProof;
+}
+
+/**
+ * The one exact ACR wire value a fresh passkey step-up carries
+ * (`@sentropic/auth-hono/site-login` `PASSKEY_FRESH_ACR`). The bare word
+ * `passkey-fresh` is a prose nickname and is never a wire value.
+ */
+export const OWNER_STEP_UP_ACR = 'urn:sentropic:loa:passkey-fresh' as const;
+
+/** Step-up purpose for a ceremony approval proof (clause 12). */
+export const ENROL_APPROVE_PURPOSE = 'enrol-approve';
+
+/**
+ * Step-up purpose for a ceremony denial proof. The RP site-login purpose
+ * allowlist is extended with this value for the enrolment surface; the
+ * authority compares the purpose exactly.
+ */
+export const ENROL_DENY_PURPOSE = 'enrol-deny';
+
+/** Step-up purpose for a human revocation proof (record or instance). */
+export const ENROL_REVOKE_PURPOSE = 'enrol-revoke';
+
+/** Step-up purpose for an anomaly confirmation proof (clause 12/27). */
+export const ANOMALY_STEP_UP_PURPOSE = 'anomaly-step-up';
+
+/** The owner-act purposes a trusted site-login mint may issue. */
+export const OWNER_STEP_UP_PURPOSES: readonly string[] = [
+  ENROL_APPROVE_PURPOSE,
+  ENROL_DENY_PURPOSE,
+  ENROL_REVOKE_PURPOSE,
+  ANOMALY_STEP_UP_PURPOSE,
+];
+
+/** The AMR superset a fresh passkey step-up carries (`hwk`, `user`, `mfa`). */
+export const OWNER_STEP_UP_AMR: readonly string[] = ['hwk', 'user', 'mfa'];
+
+/** Approval proofs bind to exactly this ceremony reference. */
+export function enrolApproveTargetId(ceremonyRef: string): string {
+  return ceremonyRef;
+}
+
+/** Denial proofs bind to exactly the same ceremony reference. */
+export function enrolDenyTargetId(ceremonyRef: string): string {
+  return ceremonyRef;
+}
+
+/** Record revocation proofs bind to exactly this enrolment. */
+export function enrolRevokeTargetId(enrolmentRef: string): string {
+  return enrolmentRef;
+}
+
+/** Instance revocation proofs bind to the enrolment and the instance. */
+export function enrolRevokeInstanceTargetId(enrolmentRef: string, instanceId: string): string {
+  return `${enrolmentRef}:${instanceId}`;
+}
+
+/** Anomaly step-up proofs bind to the enrolment and its challenge id. */
+export function anomalyStepUpTargetId(enrolmentRef: string, stepUpChallengeId: string): string {
+  return `${enrolmentRef}:${stepUpChallengeId}`;
+}
+
+export interface CeremonyInstanceRequest {
+  readonly instanceId: string;
+  readonly instancePublicKey: string;
+  readonly sig: string;
+}
+
+export interface CeremonyOpenInput {
+  readonly meshId: string;
+  readonly endpoint: string;
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly nodeId: string;
+  readonly publicKey: string;
+  readonly deviceName: string;
+  readonly clientMeta: ClientMetaTuple;
+  readonly usages: readonly EnrolmentUsage[];
+  readonly workspaceScope: string;
+  readonly instances?: readonly CeremonyInstanceRequest[];
+  readonly sig: string;
+}
+
+export interface CeremonyOpenOutcome {
+  readonly ceremonyRef: string;
+  readonly code: string;
+  readonly pollNonce: string;
+  readonly expiresAt: string;
+  readonly fingerprint: string;
+  readonly approvalUrl?: string;
+}
 
 export interface CeremonyPollRequest {
   readonly ceremonyRef: string;
@@ -44,15 +207,6 @@ export interface CeremonyPollOutcome {
   readonly refreshExpiresAt?: string;
 }
 
-export interface CeremonyOpenOutcome {
-  readonly ceremonyRef: string;
-  readonly code: string;
-  readonly pollNonce: string;
-  readonly expiresAt: string;
-  readonly fingerprint: string;
-  readonly approvalUrl?: string;
-}
-
 export interface RefreshChallengeRequest {
   readonly meshId: string;
   readonly endpoint: string;
@@ -65,6 +219,50 @@ export interface RefreshChallengeOutcome {
   readonly refreshNonce: string;
   readonly serverTime: string;
   readonly expiresAt: string;
+}
+
+export interface RefreshInput {
+  readonly meshId: string;
+  readonly endpoint: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+  readonly nodeId: string;
+  readonly refreshNonce: string;
+  readonly clientMeta: ClientMetaTuple;
+  readonly clientTime: string;
+  readonly sig: string;
+}
+
+export interface RefreshOutcome {
+  readonly serverTime: string;
+  readonly lastRefreshedAt: string;
+  readonly refreshExpiresAt: string;
+  readonly hardExpiresAt: string;
+  readonly linkAuthExpiresAt: string;
+  readonly stepUpRequired: boolean;
+}
+
+export interface EnrolmentStatusInput {
+  readonly meshId: string;
+  readonly endpoint: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+  readonly nodeId: string;
+  readonly nonce: string;
+  readonly clientTime: string;
+  readonly sig: string;
+}
+
+export interface EnrolmentStatusOutcome {
+  readonly status: 'active' | 'revoked' | 'hard-expired' | 'unknown';
+  readonly serverTime: string;
+  readonly enrolmentRef?: string;
+  readonly revokedAt?: string;
+  readonly reason?: string;
+  readonly revokedBy?: string;
+  readonly hardExpiresAt?: string;
+  readonly refreshExpiresAt?: string;
+  readonly stepUpRequired?: boolean;
 }
 
 export function ceremonyOpenPayload(input: Omit<CeremonyOpenInput, 'sig'>): Record<string, unknown> {
@@ -139,21 +337,7 @@ export function enrolmentStatusPayload(
   };
 }
 
-/** Step-up purpose for a ceremony approval proof (clause 12). */
-export const ENROL_APPROVE_PURPOSE = 'enrol-approve';
-
-/** Step-up purpose for an anomaly confirmation proof (clause 12/27). */
-export const ANOMALY_STEP_UP_PURPOSE = 'anomaly-step-up';
-
-/** Approval proofs bind to exactly this ceremony reference. */
-export function enrolApproveTargetId(ceremonyRef: string): string {
-  return ceremonyRef;
-}
-
-/** Anomaly step-up proofs bind to the enrolment and its challenge id. */
-export function anomalyStepUpTargetId(enrolmentRef: string, stepUpChallengeId: string): string {
-  return `${enrolmentRef}:${stepUpChallengeId}`;
-}
+// -- signing helpers --------------------------------------------------------
 
 export function signCeremonyOpenRequest(
   core: Omit<CeremonyOpenInput, 'sig'>,
@@ -206,15 +390,66 @@ export const ENROLMENT_APPROVAL_PAGE_PATH = '/enrolment/approve';
 /** Approval URL template; only ceremonyRef is carried, never a secret. */
 export const ENROLMENT_APPROVAL_URL_TEMPLATE = '/enrolment/approve?ceremonyRef={ceremonyRef}';
 
+export const APPROVAL_URL_ERROR = 'approval-page-path-invalid';
+export const APPROVAL_ORIGIN_ERROR = 'approval-origin-invalid';
+
 /**
- * Builds the owner browser approval URL from the configured site origin.
- * The ceremony code is typed on the page, never placed in the URL.
+ * A configured approval page is a pathname only: leading slash, no authority,
+ * no query, no fragment, no backslash and no dot segment. A path that would
+ * smuggle `ceremonyRef` out of the query (for example `/enrol#fragment`) is
+ * refused before any URL is built.
+ */
+export function validateApprovalPagePath(pagePath: string): string {
+  if (
+    typeof pagePath !== 'string'
+    || !pagePath.startsWith('/')
+    || pagePath.startsWith('//')
+    || pagePath.includes('://')
+    || pagePath.includes('?')
+    || pagePath.includes('#')
+    || pagePath.includes('\\')
+    || pagePath.split('/').some((segment) => segment === '.' || segment === '..')
+  ) {
+    throw new Error(APPROVAL_URL_ERROR);
+  }
+  return pagePath;
+}
+
+/** The configured public origin must be a bare http(s) origin. */
+export function validatePublicOrigin(publicOrigin: string): URL {
+  let url: URL;
+  try {
+    url = new URL(publicOrigin);
+  } catch {
+    throw new Error(APPROVAL_ORIGIN_ERROR);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error(APPROVAL_ORIGIN_ERROR);
+  }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') {
+    throw new Error(APPROVAL_ORIGIN_ERROR);
+  }
+  return url;
+}
+
+/**
+ * Builds the owner browser approval URL from the configured site origin and a
+ * validated pathname. The ceremony code is typed on the page, never placed in
+ * the URL; exactly one `ceremonyRef` parameter exists after construction.
  */
 export function buildEnrolmentApprovalUrl(
   publicOrigin: string,
   ceremonyRef: string,
   pagePath: string = ENROLMENT_APPROVAL_PAGE_PATH,
 ): string {
-  const origin = publicOrigin.endsWith('/') ? publicOrigin.slice(0, -1) : publicOrigin;
-  return `${origin}${pagePath}?ceremonyRef=${encodeURIComponent(ceremonyRef)}`;
+  const origin = validatePublicOrigin(publicOrigin);
+  const path = validateApprovalPagePath(pagePath);
+  const url = new URL(path, origin);
+  if (url.origin !== origin.origin || url.pathname !== path) {
+    throw new Error(APPROVAL_URL_ERROR);
+  }
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('ceremonyRef', ceremonyRef);
+  return url.toString();
 }
