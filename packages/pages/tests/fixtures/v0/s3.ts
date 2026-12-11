@@ -14,6 +14,8 @@ export type FakeS3Request = {
   key: string;
   /** Access key id from the `Authorization: Credential=…` scope. */
   accessKey: string;
+  /** Immutable version requested by a versioned read, `null` for the latest object. */
+  versionId: string | null;
 };
 
 export class FakeS3Store implements SiteObjectStorePort {
@@ -125,7 +127,7 @@ export const createFakeS3Fetch = (
     const isList = method === 'GET' && url.searchParams.get('list-type') === '2';
     const op: FakeS3Op = isList ? 'LIST' : (method as FakeS3Op);
     const recordKey = isList ? (url.searchParams.get('prefix') ?? '') : key;
-    requests.push({ op, key: recordKey, accessKey: credential });
+    requests.push({ op, key: recordKey, accessKey: credential, versionId: url.searchParams.get('versionId') });
 
     if (isList) {
       const listed = await fake.list(recordKey);
