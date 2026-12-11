@@ -150,6 +150,13 @@ describe('RM-E review fixes: step-up proof shape (BLOCKER)', () => {
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
         proof: { ...minted, client: 'some-other-client' },
       })).toEqual({ ok: false, code: 'step-up-client-mismatch' });
+      // An independently valid copy that disagrees with the persisted minted
+      // row on a non-client field is refused as unregistered (review N11):
+      // equality is checked against the server record, not the copy itself.
+      expect(await fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
+        proof: { ...minted, expiresAt: minted.expiresAt + 60_000 },
+      })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
       const approved = await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: minted,
       });
