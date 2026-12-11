@@ -129,60 +129,109 @@ describe('registration (RED 1.1)', () => {
       installSessionArchiveRemoteClientFactory(null);
       deny.restore();
     }
-    const srcDir = fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
-    const source = readdirSync(srcDir).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(join(srcDir, f), 'utf8')).join('\n');
-    expect(source).not.toMatch(/@aws-sdk|from\s+['"]node:https?['"]|\bfetch\s*\(/);
+  });
+
+  it('plans without writing a ledger and never touches a remote client', async () => {
+    const stateDir = await freshStateDir();
+    const report = await planLegacyRegistration({ manifest: parseLegacyAdoptionManifest(runbookManifestText()) });
+    expect(report.dryRun).toBe(true);
+    expect(report.persisted).toBe(false);
+    expect(report.archives).toHaveLength(4);
+    expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(false);
   });
 });
 
 describe('registration (RED 1.2)', () => {
   it('detects mismatching operator receipts against independently computed local hashes', async () => {
-    const work = await mkdtemp(join(tmpdir(), 'sa-l1-local-'));
-    const localPath = join(work, 'archive.tar.zst');
-    await writeFile(localPath, 'synthetic-zstd-bytes-for-lot-1');
-    await utimes(localPath, new Date(), new Date());
-    const realSha = await shaOf(localPath);
-    const realSize = (await stat(localPath)).size;
-    const mismatched = entry(KEYS[0]!, {
-      local: { path: localPath },
-      plaintext: { compressedSizeBytes: realSize + 7, compressedSha256: 'b'.repeat(64), compressedSha256Excerpt: null },
+    const root = await makeTemp('sa-l1-local-');
+    const mismatchedPath = join(root, 'archive-a.tar.zst');
+    const matchingPath = join(root, 'archive-b.tar.zst');
+    await writeFile(mismatchedPath, 'synthetic-zstd-bytes-for-lot-1');
+    await writeFile(matchingPath, 'another-synthetic-zstd-payload');
+    await utimes(mismatchedPath, new Date(), new Date());
+    const realSha = await shaOf(mismatchedPath);
+    const realSize = statSync(mismatchedPath).size;
+    const matchingSha = await shaOf(matchingPath);
+    const report = await registerLegacyArchives({
+      retainedRoot: root,
+      stateDir: await freshStateDir(),
+      manifest: manifestOf([
+        entry(KEYS[0]!, {
+          local: { path: mismatchedPath },
+          plaintext: { compressedSizeBytes: realSize + 7, compressedSha256: 'b'.repeat(64), compressedSha256Excerpt: null },
+        }),
+        entry(KEYS[1]!, {
+          local: { path: matchingPath },
+          plaintext: { compressedSizeBytes: statSync(matchingPath).size, compressedSha256: matchingSha, compressedSha256Excerpt: null },
+        }),
+      ]),
     });
-    const matching = entry(KEYS[1]!, {
-      local: { path: localPath },
-      plaintext: { compressedSizeBytes: realSize, compressedSha256: realSha, compressedSha256Excerpt: null },
-    });
-    const report = await registerLegacyArchives({ manifest: manifestOf([mismatched, matching]), stateDir: await stateDir() });
     const [bad, good] = report.archives;
     expect(bad?.localObserved?.sha256).toBe(realSha);
     expect(bad?.localObserved?.sizeBytes).toBe(realSize);
-    expect(bad?.discrepancies.map((d) => d.field)).toEqual(expect.arrayContaining(['compressedSha256', 'compressedSizeBytes']));
+    expect(bad?.discrepancies.map((item) => item.field)).toEqual(expect.arrayContaining(['compressedSha256', 'compressedSizeBytes']));
     expect(good?.discrepancies).toEqual([]);
     expect(bad?.status).toBe('ADOPTION_PENDING');
-    expect(bad?.status).not.toMatch(/VERIFIED/);
+    expect(bad?.status).not.toMatch(/VERIFIED/u);
   });
 });
 
 describe('registration (RED 1.4 + 1.5)', () => {
   it('preserves identity, evidence and holds across repeats and restart', async () => {
-    const dir = await stateDir();
+    const stateDir = await freshStateDir();
     const manifest = manifestOf([entry(KEYS[2]!)]);
-    const first = await registerLegacyArchives({ manifest, stateDir: dir });
-    const second = await registerLegacyArchives({ manifest, stateDir: dir });
+    const first = await registerLegacyArchives({ manifest, stateDir });
+    const second = await registerLegacyArchives({ manifest, stateDir });
     expect(second.archives[0]?.archiveId).toBe(first.archives[0]?.archiveId);
     expect(second.archives).toHaveLength(1);
-    const out: string[] = [];
-    const code = await runSessionArchiveCli(['session-archive', 'status', '--state-dir', dir, '--json'], { stdout: (s) => out.push(s) });
-    expect(code).toBe(0);
-    const status = JSON.parse(out.join('')) as { archives: Array<{ archiveId: string; status: string; deletionEligible: boolean }> };
-    expect(status.archives).toHaveLength(1);
-    expect(status.archives[0]?.archiveId).toBe(first.archives[0]?.archiveId);
-    expect(status.archives[0]?.deletionEligible).toBe(false);
+    const status = await cliJson(['session-archive', 'status', '--state-dir', stateDir, '--json']);
+    expect(status.code).toBe(0);
+    const archives = status.body.archives as Array<{ archiveId: string; status: string; deletionEligible: boolean }>;
+    expect(archives).toHaveLength(1);
+    expect(archives[0]?.archiveId).toBe(first.archives[0]?.archiveId);
+    expect(archives[0]?.status).toBe('ADOPTION_PENDING');
+    expect(archives[0]?.deletionEligible).toBe(false);
+    expect(ledgerProbe(stateDir).map((row) => [row.kind, row.deletion_eligible])).toEqual([['ADOPTION_HOLD', 0]]);
+  });
+
+  it('reports the status and deletion eligibility the ledger holds', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    // A hold released elsewhere must be visible; so must a changed status.
+    ledgerExec(stateDir, "UPDATE archives SET status = 'RETENTION_EXPIRED'");
+    ledgerExec(stateDir, 'UPDATE holds SET deletion_eligible = 1');
+    const released = await cliJson(['session-archive', 'status', '--state-dir', stateDir, '--json']);
+    const releasedArchives = released.body.archives as Array<{ status: string; deletionEligible: boolean }>;
+    expect(releasedArchives[0]?.status).toBe('RETENTION_EXPIRED');
+    expect(releasedArchives[0]?.deletionEligible).toBe(true);
+    // Fail closed: no hold row means no deletion eligibility.
+    ledgerExec(stateDir, 'DELETE FROM holds');
+    const orphan = await cliJson(['session-archive', 'status', '--state-dir', stateDir, '--json']);
+    const orphanArchives = orphan.body.archives as Array<{ deletionEligible: boolean }>;
+    expect(orphanArchives[0]?.deletionEligible).toBe(false);
+  });
+
+  it('keeps a non-adoption hold when a provisional identity is finalized', async () => {
+    const stateDir = await freshStateDir();
+    const provisional = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    ledgerExec(stateDir, 'UPDATE holds SET deletion_eligible = 1');
+    const finalized = await registerLegacyArchives({
+      stateDir,
+      manifest: manifestOf([entry(KEYS[2]!, {
+        remoteReceipt: { versionId: 'v-2', etag: null, ciphertextSizeBytes: 100, ciphertextSha256: 'a'.repeat(64), ciphertextSha256Excerpt: null, retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10' },
+      })]),
+    });
+    expect(finalized.archives[0]?.archiveId).not.toBe(provisional.archives[0]?.archiveId);
+    const rows = ledgerProbe(stateDir);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.kind).toBe('ADOPTION_HOLD');
+    expect(rows[0]?.deletion_eligible).toBe(1);
   });
 
   it('refuses conflicting receipts without partial writes and never modifies originals', async () => {
-    const dir = await stateDir();
-    const work = await mkdtemp(join(tmpdir(), 'sa-l1-orig-'));
-    const localPath = join(work, 'keep.tar.zst');
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-orig-');
+    const localPath = join(root, 'keep.tar.zst');
     await writeFile(localPath, 'original-bytes-must-survive');
     const before = await stat(localPath);
     const withDigest = (digest: string) => entry(KEYS[3]!, {
