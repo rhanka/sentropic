@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import type { PageSummary } from '../../core/src/ports/pages.ts';
 import type {
   PageMetadata,
+  ReleaseFileStream,
   ReleaseReaderPort,
   SiteActor,
   SiteObjectStorePort,
@@ -349,6 +350,7 @@ const signedFetch = async <T = undefined>(
   body: Uint8Array | null,
   contentType: string | null,
   read?: (res: Response) => Promise<T>,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ res: Response; value: T | undefined }> => {
   const baseUrl = keyUrl(config, key);
   const { attempts, sleep } = config.retry;
@@ -362,6 +364,7 @@ const signedFetch = async <T = undefined>(
       accessKey: config.accessKey,
       secretKey: config.secretKey,
       payload: body,
+      headers: extraHeaders,
       amzDate: formatAmzDate(config.now()),
     });
     const hasMoreAttempts = attempt + 1 < attempts;
@@ -390,8 +393,44 @@ const signedFetch = async <T = undefined>(
   throw new Error('Unreachable S3 retry loop.');
 };
 
+/** Streams the response body through SHA-256: a stored object is never buffered to verify it. */
+const digestOfResponse = async (res: Response): Promise<string> => {
+  const hash = createHash('sha256');
+  const reader = res.body?.getReader();
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      hash.update(value);
+    }
+  }
+  return `sha256:${hash.digest('hex')}`;
+};
+
+const STREAM_CHUNK_BYTES = 64 * 1024;
+
+/** Re-slices one object body into bounded chunks, one read in flight, cancel on early exit. */
+async function* splitBody(body: ReadableStream<Uint8Array> | null): AsyncGenerator<Uint8Array> {
+  if (!body) return;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      for (let offset = 0; offset < value.byteLength; offset += STREAM_CHUNK_BYTES) {
+        yield value.subarray(offset, Math.min(offset + STREAM_CHUNK_BYTES, value.byteLength));
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+export type PinnedSiteStore = SiteObjectStorePort & { putPinned: NonNullable<SiteObjectStorePort['putPinned']> };
+export type PinnedReleaseReader = ReleaseReaderPort & { openFile: NonNullable<ReleaseReaderPort['openFile']> };
+
 /** Writer-backed object store: `GET/HEAD/PUT/DELETE` plus prefix-scoped `LIST`. */
-export function createSiteStore(raw: S3StoreConfig): SiteObjectStorePort {
+export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
   const config = checkStoreConfig(raw);
   const scoped = (prefix: string): string => {
     if (!prefix) throw new Error('S3 list needs a nonempty prefix.');
@@ -426,6 +465,20 @@ export function createSiteStore(raw: S3StoreConfig): SiteObjectStorePort {
     async put(key: string, object: StoredObject): Promise<void> {
       const { res } = await signedFetch(config, 'PUT', key, undefined, object.bytes, object.contentType);
       if (!res.ok) await s3Error('PUT', key, res);
+    },
+    async putPinned(key: string, object: StoredObject): Promise<{ versionId: string; sha256: string; byteLength: number }> {
+      const { res } = await signedFetch(config, 'PUT', key, undefined, object.bytes, object.contentType);
+      if (!res.ok) await s3Error('PUT', key, res);
+      const versionId = res.headers.get('x-amz-version-id');
+      if (!versionId) throw new Error(`S3 PUT ${key}: bucket versioning is required for pinned publications.`);
+      const expected = `sha256:${sha256Hex(object.bytes)}`;
+      // Read the captured version back: the publication is only pinned once the stored bytes match.
+      const readBack = await signedFetch(config, 'GET', key, [['versionId', versionId]], null, null, digestOfResponse);
+      if (!readBack.res.ok) await s3Error('GET', key, readBack.res);
+      if (readBack.value !== expected) {
+        throw new Error(`S3 PUT ${key}: stored digest ${readBack.value} != ${expected} for version ${versionId}.`);
+      }
+      return { versionId, sha256: expected, byteLength: object.bytes.byteLength };
     },
     async delete(key: string): Promise<void> {
       const { res } = await signedFetch(config, 'DELETE', key, undefined, null, null);
@@ -472,8 +525,9 @@ export function createSiteStore(raw: S3StoreConfig): SiteObjectStorePort {
  * tier `<prefix>/pages/{page}/releases/{release}/files/…`, signed with the
  * reader key.
  */
-export function createReleaseReader(raw: S3StoreConfig): ReleaseReaderPort {
+export function createReleaseReader(raw: S3StoreConfig): PinnedReleaseReader {
   const writer = createSiteStore(raw);
+  const config = checkStoreConfig(raw);
   const prefix = normalizePrefix(raw.prefix);
   if (!prefix) throw new Error('S3 tier prefix is required.');
   return {
@@ -482,6 +536,31 @@ export function createReleaseReader(raw: S3StoreConfig): ReleaseReaderPort {
       assertSafeId('release id', releaseId);
       assertSafeRelPath(path);
       return writer.get(releaseFileKey(prefix, pageId, releaseId, path));
+    },
+    async openFile(pageId: string, releaseId: string, path: string, input: { versionId: string;
+      range?: { start: number; endInclusive: number } }): Promise<ReleaseFileStream | null> {
+      assertSafeId('page id', pageId);
+      assertSafeId('release id', releaseId);
+      assertSafeRelPath(path);
+      if (!input.versionId) throw new Error('S3 release read: a pinned version identity is required.');
+      const key = releaseFileKey(prefix, pageId, releaseId, path);
+      const { range } = input;
+      const { res } = await signedFetch(config, 'GET', key, [['versionId', input.versionId]], null, null, undefined,
+        range ? { range: `bytes=${range.start}-${range.endInclusive}` } : undefined);
+      if (res.status === 404) {
+        throw codedError('pinned_version_missing', `S3 GET ${key}: pinned version ${input.versionId} is missing.`);
+      }
+      if (!res.ok) await s3Error('GET', key, res);
+      // The total length comes from the range response; a ranged body alone only says how much it sent.
+      const total = Number(/\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1] ??
+        res.headers.get('content-length'));
+      if (!Number.isSafeInteger(total) || total < 0) throw new Error(`S3 GET ${key}: bad pinned size.`);
+      return {
+        contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+        size: total,
+        versionId: input.versionId,
+        stream: splitBody(res.body),
+      };
     },
   };
 }
@@ -650,17 +729,29 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
             throw codedError('page_limit', `This account can publish up to ${maxPages} pages.`);
           }
         }
-        const settled = await Promise.allSettled(files.map((file, i) => store.put(keys[i], {
-          contentType: file.mime || 'application/octet-stream',
-          bytes: file.bytes,
-        })));
+        const pinned = store.putPinned?.bind(store);
+        const settled = await Promise.allSettled(files.map((file, i) => pinned
+          ? pinned(keys[i], { contentType: file.mime || 'application/octet-stream', bytes: file.bytes })
+          : store.put(keys[i], { contentType: file.mime || 'application/octet-stream', bytes: file.bytes })
+            .then(() => null)));
         const failed = settled.find((result) => result.status === 'rejected');
         if (failed) {
           const uploaded = keys.filter((_, i) => settled[i].status === 'fulfilled');
           await Promise.allSettled(uploaded.map((key) => store.delete(key)));
           throw (failed as PromiseRejectedResult).reason;
         }
-        await jsonPut(pageMetaKey(prefix, page.id), page);
+        // Each file carries its immutable identity, so readers pin the exact published bytes.
+        const pins = new Map<string, { sha256: string; versionId: string }>();
+        settled.forEach((result, i) => {
+          if (result.status === 'fulfilled' && result.value) pins.set(files[i].path, result.value);
+        });
+        await jsonPut(pageMetaKey(prefix, page.id), pins.size === 0 ? page : {
+          ...page,
+          files: page.files.map((asset) => {
+            const pin = pins.get(asset.path);
+            return pin ? { ...asset, sha256: pin.sha256, versionId: pin.versionId } : asset;
+          }),
+        });
         const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt };
         await jsonPut(indexKey, summary);
       }));
