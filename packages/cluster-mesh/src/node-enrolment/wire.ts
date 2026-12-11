@@ -337,6 +337,250 @@ export function enrolmentStatusPayload(
   };
 }
 
+// -- runtime codecs ---------------------------------------------------------
+// Every exported wire type has a decoder: a client parses what it receives and
+// the authority parses what it accepts, so a malformed or extended body can
+// never slip through a structural cast.
+
+const parseCeremonyInstanceRequest = (value: unknown): CeremonyInstanceRequest | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { instanceId, instancePublicKey, sig } = value;
+  if (!isText(instanceId, 128) || !isText(instancePublicKey, 256) || !isText(sig, 256)) {
+    return null;
+  }
+  return { instanceId, instancePublicKey, sig };
+};
+
+export function parseCeremonyOpenRequest(value: unknown): CeremonyOpenInput | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const {
+    meshId, endpoint, tenantId, userId, nodeId, publicKey, deviceName,
+    clientMeta, usages, workspaceScope, instances, sig,
+  } = value;
+  if (!isText(meshId, 128) || !isText(endpoint, 512) || !isText(tenantId, 128)
+    || !isText(userId, 128) || !isText(nodeId, 128) || !isText(publicKey, 256)
+    || !isText(deviceName, 128) || !isText(sig, 256) || !isText(workspaceScope, 128)) {
+    return null;
+  }
+  if (!isBoundedClientMeta(clientMeta)) {
+    return null;
+  }
+  if (!Array.isArray(usages) || usages.length === 0 || usages.length > 8
+    || !usages.every((usage) => typeof usage === 'string' && usage.length > 0)) {
+    return null;
+  }
+  let parsedInstances: CeremonyInstanceRequest[] | undefined;
+  if (instances !== undefined) {
+    if (!Array.isArray(instances)) {
+      return null;
+    }
+    const parsed = instances.map(parseCeremonyInstanceRequest);
+    if (parsed.some((entry) => entry === null)) {
+      return null;
+    }
+    parsedInstances = parsed as CeremonyInstanceRequest[];
+  }
+  const input: CeremonyOpenInput = {
+    meshId,
+    endpoint,
+    tenantId,
+    userId,
+    nodeId,
+    publicKey,
+    deviceName,
+    clientMeta,
+    usages: usages as readonly EnrolmentUsage[],
+    workspaceScope,
+    sig,
+    ...(parsedInstances === undefined ? {} : { instances: parsedInstances }),
+  };
+  return input;
+}
+
+export function parseCeremonyOpenOutcome(value: unknown): CeremonyOpenOutcome | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { ceremonyRef, code, pollNonce, expiresAt, fingerprint, approvalUrl } = value;
+  if (!isText(ceremonyRef, 128) || !isText(code, 128) || !isText(pollNonce, 128)
+    || !isIsoInstant(expiresAt) || !isText(fingerprint, 128)) {
+    return null;
+  }
+  if (approvalUrl !== undefined && !isText(approvalUrl, 2048)) {
+    return null;
+  }
+  return {
+    ceremonyRef, code, pollNonce, expiresAt, fingerprint,
+    ...(approvalUrl === undefined ? {} : { approvalUrl }),
+  };
+}
+
+export function parseCeremonyPollRequest(value: unknown): CeremonyPollRequest | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { ceremonyRef, pollNonce, sig } = value;
+  if (!isText(ceremonyRef, 128) || !isText(pollNonce, 128) || !isText(sig, 256)) {
+    return null;
+  }
+  return { ceremonyRef, pollNonce, sig };
+}
+
+const CEREMONY_POLL_STATUSES = ['unknown', 'pending', 'enrolled', 'denied', 'expired'] as const;
+
+export function parseCeremonyPollOutcome(value: unknown): CeremonyPollOutcome | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { status, pollNonce, enrolmentRef, hardExpiresAt, refreshExpiresAt } = value;
+  if (typeof status !== 'string'
+    || !CEREMONY_POLL_STATUSES.includes(status as (typeof CEREMONY_POLL_STATUSES)[number])) {
+    return null;
+  }
+  for (const field of [pollNonce, enrolmentRef]) {
+    if (field !== undefined && !isText(field, 128)) {
+      return null;
+    }
+  }
+  for (const field of [hardExpiresAt, refreshExpiresAt]) {
+    if (field !== undefined && !isIsoInstant(field)) {
+      return null;
+    }
+  }
+  return {
+    status: status as CeremonyPollOutcome['status'],
+    ...(pollNonce === undefined ? {} : { pollNonce: pollNonce as string }),
+    ...(enrolmentRef === undefined ? {} : { enrolmentRef: enrolmentRef as string }),
+    ...(hardExpiresAt === undefined ? {} : { hardExpiresAt: hardExpiresAt as string }),
+    ...(refreshExpiresAt === undefined ? {} : { refreshExpiresAt: refreshExpiresAt as string }),
+  };
+}
+
+export function parseRefreshChallengeRequest(value: unknown): RefreshChallengeRequest | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { meshId, endpoint, tenantId, enrolmentRef, nodeId } = value;
+  if (!isText(meshId, 128) || !isText(endpoint, 512) || !isText(tenantId, 128)
+    || !isText(enrolmentRef, 128) || !isText(nodeId, 128)) {
+    return null;
+  }
+  return { meshId, endpoint, tenantId, enrolmentRef, nodeId };
+}
+
+export function parseRefreshChallengeOutcome(value: unknown): RefreshChallengeOutcome | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { refreshNonce, serverTime, expiresAt } = value;
+  if (!isText(refreshNonce, 256) || !isIsoInstant(serverTime) || !isIsoInstant(expiresAt)) {
+    return null;
+  }
+  return { refreshNonce, serverTime, expiresAt };
+}
+
+export function parseRefreshRequest(value: unknown): RefreshInput | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const {
+    meshId, endpoint, tenantId, enrolmentRef, nodeId,
+    refreshNonce, clientMeta, clientTime, sig,
+  } = value;
+  if (!isText(meshId, 128) || !isText(endpoint, 512) || !isText(tenantId, 128)
+    || !isText(enrolmentRef, 128) || !isText(nodeId, 128) || !isText(refreshNonce, 256)
+    || !isIsoInstant(clientTime) || !isText(sig, 256) || !isBoundedClientMeta(clientMeta)) {
+    return null;
+  }
+  return {
+    meshId, endpoint, tenantId, enrolmentRef, nodeId,
+    refreshNonce, clientMeta, clientTime, sig,
+  };
+}
+
+export function parseRefreshOutcome(value: unknown): RefreshOutcome | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const {
+    serverTime, lastRefreshedAt, refreshExpiresAt, hardExpiresAt, linkAuthExpiresAt, stepUpRequired,
+  } = value;
+  for (const field of [serverTime, lastRefreshedAt, refreshExpiresAt, hardExpiresAt, linkAuthExpiresAt]) {
+    if (!isIsoInstant(field)) {
+      return null;
+    }
+  }
+  if (typeof stepUpRequired !== 'boolean') {
+    return null;
+  }
+  return {
+    serverTime: serverTime as string,
+    lastRefreshedAt: lastRefreshedAt as string,
+    refreshExpiresAt: refreshExpiresAt as string,
+    hardExpiresAt: hardExpiresAt as string,
+    linkAuthExpiresAt: linkAuthExpiresAt as string,
+    stepUpRequired,
+  };
+}
+
+export function parseEnrolmentStatusRequest(value: unknown): EnrolmentStatusInput | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { meshId, endpoint, tenantId, enrolmentRef, nodeId, nonce, clientTime, sig } = value;
+  if (!isText(meshId, 128) || !isText(endpoint, 512) || !isText(tenantId, 128)
+    || !isText(enrolmentRef, 128) || !isText(nodeId, 128) || !isText(nonce, 256)
+    || !isIsoInstant(clientTime) || !isText(sig, 256)) {
+    return null;
+  }
+  return { meshId, endpoint, tenantId, enrolmentRef, nodeId, nonce, clientTime, sig };
+}
+
+const STATUS_OUTCOME_STATES = ['active', 'revoked', 'hard-expired', 'unknown'] as const;
+
+export function parseEnrolmentStatusOutcome(value: unknown): EnrolmentStatusOutcome | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const {
+    status, serverTime, enrolmentRef, revokedAt, reason, revokedBy,
+    hardExpiresAt, refreshExpiresAt, stepUpRequired,
+  } = value;
+  if (typeof status !== 'string'
+    || !STATUS_OUTCOME_STATES.includes(status as (typeof STATUS_OUTCOME_STATES)[number])
+    || !isIsoInstant(serverTime)) {
+    return null;
+  }
+  for (const field of [enrolmentRef, reason, revokedBy]) {
+    if (field !== undefined && !isText(field, 128)) {
+      return null;
+    }
+  }
+  for (const field of [revokedAt, hardExpiresAt, refreshExpiresAt]) {
+    if (field !== undefined && !isIsoInstant(field)) {
+      return null;
+    }
+  }
+  if (stepUpRequired !== undefined && typeof stepUpRequired !== 'boolean') {
+    return null;
+  }
+  return {
+    status: status as EnrolmentStatusOutcome['status'],
+    serverTime,
+    ...(enrolmentRef === undefined ? {} : { enrolmentRef: enrolmentRef as string }),
+    ...(revokedAt === undefined ? {} : { revokedAt: revokedAt as string }),
+    ...(reason === undefined ? {} : { reason: reason as string }),
+    ...(revokedBy === undefined ? {} : { revokedBy: revokedBy as string }),
+    ...(hardExpiresAt === undefined ? {} : { hardExpiresAt: hardExpiresAt as string }),
+    ...(refreshExpiresAt === undefined ? {} : { refreshExpiresAt: refreshExpiresAt as string }),
+    ...(stepUpRequired === undefined ? {} : { stepUpRequired: stepUpRequired as boolean }),
+  };
+}
+
 // -- signing helpers --------------------------------------------------------
 
 export function signCeremonyOpenRequest(
