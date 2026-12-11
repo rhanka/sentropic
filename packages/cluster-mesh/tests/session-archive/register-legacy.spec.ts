@@ -663,3 +663,50 @@ describe('ledger durability and schema (MINOR 17, N7)', () => {
     expect(statSync(keyPath).mode & 0o777).toBe(0o600);
   });
 });
+
+describe('gate policy (BLOCKER 3)', () => {
+  it('raises no timeout override in this suite or its vitest config', () => {
+    const root = fileURLToPath(new URL('.', import.meta.url));
+    const override = new RegExp([
+      ['test', 'Timeout'].join(''),
+      ['hook', 'Timeout'].join(''),
+      ['timeout', ':'].join(''),
+    ].join('|'), 'u');
+    const sources = readdirSync(root).filter((file) => file.endsWith('.ts')).map((file) => readFileSync(join(root, file), 'utf8'));
+    sources.push(readFileSync(new URL('../../vitest.config.ts', import.meta.url), 'utf8'));
+    expect(sources.filter((source) => override.test(source))).toEqual([]);
+  });
+});
+
+describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
+  // A typed manifest is not validated by the type system: these are the values
+  // a caller can hand the exported functions.
+  const typed = (entries: unknown[]): LegacyAdoptionManifest => ({
+    schema: 'legacy-adoption-v1',
+    namespace: { namespaceId: 'ns-typed', bucket: 'sentropic-session-archive', prefix: PREFIX },
+    entries,
+  } as unknown as LegacyAdoptionManifest);
+
+  it('refuses remote-verified evidence handed straight to the registration API', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = typed([entry(KEYS[0]!, {
+      provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'REMOTE_VERIFIED'] },
+    })]);
+    await expect(registerLegacyArchives({ manifest, stateDir })).rejects.toThrow(/REMOTE_VERIFIED/iu);
+    await expect(planLegacyRegistration({ manifest })).rejects.toThrow(/REMOTE_VERIFIED/iu);
+    // Refused before any ledger state exists.
+    expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(false);
+  });
+
+  it('refuses declared PROVEN completeness and duplicated identities', async () => {
+    await expect(planLegacyRegistration({ manifest: typed([entry(KEYS[0]!, { completeness: 'PROVEN' })]) }))
+      .rejects.toThrow(/PROVEN/iu);
+    await expect(planLegacyRegistration({ manifest: typed([entry(KEYS[0]!), entry(KEYS[0]!)]) }))
+      .rejects.toThrow(/duplicate objectKey/iu);
+  });
+
+  it('refuses an unknown field added to a typed manifest', async () => {
+    await expect(planLegacyRegistration({ manifest: typed([entry(KEYS[0]!, { surprise: 1 })]) }))
+      .rejects.toThrow(/unknown field/iu);
+  });
+});
