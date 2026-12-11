@@ -7,9 +7,10 @@ import {
 import type { InvocationReceiptPort } from '../../events/src/index.js';
 
 describe('cluster mesh namespace module contract', () => {
-  it('should expose exactly 29 unique provider-neutral namespace keys', () => {
-    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(29);
-    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(29);
+  it('should expose exactly 30 unique provider-neutral namespace keys', () => {
+    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(30);
+    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(30);
+    expect(CLUSTER_MESH_NAMESPACES).toContain('/pages');
   });
 
   it('should construct a module with synthetic injected ports', () => {
