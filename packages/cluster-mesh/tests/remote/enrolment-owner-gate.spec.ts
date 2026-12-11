@@ -248,6 +248,7 @@ describe('RM-E2 owner gate (R23)', () => {
         acr: OWNER_STEP_UP_ACR,
         amr: ['hwk', 'user', 'mfa'],
         authTime: fixture.clock.nowSec(),
+        issuedAtSec: fixture.clock.nowSec(),
       };
       const mint = (over: Partial<typeof claims> = {}) => mintOwnerStepUpProof({
         claims: { ...claims, ...over },

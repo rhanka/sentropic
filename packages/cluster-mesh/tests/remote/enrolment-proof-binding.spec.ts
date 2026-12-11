@@ -5,7 +5,7 @@
 // authorizing transaction, and a genuine trusted site-login mint approves.
 import { describe, expect, it } from 'vitest';
 import {
-  SESSION, SITE_CLIENT_ID, USER_ID, enrolNode, makeAssurance, makeAuthority,
+  SESSION, SITE_CLIENT_ID, T0_ISO, USER_ID, enrolNode, makeAssurance, makeAuthority,
   makeKey, makeProof, makeStore, mintProof, openCeremony,
 } from './enrolment-testkit.js';
 import {
@@ -135,7 +135,10 @@ describe('RM-E2 genuine trusted site-login mint (M1/B4)', () => {
     try {
       const opened = await openCeremony(fixture, { key: makeKey() });
       const mint = mintOwnerStepUpProof({
-        claims: claims({ authTime: fixture.clock.nowSec() }) as never,
+        claims: claims({
+          authTime: fixture.clock.nowSec() - 10,
+          issuedAtSec: fixture.clock.nowSec() - 10,
+        }) as never,
         purpose: ENROL_APPROVE_PURPOSE,
         targetId: enrolApproveTargetId(opened.ceremonyRef),
         jti: 'jti-adapter-approved',
@@ -144,7 +147,8 @@ describe('RM-E2 genuine trusted site-login mint (M1/B4)', () => {
       });
       expect(mint.ok).toBe(true);
       if (!mint.ok) return;
-      expect(mint.issuedAt).toBe(fixture.clock.nowIso());
+      // Issuance is the verified token `iat`, never the local minting instant.
+      expect(mint.issuedAt).toBe(new Date((fixture.clock.nowSec() - 10) * 1000).toISOString());
       expect(await fixture.authority.registerMintedStepUpProof({
         proof: mint.proof, assurance: mint.assurance, issuedAt: mint.issuedAt,
       })).toEqual({ ok: true, value: { registered: true } });
@@ -156,11 +160,35 @@ describe('RM-E2 genuine trusted site-login mint (M1/B4)', () => {
       });
       expect(stored?.approval.jti).toBe('jti-adapter-approved');
       expect(stored?.approval.authTime).toBe(
-        new Date(fixture.clock.nowSec() * 1_000).toISOString(),
+        new Date((fixture.clock.nowSec() - 10) * 1_000).toISOString(),
       );
     } finally {
       fixture.close();
     }
+  });
+
+  it('refuses a mint without verified token issuance metadata (N2)', () => {
+    const opener = {
+      purpose: ENROL_APPROVE_PURPOSE, targetId: 'cerem_adapter', jti: 'jti-adapter-iat',
+      nowMs: Date.parse(T0_ISO), expectedClientId: SITE_CLIENT_ID,
+    };
+    const base = { authTime: Date.parse(T0_ISO) / 1000 };
+    // No verified `iat`: the local minting instant vouches for nothing, so the
+    // adapter must not substitute its own clock for issuance metadata.
+    expect(mintOwnerStepUpProof({
+      ...opener, claims: claims(base) as never,
+    })).toEqual({ ok: false, code: 'step-up-issued-at-invalid' });
+    // Authentication long before the token was issued is not the step-up the
+    // issuance vouches for.
+    expect(mintOwnerStepUpProof({
+      ...opener,
+      claims: claims({ authTime: base.authTime - 120, issuedAtSec: base.authTime }) as never,
+    })).toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
+    // Issuance claimed in the future beyond the skew bound is refused.
+    expect(mintOwnerStepUpProof({
+      ...opener,
+      claims: claims({ ...base, issuedAtSec: base.authTime + 60 }) as never,
+    })).toEqual({ ok: false, code: 'step-up-issued-at-invalid' });
   });
 
   it('refuses a token for another RP client and a service principal', async () => {
