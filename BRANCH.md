@@ -32,7 +32,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - Mirror the same exception in this file under `## Feedback Loop` (or `## Questions / Notes` if not yet migrated).
 
 ## Feedback Loop
-- `attention`: five scoped gate attempts failed before any test ran with npm `ETIMEDOUT` in the cold-workspace locked-tools install under swarm registry contention (owner mitigation #827 in host `~/.npmrc`); `tests/storage/cold-workspace.sh` now exports the same `maxsockets=3` and `fetch_retries=5` inside the container. Impact: test-harness resilience only, no product code change; rollback: revert that commit.
+- `attention`: five scoped gate attempts failed before any test ran with npm `ETIMEDOUT` in the cold-workspace locked-tools install under swarm registry contention (owner mitigation #827 in host `~/.npmrc`); `tests/storage/cold-workspace.sh` now exports the same `maxsockets=3` inside the container. Impact: test-harness resilience only, no product code change; rollback: revert that commit. FIX1 note: the previously added `fetch_retries=5` was removed (review r1: unjustified extra retry budget, not covered by the owner mitigation).
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -113,8 +113,8 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] GREEN-5a: schema readiness verifies columns, composite key, index, version and clock qualification.
   - [x] GREEN-5b: periodic purge entry point completing the ReplayGuard interface.
   - [x] GREEN-6: conformance helper requires cross-replica, reconstructed-guard and adapter-issued proofs.
-  - [ ] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
-  - [ ] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
-  - [ ] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
-  - [ ] Docs: durability qualification release gate in README; drop fetch_retries mitigation.
+  - [x] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
+  - [x] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
+  - [x] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
+  - [x] Docs: durability qualification release gate in README; drop fetch_retries mitigation.
   - [ ] Lot gate: typecheck, PG replay-guard tests, check-no-python.
