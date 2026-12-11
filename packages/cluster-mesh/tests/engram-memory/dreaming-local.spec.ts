@@ -7,6 +7,7 @@
 // directory the same bounded work needs seconds and blows the default
 // budget. Per-test kernels also isolate state, so no test inherits another
 // test's watermarks or records.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
 import type { ScopeGrant } from '../../src/storage/root-facade.js';
-import { StorageInvalidCommandError, StorageUnavailableError } from '../../src/storage/errors.js';
+import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../../src/storage/errors.js';
 import {
   MEMORY_AGGREGATE_KINDS, MEMORY_DREAMING_AGGREGATE_KINDS, MEMORY_DREAMING_KEY_FAMILIES,
   MEMORY_DREAMING_KEY_FORMATS, MEMORY_DREAMING_QUERY_NAMES, MEMORY_DREAMING_RECORD_KINDS,
@@ -26,19 +27,40 @@ import { createMemorySqliteQueries, MEMORY_SQLITE_QUERIES } from '../../src/engr
 import { validateDreamingQueryInput } from '../../src/engram-memory/dreaming-queries.js';
 import {
   createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey,
-  DREAMING_LOCAL_QUIESCENCE_MS, isDreamingLocalQuiescent, type DreamingLlmPortV1,
+  dreamingPassIdempotencyKey, DREAMING_LOCAL_QUIESCENCE_MS, isDreamingLocalQuiescent, type DreamingLlmPortV1,
 } from '../../src/engram-memory/dreaming-local.js';
 
 const scope = { tenantId: 'tenant-dream', workspaceId: 'workspace-dream' };
-const grant = (): ScopeGrant<unknown> => ({
+const grant = (overrides: Partial<ScopeGrant<unknown>> = {}): ScopeGrant<unknown> => ({
   token: 'dream-token', moduleId: 'engram-memory', scope, principalId: 'dream-principal',
   operations: ['read', 'write', 'maintain'], issuer: 'dream-host', authorityRevision: '1',
   policyRevision: '1', moduleAuthority: null, lifetime: { kind: 'invocation', invocationId: 'inv-dream' },
+  ...overrides,
 });
 const llmDouble = (available: boolean): DreamingLlmPortV1 => ({ modelSynthesisAvailable: available });
 const DIGEST = `sha256:${'a'.repeat(64)}`;
 const extinctionInput = { targetDomain: 'memory', canonicalSubjectKey: 'subject-1',
   sortedCitationDigests: [DIGEST], trackTemplateVersion: 'v3' };
+const sha256 = (text: string): string => `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
+// Independent canonical vectors: ASCII-key-sorted JCS string literals hashed
+// with node:crypto, never through the production canonicalizer or digest
+// builder under test.
+const EXTINCTION_VECTOR = sha256('{"canonical_subject_key":"subject-1","sorted_citation_digests":["'
+  + `${DIGEST}"],"target_domain":"memory","track_template_version":"v3"}`);
+const passTuple = {
+  tenantId: scope.tenantId, workspaceId: scope.workspaceId, moduleId: 'engram-memory',
+  triggerKind: 'nightly' as const, canonicalWindowId: 'window-1', fromJournalCursor: '0',
+  throughJournalCursor: '7', policyDigest: DIGEST,
+};
+const PASS_KEY_VECTOR = 'idem:dream:v1:' + sha256('{"canonical_window_id":"window-1","from_journal_cursor":"0",'
+  + `"module_id":"engram-memory","policy_digest":${JSON.stringify(DIGEST)},"tenant_id":"tenant-dream",`
+  + '"through_journal_cursor":"7","trigger_kind":"nightly","workspace_id":"workspace-dream"}').slice('sha256:'.length);
+const boostRow = (boostRowId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  schema_version: 1, boost_row_id: boostRowId, record_id: 'record-1',
+  pass_idempotency_key: `idem:dream:v1:${'b'.repeat(64)}`, source_trigger_kind: 'mid-day',
+  projectedContextTrigger: 'mid-day', trackControlled: false, attention_score_q16: 32768,
+  source_digest_sha256: DIGEST, created_at: '2026-01-01T00:00:00.000Z', ...overrides,
+});
 
 // Tmpfs when available: durable flushes land in memory, so each test's
 // bounded store work stays inside the default budget with no raised
@@ -49,16 +71,43 @@ const openKernel = (dir: string): SqliteKernel =>
 
 describe('dreaming registration under memory-binding-v2', () => {
   it('registers dreaming kinds and queries in the canonical registries', () => {
-    for (const family of Object.keys(MEMORY_DREAMING_RECORD_KINDS)) {
-      expect(MEMORY_RECORD_KINDS[family as keyof typeof MEMORY_RECORD_KINDS], family)
-        .toBe(MEMORY_DREAMING_RECORD_KINDS[family]);
+    // Explicit expected contents: the registries are asserted against a
+    // literal, never against themselves (a derived check cannot notice a
+    // family disappearing from both sides).
+    expect(MEMORY_DREAMING_RECORD_KINDS).toEqual({
+      'dreaming-pass-receipt-v1': 'dreaming-pass-receipt',
+      'dreaming-recall-boost-v1': 'dreaming-recall-boost',
+      'dreaming-shadow-draft-v1': 'dreaming-shadow-draft',
+      'dreaming-shadow-verification-receipt-v1': 'dreaming-shadow-verification-receipt',
+      'dreaming-proposal-v1': 'dreaming-proposal',
+      'dreaming-refusal-extinction-v1': 'dreaming-refusal-extinction',
+    });
+    expect(MEMORY_AGGREGATE_KINDS['dreaming-watermark-v1']).toBe('dreaming-watermark');
+    expect(MEMORY_AGGREGATE_KINDS['dreaming-shadow-gate-v1']).toBe('dreaming-shadow-gate-state');
+    expect([...MEMORY_DREAMING_QUERY_NAMES]).toEqual([
+      'dreaming.readWatermark', 'dreaming.readShadowGateState', 'dreaming.listRecallBoosts',
+      'dreaming.listProposals', 'dreaming.findRefusalExtinction',
+    ]);
+    for (const [family, kind] of Object.entries(MEMORY_DREAMING_RECORD_KINDS)) {
+      expect(MEMORY_RECORD_KINDS[family as keyof typeof MEMORY_RECORD_KINDS], family).toBe(kind);
     }
-    for (const family of Object.keys(MEMORY_DREAMING_AGGREGATE_KINDS)) {
-      expect(MEMORY_AGGREGATE_KINDS[family as keyof typeof MEMORY_AGGREGATE_KINDS], family)
-        .toBe(MEMORY_DREAMING_AGGREGATE_KINDS[family]);
+    for (const [family, kind] of Object.entries(MEMORY_DREAMING_AGGREGATE_KINDS)) {
+      expect(MEMORY_AGGREGATE_KINDS[family as keyof typeof MEMORY_AGGREGATE_KINDS], family).toBe(kind);
     }
     for (const name of MEMORY_DREAMING_QUERY_NAMES) expect(MEMORY_QUERY_NAMES).toContain(name);
-    expect(validateDreamingQueryInput).toBeTypeOf('function');
+  });
+
+  it('refuses malformed dreaming keys without throwing on valid ones', () => {
+    expect(parseDreamingRecordKey(JSON.stringify(['dreaming-refusal-extinction-v1', DIGEST]))?.kind)
+      .toBe('dreaming-refusal-extinction');
+    // Malformed extinction id: the marker key must carry a sha256 digest.
+    expect(parseDreamingRecordKey(JSON.stringify(['dreaming-refusal-extinction-v1', 'nope']))).toBeNull();
+    expect(parseDreamingRecordKey(JSON.stringify(['unknown-v1', 'x']))).toBeNull();
+    expect(parseDreamingAggregateKey(JSON.stringify(['dreaming-watermark-v1', 'nightly']))?.triggerKind).toBe('nightly');
+    expect(parseDreamingAggregateKey(JSON.stringify(['dreaming-watermark-v1', 'bogus']))).toBeNull();
+    expect(parseDreamingAggregateKey(JSON.stringify(['dreaming-shadow-gate-v1', 'track', 'memory', 'c1']))?.lineage).toBe('track');
+    // Invalid lineage: gate state is never shared across an unregistered lineage.
+    expect(parseDreamingAggregateKey(JSON.stringify(['dreaming-shadow-gate-v1', 'bogus', 'memory', 'c1']))).toBeNull();
   });
 
   it('keeps every declared dreaming key format executable', () => {
@@ -138,14 +187,45 @@ describe('dreaming local store on SqliteKernel', () => {
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
       await store.advanceWatermark(scope, 'nightly', { deterministicThroughCursor: '100', modelSynthesisThroughCursor: '90' });
       await store.writeShadowGateState(scope, { lineage: 'track', targetDomain: 'memory', cohortKey: 'c1', gateState: 'shadow_below_threshold' });
+      await store.writeShadowGateState(scope, { lineage: 'h2a', targetDomain: 'memory', cohortKey: 'c1', gateState: 'threshold_met_eligible' });
       kernel.close();
       kernel = openKernel(dir);
       const reopened = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
       const watermark = await reopened.readWatermark(scope, 'nightly');
       expect([watermark?.deterministicThroughCursor, watermark?.modelSynthesisThroughCursor]).toEqual(['100', '90']);
       expect((await reopened.readShadowGateState(scope, 'track', 'memory', 'c1'))?.gateState).toBe('shadow_below_threshold');
+      // Lineage isolation: the second lineage keeps its own gate state.
+      expect((await reopened.readShadowGateState(scope, 'h2a', 'memory', 'c1'))?.gateState).toBe('threshold_met_eligible');
+      // Scope mismatch is a denial, not an incidental failure: the store is
+      // bound to its tenant and workspace.
       await expect(reopened.readWatermark({ tenantId: 'other', workspaceId: 'workspace-dream' }, 'nightly'))
-        .rejects.toBeInstanceOf(Error);
+        .rejects.toMatchObject({ name: 'StorageDeniedError', code: 'denied',
+          message: 'dreaming operation is bound to its tenant and workspace scope' });
+      await expect(reopened.readWatermark({ tenantId: 'tenant-dream', workspaceId: 'other-workspace' }, 'nightly'))
+        .rejects.toBeInstanceOf(StorageDeniedError);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('isolates watermarks and gate state across two tenants and two workspaces', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const otherTenant = { tenantId: 'tenant-other', workspaceId: 'workspace-dream' };
+      const otherWorkspace = { tenantId: 'tenant-dream', workspaceId: 'workspace-other' };
+      const storeA = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const storeB = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-b', scope: otherTenant }), llm: llmDouble(true) });
+      const storeC = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-c', scope: otherWorkspace }), llm: llmDouble(true) });
+      await storeA.advanceWatermark(scope, 'nightly', { deterministicThroughCursor: '10' });
+      await storeA.writeShadowGateState(scope, { lineage: 'track', targetDomain: 'memory', cohortKey: 'c1', gateState: 'threshold_met_eligible' });
+      await storeB.advanceWatermark(otherTenant, 'nightly', { deterministicThroughCursor: '20' });
+      await storeC.advanceWatermark(otherWorkspace, 'nightly', { deterministicThroughCursor: '30' });
+      expect((await storeA.readWatermark(scope, 'nightly'))?.deterministicThroughCursor).toBe('10');
+      expect((await storeB.readWatermark(otherTenant, 'nightly'))?.deterministicThroughCursor).toBe('20');
+      expect((await storeC.readWatermark(otherWorkspace, 'nightly'))?.deterministicThroughCursor).toBe('30');
+      // Gate state is per (tenant, workspace, lineage) and never shared.
+      expect(await storeB.readShadowGateState(otherTenant, 'track', 'memory', 'c1')).toBeNull();
+      expect(await storeC.readShadowGateState(otherWorkspace, 'track', 'memory', 'c1')).toBeNull();
+      expect((await storeA.readShadowGateState(scope, 'track', 'memory', 'c1'))?.gateState).toBe('threshold_met_eligible');
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -177,7 +257,10 @@ describe('dreaming local store on SqliteKernel', () => {
     try {
       const store = createDreamingLocalStore({ kernel, grant: grant() });
       const digest = dreamingExtinctionMarkerDigest(extinctionInput);
-      expect(digest).toBe(dreamingExtinctionMarkerDigest(extinctionInput));
+      // Independent canonical vector and wire format: never a function
+      // compared against itself.
+      expect(digest).toBe(EXTINCTION_VECTOR);
+      expect(digest).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(await store.recordRefusalExtinction(extinctionInput)).toBe(digest);
       expect((await store.findRefusalExtinction(digest))?.extinctionMarkerDigest).toBe(digest);
       await expect(store.stageProposal({ proposalId: 'p2', ...extinctionInput }))
@@ -195,10 +278,15 @@ describe('dreaming local store on SqliteKernel', () => {
       const row = await store.advanceWatermark(scope, 'mid-day', { deterministicThroughCursor: '50', modelSynthesisThroughCursor: '40' });
       expect([row.deterministicThroughCursor, row.modelSynthesisThroughCursor]).toEqual(['50', '0']);
       expect(row.degradedDeterministicOnly).toBe(true);
+      // The degraded flag is persisted, not merely returned: a reopen must
+      // still read the clamped model cursor and the degraded watermark.
+      const persisted = await store.readWatermark(scope, 'mid-day');
+      expect([persisted?.deterministicThroughCursor, persisted?.modelSynthesisThroughCursor]).toEqual(['50', '0']);
+      expect(persisted?.degradedDeterministicOnly).toBe(true);
       await expect(store.advanceWatermark(scope, 'mid-day', { deterministicThroughCursor: '51', modelSynthesisThroughCursor: '60' }))
         .rejects.toBeInstanceOf(StorageInvalidCommandError);
-      await store.putDreamingRecord('dreaming-recall-boost', 'boost-1', { boostId: 'boost-1', recordId: 'r1' });
-      expect((await store.listRecallBoosts(['boost-1', 'missing'])).map((entry) => entry['boostId'])).toEqual(['boost-1']);
+      await store.putDreamingRecord('dreaming-recall-boost', 'boost-1', boostRow('boost-1'));
+      expect((await store.listRecallBoosts(['boost-1', 'missing'])).map((entry) => entry['boost_row_id'])).toEqual(['boost-1']);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -212,12 +300,14 @@ describe('dreaming local store on SqliteKernel', () => {
       const input = { tenantId: scope.tenantId, workspaceId: scope.workspaceId, moduleId: 'engram-memory',
         triggerKind: 'nightly' as const, canonicalWindowId: 'window-1', fromJournalCursor: '0',
         throughJournalCursor: '7', policyDigest: DIGEST };
-      const first = await store.runPass(input, synthesise);
-      const second = await store.runPass(input, synthesise);
+      const first = await store.runPass(passTuple, synthesise);
+      const second = await store.runPass(passTuple, synthesise);
       expect(calls).toBe(1);
       expect(second.passIdempotencyKey).toBe(first.passIdempotencyKey);
       expect(second.synthesised).toBe(false);
-      expect(first.passIdempotencyKey.startsWith('idem:dream:v1:')).toBe(true);
+      // Independent canonical idempotency-key vector.
+      expect(first.passIdempotencyKey).toBe(PASS_KEY_VECTOR);
+      expect(dreamingPassIdempotencyKey(passTuple)).toBe(PASS_KEY_VECTOR);
       // Overlapping wakeups for the same tuple also synthesise once.
       const raced = { ...input, canonicalWindowId: 'window-race' };
       const [raceA, raceB] = await Promise.all([store.runPass(raced, synthesise), store.runPass(raced, synthesise)]);
