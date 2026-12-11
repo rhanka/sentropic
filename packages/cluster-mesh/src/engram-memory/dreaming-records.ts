@@ -68,3 +68,108 @@ const sortedDigestList = (kind: string, value: Record<string, unknown>, field: s
 const schemaVersion = (kind: string, value: Record<string, unknown>): void => {
   if (value['schema_version'] !== 1) fail(kind, 'schema_version', 'schema_version 1');
 };
+
+const assertPassReceipt = (id: string, value: Record<string, unknown>): void => {
+  if (value['passIdempotencyKey'] !== id || !PASS_KEY_RE.test(id)) {
+    fail('dreaming-pass-receipt', 'passIdempotencyKey', 'the indexed idem:dream:v1: identity');
+  }
+  digest('dreaming-pass-receipt', value, 'batchDigest');
+  digest('dreaming-pass-receipt', value, 'receiptDigest');
+  text('dreaming-pass-receipt', value, 'outboxSegmentKey');
+  text('dreaming-pass-receipt', value, 'tenantId');
+  text('dreaming-pass-receipt', value, 'workspaceId');
+  text('dreaming-pass-receipt', value, 'moduleId');
+  text('dreaming-pass-receipt', value, 'canonicalWindowId');
+  member('dreaming-pass-receipt', value, 'triggerKind', MEMORY_DREAMING_TRIGGER_KINDS);
+  u64('dreaming-pass-receipt', value, 'fromJournalCursor');
+  u64('dreaming-pass-receipt', value, 'throughJournalCursor');
+  digest('dreaming-pass-receipt', value, 'policyDigest');
+};
+
+const assertRecallBoost = (value: Record<string, unknown>): void => {
+  const kind = 'dreaming-recall-boost';
+  schemaVersion(kind, value);
+  text(kind, value, 'boost_row_id');
+  text(kind, value, 'record_id');
+  if (!PASS_KEY_RE.test(text(kind, value, 'pass_idempotency_key'))) {
+    fail(kind, 'pass_idempotency_key', 'a derived idem:dream:v1: key');
+  }
+  member(kind, value, 'source_trigger_kind', MEMORY_DREAMING_TRIGGER_KINDS);
+  member(kind, value, 'projectedContextTrigger', WORKSPACE_TRIGGER_KINDS);
+  if (value['trackControlled'] !== false) fail(kind, 'trackControlled', 'trackControlled false');
+  boundedInteger(kind, value, 'attention_score_q16', 65535);
+  digest(kind, value, 'source_digest_sha256');
+  instant(kind, value, 'created_at');
+  if (value['source_trigger_kind'] === 'cross-repository') {
+    fail(kind, 'source_trigger_kind', 'a trigger that emits workspace boosts');
+  }
+  if (value['source_trigger_kind'] === 'late-sync-amendment') {
+    member(kind, value, 'amended_window_cadence', ['weekly', 'monthly']);
+  }
+};
+
+const assertShadowDraft = (value: Record<string, unknown>): void => {
+  const kind = 'dreaming-shadow-draft';
+  schemaVersion(kind, value);
+  text(kind, value, 'draft_id');
+  if (!PASS_KEY_RE.test(text(kind, value, 'pass_idempotency_key'))) {
+    fail(kind, 'pass_idempotency_key', 'a derived idem:dream:v1: key');
+  }
+  member(kind, value, 'trigger', MEMORY_DREAMING_TRIGGER_KINDS);
+  text(kind, value, 'target_domain');
+  text(kind, value, 'verification_status');
+  const statement = text(kind, value, 'statement');
+  if (Buffer.byteLength(statement, 'utf8') > 2048) fail(kind, 'statement', 'at most 2048 UTF-8 bytes');
+  const citations = value['citations'];
+  if (!Array.isArray(citations) || citations.length === 0) fail(kind, 'citations', 'a citation list');
+  digest(kind, value, 'draft_digest');
+};
+
+const assertShadowVerificationReceipt = (value: Record<string, unknown>): void => {
+  const kind = 'dreaming-shadow-verification-receipt';
+  schemaVersion(kind, value);
+  text(kind, value, 'draft_id');
+  digest(kind, value, 'draft_digest');
+  text(kind, value, 'verdict');
+  boundedInteger(kind, value, 'verifier_score_0_to_100', 100);
+  instant(kind, value, 'verified_at');
+  digest(kind, value, 'receipt_digest');
+};
+
+const assertProposal = (id: string, value: Record<string, unknown>): void => {
+  const kind = 'dreaming-proposal';
+  if (value['proposalId'] !== id) fail(kind, 'proposalId', 'the indexed proposal id');
+  text(kind, value, 'targetDomain');
+  text(kind, value, 'canonicalSubjectKey');
+  sortedDigestList(kind, value, 'sortedCitationDigests');
+  text(kind, value, 'trackTemplateVersion');
+  if (value['trackControlled'] !== undefined && typeof value['trackControlled'] !== 'boolean') {
+    fail(kind, 'trackControlled', 'a boolean trackControlled');
+  }
+  for (const field of ['supersedesProposalId', 'supersedesDigest'] as const) {
+    if (value[field] !== undefined) text(kind, value, field);
+  }
+};
+
+const assertExtinctionMarker = (id: string, value: Record<string, unknown>): void => {
+  const kind = 'dreaming-refusal-extinction';
+  if (value['extinctionMarkerDigest'] !== id) fail(kind, 'extinctionMarkerDigest', 'the indexed marker digest');
+  digest(kind, value, 'extinctionMarkerDigest');
+  text(kind, value, 'targetDomain');
+  text(kind, value, 'canonicalSubjectKey');
+  sortedDigestList(kind, value, 'sortedCitationDigests');
+  text(kind, value, 'trackTemplateVersion');
+};
+
+/** One structural validator per registered dreaming record kind. */
+export const assertDreamingRecordValue = (kind: string, id: string, value: Record<string, unknown>): void => {
+  switch (kind) {
+    case 'dreaming-pass-receipt': return assertPassReceipt(id, value);
+    case 'dreaming-recall-boost': return assertRecallBoost(value);
+    case 'dreaming-shadow-draft': return assertShadowDraft(value);
+    case 'dreaming-shadow-verification-receipt': return assertShadowVerificationReceipt(value);
+    case 'dreaming-proposal': return assertProposal(id, value);
+    case 'dreaming-refusal-extinction': return assertExtinctionMarker(id, value);
+    default: throw new StorageInvalidCommandError(`unknown dreaming record kind: ${kind}`);
+  }
+};
