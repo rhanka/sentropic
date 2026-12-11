@@ -383,3 +383,79 @@ describe('RM-C trunk link owner', () => {
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
   });
 });
+
+// N1: terminal authorization is enforced at the operational dispatch
+// boundary, not only inside the registry — an unauthorized open or resume
+// never reaches the wire, and the bound channel decides the channel number.
+describe('RM-C terminal dispatch authorization', () => {
+  const openedInput = {
+    sid: 's-1',
+    nodeId: 'node-1',
+    generation: 2,
+    incarnation: 3,
+    status: 'open',
+    latestSeq: 12,
+    gap: false,
+    modePrefix: '',
+    controllerEpoch: 0,
+    holderKind: 'none' as const,
+    size: { cols: 80, rows: 24 },
+  };
+  const resumeInput = {
+    sid: 's-1',
+    nodeId: 'node-1',
+    generation: 2,
+    incarnation: 3,
+    afterSeq: 0,
+    receivedSegBytes: 0,
+    epoch: null,
+    lastAckedInSeq: 0,
+  };
+
+  it('refuses to dispatch term.opened and resume without an authorized channel binding', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+    link.activationGate().activate();
+    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    expect(link.resumeTerminal(resumeInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    // A foreign attachment and an unauthorized node never bind, so neither
+    // can reach dispatch.
+    expect(link.terminals().open({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
+      .toEqual({ ok: false, code: 'terminal-cross-attachment' });
+    expect(link.terminals().open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
+      .toEqual({ ok: false, code: 'terminal-node-mismatch' });
+    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    expect(link.resumeTerminal(resumeInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
+  });
+
+  it('dispatches only the bound channel and stamps the link sequence', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1', 'node-2'] });
+    link.activationGate().activate();
+    expect(link.terminals().open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    const opened = link.openTerminal(openedInput);
+    if (!opened.ok) throw new Error('expected dispatch');
+    expect(opened.record).toMatchObject({ v: 1, t: 'term.opened', ch: 2, s: 0, sid: 's-1' });
+    expect(opened.channel).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
+    expect(link.openTerminal({ ...openedInput, ch: 3 }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(link.openTerminal({ ...openedInput, nodeId: 'node-2' }))
+      .toEqual({ ok: false, code: 'terminal-node-mismatch' });
+    const resumed = link.resumeTerminal({ ...resumeInput, ch: 2 });
+    if (!resumed.ok) throw new Error('expected dispatch');
+    // §7.1: resume travels app→node, so it takes that direction's own `s`.
+    expect(resumed.record).toMatchObject({ v: 1, t: 'resume', ch: 2, s: 0, sid: 's-1' });
+    expect(link.openTerminal({ ...openedInput, sid: 's-9' }))
+      .toEqual({ ok: false, code: 'terminal-unauthorized' });
+  });
+
+  it('closes every terminal dispatch when the link is not active', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+    link.activationGate().activate();
+    expect(link.terminals().open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    link.activationGate().reset();
+    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.resumeTerminal(resumeInput)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    link.activationGate().activate();
+    link.terminate('catalogue-cat-seq');
+    expect(link.openTerminal(openedInput)).toEqual({ ok: false, code: 'sync-state-invalid' });
+  });
+});
