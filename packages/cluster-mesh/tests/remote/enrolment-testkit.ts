@@ -6,6 +6,7 @@ import type { KeyObject } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
   EnrolmentAuthority,
+  OWNER_STEP_UP_ACR,
   createEnrolmentStore,
   createMemoryAuditPort,
   createSqliteEnrolmentAdapter,
@@ -14,6 +15,7 @@ import {
   type ClientMetaTuple,
   type EnrolmentAuditPort,
   type EnrolmentUsage,
+  type StepUpAssurance,
   type StepUpProof,
 } from '../../src/node-enrolment/index.js';
 
@@ -24,12 +26,17 @@ export const BINDING = {
 
 export const T0_ISO = '2026-12-09T10:00:00.000Z';
 export const USER_ID = 'user-1';
+/** Authenticated site session: the only human context an owner act receives. */
 export const SESSION = {
   userId: USER_ID,
   siteSessionId: 'site-session-1',
-  principalKind: 'human' as const,
-  interactive: true,
-  authMethod: 'passkey' as const,
+};
+/** OIDC client the fixture ID token was issued to (`client` proof field). */
+export const SITE_CLIENT_ID = 'sentropic-remote';
+/** Assurance the fixture site-login adapter verified server-side. */
+export const OWNER_ASSURANCE = {
+  acr: OWNER_STEP_UP_ACR,
+  amr: ['hwk', 'user', 'mfa'] as readonly string[],
 };
 
 export interface TestKey {
@@ -60,6 +67,7 @@ export interface AuthorityFixture {
   readonly audit: ReturnType<typeof createMemoryAuditPort>;
   readonly clock: {
     nowIso(): string;
+    nowSec(): number;
     set(iso: string): void;
     advanceMs(ms: number): void;
     advanceDays(days: number): void;
@@ -134,6 +142,7 @@ export const makeAuthority = async (options: {
     audit: options.audit ? (audit as never) : audit,
     clock: {
       nowIso: () => new Date(nowMs).toISOString(),
+      nowSec: () => Math.floor(nowMs / 1000),
       set: (iso) => { nowMs = Date.parse(iso); },
       advanceMs: (ms) => { nowMs += ms; },
       advanceDays: (days) => { nowMs += days * 86_400_000; },
@@ -150,44 +159,68 @@ export const makeAuthority = async (options: {
 
 let proofCounter = 0;
 
-/** Fresh clause-12 step-up proof bound to a target, minted at the fixture clock. */
-export const makeProof = (fixture: AuthorityFixture, overrides: {
+export interface ProofOverrides {
   readonly purpose?: string;
   readonly targetId: string;
   readonly userId?: string;
   readonly siteSessionId?: string;
-  readonly acr?: string;
-  readonly amr?: readonly string[];
-  readonly authTime?: string;
-  readonly stepUpIssuedAt?: string;
+  readonly client?: string;
+  readonly tenantId?: string;
+  /** Epoch seconds, or an ISO instant rendered to epoch seconds. */
+  readonly authTime?: number | string;
+  /** Epoch milliseconds, or an ISO instant rendered to epoch milliseconds. */
+  readonly expiresAt?: number | string;
   readonly jti?: string;
-}): StepUpProof => {
+}
+
+const toEpochSeconds = (value: number | string): number =>
+  typeof value === 'number' ? value : Math.floor(Date.parse(value) / 1000);
+
+const toEpochMillis = (value: number | string): number =>
+  typeof value === 'number' ? value : Date.parse(value);
+
+/**
+ * The canonical clause-12 proof record (`@sentropic/auth-hono/site-login`
+ * `StepUpProof`): exactly the nine wire fields. This alone is client-shaped
+ * data and must be refused; tests that need an acceptable proof use
+ * `mintProof`, which plays the site-login minting role server-side.
+ */
+export const makeProof = (fixture: AuthorityFixture, overrides: ProofOverrides): StepUpProof => {
   proofCounter += 1;
-  const now = fixture.clock.nowIso();
+  const nowMs = Date.parse(fixture.clock.nowIso());
   return {
     jti: overrides.jti ?? `jti-proof-${proofCounter}`,
     purpose: overrides.purpose ?? 'enrol-approve',
     targetId: overrides.targetId,
     siteSessionId: overrides.siteSessionId ?? SESSION.siteSessionId,
     userId: overrides.userId ?? USER_ID,
-    acr: overrides.acr ?? 'passkey-fresh',
-    amr: [...(overrides.amr ?? ['hwk', 'user', 'mfa'])],
-    authTime: overrides.authTime ?? now,
-    stepUpIssuedAt: overrides.stepUpIssuedAt ?? now,
+    client: overrides.client ?? SITE_CLIENT_ID,
+    tenantId: overrides.tenantId ?? 'sentropic',
+    authTime: overrides.authTime === undefined
+      ? fixture.clock.nowSec()
+      : toEpochSeconds(overrides.authTime),
+    expiresAt: overrides.expiresAt === undefined
+      ? nowMs + 300_000
+      : toEpochMillis(overrides.expiresAt),
   };
 };
 
-/**
- * `makeProof` alone is only client-shaped data and must be refused;
- * tests that need an acceptable proof use `mintProof`, which plays
- * the RM-L site-login minting role of clause 12.
- */
+/** Server-side assurance verified from the ID token; never a browser field. */
+export const makeAssurance = (
+  overrides: { readonly acr?: string; readonly amr?: readonly string[] } = {},
+): StepUpAssurance => ({
+  acr: overrides.acr ?? OWNER_ASSURANCE.acr,
+  amr: [...(overrides.amr ?? OWNER_ASSURANCE.amr)],
+});
+
+/** Mints a fresh proof through the authority, as the site-login adapter does. */
 export const mintProof = async (
   fixture: AuthorityFixture,
-  overrides: Parameters<typeof makeProof>[1],
+  overrides: ProofOverrides,
+  assurance: StepUpAssurance = makeAssurance(),
 ): Promise<StepUpProof> => {
   const proof = makeProof(fixture, overrides);
-  const registered = await fixture.authority.registerMintedStepUpProof(proof);
+  const registered = await fixture.authority.registerMintedStepUpProof({ proof, assurance });
   if (!registered.ok) {
     throw new Error(`mintProof refused: ${registered.code}`);
   }
