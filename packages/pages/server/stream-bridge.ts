@@ -17,18 +17,24 @@ function chunkBytes(chunk: unknown): number {
 }
 
 // A web stream queue must measure bytes, not merely count chunks (design 3.2).
-export function byteCountedQueuingStrategy(highWaterMark = STREAM_HIGH_WATER_MARK_BYTES) {
-  return new QueuingStrategy<Uint8Array>({
+// The strategy is a plain shape: streams only read highWaterMark and size.
+export interface ByteCountedQueuingStrategy {
+  readonly highWaterMark: number;
+  size(chunk: Uint8Array): number;
+}
+
+export function byteCountedQueuingStrategy(highWaterMark = STREAM_HIGH_WATER_MARK_BYTES): ByteCountedQueuingStrategy {
+  return {
     highWaterMark,
-    size: (chunk) => chunkBytes(chunk),
-  });
+    size: (chunk: Uint8Array) => chunkBytes(chunk),
+  };
 }
 
 export function nodeToWebStream(
   source: Readable,
   highWaterMark = STREAM_HIGH_WATER_MARK_BYTES,
 ): ReadableStream<Uint8Array> {
-  return Readable.toWeb(source, byteCountedQueuingStrategy(highWaterMark)) as ReadableStream<Uint8Array>;
+  return Readable.toWeb(source, byteCountedQueuingStrategy(highWaterMark) as never) as ReadableStream<Uint8Array>;
 }
 
 export function webToNodeStream(
