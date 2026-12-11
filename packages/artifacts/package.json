@@ -207,6 +207,14 @@
       "types": "./dist/content/handler.d.ts",
       "import": "./dist/content/handler.js"
     },
+    "./content/versioned-ref": {
+      "types": "./dist/content/versioned-ref.d.ts",
+      "import": "./dist/content/versioned-ref.js"
+    },
+    "./adapters/s3-versioned": {
+      "types": "./dist/adapters/s3-versioned.d.ts",
+      "import": "./dist/adapters/s3-versioned.js"
+    },
     "./content/routing": {
       "types": "./dist/content/routing.d.ts",
       "import": "./dist/content/routing.js"
