@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
+import type { AtomicUnit } from '../../src/storage/atomic.js';
 import type { ScopeGrant } from '../../src/storage/root-facade.js';
 import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../../src/storage/errors.js';
 import {
@@ -389,6 +390,88 @@ describe('dreaming local store on SqliteKernel', () => {
       const recovered = await store.runPass(passTuple, expired, idempotent());
       expect(recovered.kind === 'receipt' && recovered.synthesised).toBe(true);
       expect(calls).toBe(2);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses a pass tuple or admission that is not bound to the grant', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      let calls = 0;
+      const adapter = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; return { batchDigest: DIGEST }; } });
+      // B4: the whole tuple is checked against the binding and the registry.
+      await expect(store.runPass({ ...passTuple, tenantId: 'tenant-other' }, admission, adapter()))
+        .rejects.toMatchObject({ name: 'StorageDeniedError' });
+      await expect(store.runPass({ ...passTuple, workspaceId: 'workspace-other' }, admission, adapter()))
+        .rejects.toMatchObject({ name: 'StorageDeniedError' });
+      await expect(store.runPass({ ...passTuple, moduleId: 'other-module' }, admission, adapter()))
+        .rejects.toMatchObject({ name: 'StorageDeniedError' });
+      await expect(store.runPass({ ...passTuple, triggerKind: 'bogus' }, admission, adapter()))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      await expect(store.runPass({ ...passTuple, fromJournalCursor: '9' }, admission, adapter()))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      await expect(store.runPass({ ...passTuple, policyDigest: 'nope' }, admission, adapter()))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      // M3: D10 locality and the scheduler-owned quiescence clock.
+      await expect(store.runPass(passTuple, { ...admission, nowMs: 899_999 }, adapter()))
+        .rejects.toMatchObject({ name: 'StorageDeniedError' });
+      await expect(store.runPass(passTuple, { plane: 'remote' } as unknown as typeof admission, adapter()))
+        .rejects.toMatchObject({ name: 'StorageDeniedError' });
+      // Rejected passes have zero synthesis calls and zero persisted effects.
+      expect(calls).toBe(0);
+      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('runs a deterministic-only pass with zero model calls when the model is unavailable', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      // A model-aware binding advanced both cursors first: the degraded pass
+      // must preserve the model cursor it can no longer advance.
+      const aware = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      await aware.advanceWatermark(scope, 'nightly', { deterministicThroughCursor: '6', modelSynthesisThroughCursor: '6' });
+      const degraded = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-degraded' }), llm: llmDouble(false) });
+      let calls = 0;
+      const adapter = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; return { batchDigest: DIGEST }; } });
+      const result = await degraded.runPass(passTuple, admission, adapter());
+      expect(result.kind).toBe('deterministic_only');
+      expect(result.kind === 'deterministic_only' && result.degradedDeterministicOnly).toBe(true);
+      expect(calls).toBe(0);
+      // The degraded outcome is persisted, and the model cursor is preserved.
+      const row = await degraded.readWatermark(scope, 'nightly');
+      expect([row?.deterministicThroughCursor, row?.modelSynthesisThroughCursor]).toEqual(['7', '6']);
+      expect(row?.degradedDeterministicOnly).toBe(true);
+      // No receipt exists: a later model pass may still synthesise this tuple.
+      expect(await degraded.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reports a broken receipt reference as a storage-integrity failure', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const key = dreamingPassIdempotencyKey(passTuple);
+      // An index entry pointing at a receipt that does not exist: the old
+      // runner returned a freshly built receipt with synthesised: true.
+      const runtime = kernel.bindNew(grant()) as unknown as { transact<T>(options: Record<string, unknown>,
+        operation: (tx: { apply(unit: AtomicUnit): Promise<void> }) => Promise<T>): Promise<{ value: T }> };
+      await runtime.transact({}, async (tx) => {
+        await tx.apply({ guards: [], records: [], appends: [], updates: [], relationships: [], barriers: [],
+          purgeIntents: [], indexWrites: [{ key, digest: DIGEST,
+            resultIds: [JSON.stringify(['dreaming-pass-receipt-v1', key])], resultHash: DIGEST }] });
+      });
+      await expect(store.findPassReceipt(key)).rejects.toMatchObject({ name: 'StorageUnavailableError' });
+      let calls = 0;
+      const adapter = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; return { batchDigest: DIGEST }; } });
+      await expect(store.runPass(passTuple, admission, adapter()))
+        .rejects.toMatchObject({ name: 'StorageUnavailableError' });
+      expect(calls).toBe(0);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
