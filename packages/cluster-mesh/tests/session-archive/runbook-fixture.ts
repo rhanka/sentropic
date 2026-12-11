@@ -23,6 +23,18 @@ export const RUNBOOK_UPLOADS: readonly RunbookUpload[] = [
   { tool: 'claude', key: 'claude/2026-12/archive-transcripts-before-20261108.tar.zst.enc', size: 998349465, cipherExcerpt: '0812df22…7048', plainExcerpt: '24e2cb73…89c9', root: '~/.claude' },
 ];
 
+/**
+ * Operational acceptance status (Lot 1). The automated suite registers these
+ * four uploads into a disposable test ledger from transcribed text; the
+ * operational ledger has never been written and no retained archive has been
+ * hashed here, so operational acceptance stays explicitly unmet.
+ */
+export const RUNBOOK_ACCEPTANCE = {
+  operationalLedger: false,
+  retainedArchivesHashed: false,
+  status: 'UNMET',
+} as const;
+
 /** The operator manifest exactly as the runbook evidence allows it. */
 export const runbookManifestText = (): string => JSON.stringify({
   schema: 'legacy-adoption-v1',
