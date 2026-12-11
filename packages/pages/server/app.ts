@@ -1,7 +1,7 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import pg from 'pg';
-import { createShell, pageIdPattern } from '../shell/svelte/host.ts';
+import { createShell } from '../shell/svelte/host.ts';
 import { createOidcSession } from './adapters/oidc.ts';
 import { assertSafeId, createPageStore, createS3ClientsFromEnv, type FetchFn, releasePrefix } from './adapters/s3.ts';
 import { createPageAccess } from './adapters/sharing-s3.ts';
@@ -10,7 +10,8 @@ import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments, pagesCommentsConfigured } from './comments/comments.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { createReaderGrant } from './reader-grant.ts';
-import { consentKey, createRawRouter, createSiteRouter, errorFor, permissionsPolicy, rawCsp, RequestError } from './router.ts';
+import { createPagesRequestHandler, type PagesRequestHandler } from './mesh.ts';
+import { consentKey, createRawRouter, createSiteRouter, RequestError } from './router.ts';
 import { artifactStorageEnv, openPagesArtifacts, pagesArtifactsMode, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
 import { approvedV0Import } from './v1/cutover.ts';
@@ -50,18 +51,12 @@ function limit(name: string, value: string | undefined, fallback: number) {
   return number;
 }
 
-async function send(req: IncomingMessage, res: ServerResponse, response: Response) {
-  const bytes = response.body ? Buffer.from(await response.arrayBuffer()) : undefined;
-  for (const [name, value] of response.headers) {
-    if (name !== 'set-cookie') res.setHeader(name, value);
-  }
-  const cookies = response.headers.getSetCookie();
-  if (cookies.length) res.setHeader('Set-Cookie', cookies);
-  if (!req.complete || response.status === 413) res.setHeader('Connection', 'close');
-  res.writeHead(response.status).end(bytes);
+export interface PagesHandlerBundle {
+  handle: PagesRequestHandler;
+  close(): Promise<void>;
 }
 
-export function createPagesServer({ env = process.env, s3Fetch = fetch, log = console.error }: AppOptions = {}) {
+export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = console.error }: AppOptions = {}): PagesHandlerBundle {
   const site = env.PUBLIC_URL ?? '';
   if (!siteOrigins.has(site)) throw new Error('Invalid Pages tier origins');
   const siteHost = new URL(site).host;
@@ -164,40 +159,23 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
   const { siteRoute, rawRoute, comments, artifacts, sessionPool } = adapters();
   const requireImport = async () => artifacts?.ready().catch(() => { throw new RequestError(503, 'storage_unavailable'); });
 
-  async function handle(req: IncomingMessage, res: ServerResponse) {
-    const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
-    const rawId = host && shell.artifactId(host);
-    const isSite = host === siteHost;
-    const target = req.url ?? '';
-    const path = target.split('?', 1)[0];
-    const isPage = /^\/p\//.test(path) && pageIdPattern.test(path.slice(3));
+  const handle = createPagesRequestHandler({ shell, site, siteRoute, rawRoute, requireImport, log });
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    if (closing) return closing;
+    closing = (async () => {
+      await comments?.close().catch(() => log('Pages comments database shutdown failed'));
+      await sessionPool?.end().catch(() => log('Pages session database shutdown failed'));
+      await artifacts?.close().catch(() => log('Pages Artifacts shutdown failed'));
+    })();
+    return closing;
+  };
+  return { handle, close };
+}
 
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Permissions-Policy', permissionsPolicy);
-    if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
-
-    let result: Response;
-    try {
-      if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
-        result = Response.json({ code: 'not_found' }, { status: 404 });
-      } else if (rawId) {
-        await requireImport();
-        result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId) }, rawId);
-      } else {
-        const logout = path === '/auth/logout' && req.method === 'POST';
-        if (path !== '/healthz' && path !== '/readyz' && !logout) await requireImport();
-        result = await siteRoute({ req, target, path, origin: site });
-      }
-    } catch (error) {
-      result = errorFor(error);
-    }
-    // Only log a fixed origin label and status. URLs, headers and upstream error strings may contain credentials.
-    if (result.status >= 500) log(`Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`);
-    await send(req, res, result);
-  }
-
+export function createPagesServer(options: AppOptions = {}) {
+  const log = options.log ?? console.error;
+  const { handle, close } = createPagesHandler(options);
   const requests = new Set<Promise<void>>();
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (req, res) => {
     const request = handle(req, res).catch(() => {
@@ -208,13 +186,8 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
   });
   server.once('close', () => {
     // A disconnected caller can leave a handler running after its socket closes.
-    const closeAdapters = () => {
-      void comments?.close().catch(() => log('Pages comments database shutdown failed'));
-      void sessionPool?.end().catch(() => log('Pages session database shutdown failed'));
-      void artifacts?.close().catch(() => log('Pages Artifacts shutdown failed'));
-    };
-    if (requests.size) void Promise.allSettled(requests).then(closeAdapters);
-    else closeAdapters();
+    if (requests.size) void Promise.allSettled(requests).then(() => close());
+    else void close();
   });
   return server;
 }
