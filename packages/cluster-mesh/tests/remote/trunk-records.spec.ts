@@ -652,9 +652,11 @@ describe('trunk record schemas', () => {
   });
 
   it('applies the per-type encoded wire guard inside schema validation before application', () => {
-    // sx.input text is bounded: the whole record stays within 8 192 bytes.
-    expect(refusedCode({ ...CORPUS['sx.input'], text: 'x'.repeat(8000) })).toBe('trunk_schema_bad_field');
-    expect(refusedCode({ ...CORPUS['sx.input'], text: 'x'.repeat(9000) })).toBe('trunk_schema_bad_field');
+    // §7.1 caps the whole sx.input record at 8 192 encoded bytes; there is
+    // no field-level text margin, so an 8 000-byte text inside a legal
+    // record is accepted and only a record above the cap is refused.
+    accepted({ ...CORPUS['sx.input'], text: 'x'.repeat(8000) });
+    expect(refusedCode({ ...CORPUS['sx.input'], text: 'x'.repeat(9000) })).toBe('trunk_schema_bad_size');
     // An x- forward-compat record above the day-1 bound is refused too.
     expect(refusedCode({ v: 1, t: 'x-future', ch: 0, s: 0, blob: 'x'.repeat(9000) })).toBe('trunk_schema_bad_size');
     accepted({ v: 1, t: 'x-future', ch: 0, s: 0, blob: 'x'.repeat(100) });
