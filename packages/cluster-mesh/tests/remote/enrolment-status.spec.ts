@@ -176,6 +176,99 @@ describe('RM-E2 enrolment status (R22)', () => {
     }
   });
 
+  it('recovers through the same router after a failed startup pass (N9)', async () => {
+    let sweepFailuresLeft = 0;
+    let sweepAttempts = 0;
+    const fixture = await makeAuthority({
+      decorateStore: (store) => new Proxy(store, {
+        get(target, property, receiver) {
+          if (property !== 'sweepExpiredCeremonies') {
+            return Reflect.get(target, property, receiver);
+          }
+          return async (...args: unknown[]) => {
+            sweepAttempts += 1;
+            if (sweepFailuresLeft > 0) {
+              sweepFailuresLeft -= 1;
+              throw new Error('sweep-down');
+            }
+            return (target.sweepExpiredCeremonies as (...a: unknown[]) => Promise<unknown>)(...args);
+          };
+        },
+      }) as typeof store,
+    });
+    try {
+      const app = new Hono();
+      sweepFailuresLeft = 1;
+      app.route('/', createEnrolmentRouter({
+        authority: fixture.authority, publicOrigin: 'https://remote.sent-tech.ca',
+      }));
+      const poll = () => app.request('/enrolment/v1/ceremony/poll', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ceremonyRef: 'cerem_unknown', pollNonce: 'nonce-1', sig: 'sig' }),
+      });
+      const failed = await poll();
+      expect(failed.status).toBe(503);
+      expect((await failed.json()).code).toBe('enrolment-not-ready');
+      const attemptsAfterFailure = sweepAttempts;
+      expect(attemptsAfterFailure).toBeGreaterThanOrEqual(1);
+      // The same router retries startup: the latch it awaits is the
+      // authority's, not the rejected assembly promise it captured.
+      const recovered = await poll();
+      expect(recovered.status).toBe(200);
+      expect((await recovered.json()).status).toBe('unknown');
+      expect(sweepAttempts).toBeGreaterThan(attemptsAfterFailure);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('answers status while the startup pass is still pending (N15)', async () => {
+    let holdSweeps = false;
+    let releaseStartup: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { releaseStartup = resolve; });
+    const fixture = await makeAuthority({
+      decorateStore: (store) => new Proxy(store, {
+        get(target, property, receiver) {
+          if (property !== 'sweepExpiredCeremonies') {
+            return Reflect.get(target, property, receiver);
+          }
+          return async (...args: unknown[]) => {
+            if (holdSweeps) {
+              await gate;
+            }
+            return (target.sweepExpiredCeremonies as (...a: unknown[]) => Promise<unknown>)(...args);
+          };
+        },
+      }) as typeof store,
+    });
+    try {
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      fixture.clock.advanceDays(91);
+      holdSweeps = true;
+      const app = new Hono();
+      app.route('/', createEnrolmentRouter({
+        authority: fixture.authority, publicOrigin: 'https://remote.sent-tech.ca',
+      }));
+      const outcome = await Promise.race([
+        postStatus(app, statusBody(fixture, key, record))
+          .then(async (r) => ({ status: r.status, body: await r.json() as Record<string, unknown> })),
+        new Promise<string>((resolve) => { setTimeout(() => resolve('pending'), 250); }),
+      ]);
+      expect(outcome).not.toBe('pending');
+      if (typeof outcome !== 'string') {
+        expect(outcome.status).toBe(200);
+        expect(outcome.body.status).toBe('hard-expired');
+      }
+      holdSweeps = false;
+      releaseStartup();
+      await fixture.authority.start();
+    } finally {
+      fixture.close();
+    }
+  });
+
   it('reports hard expiry without marking the record', async () => {
     const fixture = await makeAuthority();
     try {
