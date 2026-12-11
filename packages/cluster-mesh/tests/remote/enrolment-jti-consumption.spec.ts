@@ -6,7 +6,8 @@ import {
   SESSION, enrolNode, makeAuthority, makeKey, makeStore, mintProof, openCeremony, pollCeremony,
 } from './enrolment-testkit.js';
 import {
-  ENROL_APPROVE_PURPOSE, EnrolmentAuditError, type EnrolmentAuditPort,
+  ENROL_APPROVE_PURPOSE, ENROL_DENY_PURPOSE, EnrolmentAuditError,
+  type EnrolmentAuditPort,
 } from '../../src/node-enrolment/index.js';
 
 const consumedRows = (shared: Awaited<ReturnType<typeof makeStore>>, jti: string) => shared.database
@@ -38,6 +39,66 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
       // It expires with the proof, so the sweep and the window agree.
       expect(Date.parse(String(rows[0].expires_at)))
         .toBe(proof.expiresAt);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('consumes the jti durably, in the same transaction as the denial (N10)', async () => {
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared });
+    try {
+      const authority = fixture.authority;
+      const opened = await openCeremony(fixture, { key: makeKey() });
+      const proof = await mintProof(fixture, {
+        purpose: ENROL_DENY_PURPOSE, targetId: opened.ceremonyRef,
+      });
+      expect(await authority.denyCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof,
+      })).toEqual({ ok: true, value: { denied: true } });
+      const rows = consumedRows(shared, proof.jti);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        jti: proof.jti,
+        purpose: ENROL_DENY_PURPOSE,
+        target_id: proof.targetId,
+        site_session_id: proof.siteSessionId,
+        user_id: proof.userId,
+      });
+      expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
+      expect((await authority.store.findCeremony(opened.ceremonyRef))?.status).toBe('denied');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('rolls the denial consumption back with a failed audit, leaving the proof spendable', async () => {
+    let failDenied = true;
+    const audit: EnrolmentAuditPort = {
+      async append(event) {
+        if (failDenied && event.kind === 'enrolment.denied') {
+          throw new EnrolmentAuditError('audit-down');
+        }
+      },
+    };
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared, audit });
+    try {
+      const authority = fixture.authority;
+      const opened = await openCeremony(fixture, { key: makeKey() });
+      const proof = await mintProof(fixture, {
+        purpose: ENROL_DENY_PURPOSE, targetId: opened.ceremonyRef,
+      });
+      expect(await authority.denyCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof,
+      })).toEqual({ ok: false, code: 'audit-unavailable' });
+      expect(consumedRows(shared, proof.jti)).toHaveLength(0);
+      expect((await authority.store.findCeremony(opened.ceremonyRef))?.status).toBe('pending');
+      failDenied = false;
+      expect(await authority.denyCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof,
+      })).toEqual({ ok: true, value: { denied: true } });
+      expect(consumedRows(shared, proof.jti)).toHaveLength(1);
     } finally {
       fixture.close();
     }
