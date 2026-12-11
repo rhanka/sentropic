@@ -17,7 +17,7 @@ import {
 } from '../remote/credit-baseline.js';
 import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
 import { validateTrunkRecord } from './records.js';
-import { createTrunkLinkSequencer, type TrunkLinkSequencer } from './seq.js';
+import type { TrunkLinkSequencer } from './seq.js';
 
 export interface TrunkCreditLaneOptions {
   readonly hopId: string;
@@ -25,8 +25,8 @@ export interface TrunkCreditLaneOptions {
   /** Credited channel; ch = 1 (catalogue) and each active ch >= 2. */
   readonly ch?: number;
   readonly linkGeneration: number;
-  /** Shared link-wide `s` sequencer for this lane's direction; an internal one is kept when omitted. */
-  readonly sSequencer?: TrunkLinkSequencer;
+  /** Shared link-wide `s` sequencer for this lane's direction (§7.1). */
+  readonly sSequencer: TrunkLinkSequencer;
   /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing. */
   readonly attachmentKey?: string;
 }
@@ -109,6 +109,9 @@ const encoder = new TextEncoder();
 const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(value)).length;
 
 export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCreditLane {
+  if (!options?.sSequencer) {
+    throw new TypeError('trunk credit lane requires the shared link sSequencer (§7.1)');
+  }
   const ch = options.ch ?? 1;
   // §7.1/§7.4 rule 2: the encoded cap is per channel class — 8 192 bytes on
   // ch = 1 (catalogue), the full 32 768-byte trunk bound on ch >= 2
@@ -126,7 +129,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   let linkGeneration = options.linkGeneration;
   let creditRevision = 1;
   let window = createWindow(linkGeneration);
-  const sequencer = options.sSequencer ?? createTrunkLinkSequencer(linkGeneration);
+  const sequencer = options.sSequencer;
   let refusal: TrunkCreditLaneRefusal | null = null;
   const queue: QueuedRecord[] = [];
 

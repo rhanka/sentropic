@@ -37,7 +37,8 @@ export interface TrunkAuthorityImageInput {
   readonly stateRevision: number;
   readonly revocations: readonly TrunkRevocationEntry[];
   readonly grants: readonly TrunkGrantEntry[];
-  readonly firstS?: TrunkSInput;
+  /** First link-wide `s` of the image (§7.1): explicit, never defaulted. */
+  readonly firstS: TrunkSInput;
 }
 
 export interface TrunkAuthorityImage {
@@ -76,6 +77,9 @@ const strictlyAscending = (values: string[]): boolean => {
 };
 
 export function buildTrunkAuthorityImage(input: TrunkAuthorityImageInput): TrunkAuthorityImageBuild {
+  if (input.firstS === undefined) {
+    throw new TypeError('trunk authority image requires an explicit firstS (§7.1)');
+  }
   const revocations = sortedRevocations(input.revocations);
   const grants = sortedGrants(input.grants);
   const revocationParts = Math.ceil(revocations.length / TRUNK_STATE_PART_MAX_ENTRIES);
@@ -95,9 +99,8 @@ export function buildTrunkAuthorityImage(input: TrunkAuthorityImageInput): Trunk
     return { ok: false, code: 'sync-state-invalid' };
   }
 
-  const sequencer =
-    input.firstS !== undefined && typeof input.firstS === 'object' ? input.firstS : null;
-  const s = input.firstS === undefined ? 0 : takeTrunkS(input.firstS);
+  const sequencer = typeof input.firstS === 'object' ? input.firstS : null;
+  const s = takeTrunkS(input.firstS);
   const begin: Record<string, unknown> = {
     v: 1,
     t: 'state.begin',
