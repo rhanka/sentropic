@@ -96,6 +96,8 @@ export interface MemoryMetamodelRecordKey {
 }
 
 const TEMPLATE_DIGEST_SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+/** Layer-1 dreaming pass idempotency key (spec 1.4), the receipt's own id. */
+const PASS_IDEMPOTENCY_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
 
 /**
  * Parse a memory-binding-v2 metamodel record key (6A-S1a): one of the four
@@ -126,9 +128,10 @@ export interface DreamingRecordKey {
 /**
  * Parse a dreaming record key (lot 3-S1a): one of the declined dreaming
  * record families, with the declared slot count and a non-empty id; the
- * refusal-extinction family id must be a sha256 digest. Arity and family
- * membership come from the executable key-family table, never from a second
- * hand-written list. Malformed keys return null.
+ * refusal-extinction family id must be a sha256 digest and the pass-receipt
+ * family id must be the derived idem:dream:v1 idempotency key. Arity and
+ * family membership come from the executable key-family table, never from a
+ * second hand-written list. Malformed keys return null.
  */
 export const parseDreamingRecordKey = (key: string): DreamingRecordKey | null => {
   let candidate: unknown;
@@ -141,6 +144,9 @@ export const parseDreamingRecordKey = (key: string): DreamingRecordKey | null =>
   const recordId = candidate[1];
   if (typeof recordId !== 'string' || recordId.length === 0) return null;
   if (keyFamily === 'dreaming-refusal-extinction-v1' && !TEMPLATE_DIGEST_SHA256_RE.test(recordId)) return null;
+  // A pass receipt is addressed by the idempotency key it settles: an
+  // arbitrary id would make the receipt unaddressable for redelivery.
+  if (keyFamily === 'dreaming-pass-receipt-v1' && !PASS_IDEMPOTENCY_KEY_RE.test(recordId)) return null;
   return { keyFamily, kind: declared.kind, recordId };
 };
 
