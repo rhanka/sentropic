@@ -17,13 +17,13 @@ export interface ReplayPgPool {
   query(
     text: string,
     values?: readonly unknown[],
-  ): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>;
+  ): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null; command?: string }>;
   connect(): Promise<{
     query(
       text: string,
       values?: readonly unknown[],
-    ): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>;
-    release(): void;
+    ): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null; command?: string }>;
+    release(error?: unknown): void;
   }>;
   end(): Promise<void>;
 }
