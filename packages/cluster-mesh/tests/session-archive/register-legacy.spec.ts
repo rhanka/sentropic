@@ -486,3 +486,76 @@ describe('CLI exit codes (MINOR 20)', () => {
     expect(missingValue.stderr).toMatch(/requires a value/u);
   });
 });
+
+describe('concurrent registration (N1)', () => {
+  it('refuses a write prepared against a snapshot another registration replaced', async () => {
+    const stateDir = await freshStateDir();
+    const provisional = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    // Prepared before the first registration committed: its snapshot is empty.
+    const finalising = await prepareLegacyRegistration({
+      stateDir,
+      manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]),
+    });
+    commitPreparedRegistration({ stateDir, prepared: provisional });
+    expect(() => commitPreparedRegistration({ stateDir, prepared: finalising })).toThrow(/stale snapshot/iu);
+    // The first writer's receipt is intact; nothing was overwritten.
+    const rows = ledgerProbe(stateDir);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('ADOPTION_PENDING');
+  });
+
+  it('refuses a second provisional finalisation that observed the same snapshot', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    const first = await prepareLegacyRegistration({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
+    const second = await prepareLegacyRegistration({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
+    commitPreparedRegistration({ stateDir, prepared: first });
+    // The second write would create a second live identity for one object key.
+    expect(() => commitPreparedRegistration({ stateDir, prepared: second })).toThrow(/stale snapshot/iu);
+    expect(ledgerProbe(stateDir).filter((row) => row.status === 'ADOPTION_PENDING')).toHaveLength(1);
+  });
+
+  it('re-reads the receipt inside the write transaction and refuses a replaced value', async () => {
+    const stateDir = await freshStateDir();
+    const receipt = {
+      versionId: 'v-1', etag: '"abc"', ciphertextSizeBytes: 100,
+      ciphertextSha256: 'a'.repeat(64), ciphertextSha256Excerpt: null,
+      retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10',
+    };
+    const manifest = manifestOf([entry(KEYS[0]!, { remoteReceipt: receipt })]);
+    await registerLegacyArchives({ manifest, stateDir });
+    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
+    // A concurrent writer updates the receipt of the same identity: the ids
+    // still match, so only the in-transaction receipt check can refuse (N1).
+    const replaced: LegacyAdoptionEntry = {
+      ...manifest.entries[0]!,
+      remoteReceipt: { ...manifest.entries[0]!.remoteReceipt, etag: '"def"' },
+    };
+    const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: replaced.objectKey, versionId: 'v-1' });
+    concurrentWrite(stateDir, upsertOf(manifest, replaced), [archiveId]);
+    expect(() => commitPreparedRegistration({ stateDir, prepared })).toThrow(/etag differs from the registered receipt/iu);
+  });
+});
+
+describe('adoption eligibility (N2)', () => {
+  it('refuses a ledger write that would make an adoption-pending archive eligible', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const registered = await registerLegacyArchives({ manifest, stateDir });
+    ledgerExec(stateDir, 'UPDATE holds SET deletion_eligible = 1');
+    const archiveId = registered.archives[0]!.archiveId;
+    // Defence in depth: even a direct ledger write cannot persist the
+    // contradictory pair status = ADOPTION_PENDING, deletion_eligible = 1.
+    expect(() => concurrentWrite(stateDir, upsertOf(manifest, manifest.entries[0]!), [archiveId]))
+      .toThrow(/ADOPTION_PENDING while it is deletion-eligible/iu);
+    expect(ledgerProbe(stateDir)[0]?.deletion_eligible).toBe(1);
+  });
+
+  it('refuses re-registration of an archive in an incompatible lifecycle state', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    await registerLegacyArchives({ manifest, stateDir });
+    ledgerExec(stateDir, "UPDATE archives SET status = 'CLEANUP_FENCED'");
+    await expect(registerLegacyArchives({ manifest, stateDir })).rejects.toThrow(/lifecycle state CLEANUP_FENCED/iu);
+  });
+});
