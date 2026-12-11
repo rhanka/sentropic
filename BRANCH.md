@@ -32,7 +32,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - Mirror the same exception in this file under `## Feedback Loop` (or `## Questions / Notes` if not yet migrated).
 
 ## Feedback Loop
-- None recorded.
+- `attention`: five scoped gate attempts failed before any test ran with npm `ETIMEDOUT` in the cold-workspace locked-tools install under swarm registry contention (owner mitigation #827 in host `~/.npmrc`); `tests/storage/cold-workspace.sh` now exports the same `maxsockets=3` and `fetch_retries=5` inside the container. Impact: test-harness resilience only, no product code change; rollback: revert that commit.
 
 ## AI Flaky tests
 - Acceptance rule:
