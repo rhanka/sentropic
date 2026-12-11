@@ -37,6 +37,7 @@ export interface EnrolmentHttpOptions {
 export const ENROLMENT_HTTP_ROUTES = [
   'POST /enrolment/v1/ceremony/open',
   'POST /enrolment/v1/ceremony/poll',
+  'POST /enrolment/v1/status',
   'POST /enrolment/v1/ceremony/approve-view',
   'POST /enrolment/v1/ceremony/approve',
   'POST /enrolment/v1/ceremony/deny',
@@ -240,6 +241,32 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       sig: stringField(read.body, 'sig'),
     });
     return c.json(result, 200);
+  });
+
+  router.post('/enrolment/v1/status', async (c) => {
+    if (nonBrowserViolation(c.req.raw)) {
+      return jsonError(400, 'non-browser-header-forbidden');
+    }
+    if (!authority.noteStatusEnter()) {
+      return jsonError(429, 'status-busy', { retryable: true, retryAfterSec: 1 });
+    }
+    try {
+      const read = await readBody(c.req.raw, 4096);
+      if (!read.ok) return read.response;
+      const result = await authority.enrolmentStatus({
+        meshId: stringField(read.body, 'meshId'),
+        endpoint: stringField(read.body, 'endpoint'),
+        tenantId: stringField(read.body, 'tenantId'),
+        enrolmentRef: stringField(read.body, 'enrolmentRef'),
+        nodeId: stringField(read.body, 'nodeId'),
+        nonce: stringField(read.body, 'nonce'),
+        clientTime: stringField(read.body, 'clientTime'),
+        sig: stringField(read.body, 'sig'),
+      });
+      return c.json(result, 200);
+    } finally {
+      authority.noteStatusExit();
+    }
   });
 
   router.post('/enrolment/v1/ceremony/approve-view', async (c) => {

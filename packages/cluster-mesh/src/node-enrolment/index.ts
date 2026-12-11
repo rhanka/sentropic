@@ -82,6 +82,8 @@ export {
   type CeremonyOpenInput,
   type EnrolmentAuthorityOptions,
   type EnrolmentBinding,
+  type EnrolmentStatusInput,
+  type EnrolmentStatusOutcome,
   type HandshakeOutcome,
   type RefreshInput,
   type RefreshOutcome,
