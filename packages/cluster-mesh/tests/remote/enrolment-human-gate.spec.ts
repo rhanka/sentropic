@@ -18,7 +18,7 @@ import {
   type AuthorityFixture,
 } from './enrolment-testkit.js';
 import {
-  ENROL_APPROVE_PURPOSE,
+  ENROL_APPROVE_PURPOSE, ENROL_DENY_PURPOSE,
   createEnrolmentRouter,
   type SiteSessionContext,
 } from '../../src/node-enrolment/index.js';
@@ -67,21 +67,24 @@ describe('RM-E2 human session gate (N5)', () => {
     try {
       const authority = fixture.authority;
       const opened = await openCeremony(fixture, { key: makeKey() });
-      // A correctly bound, freshly minted, unconsumed proof: the only thing
-      // wrong with these calls is the session.
-      const freshProof = () => mintProof(fixture, { targetId: opened.ceremonyRef });
+      // Purpose-correct, correctly bound, freshly minted proofs: the only
+      // thing wrong with these calls is the session (review N14).
+      const approveProof = await mintProof(fixture, { targetId: opened.ceremonyRef });
+      const denyProof = await mintProof(fixture, {
+        purpose: ENROL_DENY_PURPOSE, targetId: opened.ceremonyRef,
+      });
 
       expect(await authority.approveCeremony({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, session: UNVERIFIED, proof: await freshProof(),
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: UNVERIFIED, proof: approveProof,
       })).toEqual({ ok: false, code: 'owner-human-session-required' });
       expect(await authority.denyCeremony({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, session: UNVERIFIED, proof: await freshProof(),
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: UNVERIFIED, proof: denyProof,
       })).toEqual({ ok: false, code: 'owner-human-session-required' });
       expect(await authority.ceremonyApprovalView({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: UNVERIFIED,
       })).toEqual({ ok: false, code: 'owner-human-session-required' });
       expect(await authority.verifyMintedStepUpProof({
-        proof: await freshProof(),
+        proof: approveProof,
         expectedPurpose: ENROL_APPROVE_PURPOSE,
         expectedTargetId: opened.ceremonyRef,
         expectedTenantId: 'sentropic',
@@ -96,10 +99,26 @@ describe('RM-E2 human session gate (N5)', () => {
         enrolmentRef: 'enr-does-not-exist', session: UNVERIFIED,
       })).toEqual({ ok: false, code: 'owner-human-session-required' });
 
-      // Nothing was consumed: with the verified session the same ceremony
-      // still approves, so the refusals did not burn the proof.
-      const enrolled = await enrolNode(fixture);
-      expect(enrolled.approved.enrolment.status).toBe('live');
+      // Nothing was consumed: the original approve proof itself, presented
+      // again with the verified session, approves this ceremony.
+      const reused = await authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: approveProof,
+      });
+      expect(reused.ok).toBe(true);
+      if (reused.ok) {
+        expect(reused.value.enrolment.status).toBe('live');
+      }
+      // The deny side proves the same reuse on its own ceremony and proof.
+      const second = await openCeremony(fixture, { key: makeKey(), nodeId: 'node-deny-reuse' });
+      const secondDenyProof = await mintProof(fixture, {
+        purpose: ENROL_DENY_PURPOSE, targetId: second.ceremonyRef,
+      });
+      expect(await authority.denyCeremony({
+        ceremonyRef: second.ceremonyRef, code: second.code, session: UNVERIFIED, proof: secondDenyProof,
+      })).toEqual({ ok: false, code: 'owner-human-session-required' });
+      expect(await authority.denyCeremony({
+        ceremonyRef: second.ceremonyRef, code: second.code, session: SESSION, proof: secondDenyProof,
+      })).toEqual({ ok: true, value: { denied: true } });
     } finally {
       fixture.close();
     }
