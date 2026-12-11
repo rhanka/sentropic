@@ -2137,7 +2137,7 @@ test-pages: ## Run @sentropic/pages node --test suites (standalone image lock; D
 .PHONY: lock-pages
 lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)
 	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/pages --no-workspaces --legacy-peer-deps'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/pages --no-workspaces'
 
 # Workspace topology (review fix 3): the shipped root install hoists jose
 # 5.10.0 and nests pages jose 6.2.18; run the token suites there, with sibling
