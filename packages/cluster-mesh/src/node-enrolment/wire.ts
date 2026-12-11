@@ -6,6 +6,7 @@
 // never imports authority internals to speak the protocol.
 import type { KeyObject } from 'node:crypto';
 import { isBoundedClientMeta, signEnrolmentPayload } from './signing.js';
+import { ENROLMENT_USAGES } from './types.js';
 import type { ClientMetaTuple, EnrolmentUsage } from './types.js';
 
 export { jcsCanonicalize } from '../sessions/relay-wire.js';
@@ -78,6 +79,20 @@ const isTextArray = (value: unknown, max: number): value is readonly string[] =>
 
 const hasExactKeys = (record: Record<string, unknown>, fields: readonly string[]): boolean =>
   Object.keys(record).length === fields.length && fields.every((field) => field in record);
+
+/**
+ * Strict field gate for one wire record: every required field is present and
+ * nothing outside `required` + `optional` exists. A body that carries an
+ * unexpected field is refused instead of being silently narrowed, so a peer can
+ * never smuggle data the receiver never validated (review MAJOR).
+ */
+const hasAllowedKeys = (
+  record: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): boolean =>
+  required.every((field) => Object.hasOwn(record, field))
+  && Object.keys(record).every((field) => required.includes(field) || optional.includes(field));
 
 /**
  * Strict shape gate for the canonical proof (review BLOCKER): exactly the nine
@@ -342,8 +357,15 @@ export function enrolmentStatusPayload(
 // the authority parses what it accepts, so a malformed or extended body can
 // never slip through a structural cast.
 
+const CEREMONY_INSTANCE_REQUEST_FIELDS = ['instanceId', 'instancePublicKey', 'sig'] as const;
+
+const CEREMONY_OPEN_REQUEST_FIELDS = [
+  'meshId', 'endpoint', 'tenantId', 'userId', 'nodeId', 'publicKey', 'deviceName',
+  'clientMeta', 'usages', 'workspaceScope', 'sig',
+] as const;
+
 const parseCeremonyInstanceRequest = (value: unknown): CeremonyInstanceRequest | null => {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, CEREMONY_INSTANCE_REQUEST_FIELDS)) {
     return null;
   }
   const { instanceId, instancePublicKey, sig } = value;
@@ -354,7 +376,10 @@ const parseCeremonyInstanceRequest = (value: unknown): CeremonyInstanceRequest |
 };
 
 export function parseCeremonyOpenRequest(value: unknown): CeremonyOpenInput | null {
-  if (!isRecord(value)) {
+  if (
+    !isRecord(value)
+    || !hasAllowedKeys(value, CEREMONY_OPEN_REQUEST_FIELDS, ['instances'])
+  ) {
     return null;
   }
   const {
@@ -369,9 +394,16 @@ export function parseCeremonyOpenRequest(value: unknown): CeremonyOpenInput | nu
   if (!isBoundedClientMeta(clientMeta)) {
     return null;
   }
-  if (!Array.isArray(usages) || usages.length === 0 || usages.length > 8
-    || !usages.every((usage) => typeof usage === 'string' && usage.length > 0)) {
+  if (!Array.isArray(usages) || usages.length === 0 || usages.length > 8) {
     return null;
+  }
+  const parsedUsages: EnrolmentUsage[] = [];
+  for (const usage of usages) {
+    // Enum membership, never a cast: an unknown usage is refused, not carried.
+    if (!ENROLMENT_USAGES.includes(usage as EnrolmentUsage)) {
+      return null;
+    }
+    parsedUsages.push(usage as EnrolmentUsage);
   }
   let parsedInstances: CeremonyInstanceRequest[] | undefined;
   if (instances !== undefined) {
@@ -393,7 +425,7 @@ export function parseCeremonyOpenRequest(value: unknown): CeremonyOpenInput | nu
     publicKey,
     deviceName,
     clientMeta,
-    usages: usages as readonly EnrolmentUsage[],
+    usages: parsedUsages,
     workspaceScope,
     sig,
     ...(parsedInstances === undefined ? {} : { instances: parsedInstances }),
@@ -401,8 +433,12 @@ export function parseCeremonyOpenRequest(value: unknown): CeremonyOpenInput | nu
   return input;
 }
 
+const CEREMONY_OPEN_OUTCOME_FIELDS = [
+  'ceremonyRef', 'code', 'pollNonce', 'expiresAt', 'fingerprint',
+] as const;
+
 export function parseCeremonyOpenOutcome(value: unknown): CeremonyOpenOutcome | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, CEREMONY_OPEN_OUTCOME_FIELDS, ['approvalUrl'])) {
     return null;
   }
   const { ceremonyRef, code, pollNonce, expiresAt, fingerprint, approvalUrl } = value;
@@ -419,8 +455,10 @@ export function parseCeremonyOpenOutcome(value: unknown): CeremonyOpenOutcome | 
   };
 }
 
+const CEREMONY_POLL_REQUEST_FIELDS = ['ceremonyRef', 'pollNonce', 'sig'] as const;
+
 export function parseCeremonyPollRequest(value: unknown): CeremonyPollRequest | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, CEREMONY_POLL_REQUEST_FIELDS)) {
     return null;
   }
   const { ceremonyRef, pollNonce, sig } = value;
@@ -432,15 +470,34 @@ export function parseCeremonyPollRequest(value: unknown): CeremonyPollRequest | 
 
 const CEREMONY_POLL_STATUSES = ['unknown', 'pending', 'enrolled', 'denied', 'expired'] as const;
 
+// Each poll state carries exactly the fields the authority emits for it: a
+// `pending` body with an `enrolmentRef`, an `enrolled` body without one, or an
+// `unknown` body with anything at all is a different message and is refused.
+const CEREMONY_POLL_OUTCOME_SHAPE: Record<
+  (typeof CEREMONY_POLL_STATUSES)[number],
+  { readonly required: readonly string[]; readonly optional: readonly string[] }
+> = {
+  unknown: { required: [], optional: [] },
+  pending: { required: ['pollNonce'], optional: [] },
+  enrolled: { required: ['pollNonce', 'enrolmentRef'], optional: ['hardExpiresAt', 'refreshExpiresAt'] },
+  denied: { required: ['pollNonce'], optional: [] },
+  expired: { required: ['pollNonce'], optional: [] },
+};
+
 export function parseCeremonyPollOutcome(value: unknown): CeremonyPollOutcome | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { status, pollNonce, enrolmentRef, hardExpiresAt, refreshExpiresAt } = value;
+  const { status } = value;
   if (typeof status !== 'string'
     || !CEREMONY_POLL_STATUSES.includes(status as (typeof CEREMONY_POLL_STATUSES)[number])) {
     return null;
   }
+  const shape = CEREMONY_POLL_OUTCOME_SHAPE[status as (typeof CEREMONY_POLL_STATUSES)[number]];
+  if (!hasAllowedKeys(value, ['status', ...shape.required], shape.optional)) {
+    return null;
+  }
+  const { pollNonce, enrolmentRef, hardExpiresAt, refreshExpiresAt } = value;
   for (const field of [pollNonce, enrolmentRef]) {
     if (field !== undefined && !isText(field, 128)) {
       return null;
@@ -460,8 +517,12 @@ export function parseCeremonyPollOutcome(value: unknown): CeremonyPollOutcome | 
   };
 }
 
+const REFRESH_CHALLENGE_REQUEST_FIELDS = [
+  'meshId', 'endpoint', 'tenantId', 'enrolmentRef', 'nodeId',
+] as const;
+
 export function parseRefreshChallengeRequest(value: unknown): RefreshChallengeRequest | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, REFRESH_CHALLENGE_REQUEST_FIELDS)) {
     return null;
   }
   const { meshId, endpoint, tenantId, enrolmentRef, nodeId } = value;
@@ -472,8 +533,10 @@ export function parseRefreshChallengeRequest(value: unknown): RefreshChallengeRe
   return { meshId, endpoint, tenantId, enrolmentRef, nodeId };
 }
 
+const REFRESH_CHALLENGE_OUTCOME_FIELDS = ['refreshNonce', 'serverTime', 'expiresAt'] as const;
+
 export function parseRefreshChallengeOutcome(value: unknown): RefreshChallengeOutcome | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, REFRESH_CHALLENGE_OUTCOME_FIELDS)) {
     return null;
   }
   const { refreshNonce, serverTime, expiresAt } = value;
@@ -483,8 +546,13 @@ export function parseRefreshChallengeOutcome(value: unknown): RefreshChallengeOu
   return { refreshNonce, serverTime, expiresAt };
 }
 
+const REFRESH_REQUEST_FIELDS = [
+  'meshId', 'endpoint', 'tenantId', 'enrolmentRef', 'nodeId',
+  'refreshNonce', 'clientMeta', 'clientTime', 'sig',
+] as const;
+
 export function parseRefreshRequest(value: unknown): RefreshInput | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, REFRESH_REQUEST_FIELDS)) {
     return null;
   }
   const {
@@ -502,8 +570,13 @@ export function parseRefreshRequest(value: unknown): RefreshInput | null {
   };
 }
 
+const REFRESH_OUTCOME_FIELDS = [
+  'serverTime', 'lastRefreshedAt', 'refreshExpiresAt', 'hardExpiresAt',
+  'linkAuthExpiresAt', 'stepUpRequired',
+] as const;
+
 export function parseRefreshOutcome(value: unknown): RefreshOutcome | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, REFRESH_OUTCOME_FIELDS)) {
     return null;
   }
   const {
@@ -527,8 +600,12 @@ export function parseRefreshOutcome(value: unknown): RefreshOutcome | null {
   };
 }
 
+const ENROLMENT_STATUS_REQUEST_FIELDS = [
+  'meshId', 'endpoint', 'tenantId', 'enrolmentRef', 'nodeId', 'nonce', 'clientTime', 'sig',
+] as const;
+
 export function parseEnrolmentStatusRequest(value: unknown): EnrolmentStatusInput | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasAllowedKeys(value, ENROLMENT_STATUS_REQUEST_FIELDS)) {
     return null;
   }
   const { meshId, endpoint, tenantId, enrolmentRef, nodeId, nonce, clientTime, sig } = value;
@@ -542,19 +619,44 @@ export function parseEnrolmentStatusRequest(value: unknown): EnrolmentStatusInpu
 
 const STATUS_OUTCOME_STATES = ['active', 'revoked', 'hard-expired', 'unknown'] as const;
 
+// Discriminated status invariant: `unknown` is the bare pair, and each known
+// state carries exactly the fields the authority fills for it.
+const STATUS_OUTCOME_SHAPE: Record<
+  (typeof STATUS_OUTCOME_STATES)[number],
+  { readonly required: readonly string[]; readonly optional: readonly string[] }
+> = {
+  unknown: { required: [], optional: [] },
+  active: {
+    required: ['enrolmentRef', 'hardExpiresAt', 'refreshExpiresAt', 'stepUpRequired'],
+    optional: [],
+  },
+  revoked: {
+    required: ['enrolmentRef', 'revokedAt', 'reason'],
+    optional: ['revokedBy'],
+  },
+  'hard-expired': {
+    required: ['enrolmentRef', 'hardExpiresAt', 'refreshExpiresAt'],
+    optional: [],
+  },
+};
+
 export function parseEnrolmentStatusOutcome(value: unknown): EnrolmentStatusOutcome | null {
   if (!isRecord(value)) {
     return null;
   }
-  const {
-    status, serverTime, enrolmentRef, revokedAt, reason, revokedBy,
-    hardExpiresAt, refreshExpiresAt, stepUpRequired,
-  } = value;
+  const { status, serverTime } = value;
   if (typeof status !== 'string'
     || !STATUS_OUTCOME_STATES.includes(status as (typeof STATUS_OUTCOME_STATES)[number])
     || !isIsoInstant(serverTime)) {
     return null;
   }
+  const shape = STATUS_OUTCOME_SHAPE[status as (typeof STATUS_OUTCOME_STATES)[number]];
+  if (!hasAllowedKeys(value, ['status', 'serverTime', ...shape.required], shape.optional)) {
+    return null;
+  }
+  const {
+    enrolmentRef, revokedAt, reason, revokedBy, hardExpiresAt, refreshExpiresAt, stepUpRequired,
+  } = value;
   for (const field of [enrolmentRef, reason, revokedBy]) {
     if (field !== undefined && !isText(field, 128)) {
       return null;

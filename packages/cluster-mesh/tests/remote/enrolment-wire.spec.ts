@@ -6,7 +6,9 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { makeAuthority } from './enrolment-testkit.js';
+import {
+  SESSION, makeAssurance, makeAuthority, makeKey, makeProof, openCeremony,
+} from './enrolment-testkit.js';
 import {
   ENROL_APPROVE_PURPOSE, anomalyStepUpTargetId, ceremonyOpenPayload, ceremonyPollPayload,
   enrolApproveTargetId, enrolmentFingerprint, enrolmentStatusPayload, jcsCanonicalize,
@@ -166,8 +168,7 @@ describe('RM-E2 enrolment wire export (R21)', () => {
     }
   });
 
-  it('replays the approve binding vector and rejects cross-ceremony targets', () => {
-    const approve = doc['approve-binding'];
+  it('replays the approve binding vector and rejects cross-ceremony targets', () => {    const approve = doc['approve-binding'];
     expect(ENROL_APPROVE_PURPOSE).toBe('enrol-approve');
     expect(approve.purpose).toBe(ENROL_APPROVE_PURPOSE);
     expect(enrolApproveTargetId(approve.ceremonyRef)).toBe(approve.targetId);
@@ -183,5 +184,22 @@ describe('RM-E2 enrolment wire export (R21)', () => {
     expect(Number.isInteger(approve.proof.authTime)).toBe(true);
     expect(Number.isInteger(approve.proof.expiresAt)).toBe(true);
     expect(parseStepUpProof(approve.proof)).toEqual(approve.proof);
+  });
+
+  it('refuses an extended proof at the authority boundary, not only in the codec', async () => {
+    const fixture = await makeAuthority();
+    try {
+      const opened = await openCeremony(fixture, { key: makeKey() });
+      const proof = { ...makeProof(fixture, { targetId: opened.ceremonyRef }), amr: ['hwk'] };
+      expect(parseStepUpProof(proof)).toBeNull();
+      expect(await fixture.authority.registerMintedStepUpProof({
+        proof, assurance: makeAssurance(), issuedAt: fixture.clock.nowIso(),
+      })).toEqual({ ok: false, code: 'step-up-proof-invalid' });
+      expect(await fixture.authority.approveCeremony({
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION, proof: proof as never,
+      })).toEqual({ ok: false, code: 'step-up-proof-invalid' });
+    } finally {
+      fixture.close();
+    }
   });
 });
