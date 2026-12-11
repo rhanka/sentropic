@@ -7,6 +7,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import http2 from 'node:http2';
 import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import tls from 'node:tls';
 import { dirname, join, resolve } from 'node:path';
@@ -49,14 +50,24 @@ export const installNetworkDeny = (): NetworkDeny => {
   patch(http2, 'connect', 'http2.connect');
   patch(dgram, 'createSocket', 'dgram.createSocket');
   patch(globalThis, 'fetch', 'fetch');
-  return { attempts, restore: () => { for (const step of undo.reverse()) step(); } };
+  // Patching the CommonJS module objects leaves the built-in ESM namespace
+  // exports pointing at the originals, so `import { request } from 'node:https'`
+  // captured before this call would still reach the network (MAJOR 4).
+  syncBuiltinESMExports();
+  return {
+    attempts,
+    restore: () => {
+      for (const step of undo.reverse()) step();
+      // Re-sync so the ESM bindings follow the restored functions too.
+      syncBuiltinESMExports();
+    },
+  };
 };
 
 /**
  * Install the deny, then run `body`. Evaluating the module graph inside the
- * guarded window covers import-time egress and snapshots built-in ESM
- * bindings through the patched functions, which installing the deny after the
- * static imports cannot do (MAJOR 4).
+ * guarded window covers import-time egress (MAJOR 4); bindings captured before
+ * the window are handled by the built-in ESM re-sync in `installNetworkDeny`.
  */
 export const withNetworkDeny = async <T>(body: () => Promise<T>): Promise<{ readonly result: T; readonly attempts: readonly string[] }> => {
   const deny = installNetworkDeny();
@@ -78,9 +89,22 @@ const SPECIFIER = /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)['"]([^'"
 
 const importsOf = (file: string): string[] => [...readFileSync(file, 'utf8').matchAll(SPECIFIER)].map((match) => match[1]!);
 
+const sessionArchiveRoot = (): string => fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
+
+const walkSources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
+  .flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return walkSources(path);
+    return entry.isFile() && entry.name.endsWith('.ts') ? [path] : [];
+  })
+  .sort();
+
+/** Every source file of the package, nested directories included. */
+export const sessionArchiveSourceFiles = (): string[] => walkSources(sessionArchiveRoot());
+
 /** Every specifier and bare package the session-archive entry can reach. */
 export const sessionArchiveGraph = (): { readonly files: string[]; readonly bare: string[] } => {
-  const root = fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
+  const root = sessionArchiveRoot();
   const queue = [join(root, 'index.ts'), join(root, 'bin.ts')];
   const seen = new Set<string>();
   const bare = new Set<string>();
@@ -97,11 +121,8 @@ export const sessionArchiveGraph = (): { readonly files: string[]; readonly bare
   return { files: [...seen].sort(), bare: [...bare].sort() };
 };
 
-export const sessionArchiveSources = (): string => {
-  const root = fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
-  return readdirSync(root).filter((file) => file.endsWith('.ts'))
-    .map((file) => readFileSync(join(root, file), 'utf8')).join('\n');
-};
+export const sessionArchiveSources = (): string =>
+  sessionArchiveSourceFiles().map((file) => readFileSync(file, 'utf8')).join('\n');
 
 export const networkSpecifiersIn = (bare: readonly string[]): string[] =>
   bare.filter((specifier) => NETWORK_SPECIFIERS.some((pattern) => pattern.test(specifier)));
@@ -122,12 +143,15 @@ export const unauditedBareSpecifiers = (bare: readonly string[]): string[] =>
 const NON_LITERAL_IMPORT = /(?:\bimport\s*\(|\brequire\s*\()\s*(?!["'])/u;
 
 /**
- * Files that import a specifier only known at run time. Such an edge cannot be
- * resolved statically, so it must not exist at all (MAJOR 4).
+ * Files among `files` that import a specifier only known at run time. Such an
+ * edge cannot be resolved statically, so it must not exist at all (MAJOR 4).
  */
-export const nonLiteralImports = (): string[] => {
-  const root = fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
-  return readdirSync(root).filter((file) => file.endsWith('.ts'))
-    .filter((file) => NON_LITERAL_IMPORT.test(readFileSync(join(root, file), 'utf8')))
-    .sort();
-};
+export const nonLiteralImportsIn = (files: readonly string[]): string[] =>
+  files.filter((file) => NON_LITERAL_IMPORT.test(readFileSync(file, 'utf8'))).sort();
+
+/**
+ * The scan is driven by the whole source tree, not by one directory listing: a
+ * file in a nested directory is still part of the module graph the offline
+ * guarantee must cover (MAJOR 4).
+ */
+export const nonLiteralImports = (): string[] => nonLiteralImportsIn(sessionArchiveSourceFiles());
