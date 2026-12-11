@@ -438,12 +438,45 @@ export const toProviderShapedError = (
   const record = error && typeof error === 'object'
     ? (error as { diagnostic?: {
         code?: string; transportProviderId?: string; message?: unknown;
+        retryAfterMs?: unknown; retryAfter?: unknown;
       };
       diagnostics?: readonly {
         code?: string; transportProviderId?: string; message?: unknown;
+        retryAfterMs?: unknown; retryAfter?: unknown;
       }[]; })
     : undefined;
   const diagnostic = record?.diagnostic;
+  // PR #1171: a mesh rate-limit diagnostic is a retryable 429 carrying the
+  // provider-asked delay on the wire (Retry-After, ceil seconds, never
+  // floored below 1s) — never the generic known-model no-route 503 — so
+  // standard SDK clients back off instead of hammering the gateway. The
+  // mesh ranks a transient quota refusal ahead of every other entry, so
+  // the scan covers the singular field and the whole diagnostics array in
+  // either order: a reauth-required entry (singular or array head) must
+  // never shadow the rate-limited one. The mesh-authored message
+  // (transport + retry hint) wins; the fallback stays the frozen
+  // upstream-rate-limited wording. Non-finite or non-positive delay
+  // fields are ignored, leaving a bare 429 with no Retry-After.
+  const rateDiagnostic = [diagnostic, ...(record?.diagnostics ?? [])]
+    .find((entry) => entry?.code === 'rate-limited');
+  if (rateDiagnostic) {
+    const message = typeof rateDiagnostic.message === 'string' && rateDiagnostic.message
+      ? rateDiagnostic.message
+      : 'rate limit exceeded';
+    const wireRetryAfter = typeof rateDiagnostic.retryAfter === 'number'
+      && Number.isFinite(rateDiagnostic.retryAfter) && rateDiagnostic.retryAfter > 0
+      ? rateDiagnostic.retryAfter : undefined;
+    const msRetryAfter = typeof rateDiagnostic.retryAfterMs === 'number'
+      && Number.isFinite(rateDiagnostic.retryAfterMs) && rateDiagnostic.retryAfterMs > 0
+      ? rateDiagnostic.retryAfterMs / 1_000 : undefined;
+    const retry = retryAfterHeader(wireRetryAfter ?? msRetryAfter);
+    return wire === 'anthropic-messages'
+      ? anthropicError(429, 'rate_limit_error', message, retry)
+      : openAiError(429, 'rate_limit_error', message, 'rate_limit_exceeded', retry);
+  }
+  // The enrollment-action branch keeps reading the singular field: a
+  // reauth-required entry is only paged when the mesh marks it primary;
+  // array-only entries stay per-transport body lines in the no-route 503.
   if (diagnostic?.code === 'reenrollment-required' || diagnostic?.code === 'reauth-required') {
     const transport = diagnostic.transportProviderId ?? 'provider';
     const action = diagnostic.code === 'reenrollment-required' ? 're-enroll' : 'reauthenticate';

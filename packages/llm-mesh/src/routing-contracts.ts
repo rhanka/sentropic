@@ -42,9 +42,19 @@ export interface EligibleAccountDescriptor {
 }
 
 export interface RouteAvailabilityDiagnostic {
-  readonly code: 'reenrollment-required' | 'reauth-required';
+  /**
+   * 'rate-limited' reuses the RouteOutcomeReason vocabulary: a provider
+   * quota/rate-limit refusal (HTTP 429 / RESOURCE_EXHAUSTED) on an account
+   * whose credential is still valid. 'reauth-required' is reserved for an
+   * invalid/expired credential (401 / invalid_grant / status reauth_required).
+   */
+  readonly code: 'reenrollment-required' | 'reauth-required' | 'rate-limited';
   readonly transportProviderId: string;
   readonly message: string;
+  /** Provider-asked retry delay of a rate-limited refusal, when known (ms). */
+  readonly retryAfterMs?: number;
+  /** Same delay in whole seconds (Retry-After wire form), when known. */
+  readonly retryAfter?: number;
 }
 
 export interface PlannedRouteTarget {
