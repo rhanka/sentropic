@@ -201,8 +201,9 @@ const createTrunkCreditLane = (
   ...options,
 } as TrunkCreditLaneOptions);
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
-import { createTrunkLink } from '../../src/trunk/link.js';
+import { createTrunkLinkOwner } from '../../src/trunk/link.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
+import { activateTrunkLink } from './link-testkit.js';
 
 const creditRow = (sid: string): TrunkCatalogueSourceRow => ({
   sid,
@@ -576,14 +577,18 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
   });
 
   // N4: a generation transition is the link owner's act, not one lane's.
-  // Two lanes on one link move together, shared state is reset once, and a
-  // sibling lane can never close an already reactivated generation.
+  // Two lanes on one link are never called back into it: each keeps its own
+  // bookkeeping and fails closed through its stale capability, while the
+  // owner installs the next generation once for every new lane.
   it('moves every lane of a link through one generation transition', () => {
-    const link = createTrunkLink({
+    const link = createTrunkLinkOwner({
       attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-1' },
       authorizedNodes: ['node-1', 'node-2'],
+      role: 'node',
     });
-    expect(link.activationGate().activate()).toBe(true);
+    // §7.2: the lanes are operational only on an activated link, so the
+    // handshake has already consumed the first two node→app slots.
+    activateTrunkLink(link);
     const wired = { hopId: 'trunk-1', direction: 'node-to-app' as const, attachmentKey: 'test-attachment', link };
     const catalogueLane = createTrunkCreditLaneRaw({ ...wired, ch: 1 });
     const terminalLane = createTrunkCreditLaneRaw({ ...wired, ch: 2 });
@@ -596,9 +601,9 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     };
     catalogueLane.push('node-1', delta('a-00'));
     terminalLane.push('node-2', termOut);
-    expect(catalogueLane.pull()?.s).toBe(0);
+    expect(catalogueLane.pull()?.s).toBe(2);
     // §7.1: one `s` space per direction, shared across channels.
-    expect(terminalLane.pull()?.s).toBe(1);
+    expect(terminalLane.pull()?.s).toBe(3);
     catalogueLane.push('node-1', delta('a-01'));
     // A lane never moves the link generation on its own, and the wired
     // surface refuses to mix a link with hand-wired shared state.
@@ -609,18 +614,26 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(() => createTrunkCreditLaneRaw({
       hopId: 'browser-sock-1', direction: 'app-to-browser', attachmentKey: 'test-attachment', link, ch: 1,
     } as never)).toThrow(TypeError);
-    link.transition(2);
-    expect(link.activationGate().assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.sequencer('node-to-app').peek()).toBe(0);
-    expect(catalogueLane.linkGeneration()).toBe(2);
-    expect(terminalLane.linkGeneration()).toBe(2);
-    expect(catalogueLane.pendingCount()).toBe(0);
+    link.beginGeneration(2);
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' }).peek()).toBe(0);
+    // §7.5 / I8: no lane is called back during the transition — the sibling
+    // keeps its own generation, its queued head and a closed gate.
+    expect(catalogueLane.linkGeneration()).toBe(1);
+    expect(terminalLane.linkGeneration()).toBe(1);
+    expect(catalogueLane.pendingCount()).toBe(1);
     expect(catalogueLane.pull()).toBeNull();
     expect(catalogueLane.pullRefusal()).toEqual({ code: 'sync-state-invalid' });
-    expect(link.activationGate().activate()).toBe(true);
-    catalogueLane.push('node-1', delta('a-02'));
-    terminalLane.push('node-2', termOut);
-    expect(catalogueLane.pull()?.s).toBe(0);
-    expect(terminalLane.pull()?.s).toBe(1);
+    // A previous-generation lane fails closed through its stale capability
+    // instead of being silently rewired onto the new generation.
+    activateTrunkLink(link);
+    expect(() => catalogueLane.pull()).toThrow(RangeError);
+    // §7.5: the owner installs a fresh lane on the current generation, and
+    // that lane continues the new generation's own `s` space.
+    const nextCatalogue = createTrunkCreditLaneRaw({ ...wired, ch: 1 });
+    expect(nextCatalogue.linkGeneration()).toBe(2);
+    expect(nextCatalogue.pendingCount()).toBe(0);
+    nextCatalogue.push('node-1', delta('a-02'));
+    expect(nextCatalogue.pull()?.s).toBe(2);
   });
 });
