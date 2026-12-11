@@ -19,6 +19,7 @@ import { canonicalizeMemoryJcs, isCanonicalU64, memoryJcs } from './codec.js';
 import { MEMORY_DREAMING_RECORD_KINDS, MEMORY_DREAMING_TRIGGER_KINDS, MEMORY_LINEAGES } from './manifest.js';
 import { parseDreamingAggregateKey, parseDreamingRecordKey } from './projection.js';
 import { validateMemoryEffects } from './effects-validation.js';
+import { assertDreamingRecordValue } from './dreaming-records.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
 import type { DreamingQueryReader } from './dreaming-queries.js';
 
@@ -378,28 +379,76 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     });
     return { ...scope, ...state };
   };
-  /** Record write helper inside an already-open unit; enforces limits and 6A. */
+  /**
+   * Resolve a declared supersession inside the write transaction: the target
+   * proposal must exist, and a Track-controlled incumbent routes to a refusal
+   * instead of a supersession. The resolved incumbent content hash is stamped
+   * on the new proposal, so the resolution is durable, not a read that leaves
+   * no trace.
+   */
+  const resolveSupersession = async (tx: KernelTransaction,
+    value: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const target = value['supersedesProposalId'];
+    if (target === undefined) return value;
+    if (typeof target !== 'string' || target.length === 0) {
+      throw new StorageInvalidCommandError('dreaming supersession requires a proposal id');
+    }
+    const found = await tx.readRecord(recordKey('dreaming-proposal', target));
+    if (!found) throw new StorageInvalidCommandError('dreaming supersession target does not exist');
+    if (decodeValue(found.bytes)['trackControlled'] === true) {
+      throw new DreamingRefusal('TRACK_CONTROLLED_IMMUTABLE',
+        'track-controlled dreaming record is immutable (Point 6A)');
+    }
+    return { ...value, supersedesDigest: `sha256:${found.contentHash}` };
+  };
+  /**
+   * The one admission decision for every dreaming record write: per-kind
+   * representation, then the terminal extinction invariant, then the
+   * supersession resolution. Callers cannot pick a weaker route.
+   */
+  const admitRecordWrite = async (tx: KernelTransaction, kind: DreamingRecordKindV1,
+    id: string, value: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    assertDreamingRecordValue(kind, id, value);
+    if (kind !== 'dreaming-proposal') return value;
+    const digest = dreamingExtinctionMarkerDigest(value as unknown as DreamingExtinctionInputV1);
+    const extinct = await tx.readRecord(recordKey('dreaming-refusal-extinction', digest));
+    if (extinct) {
+      throw new DreamingRefusal('REFUSED_PROPOSAL_EXTINCT',
+        'proposal matches a terminal Track refusal extinction marker', 409);
+    }
+    const resolved = await resolveSupersession(tx, value);
+    assertDreamingRecordValue(kind, id, resolved);
+    return resolved;
+  };
+  /** Record write helper inside an already-open unit: the mandatory boundary
+   * for representation, extinction, supersession, 6A and byte limits. */
   const recordWriteIn = async (tx: KernelTransaction, kind: DreamingRecordKindV1,
     id: string, value: Record<string, unknown>): Promise<AtomicUnit['records'][number]> => {
+    const admitted = await admitRecordWrite(tx, kind, id, value);
     const key = recordKey(kind, id);
-    const data = canonicalizeMemoryJcs(value);
+    const data = canonicalizeMemoryJcs(admitted);
     if (Buffer.byteLength(data, 'utf8') > MEMORY_STORAGE_LIMITS.maxEncodedBytes) {
       throw new StorageInvalidCommandError('dreaming record exceeds the encoded byte limit');
     }
     const contentHash = sha256Hex(data);
     const existing = await tx.readRecord(key);
+    // Point 6A runs before the identical-replay allowance: a flagged
+    // incumbent refuses every rewrite, byte-identical included.
+    assertPoint6A(existing ? decodeValue(existing.bytes) : null, admitted);
     if (existing) {
-      const incumbent = decodeValue(existing.bytes);
-      // Point 6A runs before the identical-replay allowance: a flagged
-      // incumbent refuses every rewrite, byte-identical included.
-      assertPoint6A(incumbent, value);
       if (existing.bytes.data === data && existing.contentHash === contentHash) return { key, bytes: { format: 'utf8', data }, contentHash };
       throw new StorageInvalidCommandError('dreaming record representations are immutable');
     }
-    assertPoint6A(null, value);
     return { key, bytes: { format: 'utf8', data }, contentHash };
   };
+  /** Kinds with a dedicated writer: the generic route never bypasses their
+   * invariants (B2). */
+  const SPECIALIZED_RECORD_KINDS: readonly DreamingRecordKindV1[] = Object.freeze(
+    ['dreaming-proposal', 'dreaming-pass-receipt', 'dreaming-refusal-extinction']);
   const putDreamingRecord: DreamingLocalStore['putDreamingRecord'] = async (kind, id, value) => {
+    if (SPECIALIZED_RECORD_KINDS.includes(kind)) {
+      throw new StorageInvalidCommandError(`dreaming ${kind} records are written through their dedicated seam`);
+    }
     await bound.transact({}, async (tx) => {
       const record = await recordWriteIn(tx, kind, id, value);
       const unit = emptyUnit({ records: [record] });
@@ -440,18 +489,13 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     return digest;
   };
   /**
-   * Extinction guard and proposal write in one transaction: the check is a
-   * guard inside the write's atomic unit, not a read followed by a write, so
-   * a concurrent extinction cannot let the proposal survive.
+   * The proposal writer: one transaction, and every invariant (extinction,
+   * supersession, 6A, representation) is enforced by the shared record
+   * boundary rather than here. The digest tuple is normalized to sorted
+   * citations so the extinction key is canonical.
    */
   const stageProposal: DreamingLocalStore['stageProposal'] = async (proposal) => {
-    const digest = dreamingExtinctionMarkerDigest(proposal);
     await bound.transact({}, async (tx) => {
-      const extinct = await tx.readRecord(recordKey('dreaming-refusal-extinction', digest));
-      if (extinct) {
-        throw new DreamingRefusal('REFUSED_PROPOSAL_EXTINCT',
-          'proposal matches a terminal Track refusal extinction marker', 409);
-      }
       const record = await recordWriteIn(tx, 'dreaming-proposal', proposal.proposalId,
         { ...proposal, sortedCitationDigests: [...proposal.sortedCitationDigests].sort() });
       const unit = emptyUnit({ records: [record] });
