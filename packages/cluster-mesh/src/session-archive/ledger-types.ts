@@ -59,21 +59,6 @@ export interface ArchiveUpsert {
   readonly metadata: ArchiveMetadata;
 }
 
-/**
- * One prepared archive write (N1). Preparation reads the ledger and hashes the
- * retained files, which takes long enough for another registration to commit
- * in between, so the transaction re-reads the rows and re-runs `validate`
- * before any mutation: a write prepared against an older snapshot is refused
- * instead of overwriting the newer receipt.
- */
-export interface ArchiveWrite {
-  readonly upsert: ArchiveUpsert;
-  /** Archive ids observed during preparation; any divergence is a stale snapshot. */
-  readonly observedArchiveIds: readonly string[];
-  /** Re-validates the rows read inside the transaction, before any mutation. */
-  readonly validate: (current: readonly ArchiveRow[]) => void;
-}
-
 export const legacyArchiveId = (input: { readonly namespaceId: string; readonly objectKey: string; readonly versionId: string | null }): string => {
   const body = input.versionId === null
     ? { domain: 'adopted-v1-provisional', namespace_id: input.namespaceId, object_key: input.objectKey }

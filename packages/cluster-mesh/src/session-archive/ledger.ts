@@ -4,12 +4,14 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { assertBatchInvariants, assertIssuedBatch, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
-import type { ArchiveRow, ArchiveWrite } from './ledger-types.js';
+import type { ArchiveRow } from './ledger-types.js';
 
 export { SESSION_ARCHIVE_LEDGER_KEY_FILE, SESSION_ARCHIVE_SCHEMA } from './ledger-crypto.js';
 export * from './ledger-types.js';
+export type { ArchiveBatch, ArchiveWrite } from './archive-writes.js';
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
 /** Schema stamp; a ledger written by a later version is refused, not guessed.
  * Version 2 binds the metadata AAD without delimiter ambiguity (MINOR 17). */
@@ -42,7 +44,7 @@ export interface SessionArchiveLedger {
   readonly stateDir: string;
   findArchives(namespaceId: string, objectKey: string): ArchiveRow[];
   listArchives(): ArchiveRow[];
-  applyArchives(writes: readonly ArchiveWrite[], now: string): void;
+  applyArchives(batch: ArchiveBatch, now: string): void;
   close(): void;
 }
 
@@ -102,19 +104,27 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
   const select = `SELECT a.archive_id, a.namespace_id, a.object_key, a.version_id, a.status, a.completeness, a.kid,
     a.ciphertext_size_bytes, a.metadata_blob, h.deletion_eligible
     FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id`;
+  // The active identity comes first: a retired provisional row must never be
+  // what a reader or a merge selects (R3-1).
   const rowsFor = (namespaceId: string, objectKey: string): ArchiveRow[] =>
-    (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ? ORDER BY a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow);
-  const ownsEvidence = (archiveId: string): boolean =>
-    db.prepare('SELECT 1 AS owned FROM holds WHERE archive_id = ? UNION ALL SELECT 1 AS owned FROM receipts WHERE archive_id = ? LIMIT 1')
-      .get(archiveId, archiveId) !== undefined;
+    (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ?
+      ORDER BY CASE a.status WHEN 'SUPERSEDED' THEN 1 ELSE 0 END, a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow);
   return {
     stateDir,
     findArchives: (namespaceId, objectKey) => (schemaReady ? rowsFor(namespaceId, objectKey) : []),
     listArchives: () => (schemaReady
       ? (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow)
       : []),
-    applyArchives: (writes, now) => {
+    applyArchives: (candidate, now) => {
       if (create === false) throw new SessionArchiveLedgerError('read-only session archive ledger cannot write');
+      // Provenance and ledger binding are enforced before any state exists: a
+      // hand-built batch is refused, and so is a batch prepared for another
+      // state directory (R3-2).
+      const batch = assertIssuedBatch(candidate);
+      if (batch.stateDir !== stateDir) {
+        throw new SessionArchiveLedgerError(`this preparation was issued for ${batch.stateDir}, not ${stateDir}`);
+      }
+      assertBatchInvariants(batch);
       if (!schemaReady) {
         // First write to a fresh ledger: switch to WAL (its own header sync),
         // then schema + data commit together below in one transaction.
@@ -128,15 +138,20 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
           db.exec(SCHEMA);
           db.exec(`PRAGMA user_version = ${SESSION_ARCHIVE_LEDGER_VERSION}`);
         }
-        for (const { upsert: item, observedArchiveIds, validate } of writes) {
+        for (const write of batch.writes) {
+          const item = write.upsert;
           // Re-read inside the write transaction: the receipt this write was
           // prepared against may have changed while the retained files were
-          // being hashed (N1).
+          // being hashed. The whole row is compared, so an enrichment that
+          // keeps the identity still invalidates the preparation (N1).
           const current = rowsFor(item.namespaceId, item.objectKey);
-          if (current.map((row) => row.archiveId).join(',') !== [...observedArchiveIds].join(',')) {
+          const observed = archiveRowSnapshot(current);
+          if (observed.length !== write.observed.length || observed.some((digest, index) => digest !== write.observed[index])) {
             throw new SessionArchiveConflictError(`stale snapshot for ${item.objectKey}: the ledger changed after this registration was prepared`);
           }
-          validate(current);
+          // Identity, evidence, lifecycle and receipt invariants are enforced
+          // here, inside the transaction, never by the caller (R3-2).
+          assertWriteInvariants(write, current);
           // A namespace is an S3 location: reusing its id at another
           // bucket/prefix would silently write archives to a new place
           // (MAJOR 8).
@@ -146,28 +161,13 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
           }
           db.prepare('INSERT INTO namespaces(namespace_id, bucket, prefix) VALUES (?, ?, ?) ON CONFLICT(namespace_id) DO NOTHING').run(item.namespaceId, item.bucket, item.prefix);
           db.prepare('INSERT INTO known_keys(kid, fingerprint) VALUES (?, NULL) ON CONFLICT(kid) DO NOTHING').run(item.kid);
-          if (item.previousArchiveId !== undefined && item.previousArchiveId !== item.archiveId) {
+          if (item.previousArchiveId !== undefined) {
             // Finalising a provisional identity retires it: the row, its hold
             // and its receipt are kept, never cascade-deleted, so the earlier
-            // identity stays readable (MAJOR 7).
-            const previous = current.find((row) => row.archiveId === item.previousArchiveId);
-            if (previous === undefined) {
-              throw new SessionArchiveConflictError(`previous identity ${item.previousArchiveId} is not registered for ${item.objectKey}`);
-            }
-            if (previous.deletionEligible === true) {
-              throw new SessionArchiveConflictError(`${item.objectKey} carries a deletion-eligible ${previous.archiveId}`);
-            }
-            if (ownsEvidence(item.archiveId)) {
-              // An identity that already owns its hold and receipt was created
-              // by an earlier pass of this same transition: repeating it is
-              // idempotent (RED 1.4). Any other destination is a conflict,
-              // because migrating it would skip those records (MAJOR 7).
-              if (previous.status !== 'SUPERSEDED') {
-                throw new SessionArchiveConflictError(`final identity ${item.archiveId} already owns a hold or receipt`);
-              }
-            } else {
-              db.prepare("UPDATE archives SET status = 'SUPERSEDED', updated_at = ? WHERE archive_id = ?").run(now, item.previousArchiveId);
-            }
+            // identity stays readable (MAJOR 7). The invariants above already
+            // refused a destination that would skip those records, and a
+            // superseded row never becomes active again (R3-1).
+            db.prepare("UPDATE archives SET status = 'SUPERSEDED', updated_at = ? WHERE archive_id = ?").run(now, item.previousArchiveId);
           }
           const blob = encryptBlob(key, { archiveId: item.archiveId, namespaceId: item.namespaceId, objectKey: item.objectKey }, item.metadata);
           db.prepare(`INSERT INTO archives(archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob, created_at, updated_at)
@@ -219,9 +219,25 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
 export const openSessionArchiveLedger = (stateDir: string, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger =>
   openLedger(stateDir, true, options);
 
+/**
+ * Read-only ledger for preparation: an absent ledger reads as empty and
+ * nothing is initialized — no state directory, no key, no database (R3-3).
+ */
+export const openSessionArchiveLedgerForRead = (stateDir: string): SessionArchiveLedger => {
+  if (!existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))) {
+    return {
+      stateDir,
+      findArchives: () => [],
+      listArchives: () => [],
+      applyArchives: () => { throw new SessionArchiveLedgerError('read-only session archive ledger cannot write'); },
+      close: () => undefined,
+    };
+  }
+  return openLedger(stateDir, false);
+};
+
 /** Read-only status: never initializes a missing ledger (section 8.3). */
 export const listExistingArchives = (stateDir: string): ArchiveRow[] => {
-  if (!existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))) return [];
-  const ledger = openLedger(stateDir, false);
+  const ledger = openSessionArchiveLedgerForRead(stateDir);
   try { return ledger.listArchives(); } finally { ledger.close(); }
 };

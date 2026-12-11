@@ -6,8 +6,9 @@
 // calls the remote-client boundary.
 import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
+import { archiveRowSnapshot, assertIssuedBatch, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from './archive-writes.js';
 import { assertConfinedLocalPath, observeLocalFile, type LocalObservationResult } from './local-hash.js';
-import { legacyArchiveId, openSessionArchiveLedger, type ArchiveRow, type ArchiveWrite, type SessionArchiveLedger } from './ledger.js';
+import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
 
@@ -23,7 +24,8 @@ export interface SessionArchiveRegistrationInput {
 
 /** A registration that has read the ledger and hashed its files, not yet written. */
 export interface PreparedLegacyRegistration {
-  readonly writes: readonly ArchiveWrite[];
+  /** Issued, frozen and bound to `stateDir`; never assembled by a caller. */
+  readonly batch: ArchiveBatch;
 }
 
 const manifestDigestOf = (manifest: LegacyAdoptionManifest): string =>
@@ -126,23 +128,6 @@ const assertMergedDigests = (effective: LegacyAdoptionEntry): void => {
   }
 };
 
-/**
- * Phase A can only persist operator-reported or locally observed evidence, and
- * never a PROVEN completeness. Both are re-derived from the same
- * closed-schema rules the manifest file already obeys (N6, MAJOR 10).
- */
-const assertPhaseAWrite = (write: ArchiveWrite): void => {
-  const { upsert } = write;
-  assertValidLegacyAdoptionManifest({
-    schema: 'legacy-adoption-v1',
-    namespace: { namespaceId: upsert.namespaceId, bucket: upsert.bucket, prefix: upsert.prefix },
-    entries: [upsert.metadata.entry],
-  });
-  if (upsert.completeness !== 'UNKNOWN') {
-    throw new SessionArchiveManifestError(`phase A cannot persist completeness ${upsert.completeness}`);
-  }
-};
-
 /** Read-only assessment: validates and hashes, writes nothing. */
 export const planLegacyRegistration = async (input: SessionArchiveRegistrationInput): Promise<RegisterReport> => {
   const now = input.now ?? (() => new Date().toISOString());
@@ -176,19 +161,35 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
   const manifest = assertValidLegacyAdoptionManifest(input.manifest);
   const digest = manifestDigestOf(manifest);
   await assertLocalEvidence(manifest, input);
-  const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
+  // Preparation is genuinely read-only: it hashes the retained files and reads
+  // the ledger, so a refused or abandoned preparation leaves no state directory,
+  // key or database behind (R3-3).
+  const ledger: SessionArchiveLedger = openSessionArchiveLedgerForRead(input.stateDir);
   try {
     const writes: ArchiveWrite[] = [];
     for (const entry of manifest.entries) {
       const current: ArchiveRow[] = ledger.findArchives(manifest.namespace.namespaceId, entry.objectKey);
+      // Exactly one identity is active. A retired provisional row is never
+      // merged into, so its successor's accumulated evidence survives, and an
+      // ambiguous ledger is refused rather than resolved by sort order (R3-1).
+      const active = current.filter((row) => row.status !== 'SUPERSEDED');
+      if (active.length > 1) {
+        throw new SessionArchiveConflictError(`${entry.objectKey} holds ${active.length} active identities; exactly one is allowed`);
+      }
       for (const row of current) assertSameReceipt(entry, row.metadata.entry);
-      const effective = effectiveEntry(entry, current[0]?.metadata.entry);
+      const effective = effectiveEntry(entry, active[0]?.metadata.entry);
       assertMergedDigests(effective);
       const local = await observeLocal(effective.local.path, input, now());
       const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId });
-      // Only a provisional identity is retired by a finalising write; a later
-      // version is a conflict, never a second live identity.
-      const provisional = current.find((row) => row.versionId === null && row.archiveId !== archiveId);
+      // A finalised object key never returns to its provisional identity: the
+      // final identity is assigned once (design section 4.3).
+      if (effective.remoteReceipt.versionId === null && current.some((row) => row.versionId !== null)) {
+        throw new SessionArchiveConflictError(`${entry.objectKey} is already finalised; a registration without a version id cannot return to a provisional identity`);
+      }
+      // Only an *active* provisional identity is retired by a finalising
+      // write; a retired one stays superseded, and repeating the transition is
+      // an idempotent upsert of the final identity (MAJOR 7, R3-1).
+      const provisional = active.find((row) => row.versionId === null && row.archiveId !== archiveId);
       writes.push({
         upsert: {
           archiveId,
@@ -206,27 +207,15 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
             entry: effective, manifestDigest: digest, localObserved: local.observation,
             discrepancies: discrepanciesOf(effective, local),
             missingFields: missingFieldsOf(effective, local.observation),
-            registeredAt: current[0]?.metadata.registeredAt ?? now(),
+            registeredAt: active[0]?.metadata.registeredAt ?? now(),
           },
         },
-        observedArchiveIds: current.map((row) => row.archiveId),
-        // Runs inside the write transaction, on the rows it just re-read:
-        // the receipt identity and the lifecycle state must still allow this
-        // registration, or nothing is written (N1, N2).
-        validate: (fresh) => {
-          for (const row of fresh) {
-            assertSameReceipt(effective, row.metadata.entry);
-            if (row.status !== 'ADOPTION_PENDING' && row.status !== 'SUPERSEDED') {
-              throw new SessionArchiveConflictError(`${entry.objectKey} is in lifecycle state ${row.status}, which phase A cannot re-register`);
-            }
-            if (row.deletionEligible === true) {
-              throw new SessionArchiveConflictError(`${entry.objectKey} is deletion-eligible; phase A cannot re-register it`);
-            }
-          }
-        },
+        // The whole observed snapshot, not just the archive ids: an enrichment
+        // of the same identity also invalidates this preparation (N1).
+        observed: archiveRowSnapshot(current),
       });
     }
-    return { writes };
+    return { batch: issueArchiveBatch(input.stateDir, writes) };
   } finally {
     ledger.close();
   }
@@ -235,17 +224,19 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
 /** Persist a prepared registration in one write transaction. */
 export const commitPreparedRegistration = (input: { readonly stateDir: string; readonly prepared: PreparedLegacyRegistration; readonly now?: () => string }): RegisterReport => {
   const now = input.now ?? (() => new Date().toISOString());
-  // This entry point accepts writes built elsewhere, so a caller can hand it a
-  // typed entry the manifest parser refuses. Each stored entry is re-validated
-  // with the same closed-schema phase-A rules as the file format, before any
-  // ledger state exists (N6, MAJOR 10).
-  for (const write of input.prepared.writes) assertPhaseAWrite(write);
+  // Only a batch that preparation issued can be committed, and only against
+  // the ledger it was prepared for: a structurally built write is refused
+  // before the ledger opens (R3-2).
+  const batch = assertIssuedBatch(input.prepared.batch);
+  if (batch.stateDir !== input.stateDir) {
+    throw new SessionArchiveLedgerError(`this preparation was issued for ${batch.stateDir}, not ${input.stateDir}`);
+  }
   const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
   try {
-    ledger.applyArchives(input.prepared.writes, now());
+    ledger.applyArchives(batch, now());
     // Reports are read back from the ledger: status and deletion eligibility
     // are persisted state, never a constant (BLOCKER 2).
-    const archives = input.prepared.writes.map((write) => {
+    const archives = batch.writes.map((write) => {
       const row = ledger.findArchives(write.upsert.namespaceId, write.upsert.objectKey)
         .find((item) => item.archiveId === write.upsert.archiveId);
       if (row === undefined) throw new SessionArchiveLedgerError(`registered archive ${write.upsert.archiveId} is missing from the ledger`);
