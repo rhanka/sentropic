@@ -9,6 +9,7 @@ import { verifyReleaseVersions, type VerifiedRefs, type VerifyVersionPorts } fro
 // identity. Runs are bounded, resumable and idempotent, and an unverifiable
 // release is never bound on the assumption that the visible object is right.
 
+const BLOBS = 'artifacts/scope-1';
 const sha = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
 
 type Release = { releaseId: string; files: Array<{ path: string; text: string; versionId?: string; digest?: string }> };
@@ -63,14 +64,14 @@ const release = (id: string, files: Release['files']): Release => ({ releaseId: 
 
 test('binds the current version once and skips an already verified release', async () => {
   const { store, refs, calls } = ports([release('r1', [{ path: 'index.html', text: '<p>a</p>' }])]);
-  const first = await verifyReleaseVersions(store, { limit: 10, apply: true });
+  const first = await verifyReleaseVersions(store, { limit: 10, apply: true, blobPrefix: BLOBS });
   assert.deepEqual(first.verified, ['r1']);
   assert.deepEqual(first.failed, []);
   assert.deepEqual(refs.get('r1'), { releaseId: 'r1', verifiedAt: '2026-12-11T00:00:00.000Z',
     refs: { 'index.html': { versionId: 'v-current', sha256: sha('<p>a</p>'), byteLength: 8 } } });
   assert.equal(calls.writes.length, 1);
 
-  const second = await verifyReleaseVersions(store, { limit: 10, apply: true });
+  const second = await verifyReleaseVersions(store, { limit: 10, apply: true, blobPrefix: BLOBS });
   assert.deepEqual(second.skipped, ['r1']);
   assert.equal(calls.writes.length, 1);
   assert.equal(calls.hash.length, 1);
@@ -79,7 +80,7 @@ test('binds the current version once and skips an already verified release', asy
 test('rejects a release whose stored version no longer matches its digest', async () => {
   const { store, refs, calls } = ports([release('r2', [{ path: 'index.html', text: '<p>a</p>',
     digest: sha('<p>changed</p>') }])]);
-  const result = await verifyReleaseVersions(store, { limit: 10, apply: true });
+  const result = await verifyReleaseVersions(store, { limit: 10, apply: true, blobPrefix: BLOBS });
   assert.deepEqual(result.verified, []);
   assert.equal(result.failed[0]?.releaseId, 'r2');
   assert.match(result.failed[0]?.reason ?? '', /digest/);
@@ -89,7 +90,7 @@ test('rejects a release whose stored version no longer matches its digest', asyn
 
 test('never substitutes a version when the release cannot be resolved', async () => {
   const { store, refs } = ports([release('r3', [{ path: 'index.html', text: '<p>a</p>', versionId: 'v-gone' }])], { missing: ['v-gone'] });
-  const result = await verifyReleaseVersions(store, { limit: 10, apply: true });
+  const result = await verifyReleaseVersions(store, { limit: 10, apply: true, blobPrefix: BLOBS });
   assert.equal(result.verified.length, 0);
   assert.match(result.failed[0]?.reason ?? '', /missing|digest/);
   assert.equal(refs.has('r3'), false);
@@ -101,7 +102,7 @@ test('honours the batch limit and resumes after the last processed release', asy
   const seen: string[] = [];
   let cursor: string | undefined;
   for (let pass = 0; pass < 4; pass += 1) {
-    const result = await verifyReleaseVersions(store, { limit: 2, cursor, apply: true });
+    const result = await verifyReleaseVersions(store, { limit: 2, cursor, apply: true, blobPrefix: BLOBS });
     seen.push(...result.verified);
     cursor = result.nextCursor;
     if (cursor === undefined) break;
@@ -112,7 +113,7 @@ test('honours the batch limit and resumes after the last processed release', asy
 
 test('pins the manifest version when the release already carries one', async () => {
   const { store, calls } = ports([release('r4', [{ path: 'index.html', text: '<p>a</p>', versionId: 'v-pinned' }])]);
-  const result = await verifyReleaseVersions(store, { limit: 10, apply: true });
+  const result = await verifyReleaseVersions(store, { limit: 10, apply: true, blobPrefix: BLOBS });
   assert.deepEqual(result.verified, ['r4']);
   assert.deepEqual(calls.head, []);
   assert.equal(calls.hash.length, 1);
