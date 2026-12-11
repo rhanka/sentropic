@@ -575,7 +575,6 @@ export class EnrolmentAuthority {
       return null;
     }
     return this.mintedFreshnessRefusal(minted, this.nowMs()) === null ? minted : null;
-    return minted;
   }
 
   /** The canonical proof for a `jti`, or null; the browser only names a `jti`. */
