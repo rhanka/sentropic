@@ -17,6 +17,16 @@ export class SessionArchiveConflictError extends Error {
   }
 }
 
+/** Command-line misuse (missing flag, missing value): an operator mistake,
+ * never a ledger failure, so it must not report exit code 40 (MINOR 20). */
+export class SessionArchiveUsageError extends Error {
+  readonly exitCode = 30;
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionArchiveUsageError';
+  }
+}
+
 /** Ledger, key or filesystem failure: never a user-supplied manifest defect. */
 export class SessionArchiveLedgerError extends Error {
   readonly exitCode = 40;

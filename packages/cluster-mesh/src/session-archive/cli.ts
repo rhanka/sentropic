@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { SessionArchiveConflictError, SessionArchiveManifestError } from './errors.js';
+import { SessionArchiveUsageError } from './errors.js';
 import { listExistingArchives } from './ledger.js';
 import { parseLegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, type RegisterReport } from './register-report.js';
@@ -29,7 +29,7 @@ const flagValue = (args: readonly string[], name: string): string | undefined =>
   const index = args.indexOf(name);
   if (index === -1) return undefined;
   const value = args[index + 1];
-  if (value === undefined || value.startsWith('--')) throw new SessionArchiveManifestError(`${name} requires a value`);
+  if (value === undefined || value.startsWith('--')) throw new SessionArchiveUsageError(`${name} requires a value`);
   return value;
 };
 
@@ -60,15 +60,17 @@ export const runSessionArchiveCli = async (argv: readonly string[], io: SessionA
       return 0;
     }
     if (command === 'plan' || command === 'register-legacy') {
+      const stateDir = flagValue(rest, '--state-dir') ?? defaultSessionArchiveStateDir(env);
       const manifestPath = flagValue(rest, '--manifest');
-      if (manifestPath === undefined) throw new Error(`${command} requires --manifest FILE`);
+      if (manifestPath === undefined) throw new SessionArchiveUsageError(`${command} requires --manifest FILE`);
       const retainedRoot = flagValue(rest, '--retained-root');
       const manifest = parseLegacyAdoptionManifest(await readFile(manifestPath, 'utf8'));
       if (command === 'plan' || !rest.includes('--execute')) {
-        printReport({ ...io, stdout }, await planLegacyRegistration({ manifest, retainedRoot }), json);
+        // A plan never writes, but it still knows where the ledger would live,
+        // so a retained archive inside that directory is refused (MAJOR 12).
+        printReport({ ...io, stdout }, await planLegacyRegistration({ manifest, retainedRoot, stateDir }), json);
         return 0;
       }
-      const stateDir = flagValue(rest, '--state-dir') ?? defaultSessionArchiveStateDir(env);
       printReport({ ...io, stdout }, await registerLegacyArchives({ manifest, retainedRoot, stateDir }), json);
       return 0;
     }
