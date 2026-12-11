@@ -5,7 +5,7 @@ import { SessionArchiveManifestError } from './errors.js';
 import type { EvidenceLevel, LegacyAdoptionEntry, LegacyAdoptionManifest, LegacyRemoteReceipt } from './manifest-types.js';
 import { parseStrictJson } from './json.js';
 
-const fail = (message: string): never => { throw new SessionArchiveManifestError(message); };
+function fail(message: string): never { throw new SessionArchiveManifestError(message); }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const closedKeys = (obj: Record<string, unknown>, allowed: readonly string[], where: string): void => {
@@ -105,12 +105,12 @@ const parseEntry = (raw: unknown, prefix: string, index: number): LegacyAdoption
     fail(`${where} claims PROVEN completeness without full remote and plaintext evidence`);
   }
   return {
-    objectKey, tool: raw.tool, crypto: { format: 'SAE1', kid },
+    objectKey, tool: raw.tool as LegacyAdoptionEntry['tool'], crypto: { format: 'SAE1', kid },
     remoteReceipt,
     plaintext: { compressedSizeBytes: sizeOrNull(raw.plaintext.compressedSizeBytes, `${where}.plaintext.compressedSizeBytes`), compressedSha256: plain.full, compressedSha256Excerpt: plain.excerpt },
     local: { path: localPath },
     placement: { sourceRoot: stringOrNull(raw.placement.sourceRoot, `${where}.placement.sourceRoot`), sessionIds: stringArray(raw.placement.sessionIds, `${where}.placement.sessionIds`) },
-    completeness: raw.completeness,
+    completeness: raw.completeness as LegacyAdoptionEntry['completeness'],
     provenance: { receiptRefs: stringArray(raw.provenance.receiptRefs, `${where}.provenance.receiptRefs`), evidenceLevels },
   };
 };
@@ -129,7 +129,7 @@ export const parseLegacyAdoptionManifest = (text: string): LegacyAdoptionManifes
   if (!bucket || !/^[a-z0-9][a-z0-9.-]*$/.test(bucket)) fail('namespace.bucket is invalid');
   if (!prefix || !prefix.endsWith('/')) fail('namespace.prefix must end with "/"');
   if (!Array.isArray(raw.entries) || raw.entries.length === 0) fail('entries must be a non-empty array');
-  const entries = raw.entries.map((item, index) => parseEntry(item, prefix, index));
+  const entries = (raw.entries as unknown[]).map((item: unknown, index: number) => parseEntry(item, prefix, index));
   if (new Set(entries.map((item) => item.objectKey)).size !== entries.length) fail('entries contain a duplicate objectKey');
   return { schema: 'legacy-adoption-v1', namespace: { namespaceId, bucket, prefix }, entries };
 };
