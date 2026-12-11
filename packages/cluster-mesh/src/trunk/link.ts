@@ -9,7 +9,8 @@
 import type { TrunkAttachmentScope } from './catalogue.js';
 import { createTrunkLinkSequencer, type TrunkLinkSequencer } from './seq.js';
 import { createTrunkActivationGate, type TrunkActivationGate } from './state-sync.js';
-import { createTrunkTerminalChannels, type TrunkTerminalChannels } from './terminal.js';
+import { createTrunkTerminalChannels, buildTrunkResume, buildTrunkTermOpened,
+  type TrunkTerminalChannel, type TrunkTerminalChannels } from './terminal.js';
 
 /** §7.1: `s` is scoped per hop and per direction; one trunk link has exactly these two. */
 export type TrunkLinkDirection = 'node-to-app' | 'app-to-node';
@@ -33,6 +34,40 @@ export interface TrunkLinkTermination {
   readonly preAdmission: boolean;
 }
 
+/** Payload of an authorized `term.opened` emission (§7.2). */
+export interface TrunkLinkTerminalOpen {
+  readonly sid: string;
+  /** The node the authenticated attachment authorizes — never a self-declared peer. */
+  readonly nodeId: string;
+  readonly ch?: number;
+  readonly generation: number;
+  readonly incarnation: number;
+  readonly status: string;
+  readonly latestSeq: number;
+  readonly gap: boolean;
+  readonly modePrefix: string;
+  readonly controllerEpoch: number;
+  readonly holderKind: 'human' | 'automation' | 'remote' | 'none';
+  readonly size: { readonly cols: number; readonly rows: number };
+}
+
+/** Payload of an authorized `resume` emission (§7.5). */
+export interface TrunkLinkTerminalResume {
+  readonly sid: string;
+  readonly nodeId: string;
+  readonly ch?: number;
+  readonly generation: number;
+  readonly incarnation: number;
+  readonly afterSeq: number;
+  readonly receivedSegBytes: number;
+  readonly epoch: number | null;
+  readonly lastAckedInSeq: number;
+}
+
+export type TrunkLinkTerminalDispatch =
+  | { ok: true; record: Record<string, unknown>; channel: TrunkTerminalChannel }
+  | { ok: false; code: string };
+
 export interface TrunkLink {
   attachment(): TrunkAttachmentScope;
   authorizedNodes(): readonly string[];
@@ -42,6 +77,14 @@ export interface TrunkLink {
   sequencer(direction: TrunkLinkDirection): TrunkLinkSequencer;
   /** The terminal channel registry of this link generation (§7.2, §7.5). */
   terminals(): TrunkTerminalChannels;
+  /**
+   * §7.2: the operational `term.opened` entry. It refuses unless the link is
+   * active and the channel is bound to the requested node inside this
+   * attachment, so an unauthorized open never reaches the wire.
+   */
+  openTerminal(input: TrunkLinkTerminalOpen): TrunkLinkTerminalDispatch;
+  /** §7.5: the same authorization for the app→node `resume` re-open. */
+  resumeTerminal(input: TrunkLinkTerminalResume): TrunkLinkTerminalDispatch;
   isNodeAuthorized(nodeId: string): boolean;
   /** The single gate every operational entry checks: open and never terminated. */
   assertActive(): { ok: true } | { ok: false; code: 'sync-state-invalid' };
@@ -113,6 +156,27 @@ export function createTrunkLink(options: TrunkLinkOptions): TrunkLink {
     return terminalRegistry;
   };
 
+  // §7.2: one gate and one authorization check at the operational entry.
+  // The binding, never the request, decides whether an emission may happen.
+  const boundChannel = (
+    input: { readonly sid: string; readonly nodeId: string; readonly ch?: number },
+  ): { ok: true; channel: TrunkTerminalChannel } | { ok: false; code: string } => {
+    if (terminated !== null || !gate.assertOpen().ok) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
+    const channel = terminals().channel(input.sid);
+    if (!channel || !authorized.has(input.nodeId)) {
+      return { ok: false, code: 'terminal-unauthorized' };
+    }
+    if (channel.nodeId !== input.nodeId) {
+      return { ok: false, code: 'terminal-node-mismatch' };
+    }
+    if (input.ch !== undefined && input.ch !== channel.ch) {
+      return { ok: false, code: 'terminal-channel-mismatch' };
+    }
+    return { ok: true, channel };
+  };
+
   return {
     attachment: () => attachment,
     authorizedNodes: () => nodes,
@@ -127,6 +191,48 @@ export function createTrunkLink(options: TrunkLinkOptions): TrunkLink {
     },
     isNodeAuthorized: (nodeId) => authorized.has(nodeId),
     terminals,
+    openTerminal(input) {
+      const bound = boundChannel(input);
+      if (!bound.ok) return bound;
+      const built = buildTrunkTermOpened(
+        {
+          sid: input.sid,
+          generation: input.generation,
+          incarnation: input.incarnation,
+          status: input.status,
+          latestSeq: input.latestSeq,
+          gap: input.gap,
+          modePrefix: input.modePrefix,
+          controllerEpoch: input.controllerEpoch,
+          holderKind: input.holderKind,
+          size: input.size,
+        },
+        sequencers['node-to-app'],
+        gate,
+        bound.channel.ch,
+      );
+      return built.ok ? { ok: true, record: built.record, channel: bound.channel } : built;
+    },
+    resumeTerminal(input) {
+      const bound = boundChannel(input);
+      if (!bound.ok) return bound;
+      const built = buildTrunkResume(
+        {
+          sid: input.sid,
+          nodeId: input.nodeId,
+          generation: input.generation,
+          incarnation: input.incarnation,
+          afterSeq: input.afterSeq,
+          receivedSegBytes: input.receivedSegBytes,
+          epoch: input.epoch,
+          lastAckedInSeq: input.lastAckedInSeq,
+        },
+        sequencers['app-to-node'],
+        gate,
+        bound.channel.ch,
+      );
+      return built.ok ? { ok: true, record: built.record, channel: bound.channel } : built;
+    },
     assertActive: () => (terminated === null && gate.assertOpen().ok
       ? { ok: true }
       : { ok: false, code: 'sync-state-invalid' }),
