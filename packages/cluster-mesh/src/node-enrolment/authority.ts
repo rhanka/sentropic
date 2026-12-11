@@ -273,6 +273,7 @@ export class EnrolmentAuthority {
   private started = false;
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
+  private statusInFlight = 0;
   private preAuthInFlight = 0;
   private refreshChallengeInFlight = 0;
 
@@ -840,6 +841,89 @@ export class EnrolmentAuthority {
       };
     }
     return { status: 'pending', pollNonce: nextPollNonce };
+  }
+
+  statusPayload(input: Omit<EnrolmentStatusInput, 'sig'>): Record<string, unknown> {
+    return {
+      action: 'enrol.status',
+      meshId: input.meshId,
+      endpoint: input.endpoint,
+      tenantId: input.tenantId,
+      enrolmentRef: input.enrolmentRef,
+      nodeId: input.nodeId,
+      nonce: input.nonce,
+      clientTime: input.clientTime,
+    };
+  }
+
+  noteStatusEnter(): boolean {
+    if (this.statusInFlight >= 64) {
+      return false;
+    }
+    this.statusInFlight += 1;
+    return true;
+  }
+
+  noteStatusExit(): void {
+    this.statusInFlight = Math.max(0, this.statusInFlight - 1);
+  }
+
+  /**
+   * R22 read-only authoritative status: node-key signature over the JCS
+   * payload with a fresh nonce (clientTime within 300 s) and exact tuple
+   * binding. Zero store writes and zero audit on every path, so a status
+   * probe can neither mutate nor be used as an unauthenticated oracle;
+   * any binding, freshness or signature failure answers `unknown`.
+   */
+  async enrolmentStatus(input: EnrolmentStatusInput): Promise<EnrolmentStatusOutcome> {
+    const serverTime = this.nowIso();
+    const unknown: EnrolmentStatusOutcome = { status: 'unknown', serverTime };
+    if (input.meshId !== this.binding.meshId || input.endpoint !== this.binding.endpoint) {
+      return unknown;
+    }
+    if (typeof input.nonce !== 'string' || input.nonce.length < 16) {
+      return unknown;
+    }
+    const clientMs = Date.parse(input.clientTime);
+    if (Number.isNaN(clientMs) || Math.abs(this.nowMs() - clientMs) > 300_000) {
+      return unknown;
+    }
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record || record.meshId !== input.meshId
+      || record.tenantId !== input.tenantId || record.nodeId !== input.nodeId) {
+      return unknown;
+    }
+    if (!verifyEnrolmentPayload(record.publicKey, this.statusPayload(input), input.sig)) {
+      return unknown;
+    }
+    if (record.status === 'revoked') {
+      return {
+        status: 'revoked',
+        serverTime,
+        enrolmentRef: record.enrolmentRef,
+        revokedAt: record.revokedAt,
+        reason: record.revokedBy ?? 'revoked',
+        revokedBy: record.revokedBy,
+      };
+    }
+    const hardExpiresAt = this.effectiveHard(record);
+    if (record.status === 'hard-expired' || this.nowMs() >= Date.parse(hardExpiresAt)) {
+      return {
+        status: 'hard-expired',
+        serverTime,
+        enrolmentRef: record.enrolmentRef,
+        hardExpiresAt,
+        refreshExpiresAt: record.refreshExpiresAt,
+      };
+    }
+    return {
+      status: 'active',
+      serverTime,
+      enrolmentRef: record.enrolmentRef,
+      stepUpRequired: record.stepUpRequired,
+      hardExpiresAt,
+      refreshExpiresAt: record.refreshExpiresAt,
+    };
   }
 
   async approveCeremony(input: {
@@ -2689,6 +2773,29 @@ export interface RefreshInput {
   readonly clientMeta: ClientMetaTuple;
   readonly clientTime: string;
   readonly sig: string;
+}
+
+export interface EnrolmentStatusInput {
+  readonly meshId: string;
+  readonly endpoint: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+  readonly nodeId: string;
+  readonly nonce: string;
+  readonly clientTime: string;
+  readonly sig: string;
+}
+
+export interface EnrolmentStatusOutcome {
+  readonly status: 'active' | 'revoked' | 'hard-expired' | 'unknown';
+  readonly serverTime: string;
+  readonly enrolmentRef?: string;
+  readonly revokedAt?: string;
+  readonly reason?: string;
+  readonly revokedBy?: string;
+  readonly hardExpiresAt?: string;
+  readonly refreshExpiresAt?: string;
+  readonly stepUpRequired?: boolean;
 }
 
 export interface RefreshOutcome {

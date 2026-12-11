@@ -104,6 +104,9 @@ describe('RM-E2 enrolment status (R22)', () => {
       const app = mountApp(fixture);
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
+      // Warm the router startup sweep first, so only the status call itself
+      // is measured against the stored row after the clock advances.
+      expect((await (await postStatus(app, statusBody(fixture, key, record))).json()).status).toBe('active');
       fixture.clock.advanceDays(91);
       const response = await postStatus(app, statusBody(fixture, key, record));
       expect((await response.json()).status).toBe('hard-expired');
