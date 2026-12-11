@@ -245,6 +245,25 @@ describe('RM-E ceremony (Suite 8)', () => {
       // Minted fresh with a long expiry, used 301 s later: outside the window.
       expect(await attempt('node-aged', { expiresInMs: 3_600_000, advanceAfterMintMs: 301_000 }))
         .toEqual({ ok: false, code: 'step-up-proof-expired' });
+      // Authentication older than the issuance that vouches for it: the
+      // retained 5 s bound refuses it, not the 300 s proof age.
+      const staleAuth = async (nodeId: string, offsetSec: number) => {
+        const opened = await openCeremony(fixture, { key: makeKey(), nodeId });
+        return fixture.authority.registerMintedStepUpProof({
+          proof: makeProof(fixture, {
+            targetId: opened.ceremonyRef,
+            authTime: fixture.clock.nowSec() - offsetSec,
+          }),
+          assurance: makeAssurance(),
+          issuedAt: fixture.clock.nowIso(),
+        });
+      };
+      expect(await staleAuth('node-auth-before', 30))
+        .toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
+      expect(await staleAuth('node-auth-skew', 6))
+        .toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
+      expect(await staleAuth('node-auth-on-bound', 5))
+        .toEqual({ ok: true, value: { registered: true } });
     } finally {
       fixture.close();
     }
