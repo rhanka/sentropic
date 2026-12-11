@@ -126,6 +126,23 @@ const assertMergedDigests = (effective: LegacyAdoptionEntry): void => {
   }
 };
 
+/**
+ * Phase A can only persist operator-reported or locally observed evidence, and
+ * never a PROVEN completeness. Both are re-derived from the same
+ * closed-schema rules the manifest file already obeys (N6, MAJOR 10).
+ */
+const assertPhaseAWrite = (write: ArchiveWrite): void => {
+  const { upsert } = write;
+  assertValidLegacyAdoptionManifest({
+    schema: 'legacy-adoption-v1',
+    namespace: { namespaceId: upsert.namespaceId, bucket: upsert.bucket, prefix: upsert.prefix },
+    entries: [upsert.metadata.entry],
+  });
+  if (upsert.completeness !== 'UNKNOWN') {
+    throw new SessionArchiveManifestError(`phase A cannot persist completeness ${upsert.completeness}`);
+  }
+};
+
 /** Read-only assessment: validates and hashes, writes nothing. */
 export const planLegacyRegistration = async (input: SessionArchiveRegistrationInput): Promise<RegisterReport> => {
   const now = input.now ?? (() => new Date().toISOString());
@@ -218,6 +235,11 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
 /** Persist a prepared registration in one write transaction. */
 export const commitPreparedRegistration = (input: { readonly stateDir: string; readonly prepared: PreparedLegacyRegistration; readonly now?: () => string }): RegisterReport => {
   const now = input.now ?? (() => new Date().toISOString());
+  // This entry point accepts writes built elsewhere, so a caller can hand it a
+  // typed entry the manifest parser refuses. Each stored entry is re-validated
+  // with the same closed-schema phase-A rules as the file format, before any
+  // ledger state exists (N6, MAJOR 10).
+  for (const write of input.prepared.writes) assertPhaseAWrite(write);
   const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
   try {
     ledger.applyArchives(input.prepared.writes, now());
