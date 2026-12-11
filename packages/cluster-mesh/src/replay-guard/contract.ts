@@ -66,16 +66,6 @@ export interface ReplayGuard {
   assertReady(): Promise<void>;
   /** Durably consume a verified proof before serving a protected read. */
   consume(proof: VerifiedReplayProof): Promise<ReplayDecision>;
-  /**
-   * Consume within the caller's transaction. `accepted` is provisional
-   * until that transaction commits; a database error throws
-   * ReplayGuardUnavailableError so the caller rolls back.
-   */
-  consumeInTransaction(tx: ReplaySqlSession, proof: VerifiedReplayProof): Promise<ReplayDecision>;
-  withTransaction<T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T>;
-  /** Delete only expired rows, in one bounded batch. Returns rows deleted. */
-  purgeExpired(options?: { readonly batchSize?: number }): Promise<number>;
-  snapshot(): Promise<ReplayMetricsSnapshot>;
 }
 
 export class ReplayGuardConfigError extends Error {
