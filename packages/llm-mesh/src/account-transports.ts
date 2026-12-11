@@ -93,6 +93,21 @@ export interface AccountTransportAcquisition {
   recordOutcome(outcome: AccountTransportOutcome): Promise<void>;
   /** Releases an unfinished reservation without changing account health. */
   release?(): Promise<void>;
+  /**
+   * Releases the reservation now while keeping a one-shot deferred
+   * outcome recorder, for same-account recovery reacquisition under a
+   * one-live-acquisition rule. Settle exactly once.
+   */
+  releaseWithDeferredOutcome?(): Promise<{
+    recordOutcome(outcome: AccountTransportOutcome): Promise<void>;
+    discard(): Promise<void>;
+  }>;
+  /**
+   * Internal: set by the local account service when acquisition already
+   * refreshed this account's credential, so priority recovery does not
+   * spend a second refresh on the same request.
+   */
+  authRefreshedDuringAcquire?: boolean;
 }
 
 /**
@@ -107,7 +122,14 @@ export interface AccountTransportCoordinator {
 export class AccountTransportAcquireError extends Error {
   constructor(
     message: string,
-    readonly code: 'no_account' | 'no_active_account' | 'access-unavailable',
+    /**
+     * Machine-readable refusal kind. `'account-removed'` (removal barrier)
+     * and `'scope-mismatch'` (owner scope) are hard safety refusals:
+     * consumers must branch on this code, never on message text.
+     */
+    readonly code:
+      | 'no_account' | 'no_active_account' | 'access-unavailable'
+      | 'account-removed' | 'scope-mismatch',
   ) {
     super(message);
     this.name = 'AccountTransportAcquireError';
@@ -323,6 +345,22 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         if (outcomeRecorded) return;
         outcomeRecorded = true;
         this.reservations.delete(reservation.reservationId);
+      },
+      releaseWithDeferredOutcome: async () => {
+        if (outcomeRecorded) {
+          return { recordOutcome: async () => {}, discard: async () => {} };
+        }
+        outcomeRecorded = true;
+        this.reservations.delete(reservation.reservationId);
+        let settled = false;
+        return {
+          recordOutcome: async (outcome) => {
+            if (settled) return;
+            settled = true;
+            this.applyOutcome(account, outcome);
+          },
+          discard: async () => { settled = true; },
+        };
       },
     };
   }

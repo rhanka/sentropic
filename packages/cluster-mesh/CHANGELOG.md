@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.7
+
+- RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
+  ceremony router, single HTTPS PoP refresh, hard expiry, anomaly detection
+  with habit memory, policy and revocation, and the public HTTP mount.
+
 ## 0.30.6
 
 - RM-C: add the `./trunk` subpath export with trunk protocol v1: JCS framing
