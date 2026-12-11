@@ -1,45 +1,52 @@
 // Phase A offline registration (DESIGN-r4-clean section 4.3): validate the
 // operator manifest, hash retained local archives with bounded streaming,
-// compare complete operator values, persist ADOPTION_PENDING plus the
-// deletion-ineligibility hold. This module performs zero remote operations:
-// it imports no network or storage client and never calls the probe below.
+// compare every operator value that is already registered, persist
+// ADOPTION_PENDING plus the deletion-ineligibility hold. This module performs
+// zero remote operations: it imports no network or storage client and never
+// calls the remote-client boundary.
 import { createHash } from 'node:crypto';
-import { SessionArchiveConflictError } from './errors.js';
-import { hashLocalFile } from './local-hash.js';
-import { legacyArchiveId, openSessionArchiveLedger, type ArchiveUpsert, type StoredLocalObservation } from './ledger.js';
+import { SessionArchiveConflictError, SessionArchiveManifestError } from './errors.js';
+import { assertConfinedLocalPath, hashLocalFile } from './local-hash.js';
+import { legacyArchiveId, openSessionArchiveLedger, type ArchiveUpsert, type ArchiveRow, type SessionArchiveLedger, type StoredLocalObservation } from './ledger.js';
 import { canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
-import { discrepanciesOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
+import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
 
-export { hashLocalFile } from './local-hash.js';
-export { archiveReportFromRow, type ArchiveReport, type RegisterReport } from './register-report.js';
 
-interface PreparedEntry {
-  readonly entry: LegacyAdoptionEntry;
-  readonly localObserved: StoredLocalObservation | null;
+export interface SessionArchiveRegistrationInput {
+  readonly manifest: LegacyAdoptionManifest;
+  /** Operator-configured root holding the retained archives (MAJOR 12). */
+  readonly retainedRoot?: string;
+  readonly now?: () => string;
 }
 
 const manifestDigestOf = (manifest: LegacyAdoptionManifest): string =>
   createHash('sha256').update(canonicalLegacyAdoptionManifest(manifest)).digest('hex');
 
-const prepareEntries = async (manifest: LegacyAdoptionManifest, now: () => string): Promise<PreparedEntry[]> => {
-  const prepared: PreparedEntry[] = [];
-  for (const entry of manifest.entries) {
-    const localObserved = entry.local.path === null ? null : await hashLocalFile(entry.local.path, now());
-    prepared.push({ entry, localObserved });
+/**
+ * Local evidence is re-observed on every pass: a stored observation is never
+ * reused, so a changed or removed archive cannot keep stale evidence (MAJOR 11).
+ */
+const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, stateDir: string, now: string): Promise<StoredLocalObservation | null> => {
+  if (path === null) return null;
+  if (input.retainedRoot === undefined) {
+    throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
   }
-  return prepared;
+  return hashLocalFile(path, now, { root: input.retainedRoot, forbid: [stateDir] });
 };
 
-/** Read-only assessment: validates and hashes, writes nothing. */
-export const planLegacyRegistration = async (input: { readonly manifest: LegacyAdoptionManifest; readonly now?: () => string }): Promise<RegisterReport> => {
-  const now = input.now ?? (() => new Date().toISOString());
-  const prepared = await prepareEntries(input.manifest, now);
-  return {
-    dryRun: true, persisted: false, networkCalls: 0,
-    archives: prepared.map(({ entry, localObserved }) => reportFor(
-      legacyArchiveId({ namespaceId: input.manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: entry.remoteReceipt.versionId }),
-      entry, localObserved, discrepanciesOf(entry, localObserved))),
-  };
+/**
+ * Refuse an unusable local path before the ledger exists: a manifest naming a
+ * file outside the retained root, a dotfile or a symlink must not create state.
+ */
+const assertLocalEvidence = async (manifest: LegacyAdoptionManifest, input: SessionArchiveRegistrationInput, stateDir: string): Promise<void> => {
+  for (const entry of manifest.entries) {
+    const path = entry.local.path;
+    if (path === null) continue;
+    if (input.retainedRoot === undefined) {
+      throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
+    }
+    await assertConfinedLocalPath(path, { root: input.retainedRoot, forbid: [stateDir] });
+  }
 };
 
 const conflictIfBoth = (objectKey: string, field: string, incoming: string | number | null, stored: string | number | null): void => {
