@@ -51,7 +51,11 @@ const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptio
 
 const createTrunkTerminalChannels = (
   options: Partial<TrunkTerminalChannelsOptions> & Pick<TrunkTerminalChannelsOptions, 'attachment'>,
-) => createTrunkTerminalChannelsRaw({ activationGate: openGate(), ...options });
+) => createTrunkTerminalChannelsRaw({
+  activationGate: openGate(),
+  authorizedNodes: ['node-1', 'node-2'],
+  ...options,
+});
 
 const closedGate = (): TrunkActivationGate => createTrunkActivationGate({ now: () => 0 });
 
@@ -230,6 +234,73 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
     channels.reset();
     expect(channels.channel('s-1')).toBeNull();
   });
+
+  // N3: term.gap carries `ch` and no `sid` (§7.2) and credit is accounted
+  // per allocated ch (§7.4 rule 2), so one channel names exactly one
+  // terminal on the link.
+  it('never lets two terminals acquire the same channel', () => {
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A });
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(channels.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(channels.channel('s-2')).toBeNull();
+    const free = channels.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1', ch: 3 });
+    if (!free.ok) throw new Error('expected open');
+    expect(free.channel.ch).toBe(3);
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-1', ch: 2, afterSeq: 0, receivedSegBytes: 0 }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    // Closing the registry frees every channel for the next generation.
+    channels.reset();
+    expect(channels.open({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-1' }).ok).toBe(true);
+  });
+
+  // N2: a binding belongs to one link generation, never to a gate boundary.
+  it('binds terminal channels to one link generation and drops them on transition', () => {
+    const gate = openGate();
+    let generation = 1;
+    const channels = createTrunkTerminalChannels({
+      attachment: TENANT_A,
+      activationGate: gate,
+      linkGeneration: () => generation,
+    });
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(channels.channel('s-1')?.ch).toBe(2);
+    // §7.5: the generation transition closes the gate and moves the link on;
+    // the gate reopens without any refused bind in between.
+    generation = 2;
+    gate.reset();
+    gate.activate();
+    expect(channels.channel('s-1')).toBeNull();
+    expect(channels.channelsFor(TENANT_A, 's-1')).toBeNull();
+    const reopened = channels.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' });
+    if (!reopened.ok) throw new Error('expected open');
+    expect(reopened.channel.ch).toBe(2);
+    expect(channels.resume({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', ch: 2, afterSeq: 0, receivedSegBytes: 0 }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+  });
+
+  it('refuses terminal channel lookups while the link is not active', () => {
+    const gate = openGate();
+    const channels = createTrunkTerminalChannels({ attachment: TENANT_A, activationGate: gate });
+    expect(channels.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    gate.reset();
+    expect(channels.channel('s-1')).toBeNull();
+    expect(channels.channelsFor(TENANT_A, 's-1')).toBeNull();
+  });
+
+  // N1: node authorization comes from the attachment's authenticated node
+  // set, never from the requested node.
+  it('requires the authenticated node set of the attachment', () => {
+    expect(() => createTrunkTerminalChannelsRaw({
+      attachment: TENANT_A,
+      activationGate: openGate(),
+    } as never)).toThrow(TypeError);
+    expect(() => createTrunkTerminalChannelsRaw({
+      attachment: TENANT_A,
+      activationGate: openGate(),
+      authorizedNodes: [] as string[],
+    } as never)).toThrow(TypeError);
+  });
 });
 
 // N4/N5 root: one owner for link-wide state. The link owns the single
@@ -293,5 +364,22 @@ describe('RM-C trunk link owner', () => {
     expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: [''] } as never)).toThrow(TypeError);
     expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'], generation: 0 } as never))
       .toThrow(RangeError);
+  });
+
+  it('hands out one terminal registry per generation and drops its bindings on transition', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+    link.activationGate().activate();
+    const registry = link.terminals();
+    expect(registry.open({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(registry.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    link.transition(2);
+    expect(registry.channel('s-1')).toBeNull();
+    const next = link.terminals();
+    expect(next).not.toBe(registry);
+    expect(link.activationGate().activate()).toBe(true);
+    expect(next.open({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }).ok).toBe(true);
+    expect(next.open({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-9' }))
+      .toEqual({ ok: false, code: 'terminal-node-mismatch' });
   });
 });
