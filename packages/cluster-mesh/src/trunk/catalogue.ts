@@ -11,9 +11,9 @@ import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
 import { validateTrunkRecord } from './records.js';
 import type { TrunkRecordBuild } from './lifecycle.js';
-import type { TrunkLink } from './link.js';
-import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
-import type { TrunkActivationGate } from './state-sync.js';
+import type { TrunkLinkOwner } from './link.js';
+import { takeTrunkS, type TrunkSequencePort, type TrunkSInput } from './seq.js';
+import type { TrunkActivationPredicate } from './state-sync.js';
 
 export interface TrunkCatalogueSourceRow {
   sid: string;
@@ -245,7 +245,7 @@ export interface TrunkCatalogueStagingOptions {
    * per-direction sequencer and the activation gate, and a refusal
    * terminates it — a lane never holds link-wide state of its own.
    */
-  readonly link?: TrunkLink;
+  readonly link?: TrunkLinkOwner;
   /**
    * Standalone wiring: the receiver's per-direction link sequencer (§7.1),
    * shared across every channel of this direction. Staging observes each
@@ -255,13 +255,13 @@ export interface TrunkCatalogueStagingOptions {
    * caller observes every non-catalogue record of the direction on the
    * same sequencer and never re-observes a catalogue record.
    */
-  readonly sSequencer?: TrunkLinkSequencer;
+  readonly sSequencer?: TrunkSequencePort;
   /** §7.2: changes in the omission count are audited (and exposed on the slice). */
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
   /** The authenticated attachment this staging instance serves (§7.2). */
   readonly attachment: TrunkAttachmentScope;
   /** Standalone wiring: §7.2 — staging stays closed until the gate opens at state.active. */
-  readonly activationGate?: TrunkActivationGate;
+  readonly activationGate?: TrunkActivationPredicate;
 }
 
 /**
@@ -320,10 +320,12 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     }
   }
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
-  const sequencer = link === undefined ? options.sSequencer as TrunkLinkSequencer : link.sequencer('node-to-app');
+  const sequencer: TrunkSequencePort = link === undefined
+    ? options.sSequencer as TrunkSequencePort
+    : link.issueCapability({ purpose: 'catalogue-staging', direction: 'node-to-app' });
   const standaloneGate = options.activationGate;
   const active = (): boolean => (link === undefined
-    ? (standaloneGate as TrunkActivationGate).assertOpen().ok
+    ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
     : link.assertActive().ok);
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
