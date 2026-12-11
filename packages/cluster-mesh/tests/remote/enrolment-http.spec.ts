@@ -25,6 +25,9 @@ import {
 } from '../../src/index.js';
 import {
   createEnrolmentNamespaceModule,
+  anomalyStepUpTargetId,
+  enrolRevokeInstanceTargetId,
+  enrolRevokeTargetId,
   signEnrolmentPayload,
   type EnrolmentAuthority,
 } from '../../src/node-enrolment/index.js';
@@ -34,10 +37,7 @@ const ORIGIN = 'https://remote.sent-tech.ca';
 const resolveSession = (request: Request) => {
   const cookie = request.headers.get('cookie') ?? '';
   if (cookie.includes('__Host-remote_session=other')) {
-    return {
-      userId: 'user-2', siteSessionId: 'site-other', via: 'site-login',
-      principalKind: 'human' as const, interactive: true, authMethod: 'passkey' as const,
-    };
+    return { userId: 'user-2', siteSessionId: 'site-other', via: 'site-login' };
   }
   if (cookie.includes('__Host-remote_session=ok')) {
     return { ...SESSION, via: 'site-login' };
@@ -226,12 +226,14 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       });
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(pending?.stepUpRequired).toBe(true);
+      // The owner answers the fence after it was raised, with a proof minted
+      // for this challenge and this session; the earlier synthetic
+      // `stepUpIssuedAt` field is gone from the canonical record.
+      fixture.clock.advanceMs(1000);
       const proof = await mintProof(fixture, {
         purpose: 'anomaly-step-up',
-        targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
-        stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
+        targetId: anomalyStepUpTargetId(record.enrolmentRef, pending?.stepUpChallengeId ?? ''),
       });
-      fixture.clock.advanceMs(1000);
       const unauthenticated = await postJson(app, '/enrolment/v1/step-up/confirm', {
         enrolmentRef: record.enrolmentRef, proofJti: proof.jti,
       }, { origin: ORIGIN });
@@ -264,8 +266,12 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const renewal = await postJson(app, '/enrolment/v1/renew', { enrolmentRef: record.enrolmentRef },
         { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(renewal.status).toBe(404);
-      const revoked = await postJson(app, '/enrolment/v1/revoke', { enrolmentRef: record.enrolmentRef },
-        { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
+      const revoked = await postJson(app, '/enrolment/v1/revoke', {
+        enrolmentRef: record.enrolmentRef,
+        proofJti: (await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: enrolRevokeTargetId(record.enrolmentRef),
+        })).jti,
+      }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(revoked.status).toBe(200);
       const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(stored?.status).toBe('revoked');
@@ -282,9 +288,13 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const adminHeaders = { origin: ORIGIN, cookie: '__Host-remote_session=other' };
       const first = await enrolNode(fixture, { nodeId: 'node-admin-1' });
       const firstRef = first.approved.enrolment.enrolmentRef;
+      const adminProof = () => mintProof(fixture, {
+        purpose: 'enrol-revoke', targetId: enrolRevokeTargetId(firstRef),
+        userId: 'user-2', siteSessionId: 'site-other',
+      });
       // A claimed role without the membership row still refuses.
       const claimed = await postJson(app, '/enrolment/v1/revoke', {
-        enrolmentRef: firstRef, actorRole: 'tenant-admin',
+        enrolmentRef: firstRef, actorRole: 'tenant-admin', proofJti: (await adminProof()).jti,
       }, adminHeaders);
       expect(claimed.status).toBe(400);
       expect((await claimed.json()).code).toBe('revoke-not-authorized');
@@ -292,7 +302,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
         'INSERT INTO cme_tenant_members (mesh_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
       ).run('remote-prod', 'sentropic', 'user-2', 'tenant-admin', fixture.clock.nowIso());
       const revoked = await postJson(app, '/enrolment/v1/revoke', {
-        enrolmentRef: firstRef, actorRole: 'tenant-admin',
+        enrolmentRef: firstRef, actorRole: 'tenant-admin', proofJti: (await adminProof()).jti,
       }, adminHeaders);
       expect(revoked.status).toBe(200);
       expect((await fixture.authority.store.findEnrolment(firstRef))?.revokedBy)
@@ -301,6 +311,9 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const secondRef = second.approved.enrolment.enrolmentRef;
       const wsRevoked = await postJson(app, '/enrolment/v1/revoke', {
         enrolmentRef: secondRef, actorRole: 'workspace-admin', actorWorkspaceId: 'personal',
+        proofJti: (await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: enrolRevokeTargetId(secondRef),
+        })).jti,
       }, { origin: ORIGIN, cookie: '__Host-remote_session=ok' });
       expect(wsRevoked.status).toBe(200);
       expect((await fixture.authority.store.findEnrolment(secondRef))?.revokedBy)
@@ -325,6 +338,11 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
         enrolmentRef: approved.enrolment.enrolmentRef,
         instanceId: 'inst-http',
         actorRole: 'tenant-admin',
+        proofJti: (await mintProof(fixture, {
+          purpose: 'enrol-revoke',
+          targetId: enrolRevokeInstanceTargetId(approved.enrolment.enrolmentRef, 'inst-http'),
+          userId: 'user-2', siteSessionId: 'site-other',
+        })).jti,
       }, { origin: ORIGIN, cookie: '__Host-remote_session=other' });
       expect(revoked.status).toBe(200);
       const stored = await fixture.authority.store.findEnrolment(approved.enrolment.enrolmentRef);
