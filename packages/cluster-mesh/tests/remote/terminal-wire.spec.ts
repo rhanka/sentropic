@@ -39,6 +39,8 @@ import {
   createTrunkInputDedupLog,
   createTrunkTermOutputApplier,
   isWithinTrunkTermInWindow,
+  type TrunkTermChunk,
+  type TrunkTermEmitContext,
 } from '../../src/trunk/terminal.js';
 
 const SID = 'sess-0001';
@@ -54,15 +56,33 @@ const okOnWire = (record: Record<string, unknown>): void => {
   expect(trunkRecordJcsBytes(record).length).toBeLessThanOrEqual(TRUNK_RECORD_MAX_BYTES);
 };
 
+// §7.2: the activation gate is mandatory on every trunk runtime surface.
+// The recorded emission vectors run after state.active on an explicitly
+// open gate; the closed-gate vectors arm their own.
+const openGate = () => {
+  const gate = createTrunkActivationGate({ now: () => 0 });
+  gate.activate();
+  return gate;
+};
+const GATE = openGate();
+
+// buildTrunkTermOutRecords reports the closed-gate refusal instead of
+// throwing, so every emission vector unwraps the batch explicitly.
+const emit = (context: TrunkTermEmitContext, chunks: readonly TrunkTermChunk[]): Record<string, unknown>[] => {
+  const batch = buildTrunkTermOutRecords(context, chunks);
+  if (!batch.ok) throw new Error(`expected term.out records: ${batch.code}`);
+  return batch.records;
+};
+
 // 16 383 ASCII bytes + one two-byte é: the é straddles the 16 384-byte
 // segment boundary.
 const SPLIT_TEXT = 'a'.repeat(TRUNK_TERM_CHUNK_MAX_RAW_BYTES - 1) + 'é';
 
 describe('RM-C terminal output emission (§7.4 rule 3, §7.3 rule 1)', () => {
-  const CTX = { sid: SID, incarnation: 3, ch: 2, firstS: 1 } as const;
+  const CTX = { sid: SID, incarnation: 3, ch: 2, firstS: 1, activationGate: GATE } as const;
 
   it('coalesces consecutive complete chunks into one firstSeq/lastSeq record', () => {
-    const records = buildTrunkTermOutRecords(CTX, [
+    const records = emit(CTX, [
       { seq: 1, raw: asBytes('hel'), atMs: 0 },
       { seq: 2, raw: asBytes('lo '), atMs: 5 },
       { seq: 3, raw: asBytes('world'), atMs: TRUNK_TERM_COALESCE_WINDOW_MS },
@@ -86,7 +106,7 @@ describe('RM-C terminal output emission (§7.4 rule 3, §7.3 rule 1)', () => {
   });
 
   it('closes the run at 16 384 raw bytes or past the 16 ms window, and never merges across a seq hole', () => {
-    const exact = buildTrunkTermOutRecords(CTX, [
+    const exact = emit(CTX, [
       { seq: 1, raw: asBytes('a'.repeat(8192)), atMs: 0 },
       { seq: 2, raw: asBytes('b'.repeat(8192)), atMs: 0 },
     ]);
@@ -95,7 +115,7 @@ describe('RM-C terminal output emission (§7.4 rule 3, §7.3 rule 1)', () => {
     expect(dataOf(exact[0])).toHaveLength(TRUNK_TERM_CHUNK_MAX_RAW_BYTES);
     okOnWire(exact[0]);
 
-    const over = buildTrunkTermOutRecords(CTX, [
+    const over = emit(CTX, [
       { seq: 1, raw: asBytes('a'.repeat(8192)), atMs: 0 },
       { seq: 2, raw: asBytes('b'.repeat(8192)), atMs: 0 },
       { seq: 3, raw: asBytes('c'), atMs: 0 },
@@ -104,14 +124,14 @@ describe('RM-C terminal output emission (§7.4 rule 3, §7.3 rule 1)', () => {
     expect(over[0]).toMatchObject({ firstSeq: 1, lastSeq: 2 });
     expect(over[1]).toMatchObject({ firstSeq: 3, lastSeq: 3 });
 
-    const late = buildTrunkTermOutRecords(CTX, [
+    const late = emit(CTX, [
       { seq: 1, raw: asBytes('a'), atMs: 0 },
       { seq: 2, raw: asBytes('b'), atMs: TRUNK_TERM_COALESCE_WINDOW_MS + 1 },
     ]);
     expect(late).toHaveLength(2);
 
     // A seq hole never merges: the node never renumbers, so the run breaks.
-    const hole = buildTrunkTermOutRecords(CTX, [
+    const hole = emit(CTX, [
       { seq: 1, raw: asBytes('a'), atMs: 0 },
       { seq: 3, raw: asBytes('c'), atMs: 0 },
     ]);
@@ -122,7 +142,7 @@ describe('RM-C terminal output emission (§7.4 rule 3, §7.3 rule 1)', () => {
   it('segments a single chunk above 16 384 raw bytes alone, splitting raw UTF-8 so a multi-byte character straddles segments', () => {
     const raw = asBytes(SPLIT_TEXT);
     expect(raw).toHaveLength(TRUNK_TERM_CHUNK_MAX_RAW_BYTES + 1);
-    const records = buildTrunkTermOutRecords(CTX, [
+    const records = emit(CTX, [
       { seq: 1, raw: asBytes('pre '), atMs: 0 },
       { seq: 2, raw, atMs: 0 },
       { seq: 3, raw: asBytes(' post'), atMs: 0 },
@@ -146,15 +166,15 @@ describe('RM-C terminal output emission (§7.4 rule 3, §7.3 rule 1)', () => {
 
 describe('RM-C browser output applier (§7.3 rule 1)', () => {
   const splitRecords = (seq: number, firstS: number): Record<string, unknown>[] =>
-    buildTrunkTermOutRecords(
-      { sid: SID, incarnation: 3, ch: 2, firstS },
+    emit(
+      { sid: SID, incarnation: 3, ch: 2, firstS, activationGate: GATE },
       [{ seq, raw: asBytes(SPLIT_TEXT), atMs: 0 }],
     );
 
   it('applies a coalesced record whole, drops re-delivered records and asks to fill gaps', () => {
     const applier = createTrunkTermOutputApplier(null);
-    const [merged] = buildTrunkTermOutRecords(
-      { sid: SID, incarnation: 3, ch: 2, firstS: 1 },
+    const [merged] = emit(
+      { sid: SID, incarnation: 3, ch: 2, firstS: 1, activationGate: GATE },
       [
         { seq: 1, raw: asBytes('one '), atMs: 0 },
         { seq: 2, raw: asBytes('two'), atMs: 0 },
@@ -173,8 +193,8 @@ describe('RM-C browser output applier (§7.3 rule 1)', () => {
 
     // firstSeq > appliedSeq + 1 is a gap the browser asks to fill; the
     // applied state never changes.
-    const [ahead] = buildTrunkTermOutRecords(
-      { sid: SID, incarnation: 3, ch: 2, firstS: 2 },
+    const [ahead] = emit(
+      { sid: SID, incarnation: 3, ch: 2, firstS: 2, activationGate: GATE },
       [{ seq: 7, raw: asBytes('x'), atMs: 0 }],
     );
     const gapped = applier.apply(ahead);
@@ -210,7 +230,7 @@ describe('RM-C browser output applier (§7.3 rule 1)', () => {
 
   it('discards a partially overlapping record whole instead of emitting a backwards gap', () => {
     const applier = createTrunkTermOutputApplier(null);
-    const [run] = buildTrunkTermOutRecords({ sid: SID, incarnation: 3, ch: 2, firstS: 1 }, [
+    const [run] = emit({ sid: SID, incarnation: 3, ch: 2, firstS: 1, activationGate: GATE }, [
       { seq: 1, raw: asBytes('ab'), atMs: 0 },
       { seq: 2, raw: asBytes('cd'), atMs: 0 },
     ]);
@@ -219,7 +239,7 @@ describe('RM-C browser output applier (§7.3 rule 1)', () => {
     expect(overlap.dropped).toBe(true);
     expect(overlap.gap).toBeNull();
     expect(applier.state()).toEqual({ appliedSeq: 2, receivedSegBytes: 0 });
-    expect(() => buildTrunkTermOutRecords({ sid: SID, incarnation: 3, ch: 1, firstS: 1 }, [
+    expect(() => emit({ sid: SID, incarnation: 3, ch: 1, firstS: 1, activationGate: GATE }, [
       { seq: 1, raw: asBytes('x'), atMs: 0 },
     ])).toThrow(RangeError);
   });
@@ -228,8 +248,8 @@ describe('RM-C browser output applier (§7.3 rule 1)', () => {
     const applier = createTrunkTermOutputApplier(null);
     const [seg0] = splitRecords(1, 1);
     applier.apply(seg0);
-    const [whole] = buildTrunkTermOutRecords(
-      { sid: SID, incarnation: 3, ch: 2, firstS: 3 },
+    const [whole] = emit(
+      { sid: SID, incarnation: 3, ch: 2, firstS: 3, activationGate: GATE },
       [
         { seq: 1, raw: asBytes('x'), atMs: 0 },
         { seq: 2, raw: asBytes('y'), atMs: 0 },
@@ -354,11 +374,11 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
     const log = createTrunkInputDedupLog();
     log.record({ ...REF, inSeq: 4 }, { result: 'applied', reason: 'ok' });
     log.record({ ...REF, inSeq: 5 }, { result: 'refused', reason: 'not-controller' });
-    const syncRecord = buildTrunkTermInSync({ ...REF, lastAckedInSeq: 3 }, 11);
+    const syncRecord = buildTrunkTermInSync({ ...REF, lastAckedInSeq: 3 }, 11, GATE);
     if (!syncRecord.ok) throw new Error('expected term.in.sync to build');
     okOnWire(syncRecord.record);
     const replay = log.sync(REF, 3);
-    const acks = buildTrunkTermAckRecords(replay.acks, { ch: 2, firstS: 12 });
+    const acks = buildTrunkTermAckRecords(replay.acks, { ch: 2, firstS: 12, activationGate: GATE });
     if (!acks.ok) throw new Error('expected ack records to build');
     expect(acks.records).toHaveLength(2);
     for (const record of acks.records) okOnWire(record);
@@ -370,12 +390,13 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
         evicted: replay.evicted,
       },
       14,
+      GATE,
     );
     if (!synced.ok) throw new Error('expected term.in.synced to build');
     okOnWire(synced.record);
     // A result outside the applied/refused/uncertain enum is refused.
     expect(
-      buildTrunkTermAckRecords([{ inSeq: 1, result: 'maybe' as never, reason: 'ok' }], { ch: 2, firstS: 1 })
+      buildTrunkTermAckRecords([{ inSeq: 1, result: 'maybe' as never, reason: 'ok' }], { ch: 2, firstS: 1, activationGate: GATE })
         .ok,
     ).toBe(false);
   });
@@ -383,13 +404,13 @@ describe('RM-C input deduplication log and term.in.sync replay (§7.3 rule 2)', 
 
 describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, §7.5)', () => {
   it('carries the host-eviction gap and the fresh term.opened re-sync', () => {
-    const gap = buildTrunkTermGap(120, 240, 30);
+    const gap = buildTrunkTermGap(120, 240, 30, GATE);
     if (!gap.ok) throw new Error('expected term.gap to build');
     okOnWire(gap.record);
     expect(gap.record).toMatchObject({ v: 1, t: 'term.gap', ch: 2, s: 30, fromSeq: 120, toSeq: 240 });
     // The host no longer holds bytes after the last sent seq: toSeq must
     // exceed fromSeq.
-    expect(buildTrunkTermGap(240, 120, 31).ok).toBe(false);
+    expect(buildTrunkTermGap(240, 120, 31, GATE).ok).toBe(false);
 
     const opened = buildTrunkTermOpened(
       {
@@ -405,6 +426,7 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
         size: { cols: 120, rows: 40 },
       },
       31,
+      GATE,
     );
     if (!opened.ok) throw new Error('expected term.opened to build');
     okOnWire(opened.record);
@@ -423,14 +445,15 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
           size: { cols: 120, rows: 40 },
         },
         32,
+        GATE,
       ).ok,
     ).toBe(false);
   });
 
   it('shapes resume from the applier state: afterSeq = appliedSeq plus receivedSegBytes', () => {
     const applier = createTrunkTermOutputApplier(null);
-    const [seg0] = buildTrunkTermOutRecords(
-      { sid: SID, incarnation: 3, ch: 2, firstS: 1 },
+    const [seg0] = emit(
+      { sid: SID, incarnation: 3, ch: 2, firstS: 1, activationGate: GATE },
       [{ seq: 1, raw: asBytes(SPLIT_TEXT), atMs: 0 }],
     );
     applier.apply(seg0);
@@ -447,6 +470,7 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
         lastAckedInSeq: 0,
       },
       40,
+      GATE,
     );
     if (!fresh.ok) throw new Error('expected observer resume to build');
     okOnWire(fresh.record);
@@ -466,6 +490,7 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
           lastAckedInSeq: 5,
         },
         41,
+        GATE,
       ).ok,
     ).toBe(false);
     const withEpoch = buildTrunkResume(
@@ -480,6 +505,7 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
         lastAckedInSeq: 5,
       },
       42,
+      GATE,
     );
     if (!withEpoch.ok) throw new Error('expected controller resume to build');
     okOnWire(withEpoch.record);
@@ -490,6 +516,7 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
     const sync = buildTrunkTermInSync(
       { sid: SID, generation: 2, incarnation: 3, epoch: 7, lastAckedInSeq: 3 },
       seq,
+      GATE,
       2,
     );
     if (!sync.ok) throw new Error('expected term.in.sync to build');
@@ -500,6 +527,7 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
         afterSeq: 9, receivedSegBytes: 0, epoch: 7, lastAckedInSeq: 5,
       },
       seq,
+      GATE,
       2,
     );
     if (!resume.ok) throw new Error('expected resume to build');
@@ -517,25 +545,56 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
     )).toThrow(TypeError);
   });
 
-  it('keeps terminal resume, sync and output closed until the activation gate opens', () => {
+  it('keeps every terminal surface closed until the activation gate opens', () => {
     const gate = createTrunkActivationGate({ now: () => 0 });
     gate.arm();
     const seq = createTrunkLinkSequencer(1);
     const resumeInput = { sid: SID, nodeId: 'node-0001', generation: 2, incarnation: 3, afterSeq: 9, receivedSegBytes: 0, epoch: 7, lastAckedInSeq: 5 };
-    expect(buildTrunkResume(resumeInput, seq, 2, gate)).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(buildTrunkTermInSync({ sid: SID, generation: 2, incarnation: 3, epoch: 7, lastAckedInSeq: 3 }, seq, 2, gate)).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(seq.peek()).toBe(0);
-    expect(() => buildTrunkTermOutRecords(
+    const openedInput = {
+      sid: SID, generation: 2, incarnation: 3, status: 'open', latestSeq: 300,
+      gap: true, modePrefix: 'xterm-256color', controllerEpoch: 7,
+      holderKind: 'none' as const, size: { cols: 120, rows: 40 },
+    };
+    const closed = { ok: false, code: 'sync-state-invalid' } as const;
+    // §7.2: one closed-gate contract on every trunk terminal surface — a
+    // typed refusal, never a throw, and never a consumed s.
+    expect(buildTrunkResume(resumeInput, seq, gate, 2)).toEqual(closed);
+    expect(buildTrunkTermInSync({ sid: SID, generation: 2, incarnation: 3, epoch: 7, lastAckedInSeq: 3 }, seq, gate, 2)).toEqual(closed);
+    expect(buildTrunkTermAckRecords([{ inSeq: 1, result: 'applied', reason: 'ok' }], { ch: 2, firstS: seq, activationGate: gate })).toEqual(closed);
+    expect(buildTrunkTermSynced({ sid: SID, epoch: 7, syncedThroughInSeq: 1, evicted: false }, seq, gate, 2)).toEqual(closed);
+    expect(buildTrunkTermGap(1, 5, seq, gate, 2)).toEqual(closed);
+    expect(buildTrunkTermOpened(openedInput, seq, gate, 2)).toEqual(closed);
+    expect(buildTrunkTermOutRecords(
       { sid: SID, incarnation: 3, ch: 2, firstS: seq, activationGate: gate },
       [{ seq: 1, raw: asBytes('x'), atMs: 0 }],
-    )).toThrow(TypeError);
+    )).toEqual(closed);
     expect(seq.peek()).toBe(0);
     expect(gate.activate()).toBe(true);
-    const resume = buildTrunkResume(resumeInput, seq, 2, gate);
+    const resume = buildTrunkResume(resumeInput, seq, gate, 2);
     if (!resume.ok) throw new Error('expected resume to build');
     expect(resume.record.s).toBe(0);
-    const out = buildTrunkTermOutRecords({ sid: SID, incarnation: 3, ch: 2, firstS: seq, activationGate: gate }, [{ seq: 1, raw: asBytes('x'), atMs: 0 }]);
-    expect(out[0]?.s).toBe(1);
+    const out = buildTrunkTermOutRecords(
+      { sid: SID, incarnation: 3, ch: 2, firstS: seq, activationGate: gate },
+      [{ seq: 1, raw: asBytes('x'), atMs: 0 }],
+    );
+    if (!out.ok) throw new Error('expected term.out to emit');
+    expect(out.records[0]?.s).toBe(1);
+  });
+
+  it('requires the trunk activation gate on every terminal builder', () => {
+    // §7.2: the gate is mandatory, never opt-in; an omitted gate is a
+    // programming error refused at the door, before any record is shaped.
+    const noGate = undefined as never;
+    expect(() => buildTrunkResume({} as never, 0, noGate)).toThrow(TypeError);
+    expect(() => buildTrunkTermInSync({} as never, 0, noGate)).toThrow(TypeError);
+    expect(() => buildTrunkTermAckRecords([], { ch: 2, firstS: 0 } as never)).toThrow(TypeError);
+    expect(() => buildTrunkTermSynced({} as never, 0, noGate)).toThrow(TypeError);
+    expect(() => buildTrunkTermGap(1, 5, 0, noGate)).toThrow(TypeError);
+    expect(() => buildTrunkTermOpened({} as never, 0, noGate)).toThrow(TypeError);
+    expect(() => buildTrunkTermOutRecords(
+      { sid: SID, incarnation: 3, ch: 2, firstS: 0 } as never,
+      [{ seq: 1, raw: asBytes('x'), atMs: 0 }],
+    )).toThrow(TypeError);
   });
 
   it(`bounds the browser in-flight input window to ${TRUNK_TERM_IN_WINDOW_RECORDS} unacknowledged records and 16 KiB raw bytes`, () => {

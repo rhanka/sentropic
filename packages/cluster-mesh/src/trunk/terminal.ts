@@ -46,6 +46,19 @@ const buildRecord = (record: Record<string, unknown>): TrunkRecordBuild => {
   return check.ok ? { ok: true, record } : { ok: false, code: check.code };
 };
 
+// §7.2: the activation gate is mandatory on every trunk terminal surface —
+// an omitted gate is a programming error refused at the door, never a
+// silently open link.
+const requireGate = (activationGate: TrunkActivationGate): TrunkActivationGate => {
+  if (!activationGate) {
+    throw new TypeError('trunk terminal surface requires the trunk activation gate (§7.2)');
+  }
+  return activationGate;
+};
+
+// §7.2: one closed-gate contract for every terminal builder.
+const CLOSED: { ok: false; code: 'sync-state-invalid' } = { ok: false, code: 'sync-state-invalid' };
+
 /** A host output chunk: the host's own seq and its raw UTF-8 bytes. */
 export interface TrunkTermChunk {
   readonly seq: number;
@@ -59,9 +72,13 @@ export interface TrunkTermEmitContext {
   readonly ch?: number;
   /** First link-wide `s` of the emission (§7.1): explicit, never defaulted. */
   readonly firstS: TrunkSInput;
-  /** §7.2: when supplied, emission stays closed until the gate opens at state.active. */
-  readonly activationGate?: TrunkActivationGate;
+  /** §7.2: mandatory — emission stays closed until the gate opens at state.active. */
+  readonly activationGate: TrunkActivationGate;
 }
+
+export type TrunkTermOutBatch =
+  | { ok: true; records: Record<string, unknown>[] }
+  | { ok: false; code: 'sync-state-invalid' };
 
 /**
  * Node-side emission (§7.4 rule 3, §7.3 rule 1): coalesces consecutive
@@ -76,16 +93,16 @@ export interface TrunkTermEmitContext {
 export function buildTrunkTermOutRecords(
   context: TrunkTermEmitContext,
   chunks: readonly TrunkTermChunk[],
-): Record<string, unknown>[] {
+): TrunkTermOutBatch {
   const records: Record<string, unknown>[] = [];
   const ch = context.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
   if (ch < 2) throw new RangeError('term.out requires a terminal channel ch >= 2 (§7.1)');
   if (context.firstS === undefined) {
     throw new TypeError('term.out emission requires an explicit firstS (§7.1)');
   }
-  if (context.activationGate && !context.activationGate.assertOpen().ok) {
-    throw new TypeError('terminal surface is closed until trunk activation (§7.2)');
-  }
+  // §7.2: term.out is a terminal-channel record, so it stays closed until
+  // state.active — a typed refusal, never a throw, and no consumed s.
+  if (!requireGate(context.activationGate).assertOpen().ok) return CLOSED;
   const sequencer: TrunkLinkSequencer | null =
     typeof context.firstS === 'object' ? context.firstS : null;
   let s = sequencer ? 0 : takeTrunkS(context.firstS);
@@ -170,7 +187,7 @@ export function buildTrunkTermOutRecords(
     }
   }
   flushRun();
-  return records;
+  return { ok: true, records };
 }
 
 export interface TrunkTermOutputState {
@@ -448,12 +465,10 @@ export interface TrunkTermInSyncInput {
 export function buildTrunkTermInSync(
   input: TrunkTermInSyncInput,
   s: TrunkSInput,
+  activationGate: TrunkActivationGate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
-  activationGate?: TrunkActivationGate,
 ): TrunkRecordBuild {
-  if (activationGate && !activationGate.assertOpen().ok) {
-    return { ok: false, code: 'sync-state-invalid' };
-  }
+  if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
   return buildRecord({
     v: 1,
     t: 'term.in.sync',
@@ -473,11 +488,12 @@ export type TrunkTermAckBatch =
 
 export function buildTrunkTermAckRecords(
   acks: readonly TrunkTermInputAck[],
-  envelope: { ch?: number; firstS: TrunkSInput },
+  envelope: { ch?: number; firstS: TrunkSInput; activationGate: TrunkActivationGate },
 ): TrunkTermAckBatch {
   if (envelope?.firstS === undefined) {
     throw new TypeError('term.in.ack records require an explicit firstS (§7.1)');
   }
+  if (!requireGate(envelope.activationGate).assertOpen().ok) return CLOSED;
   const records: Record<string, unknown>[] = [];
   const sequencer: TrunkLinkSequencer | null =
     typeof envelope.firstS === 'object' ? envelope.firstS : null;
@@ -499,8 +515,10 @@ export function buildTrunkTermSynced(
     readonly evicted: boolean;
   },
   s: TrunkSInput,
+  activationGate: TrunkActivationGate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
+  if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
   return buildRecord({ v: 1, t: 'term.in.synced', ch, s: takeTrunkS(s), ...input });
 }
 
@@ -508,8 +526,10 @@ export function buildTrunkTermGap(
   fromSeq: number,
   toSeq: number,
   s: TrunkSInput,
+  activationGate: TrunkActivationGate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
+  if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
   // §7.4 rule 4: bytes the host no longer holds after the last sent seq;
   // the closed schema refuses toSeq <= fromSeq.
   return buildRecord({ v: 1, t: 'term.gap', ch, s: takeTrunkS(s), fromSeq, toSeq });
@@ -529,8 +549,10 @@ export function buildTrunkTermOpened(
     readonly size: { readonly cols: number; readonly rows: number };
   },
   s: TrunkSInput,
+  activationGate: TrunkActivationGate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
+  if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
   return buildRecord({ v: 1, t: 'term.opened', ch, s: takeTrunkS(s), ...input });
 }
 
@@ -546,12 +568,10 @@ export function buildTrunkResume(
     readonly lastAckedInSeq: number;
   },
   s: TrunkSInput,
+  activationGate: TrunkActivationGate,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
-  activationGate?: TrunkActivationGate,
 ): TrunkRecordBuild {
-  if (activationGate && !activationGate.assertOpen().ok) {
-    return { ok: false, code: 'sync-state-invalid' };
-  }
+  if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
   // §7.5: resume names afterSeq = appliedSeq (the last fully applied
   // sequence), plus receivedSegBytes for an in-progress segmented chunk.
   return buildRecord({ v: 1, t: 'resume', ch, s: takeTrunkS(s), ...input });
