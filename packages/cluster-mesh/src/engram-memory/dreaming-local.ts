@@ -152,7 +152,8 @@ export interface DreamingSynthesisAdapterV1 {
   synthesise(input: DreamingExecutionInputV1): Promise<{ readonly batchDigest: string }>;
 }
 export const DREAMING_LOCAL_QUIESCENCE_MS = 900_000 as const;
-/** Bounded optimistic-retry budget for one dreaming transaction. */
+/** Bounded attempt budget for one dreaming transaction: five attempts in all,
+ * retries included, so the name and the loop agree. */
 const DREAMING_TRANSACTION_ATTEMPTS = 5 as const;
 /** Local quiescence predicate: pure time math, zero timers, zero daemons. */
 export const isDreamingLocalQuiescent = (nowMs: number, lastActivityMs: number): boolean =>
@@ -312,15 +313,6 @@ export interface DreamingBoundRuntime {
   transact<T>(options: Readonly<Record<string, unknown>>, operation: (tx: KernelTransaction) => Promise<T>): Promise<{ readonly value: T }>;
   readAggregate(key: string): Promise<{ readonly version: number; readonly value: { readonly format: string; readonly data: string } } | null>;
   readRecord(key: string): Promise<{ readonly bytes: { readonly format: string; readonly data: string }; readonly contentHash: string } | null>;
-  /**
-   * Bounded multi-record snapshot read (§5.2). Optional: when the runtime
-   * exposes it, one call answers a whole list from a single captured state;
-   * otherwise the store issues every read in one synchronous pass.
-   */
-  readRecords?(keys: readonly string[], limits: {
-    readonly maxRecords: number; readonly maxEncodedBytes: number;
-  }): Promise<readonly { readonly key: string; readonly bytes: { readonly format: string; readonly data: string };
-    readonly contentHash: string }[]>;
   indexGet(key: string): Promise<{ readonly digest: string; readonly resultIds: readonly string[]; readonly resultHash: string | null } | null>;
 }
 const asDreamingBoundRuntime = (candidate: unknown): DreamingBoundRuntime => {
@@ -328,10 +320,6 @@ const asDreamingBoundRuntime = (candidate: unknown): DreamingBoundRuntime => {
   if (typeof candidate !== 'object' || candidate === null
     || required.some((name) => typeof (candidate as Readonly<Record<string, unknown>>)[name] !== 'function')) {
     throw new StorageInvalidCommandError('dreaming kernel binding does not expose the scoped runtime surface');
-  }
-  const snapshot = (candidate as Readonly<Record<string, unknown>>)['readRecords'];
-  if (snapshot !== undefined && typeof snapshot !== 'function') {
-    throw new StorageInvalidCommandError('dreaming kernel snapshot reader is not callable');
   }
   return candidate as DreamingBoundRuntime;
 };
@@ -371,16 +359,17 @@ const assertDreamingGrant = (grant: ScopeGrant<unknown> | undefined): ScopeGrant
 };
 
 /**
- * A callback that only observed an already-settled receipt: the kernel refuses
- * a transaction that applies nothing, so the observation leaves the
- * transaction through this typed signal and the caller returns it uncommitted
- * instead of applying an empty unit (N3).
+ * A callback that observed state and hands it back without committing: the
+ * kernel refuses a transaction that applies nothing, so an observation — a
+ * settled receipt (N3) or a bounded multi-record list read (N9) — leaves the
+ * transaction through this typed signal. The carried value is returned and
+ * nothing commits.
  */
-class DreamingReplaySignal<T> extends Error {
+class DreamingObservationSignal<T> extends Error {
   readonly value: T;
   constructor(value: T) {
-    super('dreaming callback observed an already-settled receipt');
-    this.name = 'DreamingReplaySignal';
+    super('dreaming callback observed state without committing');
+    this.name = 'DreamingObservationSignal';
     this.value = value;
   }
 }
@@ -443,13 +432,13 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
    * instead of overwriting another writer's ownership.
    */
   const transactWithRetry = async <T>(operation: (tx: KernelTransaction) => Promise<T>): Promise<T> => {
-    for (let attempt = 0; ; attempt += 1) {
+    for (let attempt = 1; ; attempt += 1) {
       try {
         return (await bound.transact({}, operation)).value;
       } catch (error) {
         // An observation that changed nothing leaves the transaction by the
-        // replay signal: the carried value is returned and nothing commits.
-        if (error instanceof DreamingReplaySignal) return error.value as T;
+        // observation signal: the carried value is returned and nothing commits.
+        if (error instanceof DreamingObservationSignal) return error.value as T;
         if (!(error instanceof StorageCasConflictError) || attempt >= DREAMING_TRANSACTION_ATTEMPTS) throw error;
       }
     }
@@ -629,32 +618,28 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const found = await bound.readRecord(recordKey(kind, id));
     return found ? decodeValue(found.bytes) : null;
   };
+  /**
+   * One bounded multi-record read from a single captured visibility root
+   * (N9): the scoped runtime exposes its batch read on the transaction, not
+   * on the handle, so a list is answered inside exactly one transaction and
+   * leaves it uncommitted. Reading key by key on the handle would let an
+   * insertion land between two rows of the same list. A list is only ever
+   * issued from a query handler, never from inside this store's own write
+   * transaction, so the observation never marks a live unit rollback-only.
+   */
   const listRecords = async (kind: DreamingRecordKindV1, ids: readonly string[]): Promise<readonly Record<string, unknown>[]> => {
     if (!Array.isArray(ids) || ids.length > MEMORY_STORAGE_LIMITS.maxRecords) {
       throw new StorageInvalidCommandError(`dreaming list requires at most ${MEMORY_STORAGE_LIMITS.maxRecords} ids`);
     }
     const keys = ids.map((id) => recordKey(kind, id));
     if (keys.length === 0) return [];
-    const limits = { maxRecords: MEMORY_STORAGE_LIMITS.maxRecords,
-      maxEncodedBytes: MEMORY_STORAGE_LIMITS.maxEncodedBytes };
-    if (bound.readRecords) return (await bound.readRecords(keys, limits)).map((row) => decodeValue(row.bytes));
-    // The scoped runtime admits one operation at a time and exposes no
-    // multi-record snapshot on this branch's file scope, so the rows are read
-    // one by one; a runtime that does expose one takes the branch above.
-    const rows: Record<string, unknown>[] = [];
-    // N9: the fallback enforces the installed byte ceiling itself, exactly as
-    // the snapshot branch hands it to the runtime.
-    let encodedBytes = 0;
-    for (const key of keys) {
-      const found = await bound.readRecord(key);
-      if (!found) continue;
-      encodedBytes += Buffer.byteLength(found.bytes.data, 'utf8');
-      if (encodedBytes > limits.maxEncodedBytes) {
-        throw new StorageInvalidCommandError('dreaming list exceeds the encoded byte limit');
-      }
-      rows.push(decodeValue(found.bytes));
-    }
-    return rows;
+    return transactWithRetry<readonly Record<string, unknown>[]>((tx) => readListIn(tx, keys));
+  };
+  /** The observation half of a list read: no unit is ever applied. */
+  const readListIn = async (tx: KernelTransaction, keys: readonly string[]): Promise<readonly Record<string, unknown>[]> => {
+    const rows = await tx.readRecords(keys, { maxRecords: MEMORY_STORAGE_LIMITS.maxRecords,
+      maxEncodedBytes: MEMORY_STORAGE_LIMITS.maxEncodedBytes });
+    throw new DreamingObservationSignal(rows.map((row) => decodeValue(row.bytes)));
   };
   const listRecallBoosts: DreamingLocalStore['listRecallBoosts'] = async (ids) => listRecords('dreaming-recall-boost', ids);
   const findRefusalExtinction: DreamingLocalStore['findRefusalExtinction'] = async (digest) => {
@@ -809,7 +794,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     return transactWithRetry(async (tx) => {
       // A settled receipt leaves the callback without applying anything (N3).
       const settled = await readReceiptIn(tx, passIdempotencyKey);
-      if (settled) throw new DreamingReplaySignal({ kind: 'replay' as const, receipt: settled });
+      if (settled) throw new DreamingObservationSignal({ kind: 'replay' as const, receipt: settled });
       const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
       if (state.kind === 'settled') throw new StorageUnavailableError('dreaming pass reservation is settled without a receipt');
       if (state.kind === 'held') {
@@ -863,7 +848,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       const prior = await readReceiptIn(tx, passIdempotencyKey);
       // Another writer settled this pass while this one was synthesising: the
       // observation commits nothing and returns the settled receipt (N3).
-      if (prior) throw new DreamingReplaySignal({ kind: 'raced' as const, receipt: prior });
+      if (prior) throw new DreamingObservationSignal({ kind: 'raced' as const, receipt: prior });
       const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
       if (state.kind !== 'held' || state.token !== token) {
         throw new DreamingPassRefusal('PASS_OWNERSHIP_LOST', 'dreaming pass reservation is no longer owned by this writer');
