@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test, type TestContext } from 'node:test';
+import pg from 'pg';
 import { createPagesServer } from '../server/app.ts';
-import { client, rawBase, site } from './fixtures/v0/server-http.ts';
+import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
+import { client, rawBase, sameOrigin, site } from './fixtures/v0/server-http.ts';
 
 const PAGE = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const LIST_XML = '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
@@ -80,4 +83,84 @@ test('control: legacy readiness fails when the injected S3 fetch throws (tripwir
   const ready = await client(address.port)('/readyz');
   assert.deepEqual([ready.status, JSON.parse(ready.body)], [503, { code: 'storage_unavailable' }]);
   assert.ok(calls >= 1, 'legacy readiness must reach the injected S3 fetch');
+});
+
+// Healthy-boot tripwire (review fix 4): with a reachable import DB the v1
+// import gate passes, so requests actually dispatch. The legacy S3 fetch is
+// poisoned to throw on any use; the control above proves the spy is live.
+const testDatabaseUrl = process.env.DATABASE_URL;
+
+async function healthyBoot(t: TestContext, mode: 'on' | 'readonly') {
+  assert.ok(testDatabaseUrl);
+  const admin = new pg.Pool({ connectionString: testDatabaseUrl });
+  const name = 'pb1_' + randomUUID().replaceAll('-', '');
+  await admin.query(`CREATE DATABASE ${name}`);
+  const dbUrl = new URL('/' + name, testDatabaseUrl).href;
+  const pool = new pg.Pool({ connectionString: dbUrl });
+  const importEnv = await importEmptyPreprod(pool);
+  let legacyCalls = 0;
+  const s3Fetch = (async () => {
+    legacyCalls += 1;
+    throw new Error('legacy S3 tripwire');
+  }) as typeof fetch;
+  const server = createPagesServer({ env: { ...baseEnv, DATABASE_URL: dbUrl, ...importEnv,
+    PAGES_ARTIFACTS: mode,
+    PAGES_V1_S3_ENDPOINT: 'http://127.0.0.1:1', PAGES_V1_S3_REGION: 'bhs', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'test-writer-secret',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'test-reader-secret',
+    S3_ENDPOINT: 'http://127.0.0.1:1', S3_REGION: 'bhs', S3_BUCKET: 'pages', S3_PREFIX: 'preprod',
+    S3_WRITER_ACCESS_KEY: 'writer', S3_WRITER_SECRET_KEY: 'test-writer-secret',
+    S3_READER_ACCESS_KEY: 'reader', S3_READER_SECRET_KEY: 'test-reader-secret',
+  }, s3Fetch, log: () => undefined });
+  t.after(async () => {
+    await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+    await pool.end();
+    await admin.query(`DROP DATABASE ${name}`);
+    await admin.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return { call: client(address.port), legacyCalls: () => legacyCalls };
+}
+
+async function probeHealthyBoot(call: ReturnType<typeof client>, legacyCalls: () => number) {
+  const health = await call('/healthz');
+  assert.deepEqual([health.status, JSON.parse(health.body)], [200, { status: 'ok' }]);
+  const ready = await call('/readyz');
+  assert.deepEqual([ready.status, JSON.parse(ready.body)], [200, { status: 'ready' }]);
+  const listed = await call('/api/artifacts_list', {
+    method: 'POST', headers: { ...sameOrigin(site), 'Content-Type': 'application/json' }, body: '{}',
+  });
+  assert.deepEqual([listed.status, listed.body.includes('storage_unavailable')], [401, false]);
+  const gate = await call(`/reader-gate?pageId=${PAGE}`);
+  assert.deepEqual([gate.status, JSON.parse(gate.body)], [401, { code: 'unauthorized' }]);
+  const favicon = await call(`/api/artifacts_favicon?pageId=${PAGE}`);
+  assert.deepEqual([favicon.status, JSON.parse(favicon.body)], [401, { code: 'unauthorized' }]);
+  const comments = await call(`/api/comments/${PAGE}/threads`, {
+    method: 'POST', headers: { ...sameOrigin(site), 'Content-Type': 'application/json' }, body: '{}',
+  });
+  assert.deepEqual([comments.status, JSON.parse(comments.body)], [404, { code: 'not_found' }]);
+  const rawHost = `${PAGE}.${rawBase}`;
+  const nonce = await call('/_reader/nonce', { host: rawHost });
+  assert.equal(nonce.status, 200);
+  assert.equal(typeof JSON.parse(nonce.body).nonce, 'string');
+  const raw = await call('/index.html', { host: rawHost });
+  assert.deepEqual([raw.status, JSON.parse(raw.body)], [404, { code: 'not_found' }]);
+  assert.equal(legacyCalls(), 0, 'v0 S3 store must not be reached on a healthy v1 boot');
+}
+
+test('healthy PAGES_ARTIFACTS=on boot dispatches v1 routes and never reaches the v0 S3 store', {
+  skip: !testDatabaseUrl && 'Run test-pages-db',
+}, async (t) => {
+  const { call, legacyCalls } = await healthyBoot(t, 'on');
+  await probeHealthyBoot(call, legacyCalls);
+});
+
+test('healthy PAGES_ARTIFACTS=readonly boot dispatches v1 routes and never reaches the v0 S3 store', {
+  skip: !testDatabaseUrl && 'Run test-pages-db',
+}, async (t) => {
+  const { call, legacyCalls } = await healthyBoot(t, 'readonly');
+  await probeHealthyBoot(call, legacyCalls);
 });
