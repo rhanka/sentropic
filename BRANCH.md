@@ -94,3 +94,12 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] `make check-no-python ENV=test-replay-guard`
   - [x] Bumped `packages/cluster-mesh/package.json` to the next free minor above main and open PRs (0.32.0) with a CHANGELOG entry.
   - [x] Report written to `.tmp/cm-replay/RG-REPORT.md`; worktree clean; no push.
+
+- [ ] **Lot FIX1 — Review r1 closure (9 BLOCKER, MAJOR)**
+  - [ ] RED: clock HWM regression, freshness recheck after contention, COMMIT tag, branded tx, DB policy, boundary, quota race, schema readiness, metrics, canonical timestamps, operational controls, conformance.
+  - [x] RED-A: rg3 clock regression post-purge, expiry boundary, canonical timestamps, zero margin, non-finite clock.
+  - [ ] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
+  - [ ] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
+  - [ ] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
+  - [ ] Docs: durability qualification release gate in README; drop fetch_retries mitigation.
+  - [ ] Lot gate: typecheck, PG replay-guard tests, check-no-python.
