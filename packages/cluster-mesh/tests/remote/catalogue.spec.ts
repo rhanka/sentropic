@@ -23,6 +23,7 @@ import {
 } from '../../src/trunk/catalogue.js';
 import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+import { createTrunkLink } from '../../src/trunk/link.js';
 import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
 
 // §7.2: the activation gate is mandatory on every trunk runtime surface, so
@@ -529,5 +530,63 @@ describe('trunk catalogue staging', () => {
     if (!err.ok) throw new Error('expected err to build');
     expect(err.record).toMatchObject({ v: 1, t: 'err', ch: 1, s: 4, code: 'catalogue-too-large', retryable: false });
     expect(validateTrunkRecord(err.record)).toEqual({ ok: true });
+  });
+});
+
+// N5: a closed-gate catalogue record was never admitted, so it consumes no
+// link-wide `s` slot, while a received-record refusal has already consumed
+// its own — and both terminate the link (§7.3 rule 4) instead of leaving a
+// violated sequence counter behind on a live connection.
+describe('trunk catalogue refusal ownership against the trunk link', () => {
+  const LINK_ATTACHMENT = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' } as const;
+
+  it('refuses to mix a link with hand-wired shared state', () => {
+    expect(() => createTrunkCatalogueStagingRaw({
+      attachment: LINK_ATTACHMENT,
+      sSequencer: createTrunkLinkSequencer(1),
+      activationGate: openGate(),
+      link: createTrunkLink({ attachment: LINK_ATTACHMENT, authorizedNodes: ['node-1'] }),
+    } as never)).toThrow(TypeError);
+    expect(() => createTrunkCatalogueStagingRaw({
+      link: createTrunkLink({ attachment: LINK_ATTACHMENT, authorizedNodes: ['node-1'] }),
+      attachment: { meshId: 'remote-prod', tenantId: 'other', enrolmentRef: 'er-test' },
+    } as never)).toThrow(TypeError);
+  });
+
+  it('treats a closed-gate catalogue record as pre-admission: no slot, then the link closes', () => {
+    const link = createTrunkLink({ attachment: LINK_ATTACHMENT, authorizedNodes: ['node-1'] });
+    const staging = createTrunkCatalogueStagingRaw({ attachment: LINK_ATTACHMENT, link });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    expect(staging.stage(built.records[0]!)).toEqual({
+      ok: false, code: 'sync-state-invalid', closesLink: true, preAdmission: true,
+    });
+    // A pre-admission rejection consumes no `s` slot and stages nothing.
+    expect(link.sequencer('node-to-app').peek()).toBe(0);
+    expect(staging.slice('node-1')).toBeNull();
+    // §7.2/§7.3 rule 4: catalogue traffic before state.active closes the
+    // connection, so the link is terminated, not merely refused here.
+    expect(link.termination()).toEqual({ code: 'sync-state-invalid', preAdmission: true });
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+  });
+
+  it('observes the slot of a received catalogue record before closing the link on refusal', () => {
+    const link = createTrunkLink({ attachment: LINK_ATTACHMENT, authorizedNodes: ['node-1'] });
+    expect(link.activationGate().activate()).toBe(true);
+    const staging = createTrunkCatalogueStagingRaw({ attachment: LINK_ATTACHMENT, link });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    expect(staging.stage(built.records[0]!).ok).toBe(true);
+    const broken = { ...built.records[1]!, catSeq: 9 };
+    expect(staging.stage(broken)).toEqual({
+      ok: false, code: 'catalogue-cat-seq', closesLink: true, preAdmission: false,
+    });
+    // The received record consumed its own link-wide slot (§7.1) …
+    expect(link.sequencer('node-to-app').peek()).toBe(2);
+    // … the divergence still discards staging (§7.3 rule 4) …
+    expect(staging.slice('node-1')).toBeNull();
+    // … and it terminates the link, so no further record is judged on it.
+    expect(link.termination()).toEqual({ code: 'catalogue-cat-seq', preAdmission: false });
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
   });
 });
