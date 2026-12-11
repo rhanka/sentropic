@@ -1,0 +1,478 @@
+// Trunk protocol v1 catalogue wire (SPEC_EVOL_REMOTE_FASTLANE.md §7.2, §7.7
+// Suites 2–4). The sender projects the first 512 eligible rows in ascending
+// ASCII sid order, audits omitted rows as truncatedRows, pages snapshots
+// into cat.snapshot.part records plus one cat.snapshot.end with catSeq and
+// nodeId, and splits steady-state deltas of up to 16 entries per record.
+// The 256 KiB logical snapshot cap counts the encoded JCS bytes of every
+// part and the end record; receiver staging refuses bad order, counts,
+// interleaving, trunk node mismatch and budget breaches while retaining the
+// last fully applied slice.
+import { jcsCanonicalize } from '../sessions/relay-wire.js';
+import { sanitizeTrunkLabel } from './labels.js';
+import { validateTrunkRecord } from './records.js';
+import type { TrunkRecordBuild } from './lifecycle.js';
+import type { TrunkLink } from './link.js';
+import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
+import type { TrunkActivationGate } from './state-sync.js';
+
+export interface TrunkCatalogueSourceRow {
+  sid: string;
+  name: string;
+  workspaceLabel: string;
+  cliHost: string;
+  workStatus: string;
+  terminalHost: string;
+  startedAt: string;
+  instanceId?: string;
+  instanceStatus?: 'live' | 'revoked';
+}
+
+export interface TrunkCatalogueSlice {
+  snapId: string;
+  rows: TrunkCatalogueSourceRow[];
+  truncatedRows: number;
+}
+
+export interface TrunkCatalogueProjection {
+  visible: TrunkCatalogueSourceRow[];
+  truncatedRows: number;
+}
+
+export const TRUNK_CAT_MAX_ROWS = 512;
+export const TRUNK_CAT_ROWS_PER_PART = 16;
+// §7.2: the logical per-node cat.snapshot ceiling — the complete encoded JCS
+// bytes of every part and the end record for one (nodeId, snapId).
+export const TRUNK_SNAPSHOT_MAX_JCS_BYTES = 262144;
+
+const encoder = new TextEncoder();
+
+const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(value)).length;
+
+const bySid = (a: { sid: string }, b: { sid: string }): number => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0);
+
+const sanitizeRow = (row: TrunkCatalogueSourceRow): TrunkCatalogueSourceRow => ({
+  ...row,
+  name: sanitizeTrunkLabel(row.name),
+  workspaceLabel: sanitizeTrunkLabel(row.workspaceLabel),
+});
+
+// §7.2: for each authenticated attachment the sender projects the first 512
+// eligible rows in ascending ASCII byte order of sid and counts omitted rows
+// as truncatedRows.
+export function projectTrunkCatalogue(sourceRows: TrunkCatalogueSourceRow[]): TrunkCatalogueProjection {
+  const sorted = sourceRows.map(sanitizeRow).sort(bySid);
+  const visible = sorted.slice(0, TRUNK_CAT_MAX_ROWS);
+  return { visible, truncatedRows: Math.max(0, sorted.length - visible.length) };
+}
+
+export type TrunkCatalogueChangePlan =
+  | { kind: 'snapshot' }
+  | { kind: 'delta'; upserts: TrunkCatalogueSourceRow[]; removes: string[] };
+
+// §7.2: one atomic replacement snapshot if the omission count changes or a
+// change at the cap shifts the membership of a truncated slice; otherwise a
+// bounded steady-state delta of upserts and removes.
+export function trunkCatalogueChangePlan(
+  previous: TrunkCatalogueProjection,
+  next: TrunkCatalogueProjection,
+): TrunkCatalogueChangePlan {
+  if (previous.truncatedRows !== next.truncatedRows) return { kind: 'snapshot' };
+  const prevSids = new Set(previous.visible.map((row) => row.sid));
+  const nextSids = new Set(next.visible.map((row) => row.sid));
+  const membershipShifted = [...prevSids].some((sid) => !nextSids.has(sid)) || [...nextSids].some((sid) => !prevSids.has(sid));
+  if (previous.truncatedRows > 0 && membershipShifted) return { kind: 'snapshot' };
+  const prevBySid = new Map(previous.visible.map((row) => [row.sid, jcsCanonicalize(row)]));
+  const upserts = next.visible.filter((row) => prevBySid.get(row.sid) !== jcsCanonicalize(row));
+  const removes = previous.visible.filter((row) => !nextSids.has(row.sid)).map((row) => row.sid);
+  return { kind: 'delta', upserts, removes };
+}
+
+export interface TrunkCatalogueBuildInput {
+  nodeId: string;
+  snapId: string;
+  rows: TrunkCatalogueSourceRow[];
+  catSeq: number;
+  s: number;
+}
+
+export type TrunkCatalogueSnapshotBuild =
+  | { ok: true; records: Record<string, unknown>[]; truncatedRows: number }
+  | { ok: false; code: 'catalogue-too-large'; err: Record<string, unknown> };
+
+// §7.2: a would-be snapshot still above the logical limit after sanitization
+// and projection sends err { ch: 1, code: catalogue-too-large,
+// retryable: false } before parts. The builder returns that record with the
+// refusal so the sender emits it instead of any part.
+export function buildTrunkCatalogueTooLargeErr(s: TrunkSInput, ch = 1): TrunkRecordBuild {
+  const record: Record<string, unknown> = {
+    v: 1,
+    t: 'err',
+    ch,
+    s: takeTrunkS(s),
+    code: 'catalogue-too-large',
+    retryable: false,
+  };
+  const check = validateTrunkRecord(record);
+  return check.ok ? { ok: true, record } : { ok: false, code: check.code };
+}
+
+// Pages one logical snapshot into ordered cat.snapshot.part records and one
+// cat.snapshot.end; catSeq and s advance by exactly one per record. Empty
+// slices use only the end record. The logical 256 KiB cap is enforced over
+// every part plus the end before any part is sent (§7.2).
+export function buildTrunkCatalogueSnapshot(input: TrunkCatalogueBuildInput): TrunkCatalogueSnapshotBuild {
+  const projection = projectTrunkCatalogue(input.rows);
+  const records: Record<string, unknown>[] = [];
+  const pageCount = Math.ceil(projection.visible.length / TRUNK_CAT_ROWS_PER_PART);
+  for (let part = 0; part < pageCount; part += 1) {
+    const rows = projection.visible.slice(part * TRUNK_CAT_ROWS_PER_PART, (part + 1) * TRUNK_CAT_ROWS_PER_PART);
+    records.push({
+      v: 1,
+      t: 'cat.snapshot.part',
+      ch: 1,
+      s: input.s + part,
+      catSeq: input.catSeq + part,
+      nodeId: input.nodeId,
+      snapId: input.snapId,
+      part,
+      rows,
+    });
+  }
+  const parts = records.length;
+  const end: Record<string, unknown> = {
+    v: 1,
+    t: 'cat.snapshot.end',
+    ch: 1,
+    s: input.s + parts,
+    catSeq: input.catSeq + parts,
+    nodeId: input.nodeId,
+    snapId: input.snapId,
+    partCount: parts,
+    totalRows: projection.visible.length,
+    truncatedRows: projection.truncatedRows,
+  };
+  records.push(end);
+  const totalBytes = records.reduce((sum, record) => sum + jcsBytes(record), 0);
+  if (totalBytes > TRUNK_SNAPSHOT_MAX_JCS_BYTES) {
+    const err = buildTrunkCatalogueTooLargeErr(input.s);
+    return { ok: false, code: 'catalogue-too-large', err: err.ok ? err.record : { v: 1, t: 'err', ch: 1, s: input.s, code: 'catalogue-too-large', retryable: false } };
+  }
+  return { ok: true, records, truncatedRows: projection.truncatedRows };
+}
+
+export interface TrunkCatalogueDeltaInput {
+  nodeId: string;
+  upserts: TrunkCatalogueSourceRow[];
+  removes: string[];
+  catSeq: number;
+  s: number;
+}
+
+export interface TrunkCatalogueDeltaBuild {
+  records: Record<string, unknown>[];
+}
+
+// Builds steady-state delta records, splitting more than 16 entries over
+// consecutive cat.delta records with upserts before removes, order
+// preserved (§7.2).
+export function buildTrunkCatalogueDeltas(input: TrunkCatalogueDeltaInput): TrunkCatalogueDeltaBuild {
+  const entries: (TrunkCatalogueSourceRow | string)[] = [
+    ...input.upserts.map(sanitizeRow),
+    ...input.removes,
+  ];
+  const records: Record<string, unknown>[] = [];
+  for (let index = 0; index < entries.length; index += TRUNK_CAT_ROWS_PER_PART) {
+    const chunk = entries.slice(index, index + TRUNK_CAT_ROWS_PER_PART);
+    records.push({
+      v: 1,
+      t: 'cat.delta',
+      ch: 1,
+      s: input.s + records.length,
+      catSeq: input.catSeq + records.length,
+      nodeId: input.nodeId,
+      upserts: chunk.filter((entry) => typeof entry !== 'string'),
+      removes: chunk.filter((entry): entry is string => typeof entry === 'string'),
+    });
+  }
+  return { records };
+}
+
+// Accumulator for the logical snapshot byte budget: the complete encoded
+// JCS bytes of every part and the end record for one (nodeId, snapId),
+// checked before staging and again at end (§7.2). Valid record shapes top
+// out below the boundary, so the guard is exercised independently with
+// byte fixtures (§7.7 Suite 2).
+export class TrunkSnapshotBudget {
+  private total = 0;
+
+  add(value: unknown): boolean {
+    const bytes = jcsBytes(value);
+    if (this.total + bytes > TRUNK_SNAPSHOT_MAX_JCS_BYTES) return false;
+    this.total += bytes;
+    return true;
+  }
+
+  get bytes(): number {
+    return this.total;
+  }
+}
+
+export interface TrunkCatalogueTruncationAudit {
+  readonly nodeId: string;
+  readonly previous: number;
+  readonly truncatedRows: number;
+}
+
+// §7.2: link, catalogue and terminal state are keyed internally by the
+// authenticated attachment (meshId, tenantId, enrolmentRef), with nodeId
+// and sid scoped inside it. Two tenants enrolling the same nodeId never
+// share a slice (§7.7 Suite 5).
+export interface TrunkAttachmentScope {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+}
+
+export function trunkAttachmentKey(scope: TrunkAttachmentScope, nodeId: string): string {
+  return [scope.meshId, scope.tenantId, scope.enrolmentRef, nodeId].join('\u0000');
+}
+
+export interface TrunkCatalogueStagingOptions {
+  nodeId?: string;
+  snapshotMaxJcsBytes?: number;
+  /**
+   * §7.5: the owning link. When supplied it provides the receiver's
+   * per-direction sequencer and the activation gate, and a refusal
+   * terminates it — a lane never holds link-wide state of its own.
+   */
+  readonly link?: TrunkLink;
+  /**
+   * Standalone wiring: the receiver's per-direction link sequencer (§7.1),
+   * shared across every channel of this direction. Staging observes each
+   * catalogue record on it exactly once at record entry, in receive order,
+   * before any content check — a refused record still consumed its own `s`,
+   * so the link-wide counter never depends on which check failed. The
+   * caller observes every non-catalogue record of the direction on the
+   * same sequencer and never re-observes a catalogue record.
+   */
+  readonly sSequencer?: TrunkLinkSequencer;
+  /** §7.2: changes in the omission count are audited (and exposed on the slice). */
+  onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
+  /** The authenticated attachment this staging instance serves (§7.2). */
+  readonly attachment: TrunkAttachmentScope;
+  /** Standalone wiring: §7.2 — staging stays closed until the gate opens at state.active. */
+  readonly activationGate?: TrunkActivationGate;
+}
+
+/**
+ * §7.2/§7.3 rule 4: a refused catalogue record closes the connection. The
+ * result names that teardown and whether the record was ever admitted
+ * (`preAdmission`), so no refusal is silently treated as channel-local.
+ */
+export type TrunkCatalogueStagingResult =
+  | { ok: true }
+  | { ok: false; code: string; closesLink: true; preAdmission: boolean };
+
+interface OpenSnapshot {
+  snapId: string;
+  parts: TrunkCatalogueSourceRow[][];
+  rows: number;
+  bytes: number;
+}
+
+export interface TrunkCatalogueStaging {
+  stage(record: Record<string, unknown>): TrunkCatalogueStagingResult;
+  slice(nodeId: string): TrunkCatalogueSlice | null;
+  sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null;
+  reset(): void;
+}
+
+// Receiver-side catalogue staging: at most one open snapshot per node,
+// contiguous zero-based part indexes, catSeq advancing by exactly one over
+// all channel-1 records, cumulative byte budget checked before staging and
+// again at end, and count checks on the end record. A breach or refusal
+// discards staging and preserves the last fully applied slice.
+const CATALOGUE_RECORD_MAX_BYTES = 8192;
+
+export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOptions): TrunkCatalogueStaging {
+  if (!options?.attachment) {
+    throw new TypeError('trunk catalogue staging requires the authenticated attachment (§7.2)');
+  }
+  const link = options.link;
+  if (link === undefined) {
+    if (!options.sSequencer) {
+      throw new TypeError('trunk catalogue staging requires the receiver sSequencer (§7.1)');
+    }
+    if (!options.activationGate) {
+      throw new TypeError('trunk catalogue staging requires the trunk activation gate (§7.2)');
+    }
+  } else {
+    if (options.sSequencer !== undefined || options.activationGate !== undefined) {
+      // One owner for link-wide state: staging wired to a link cannot also
+      // be handed the sequencer or gate it must never reset (§7.5).
+      throw new TypeError('trunk catalogue staging takes s and the gate from its link, never from a second owner (§7.5)');
+    }
+    const boundScope = link.attachment();
+    if (options.attachment.meshId !== boundScope.meshId
+      || options.attachment.tenantId !== boundScope.tenantId
+      || options.attachment.enrolmentRef !== boundScope.enrolmentRef) {
+      throw new TypeError('trunk catalogue staging attachment must be the link attachment (§7.2)');
+    }
+  }
+  const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
+  const sequencer = link === undefined ? options.sSequencer as TrunkLinkSequencer : link.sequencer('node-to-app');
+  const standaloneGate = options.activationGate;
+  const active = (): boolean => (link === undefined
+    ? (standaloneGate as TrunkActivationGate).assertOpen().ok
+    : link.assertActive().ok);
+  let lastCatSeq: number | null = null;
+  const open = new Map<string, OpenSnapshot>();
+  const slices = new Map<string, TrunkCatalogueSlice>();
+  const keyOf = (nodeId: string): string => trunkAttachmentKey(options.attachment, nodeId);
+
+  // §7.2: catSeq starts at 1 and advances by exactly 1 per catalogue record.
+  const catSeqContinues = (catSeq: number): boolean =>
+    lastCatSeq === null ? catSeq === 1 : catSeq === lastCatSeq + 1;
+  // §7.1/§7.3 rule 4: s advances by exactly 1 per direction across all
+  // channels, so continuity is judged by the shared receiver sequencer
+  // (a fresh generation pins the first record at s = 0), never by a
+  // channel-1 private counter.
+  const observeS = (record: Record<string, unknown>): boolean =>
+    typeof record.s === 'number' && Number.isInteger(record.s) && sequencer.observe(record.s);
+  // Every refusal discards the node's open staging and closes the
+  // connection (§7.3 rule 4); the last fully applied slice is preserved. A
+  // pre-admission rejection is named as such: the record never entered the
+  // pipeline, so it consumed no `s` slot and no catSeq.
+  const close = (code: string, preAdmission: boolean, nodeId?: string): TrunkCatalogueStagingResult => {
+    if (nodeId !== undefined) open.delete(nodeId);
+    link?.terminate(code, { preAdmission });
+    return { ok: false, code, closesLink: true, preAdmission };
+  };
+  const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => close(code, false, nodeId);
+  const advance = (record: Record<string, unknown>): void => {
+    lastCatSeq = record.catSeq as number;
+  };
+
+  const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
+    // §7.2: watch/catalogue stay closed until state.active. A catalogue
+    // record arriving here was never admitted: it consumes no `s` slot and
+    // no catSeq, discards no slice, and terminates the link before any
+    // further record is judged, because the peer violated the gate.
+    if (!active()) {
+      return close('sync-state-invalid', true);
+    }
+    const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
+    const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
+    const nodeKey = nodeOf === undefined ? undefined : keyOf(nodeOf);
+    // §7.1: the link-wide s is observed exactly once per received record,
+    // at record entry and before any content check, so a refused record
+    // still consumed its own slot and the shared counter never depends on
+    // which refusal fired (§7.3 rule 4 closes the link on any refusal).
+    const sObserved = isObject ? observeS(record) : false;
+    // §7.7 Suite 1: the 8 192-byte encoded guard runs before schema checks.
+    if (isObject && jcsBytes(record) > CATALOGUE_RECORD_MAX_BYTES) {
+      return refuse('catalogue-record-oversize', nodeKey);
+    }
+    const schema = validateTrunkRecord(record);
+    if (!schema.ok) return refuse('catalogue-invalid-record', nodeKey);
+    if (
+      record.t !== 'cat.snapshot.part' &&
+      record.t !== 'cat.snapshot.end' &&
+      record.t !== 'cat.delta'
+    ) {
+      return refuse('catalogue-unknown-record', nodeKey);
+    }
+    if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
+      // §7.3 rule 4: wrong link nodeId discards staging and closes the connection.
+      return refuse('catalogue-node-mismatch');
+    }
+    // From here on nodeId is the internal attachment-scoped map key.
+    const nodeId = keyOf(record.nodeId as string);
+    if (record.t === 'cat.snapshot.part') {
+      const snapId = record.snapId as string;
+      const current = open.get(nodeId);
+      if (current && current.snapId !== snapId) return refuse('catalogue-interleaved', nodeId);
+      const expectedPart = current ? current.parts.length : 0;
+      const part = record.part as number;
+      if (part < expectedPart) return refuse('catalogue-duplicate-part', nodeId);
+      if (part > expectedPart) return refuse('catalogue-skipped-part', nodeId);
+      if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
+      if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
+      const bytes = jcsBytes(record);
+      if ((current?.bytes ?? 0) + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
+      const rows = record.rows as TrunkCatalogueSourceRow[];
+      const staging = current ?? { snapId, parts: [], rows: 0, bytes: 0 };
+      staging.parts.push(rows);
+      staging.rows += rows.length;
+      staging.bytes += bytes;
+      open.set(nodeId, staging);
+      advance(record);
+      return { ok: true };
+    }
+    if (record.t === 'cat.snapshot.end') {
+      const current = open.get(nodeId);
+      if (!current) return refuse('catalogue-unknown-snapshot');
+      if (current.snapId !== (record.snapId as string)) return refuse('catalogue-interleaved', nodeId);
+      if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
+      if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
+      if ((record.partCount as number) !== current.parts.length || (record.totalRows as number) !== current.rows) {
+        return refuse('catalogue-end-count-mismatch', nodeId);
+      }
+      const flat = current.parts.flat();
+      if (new Set(flat.map((row) => row.sid)).size !== flat.length) {
+        return refuse('catalogue-duplicate-sid', nodeId);
+      }
+      // Omitted rows exist only past the 512-row projection cap (§7.2).
+      if ((record.truncatedRows as number) > 0 && (record.totalRows as number) !== TRUNK_CAT_MAX_ROWS) {
+        return refuse('catalogue-truncated-inconsistent', nodeId);
+      }
+      const bytes = jcsBytes(record);
+      if (current.bytes + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
+      const previousTruncated = slices.get(nodeId)?.truncatedRows ?? 0;
+      slices.set(nodeId, {
+        snapId: current.snapId,
+        rows: flat,
+        truncatedRows: record.truncatedRows as number,
+      });
+      if ((record.truncatedRows as number) !== previousTruncated) {
+        options.onTruncatedRows?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+      }
+      open.delete(nodeId);
+      advance(record);
+      return { ok: true };
+    }
+    // cat.delta: interleaving into staged parts discards staging (§7.3 rule 4).
+    if (open.has(nodeId)) return refuse('catalogue-interleaved', nodeId);
+    if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
+    if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
+    const slice = slices.get(nodeId);
+    if (!slice) return refuse('catalogue-unknown-slice');
+    const bySidMap = new Map(slice.rows.map((row) => [row.sid, row]));
+    for (const upsert of record.upserts as TrunkCatalogueSourceRow[]) bySidMap.set(upsert.sid, upsert);
+    for (const sid of record.removes as string[]) bySidMap.delete(sid);
+    slice.rows = [...bySidMap.values()].sort(bySid);
+    advance(record);
+    return { ok: true };
+  };
+
+  return {
+    stage,
+    slice: (nodeId: string) => slices.get(keyOf(nodeId)) ?? null,
+    sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null {
+      const bound = options.attachment;
+      if (scope.meshId !== bound.meshId || scope.tenantId !== bound.tenantId || scope.enrolmentRef !== bound.enrolmentRef) {
+        return null;
+      }
+      return slices.get(trunkAttachmentKey(scope, nodeId)) ?? null;
+    },
+    reset(): void {
+      open.clear();
+      slices.clear();
+      lastCatSeq = null;
+      // The receiver's link sequencer belongs to the connection
+      // generation, not to one channel's staging: resetting it here would
+      // rewind s under active ch 0 / ch >= 2 traffic of the same
+      // direction (§7.1). Link teardown resets it, never channel staging.
+    },
+  };
+}

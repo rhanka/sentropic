@@ -1,10 +1,32 @@
 # Changelog
 
+## 0.30.8
+
+- Joint Remote release: the RM-C `./trunk` protocol (0.30.6 row) and the
+  RM-E `./node-enrolment` authority (0.30.7 row) ship together at 0.30.8.
+  Trunk round-2 fixes: `catSeq` stamped on the catalogue channel only,
+  catalogue staging follows the per-direction link `s` across all
+  channels, builders and the credit lane require an explicit link `s`,
+  catalogue staging and the credit lane require the authenticated
+  attachment, the activation gate is wired into the catalogue, authority
+  and terminal surfaces, and `sx.input` is capped at record level.
+
 ## 0.30.7
 
 - RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
   ceremony router, single HTTPS PoP refresh, hard expiry, anomaly detection
   with habit memory, policy and revocation, and the public HTTP mount.
+
+## 0.30.6
+
+- RM-C: add the `./trunk` subpath export with trunk protocol v1: JCS framing
+  at `TRUNK_RECORD_MAX_BYTES = 32768`, deterministic 64-UTF-8-byte and
+  64-JCS-escaped-byte truncation of `name` and `workspaceLabel`, the closed
+  section 7.2 record schemas (unknown fields refused), the node-scoped
+  catalogue snapshot and delta projection, the per-link credit ledger, the
+  clause 17 handshake sign and verify ports, the enrolment lifecycle wire
+  records and the terminal wire records. Versions 0.30.4 and 0.30.5 are
+  taken by other rows, so this row ships at 0.30.6.
 
 ## 0.30.5
 
