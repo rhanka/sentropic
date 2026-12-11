@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.30.5
+
+- Session context binding for memory (row 26, SJ-7c): one binding builder
+  for both transports, mandate cases, pinned V-session carrier vector.
+
 ## 0.30.3
 
 - New `./memory` leaf: `createMemoryAccessPort` (the `/memory` namespace

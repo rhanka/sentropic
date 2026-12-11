@@ -14,10 +14,10 @@ import {
 } from '../src/index.js';
 
 const ISSUER = 'https://issuer-test.example';
-const TARGET = 'https://radar-test.example';
-const WORKLOAD_CLIENT = 'immo-mcp-workload';
+const TARGET = 'https://rs-test.example.test';
+const WORKLOAD_CLIENT = 'rs-workload-client';
 const WORKLOAD_SECRET = 'test-only-workload-secret';
-const WORKLOAD_ACTOR = 'immo-mcp-workload';
+const WORKLOAD_ACTOR = 'rs-workload-client';
 
 function b64u(value: unknown): string {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
@@ -61,11 +61,11 @@ function mintInput(overrides: Partial<MintExchangedTokenInput> = {}): MintExchan
       audience: [TARGET],
       issuedAtSec: nowSec - 10,
       expiresAtSec: nowSec + 300,
-      scope: ['immo:search'],
+      scope: ['acme:search'],
     },
     subjectToken: 'subject-token',
     audience: TARGET,
-    scope: ['immo:search'],
+    scope: ['acme:search'],
     actorSub: WORKLOAD_ACTOR,
     workloadClientId: WORKLOAD_CLIENT,
     ttlSec: 300,
@@ -142,7 +142,7 @@ describe('token exchange HTTP issuer units', () => {
     const mintedPayload = {
       act: { sub: WORKLOAD_ACTOR },
       client_id: WORKLOAD_CLIENT,
-      scope: ['immo:search'],
+      scope: ['acme:search'],
       aud: [TARGET, 'https://evil.example'],
       sub: 'user-1',
       iss: ISSUER,
@@ -157,7 +157,7 @@ describe('token exchange HTTP issuer units', () => {
         access_token: accessToken,
         token_type: 'Bearer',
         issued_token_type: ACCESS_TOKEN_TYPE,
-        scope: 'immo:search',
+        scope: 'acme:search',
       }),
     });
     const issuer = new TokenExchangeHttpIssuer(baseOptions({ fetchFn: fetchFn as never }));
