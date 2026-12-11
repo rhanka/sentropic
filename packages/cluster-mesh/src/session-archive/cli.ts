@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveManifestError } from './errors.js';
 import { listExistingArchives } from './ledger.js';
 import { parseLegacyAdoptionManifest } from './manifest.js';
-import { archiveReportFromRow } from './register-report.js';
-import { planLegacyRegistration, registerLegacyArchives, type RegisterReport } from './register.js';
+import { archiveReportFromRow, type RegisterReport } from './register-report.js';
+import { planLegacyRegistration, registerLegacyArchives } from './register.js';
 
 export interface SessionArchiveCliIo {
   readonly stdout?: (text: string) => void;
