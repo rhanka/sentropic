@@ -50,7 +50,11 @@ export const parseStrictJson = (text: string): unknown => {
     const ch = text[pos];
     if (ch === '{') {
       pos += 1;
-      const out: Record<string, unknown> = {};
+      // A null prototype keeps the parsed shape a plain dictionary of own
+      // data properties: `__proto__` becomes an own key that closed-schema
+      // validation can refuse instead of silently replacing the prototype
+      // (N5).
+      const out = Object.create(null) as Record<string, unknown>;
       const keys = new Set<string>();
       skipWs();
       if (text[pos] === '}') { pos += 1; return out; }
@@ -95,6 +99,9 @@ export const parseStrictJson = (text: string): unknown => {
   if (pos !== text.length) fail('trailing characters after JSON value');
   return value;
 };
+
+/** Own-property test: inherited lookups can never satisfy a required key (N5). */
+export const hasOwn = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
 
 /** Deterministic serialization: sorted object keys, arrays in order. */
 export const canonicalStringify = (value: unknown): string => {
