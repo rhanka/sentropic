@@ -152,6 +152,11 @@ test('v1 site dispatch serves artifact routes and v1 ports instead of legacy han
 
 test('v1 raw dispatch redeems and serves through the artifact reader only', async () => {
   const calls = { redeem: 0, raw: 0 };
+  const legacyRawCalls: string[] = [];
+  const tripRaw = (name: string) => () => {
+    legacyRawCalls.push(name);
+    throw new Error(`legacy raw ${name} reached in v1 mode`);
+  };
   const route = createRawRouter(site, {
     commentsEnabled: false, log: () => undefined,
     artifactReader: {
@@ -159,7 +164,14 @@ test('v1 raw dispatch redeems and serves through the artifact reader only', asyn
       redeem: async () => { calls.redeem++; return 'grant-token'; },
       raw: async () => { calls.raw++; return { status: 200, bytes: Buffer.from('hello'), headers: { 'Content-Type': 'text/html' } }; },
     },
-  });
+    // Dual injection: failing legacy raw ports ride along with v1.
+    reader: { getFile: tripRaw('reader.getFile') },
+    verifier: { redeem: tripRaw('verifier.redeem'), verifyGrant: tripRaw('verifier.verifyGrant') },
+    access: { recordSignIn: tripRaw('access.recordSignIn'), readerGrant: tripRaw('access.readerGrant'),
+      hasReaderGrant: tripRaw('access.hasReaderGrant'), lookupPeople: tripRaw('access.lookupPeople'),
+      listAccess: tripRaw('access.listAccess'), setAccess: tripRaw('access.setAccess') },
+    currentReleaseId: tripRaw('currentReleaseId'), readOnly: false,
+  } as unknown as Parameters<typeof createRawRouter>[0]);
   const nonce = 'a'.repeat(43);
   const req = new IncomingMessage(new Socket());
   req.method = 'POST';
@@ -178,4 +190,77 @@ test('v1 raw dispatch redeems and serves through the artifact reader only', asyn
   rawReq.headersDistinct = { 'sec-fetch-dest': ['iframe'] };
   const served = await route({ req: rawReq, target: '/index.html', path: '/index.html', origin: RAW_ORIGIN }, PAGE);
   assert.deepEqual([served.status, await served.text(), calls.raw], [200, 'hello', 1]);
+  assert.deepEqual(legacyRawCalls, [], 'no legacy raw port may run in v1 mode');
+});
+
+test('control: legacy-only site dispatch reaches the legacy page store', async () => {
+  const legacySeen: string[] = [];
+  const page = { id: PAGE, releaseId: RELEASE, title: 'Page', ownerIss: actor.iss, ownerSub: actor.sub,
+    ownerEmail: actor.email, ownerName: actor.name, createdAt: '2026-01-01T00:00:00.000Z', files: [] };
+  const router = createSiteRouter({
+    shell: createShell(site, rawBase, 'v0'),
+    auth: { session: async () => actor, login: async () => { throw new Error('not probed'); },
+      callback: async () => { throw new Error('not probed'); }, logout: async () => { throw new Error('not probed'); },
+      logoutDone: async () => { throw new Error('not probed'); }, artifactsActor: async () => actor },
+    zip: { read: async () => { throw new Error('not probed'); } },
+    ready: async () => undefined,
+    comments: { enabled: false, route: async () => { throw new Error('not probed'); }, close: async () => undefined },
+    log: () => undefined,
+    legacy: {
+      readOnly: false,
+      grantConsent: async () => { legacySeen.push('grantConsent'); },
+      hasRelease: async () => { legacySeen.push('hasRelease'); return true; },
+      pageWrites: { runSerialized: async (_id: string, fn: () => Promise<unknown>) => fn() },
+      uploadAttemptsPerHour: 20, lookupAttemptsPerHour: 30,
+      pages: { getPage: async () => { legacySeen.push('pages.getPage'); return page; },
+        publishPage: async () => { legacySeen.push('pages.publishPage'); },
+        listPages: async () => { legacySeen.push('pages.listPages'); return []; },
+        listAllPages: async () => { legacySeen.push('pages.listAllPages'); return []; },
+        deletePage: async () => { legacySeen.push('pages.deletePage'); } },
+      reader: { getFile: async () => { legacySeen.push('reader.getFile'); return null; } },
+      tickets: { mint: async () => { legacySeen.push('tickets.mint'); return 'ticket'; } },
+      hasConsent: async () => { legacySeen.push('hasConsent'); return true; },
+      access: { recordSignIn: async () => { legacySeen.push('access.recordSignIn'); },
+        readerGrant: async () => { legacySeen.push('access.readerGrant'); return 'grant-1'; },
+        hasReaderGrant: async () => { legacySeen.push('access.hasReaderGrant'); return true; },
+        lookupPeople: async () => { legacySeen.push('access.lookupPeople'); return []; },
+        listAccess: async () => { legacySeen.push('access.listAccess'); return []; },
+        setAccess: async () => { legacySeen.push('access.setAccess'); } },
+    },
+  } as unknown as Parameters<typeof createSiteRouter>[0]);
+  const listed = await router(fakeReq('POST', '/api/artifacts_list', '{}'));
+  assert.deepEqual([listed.status, legacySeen], [200, ['pages.listPages']]);
+});
+
+test('control: legacy-only raw dispatch redeems and serves through legacy ports', async () => {
+  const legacySeen: string[] = [];
+  const route = createRawRouter(site, {
+    commentsEnabled: false, log: () => undefined,
+    reader: { getFile: async () => { legacySeen.push('reader.getFile'); return { contentType: 'text/html', bytes: Buffer.from('hello') }; } },
+    verifier: {
+      redeem: () => { legacySeen.push('verifier.redeem'); return { value: 'legacy-grant', releaseId: RELEASE, accessGrantId: null }; },
+      verifyGrant: () => { legacySeen.push('verifier.verifyGrant'); return { releaseId: RELEASE, accessGrantId: null }; },
+    },
+    access: { recordSignIn: async () => undefined, readerGrant: async () => undefined,
+      hasReaderGrant: async () => true, lookupPeople: async () => [], listAccess: async () => [], setAccess: async () => undefined },
+    currentReleaseId: async () => { legacySeen.push('currentReleaseId'); return RELEASE; },
+    readOnly: false,
+  });
+  const nonce = 'b'.repeat(43);
+  const req = new IncomingMessage(new Socket());
+  req.method = 'POST';
+  req.headers = { origin: RAW_ORIGIN, 'sec-fetch-site': 'same-origin', 'x-artifact-activation': '1',
+    'content-type': 'application/json', cookie: `__Host-artifacts_nonce=${nonce}` };
+  req.headersDistinct = { 'sec-fetch-dest': ['empty'] };
+  req.push(Buffer.from(JSON.stringify({ flowId: nonce, ticketId: 'ticket' })));
+  req.push(null);
+  const activated = await route({ req, target: '/_reader/activate', path: '/_reader/activate', origin: RAW_ORIGIN }, PAGE);
+  assert.equal(activated.status, 204);
+  const rawReq = new IncomingMessage(new Socket());
+  rawReq.method = 'GET';
+  rawReq.headers = { cookie: '__Host-artifacts_grant=legacy-grant' };
+  rawReq.headersDistinct = { 'sec-fetch-dest': ['iframe'] };
+  const served = await route({ req: rawReq, target: '/index.html', path: '/index.html', origin: RAW_ORIGIN }, PAGE);
+  assert.deepEqual([served.status, await served.text()], [200, 'hello']);
+  assert.ok(legacySeen.includes('verifier.redeem') && legacySeen.includes('reader.getFile'), legacySeen.join(','));
 });
