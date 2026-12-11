@@ -40,6 +40,11 @@ describe('cluster-mesh ./node-enrolment subpath export', () => {
     expect(typeof entry.EnrolmentAuthority).toBe('function');
     expect(typeof entry.signEnrolmentPayload).toBe('function');
     expect(typeof entry.createMemoryAuditPort).toBe('function');
+    expect(typeof entry.jcsCanonicalize).toBe('function');
+    expect(typeof entry.ceremonyOpenPayload).toBe('function');
+    expect(typeof entry.signEnrolmentStatusRequest).toBe('function');
+    expect(entry.ENROL_APPROVE_PURPOSE).toBe('enrol-approve');
+    expect(entry.ENROLMENT_WIRE_ROUTES.status).toBe('/enrolment/v1/status');
     expect(entry.ENROLMENT_MAX_INSTANCES_PER_RECORD).toBe(4096);
     expect(entry.PROPAGATION_MAX_GRANT_TUPLES).toBe(256);
     expect(entry.DEFAULT_ENROLMENT_SECURITY_CONFIG).toMatchObject({

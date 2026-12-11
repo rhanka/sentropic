@@ -112,6 +112,28 @@ export {
   type VerifiedObservation,
 } from './anomaly.js';
 export {
+  ANOMALY_STEP_UP_PURPOSE,
+  ENROLMENT_WIRE_ROUTES,
+  ENROL_APPROVE_PURPOSE,
+  anomalyStepUpTargetId,
+  ceremonyOpenPayload,
+  ceremonyPollPayload,
+  enrolApproveTargetId,
+  enrolmentStatusPayload,
+  instanceBindPayload,
+  jcsCanonicalize,
+  refreshPayload,
+  signCeremonyOpenRequest,
+  signCeremonyPollRequest,
+  signEnrolmentStatusRequest,
+  signRefreshRequest,
+  type CeremonyOpenOutcome,
+  type CeremonyPollOutcome,
+  type CeremonyPollRequest,
+  type RefreshChallengeOutcome,
+  type RefreshChallengeRequest,
+} from './wire.js';
+export {
   canonicalPublicKeyBase64,
   decodePublicKey,
   effectiveHardExpiresAt,
