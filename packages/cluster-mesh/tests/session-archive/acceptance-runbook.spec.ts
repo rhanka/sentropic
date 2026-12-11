@@ -1,57 +1,91 @@
-// Operational acceptance fixture (Lot 1): the four uploads reported in
-// poc-k8s/docs/runbooks/session-archive-s3.md, transcribed as operator
-// evidence. Sizes and truncated digest excerpts are operator-reported;
-// version IDs, ETags and full digests are absent from the runbook, so every
-// archive must stay ADOPTION_PENDING with those fields unknown. This is a
-// dry run (plan): no ledger is written and no remote call is made.
-import { describe, expect, it } from 'vitest';
-import { parseLegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
+// Operational acceptance (Lot 1): the four uploads reported in the runbook
+// are planned and then registered offline. Sizes and truncated excerpts are
+// operator-reported; version IDs, ETags and full digests are absent, so every
+// archive must stay ADOPTION_PENDING with a deletion-ineligibility hold.
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
+import { SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import { planLegacyRegistration } from '../../src/session-archive/register.js';
+import { installNetworkDeny } from './offline-guard.js';
+import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
 
-const PREFIX = 'sessions/antoinefa-ROG-Flow-Z13-GZ302EA-GZ302EA/';
-const UPLOADS = [
-  { tool: 'vibe', key: 'vibe/2026-12/archive-sessions-before-20261202.tar.zst.enc', size: 529247822, cipher: '8e07733f…aa35f', plain: 'b9edb622…f22f7', root: '~/.vibe' },
-  { tool: 'muse', key: 'muse/2026-12/archive-sessions-before-20261202.tar.zst.enc', size: 1156741830, cipher: '190d5384…2d7d', plain: 'c796d263…281f', root: '~/.muse' },
-  { tool: 'claude', key: 'claude/2026-12/archive-transcripts-20261110-20261126.tar.zst.enc', size: 672501056, cipher: '6f387c62…7f7a', plain: '1f13a70b…d679', root: '~/.claude' },
-  { tool: 'claude', key: 'claude/2026-12/archive-transcripts-before-20261108.tar.zst.enc', size: 998349465, cipher: '0812df22…7048', plain: '24e2cb73…89c9', root: '~/.claude' },
-] as const;
+const MISSING = [
+  'remoteReceipt.versionId', 'remoteReceipt.etag',
+  'remoteReceipt.ciphertextSha256', 'plaintext.compressedSha256', 'local.path',
+];
+
+const tempDirs: string[] = [];
+const makeTemp = async (prefix: string): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
 
 describe('runbook acceptance dry run', () => {
   it('plans the four reported uploads with missing evidence kept unknown', async () => {
-    const manifest = parseLegacyAdoptionManifest(JSON.stringify({
-      schema: 'legacy-adoption-v1',
-      namespace: { namespaceId: 'sentropic-session-archive', bucket: 'sentropic-session-archive', prefix: PREFIX },
-      entries: UPLOADS.map((upload) => ({
-        objectKey: PREFIX + upload.key, tool: upload.tool,
-        crypto: { format: 'SAE1', kid: 'k1-2026-12-10' },
-        remoteReceipt: {
-          versionId: null, etag: null, ciphertextSizeBytes: upload.size,
-          ciphertextSha256: null, ciphertextSha256Excerpt: upload.cipher,
-          retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10',
-        },
-        plaintext: { compressedSizeBytes: null, compressedSha256: null, compressedSha256Excerpt: upload.plain },
-        local: { path: null },
-        placement: { sourceRoot: upload.root, sessionIds: [] },
-        completeness: 'UNKNOWN',
-        provenance: { receiptRefs: ['runbook:docs/runbooks/session-archive-s3.md'], evidenceLevels: ['OPERATOR_REPORTED'] },
-      })),
-    }));
-    const report = await planLegacyRegistration({ manifest });
+    const report = await planLegacyRegistration({ manifest: runbookManifest() });
     expect(report.dryRun).toBe(true);
     expect(report.persisted).toBe(false);
     expect(report.networkCalls).toBe(0);
     expect(report.archives).toHaveLength(4);
     for (const archive of report.archives) {
       expect(archive.status).toBe('ADOPTION_PENDING');
+      expect(archive.completeness).toBe('UNKNOWN');
       expect(archive.deletionEligible).toBe(false);
       expect(archive.localObserved).toBeNull();
-      expect(archive.missingFields).toEqual(expect.arrayContaining([
-        'remoteReceipt.versionId', 'remoteReceipt.etag',
-        'remoteReceipt.ciphertextSha256', 'plaintext.compressedSha256', 'local.path',
-      ]));
+      expect(archive.missingFields).toEqual(expect.arrayContaining(MISSING));
       expect(archive.missingFields).not.toContain('remoteReceipt.ciphertextSizeBytes');
       expect(archive.evidenceLevels).toEqual(['OPERATOR_REPORTED']);
     }
     expect(new Set(report.archives.map((archive) => archive.archiveId)).size).toBe(4);
+  });
+});
+
+describe('runbook acceptance execution', () => {
+  it('registers the four uploads through the CLI and reports them back', async () => {
+    const work = await makeTemp('sa-l1-acceptance-');
+    const stateDir = join(work, 'state');
+    await mkdir(stateDir);
+    const manifestPath = join(work, 'manifest.json');
+    await writeFile(manifestPath, runbookManifestText());
+    const deny = installNetworkDeny();
+    try {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runSessionArchiveCli(
+        ['session-archive', 'register-legacy', '--manifest', manifestPath, '--state-dir', stateDir, '--execute', '--json'],
+        { stdout: (text) => out.push(text), stderr: (text) => err.push(text) },
+      );
+      expect(err.join('')).toBe('');
+      expect(code).toBe(0);
+      const report = JSON.parse(out.join('')) as { persisted: boolean; networkCalls: number; archives: Array<{ objectKey: string; status: string; deletionEligible: boolean; missingFields: string[] }> };
+      expect(report.persisted).toBe(true);
+      expect(report.networkCalls).toBe(0);
+      expect(report.archives.map((archive) => archive.objectKey)).toEqual(RUNBOOK_UPLOADS.map((upload) => RUNBOOK_PREFIX + upload.key));
+      for (const archive of report.archives) {
+        expect(archive.status).toBe('ADOPTION_PENDING');
+        expect(archive.deletionEligible).toBe(false);
+        expect(archive.missingFields).toEqual(expect.arrayContaining(MISSING));
+      }
+      expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(true);
+      const statusOut: string[] = [];
+      expect(await runSessionArchiveCli(['session-archive', 'status', '--state-dir', stateDir, '--json'], { stdout: (text) => statusOut.push(text) })).toBe(0);
+      const status = JSON.parse(statusOut.join('')) as { archives: Array<{ status: string; deletionEligible: boolean }> };
+      expect(status.archives).toHaveLength(4);
+      for (const archive of status.archives) {
+        expect(archive.status).toBe('ADOPTION_PENDING');
+        expect(archive.deletionEligible).toBe(false);
+      }
+      expect(deny.attempts).toEqual([]);
+    } finally {
+      deny.restore();
+    }
   });
 });
