@@ -272,7 +272,7 @@ describe('Muse runtime client (mesh-side upstream transport)', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it.each(['muse-wonder-1.0', 'muse-ember-1.0'] as const)(
+  it.each(['muse-wonder-1.0', 'muse-ember-1.0', 'muse-ember-1.1'] as const)(
     'projects supported effort-only reasoning (low and max) onto /v1/responses for %s', async (modelId) => {
       for (const effort of ['low', 'max'] as const) {
         const fetchFn = vi.fn(async () => new Response(JSON.stringify({ ...completedPayload, model: modelId }), { status: 200 }));

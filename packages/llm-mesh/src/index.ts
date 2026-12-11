@@ -20,6 +20,8 @@ export * from './launch-routing-contract.js';
 export * from './ports/route-affinity-store.js';
 export * from './route-selection.js';
 export * from './route-planner.js';
+export * from './route-account-executor.js';
+export * from './route-account-failure.js';
 export {
   MAX_ROUTE_QUOTE_CANDIDATES, RouteQuoteError, quoteRoute, type RouteQuoteOptions,
 } from './route-quote.js';
