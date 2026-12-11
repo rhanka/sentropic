@@ -5,10 +5,10 @@
 // check. Field names follow the frozen wire shapes.
 import { StorageInvalidCommandError } from '../storage/errors.js';
 import { MEMORY_DREAMING_TRIGGER_KINDS } from './manifest.js';
+import { isCanonicalU64 } from './codec.js';
 
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
-const U64_RE = /^(0|[1-9][0-9]*)$/;
-const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+const INSTANT_PARTS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/;
 const PASS_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
 /** Remote-only triggers (spec 3-E1) never emit a workspace boost projection. */
 const REMOTE_ONLY_TRIGGER_KINDS: readonly string[] = Object.freeze(['cross-repository', 'late-sync-amendment']);
@@ -37,13 +37,32 @@ const digest = (kind: string, value: Record<string, unknown>, field: string): st
 };
 
 const u64 = (kind: string, value: Record<string, unknown>, field: string): string => {
-  const candidate = text(kind, value, field);
-  return U64_RE.test(candidate) ? candidate : fail(kind, field, 'a canonical u64 cursor');
+  // The canonical u64 predicate, not a decimal shape: 2^64 must not fit.
+  const candidate = value[field];
+  return isCanonicalU64(candidate) ? candidate : fail(kind, field, 'a canonical u64 cursor');
+};
+
+/**
+ * A real calendar instant, not only a regex match: the components must round
+ * trip through UTC, so 2026-02-30 and 25:00 are refused.
+ */
+const isRealInstant = (candidate: string): boolean => {
+  const match = INSTANT_PARTS_RE.exec(candidate);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 };
 
 const instant = (kind: string, value: Record<string, unknown>, field: string): string => {
   const candidate = text(kind, value, field);
-  return ISO_INSTANT_RE.test(candidate) ? candidate : fail(kind, field, 'an ISO-8601 instant');
+  return isRealInstant(candidate) ? candidate : fail(kind, field, 'an ISO-8601 instant');
 };
 
 const boundedInteger = (kind: string, value: Record<string, unknown>, field: string, maximum: number): number => {
@@ -65,6 +84,10 @@ const sortedDigestList = (kind: string, value: Record<string, unknown>, field: s
   const sorted = [...list].sort();
   if (sorted.some((entry, index) => entry !== list[index])) {
     return fail(kind, field, 'a sorted digest list');
+  }
+  // Duplicates make the tuple ambiguous, so it stops being canonical.
+  if (sorted.some((entry, index) => index > 0 && entry === sorted[index - 1])) {
+    return fail(kind, field, 'a distinct digest list');
   }
   return list as string[];
 };
@@ -90,10 +113,12 @@ const assertPassReceipt = (id: string, value: Record<string, unknown>): void => 
   digest('dreaming-pass-receipt', value, 'policyDigest');
 };
 
-const assertRecallBoost = (value: Record<string, unknown>): void => {
+const assertRecallBoost = (id: string, value: Record<string, unknown>): void => {
   const kind = 'dreaming-recall-boost';
   schemaVersion(kind, value);
-  text(kind, value, 'boost_row_id');
+  // The projected row id is the id the row is indexed under, never a second
+  // identifier that can drift from its key.
+  if (text(kind, value, 'boost_row_id') !== id) fail(kind, 'boost_row_id', 'the indexed boost row id');
   text(kind, value, 'record_id');
   if (!PASS_KEY_RE.test(text(kind, value, 'pass_idempotency_key'))) {
     fail(kind, 'pass_idempotency_key', 'a derived idem:dream:v1: key');
@@ -112,10 +137,10 @@ const assertRecallBoost = (value: Record<string, unknown>): void => {
   }
 };
 
-const assertShadowDraft = (value: Record<string, unknown>): void => {
+const assertShadowDraft = (id: string, value: Record<string, unknown>): void => {
   const kind = 'dreaming-shadow-draft';
   schemaVersion(kind, value);
-  text(kind, value, 'draft_id');
+  if (text(kind, value, 'draft_id') !== id) fail(kind, 'draft_id', 'the indexed draft id');
   if (!PASS_KEY_RE.test(text(kind, value, 'pass_idempotency_key'))) {
     fail(kind, 'pass_idempotency_key', 'a derived idem:dream:v1: key');
   }
@@ -153,6 +178,14 @@ const assertProposal = (id: string, value: Record<string, unknown>): void => {
   for (const field of ['supersedesProposalId', 'supersedesDigest'] as const) {
     if (value[field] !== undefined) text(kind, value, field);
   }
+  // A resolved digest names a target and is a digest; a bare target is the
+  // pre-resolution state, which the store itself stamps.
+  if (value['supersedesDigest'] !== undefined) {
+    if (value['supersedesProposalId'] === undefined) {
+      fail(kind, 'supersedesDigest', 'a supersedesProposalId beside it');
+    }
+    digest(kind, value, 'supersedesDigest');
+  }
 };
 
 const assertExtinctionMarker = (id: string, value: Record<string, unknown>): void => {
@@ -169,8 +202,8 @@ const assertExtinctionMarker = (id: string, value: Record<string, unknown>): voi
 export const assertDreamingRecordValue = (kind: string, id: string, value: Record<string, unknown>): void => {
   switch (kind) {
     case 'dreaming-pass-receipt': return assertPassReceipt(id, value);
-    case 'dreaming-recall-boost': return assertRecallBoost(value);
-    case 'dreaming-shadow-draft': return assertShadowDraft(value);
+    case 'dreaming-recall-boost': return assertRecallBoost(id, value);
+    case 'dreaming-shadow-draft': return assertShadowDraft(id, value);
     case 'dreaming-shadow-verification-receipt': return assertShadowVerificationReceipt(value);
     case 'dreaming-proposal': return assertProposal(id, value);
     case 'dreaming-refusal-extinction': return assertExtinctionMarker(id, value);
