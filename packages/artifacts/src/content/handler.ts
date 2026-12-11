@@ -22,7 +22,10 @@ import type { PublicationBlobStore, PublicationService } from '../server/publica
 import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from './grants.js';
 import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
-import { pinnedRefFor, type BlobRange, type VerifiedBlobRef, type VersionedBlobReader } from './versioned-ref.js';
+import {
+  parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
+  type BlobRange, type VerifiedBlobRef, type VersionedBlobReader,
+} from './versioned-ref.js';
 
 export interface ContentRequest {
   method: string;
@@ -54,6 +57,16 @@ export interface ContentHandlerDeps {
   blobs: PublicationBlobStore;
   /** Version-pinned reader; when present every content read is single-pass and pinned. */
   versions?: VersionedBlobReader;
+  /**
+   * Verified references per release (create-only sidecar). When present, pinned
+   * serving reads the sidecar only and never falls back to manifest pins.
+   */
+  references?: VersionReferencesPort;
+  /**
+   * Explicit legacy mode: a release that has no sidecar yet keeps its manifest
+   * pins. Never applies to a release whose sidecar exists but is unusable.
+   */
+  allowLegacyPins?: boolean;
   grants: GrantSigner;
   tickets: TicketService;
   baseDomain: string;
@@ -69,6 +82,11 @@ export interface ContentHandlerDeps {
   contentMode?: ContentMode;
   /** Per-release inline script hashes for the served HTML file, application mode only. */
   getScriptHashes?: (filePath: string) => readonly string[] | undefined;
+}
+
+export interface VersionReferencesPort {
+  /** The stored sidecar of one release, or `undefined` when the release has none. */
+  read(releaseId: string): Promise<unknown>;
 }
 
 /**
@@ -153,40 +171,72 @@ export function createContentHandler(deps: ContentHandlerDeps) {
    * Pull one chunk before committing to a status line: a missing pinned
    * version or an integrity failure becomes a 404, never a truncated 200.
    */
-  async function prime(source: AsyncIterable<Uint8Array>): Promise<AsyncIterable<Uint8Array> | undefined> {
+  async function prime(source: AsyncIterable<Uint8Array>):
+  Promise<{ iterator: AsyncIterator<Uint8Array>; first?: Uint8Array } | undefined> {
     const iterator = source[Symbol.asyncIterator]();
-    let first: IteratorResult<Uint8Array>;
     try {
-      first = await iterator.next();
+      const first = await iterator.next();
+      return first.done === true ? { iterator } : { iterator, first: first.value };
     } catch {
       await iterator.return?.(undefined).catch(() => undefined);
       return undefined;
     }
-    if (first.done === true) return undefined;
-    return (async function* () {
-      yield first.value;
-      for (;;) {
-        const next = await iterator.next();
-        if (next.done === true) return;
-        yield next.value;
-      }
-    })();
   }
 
-  /** A verified reference is served as-is; an over-long body aborts the response. */
-  async function* bounded(source: AsyncIterable<Uint8Array>, size: number): AsyncIterable<Uint8Array> {
+  /**
+   * The single owner of a pinned storage stream. The body is bounded by the
+   * verified length and `return()` closes the storage iterator even when the
+   * consumer never reads a first chunk (a disconnected reader).
+   */
+  function pinnedBody(iterator: AsyncIterator<Uint8Array>, size: number,
+    first?: Uint8Array): AsyncIterable<Uint8Array> {
+    let head = first;
     let served = 0;
-    for await (const chunk of source) {
-      served += chunk.byteLength;
-      if (served > size) throw new Error('pinned content exceeds its verified length');
-      yield chunk;
-    }
-    if (served !== size) throw new Error('pinned content is shorter than its verified length');
+    let closed = false;
+    const close = async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      await iterator.return?.(undefined).catch(() => undefined);
+    };
+    const body: AsyncIterator<Uint8Array> = {
+      async next(): Promise<IteratorResult<Uint8Array>> {
+        if (closed) return { done: true, value: undefined };
+        let chunk: Uint8Array;
+        if (head !== undefined) {
+          chunk = head;
+          head = undefined;
+        } else {
+          const step = await iterator.next();
+          if (step.done === true) {
+            await close();
+            if (served !== size) throw new Error('pinned content is shorter than its verified length');
+            return { done: true, value: undefined };
+          }
+          chunk = step.value;
+        }
+        served += chunk.byteLength;
+        if (served > size) {
+          await close();
+          throw new Error('pinned content exceeds its verified length');
+        }
+        return { done: false, value: chunk };
+      },
+      async return(value?: unknown): Promise<IteratorResult<Uint8Array>> {
+        await close();
+        return { done: true, value: value as Uint8Array };
+      },
+      async throw(error?: unknown): Promise<IteratorResult<Uint8Array>> {
+        await close();
+        throw error;
+      },
+    };
+    return { [Symbol.asyncIterator]: () => body };
   }
 
   async function servePinned(
     versions: VersionedBlobReader,
     artifactId: string,
+    releaseId: string,
     manifest: string,
     filePath: string,
     rangeHeader: string | undefined,
@@ -207,8 +257,25 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     }
     if (file === undefined || typeof file.digest !== 'string') return fail(404);
     const hex = file.digest.startsWith('sha256:') ? file.digest.slice(7) : file.digest;
-    const ref: VerifiedBlobRef | undefined = pinnedRefFor(
-      `artifacts/${acl.storageScopeId}/blobs/sha256/${hex}`, file);
+    const key = `artifacts/${acl.storageScopeId}/blobs/sha256/${hex}`;
+    // A verified reference is the only licence to serve bytes: a sidecar when
+    // the host keeps one, manifest pins only in the explicit legacy mode.
+    let ref: VerifiedBlobRef | undefined;
+    if (deps.references === undefined) {
+      ref = pinnedRefFor(key, file);
+    } else {
+      // An unreadable sidecar is an integrity failure, never an absent one.
+      const stored = await deps.references.read(releaseId).catch(() => null);
+      if (stored === null) return fail(404);
+      if (stored === undefined) {
+        if (deps.allowLegacyPins !== true) return fail(404);
+        ref = pinnedRefFor(key, file);
+      } else {
+        const sidecar = parseVersionedReferenceDocument(stored);
+        if (sidecar === undefined || sidecar.releaseId !== releaseId) return fail(404);
+        ref = referenceFromDocument(sidecar, servedPath, key);
+      }
+    }
     // An unverified historical reference is an integrity failure, not a licence
     // to serve whatever the key currently holds.
     if (ref === undefined) return fail(404);
@@ -238,25 +305,45 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         range = { start: parsedRange.start, endInclusive: parsedRange.end };
       }
     }
+    const rangedHeaders = (): Record<string, string> => ({ ...headersFor(range!.endInclusive - range!.start + 1),
+      'content-range': `bytes ${range!.start}-${range!.endInclusive}/${size}`, 'accept-ranges': 'bytes' });
     if (head) {
+      // HEAD never opens a body: a pinned stat proves the version still exists.
+      if (versions.statVersion !== undefined) {
+        const stat = await versions.statVersion(ref).catch(() => undefined);
+        if (stat === undefined || stat.byteLength !== size) return fail(404);
+      } else if (size > 0) {
+        const probed = await prime(versions.openVersionStream(ref));
+        if (probed === undefined) return fail(404);
+        await probed.iterator.return?.(undefined).catch(() => undefined);
+      }
       return range === undefined
         ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
-        : { status: 206, headers: { ...headersFor(range.endInclusive - range.start + 1),
-          'content-range': `bytes ${range.start}-${range.endInclusive}/${size}`, 'accept-ranges': 'bytes' } };
+        : { status: 206, headers: rangedHeaders() };
+    }
+    if (size === 0) {
+      // An empty pinned file is a served file, not a missing one.
+      emitRange(range === undefined ? 'full' : '206');
+      return range === undefined
+        ? { status: 200, headers: { ...headersFor(0), 'accept-ranges': 'bytes' },
+          stream: pinnedBody({ next: async () => ({ done: true, value: undefined }) }, 0) }
+        : { status: 206, headers: rangedHeaders(),
+          stream: pinnedBody({ next: async () => ({ done: true, value: undefined }) }, 0) };
     }
     const primed = await prime(versions.openVersionStream(ref, range));
     if (primed === undefined) return fail(404);
     if (range !== undefined) {
       emitRange('206');
-      return { status: 206, headers: { ...headersFor(range.endInclusive - range.start + 1),
-        'content-range': `bytes ${range.start}-${range.endInclusive}/${size}`, 'accept-ranges': 'bytes' }, stream: primed };
+      return { status: 206, headers: rangedHeaders(),
+        stream: pinnedBody(primed.iterator, range.endInclusive - range.start + 1, primed.first) };
     }
     return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' },
-      stream: bounded(primed, size) };
+      stream: pinnedBody(primed.iterator, size, primed.first) };
   }
 
   async function serveFile(
     artifactId: string,
+    releaseId: string,
     manifest: string,
     filePath: string,
     rangeHeader: string | undefined,
@@ -264,7 +351,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     head = false,
   ): Promise<ContentResponse> {
     if (deps.versions !== undefined) {
-      return servePinned(deps.versions, artifactId, manifest, filePath, rangeHeader, accept, head);
+      return servePinned(deps.versions, artifactId, releaseId, manifest, filePath, rangeHeader, accept, head);
     }
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return fail(404);
@@ -383,8 +470,8 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       if (!(await canReadNow(artifactId, claims.subjectId))) return fail(404);
       const filePath = resolveContentPath(request.path);
       if (filePath === undefined || isServiceWorkerPath(filePath)) return fail(404);
-      return serveFile(artifactId, release.manifest, filePath, request.range, request.accept,
-        request.method === 'HEAD');
+      return serveFile(artifactId, release.releaseId, release.manifest, filePath, request.range,
+        request.accept, request.method === 'HEAD');
   }
   return {
     async handle(request: ContentRequest): Promise<ContentResponse> {
