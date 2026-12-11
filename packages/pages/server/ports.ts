@@ -51,6 +51,9 @@ export interface ReleaseReaderPort {
     input: { versionId: string; range?: BlobRange }): Promise<ReleaseFileStream | null>;
 }
 
+/** Release access that can only read pinned versions: no whole-object read is offered. */
+export type PinnedReleaseReaderPort = ReleaseReaderPort & { openFile: NonNullable<ReleaseReaderPort['openFile']> };
+
 export interface SiteObjectStorePort {
   get(key: string): Promise<StoredObject | null>;
   head(key: string): Promise<{ contentType: string; size: number } | null>;

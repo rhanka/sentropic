@@ -150,6 +150,7 @@ export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = c
           ready: () => writer.list(prefix + '/pages/.readiness/'),
         }),
         rawRoute: createRawRouter(site, { reader, verifier, access, readOnly, commentsEnabled: comments.enabled, log,
+          page: (id) => pages.getPage(id),
           currentReleaseId: async (id) => (await pages.getPage(id))?.releaseId ?? null }),
       };
     } finally {
