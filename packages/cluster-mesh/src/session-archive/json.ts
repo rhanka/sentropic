@@ -5,9 +5,9 @@ import { SessionArchiveManifestError } from './errors.js';
 
 export const parseStrictJson = (text: string): unknown => {
   let pos = 0;
-  const fail = (message: string): never => {
+  function fail(message: string): never {
     throw new SessionArchiveManifestError(`${message} at offset ${pos}`);
-  };
+  }
   const skipWs = (): void => {
     while (pos < text.length && ' \t\n\r'.includes(text[pos]!)) pos += 1;
   };
