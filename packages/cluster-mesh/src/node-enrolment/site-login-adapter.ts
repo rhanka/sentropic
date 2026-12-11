@@ -34,6 +34,8 @@ export interface OwnerStepUpMintInput {
   readonly targetId: string;
   readonly jti: string;
   readonly nowMs: number;
+  /** The RP client this authority serves; the ID token must be issued for it. */
+  readonly expectedClientId: string;
   /** `max_age`-style bound on the authentication instant (default 600 s). */
   readonly maxAuthAgeSec?: number;
   /** Proof lifetime from now (default 300 s, the RP proof age). */
@@ -43,7 +45,13 @@ export interface OwnerStepUpMintInput {
 }
 
 export type OwnerStepUpMint =
-  | { readonly ok: true; readonly proof: StepUpProof; readonly assurance: StepUpAssurance }
+  | {
+      readonly ok: true;
+      readonly proof: StepUpProof;
+      readonly assurance: StepUpAssurance;
+      /** The verified issuance instant, to pass to the authority unchanged. */
+      readonly issuedAt: string;
+    }
   | { readonly ok: false; readonly code: string };
 
 const isText = (value: unknown, max: number = 512): value is string =>
@@ -73,6 +81,11 @@ export function mintOwnerStepUpProof(input: OwnerStepUpMintInput): OwnerStepUpMi
     || claims.sub === claims.clientId
   ) {
     return { ok: false, code: 'owner-human-session-required' };
+  }
+  // The token must be issued for THIS application: a proof minted for another
+  // RP client is refused here, not merely compared with its own stored copy.
+  if (!isText(input.expectedClientId) || claims.clientId !== input.expectedClientId) {
+    return { ok: false, code: 'owner-client-mismatch' };
   }
   const acr = typeof claims.acr === 'string' ? claims.acr : '';
   const amr = Array.isArray(claims.amr) ? claims.amr : [];
@@ -105,5 +118,6 @@ export function mintOwnerStepUpProof(input: OwnerStepUpMintInput): OwnerStepUpMi
       expiresAt: input.nowMs + (input.proofTtlMs ?? 300_000),
     },
     assurance: { acr, amr: [...amr] },
+    issuedAt: new Date(input.nowMs).toISOString(),
   };
 }
