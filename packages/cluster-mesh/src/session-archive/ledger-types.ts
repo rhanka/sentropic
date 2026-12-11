@@ -39,6 +39,8 @@ export interface ArchiveRow {
   readonly completeness: string;
   readonly kid: string;
   readonly ciphertextSizeBytes: number | null;
+  /** `null` means no hold row exists; reports must fail closed on it. */
+  readonly deletionEligible: boolean | null;
   readonly metadata: ArchiveMetadata;
 }
 
