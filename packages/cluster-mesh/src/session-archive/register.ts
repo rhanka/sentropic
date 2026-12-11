@@ -107,70 +107,126 @@ const effectiveEntry = (entry: LegacyAdoptionEntry, prior: LegacyAdoptionEntry |
   completeness: deriveCompleteness(entry.provenance.evidenceLevels),
 });
 
+/**
+ * Merging two evidence sources can create a digest pair neither source had, so
+ * the merged pair is validated again before it is persisted (N3).
+ */
+const assertMergedDigests = (effective: LegacyAdoptionEntry): void => {
+  try {
+    assertConsistentDigestPair(effective.remoteReceipt.ciphertextSha256, effective.remoteReceipt.ciphertextSha256Excerpt,
+      `${effective.objectKey} remoteReceipt.ciphertextSha256`);
+    assertConsistentDigestPair(effective.plaintext.compressedSha256, effective.plaintext.compressedSha256Excerpt,
+      `${effective.objectKey} plaintext.compressedSha256`);
+  } catch (error) {
+    // The incoming manifest is valid on its own; the contradiction only exists
+    // against what is already registered.
+    throw error instanceof SessionArchiveManifestError
+      ? new SessionArchiveConflictError(`${effective.objectKey} merged digest pair contradicts the registered receipt: ${error.message}`)
+      : error;
+  }
+};
+
 /** Read-only assessment: validates and hashes, writes nothing. */
 export const planLegacyRegistration = async (input: SessionArchiveRegistrationInput): Promise<RegisterReport> => {
   const now = input.now ?? (() => new Date().toISOString());
-  await assertLocalEvidence(input.manifest, input, '');
+  const manifest = assertValidLegacyAdoptionManifest(input.manifest);
+  await assertLocalEvidence(manifest, input);
   const archives: ArchiveReport[] = [];
-  for (const entry of input.manifest.entries) {
-    const localObserved = await observeLocal(entry.local.path, input, '', now());
+  for (const entry of manifest.entries) {
     const effective = effectiveEntry(entry, undefined);
+    const local = await observeLocal(effective.local.path, input, now());
     archives.push(reportFor({
-      archiveId: legacyArchiveId({ namespaceId: input.manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId }),
+      archiveId: legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId }),
       entry: effective,
-      localObserved,
-      discrepancies: discrepanciesOf(effective, localObserved),
+      localObserved: local.observation,
+      discrepancies: discrepanciesOf(effective, local),
       status: 'ADOPTION_PENDING',
-      completeness: deriveCompleteness(evidenceLevelsOf(localObserved)),
+      completeness: deriveCompleteness(evidenceLevelsOf(local.observation)),
       deletionEligible: false,
     }));
   }
   return { dryRun: true, persisted: false, networkCalls: 0, archives };
 };
 
-/** Phase A registration. Nothing here can reach a remote client: the module
- * imports no network client and never calls the remote-client boundary. */
-export const registerLegacyArchives = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<RegisterReport> => {
+/**
+ * Read the ledger and hash the retained files, without writing. Hashing is
+ * slow enough for another registration to commit in between, so preparation
+ * also records the archive ids it observed: the write transaction re-reads the
+ * rows, re-runs the receipt checks and refuses a stale snapshot (N1).
+ */
+export const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<PreparedLegacyRegistration> => {
   const now = input.now ?? (() => new Date().toISOString());
-  const { manifest, stateDir } = input;
+  const manifest = assertValidLegacyAdoptionManifest(input.manifest);
   const digest = manifestDigestOf(manifest);
-  await assertLocalEvidence(manifest, input, stateDir);
-  const ledger: SessionArchiveLedger = openSessionArchiveLedger(stateDir);
+  await assertLocalEvidence(manifest, input);
+  const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
   try {
-    const upserts: ArchiveUpsert[] = [];
+    const writes: ArchiveWrite[] = [];
     for (const entry of manifest.entries) {
-      const existing: ArchiveRow[] = ledger.findArchives(manifest.namespace.namespaceId, entry.objectKey);
-      for (const row of existing) assertSameReceipt(entry, row.metadata.entry);
-      const prior = existing[0]?.metadata.entry;
-      const effective = effectiveEntry(entry, prior);
-      const localObserved = await observeLocal(effective.local.path, input, stateDir, now());
+      const current: ArchiveRow[] = ledger.findArchives(manifest.namespace.namespaceId, entry.objectKey);
+      for (const row of current) assertSameReceipt(entry, row.metadata.entry);
+      const effective = effectiveEntry(entry, current[0]?.metadata.entry);
+      assertMergedDigests(effective);
+      const local = await observeLocal(effective.local.path, input, now());
       const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId });
-      upserts.push({
-        archiveId,
-        previousArchiveId: existing.find((row) => row.archiveId !== archiveId)?.archiveId,
-        namespaceId: manifest.namespace.namespaceId,
-        bucket: manifest.namespace.bucket,
-        prefix: manifest.namespace.prefix,
-        objectKey: entry.objectKey,
-        versionId: effective.remoteReceipt.versionId,
-        status: 'ADOPTION_PENDING',
-        completeness: deriveCompleteness(evidenceLevelsOf(localObserved)),
-        kid: effective.crypto.kid,
-        ciphertextSizeBytes: effective.remoteReceipt.ciphertextSizeBytes,
-        metadata: {
-          entry: effective, manifestDigest: digest, localObserved,
-          discrepancies: discrepanciesOf(effective, localObserved),
-          missingFields: missingFieldsOf(effective, localObserved),
-          registeredAt: existing[0]?.metadata.registeredAt ?? now(),
+      // Only a provisional identity is retired by a finalising write; a later
+      // version is a conflict, never a second live identity.
+      const provisional = current.find((row) => row.versionId === null && row.archiveId !== archiveId);
+      writes.push({
+        upsert: {
+          archiveId,
+          previousArchiveId: effective.remoteReceipt.versionId !== null ? provisional?.archiveId : undefined,
+          namespaceId: manifest.namespace.namespaceId,
+          bucket: manifest.namespace.bucket,
+          prefix: manifest.namespace.prefix,
+          objectKey: entry.objectKey,
+          versionId: effective.remoteReceipt.versionId,
+          status: 'ADOPTION_PENDING',
+          completeness: deriveCompleteness(evidenceLevelsOf(local.observation)),
+          kid: effective.crypto.kid,
+          ciphertextSizeBytes: effective.remoteReceipt.ciphertextSizeBytes,
+          metadata: {
+            entry: effective, manifestDigest: digest, localObserved: local.observation,
+            discrepancies: discrepanciesOf(effective, local),
+            missingFields: missingFieldsOf(effective, local.observation),
+            registeredAt: current[0]?.metadata.registeredAt ?? now(),
+          },
+        },
+        observedArchiveIds: current.map((row) => row.archiveId),
+        // Runs inside the write transaction, on the rows it just re-read:
+        // the receipt identity and the lifecycle state must still allow this
+        // registration, or nothing is written (N1, N2).
+        validate: (fresh) => {
+          for (const row of fresh) {
+            assertSameReceipt(effective, row.metadata.entry);
+            if (row.status !== 'ADOPTION_PENDING' && row.status !== 'SUPERSEDED') {
+              throw new SessionArchiveConflictError(`${entry.objectKey} is in lifecycle state ${row.status}, which phase A cannot re-register`);
+            }
+            if (row.deletionEligible === true) {
+              throw new SessionArchiveConflictError(`${entry.objectKey} is deletion-eligible; phase A cannot re-register it`);
+            }
+          }
         },
       });
     }
-    ledger.applyArchives(upserts, now());
+    return { writes };
+  } finally {
+    ledger.close();
+  }
+};
+
+/** Persist a prepared registration in one write transaction. */
+export const commitPreparedRegistration = (input: { readonly stateDir: string; readonly prepared: PreparedLegacyRegistration; readonly now?: () => string }): RegisterReport => {
+  const now = input.now ?? (() => new Date().toISOString());
+  const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
+  try {
+    ledger.applyArchives(input.prepared.writes, now());
     // Reports are read back from the ledger: status and deletion eligibility
     // are persisted state, never a constant (BLOCKER 2).
-    const archives = upserts.map((upsert) => {
-      const row = ledger.findArchives(upsert.namespaceId, upsert.objectKey).find((item) => item.archiveId === upsert.archiveId);
-      if (row === undefined) throw new Error(`registered archive ${upsert.archiveId} is missing from the ledger`);
+    const archives = input.prepared.writes.map((write) => {
+      const row = ledger.findArchives(write.upsert.namespaceId, write.upsert.objectKey)
+        .find((item) => item.archiveId === write.upsert.archiveId);
+      if (row === undefined) throw new SessionArchiveLedgerError(`registered archive ${write.upsert.archiveId} is missing from the ledger`);
       return archiveReportFromRow(row);
     });
     return { dryRun: false, persisted: true, networkCalls: 0, archives };
@@ -178,3 +234,8 @@ export const registerLegacyArchives = async (input: SessionArchiveRegistrationIn
     ledger.close();
   }
 };
+
+/** Phase A registration. Nothing here can reach a remote client: the module
+ * imports no network client and never calls the remote-client boundary. */
+export const registerLegacyArchives = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<RegisterReport> =>
+  commitPreparedRegistration({ stateDir: input.stateDir, prepared: await prepareLegacyRegistration(input), now: input.now });
