@@ -57,7 +57,7 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] Confirm `make` command style with `ENV=test-vault-v1a` last and gates `test-cluster-mesh`, `typecheck-cluster-mesh`, `check-no-python`.
 
 - [ ] **Lot 1a — Default locking at startup**
-  - [ ] RED: `tests/vault/v1a-core.spec.ts` default-locking cases (no input locks; desktop keyring presence still locks; authorized unattended locks only with ORK plus 2FA).
+  - [x] RED: `tests/vault/v1a-core.spec.ts` default-locking cases (no input locks; desktop keyring presence still locks; authorized unattended locks only with ORK plus 2FA).
   - [ ] GREEN: startup resolution in `src/vault/core.ts` reusing the V0 safe-default policy, exported from the package index.
   - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
