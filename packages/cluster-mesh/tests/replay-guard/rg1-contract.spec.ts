@@ -13,6 +13,8 @@ import {
 import { makeReplayEnv, newPgPool } from './pg-fixture.js';
 
 const POLICY = { domain: 'r22-status' } as const;
+const T0 = Date.parse('2026-12-11T12:00:00.000Z');
+const iso = (ms: number): string => new Date(ms).toISOString();
 
 describe('RG1 replay-guard contract', () => {
   it('refuses startup without a guard and protected access without a policy', async () => {
@@ -96,6 +98,40 @@ describe('RG1 replay-guard contract', () => {
       expect(String(row.nonce_digest)).not.toContain('nonce-1');
       expect(Date.parse(String(row.expires_at))).toBeGreaterThan(Date.parse(String(row.consumed_at)));
     } finally {
+      await env.teardown();
+    }
+  });
+
+  it('refuses readiness when an existing ledger lacks the required schema', async () => {
+    const pool = newPgPool();
+    const schema = `rg_${randomBytes(6).toString('hex')}`;
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    try {
+      await pool.query(`CREATE TABLE "${schema}".cm_replay_ledger (tenant_id TEXT NOT NULL)`);
+      const guard = createPostgresReplayGuard({ pool, schema });
+      await guard.applySchema();
+      await expect(guard.assertReady()).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
+    }
+  });
+
+  it('enforces the database-stored namespace policy identically on every replica', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    const divergent = await env.replica();
+    const aligned = await env.replica();
+    try {
+      env.guard.registerPolicy(POLICY);
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'seed-1' }))).outcome).toBe('accepted');
+      divergent.guard.registerPolicy({ domain: 'r22-status', windowSec: 600 });
+      aligned.guard.registerPolicy(POLICY);
+      const stale = env.signedProof({ signedAtIso: iso(T0 - 400_000), nonceId: 'stale-1' });
+      expect((await divergent.guard.consume(stale)).outcome).toBe('unavailable');
+      expect((await aligned.guard.consume(stale)).outcome).toBe('expired');
+    } finally {
+      await divergent.close();
+      await aligned.close();
       await env.teardown();
     }
   });
