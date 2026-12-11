@@ -2126,8 +2126,8 @@ typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lo
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run typecheck'
 
 .PHONY: test-pages
-test-pages: ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; npm test'
+test-pages: ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; node --disable-warning=ExperimentalWarning --test $(or $(SCOPE),tests/*.test.ts)'
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
