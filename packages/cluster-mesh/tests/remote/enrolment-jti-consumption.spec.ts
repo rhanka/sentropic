@@ -3,10 +3,12 @@
 // or record state that happens to refuse a second attempt.
 import { describe, expect, it } from 'vitest';
 import {
-  SESSION, enrolNode, makeAuthority, makeKey, makeStore, mintProof, openCeremony, pollCeremony,
+  SESSION, USER_ID, enrolNode, makeAuthority, makeKey, makeStore,
+  mintProof, openCeremony, pollCeremony,
 } from './enrolment-testkit.js';
 import {
-  ENROL_APPROVE_PURPOSE, ENROL_DENY_PURPOSE, EnrolmentAuditError,
+  ENROL_APPROVE_PURPOSE, ENROL_DENY_PURPOSE, ENROL_REVOKE_PURPOSE, EnrolmentAuditError,
+  enrolRevokeInstanceTargetId, enrolRevokeTargetId,
   type EnrolmentAuditPort,
 } from '../../src/node-enrolment/index.js';
 
@@ -213,6 +215,94 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
       expect(consumedRows(shared, proof2.jti)).toHaveLength(1);
       expect((await enrolNode(fixture, { nodeId: 'node-after-race' })).approved.enrolment.status)
         .toBe('live');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('rolls record-revocation consumption back on audit failure, then consumes durably (N10)', async () => {
+    let failRevoked = true;
+    const audit: EnrolmentAuditPort = {
+      async append(event) {
+        if (failRevoked && event.kind === 'enrolment.revoked') {
+          throw new EnrolmentAuditError('audit-down');
+        }
+      },
+    };
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared, audit });
+    try {
+      const authority = fixture.authority;
+      const { approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      const proof = await mintProof(fixture, {
+        purpose: ENROL_REVOKE_PURPOSE, targetId: enrolRevokeTargetId(record.enrolmentRef),
+      });
+      const revoke = () => authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID, session: SESSION, proof,
+      });
+      expect(await revoke()).toEqual({ ok: false, code: 'audit-unavailable' });
+      expect(consumedRows(shared, proof.jti)).toHaveLength(0);
+      expect((await authority.store.findEnrolment(record.enrolmentRef))?.status).toBe('live');
+      failRevoked = false;
+      expect((await revoke()).ok).toBe(true);
+      const rows = consumedRows(shared, proof.jti);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        jti: proof.jti,
+        purpose: ENROL_REVOKE_PURPOSE,
+        target_id: proof.targetId,
+        site_session_id: proof.siteSessionId,
+        user_id: proof.userId,
+      });
+      expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
+      expect((await authority.store.findEnrolment(record.enrolmentRef))?.status).toBe('revoked');
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('rolls instance-revocation consumption back on audit failure, then consumes durably (N10)', async () => {
+    let failRevoked = true;
+    const audit: EnrolmentAuditPort = {
+      async append(event) {
+        if (failRevoked && event.kind === 'enrolment.instance_revoked') {
+          throw new EnrolmentAuditError('audit-down');
+        }
+      },
+    };
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared, audit });
+    try {
+      const authority = fixture.authority;
+      const { approved } = await enrolNode(fixture, {
+        instances: [{ instanceId: 'inst-jti-1', key: makeKey() }],
+      });
+      const record = approved.enrolment;
+      const proof = await mintProof(fixture, {
+        purpose: ENROL_REVOKE_PURPOSE,
+        targetId: enrolRevokeInstanceTargetId(record.enrolmentRef, 'inst-jti-1'),
+      });
+      const revoke = () => authority.revokeInstance({
+        enrolmentRef: record.enrolmentRef, instanceId: 'inst-jti-1',
+        actorUserId: USER_ID, session: SESSION, proof,
+      });
+      expect(await revoke()).toEqual({ ok: false, code: 'audit-unavailable' });
+      expect(consumedRows(shared, proof.jti)).toHaveLength(0);
+      expect((await authority.store.findEnrolment(record.enrolmentRef))?.instances)
+        .toHaveLength(1);
+      failRevoked = false;
+      expect(await revoke()).toEqual({ ok: true, value: { revoked: true } });
+      const rows = consumedRows(shared, proof.jti);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        jti: proof.jti,
+        purpose: ENROL_REVOKE_PURPOSE,
+        target_id: proof.targetId,
+      });
+      expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
+      expect((await authority.store.findEnrolment(record.enrolmentRef))?.instances)
+        .toHaveLength(0);
     } finally {
       fixture.close();
     }
