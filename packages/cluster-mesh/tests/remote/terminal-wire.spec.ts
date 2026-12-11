@@ -19,6 +19,7 @@ import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
 import { TRUNK_RECORD_MAX_BYTES, trunkRecordJcsBytes } from '../../src/trunk/wire.js';
 import {
   TRUNK_TERM_ACKED_WINDOW,
@@ -514,6 +515,27 @@ describe('RM-C terminal re-sync, resume and input window (ยง7.4 rules 4 and 5, ย
       [{ inSeq: 1, result: 'applied', reason: 'ok' }],
       { ch: 2 } as never,
     )).toThrow(TypeError);
+  });
+
+  it('keeps terminal resume, sync and output closed until the activation gate opens', () => {
+    const gate = createTrunkActivationGate({ now: () => 0 });
+    gate.arm();
+    const seq = createTrunkLinkSequencer(1);
+    const resumeInput = { sid: SID, nodeId: 'node-0001', generation: 2, incarnation: 3, afterSeq: 9, receivedSegBytes: 0, epoch: 7, lastAckedInSeq: 5 };
+    expect(buildTrunkResume(resumeInput, seq, 2, gate)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(buildTrunkTermInSync({ sid: SID, generation: 2, incarnation: 3, epoch: 7, lastAckedInSeq: 3 }, seq, 2, gate)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(seq.peek()).toBe(0);
+    expect(() => buildTrunkTermOutRecords(
+      { sid: SID, incarnation: 3, ch: 2, firstS: seq, activationGate: gate },
+      [{ seq: 1, raw: asBytes('x'), atMs: 0 }],
+    )).toThrow(TypeError);
+    expect(seq.peek()).toBe(0);
+    expect(gate.activate()).toBe(true);
+    const resume = buildTrunkResume(resumeInput, seq, 2, gate);
+    if (!resume.ok) throw new Error('expected resume to build');
+    expect(resume.record.s).toBe(0);
+    const out = buildTrunkTermOutRecords({ sid: SID, incarnation: 3, ch: 2, firstS: seq, activationGate: gate }, [{ seq: 1, raw: asBytes('x'), atMs: 0 }]);
+    expect(out[0]?.s).toBe(1);
   });
 
   it(`bounds the browser in-flight input window to ${TRUNK_TERM_IN_WINDOW_RECORDS} unacknowledged records and 16 KiB raw bytes`, () => {

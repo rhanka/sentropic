@@ -18,6 +18,7 @@ import { Buffer } from 'node:buffer';
 import type { TrunkRecordBuild } from './lifecycle.js';
 import { validateTrunkRecord } from './records.js';
 import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
+import type { TrunkActivationGate } from './state-sync.js';
 
 // §7.3 rule 1 / §7.4 rule 3: a term.out record carries at most 16 384 raw
 // UTF-8 bytes; bigger single chunks are segmented at exactly this boundary.
@@ -58,6 +59,8 @@ export interface TrunkTermEmitContext {
   readonly ch?: number;
   /** First link-wide `s` of the emission (§7.1): explicit, never defaulted. */
   readonly firstS: TrunkSInput;
+  /** §7.2: when supplied, emission stays closed until the gate opens at state.active. */
+  readonly activationGate?: TrunkActivationGate;
 }
 
 /**
@@ -79,6 +82,9 @@ export function buildTrunkTermOutRecords(
   if (ch < 2) throw new RangeError('term.out requires a terminal channel ch >= 2 (§7.1)');
   if (context.firstS === undefined) {
     throw new TypeError('term.out emission requires an explicit firstS (§7.1)');
+  }
+  if (context.activationGate && !context.activationGate.assertOpen().ok) {
+    throw new TypeError('terminal surface is closed until trunk activation (§7.2)');
   }
   const sequencer: TrunkLinkSequencer | null =
     typeof context.firstS === 'object' ? context.firstS : null;
@@ -443,7 +449,11 @@ export function buildTrunkTermInSync(
   input: TrunkTermInSyncInput,
   s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
+  activationGate?: TrunkActivationGate,
 ): TrunkRecordBuild {
+  if (activationGate && !activationGate.assertOpen().ok) {
+    return { ok: false, code: 'sync-state-invalid' };
+  }
   return buildRecord({
     v: 1,
     t: 'term.in.sync',
@@ -537,7 +547,11 @@ export function buildTrunkResume(
   },
   s: TrunkSInput,
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
+  activationGate?: TrunkActivationGate,
 ): TrunkRecordBuild {
+  if (activationGate && !activationGate.assertOpen().ok) {
+    return { ok: false, code: 'sync-state-invalid' };
+  }
   // §7.5: resume names afterSeq = appliedSeq (the last fully applied
   // sequence), plus receivedSegBytes for an in-progress segmented chunk.
   return buildRecord({ v: 1, t: 'resume', ch, s: takeTrunkS(s), ...input });
