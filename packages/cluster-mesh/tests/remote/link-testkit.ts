@@ -60,10 +60,48 @@ export const trunkTestEmptyImage = (firstS: number) => {
   return image;
 };
 
+/** The state.active that closes the initial sync over `built` (§7.2). */
+export const trunkTestActive = (
+  built: ReturnType<typeof trunkTestEmptyImage>,
+  s = 0,
+): Record<string, unknown> => {
+  const head = built.records[0];
+  return {
+    v: 1,
+    t: 'state.active',
+    ch: 0,
+    s,
+    syncGeneration: head?.syncGeneration,
+    stateRevision: head?.stateRevision,
+    imageSha256: built.imageSha256,
+  };
+};
+
 /** A locally originated candidate: the owner allocates `s` itself (§3.3). */
 export const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
   const { s: _ignored, ...rest } = record;
   return rest;
+};
+
+/**
+ * §7.5 app-side activation: hello app→node (outbound), ready node→app
+ * (inbound), then the app's own authority image and state.active outbound.
+ */
+export const activateTrunkApp = (
+  link: TrunkLinkOwner,
+  attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT,
+): void => {
+  expect(link.role()).toBe('app');
+  const transport = link.transport();
+  expect(link.dispatchOutbound(withoutS(trunkTestHello(0, attachment))).ok).toBe(true);
+  expect(link.dispatchInbound(transport, trunkTestReady(0, link.generation())).ok).toBe(true);
+  expect(link.phase()).toBe('INITIAL_SYNC');
+  const image = trunkTestEmptyImage(1);
+  for (const record of image.records) {
+    expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
+  }
+  expect(link.dispatchOutbound(withoutS(trunkTestActive(image))).ok).toBe(true);
+  expect(link.phase()).toBe('ACTIVE');
 };
 
 /**
@@ -85,15 +123,6 @@ export const activateTrunkLink = (
   for (const record of image.records) {
     expect(link.dispatchInbound(transport, record).ok).toBe(true);
   }
-  const head = image.records[0];
-  expect(link.dispatchInbound(transport, {
-    v: 1,
-    t: 'state.active',
-    ch: 0,
-    s: 3,
-    syncGeneration: head?.syncGeneration,
-    stateRevision: head?.stateRevision,
-    imageSha256: image.imageSha256,
-  }).ok).toBe(true);
+  expect(link.dispatchInbound(transport, trunkTestActive(image, 3)).ok).toBe(true);
   expect(link.phase()).toBe('ACTIVE');
 };
