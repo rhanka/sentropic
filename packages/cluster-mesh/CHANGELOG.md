@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.8
+
+- Row 22 memory projection (6A-S1c/S1d): the `/memory` namespace modules
+  graduate from the gated owners to the provider catalog
+  (`MEMORY_MODULE_RANGE`, `memory` in `CLUSTER_MESH_PROVIDER_MODULE_IDS`),
+  delivered by the `./memory` leaf (`createMemoryAccessPort`,
+  `guardTrackControlledWrite`) and the `./compose/memory` helper.
+  `disabledNamespaceModule` now also accepts `/memory`.
+
 ## 0.30.5
 
 - Session context binding for memory (row 26, SJ-7c): one binding builder
