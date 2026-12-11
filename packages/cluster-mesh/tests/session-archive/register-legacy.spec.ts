@@ -19,9 +19,6 @@ const KEYS = [
   'claude/2026-12/archive-transcripts-before-20261108.tar.zst.enc',
 ];
 const shaOf = async (path: string) => createHash('sha256').update(await readFile(path)).digest('hex');
-// The ledger runs with synchronous=FULL (section 8.1); first writes in a cold
-// container can stall on host fsync far beyond the default test timeout.
-const LEDGER_TIMEOUT = 180_000;
 const entry = (suffix: string, extra: Record<string, unknown> = {}) => ({
   objectKey: PREFIX + suffix, tool: suffix.split('/')[0],
   crypto: { format: 'SAE1', kid: 'k1-2026-12-10' },
@@ -42,7 +39,7 @@ const stateDir = async () => { const dir = join(await mkdtemp(join(tmpdir(), 'sa
 afterEach(() => { for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key]; });
 
 describe('registration (RED 1.1)', () => {
-  it('registers four archives with exactly zero remote calls and absent credentials', { timeout: LEDGER_TIMEOUT }, async () => {
+  it('registers four archives with exactly zero remote calls and absent credentials', async () => {
     const calls = { count: 0 };
     const probe = new Proxy({}, { get: (_t, prop) => async () => { calls.count += 1; throw new Error(`unexpected remote call ${String(prop)}`); } });
     const report = await registerLegacyArchives({ manifest: manifestOf(KEYS.map((key) => entry(key))), stateDir: await stateDir(), remoteProbe: probe });
@@ -62,7 +59,7 @@ describe('registration (RED 1.1)', () => {
 });
 
 describe('registration (RED 1.2)', () => {
-  it('detects mismatching operator receipts against independently computed local hashes', { timeout: LEDGER_TIMEOUT }, async () => {
+  it('detects mismatching operator receipts against independently computed local hashes', async () => {
     const work = await mkdtemp(join(tmpdir(), 'sa-l1-local-'));
     const localPath = join(work, 'archive.tar.zst');
     await writeFile(localPath, 'synthetic-zstd-bytes-for-lot-1');
@@ -89,7 +86,7 @@ describe('registration (RED 1.2)', () => {
 });
 
 describe('registration (RED 1.4 + 1.5)', () => {
-  it('preserves identity, evidence and holds across repeats and restart', { timeout: LEDGER_TIMEOUT }, async () => {
+  it('preserves identity, evidence and holds across repeats and restart', async () => {
     const dir = await stateDir();
     const manifest = manifestOf([entry(KEYS[2]!)]);
     const first = await registerLegacyArchives({ manifest, stateDir: dir });
@@ -105,7 +102,7 @@ describe('registration (RED 1.4 + 1.5)', () => {
     expect(status.archives[0]?.deletionEligible).toBe(false);
   });
 
-  it('refuses conflicting receipts without partial writes and never modifies originals', { timeout: LEDGER_TIMEOUT }, async () => {
+  it('refuses conflicting receipts without partial writes and never modifies originals', async () => {
     const dir = await stateDir();
     const work = await mkdtemp(join(tmpdir(), 'sa-l1-orig-'));
     const localPath = join(work, 'keep.tar.zst');
@@ -125,7 +122,7 @@ describe('registration (RED 1.4 + 1.5)', () => {
     expect((await stat(localPath)).mtimeMs).toBe(before.mtimeMs);
   });
 
-  it('dry-runs without creating a ledger and executes with a private ledger', { timeout: LEDGER_TIMEOUT }, async () => {
+  it('dry-runs without creating a ledger and executes with a private ledger', async () => {
     const dir = await stateDir();
     const manifestPath = join(dir, '..', 'manifest.json');
     const { mkdir } = await import('node:fs/promises');
