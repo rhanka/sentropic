@@ -174,6 +174,11 @@ export interface TrunkAuthorityStaging {
   reset(): void;
 }
 
+export interface TrunkAuthorityStagingOptions {
+  /** §7.2: when supplied, no instance acts until the gate opens at state.active. */
+  readonly activationGate?: TrunkActivationGate;
+}
+
 interface PendingImage {
   readonly syncGeneration: number;
   readonly stateRevision: number;
@@ -191,7 +196,7 @@ interface PendingImage {
 
 const partsFor = (count: number, perPart: number): number => Math.ceil(count / perPart);
 
-export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
+export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOptions = {}): TrunkAuthorityStaging {
   let pending: PendingImage | null = null;
   let applied: TrunkAppliedAuthority | null = null;
   // Durable revision high-water mark: survives reset() so revision
@@ -327,7 +332,9 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
       return applied ? applied.revocations.some((entry) => entry.instanceId === instanceId) : false;
     },
     instanceActAllowed(instanceId: string): boolean {
-      // A stale or incomplete image grants no authority.
+      // A stale or incomplete image grants no authority, and an applied
+      // image grants none either until state.active opens the gate (§7.2).
+      if (options.activationGate && !options.activationGate.assertOpen().ok) return false;
       return applied !== null && !applied.revocations.some((entry) => entry.instanceId === instanceId);
     },
     reset(): void {
@@ -335,6 +342,7 @@ export function createTrunkAuthorityStaging(): TrunkAuthorityStaging {
       // scope restarts at 1; the revision floor persists (§7.5).
       pending = null;
       applied = null;
+      options.activationGate?.reset();
     },
   };
 }
@@ -364,7 +372,9 @@ export function createTrunkActivationGate(options: {
   const deadlineMs = options.deadlineMs ?? TRUNK_ACTIVATION_DEADLINE_MS;
   let armedAtMs: number | null = null;
   let active = false;
-  const expired = (): boolean => armedAtMs !== null && now() - armedAtMs > deadlineMs;
+  // The deadline bounds reaching activation only: once activate()
+  // succeeds inside it, the gate stays open until reset (§7.2).
+  const expired = (): boolean => !active && armedAtMs !== null && now() - armedAtMs > deadlineMs;
   return {
     arm(atMs?: number): void {
       armedAtMs = atMs ?? now();

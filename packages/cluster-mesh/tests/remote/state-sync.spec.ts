@@ -765,6 +765,25 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(late.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
   });
 
+  it('wires the activation gate into the authority surface until state.active', () => {
+    let nowMs = 0;
+    const gate = createTrunkActivationGate({ now: () => nowMs });
+    gate.arm();
+    const staging = createTrunkAuthorityStaging({ activationGate: gate });
+    const image = buildTrunkAuthorityImage({ syncGeneration: 1, stateRevision: 1, revocations: [revocation(0)], grants: [] });
+    if (!image.ok) throw new Error('expected build');
+    for (const record of image.records) expect(staging.stage(record).ok).toBe(true);
+    // Applied is not active: no instance acts until the gate opens (§7.2).
+    expect(staging.instanceActAllowed('inst-9999')).toBe(false);
+    expect(gate.activate()).toBe(true);
+    nowMs = 999_999;
+    expect(gate.isOpen()).toBe(true);
+    expect(staging.instanceActAllowed('inst-9999')).toBe(true);
+    expect(staging.instanceActAllowed('inst-0000')).toBe(false);
+    staging.reset();
+    expect(gate.isOpen()).toBe(false);
+  });
+
   it('allocates s link-wide from one sequencer across ready, image and state records', () => {
     const seq = createTrunkLinkSequencer(1);
     const ready = buildTrunkReady({
