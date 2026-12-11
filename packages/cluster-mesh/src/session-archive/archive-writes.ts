@@ -155,6 +155,12 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
   if (target !== undefined && target.status === 'SUPERSEDED') {
     throw new SessionArchiveConflictError(`${objectKey} identity ${item.archiveId} was superseded and never becomes active again`);
   }
+  // Phase A may only re-write a row that is still adoption-pending: an
+  // archive under cleanup fencing is never dragged back into the adoption
+  // flow by a later registration (N2).
+  if (target !== undefined && target.status !== 'ADOPTION_PENDING') {
+    throw new SessionArchiveConflictError(`${objectKey} cannot be re-registered in lifecycle state ${target.status}`);
+  }
   const active = current.filter((row) => row.status !== 'SUPERSEDED');
   if (active.length > 1) {
     throw new SessionArchiveConflictError(`${objectKey} holds ${active.length} active identities; exactly one is allowed`);

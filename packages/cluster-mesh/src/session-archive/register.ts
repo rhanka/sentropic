@@ -88,11 +88,13 @@ const assertSameReceipt = (incoming: LegacyAdoptionEntry, stored: LegacyAdoption
   conflictIfBoth(key, 'kid', incoming.crypto.kid, stored.crypto.kid);
 };
 
-/** Merge the incoming entry with what is already registered, field by field. */
+/** Merge the incoming entry with what is already registered, field by field.
+ * The identity is the incoming entry's: a manifest that names no version never
+ * inherits the final identity it was never registered under (R3-1). */
 const effectiveEntry = (entry: LegacyAdoptionEntry, prior: LegacyAdoptionEntry | undefined): LegacyAdoptionEntry => ({
   ...entry,
   remoteReceipt: {
-    versionId: entry.remoteReceipt.versionId ?? prior?.remoteReceipt.versionId ?? null,
+    versionId: entry.remoteReceipt.versionId,
     etag: entry.remoteReceipt.etag ?? prior?.remoteReceipt.etag ?? null,
     ciphertextSizeBytes: entry.remoteReceipt.ciphertextSizeBytes ?? prior?.remoteReceipt.ciphertextSizeBytes ?? null,
     ciphertextSha256: entry.remoteReceipt.ciphertextSha256 ?? prior?.remoteReceipt.ciphertextSha256 ?? null,

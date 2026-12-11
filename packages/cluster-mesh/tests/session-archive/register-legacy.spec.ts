@@ -81,12 +81,14 @@ const ledgerExec = (stateDir: string, sql: string, ...params: Array<string | num
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
   try { db.prepare(sql).run(...params); } finally { db.close(); }
 };
-/** The stored metadata entry, decrypted, as the ledger holds it. */
+/** The stored metadata entry, decrypted, as the ledger holds it. A retired
+ * provisional row is never what "the stored entry" means (R3-1). */
 const storedEntry = (stateDir: string, objectKey: string): LegacyAdoptionEntry | undefined => {
   const key = loadOrCreateKey(stateDir, false);
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
   try {
-    const row = db.prepare('SELECT archive_id, namespace_id, object_key, metadata_blob FROM archives WHERE object_key = ?')
+    const row = db.prepare(`SELECT archive_id, namespace_id, object_key, metadata_blob FROM archives
+      WHERE object_key = ? AND status != 'SUPERSEDED'`)
       .get(objectKey) as unknown as { archive_id: string; namespace_id: string; object_key: string; metadata_blob: string } | undefined;
     if (row === undefined) return undefined;
     return decryptBlob(key, { archiveId: row.archive_id, namespaceId: row.namespace_id, objectKey: row.object_key }, row.metadata_blob).entry;
