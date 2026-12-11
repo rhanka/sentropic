@@ -102,7 +102,11 @@ describe('RM-C Suite 5 attachment isolation', () => {
       nodeId: 'node-9', snapId: 'snap-x', rows: [row('s-1', 'alpha')], catSeq: 1, s: 0,
     });
     if (!foreign.ok) throw new Error('expected build');
-    expect(staging.stage(foreign.records[0]!)).toEqual({ ok: false, code: 'catalogue-node-mismatch' });
+    // §7.3 rule 4: a received record refusal closes the connection, and it is
+    // never pre-admission — the record arrived after activation and was judged.
+    expect(staging.stage(foreign.records[0]!)).toEqual({
+      ok: false, code: 'catalogue-node-mismatch', closesLink: true, preAdmission: false,
+    });
     expect(staging.slice('node-9')).toBeNull();
     expect(staging.sliceFor(TENANT_B, 'node-1')).toBeNull();
   });
