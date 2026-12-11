@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
-import { decryptBlob, encryptBlob } from '../../src/session-archive/ledger-crypto.js';
+import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import type { ArchiveUpsert, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
@@ -708,5 +708,58 @@ describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
   it('refuses an unknown field added to a typed manifest', async () => {
     await expect(planLegacyRegistration({ manifest: typed([entry(KEYS[0]!, { surprise: 1 })]) }))
       .rejects.toThrow(/unknown field/iu);
+  });
+});
+
+describe('truncated operator digest (N4)', () => {
+  it('compares the observed hash with the excerpt on both ends and never promotes it', async () => {
+    const root = await makeTemp('sa-l1-excerpt-');
+    const contradictingPath = join(root, 'archive-c.tar.zst');
+    const matchingPath = join(root, 'archive-d.tar.zst');
+    const payload = 'synthetic-zstd-bytes-for-excerpt-checks';
+    await writeFile(contradictingPath, payload);
+    await writeFile(matchingPath, payload);
+    const observed = await shaOf(matchingPath);
+    const size = statSync(matchingPath).size;
+    const tail = observed.slice(-5);
+    const contradictingExcerpt = `deadbeef…${tail}`;
+    const matchingExcerpt = `${observed.slice(0, 8)}…${tail}`;
+    const stateDir = await freshStateDir();
+    const report = await registerLegacyArchives({
+      retainedRoot: root,
+      stateDir,
+      manifest: manifestOf([
+        entry(KEYS[0]!, {
+          local: { path: contradictingPath },
+          plaintext: { compressedSizeBytes: size, compressedSha256: null, compressedSha256Excerpt: contradictingExcerpt },
+        }),
+        entry(KEYS[1]!, {
+          local: { path: matchingPath },
+          plaintext: { compressedSizeBytes: size, compressedSha256: null, compressedSha256Excerpt: matchingExcerpt },
+        }),
+      ]),
+    });
+    const [bad, good] = report.archives;
+    expect(bad?.discrepancies).toEqual([
+      { field: 'compressedSha256Excerpt', operatorReported: contradictingExcerpt, localObserved: observed },
+    ]);
+    expect(good?.discrepancies).toEqual([]);
+    expect(bad?.status).toBe('ADOPTION_PENDING');
+    // The excerpt stays an excerpt: the stored entry keeps a null full digest,
+    // and no verified evidence is derived from it (N4).
+    const key = loadOrCreateKey(stateDir, false);
+    const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT archive_id, namespace_id, object_key, metadata_blob FROM archives ORDER BY object_key')
+        .all() as unknown as Array<{ archive_id: string; namespace_id: string; object_key: string; metadata_blob: string }>;
+      const stored = new Map(rows.map((row) => [row.object_key, decryptBlob(key, {
+        archiveId: row.archive_id, namespaceId: row.namespace_id, objectKey: row.object_key,
+      }, row.metadata_blob).entry] as const));
+      expect([...stored.values()].map((item) => item.plaintext.compressedSha256)).toEqual([null, null]);
+      expect(stored.get(PREFIX + KEYS[0]!)?.plaintext.compressedSha256Excerpt).toBe(contradictingExcerpt);
+      expect(stored.get(PREFIX + KEYS[1]!)?.plaintext.compressedSha256Excerpt).toBe(matchingExcerpt);
+    } finally {
+      db.close();
+    }
   });
 });
