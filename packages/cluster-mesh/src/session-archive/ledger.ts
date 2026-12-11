@@ -158,9 +158,16 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
               throw new SessionArchiveConflictError(`${item.objectKey} carries a deletion-eligible ${previous.archiveId}`);
             }
             if (ownsEvidence(item.archiveId)) {
-              throw new SessionArchiveConflictError(`final identity ${item.archiveId} already owns a hold or receipt`);
+              // An identity that already owns its hold and receipt was created
+              // by an earlier pass of this same transition: repeating it is
+              // idempotent (RED 1.4). Any other destination is a conflict,
+              // because migrating it would skip those records (MAJOR 7).
+              if (previous.status !== 'SUPERSEDED') {
+                throw new SessionArchiveConflictError(`final identity ${item.archiveId} already owns a hold or receipt`);
+              }
+            } else {
+              db.prepare("UPDATE archives SET status = 'SUPERSEDED', updated_at = ? WHERE archive_id = ?").run(now, item.previousArchiveId);
             }
-            db.prepare("UPDATE archives SET status = 'SUPERSEDED', updated_at = ? WHERE archive_id = ?").run(now, item.previousArchiveId);
           }
           const blob = encryptBlob(key, { archiveId: item.archiveId, namespaceId: item.namespaceId, objectKey: item.objectKey }, item.metadata);
           db.prepare(`INSERT INTO archives(archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob, created_at, updated_at)

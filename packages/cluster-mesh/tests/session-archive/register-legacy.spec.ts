@@ -617,6 +617,22 @@ describe('identity transitions (MAJOR 7)', () => {
     expect(rows.map((row) => row.status)).toEqual(['ADOPTION_PENDING', 'ADOPTION_PENDING']);
     expect(rows.map((row) => row.kind)).toEqual(['ADOPTION_HOLD', 'ADOPTION_HOLD']);
   });
+
+  it('re-registers a finalised archive without refusing its own transition', async () => {
+    const stateDir = await freshStateDir();
+    const finalManifest = manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]);
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    const finalized = await registerLegacyArchives({ manifest: finalManifest, stateDir });
+    // A repeated registration of the same manifest must preserve the identity
+    // it already established, not refuse the transition it applied itself
+    // (RED 1.4).
+    const again = await registerLegacyArchives({ manifest: finalManifest, stateDir });
+    expect(again.archives[0]?.archiveId).toBe(finalized.archives[0]?.archiveId);
+    expect(ledgerProbe(stateDir).map((row) => [row.status, row.kind, row.deletion_eligible])).toEqual([
+      ['ADOPTION_PENDING', 'ADOPTION_HOLD', 0],
+      ['SUPERSEDED', 'ADOPTION_HOLD', 0],
+    ]);
+  });
 });
 
 describe('ledger durability and schema (MINOR 17, N7)', () => {
