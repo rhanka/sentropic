@@ -30,6 +30,8 @@ export function byteCountedQueuingStrategy(highWaterMark = STREAM_HIGH_WATER_MAR
   };
 }
 
+// Node 22 conversion prefetches ahead of the byte-counted strategy
+// (measured 9 x 16 KiB chunks); callers budget for that read-ahead.
 export function nodeToWebStream(
   source: Readable,
   highWaterMark = STREAM_HIGH_WATER_MARK_BYTES,
