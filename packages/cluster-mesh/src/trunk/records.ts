@@ -641,9 +641,9 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   },
   'sx.input': {
     channels: isCh2Plus,
-    // §7.1: every step-2 record except sx.event fits the 8 192-byte bound;
-    // the text carries at most 8 192 - 256 envelope JCS bytes.
-    required: { sid, inputId: asciiId(64), text: field((value) => typeof value === 'string' && jcsBytes(value) <= 8192 - 256) },
+    // §7.1: the cap is record-level — the whole sx.input record fits the
+    // 8 192-byte bound enforced by wireGuard; text has no field margin.
+    required: { sid, inputId: asciiId(64), text: field((value) => typeof value === 'string') },
   },
   'sx.permission': {
     channels: isCh2Plus,
