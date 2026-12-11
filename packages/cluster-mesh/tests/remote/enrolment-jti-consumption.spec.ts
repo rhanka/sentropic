@@ -302,8 +302,9 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
         target_id: proof.targetId,
       });
       expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
-      expect((await authority.store.findEnrolment(record.enrolmentRef))?.instances)
-        .toHaveLength(0);
+      const after = await authority.store.findEnrolment(record.enrolmentRef);
+      expect(after?.instances).toHaveLength(1);
+      expect(typeof after?.instances[0].revokedAt).toBe('string');
     } finally {
       fixture.close();
     }
