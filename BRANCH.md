@@ -69,7 +69,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
 
 - [ ] **Lot RG2 — PostgreSQL concurrency and transaction integration**
   - [x] RED: `tests/replay-guard/rg2-postgres.spec.ts` (two independent replicas, concurrent consumption, process restart, rollback, database outage, ambiguous commit; real PostgreSQL, no mocks).
-  - [ ] GREEN: transactional consumption (`consumeInTransaction`) composed with the caller's transaction; outage and ambiguous commit fail closed.
+  - [x] GREEN: transactional consumption (`consumeInTransaction`) composed with the caller's transaction; outage and ambiguous commit fail closed.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
     - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg2-postgres.spec.ts ENV=test-replay-guard`
