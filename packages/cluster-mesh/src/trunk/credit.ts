@@ -4,10 +4,12 @@
 // the connection-wide catSeq (identical to the window's per-channel record
 // ordinal on ch = 1) and the lane-local link sequence s at send time,
 // refuses to send at zero credit and resumes at the next ordinal when
-// credit advances — across node boundaries. A reconnect resets the window
-// and restarts at catSeq = 1 with fresh slices; while records are held,
-// steady-state deltas coalesce to the latest projection per node and an
-// atomic replacement snapshot supersedes a queued delta.
+// credit advances — across node boundaries. A link generation transition
+// resets the window and restarts at catSeq = 1 with fresh slices, and it
+// belongs to the link owner (§7.5): a lane never resets the shared
+// sequencer or activation gate. While records are held, steady-state
+// deltas coalesce to the latest projection per node and an atomic
+// replacement snapshot supersedes a queued delta.
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import type { FrameDecision } from '../sessions/relay-credit.js';
 import {
@@ -17,6 +19,7 @@ import {
 } from '../remote/credit-baseline.js';
 import { TRUNK_RECORD_MAX_BYTES } from './wire.js';
 import { validateTrunkRecord } from './records.js';
+import type { TrunkLink, TrunkLinkDirection } from './link.js';
 import type { TrunkLinkSequencer } from './seq.js';
 import type { TrunkActivationGate } from './state-sync.js';
 
@@ -25,13 +28,20 @@ export interface TrunkCreditLaneOptions {
   readonly direction: 'node-to-app' | 'app-to-browser';
   /** Credited channel; ch = 1 (catalogue) and each active ch >= 2. */
   readonly ch?: number;
-  readonly linkGeneration: number;
-  /** Shared link-wide `s` sequencer for this lane's direction (§7.1). */
-  readonly sSequencer: TrunkLinkSequencer;
+  /**
+   * §7.5: the owning link. When supplied, the link owns the generation, the
+   * activation gate and the direction sequencer, and this lane resets none
+   * of them.
+   */
+  readonly link?: TrunkLink;
+  /** Standalone wiring: the link generation of this lane (§7.5). */
+  readonly linkGeneration?: number;
+  /** Standalone wiring: the shared link-wide `s` sequencer for this lane's direction (§7.1). */
+  readonly sSequencer?: TrunkLinkSequencer;
   /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing (§7.2). */
   readonly attachmentKey: string;
-  /** §7.2: mandatory — nothing but sync and link maintenance crosses until state.active. */
-  readonly activationGate: TrunkActivationGate;
+  /** Standalone wiring: the trunk activation gate (§7.2) — nothing but sync crosses until state.active. */
+  readonly activationGate?: TrunkActivationGate;
 }
 
 export interface TrunkCreditLanePull {
@@ -116,15 +126,35 @@ const encoder = new TextEncoder();
 
 const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(value)).length;
 
+/** §7.1: a lane's direction names its hop; only the trunk's node→app lane attaches to a trunk link. */
+const linkDirectionOf = (direction: TrunkCreditLaneOptions['direction']): TrunkLinkDirection => {
+  if (direction === 'node-to-app') return 'node-to-app';
+  throw new TypeError('a browser-hop credit lane owns its own generation, never the trunk link (§7.5)');
+};
+
 export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCreditLane {
-  if (!options?.sSequencer) {
-    throw new TypeError('trunk credit lane requires the shared link sSequencer (§7.1)');
+  const link = options?.link;
+  if (link === undefined) {
+    if (!options?.sSequencer) {
+      throw new TypeError('trunk credit lane requires the shared link sSequencer (§7.1)');
+    }
+    if (!options?.activationGate) {
+      throw new TypeError('trunk credit lane requires the trunk activation gate (§7.2)');
+    }
+    if (!Number.isSafeInteger(options.linkGeneration) || (options.linkGeneration as number) < 1) {
+      throw new RangeError('trunk credit lane requires a positive link generation (§7.5)');
+    }
+  } else if (
+    options.sSequencer !== undefined
+    || options.activationGate !== undefined
+    || options.linkGeneration !== undefined
+  ) {
+    // One owner for link-wide state: a lane wired to a link cannot also be
+    // handed the shared sequencer or gate it would otherwise reset (§7.5).
+    throw new TypeError('trunk credit lane takes generation, gate and s from its link, never from a second owner (§7.5)');
   }
   if (!options?.attachmentKey) {
     throw new TypeError('trunk credit lane requires the authenticated attachmentKey (§7.2)');
-  }
-  if (!options?.activationGate) {
-    throw new TypeError('trunk credit lane requires the trunk activation gate (§7.2)');
   }
   const ch = options.ch ?? 1;
   // §7.1/§7.4 rule 2: the encoded cap is per channel class — 8 192 bytes on
@@ -140,12 +170,26 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       maxRecordBytes,
     });
 
-  let linkGeneration = options.linkGeneration;
+  let linkGeneration = link === undefined ? options.linkGeneration as number : link.generation();
   let creditRevision = 1;
   let window = createWindow(linkGeneration);
-  const sequencer = options.sSequencer;
+  // §7.5: the link owns the generation, the gate and the shared `s`; a lane
+  // wired to it only ever resets its own window, revision and queue.
+  const sequencer = link === undefined ? options.sSequencer as TrunkLinkSequencer : link.sequencer(linkDirectionOf(options.direction));
+  const standaloneGate = options.activationGate;
+  const active = (): boolean => (link === undefined
+    ? (standaloneGate as TrunkActivationGate).assertOpen().ok
+    : link.assertActive().ok);
   let refusal: TrunkCreditLaneRefusal | null = null;
   const queue: QueuedRecord[] = [];
+  const resetLane = (nextGeneration: number): void => {
+    linkGeneration = nextGeneration;
+    creditRevision = 1;
+    window = createWindow(linkGeneration);
+    refusal = null;
+    queue.length = 0;
+  };
+  link?.onTransition(resetLane);
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
@@ -188,7 +232,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       // §7.2: until state.active only sync and connection maintenance may
       // cross. The lane pauses without consuming the head record, stamping
       // a catSeq or taking an s, so activation alone releases the queue.
-      if (!options.activationGate.assertOpen().ok) {
+      if (!active()) {
         refusal = { code: 'sync-state-invalid' };
         return null;
       }
@@ -245,15 +289,16 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       return creditRevision;
     },
     reconnect(nextGeneration: number): void {
-      linkGeneration = nextGeneration;
-      creditRevision = 1;
-      window = createWindow(linkGeneration);
-      // Link-generation teardown owns both resets (§7.5): the shared
-      // direction sequencer restarts for the new generation and the link is
-      // closed again until the next state.active.
-      sequencer.reset(nextGeneration);
-      options.activationGate.reset();
-      queue.length = 0;
+      // §7.5: the generation transition is the link owner's act. Resetting
+      // the shared sequencer and gate from one lane would rewind `s` under
+      // its siblings and could close an already reactivated generation.
+      if (link !== undefined) {
+        throw new TypeError('trunk credit lane generation transitions belong to the trunk link (§7.5)');
+      }
+      if (!Number.isSafeInteger(nextGeneration) || nextGeneration < 1) {
+        throw new RangeError('trunk credit lane generation is a positive safe integer (§7.5)');
+      }
+      resetLane(nextGeneration);
     },
   };
 }
