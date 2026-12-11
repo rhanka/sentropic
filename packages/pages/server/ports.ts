@@ -29,15 +29,34 @@ export interface OidcSessionPort {
 
 export type StoredObject = { contentType: string; bytes: Uint8Array };
 
+export type BlobRange = { start: number; endInclusive: number };
+
+/** Immutable identity of one stored blob: its key, S3 version, digest and byte length. */
+export type VerifiedRef = { key: string; versionId: string; sha256: string; byteLength: number };
+
+/** One pinned release file, readable without ever materialising the whole object. */
+export type ReleaseFileStream = {
+  contentType: string;
+  /** Total length of the pinned object, not of the requested range. */
+  size: number;
+  versionId: string;
+  stream: AsyncIterable<Uint8Array>;
+};
+
 /** The raw host receives only this capability, scoped to release files. */
 export interface ReleaseReaderPort {
   getFile(pageId: string, releaseId: string, path: string): Promise<StoredObject | null>;
+  /** Reads one immutable version; fails closed rather than falling back to the latest object. */
+  openFile?(pageId: string, releaseId: string, path: string,
+    input: { versionId: string; range?: BlobRange }): Promise<ReleaseFileStream | null>;
 }
 
 export interface SiteObjectStorePort {
   get(key: string): Promise<StoredObject | null>;
   head(key: string): Promise<{ contentType: string; size: number } | null>;
   put(key: string, object: StoredObject): Promise<void>;
+  /** Stores one object once, then verifies the exact bytes behind the captured version. */
+  putPinned?(key: string, object: StoredObject): Promise<{ versionId: string; sha256: string; byteLength: number }>;
   delete(key: string): Promise<void>;
   /** Lists all matching keys under the configured tier and the supplied nonempty prefix. */
   list(prefix: string): Promise<string[]>;
