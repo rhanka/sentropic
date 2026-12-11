@@ -1,0 +1,8 @@
+# Test-only compose override for `make test-pages-db`: the Postgres volume is
+# disposable (recreated per run), so durability tuning is off. Without this,
+# checkpoint fsync stalls on a loaded host disk surface as client-side
+# connection timeouts (PostgresStorageError unavailable/outcome_unknown) in
+# the comments suites.
+services:
+  postgres:
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
