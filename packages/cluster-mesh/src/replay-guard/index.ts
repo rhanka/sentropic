@@ -33,3 +33,7 @@ export {
   type PgReplayQueryResult,
   type PostgresReplayGuardOptions,
 } from './postgres.js';
+export {
+  runReplayGuardConformance,
+  type ReplayGuardConformanceTarget,
+} from './conformance.js';

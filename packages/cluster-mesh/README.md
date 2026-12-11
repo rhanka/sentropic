@@ -390,6 +390,17 @@ const mesh = createDegenerateClusterMesh({
 console.log(mesh.capabilities.mode); // single-node
 ```
 
+## Replay guard (R24)
+
+`@sentropic/cluster-mesh/replay-guard` is the shared, PostgreSQL-backed
+single-use proof consumption capability: `createPostgresReplayGuard`
+registers per-domain policies and durably consumes verified proofs
+(`consume` for protected reads, `consumeInTransaction` inside the
+caller's transaction for protected mutations), failing closed when the
+ledger is unavailable. Callers build verified proofs from authenticated
+claims through their trusted verification adapter. The R22 enrolment
+integration calls `runReplayGuardConformance` to qualify its wiring.
+
 ## Publication
 
 Manual publication is forbidden. For the first release, merge the validated package,
