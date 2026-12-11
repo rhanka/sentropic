@@ -64,18 +64,18 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] RED: `tests/replay-guard/rg1-contract.spec.ts` (missing guard refuses startup or protected access; duplicate consumption refused; namespace isolation across tenant, mesh, domain and principal).
   - [x] GREEN: `src/replay-guard/` contract, `cm_replay_ledger` schema and PostgreSQL assembly; unregistered domain fails closed.
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
-    - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg1-contract.spec.ts ENV=test-replay-guard`
+    - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
+    - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg1-contract.spec.ts ENV=test-replay-guard`
 
 - [ ] **Lot RG2 — PostgreSQL concurrency and transaction integration**
   - [x] RED: `tests/replay-guard/rg2-postgres.spec.ts` (two independent replicas, concurrent consumption, process restart, rollback, database outage, ambiguous commit; real PostgreSQL, no mocks).
   - [x] GREEN: transactional consumption (`consumeInTransaction`) composed with the caller's transaction; outage and ambiguous commit fail closed.
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
-    - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg2-postgres.spec.ts ENV=test-replay-guard`
+    - [x] `make typecheck-cluster-mesh ENV=test-replay-guard`
+    - [x] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg2-postgres.spec.ts ENV=test-replay-guard`
 
 - [ ] **Lot RG3 — Freshness, purge and operational controls**
-  - [ ] RED: `tests/replay-guard/rg3-freshness.spec.ts` (future-dated proof retention from the signed acceptance deadline, expiry boundary, clock regression, saturation, purge safety).
+  - [x] RED: `tests/replay-guard/rg3-freshness.spec.ts` (future-dated proof retention from the signed acceptance deadline, expiry boundary, clock regression, saturation, purge safety).
   - [ ] GREEN: DB-time freshness with signed-deadline expiry, bounded purge that never evicts unexpired entries, saturation refusal, decision metrics.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
