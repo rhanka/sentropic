@@ -233,34 +233,131 @@ describe('registration (RED 1.4 + 1.5)', () => {
     const root = await makeTemp('sa-l1-orig-');
     const localPath = join(root, 'keep.tar.zst');
     await writeFile(localPath, 'original-bytes-must-survive');
-    const before = await stat(localPath);
-    const withDigest = (digest: string) => entry(KEYS[3]!, {
+    const before = statSync(localPath);
+    const receipt = (overrides: Record<string, unknown>) => entry(KEYS[3]!, {
       local: { path: localPath },
-      remoteReceipt: { versionId: 'v-1', etag: null, ciphertextSizeBytes: 5, ciphertextSha256: digest, ciphertextSha256Excerpt: null, retentionMode: null, retentionUntil: null },
+      remoteReceipt: {
+        versionId: 'v-1', etag: '"abc"', ciphertextSizeBytes: 5,
+        ciphertextSha256: 'a'.repeat(64), ciphertextSha256Excerpt: null,
+        retentionMode: 'COMPLIANCE', retentionUntil: '2030-01-01', ...overrides,
+      },
     });
-    await registerLegacyArchives({ manifest: manifestOf([withDigest('a'.repeat(64))]), stateDir: dir });
-    const conflict = manifestOf([withDigest('b'.repeat(64)), entry(KEYS[0]!)]);
-    await expect(registerLegacyArchives({ manifest: conflict, stateDir: dir })).rejects.toThrow(/conflict/i);
-    const out: string[] = [];
-    await runSessionArchiveCli(['session-archive', 'status', '--state-dir', dir, '--json'], { stdout: (s) => out.push(s) });
-    expect(JSON.parse(out.join('')).archives).toHaveLength(1);
+    await registerLegacyArchives({ manifest: manifestOf([receipt({})]), stateDir, retainedRoot: root });
+    const conflicts: Array<[string, Record<string, unknown>]> = [
+      ['ciphertext digest', { ciphertextSha256: 'b'.repeat(64) }],
+      ['etag', { etag: '"def"' }],
+      ['retention downgrade', { retentionMode: 'GOVERNANCE' }],
+      ['retention date', { retentionUntil: '2029-01-01' }],
+    ];
+    for (const [name, overrides] of conflicts) {
+      const conflicting = manifestOf([receipt(overrides), entry(KEYS[0]!)]);
+      await expect(registerLegacyArchives({ manifest: conflicting, stateDir, retainedRoot: root }), name).rejects.toThrow(/conflict/iu);
+    }
+    expect(ledgerProbe(stateDir)).toHaveLength(1);
     expect(await readFile(localPath, 'utf8')).toBe('original-bytes-must-survive');
-    expect((await stat(localPath)).mtimeMs).toBe(before.mtimeMs);
+    expect(statSync(localPath).mtimeMs).toBe(before.mtimeMs);
   });
 
-  it('dry-runs without creating a ledger and executes with a private ledger', async () => {
-    const dir = await stateDir();
-    const manifestPath = join(dir, '..', 'manifest.json');
-    const { mkdir } = await import('node:fs/promises');
-    await mkdir(join(dir, '..'), { recursive: true });
-    await writeFile(manifestPath, JSON.stringify({ schema: 'legacy-adoption-v1', namespace: { namespaceId: 'ns-real-1', bucket: 'sentropic-session-archive', prefix: PREFIX }, entries: [entry(KEYS[0]!)] }));
-    const dryOut: string[] = [];
-    expect(await runSessionArchiveCli(['session-archive', 'register-legacy', '--manifest', manifestPath, '--state-dir', dir, '--json'], { stdout: (s) => dryOut.push(s) })).toBe(0);
-    expect(JSON.parse(dryOut.join('')).dryRun).toBe(true);
-    expect(existsSync(join(dir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(false);
-    expect(await runSessionArchiveCli(['session-archive', 'register-legacy', '--manifest', manifestPath, '--state-dir', dir, '--execute', '--json'], { stdout: () => undefined })).toBe(0);
-    const dbStat = statSync(join(dir, SESSION_ARCHIVE_LEDGER_FILE));
-    expect(dbStat.mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  it('refuses a namespace re-registered at another bucket location', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const moved = manifestOf([entry('vibe/2026-12/other.tar.zst.enc', { objectKey: 'sessions/other/vibe/2026-12/other.tar.zst.enc' })], { prefix: 'sessions/other/' });
+    await expect(registerLegacyArchives({ manifest: moved, stateDir })).rejects.toThrow(/namespace/iu);
+  });
+});
+
+describe('ledger privacy and schema (MAJOR 9)', () => {
+  it('keeps the database and its WAL private while the ledger is open', async () => {
+    const stateDir = await freshStateDir();
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+      expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+      for (const suffix of ['-wal', '-shm']) {
+        const path = `${dbPath}${suffix}`;
+        if (existsSync(path)) expect(statSync(path).mode & 0o777, suffix).toBe(0o600);
+      }
+      expect(statSync(stateDir).mode & 0o777).toBe(0o700);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it('keeps the ledger key file private', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    expect(statSync(join(stateDir, 'ledger.key')).mode & 0o777).toBe(0o600);
+  });
+
+  it('stamps the schema version and refuses an unknown one', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
+    try {
+      expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(1);
+      db.exec('PRAGMA user_version = 99');
+    } finally { db.close(); }
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/schema version/u);
+  });
+});
+
+describe('retained archive confinement (MAJOR 12)', () => {
+  it('refuses a path outside the retained root, a dotfile and a symlink', async () => {
+    const root = await makeTemp('sa-l1-confine-');
+    const outside = await makeTemp('sa-l1-outside-');
+    const outsideFile = join(outside, 'secret.txt');
+    await writeFile(outsideFile, 'not evidence');
+    await writeFile(join(root, '.dotfile'), 'not evidence');
+    await symlink(outsideFile, join(root, 'link.tar.zst'));
+    const withLocal = (path: string) => manifestOf([entry(KEYS[0]!, { local: { path } })]);
+    const stateDir = await freshStateDir();
+    await expect(registerLegacyArchives({ stateDir, retainedRoot: root, manifest: withLocal(outsideFile) })).rejects.toThrow(/outside the retained archive root/iu);
+    await expect(registerLegacyArchives({ stateDir, retainedRoot: root, manifest: withLocal(join(root, '.dotfile')) })).rejects.toThrow(/dotfile/iu);
+    await expect(registerLegacyArchives({ stateDir, retainedRoot: root, manifest: withLocal(join(root, 'link.tar.zst')) })).rejects.toThrow(/ELOOP|symbolic|local archive/iu);
+    await expect(registerLegacyArchives({ stateDir, manifest: withLocal(join(root, 'plain.tar.zst')) })).rejects.toThrow(/retained archive root/iu);
+    expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(false);
+  });
+});
+
+describe('local observation freshness (MAJOR 11)', () => {
+  it('re-hashes a known path instead of reusing the stored observation', async () => {
+    const root = await makeTemp('sa-l1-fresh-');
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, 'first-content');
+    const firstSha = await shaOf(localPath);
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[2]!, {
+      local: { path: localPath },
+      plaintext: { compressedSizeBytes: statSync(localPath).size, compressedSha256: firstSha, compressedSha256Excerpt: null },
+    })]);
+    const first = await registerLegacyArchives({ manifest, stateDir, retainedRoot: root });
+    expect(first.archives[0]?.discrepancies).toEqual([]);
+    await writeFile(localPath, 'second-content-with-another-length');
+    const changedSha = await shaOf(localPath);
+    // Same receipt, no local.path: the stored path is re-observed, not trusted.
+    const again = await registerLegacyArchives({ manifest, stateDir, retainedRoot: root });
+    expect(again.archives[0]?.localObserved?.sha256).toBe(changedSha);
+    expect(again.archives[0]?.discrepancies.map((item) => item.field)).toEqual(expect.arrayContaining(['compressedSha256', 'compressedSizeBytes']));
+  });
+});
+
+describe('CLI exit codes (MINOR 20)', () => {
+  it('reports an empty status for a missing ledger without creating one', async () => {
+    const missing = join(await makeTemp('sa-l1-missing-'), 'no-such-state');
+    const status = await cliJson(['session-archive', 'status', '--state-dir', missing, '--json']);
+    expect(status.code).toBe(0);
+    expect(status.body.archives).toEqual([]);
+    expect(existsSync(join(missing, SESSION_ARCHIVE_LEDGER_FILE))).toBe(false);
+  });
+
+  it('separates an invalid command from a broken ledger', async () => {
+    const stateDir = await freshStateDir();
+    await writeFile(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), '');
+    const broken = await cliJson(['session-archive', 'status', '--state-dir', stateDir, '--json']);
+    expect(broken.code).toBe(40);
+    expect(broken.stderr).toMatch(/ledger key is missing/u);
+    const invalid = await cliJson(['session-archive', 'delete-archive', '--state-dir', stateDir]);
+    expect(invalid.code).toBe(30);
+    expect(invalid.stderr).toMatch(/not available in Lot 1/u);
   });
 });
