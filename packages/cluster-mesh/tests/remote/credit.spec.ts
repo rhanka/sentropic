@@ -201,6 +201,7 @@ const createTrunkCreditLane = (
   ...options,
 } as TrunkCreditLaneOptions);
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+import { createTrunkLink } from '../../src/trunk/link.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
 
 const creditRow = (sid: string): TrunkCatalogueSourceRow => ({
@@ -300,11 +301,14 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
 
   it('reconnects with catSeq 1 and fresh slices after a mid-parts interrupt', () => {
     const gate = openGate();
+    const senderS = createTrunkLinkSequencer(1);
+    const receiverS = createTrunkLinkSequencer(1);
     const lane = createTrunkCreditLane({
       hopId: 'browser-sock-1',
       direction: 'app-to-browser',
       ch: 1,
       linkGeneration: 1,
+      sSequencer: senderS,
       activationGate: gate,
     });
     const interrupted = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
@@ -321,7 +325,11 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     const fresh = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a2', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
     if (!fresh.ok) throw new Error('expected build');
     for (const record of fresh.records) lane.push('node-A', record);
-    const staging = createTrunkCatalogueStaging();
+    // §7.5: the new generation restarts both per-direction `s` spaces — the
+    // link teardown does it, never the lane and never one channel's staging.
+    senderS.reset(2);
+    receiverS.reset(2);
+    const staging = createTrunkCatalogueStaging({ sSequencer: receiverS });
     let cumulativeBytes = 0;
     for (let i = 0; i < 8; i += 1) {
       const pulled = lane.pull();
@@ -533,10 +541,14 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     const pulled = lane.pull();
     if (!pulled) throw new Error('expected send');
     expect(pulled.s).toBe(1);
+    // §7.1/§7.5: a lane transitions its own bookkeeping and never rewinds
+    // the shared `s` nor closes the link gate — that is the link owner's act.
     lane.reconnect(2);
-    expect(gate.activate()).toBe(true);
+    expect(seq.peek()).toBe(2);
+    expect(seq.generation()).toBe(1);
+    expect(gate.assertOpen()).toEqual({ ok: true });
     lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-01'] });
-    expect(lane.pull()?.s).toBe(0);
+    expect(lane.pull()?.s).toBe(2);
   });
 
   it('requires the trunk activation gate and holds the queue untouched while the link is closed', () => {
@@ -563,21 +575,52 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(lane.pullRefusal()).toBeNull();
   });
 
-  it('treats reconnect as link-generation teardown: sequencer and gate both reset', () => {
-    const gate = openGate();
-    const seq = createTrunkLinkSequencer(1);
-    const lane = createTrunkCreditLane({
-      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
-      sSequencer: seq, activationGate: gate,
+  // N4: a generation transition is the link owner's act, not one lane's.
+  // Two lanes on one link move together, shared state is reset once, and a
+  // sibling lane can never close an already reactivated generation.
+  it('moves every lane of a link through one generation transition', () => {
+    const link = createTrunkLink({
+      attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-1' },
+      authorizedNodes: ['node-1', 'node-2'],
     });
-    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
-    expect(lane.pull()?.s).toBe(0);
-    lane.reconnect(2);
-    // §7.5: a new generation re-syncs authority before state.active, and
-    // the link-wide s restarts at 0 for that generation.
-    expect(gate.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(seq.peek()).toBe(0);
-    expect(seq.generation()).toBe(2);
-    expect(lane.pull()).toBeNull();
+    expect(link.activationGate().activate()).toBe(true);
+    const wired = { hopId: 'trunk-1', direction: 'node-to-app' as const, attachmentKey: 'test-attachment', link };
+    const catalogueLane = createTrunkCreditLaneRaw({ ...wired, ch: 1 });
+    const terminalLane = createTrunkCreditLaneRaw({ ...wired, ch: 2 });
+    const delta = (sid: string) => ({
+      v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: [sid],
+    });
+    const termOut = {
+      v: 1, t: 'term.out', ch: 2, s: 0, sid: 'sess-1', incarnation: 1,
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'QQ==',
+    };
+    catalogueLane.push('node-1', delta('a-00'));
+    terminalLane.push('node-2', termOut);
+    expect(catalogueLane.pull()?.s).toBe(0);
+    // §7.1: one `s` space per direction, shared across channels.
+    expect(terminalLane.pull()?.s).toBe(1);
+    catalogueLane.push('node-1', delta('a-01'));
+    // A lane never moves the link generation on its own, and the wired
+    // surface refuses to mix a link with hand-wired shared state.
+    expect(() => terminalLane.reconnect(2)).toThrow(TypeError);
+    expect(() => createTrunkCreditLaneRaw({
+      ...wired, ch: 1, sSequencer: createTrunkLinkSequencer(1),
+    } as never)).toThrow(TypeError);
+    expect(() => createTrunkCreditLaneRaw({
+      hopId: 'browser-sock-1', direction: 'app-to-browser', attachmentKey: 'test-attachment', link, ch: 1,
+    } as never)).toThrow(TypeError);
+    link.transition(2);
+    expect(link.activationGate().assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.sequencer('node-to-app').peek()).toBe(0);
+    expect(catalogueLane.linkGeneration()).toBe(2);
+    expect(terminalLane.linkGeneration()).toBe(2);
+    expect(catalogueLane.pendingCount()).toBe(0);
+    expect(catalogueLane.pull()).toBeNull();
+    expect(catalogueLane.pullRefusal()).toEqual({ code: 'sync-state-invalid' });
+    expect(link.activationGate().activate()).toBe(true);
+    catalogueLane.push('node-1', delta('a-02'));
+    terminalLane.push('node-2', termOut);
+    expect(catalogueLane.pull()?.s).toBe(0);
+    expect(terminalLane.pull()?.s).toBe(1);
   });
 });
