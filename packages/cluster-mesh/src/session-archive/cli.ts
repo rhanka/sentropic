@@ -4,15 +4,21 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { SessionArchiveConflictError, SessionArchiveManifestError } from './errors.js';
 import { listExistingArchives } from './ledger.js';
 import { parseLegacyAdoptionManifest } from './manifest.js';
-import { archiveReportFromRow, planLegacyRegistration, registerLegacyArchives, type RegisterReport } from './register.js';
+import { archiveReportFromRow } from './register-report.js';
+import { planLegacyRegistration, registerLegacyArchives, type RegisterReport } from './register.js';
 
 export interface SessionArchiveCliIo {
   readonly stdout?: (text: string) => void;
   readonly stderr?: (text: string) => void;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
+
+/** Exit codes: 30 = invalid configuration/authorization, 40 = ledger/runtime. */
+export const SESSION_ARCHIVE_EXIT_INVALID_CONFIGURATION = 30;
+export const SESSION_ARCHIVE_EXIT_LEDGER_FAILURE = 40;
 
 export const defaultSessionArchiveStateDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
   env.SESSION_ARCHIVE_STATE_DIR ?? join(homedir(), '.local', 'state', 'sentropic', 'session-archive');
@@ -23,7 +29,7 @@ const flagValue = (args: readonly string[], name: string): string | undefined =>
   const index = args.indexOf(name);
   if (index === -1) return undefined;
   const value = args[index + 1];
-  if (value === undefined || value.startsWith('--')) throw new Error(`${name} requires a value`);
+  if (value === undefined || value.startsWith('--')) throw new SessionArchiveManifestError(`${name} requires a value`);
   return value;
 };
 
@@ -56,19 +62,22 @@ export const runSessionArchiveCli = async (argv: readonly string[], io: SessionA
     if (command === 'plan' || command === 'register-legacy') {
       const manifestPath = flagValue(rest, '--manifest');
       if (manifestPath === undefined) throw new Error(`${command} requires --manifest FILE`);
+      const retainedRoot = flagValue(rest, '--retained-root');
       const manifest = parseLegacyAdoptionManifest(await readFile(manifestPath, 'utf8'));
       if (command === 'plan' || !rest.includes('--execute')) {
-        printReport({ ...io, stdout }, await planLegacyRegistration({ manifest }), json);
+        printReport({ ...io, stdout }, await planLegacyRegistration({ manifest, retainedRoot }), json);
         return 0;
       }
       const stateDir = flagValue(rest, '--state-dir') ?? defaultSessionArchiveStateDir(env);
-      printReport({ ...io, stdout }, await registerLegacyArchives({ manifest, stateDir }), json);
+      printReport({ ...io, stdout }, await registerLegacyArchives({ manifest, retainedRoot, stateDir }), json);
       return 0;
     }
     stderr(`session-archive: command "${command ?? ''}" is not available in Lot 1 (${LOT1_COMMANDS})\n`);
-    return 30;
+    return SESSION_ARCHIVE_EXIT_INVALID_CONFIGURATION;
   } catch (error) {
     stderr(`session-archive: ${error instanceof Error ? error.message : String(error)}\n`);
-    return 30;
+    // A broken ledger is not a configuration mistake (MINOR 20).
+    const exitCode = (error as { readonly exitCode?: unknown } | null)?.exitCode;
+    return typeof exitCode === 'number' ? exitCode : SESSION_ARCHIVE_EXIT_LEDGER_FAILURE;
   }
 };
