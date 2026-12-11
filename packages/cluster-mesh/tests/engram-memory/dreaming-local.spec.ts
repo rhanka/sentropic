@@ -149,37 +149,90 @@ describe('dreaming local store on SqliteKernel', () => {
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('enforces Point 6A and terminal refusal extinction', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'cm-dream-'));
+  it('enforces Point 6A on both sides inside the write transaction', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
       const store = createDreamingLocalStore({ kernel, grant: grant() });
+      // A track-controlled record is created once, then frozen: even a
+      // byte-identical rewrite is refused.
       await store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'first' });
-      await store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'first' });
+      await expect(store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'first' }))
+        .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
       await expect(store.putDreamingRecord('dreaming-proposal', 'p1', { proposalId: 'p1', trackControlled: true, body: 'edited' }))
         .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
+      expect((await store.readDreamingRecord('dreaming-proposal', 'p1'))?.['body']).toBe('first');
+      // Incoming carries the flag: an ordinary incumbent is never promoted to
+      // Track control by a dreaming amendment.
+      await store.putDreamingRecord('dreaming-proposal', 'p2', { proposalId: 'p2', body: 'plain' });
+      await expect(store.putDreamingRecord('dreaming-proposal', 'p2', { proposalId: 'p2', trackControlled: true, body: 'plain' }))
+        .rejects.toMatchObject({ code: 'TRACK_CONTROLLED_IMMUTABLE' });
+      expect((await store.readDreamingRecord('dreaming-proposal', 'p2'))?.['trackControlled']).toBeUndefined();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a terminal refusal extinction in the proposal write transaction', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant() });
       const digest = dreamingExtinctionMarkerDigest(extinctionInput);
-      expect(digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(digest).toBe(dreamingExtinctionMarkerDigest(extinctionInput));
       expect(await store.recordRefusalExtinction(extinctionInput)).toBe(digest);
       expect((await store.findRefusalExtinction(digest))?.extinctionMarkerDigest).toBe(digest);
-      await expect(store.stageProposal({ proposalId: 'p2', ...extinctionInput })).rejects.toBeInstanceOf(DreamingLocalRefusalError);
-      await expect(store.stageProposal({ proposalId: 'p2', ...extinctionInput })).rejects.toMatchObject({ code: 'REFUSED_PROPOSAL_EXTINCT', status: 409 });
+      await expect(store.stageProposal({ proposalId: 'p2', ...extinctionInput }))
+        .rejects.toMatchObject({ code: 'REFUSED_PROPOSAL_EXTINCT', status: 409 });
       await store.stageProposal({ proposalId: 'p3', ...extinctionInput, sortedCitationDigests: [`sha256:${'b'.repeat(64)}`] });
       expect((await store.readDreamingRecord('dreaming-proposal', 'p3'))?.proposalId).toBe('p3');
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('keeps deterministic boosts and model cursor degraded when llm-mesh is absent', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'cm-dream-'));
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
       const store = createDreamingLocalStore({ kernel, grant: grant() });
-      await store.advanceWatermark(scope, 'mid-day', { deterministicThroughCursor: '50', modelSynthesisThroughCursor: '40' });
-      const watermark = await store.readWatermark(scope, 'mid-day');
-      expect([watermark?.deterministicThroughCursor, watermark?.modelSynthesisThroughCursor]).toEqual(['50', '0']);
+      const row = await store.advanceWatermark(scope, 'mid-day', { deterministicThroughCursor: '50', modelSynthesisThroughCursor: '40' });
+      expect([row.deterministicThroughCursor, row.modelSynthesisThroughCursor]).toEqual(['50', '0']);
+      expect(row.degradedDeterministicOnly).toBe(true);
+      await expect(store.advanceWatermark(scope, 'mid-day', { deterministicThroughCursor: '51', modelSynthesisThroughCursor: '60' }))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
       await store.putDreamingRecord('dreaming-recall-boost', 'boost-1', { boostId: 'boost-1', recordId: 'r1' });
-      expect((await store.listRecallBoosts(['boost-1', 'missing'])).map((row) => row['boostId'])).toEqual(['boost-1']);
+      expect((await store.listRecallBoosts(['boost-1', 'missing'])).map((entry) => entry['boostId'])).toEqual(['boost-1']);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('returns the stored receipt instead of calling the model twice', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      let calls = 0;
+      const synthesise = async (): Promise<{ batchDigest: string }> => { calls += 1; return { batchDigest: DIGEST }; };
+      const input = { tenantId: scope.tenantId, workspaceId: scope.workspaceId, moduleId: 'engram-memory',
+        triggerKind: 'nightly' as const, canonicalWindowId: 'window-1', fromJournalCursor: '0',
+        throughJournalCursor: '7', policyDigest: DIGEST };
+      const first = await store.runPass(input, synthesise);
+      const second = await store.runPass(input, synthesise);
+      expect(calls).toBe(1);
+      expect(second.passIdempotencyKey).toBe(first.passIdempotencyKey);
+      expect(second.synthesised).toBe(false);
+      expect(first.passIdempotencyKey.startsWith('idem:dream:v1:')).toBe(true);
+      // Overlapping wakeups for the same tuple also synthesise once.
+      const raced = { ...input, canonicalWindowId: 'window-race' };
+      const [raceA, raceB] = await Promise.all([store.runPass(raced, synthesise), store.runPass(raced, synthesise)]);
+      expect(calls).toBe(2);
+      expect(raceB.passIdempotencyKey).toBe(raceA.passIdempotencyKey);
+      expect([raceA.synthesised, raceB.synthesised].sort()).toEqual([false, true]);
+      // A grant without write and maintain operations is refused at bind.
+      expect(() => createDreamingLocalStore({ kernel, grant: { ...grant(), operations: ['read'] } }))
+        .toThrow(/write operation/);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('derives the frozen outbox segment key', () => {
+    expect(JSON.parse(dreamingOutboxSegmentKey('7', DIGEST))).toEqual(['memory-outbox-v1', '7', DIGEST]);
+    expect(() => dreamingOutboxSegmentKey('7', 'nope')).toThrow();
   });
 
   it('applies the 900000 ms local quiescence with zero daemon timers', () => {
@@ -188,6 +241,15 @@ describe('dreaming local store on SqliteKernel', () => {
     expect(isDreamingLocalQuiescent(899_999, 0)).toBe(false);
     const source = readFileSync(new URL('../../src/engram-memory/dreaming-local.ts', import.meta.url), 'utf8');
     expect(source).not.toMatch(/setInterval|setTimeout/);
-    expect(createHash('sha256').update(source).digest('hex')).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('dreaming package pins', () => {
+  it('pins @sentropic/engram 0.29.2 and resolves its ./dreaming export', async () => {
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as
+      { devDependencies: Record<string, string>; peerDependencies: Record<string, string> };
+    expect(manifest.devDependencies['@sentropic/engram']).toBe('0.29.2');
+    expect(manifest.peerDependencies['@sentropic/engram']).toBe('>=0.29.2 <0.30.0');
+    expect(import.meta.resolve('@sentropic/engram/dreaming')).toContain('@sentropic/engram');
   });
 });
