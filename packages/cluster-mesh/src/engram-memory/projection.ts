@@ -7,10 +7,10 @@ import { chainRecordKey } from '../storage/postgres/effects.js';
 import { StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import { isCanonicalU64 } from './codec.js';
 import {
-  MEMORY_DREAMING_AGGREGATE_KINDS, MEMORY_DREAMING_RECORD_KINDS, MEMORY_DREAMING_TRIGGER_KINDS,
+  dreamingKeyFamily, MEMORY_DREAMING_TRIGGER_KINDS,
   MEMORY_LINEAGES, MEMORY_METAMODEL_KEY_FAMILIES,
 } from './manifest.js';
-import { validateMemoryEffects } from './postgres.js';
+import { validateMemoryEffects } from './effects-validation.js';
 import { validateCommitReplay } from './replay-policy.js';
 
 type Context = PgProjectionContext | PgQueryContext;
@@ -124,20 +124,24 @@ export interface DreamingRecordKey {
 }
 
 /**
- * Parse a dreaming record key (lot 3-S1a): one of the five registered
- * dreaming record families with a non-empty id; the refusal-extinction
- * family id must be a sha256 digest. Malformed keys return null.
+ * Parse a dreaming record key (lot 3-S1a): one of the declined dreaming
+ * record families, with the declared slot count and a non-empty id; the
+ * refusal-extinction family id must be a sha256 digest. Arity and family
+ * membership come from the executable key-family table, never from a second
+ * hand-written list. Malformed keys return null.
  */
 export const parseDreamingRecordKey = (key: string): DreamingRecordKey | null => {
   let candidate: unknown;
   try { candidate = JSON.parse(key); } catch { return null; }
-  if (!Array.isArray(candidate) || candidate.length !== 2) return null;
-  const [keyFamily, recordId] = candidate;
-  if (typeof keyFamily !== 'string' || !(keyFamily in MEMORY_DREAMING_RECORD_KINDS)) return null;
+  if (!Array.isArray(candidate) || candidate.length < 1) return null;
+  const [keyFamily] = candidate;
+  if (typeof keyFamily !== 'string') return null;
+  const declared = dreamingKeyFamily(keyFamily);
+  if (!declared || declared.registry !== 'record' || candidate.length !== declared.slots.length + 1) return null;
+  const recordId = candidate[1];
   if (typeof recordId !== 'string' || recordId.length === 0) return null;
   if (keyFamily === 'dreaming-refusal-extinction-v1' && !TEMPLATE_DIGEST_SHA256_RE.test(recordId)) return null;
-  const kind = MEMORY_DREAMING_RECORD_KINDS[keyFamily as keyof typeof MEMORY_DREAMING_RECORD_KINDS];
-  return { keyFamily, kind, recordId };
+  return { keyFamily, kind: declared.kind, recordId };
 };
 
 export interface DreamingAggregateKey {
@@ -158,20 +162,22 @@ export interface DreamingAggregateKey {
 export const parseDreamingAggregateKey = (key: string): DreamingAggregateKey | null => {
   let candidate: unknown;
   try { candidate = JSON.parse(key); } catch { return null; }
-  if (!Array.isArray(candidate)) return null;
+  if (!Array.isArray(candidate) || candidate.length < 1) return null;
   const [keyFamily] = candidate;
-  if (typeof keyFamily !== 'string' || !(keyFamily in MEMORY_DREAMING_AGGREGATE_KINDS)) return null;
-  const kind = MEMORY_DREAMING_AGGREGATE_KINDS[keyFamily as keyof typeof MEMORY_DREAMING_AGGREGATE_KINDS];
+  if (typeof keyFamily !== 'string') return null;
+  const declared = dreamingKeyFamily(keyFamily);
+  if (!declared || declared.registry !== 'aggregate' || candidate.length !== declared.slots.length + 1) return null;
   if (keyFamily === 'dreaming-watermark-v1') {
-    if (candidate.length !== 2 || typeof candidate[1] !== 'string'
-      || !(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(candidate[1])) return null;
-    return { keyFamily, kind, triggerKind: candidate[1] };
+    const triggerKind = candidate[1];
+    if (typeof triggerKind !== 'string'
+      || !(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(triggerKind)) return null;
+    return { keyFamily, kind: declared.kind, triggerKind };
   }
-  if (candidate.length !== 4 || typeof candidate[1] !== 'string'
-    || !(MEMORY_LINEAGES as readonly string[]).includes(candidate[1])
-    || typeof candidate[2] !== 'string' || candidate[2].length === 0
-    || typeof candidate[3] !== 'string' || candidate[3].length === 0) return null;
-  return { keyFamily, kind, lineage: candidate[1], targetDomain: candidate[2], cohortKey: candidate[3] };
+  const [lineage, targetDomain, cohortKey] = candidate.slice(1);
+  if (typeof lineage !== 'string' || !(MEMORY_LINEAGES as readonly string[]).includes(lineage)
+    || typeof targetDomain !== 'string' || targetDomain.length === 0
+    || typeof cohortKey !== 'string' || cohortKey.length === 0) return null;
+  return { keyFamily, kind: declared.kind, lineage, targetDomain, cohortKey };
 };
 
 export const projectMemoryPgEffects: PgRegisteredProjection = async (effects, context) => {
