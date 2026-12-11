@@ -96,7 +96,7 @@ describe('RG3 replay-guard freshness and purge', () => {
       // Two already-expired rows plus the live one.
       for (const nonce of ['old-1', 'old-2']) {
         await env.pool.query(
-          `INSERT INTO "${env.schema}".cm_replay_ledger (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at) VALUES ('tenant-1','mesh-1','r22-status','p','${nonce}', ?)`,
+          `INSERT INTO "${env.schema}".cm_replay_ledger (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at) VALUES ('tenant-1','mesh-1','r22-status','p','${nonce}', $1)`,
           [iso(T0 - 1000)],
         );
       }
