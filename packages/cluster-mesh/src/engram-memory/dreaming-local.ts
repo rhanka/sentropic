@@ -459,39 +459,109 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       await tx.apply(unit);
     });
   };
-  const receiptKey = (passIdempotencyKey: string): string => recordKey('dreaming-pass-receipt', passIdempotencyKey);
-  const findPassReceipt: DreamingLocalStore['findPassReceipt'] = async (passIdempotencyKey) => {
-    if (typeof passIdempotencyKey !== 'string' || !passIdempotencyKey.startsWith('idem:dream:v1:')) {
-      throw new StorageInvalidCommandError('dreaming pass receipt requires an idem:dream:v1: key');
+  const assertPassKey = (passIdempotencyKey: string): string => {
+    if (typeof passIdempotencyKey !== 'string' || !PASS_KEY_RE.test(passIdempotencyKey)) {
+      throw new StorageInvalidCommandError('dreaming pass receipt requires a derived idem:dream:v1: key');
     }
-    // The command index is the canonical idempotency surface: a receipt is
-    // only ever reachable through the identity that produced it.
-    const entry = await bound.indexGet(passIdempotencyKey);
-    if (!entry) return null;
-    const found = await bound.readRecord(entry.resultIds[0] ?? '');
-    return found ? decodeValue(found.bytes) as unknown as DreamingPassReceiptV1 : null;
+    return passIdempotencyKey;
   };
-  const runPassOnce: DreamingLocalStore['runPass'] = async (input, synthesise) => {
-    const passIdempotencyKey = dreamingPassIdempotencyKey(input);
-    const existing = await findPassReceipt(passIdempotencyKey);
-    if (existing) return { ...existing, synthesised: false };
-    const outcome = await synthesise(input);
-    const { batchDigest } = outcome;
-    if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming pass requires a sha256 batch digest');
+  const receiptKey = (passIdempotencyKey: string): string => recordKey('dreaming-pass-receipt', passIdempotencyKey);
+  const reservationKey = (passIdempotencyKey: string): string =>
+    passIdempotencyKey.replace('idem:dream:v1:', 'idem:dream-reserve:v1:');
+  /**
+   * A settled receipt is reachable only through the identity that produced
+   * it, and it must agree with its command index on all three identities. A
+   * broken reference is a storage-integrity failure, never a silent
+   * "nothing applied" that the caller reports as a fresh success (M1).
+   */
+  const indexedReceiptKey = (entry: { readonly resultIds: readonly string[] }): string => {
+    if (entry.resultIds.length !== 1 || typeof entry.resultIds[0] !== 'string') {
+      throw new StorageUnavailableError('dreaming pass receipt index is inconsistent');
+    }
+    return entry.resultIds[0];
+  };
+  const assertReceiptMatches = (entry: { readonly digest: string; readonly resultIds: readonly string[];
+    readonly resultHash: string | null }, passIdempotencyKey: string,
+  bytes: { readonly format: string; readonly data: string }): DreamingPassReceiptV1 => {
+    const receipt = decodeValue(bytes) as unknown as DreamingPassReceiptV1;
+    if (receipt.passIdempotencyKey !== passIdempotencyKey || receipt.batchDigest !== entry.digest
+      || receipt.receiptDigest !== entry.resultHash) {
+      throw new StorageUnavailableError('dreaming pass receipt index is inconsistent');
+    }
+    return receipt;
+  };
+  const readReceiptIn = async (tx: KernelTransaction, passIdempotencyKey: string): Promise<DreamingPassReceiptV1 | null> => {
+    const entry = await tx.findIdempotency({ key: passIdempotencyKey });
+    if (!entry) return null;
+    const found = await tx.readRecord(indexedReceiptKey(entry));
+    if (!found) throw new StorageUnavailableError('dreaming pass receipt index references a missing receipt');
+    return assertReceiptMatches(entry, passIdempotencyKey, found.bytes);
+  };
+  type DreamingReservationV1 =
+    | { readonly kind: 'none' }
+    | { readonly kind: 'held'; readonly token: string; readonly expiresAtMs: number }
+    | { readonly kind: 'settled' };
+  const parseReservation = (entry: { readonly resultIds: readonly string[]; readonly resultHash: string | null } | null): DreamingReservationV1 => {
+    if (!entry) return { kind: 'none' };
+    if (entry.resultIds.length === 1) return { kind: 'settled' };
+    const match = /^held:(sha256:[0-9a-f]{64}):([0-9]{1,15})$/.exec(entry.resultHash ?? '');
+    if (entry.resultIds.length !== 0 || !match) throw new StorageUnavailableError('dreaming pass reservation is inconsistent');
+    return { kind: 'held', token: match[1]!, expiresAtMs: Number(match[2]) };
+  };
+  const findPassReceipt: DreamingLocalStore['findPassReceipt'] = async (passIdempotencyKey) => {
+    const key = assertPassKey(passIdempotencyKey);
+    const entry = await bound.indexGet(key);
+    if (!entry) return null;
+    const found = await bound.readRecord(indexedReceiptKey(entry));
+    if (!found) throw new StorageUnavailableError('dreaming pass receipt index references a missing receipt');
+    return assertReceiptMatches(entry, key, found.bytes);
+  };
+  /**
+   * Durable pre-synthesis reservation (B1): ownership is claimed and
+   * committed before any model call, so two bindings for one scope cannot
+   * both observe an absent receipt and synthesise. An expired reservation is
+   * an unknown external effect: re-execution needs an adapter that declares
+   * idempotency.
+   */
+  const reservePass = async (passIdempotencyKey: string, admission: DreamingPassAdmissionV1,
+    idempotentOnRecovery: boolean): Promise<{ readonly kind: 'replay'; readonly receipt: DreamingPassReceiptV1 } | { readonly kind: 'owned'; readonly token: string }> => {
+    const leaseMs = admission.reservationLeaseMs ?? DREAMING_PASS_RESERVATION_LEASE_MS;
+    return transactWithRetry(async (tx) => {
+      const settled = await readReceiptIn(tx, passIdempotencyKey);
+      if (settled) return { kind: 'replay' as const, receipt: settled };
+      const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
+      if (state.kind === 'settled') throw new StorageUnavailableError('dreaming pass reservation is settled without a receipt');
+      if (state.kind === 'held') {
+        if (admission.nowMs < state.expiresAtMs) {
+          throw new DreamingPassRefusal('PASS_IN_FLIGHT', 'dreaming pass synthesis is owned by another writer');
+        }
+        if (!idempotentOnRecovery) {
+          throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
+            'dreaming pass reservation expired with an unknown effect; refuse re-execution');
+        }
+      }
+      // Derived, not random: a retried callback re-writes the same ownership.
+      const token = `sha256:${sha256Hex(canonicalizeMemoryJcs({ owner: ownerId,
+        pass_idempotency_key: passIdempotencyKey, admitted_at_ms: admission.nowMs }))}`;
+      const unit = emptyUnit({ indexWrites: [{ key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
+        resultIds: [], resultHash: `held:${token}:${admission.nowMs + leaseMs}` }] });
+      await validateMemoryEffects(unit);
+      await tx.apply(unit);
+      return { kind: 'owned' as const, token };
+    });
+  };
+  const settlePass = async (input: DreamingPassTupleV1, passIdempotencyKey: string, token: string,
+    batchDigest: string): Promise<{ readonly raced: DreamingPassReceiptV1 | null; readonly receipt: DreamingPassReceiptV1 }> => {
     const outboxSegmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(input.throughJournalCursor, batchDigest);
     const receipt: DreamingPassReceiptV1 = { ...input, passIdempotencyKey, batchDigest, outboxSegmentKey,
       receiptDigest: `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest }))}` };
     const data = canonicalizeMemoryJcs(receipt);
-    let raced: DreamingPassReceiptV1 | undefined;
-    await bound.transact({}, async (tx) => {
-      // Re-check the command index inside the write transaction: a pass
-      // that committed while this synthesis was in flight wins, and this
-      // call returns its receipt instead of writing a duplicate.
-      const prior = await tx.findIdempotency({ key: passIdempotencyKey });
-      if (prior) {
-        const priorRecord = await tx.readRecord(prior.resultIds[0] ?? receiptKey(passIdempotencyKey));
-        if (priorRecord) raced = decodeValue(priorRecord.bytes) as unknown as DreamingPassReceiptV1;
-        return;
+    return transactWithRetry(async (tx) => {
+      const prior = await readReceiptIn(tx, passIdempotencyKey);
+      if (prior) return { raced: prior, receipt };
+      const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
+      if (state.kind !== 'held' || state.token !== token) {
+        throw new DreamingPassRefusal('PASS_OWNERSHIP_LOST', 'dreaming pass reservation is no longer owned by this writer');
       }
       const segment = canonicalizeMemoryJcs({ segment_key: outboxSegmentKey, through_cursor: input.throughJournalCursor, batch_digest: batchDigest });
       const unit = emptyUnit({
