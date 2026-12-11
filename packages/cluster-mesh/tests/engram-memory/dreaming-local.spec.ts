@@ -28,6 +28,7 @@ import { validateDreamingQueryInput } from '../../src/engram-memory/dreaming-que
 import {
   createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey,
   dreamingPassIdempotencyKey, DREAMING_LOCAL_QUIESCENCE_MS, isDreamingLocalQuiescent, type DreamingLlmPortV1,
+  type DreamingPassResultV1, type DreamingSynthesisAdapterV1,
 } from '../../src/engram-memory/dreaming-local.js';
 
 const scope = { tenantId: 'tenant-dream', workspaceId: 'workspace-dream' };
@@ -55,6 +56,8 @@ const passTuple = {
 const PASS_KEY_VECTOR = 'idem:dream:v1:' + sha256('{"canonical_window_id":"window-1","from_journal_cursor":"0",'
   + `"module_id":"engram-memory","policy_digest":${JSON.stringify(DIGEST)},"tenant_id":"tenant-dream",`
   + '"through_journal_cursor":"7","trigger_kind":"nightly","workspace_id":"workspace-dream"}').slice('sha256:'.length);
+// Admitted local pass: local plane, quiescent scope (>= 900_000 ms idle).
+const admission = { plane: 'local' as const, nowMs: 1_000_000, lastActivityMs: 0 };
 const boostRow = (boostRowId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   schema_version: 1, boost_row_id: boostRowId, record_id: 'record-1',
   pass_idempotency_key: `idem:dream:v1:${'b'.repeat(64)}`, source_trigger_kind: 'mid-day',
@@ -296,27 +299,96 @@ describe('dreaming local store on SqliteKernel', () => {
     try {
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
       let calls = 0;
-      const synthesise = async (): Promise<{ batchDigest: string }> => { calls += 1; return { batchDigest: DIGEST }; };
-      const input = { tenantId: scope.tenantId, workspaceId: scope.workspaceId, moduleId: 'engram-memory',
-        triggerKind: 'nightly' as const, canonicalWindowId: 'window-1', fromJournalCursor: '0',
-        throughJournalCursor: '7', policyDigest: DIGEST };
-      const first = await store.runPass(passTuple, synthesise);
-      const second = await store.runPass(passTuple, synthesise);
+      const adapter = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; return { batchDigest: DIGEST }; } });
+      const first = await store.runPass(passTuple, admission, adapter());
+      const second = await store.runPass(passTuple, admission, adapter());
       expect(calls).toBe(1);
       expect(second.passIdempotencyKey).toBe(first.passIdempotencyKey);
-      expect(second.synthesised).toBe(false);
+      expect(second.kind === 'receipt' && second.synthesised).toBe(false);
       // Independent canonical idempotency-key vector.
       expect(first.passIdempotencyKey).toBe(PASS_KEY_VECTOR);
       expect(dreamingPassIdempotencyKey(passTuple)).toBe(PASS_KEY_VECTOR);
       // Overlapping wakeups for the same tuple also synthesise once.
-      const raced = { ...input, canonicalWindowId: 'window-race' };
-      const [raceA, raceB] = await Promise.all([store.runPass(raced, synthesise), store.runPass(raced, synthesise)]);
+      const raced = { ...passTuple, canonicalWindowId: 'window-race' };
+      const [raceA, raceB] = await Promise.all([
+        store.runPass(raced, admission, adapter()), store.runPass(raced, admission, adapter())]);
       expect(calls).toBe(2);
       expect(raceB.passIdempotencyKey).toBe(raceA.passIdempotencyKey);
-      expect([raceA.synthesised, raceB.synthesised].sort()).toEqual([false, true]);
+      expect([raceA, raceB].flatMap((result) => result.kind === 'receipt' ? [result.synthesised] : []).sort())
+        .toEqual([false, true]);
       // A grant without write and maintain operations is refused at bind.
       expect(() => createDreamingLocalStore({ kernel, grant: { ...grant(), operations: ['read'] } }))
         .toThrow(/write operation/);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reserves synthesis durably before the model call across two bindings', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    let openGate: (() => void) | undefined;
+    let running: Promise<DreamingPassResultV1> | undefined;
+    try {
+      const writer = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const peer = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }), llm: llmDouble(true) });
+      let calls = 0;
+      let reserved!: () => void;
+      const reservationCommitted = new Promise<void>((resolve) => { reserved = resolve; });
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const adapter = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; reserved(); await gate; return { batchDigest: DIGEST }; } });
+      running = writer.runPass(passTuple, admission, adapter());
+      // The writer is parked inside synthesis; its reservation is committed.
+      await reservationCommitted;
+      // The peer binding sees the committed reservation, not an absent receipt.
+      const peerOutcome = await peer.runPass(passTuple, admission, adapter())
+        .then(() => 'resolved', (error: unknown) => error);
+      expect(peerOutcome).toMatchObject({ name: 'DreamingPassRefusal', code: 'PASS_IN_FLIGHT', status: 409 });
+      expect(calls).toBe(1);
+      openGate();
+      const settled = await running;
+      expect(settled.kind === 'receipt' && settled.synthesised).toBe(true);
+      const replay = await peer.runPass(passTuple, admission, adapter());
+      expect(replay.kind === 'receipt' && replay.synthesised).toBe(false);
+      expect(calls).toBe(1);
+      // Durability: a later binding reads the same receipt through its index.
+      const reader = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-reader' }), llm: llmDouble(true) });
+      expect((await reader.findPassReceipt(dreamingPassIdempotencyKey(passTuple)))?.batchDigest).toBe(DIGEST);
+    } finally {
+      openGate?.();
+      await running?.catch(() => undefined);
+      kernel.close(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses uncertain re-execution after an interrupted pass', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      let calls = 0;
+      const leaseMs = 1_000;
+      const leased = { ...admission, reservationLeaseMs: leaseMs };
+      const failing = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; throw new Error('llm-mesh route timeout'); } });
+      await expect(store.runPass(passTuple, leased, failing())).rejects.toThrow('llm-mesh route timeout');
+      expect(calls).toBe(1);
+      const healthy = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: false,
+        synthesise: async () => { calls += 1; return { batchDigest: DIGEST }; } });
+      // Inside the lease the reservation is still owned.
+      await expect(store.runPass(passTuple, leased, healthy()))
+        .rejects.toMatchObject({ code: 'PASS_IN_FLIGHT' });
+      // The lease expired with no receipt: the external effect is unknown.
+      const expired = { ...leased, nowMs: admission.nowMs + leaseMs + 1 };
+      await expect(store.runPass(passTuple, expired, healthy()))
+        .rejects.toMatchObject({ code: 'PASS_EFFECT_UNKNOWN' });
+      expect(calls).toBe(1);
+      // Only an adapter that declares idempotency may re-execute.
+      const idempotent = (): DreamingSynthesisAdapterV1 => ({ idempotentOnRecovery: true,
+        synthesise: async () => { calls += 1; return { batchDigest: DIGEST }; } });
+      const recovered = await store.runPass(passTuple, expired, idempotent());
+      expect(recovered.kind === 'receipt' && recovered.synthesised).toBe(true);
+      expect(calls).toBe(2);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
