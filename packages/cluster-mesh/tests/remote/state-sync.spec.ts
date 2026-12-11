@@ -33,7 +33,8 @@ import {
   buildTrunkStateActive,
   buildTrunkStateApplied,
   createTrunkActivationGate,
-  createTrunkAuthorityStaging,
+  createTrunkAuthorityStaging as createTrunkAuthorityStagingRaw,
+  type TrunkAuthorityStagingOptions,
   type TrunkGrantEntry,
   type TrunkRevocationEntry,
 } from '../../src/trunk/state-sync.js';
@@ -47,6 +48,17 @@ const buildTrunkAuthorityImage = (
 const createTrunkLinkVerifier = (
   options: Omit<TrunkLinkVerifierOptions, 'sSequencer'> & Partial<Pick<TrunkLinkVerifierOptions, 'sSequencer'>>,
 ) => createTrunkLinkVerifierRaw({ sSequencer: createTrunkLinkSequencer(1), ...options });
+
+// §7.2: the activation gate is mandatory on every trunk runtime surface, so
+// a staging under test carries an explicitly open one unless it supplies
+// its own (the closed-gate vector arms its own gate).
+const openGate = () => {
+  const gate = createTrunkActivationGate({ now: () => 0 });
+  gate.activate();
+  return gate;
+};
+const createTrunkAuthorityStaging = (options: Partial<TrunkAuthorityStagingOptions> = {}) =>
+  createTrunkAuthorityStagingRaw({ activationGate: openGate(), ...options });
 
 const T0 = '2025-06-01T12:00:00.000Z';
 const NONCE = 'abcdefghijklmnopqrstuv'; // 22 base64url characters
@@ -763,6 +775,12 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(late.activate()).toBe(false);
     expect(late.isOpen()).toBe(false);
     expect(late.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
+  });
+
+  it('requires the trunk activation gate: authority staging is never opt-in', () => {
+    // §7.2: an ungated default would let an instance act before
+    // state.active, so construction without the gate is refused outright.
+    expect(() => createTrunkAuthorityStagingRaw({} as never)).toThrow(TypeError);
   });
 
   it('wires the activation gate into the authority surface until state.active', () => {
