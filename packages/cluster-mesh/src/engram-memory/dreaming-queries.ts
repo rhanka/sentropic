@@ -3,7 +3,6 @@
 // executes against the dreaming store. The validator is shared by every
 // backend, so a name never carries two different bounds.
 import { StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
-import { isCanonicalU64 } from './codec.js';
 import { MEMORY_DREAMING_QUERY_NAMES, MEMORY_DREAMING_TRIGGER_KINDS, MEMORY_LINEAGES } from './manifest.js';
 
 export type DreamingQueryName = string;
@@ -71,8 +70,12 @@ export const validateDreamingQueryInput = (name: DreamingQueryName, supplied: un
       if (!DIGEST_RE.test(digest)) {
         throw new StorageInvalidCommandError(`dreaming query ${name} extinction_marker_digest must be a sha256 digest`);
       }
-      if (input['through_cursor'] !== undefined && !isCanonicalU64(input['through_cursor'])) {
-        throw new StorageInvalidCommandError(`dreaming query ${name} through_cursor must be a canonical u64`);
+      if (input['through_cursor'] !== undefined) {
+        // No registered dreaming query is cursor-bounded: an extinction
+        // marker is terminal by digest and carries no journal position, so a
+        // horizon here would be accepted and silently discarded. Refuse it
+        // rather than answer a different question than the caller asked.
+        throw new StorageInvalidCommandError(`dreaming query ${name} is not cursor-bounded; drop through_cursor`);
       }
       return { kind: 'extinction', extinctionMarkerDigest: digest };
     }
