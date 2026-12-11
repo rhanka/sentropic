@@ -32,6 +32,7 @@ export * from './runtime/namespace-registry.js';
 export * from './runtime/receipts.js';
 export * from './runtime/registration.js';
 export * from './runtime/session-cutover.js';
+export * from './vault/qualification.js';
 export * from './sessions/workspace-binding.js';
 export * from './sessions/content-policy.js';
 export * from './sessions/registry.js';
