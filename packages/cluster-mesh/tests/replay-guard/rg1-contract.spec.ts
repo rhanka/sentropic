@@ -109,7 +109,8 @@ describe('RG1 replay-guard contract', () => {
     try {
       await pool.query(`CREATE TABLE "${schema}".cm_replay_ledger (tenant_id TEXT NOT NULL)`);
       const guard = createPostgresReplayGuard({ pool, schema });
-      await guard.applySchema();
+      // Applying the schema may refuse the incompatible table; readiness must refuse regardless.
+      await guard.applySchema().catch(() => undefined);
       await expect(guard.assertReady()).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);

@@ -263,7 +263,8 @@ describe('RG3 replay-guard freshness and purge', () => {
       env.setDbNow(T0 + 331_000);
       let purged = false;
       for (let attempt = 0; attempt < 100 && !purged; attempt += 1) {
-        purged = (await env.guard.snapshot()).liveEntries === 0;
+        const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+        purged = Number(rows[0]?.c) === 0 && (await env.guard.snapshot()).purgeRuns >= 1;
         if (!purged) await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(purged).toBe(true);
