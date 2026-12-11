@@ -67,19 +67,28 @@ const emptyImage = (firstS: number) => {
   return image;
 };
 
-/** Drive the node side of one clean handshake and activation inside the deadline. */
+const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
+  const { s: _ignored, ...rest } = record;
+  return rest;
+};
+
+/**
+ * Drive the node side of one clean handshake and activation inside the
+ * deadline: hello app→node, ready node→app (outbound, so the node allocates
+ * its own first slot), the image app→node and state.active app→node.
+ */
 const activate = (link: TrunkLinkOwner): void => {
   const transport = link.transport();
   expect(link.dispatchInbound(transport, hello(0)).ok).toBe(true);
-  expect(link.dispatchInbound(transport, ready(1)).ok).toBe(true);
+  expect(link.dispatchOutbound(withoutS(ready(0))).ok).toBe(true);
   expect(link.phase()).toBe('INITIAL_SYNC');
-  const image = emptyImage(2);
+  const image = emptyImage(1);
   for (const record of image.records) expect(link.dispatchInbound(transport, record).ok).toBe(true);
   const active = {
     v: 1,
     t: 'state.active',
     ch: 0,
-    s: 4,
+    s: 3,
     syncGeneration: image.records[0]?.syncGeneration,
     stateRevision: image.records[0]?.stateRevision,
     imageSha256: image.imageSha256,
@@ -139,6 +148,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect((outbound as unknown as Record<string, unknown>).arm).toBeUndefined();
 
     // §7.1: one `s` space per direction, shared by every capability of it.
+    // Nothing has been emitted yet on this handshaking link.
     const sibling = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     expect(outbound.peek()).toBe(0);
     expect(outbound.next()).toBe(0);
@@ -152,7 +162,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
 
     // I1: a capability outlives its generation only as a refusal.
     const transport = link.transport();
-    expect(link.dispatchInbound(transport, hello(1)).ok).toBe(true);
+    expect(link.dispatchInbound(transport, { v: 1, t: 'ping', ch: 0, s: 1 }).ok).toBe(true);
     const next = link.beginGeneration(2);
     expect(next.generation).toBe(2);
     expect(() => outbound.next()).toThrow(RangeError);
@@ -211,8 +221,8 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     activate(link);
     const held = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     const delayed = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' });
-    // Activation itself emitted state.applied on s=0 of this direction.
-    expect(held.next()).toBe(1);
+    // Activation emitted ready (0) and state.applied (1) on this direction.
+    expect(held.next()).toBe(2);
     expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     const retainedBinding = link.binding('s-1');
     if (retainedBinding === null) throw new Error('expected a binding');

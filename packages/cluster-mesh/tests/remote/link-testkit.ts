@@ -60,15 +60,28 @@ export const trunkTestEmptyImage = (firstS: number) => {
   return image;
 };
 
-/** hello → ready → empty authority image → state.active, asserting ACTIVE. */
+/** A locally originated candidate: the owner allocates `s` itself (§3.3). */
+export const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
+  const { s: _ignored, ...rest } = record;
+  return rest;
+};
+
+/**
+ * §7.2 node-side activation: hello app→node, ready node→app, the authority
+ * image app→node and state.active app→node. The node acknowledges the applied
+ * image on its own outbound space.
+ */
 export const activateTrunkLink = (
   link: TrunkLinkOwner,
   attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT,
 ): void => {
+  expect(link.role()).toBe('node');
   const transport = link.transport();
   expect(link.dispatchInbound(transport, trunkTestHello(0, attachment)).ok).toBe(true);
-  expect(link.dispatchInbound(transport, trunkTestReady(1, link.generation())).ok).toBe(true);
-  const image = trunkTestEmptyImage(2);
+  const ready = link.dispatchOutbound(withoutS(trunkTestReady(0, link.generation())));
+  expect(ready.ok).toBe(true);
+  expect(link.phase()).toBe('INITIAL_SYNC');
+  const image = trunkTestEmptyImage(1);
   for (const record of image.records) {
     expect(link.dispatchInbound(transport, record).ok).toBe(true);
   }
@@ -77,7 +90,7 @@ export const activateTrunkLink = (
     v: 1,
     t: 'state.active',
     ch: 0,
-    s: 4,
+    s: 3,
     syncGeneration: head?.syncGeneration,
     stateRevision: head?.stateRevision,
     imageSha256: image.imageSha256,

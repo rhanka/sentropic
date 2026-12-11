@@ -336,13 +336,14 @@ describe('RM-C trunk link owner', () => {
     expect(toNode.direction).toBe('app-to-node');
     expect(toApp.generation()).toBe(1);
     expect(sibling.peek()).toBe(toApp.peek());
-    // §7.2: activation emitted state.applied on the first slot of this direction.
+    // §7.2: activation emitted ready and state.applied on the first two slots
+    // of this direction.
     const start = toApp.peek();
     expect(toApp.next()).toBe(start);
     expect(sibling.next()).toBe(start + 1);
-    // The inbound space only ever moved by observation: hello, ready, the two
-    // image records and state.active consumed slots 0–4.
-    expect(toNode.peek()).toBe(5);
+    // The inbound space only ever moved by observation: hello, the two image
+    // records and state.active consumed slots 0–3.
+    expect(toNode.peek()).toBe(4);
     expect(link.isNodeAuthorized('node-1')).toBe(true);
     expect(link.isNodeAuthorized('node-9')).toBe(false);
   });
@@ -353,11 +354,11 @@ describe('RM-C trunk link owner', () => {
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
     const allocated = toApp.next();
-    // The activation records consumed slots 0–4; the next inbound slot is 5.
-    expect(toNode.observe(5)).toBe(true);
+    // The activation records consumed slots 0–3; the next inbound slot is 4.
+    expect(toNode.observe(4)).toBe(true);
     expect(link.snapshot().sequences).toEqual({
       'node-to-app': allocated + 1,
-      'app-to-node': 6,
+      'app-to-node': 5,
     });
     link.beginGeneration(2);
     // One transition, one reset: the predicate closes and both spaces restart.
@@ -467,7 +468,7 @@ describe('RM-C terminal dispatch authorization', () => {
     const opened = link.openTerminal(toApp, openedInput);
     if (!opened.ok) throw new Error('expected dispatch');
     // §7.1: the first slot of this direction already carried state.applied.
-    expect(opened.record).toMatchObject({ v: 1, t: 'term.opened', ch: 2, s: 1, sid: 's-1' });
+    expect(opened.record).toMatchObject({ v: 1, t: 'term.opened', ch: 2, s: 2, sid: 's-1' });
     expect(opened.channel).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
     expect(link.openTerminal(toApp, { ...openedInput, ch: 3 }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });

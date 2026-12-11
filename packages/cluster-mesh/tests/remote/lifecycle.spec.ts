@@ -19,6 +19,7 @@ import {
   activateTrunkLink,
   trunkTestHello,
   trunkTestReady,
+  withoutS,
 } from './link-testkit.js';
 
 const DEADLINE_MS = 15_000;
@@ -135,33 +136,40 @@ describe('trunk lifecycle matrix (Lot B)', () => {
     expect(trunkOutboundVerdict('state.active', 'app', 'HANDSHAKING')).toEqual({ ok: false, reason: 'phase' });
     expect(trunkOutboundVerdict('cat.delta', 'app', 'INITIAL_SYNC')).toEqual({ ok: false, reason: 'phase' });
     expect(trunkOutboundVerdict('cat.delta', 'app', 'ACTIVE')).toEqual({ ok: true });
-    expect(trunkOutboundVerdict('cat.delta', 'node', 'ACTIVE')).toEqual({ ok: false, reason: 'role' });
+    // Operational families are admitted as a class; the per-family direction
+    // and binding rules belong to the catalogue/terminal/credit owners.
+    expect(trunkOutboundVerdict('cat.delta', 'node', 'ACTIVE')).toEqual({ ok: true });
   });
 });
 
 describe('trunk activation deadline (Lot B)', () => {
+  // §7.2 node side: hello is received, ready is emitted through the outbound
+  // entry, and readiness starts the 15 s activation deadline.
+  const startNode = (link: TrunkLinkOwner) => {
+    const transport = link.transport();
+    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
+    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, link.generation()))).ok).toBe(true);
+    return transport;
+  };
+
   it('activates immediately before the deadline', () => {
     const clocked = clock();
     const link = openLink('node', clocked.now);
-    const transport = link.transport();
-    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchInbound(transport, trunkTestReady(1)).ok).toBe(true);
+    const transport = startNode(link);
     expect(link.deadlineAt()).toBe(DEADLINE_MS);
     clocked.at(DEADLINE_MS - 1);
-    const built = image(2);
+    const built = image(1);
     for (const record of built.records) expect(link.dispatchInbound(transport, record).ok).toBe(true);
-    expect(link.dispatchInbound(transport, activeRecord(built, 4)).ok).toBe(true);
+    expect(link.dispatchInbound(transport, activeRecord(built, 3)).ok).toBe(true);
     expect(link.phase()).toBe('ACTIVE');
   });
 
   it('refuses activation exactly at the deadline, without waiting for a timer', () => {
     const clocked = clock();
     const link = openLink('node', clocked.now);
-    const transport = link.transport();
-    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchInbound(transport, trunkTestReady(1)).ok).toBe(true);
+    const transport = startNode(link);
     clocked.at(DEADLINE_MS);
-    const built = image(2);
+    const built = image(1);
     const first = link.dispatchInbound(transport, built.records[0] as Record<string, unknown>);
     expect(first).toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
     expect(link.phase()).toBe('TERMINATED');
@@ -170,11 +178,9 @@ describe('trunk activation deadline (Lot B)', () => {
   it('refuses activation after the deadline', () => {
     const clocked = clock();
     const link = openLink('node', clocked.now);
-    const transport = link.transport();
-    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchInbound(transport, trunkTestReady(1)).ok).toBe(true);
+    const transport = startNode(link);
     clocked.at(DEADLINE_MS + 1);
-    expect(link.dispatchInbound(transport, image(2).records[0] as Record<string, unknown>))
+    expect(link.dispatchInbound(transport, image(1).records[0] as Record<string, unknown>))
       .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
   });
@@ -182,18 +188,16 @@ describe('trunk activation deadline (Lot B)', () => {
   it('never extends the deadline on a repeated authority change', () => {
     const clocked = clock();
     const link = openLink('node', clocked.now);
-    const transport = link.transport();
-    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchInbound(transport, trunkTestReady(1)).ok).toBe(true);
+    const transport = startNode(link);
     clocked.at(5_000);
-    const restart = image(2, 2);
+    const restart = image(1, 2);
     expect(link.dispatchInbound(transport, restart.records[0] as Record<string, unknown>).ok).toBe(true);
     expect(link.deadlineAt()).toBe(DEADLINE_MS);
     clocked.at(DEADLINE_MS - 1);
-    expect(link.dispatchInbound(transport, image(3, 3).records[0] as Record<string, unknown>).ok).toBe(true);
+    expect(link.dispatchInbound(transport, image(2, 3).records[0] as Record<string, unknown>).ok).toBe(true);
     expect(link.deadlineAt()).toBe(DEADLINE_MS);
     clocked.at(DEADLINE_MS);
-    expect(link.dispatchInbound(transport, image(4, 4).records[0] as Record<string, unknown>))
+    expect(link.dispatchInbound(transport, image(3, 4).records[0] as Record<string, unknown>))
       .toMatchObject({ ok: false, code: 'sync-state-invalid', terminated: true });
   });
 });
@@ -203,11 +207,11 @@ describe('trunk dispatcher observation (Lot B)', () => {
     const link = openLink();
     const transport = link.transport();
     expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchInbound(transport, trunkTestReady(1)).ok).toBe(true);
+    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, 1))).ok).toBe(true);
     const delta = { v: 1, t: 'cat.delta', ch: 1, catSeq: 1, nodeId: 'node-1', upserts: [], removes: [] };
-    expect(link.dispatchInbound(transport, { ...delta, s: 2 }))
+    expect(link.dispatchInbound(transport, { ...delta, s: 1 }))
       .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
-    expect(link.snapshot().sequences['app-to-node']).toBe(3);
+    expect(link.snapshot().sequences['app-to-node']).toBe(2);
   });
 
   it('ignores a stale transport without observing its sequence', () => {
@@ -253,27 +257,28 @@ describe('trunk authority refresh (Lot B)', () => {
     activateTrunkLink(link);
     expect(link.bindTerminal({ attachment: TRUNK_TEST_ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     const before = link.snapshot().sequences;
-    expect(before).toEqual({ 'node-to-app': 1, 'app-to-node': 5 });
+    expect(before).toEqual({ 'node-to-app': 2, 'app-to-node': 4 });
 
     // §2.2: an authority change in ACTIVE re-opens synchronization.
     clocked.at(1_000);
-    const refreshed = image(5, 2);
+    const refreshed = image(4, 2);
     expect(link.dispatchInbound(transport, refreshed.records[0] as Record<string, unknown>).ok).toBe(true);
     expect(link.phase()).toBe('REFRESHING');
     expect(link.deadlineAt()).toBe(1_000 + DEADLINE_MS);
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.binding('s-1')).not.toBeNull();
-    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 6 });
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 2, 'app-to-node': 5 });
 
     for (const record of refreshed.records.slice(1)) {
       expect(link.dispatchInbound(transport, record).ok).toBe(true);
     }
-    expect(link.dispatchInbound(transport, activeRecord(refreshed, 7)).ok).toBe(true);
+    expect(link.dispatchInbound(transport, activeRecord(refreshed, 6)).ok).toBe(true);
     expect(link.phase()).toBe('ACTIVE');
     expect(link.deadlineAt()).toBeNull();
-    // I6: the refresh never reset connection sequencing or terminal bindings.
+    // I6: the refresh never reset connection sequencing or terminal bindings;
+    // the only new outbound slot is the node's second state.applied ack.
     expect(link.binding('s-1')).not.toBeNull();
-    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 8 });
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 3, 'app-to-node': 7 });
   });
 
   it('refuses a refresh that misses its own deadline', () => {
@@ -282,7 +287,7 @@ describe('trunk authority refresh (Lot B)', () => {
     const transport = link.transport();
     activateTrunkLink(link);
     clocked.at(2_000);
-    const refreshed = image(5, 2);
+    const refreshed = image(4, 2);
     expect(link.dispatchInbound(transport, refreshed.records[0] as Record<string, unknown>).ok).toBe(true);
     clocked.at(2_000 + DEADLINE_MS);
     expect(link.dispatchInbound(transport, refreshed.records[1] as Record<string, unknown>))
@@ -294,27 +299,31 @@ describe('trunk app-role activation (Lot B)', () => {
   it('activates the app side through its own outbound synchronization', () => {
     const link = openLink('app');
     const transport = link.transport();
+    // §7.2 app side: hello is emitted, ready is received.
+    const hello = link.dispatchOutbound(withoutS(trunkTestHello(0)));
+    if (!hello.ok) throw new Error(`expected hello: ${hello.code}`);
+    expect(hello.record.s).toBe(0);
     expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
     expect(link.phase()).toBe('INITIAL_SYNC');
     // §3.3: a refused local candidate consumes no sequence number.
     expect(link.dispatchOutbound({ v: 1, t: 'cat.delta', catSeq: 1, nodeId: 'node-1', upserts: [], removes: [] }))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.snapshot().sequences['app-to-node']).toBe(0);
+    expect(link.snapshot().sequences['app-to-node']).toBe(1);
 
-    const built = image(0);
+    const built = image(1);
     const begin = link.dispatchOutbound(withoutS(built.records[0] as Record<string, unknown>));
     if (!begin.ok) throw new Error(`expected begin: ${begin.code}`);
-    expect(begin.record.s).toBe(0);
+    expect(begin.record.s).toBe(1);
     for (const record of built.records.slice(1)) {
       expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
     }
     const active = link.dispatchOutbound(withoutS(activeRecord(built, 0)));
     if (!active.ok) throw new Error(`expected state.active: ${active.code}`);
-    expect(active.record.s).toBe(2);
+    expect(active.record.s).toBe(3);
     expect(link.phase()).toBe('ACTIVE');
     expect(link.assertActive()).toEqual({ ok: true });
-    // App→node carried begin, end and state.active; node→app carried ready.
-    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 3 });
+    // App→node carried hello, begin, end and state.active; node→app carried ready.
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 4 });
   });
 
   it('refuses an outbound candidate of the peer direction without allocating', () => {
