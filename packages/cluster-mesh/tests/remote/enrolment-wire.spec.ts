@@ -232,6 +232,30 @@ describe('RM-E2 enrolment wire export (R21)', () => {
     expect(parseStepUpProof(approve.proof)).toEqual(approve.proof);
   });
 
+  it('refuses a required field explicitly set to undefined (N13)', () => {
+    // Direct JavaScript decoder calls can carry a key whose value is
+    // `undefined`: presence alone must never satisfy a required field.
+    expect(parseCeremonyPollOutcome({ status: 'pending', pollNonce: undefined })).toBeNull();
+    expect(parseCeremonyPollOutcome({
+      status: 'enrolled', pollNonce: 'poll-nonce-1', enrolmentRef: undefined,
+    })).toBeNull();
+    expect(parseEnrolmentStatusOutcome({
+      status: 'active',
+      serverTime: '2026-12-09T10:00:00.000Z',
+      enrolmentRef: 'er_vector1',
+      hardExpiresAt: '2027-03-09T10:00:00.000Z',
+      refreshExpiresAt: '2026-12-23T10:00:00.000Z',
+      stepUpRequired: undefined,
+    })).toBeNull();
+    expect(parseEnrolmentStatusOutcome({
+      status: 'revoked',
+      serverTime: '2026-12-09T10:00:00.000Z',
+      enrolmentRef: undefined,
+      revokedAt: '2026-12-09T10:00:00.000Z',
+      reason: 'user',
+    })).toBeNull();
+  });
+
   it('refuses an extended proof at the authority boundary, not only in the codec', async () => {
     const fixture = await makeAuthority();
     try {

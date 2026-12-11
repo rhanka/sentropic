@@ -497,6 +497,13 @@ export function parseCeremonyPollOutcome(value: unknown): CeremonyPollOutcome | 
   if (!hasAllowedKeys(value, ['status', ...shape.required], shape.optional)) {
     return null;
   }
+  // A required key carrying `undefined` (direct JavaScript callers) is not a
+  // required value: presence alone never satisfies the shape (review N13).
+  for (const field of shape.required) {
+    if (value[field] === undefined) {
+      return null;
+    }
+  }
   const { pollNonce, enrolmentRef, hardExpiresAt, refreshExpiresAt } = value;
   for (const field of [pollNonce, enrolmentRef]) {
     if (field !== undefined && !isText(field, 128)) {
@@ -653,6 +660,11 @@ export function parseEnrolmentStatusOutcome(value: unknown): EnrolmentStatusOutc
   const shape = STATUS_OUTCOME_SHAPE[status as (typeof STATUS_OUTCOME_STATES)[number]];
   if (!hasAllowedKeys(value, ['status', 'serverTime', ...shape.required], shape.optional)) {
     return null;
+  }
+  for (const field of shape.required) {
+    if (value[field] === undefined) {
+      return null;
+    }
   }
   const {
     enrolmentRef, revokedAt, reason, revokedBy, hardExpiresAt, refreshExpiresAt, stepUpRequired,
