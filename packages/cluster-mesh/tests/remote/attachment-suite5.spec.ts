@@ -2,7 +2,7 @@
 // share catalogue or lane state. Ingestion resolves only the authorized
 // attachment (meshId, tenantId, enrolmentRef, nodeId); a same-sid collision
 // across tenants stays isolated; a tenant switch starts a fresh scope.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildTrunkCatalogueSnapshot,
   createTrunkCatalogueStaging as createTrunkCatalogueStagingRaw,
@@ -14,6 +14,7 @@ import {
   createTrunkCreditLane as createTrunkCreditLaneRaw,
   type TrunkCreditLaneOptions,
 } from '../../src/trunk/credit.js';
+import { createTrunkLink } from '../../src/trunk/link.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { createTrunkActivationGate, type TrunkActivationGate } from '../../src/trunk/state-sync.js';
 import {
@@ -228,5 +229,69 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
       .toEqual({ ok: false, code: 'terminal-channel-invalid' });
     channels.reset();
     expect(channels.channel('s-1')).toBeNull();
+  });
+});
+
+// N4/N5 root: one owner for link-wide state. The link owns the single
+// activation gate, the two per-direction `s` sequencers and the connection
+// generation, so a generation transition resets shared state exactly once —
+// for every surface at once — and every operational entry consults the same
+// gate (§7.1, §7.5).
+describe('RM-C trunk link owner', () => {
+  it('owns one activation gate and one sequencer per direction', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+    expect(link.generation()).toBe(1);
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.activationGate().activate()).toBe(true);
+    expect(link.assertActive()).toEqual({ ok: true });
+    expect(link.sequencer('node-to-app')).toBe(link.sequencer('node-to-app'));
+    expect(link.sequencer('node-to-app')).not.toBe(link.sequencer('app-to-node'));
+    expect(link.sequencer('node-to-app').generation()).toBe(1);
+    expect(link.isNodeAuthorized('node-1')).toBe(true);
+    expect(link.isNodeAuthorized('node-9')).toBe(false);
+  });
+
+  it('resets the gate and both sequencers exactly once per generation transition', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+    const gate = link.activationGate();
+    const resetSpy = vi.spyOn(gate, 'reset');
+    gate.activate();
+    const toApp = link.sequencer('node-to-app');
+    const toNode = link.sequencer('app-to-node');
+    expect(toApp.next()).toBe(0);
+    expect(toNode.next()).toBe(0);
+    const seen: number[] = [];
+    link.onTransition((generation: number) => seen.push(generation));
+    link.transition(2);
+    // One transition, one gate reset, whatever the number of bound surfaces.
+    expect(seen).toEqual([2]);
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(link.generation()).toBe(2);
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(toApp.peek()).toBe(0);
+    expect(toApp.generation()).toBe(2);
+    expect(toNode.peek()).toBe(0);
+    expect(toNode.generation()).toBe(2);
+    expect(() => link.transition(2)).toThrow(RangeError);
+    expect(() => link.transition(1)).toThrow(RangeError);
+  });
+
+  it('terminates the whole link on a protocol violation, for one generation only', () => {
+    const link = createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] });
+    link.activationGate().activate();
+    expect(link.assertActive()).toEqual({ ok: true });
+    link.terminate('catalogue-cat-seq');
+    expect(link.termination()).toEqual({ code: 'catalogue-cat-seq', preAdmission: false });
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    link.transition(2);
+    expect(link.termination()).toBeNull();
+  });
+
+  it('requires the authenticated attachment, an authenticated node set and a forward generation', () => {
+    expect(() => createTrunkLink({ authorizedNodes: ['node-1'] } as never)).toThrow(TypeError);
+    expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: [] } as never)).toThrow(TypeError);
+    expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: [''] } as never)).toThrow(TypeError);
+    expect(() => createTrunkLink({ attachment: TENANT_A, authorizedNodes: ['node-1'], generation: 0 } as never))
+      .toThrow(RangeError);
   });
 });
