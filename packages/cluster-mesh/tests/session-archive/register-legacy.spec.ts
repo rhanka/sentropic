@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
-import { legacyArchiveId, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
+import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import type { ArchiveUpsert, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
@@ -708,6 +708,29 @@ describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
   it('refuses an unknown field added to a typed manifest', async () => {
     await expect(planLegacyRegistration({ manifest: typed([entry(KEYS[0]!, { surprise: 1 })]) }))
       .rejects.toThrow(/unknown field/iu);
+  });
+
+  it('re-validates a write handed straight to the commit entry point', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    // The commit entry point accepts prepared writes, so a caller can skip the
+    // manifest parser and declare phase-B evidence directly (N6).
+    const smuggled: LegacyAdoptionEntry = {
+      ...manifest.entries[0]!,
+      completeness: 'PROVEN',
+      provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'REMOTE_VERIFIED'] },
+    };
+    expect(() => commitPreparedRegistration({
+      stateDir,
+      prepared: {
+        writes: [{
+          upsert: { ...upsertOf(manifest, smuggled), completeness: 'PROVEN' },
+          observedArchiveIds: [], validate: () => undefined,
+        }],
+      },
+    })).toThrow(/REMOTE_VERIFIED/iu);
+    // Refused before anything is persisted.
+    expect(listExistingArchives(stateDir)).toEqual([]);
   });
 });
 
