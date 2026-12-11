@@ -1,6 +1,8 @@
-// Shared real-PostgreSQL fixture for the replay-guard lots. One fresh
-// schema per environment; replicas are independent pools and guard
-// instances over the same schema, like separate pods on one tenant DB.
+// Shared real-PostgreSQL fixture for the replay-guard lots. One schema
+// and pool per test file (worker), ledger truncated at each environment
+// creation — sequential workers keep tests isolated without paying
+// CREATE/DROP SCHEMA and full DDL apply per test. Replicas are
+// independent pools over the same schema, like separate pods.
 // Without CM_PG_URL the PG specs fail loudly in setup instead of skipping.
 
 import { createRequire } from 'node:module';
@@ -51,17 +53,33 @@ export interface ReplayTestEnv {
   teardown(): Promise<void>;
 }
 
+interface SharedSchema {
+  readonly pool: ReplayPgPool;
+  readonly schema: string;
+}
+
+let shared: Promise<SharedSchema> | undefined;
+
+const ensureShared = (): Promise<SharedSchema> => {
+  shared ??= (async () => {
+    const pool = newPgPool();
+    const schema = `rg_${randomBytes(6).toString('hex')}`;
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    await createPostgresReplayGuard({ pool, schema }).applySchema();
+    return { pool, schema };
+  })();
+  return shared;
+};
+
 export const makeReplayEnv = async (
   options: { readonly dbNowMs?: number } = {},
 ): Promise<ReplayTestEnv> => {
-  const pool = newPgPool();
-  const schema = `rg_${randomBytes(6).toString('hex')}`;
-  await pool.query(`CREATE SCHEMA "${schema}"`);
+  const { pool, schema } = await ensureShared();
+  await pool.query(`TRUNCATE "${schema}".cm_replay_ledger`);
   const controlled = options.dbNowMs !== undefined;
   let now = options.dbNowMs ?? Date.now();
   const dbNowMs = controlled ? () => now : undefined;
   const guard = createPostgresReplayGuard({ pool, schema, ...(dbNowMs ? { dbNowMs } : {}) });
-  await guard.applySchema();
   const env: ReplayTestEnv = {
     pool,
     schema,
@@ -89,8 +107,7 @@ export const makeReplayEnv = async (
       return { pool: replicaPool, guard: replicaGuard, close: () => replicaPool.end() };
     },
     teardown: async () => {
-      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-      await pool.end();
+      await pool.query(`TRUNCATE "${schema}".cm_replay_ledger`);
     },
   };
   return env;
