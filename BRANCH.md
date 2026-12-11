@@ -61,7 +61,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] Confirm scope: Allowed `packages/cluster-mesh/**` + `BRANCH.md`; Forbidden `Makefile`, `docker-compose*.yml`, any other package.
 
 - [ ] **Lot RG1 — Capability contract, schema and mesh assembly**
-  - [ ] RED: `tests/replay-guard/rg1-contract.spec.ts` (missing guard refuses startup or protected access; duplicate consumption refused; namespace isolation across tenant, mesh, domain and principal).
+  - [x] RED: `tests/replay-guard/rg1-contract.spec.ts` (missing guard refuses startup or protected access; duplicate consumption refused; namespace isolation across tenant, mesh, domain and principal).
   - [ ] GREEN: `src/replay-guard/` contract, `cm_replay_ledger` schema and PostgreSQL assembly; unregistered domain fails closed.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`

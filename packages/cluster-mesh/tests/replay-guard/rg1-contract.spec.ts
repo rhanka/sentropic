@@ -1,0 +1,102 @@
+// RG1 (R24): capability contract, schema and assembly on real PostgreSQL.
+// Missing guard refuses startup or protected access; duplicate consumption
+// is refused; namespaces isolate by tenant, mesh, domain and principal.
+
+import { randomBytes } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import {
+  ReplayGuardConfigError,
+  ReplayGuardUnavailableError,
+  assertReplayGuardConfigured,
+  createPostgresReplayGuard,
+} from '../../src/replay-guard/index.js';
+import { makeReplayEnv, newPgPool } from './pg-fixture.js';
+
+const POLICY = { domain: 'r22-status' } as const;
+
+describe('RG1 replay-guard contract', () => {
+  it('refuses startup without a guard and protected access without a policy', async () => {
+    expect(() => assertReplayGuardConfigured(undefined)).toThrow(ReplayGuardConfigError);
+    expect(() => assertReplayGuardConfigured(null)).toThrow(ReplayGuardConfigError);
+    expect(() => createPostgresReplayGuard({ schema: 'x' } as never)).toThrow(ReplayGuardConfigError);
+    const env = await makeReplayEnv();
+    try {
+      // No policy registered: protected access fails closed, consuming nothing.
+      expect((await env.guard.consume(env.signedProof())).outcome).toBe('invalid');
+      env.guard.registerPolicy(POLICY);
+      await env.guard.assertReady();
+      expect((await env.guard.consume(env.signedProof())).outcome).toBe('accepted');
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('refuses readiness until the ledger schema is applied', async () => {
+    const pool = newPgPool();
+    const schema = `rg_${randomBytes(6).toString('hex')}`;
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    try {
+      const guard = createPostgresReplayGuard({ pool, schema });
+      await expect(guard.assertReady()).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      await guard.applySchema();
+      await expect(guard.assertReady()).resolves.toBeUndefined();
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
+    }
+  });
+
+  it('refuses duplicate consumption of the same proof', async () => {
+    const env = await makeReplayEnv();
+    try {
+      env.guard.registerPolicy(POLICY);
+      const proof = env.signedProof();
+      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
+      expect((await env.guard.consume(proof)).outcome).toBe('replay');
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'nonce-2' }))).outcome).toBe('accepted');
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('isolates consumption by tenant, mesh, domain and principal', async () => {
+    const env = await makeReplayEnv();
+    try {
+      env.guard.registerPolicy(POLICY);
+      env.guard.registerPolicy({ domain: 'ceremony-poll' });
+      const base = env.signedProof();
+      expect((await env.guard.consume(base)).outcome).toBe('accepted');
+      expect((await env.guard.consume({ ...base, tenantId: 'tenant-2' })).outcome).toBe('accepted');
+      expect((await env.guard.consume({ ...base, meshId: 'mesh-2' })).outcome).toBe('accepted');
+      expect((await env.guard.consume({ ...base, domain: 'ceremony-poll' })).outcome).toBe('accepted');
+      expect((await env.guard.consume({ ...base, principalId: 'principal-2' })).outcome).toBe('accepted');
+      expect((await env.guard.consume(base)).outcome).toBe('replay');
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('refuses invalid proofs and stores digests, never raw identifiers', async () => {
+    const env = await makeReplayEnv();
+    try {
+      env.guard.registerPolicy(POLICY);
+      expect((await env.guard.consume(env.signedProof({ nonceId: '' }))).outcome).toBe('invalid');
+      expect((await env.guard.consume(env.signedProof({ principalId: '' }))).outcome).toBe('invalid');
+      expect((await env.guard.consume(env.signedProof({ signedAtIso: 'not-a-date' }))).outcome).toBe('invalid');
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'n'.repeat(513) }))).outcome).toBe('invalid');
+      expect((await env.guard.consume(env.signedProof())).outcome).toBe('accepted');
+      const { rows } = await env.pool.query(
+        `SELECT principal_digest, nonce_digest, consumed_at, expires_at FROM "${env.schema}".cm_replay_ledger`,
+      );
+      expect(rows).toHaveLength(1);
+      const row = rows[0] as Record<string, unknown>;
+      expect(String(row.principal_digest)).toMatch(/^[0-9a-f]{64}$/);
+      expect(String(row.nonce_digest)).toMatch(/^[0-9a-f]{64}$/);
+      expect(String(row.principal_digest)).not.toContain('principal-1');
+      expect(String(row.nonce_digest)).not.toContain('nonce-1');
+      expect(Date.parse(String(row.expires_at))).toBeGreaterThan(Date.parse(String(row.consumed_at)));
+    } finally {
+      await env.teardown();
+    }
+  });
+});
