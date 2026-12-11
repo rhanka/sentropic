@@ -10,8 +10,8 @@ import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
 import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reader-grant.ts';
 import {
   LOGOUT_DONE_PATH, OAUTH_CALLBACK_PATH, type OidcSessionPort, type PageAccessPort,
-  type PageMetadata, type PageStorePort, type ReaderTicketIssuerPort, type ReleaseFile, type ReleaseFileStream,
-  type ReleaseReaderPort, type SiteActor, type ZipReaderPort,
+  type PageMetadata, type PageStorePort, type PinnedReleaseReaderPort, type ReaderTicketIssuerPort,
+  type ReleaseFile, type ReleaseFileStream, type ReleaseReaderPort, type SiteActor, type ZipReaderPort,
 } from './ports.ts';
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { injectReaderAgent, injectReaderAgentStream } from './reader-agent.ts';
@@ -221,10 +221,10 @@ function singleRange(header: string | undefined, size: number): ParsedRange {
 
 export { injectReaderAgent };
 
-type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
+type LegacyRaw = { reader: PinnedReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
   currentReleaseId(id: string): Promise<string | null>; readOnly: boolean;
-  /** Page metadata source; with a pinned reader, raw reads go through immutable versions. */
-  page?: (id: string) => Promise<PageMetadata | null> };
+  /** Page metadata source: raw reads go through immutable versions only. */
+  page: (id: string) => Promise<PageMetadata | null> };
 type RawOptions = {
   artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'grantAge'>;
 } | LegacyRaw;
@@ -284,7 +284,7 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
   }
 
   /** Serves one release file from its pinned version. Fails closed on anything unpinned. */
-  async function pinnedResponse(source: { page: NonNullable<LegacyRaw['page']>;
+  async function pinnedResponse(source: Pick<NonNullable<LegacyRaw>, 'page'> & {
     open: NonNullable<ReleaseReaderPort['openFile']> }, route: Route, method: string, id: string,
     releaseId: string, path: string): Promise<Response> {
     const page = await source.page(id);
@@ -354,14 +354,11 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     if (document(route)) return legacy.readOnly
       ? new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } }) : forbidden();
     const path = segments.join('/');
-    if (legacy.page && legacy.reader.openFile) {
-      return pinnedResponse({ page: legacy.page, open: legacy.reader.openFile }, route, method, id, grant.releaseId, path);
-    }
-    const file = await legacy.reader.getFile(id, grant.releaseId, path);
-    if (!file) return notFound();
-    const bytes = Buffer.from(file.bytes);
-    return new Response(method === 'HEAD' ? null : agent && mime === 'text/html' ? injectReaderAgent(bytes) : bytes,
-      { headers: { 'Content-Type': mime } });
+    // A raw read is only ever a pinned read: the latest object behind the key
+    // is never substituted for the version the manifest published.
+    const open = legacy.reader.openFile;
+    if (!legacy.page || !open) return notFound();
+    return pinnedResponse({ page: legacy.page, open }, route, method, id, grant.releaseId, path);
   }
 
   return async (route: Route, id: string) => {

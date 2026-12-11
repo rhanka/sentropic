@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import type { PageSummary } from '../../core/src/ports/pages.ts';
 import type {
   PageMetadata,
+  PinnedReleaseReaderPort,
   ReleaseFileStream,
   ReleaseReaderPort,
   SiteActor,
@@ -427,7 +428,7 @@ async function* splitBody(body: ReadableStream<Uint8Array> | null): AsyncGenerat
 }
 
 export type PinnedSiteStore = SiteObjectStorePort & { putPinned: NonNullable<SiteObjectStorePort['putPinned']> };
-export type PinnedReleaseReader = ReleaseReaderPort & { openFile: NonNullable<ReleaseReaderPort['openFile']> };
+export type PinnedReleaseReader = PinnedReleaseReaderPort;
 
 /** Writer-backed object store: `GET/HEAD/PUT/DELETE` plus prefix-scoped `LIST`. */
 export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
@@ -568,8 +569,8 @@ export function createReleaseReader(raw: S3StoreConfig): PinnedReleaseReader {
 export type S3Clients = {
   /** Writer-backed store for the site (publish, index, sharing). */
   writer: SiteObjectStorePort;
-  /** Reader-backed release access for raw. */
-  reader: ReleaseReaderPort;
+  /** Reader-backed release access for raw: pinned versions only. */
+  reader: PinnedReleaseReaderPort;
   prefix: string;
 };
 
