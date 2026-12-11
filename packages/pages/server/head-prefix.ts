@@ -22,10 +22,26 @@ function headIsFinal(doc: DefaultTreeAdapterTypes.Document, size: number): boole
   }) ?? false;
 }
 
-export function parseHeadPrefix(html: string): DefaultTreeAdapterTypes.Document {
+function prove(html: string) {
   for (let size = MIN_PREFIX; ; size = Math.min(size * 2, MAX_PREFIX)) {
     const end = Math.min(size, html.length);
     const doc = parse(html.slice(0, end), { sourceCodeLocationInfo: true });
-    if (end === html.length || size >= MAX_PREFIX || headIsFinal(doc, end)) return doc;
+    if (headIsFinal(doc, end)) return { end, proven: true, doc };
+    if (end === html.length) return { end, proven: false, doc };
+    if (size >= MAX_PREFIX) return { end, proven: true, doc };
   }
+}
+
+export function parseHeadPrefix(html: string): DefaultTreeAdapterTypes.Document {
+  return prove(html).doc;
+}
+
+/**
+ * Where the head prefix stops and whether that boundary is proven: a proven
+ * prefix cannot change when more bytes arrive. Streaming callers stop
+ * buffering on `proven`, and settle on the cap otherwise.
+ */
+export function headPrefixProof(html: string): { end: number; proven: boolean } {
+  const { end, proven } = prove(html);
+  return { end, proven };
 }

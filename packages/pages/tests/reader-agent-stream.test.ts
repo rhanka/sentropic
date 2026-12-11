@@ -65,8 +65,10 @@ test('a pathological document decides from a bounded prefix, not the whole body'
   }
   assert.ok(pulledAtFirstOutput <= 1024 * 1024 + 64 * 1024, `pulled ${pulledAtFirstOutput}`);
   const received = Buffer.concat(out);
+  const expected = injectReaderAgent(pathological);
   assert.equal(received.length, pathological.length + tag.length);
-  assert.equal(received.indexOf(Buffer.from(tag)), head.length);
+  assert.equal(received.indexOf(Buffer.from(tag)), expected.indexOf(Buffer.from(tag)));
+  assert.deepEqual(received, expected);
 });
 
 test('a slow reader advances the source at most one chunk ahead', async () => {
