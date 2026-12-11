@@ -1,18 +1,19 @@
 // SQLite ledger core for Lot 1 (DESIGN-r4-clean section 8.1): namespaces,
 // archives, receipts, holds and known keys. WAL, synchronous FULL,
 // foreign keys, bounded busy timeout, private 0700/0600 files.
-import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
-import type { ArchiveRow, ArchiveUpsert } from './ledger-types.js';
+import type { ArchiveRow, ArchiveWrite } from './ledger-types.js';
 
 export { SESSION_ARCHIVE_LEDGER_KEY_FILE, SESSION_ARCHIVE_SCHEMA } from './ledger-crypto.js';
 export * from './ledger-types.js';
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
-/** Schema stamp; a ledger written by a later version is refused, not guessed. */
-export const SESSION_ARCHIVE_LEDGER_VERSION = 1;
+/** Schema stamp; a ledger written by a later version is refused, not guessed.
+ * Version 2 binds the metadata AAD without delimiter ambiguity (MINOR 17). */
+export const SESSION_ARCHIVE_LEDGER_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS namespaces (namespace_id TEXT PRIMARY KEY, bucket TEXT NOT NULL, prefix TEXT NOT NULL);
@@ -32,18 +33,29 @@ CREATE TABLE IF NOT EXISTS receipts (
 CREATE INDEX IF NOT EXISTS archives_by_key ON archives(namespace_id, object_key);
 `;
 
+export interface SessionArchiveLedgerOptions {
+  /** Fault-injection seam for post-commit work (N7); never set in production. */
+  readonly afterCommit?: () => void;
+}
+
 export interface SessionArchiveLedger {
   readonly stateDir: string;
   findArchives(namespaceId: string, objectKey: string): ArchiveRow[];
   listArchives(): ArchiveRow[];
-  applyArchives(upserts: readonly ArchiveUpsert[], now: string): void;
+  applyArchives(writes: readonly ArchiveWrite[], now: string): void;
   close(): void;
 }
 
-const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => {
+const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger => {
   const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
   if (create) mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const key = loadOrCreateKey(stateDir, create);
+  // Create the database file private *before* SQLite opens it, so the file is
+  // never world-readable for even one statement (MAJOR 9).
+  if (create) {
+    closeSync(openSync(dbPath, 'a', 0o600));
+    chmodSync(dbPath, 0o600);
+  }
   const db = new DatabaseSync(dbPath, { readOnly: !create });
   // A SIGKILL must not leave a 0644 receipts database behind: the files become
   // private immediately after open, not only in close() (MAJOR 9).
@@ -54,6 +66,7 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
     }
   };
   const stampVersion = (): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+  const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get() as { tables: number }).tables);
   let schemaReady = false;
   try {
     // Connection-local pragmas only: opening (even a fresh ledger) performs
@@ -67,6 +80,12 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
     const version = stampVersion();
     if (version !== 0 && version !== SESSION_ARCHIVE_LEDGER_VERSION) {
       throw new SessionArchiveLedgerError(`unsupported ledger schema version ${version}`);
+    }
+    // Version zero is only acceptable for a database this build has not
+    // written yet: an unversioned database with tables is refused instead of
+    // being adopted silently (MINOR 17).
+    if (version === 0 && tableCount() > 0) {
+      throw new SessionArchiveLedgerError('ledger database carries an unversioned schema');
     }
     schemaReady = version === SESSION_ARCHIVE_LEDGER_VERSION;
   } catch (error) {
@@ -83,16 +102,19 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
   const select = `SELECT a.archive_id, a.namespace_id, a.object_key, a.version_id, a.status, a.completeness, a.kid,
     a.ciphertext_size_bytes, a.metadata_blob, h.deletion_eligible
     FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id`;
+  const rowsFor = (namespaceId: string, objectKey: string): ArchiveRow[] =>
+    (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ? ORDER BY a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow);
+  const ownsEvidence = (archiveId: string): boolean =>
+    db.prepare('SELECT 1 AS owned FROM holds WHERE archive_id = ? UNION ALL SELECT 1 AS owned FROM receipts WHERE archive_id = ? LIMIT 1')
+      .get(archiveId, archiveId) !== undefined;
   return {
     stateDir,
-    findArchives: (namespaceId, objectKey) => (schemaReady
-      ? (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ? ORDER BY a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow)
-      : []),
+    findArchives: (namespaceId, objectKey) => (schemaReady ? rowsFor(namespaceId, objectKey) : []),
     listArchives: () => (schemaReady
       ? (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow)
       : []),
-    applyArchives: (upserts, now) => {
-      if (create === false) throw new Error('read-only session archive ledger cannot write');
+    applyArchives: (writes, now) => {
+      if (create === false) throw new SessionArchiveLedgerError('read-only session archive ledger cannot write');
       if (!schemaReady) {
         // First write to a fresh ledger: switch to WAL (its own header sync),
         // then schema + data commit together below in one transaction.
@@ -106,7 +128,15 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
           db.exec(SCHEMA);
           db.exec(`PRAGMA user_version = ${SESSION_ARCHIVE_LEDGER_VERSION}`);
         }
-        for (const item of upserts) {
+        for (const { upsert: item, observedArchiveIds, validate } of writes) {
+          // Re-read inside the write transaction: the receipt this write was
+          // prepared against may have changed while the retained files were
+          // being hashed (N1).
+          const current = rowsFor(item.namespaceId, item.objectKey);
+          if (current.map((row) => row.archiveId).join(',') !== [...observedArchiveIds].join(',')) {
+            throw new SessionArchiveConflictError(`stale snapshot for ${item.objectKey}: the ledger changed after this registration was prepared`);
+          }
+          validate(current);
           // A namespace is an S3 location: reusing its id at another
           // bucket/prefix would silently write archives to a new place
           // (MAJOR 8).
@@ -116,23 +146,37 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
           }
           db.prepare('INSERT INTO namespaces(namespace_id, bucket, prefix) VALUES (?, ?, ?) ON CONFLICT(namespace_id) DO NOTHING').run(item.namespaceId, item.bucket, item.prefix);
           db.prepare('INSERT INTO known_keys(kid, fingerprint) VALUES (?, NULL) ON CONFLICT(kid) DO NOTHING').run(item.kid);
+          if (item.previousArchiveId !== undefined && item.previousArchiveId !== item.archiveId) {
+            // Finalising a provisional identity retires it: the row, its hold
+            // and its receipt are kept, never cascade-deleted, so the earlier
+            // identity stays readable (MAJOR 7).
+            const previous = current.find((row) => row.archiveId === item.previousArchiveId);
+            if (previous === undefined) {
+              throw new SessionArchiveConflictError(`previous identity ${item.previousArchiveId} is not registered for ${item.objectKey}`);
+            }
+            if (previous.deletionEligible === true) {
+              throw new SessionArchiveConflictError(`${item.objectKey} carries a deletion-eligible ${previous.archiveId}`);
+            }
+            if (ownsEvidence(item.archiveId)) {
+              throw new SessionArchiveConflictError(`final identity ${item.archiveId} already owns a hold or receipt`);
+            }
+            db.prepare("UPDATE archives SET status = 'SUPERSEDED', updated_at = ? WHERE archive_id = ?").run(now, item.previousArchiveId);
+          }
           const blob = encryptBlob(key, { archiveId: item.archiveId, namespaceId: item.namespaceId, objectKey: item.objectKey }, item.metadata);
           db.prepare(`INSERT INTO archives(archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(archive_id) DO UPDATE SET version_id=excluded.version_id, status=excluded.status, completeness=excluded.completeness,
               ciphertext_size_bytes=excluded.ciphertext_size_bytes, metadata_blob=excluded.metadata_blob, updated_at=excluded.updated_at`)
             .run(item.archiveId, item.namespaceId, item.objectKey, item.versionId, item.status, item.completeness, item.kid, item.ciphertextSizeBytes, blob, now, now);
-          if (item.previousArchiveId !== undefined && item.previousArchiveId !== item.archiveId) {
-            // Finalising a provisional identity preserves the holds and
-            // receipts that were attached to it; no archive row is deleted
-            // while it still owns evidence (MAJOR 7).
-            const previous = item.previousArchiveId;
-            db.prepare('UPDATE holds SET archive_id = ? WHERE archive_id = ? AND NOT EXISTS (SELECT 1 FROM holds WHERE archive_id = ?)').run(item.archiveId, previous, item.archiveId);
-            db.prepare('UPDATE receipts SET archive_id = ? WHERE archive_id = ? AND NOT EXISTS (SELECT 1 FROM receipts WHERE archive_id = ?)').run(item.archiveId, previous, item.archiveId);
-            db.prepare('DELETE FROM archives WHERE archive_id = ?').run(previous);
-          }
           db.prepare('INSERT INTO holds(archive_id, kind, deletion_eligible, created_at) VALUES (?, ?, 0, ?) ON CONFLICT(archive_id) DO NOTHING')
             .run(item.archiveId, 'ADOPTION_HOLD', now);
+          const hold = db.prepare('SELECT deletion_eligible FROM holds WHERE archive_id = ?').get(item.archiveId) as { deletion_eligible: number } | undefined;
+          if (hold === undefined) throw new SessionArchiveLedgerError(`archive ${item.archiveId} has no hold row`);
+          // An adoption-pending archive is never deletion-eligible: the two
+          // states contradict Lot 1's safety invariant (N2).
+          if (item.status === 'ADOPTION_PENDING' && Number(hold.deletion_eligible) === 1) {
+            throw new SessionArchiveConflictError(`archive ${item.archiveId} cannot be ADOPTION_PENDING while it is deletion-eligible`);
+          }
           const receipt = item.metadata.entry.remoteReceipt;
           db.prepare(`INSERT INTO receipts(archive_id, version_id, etag, ciphertext_size_bytes, ciphertext_sha256, compressed_sha256, evidence_level, retention_mode, retention_until)
             VALUES (?, ?, ?, ?, ?, ?, 'OPERATOR_REPORTED', ?, ?)
@@ -142,13 +186,20 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
             .run(item.archiveId, receipt.versionId, receipt.etag, receipt.ciphertextSizeBytes, receipt.ciphertextSha256, item.metadata.entry.plaintext.compressedSha256, receipt.retentionMode, receipt.retentionUntil);
         }
         db.exec('COMMIT');
-        schemaReady = true;
-        // The WAL and shm files were created by this transaction under the
-        // process umask; make them private now that the commit landed.
+      } catch (error) {
+        // Only a failure inside the transaction may roll back; a rollback
+        // failure must never mask the original cause.
+        try { db.exec('ROLLBACK'); } catch { /* the transaction is already gone */ }
+        throw error;
+      }
+      schemaReady = true;
+      // Post-commit work is reported as committed state, never as a rollback
+      // failure (N7): the rows are durable at this point.
+      try {
+        options.afterCommit?.();
         restrict();
       } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
+        throw new SessionArchiveLedgerError(`archives were committed but the ledger files could not be protected: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
     close: () => {
@@ -158,7 +209,8 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
   };
 };
 
-export const openSessionArchiveLedger = (stateDir: string): SessionArchiveLedger => openLedger(stateDir, true);
+export const openSessionArchiveLedger = (stateDir: string, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger =>
+  openLedger(stateDir, true, options);
 
 /** Read-only status: never initializes a missing ledger (section 8.3). */
 export const listExistingArchives = (stateDir: string): ArchiveRow[] => {
