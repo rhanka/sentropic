@@ -244,59 +244,87 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       const currentDeterministic = String(current?.['deterministic_through_cursor'] ?? '0');
       const currentModel = String(current?.['model_synthesis_through_cursor'] ?? '0');
       const deterministic = cursors.deterministicThroughCursor ?? currentDeterministic;
-      const model = options.llm?.modelSynthesisAvailable
-        ? cursors.modelSynthesisThroughCursor ?? currentModel : currentModel;
+      const model = synthesising ? cursors.modelSynthesisThroughCursor ?? currentModel : currentModel;
       if (BigInt(deterministic) < BigInt(currentDeterministic) || BigInt(model) < BigInt(currentModel)) {
         throw new StorageInvalidCommandError('dreaming watermark cursor must not regress');
       }
-      const unit = emptyUnit({ updates: [{ key, version: (found?.version ?? 0) + 1,
-        value: memoryJcs({ deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model }) }] });
-      await validateMemoryEffects(unit, resolveMemoryCurrentFromAggregates(async (k) => tx.readAggregate(k)));
+      // D17 invariant: model synthesis never runs ahead of the deterministic cursor.
+      if (BigInt(model) > BigInt(deterministic)) {
+        throw new StorageInvalidCommandError('dreaming model cursor must not pass the deterministic cursor');
+      }
+      const value = { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model,
+        degraded_deterministic_only: !synthesising };
+      const segmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT)
+        .segmentKey(deterministic, `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`);
+      const segment = canonicalizeMemoryJcs({ segment_key: segmentKey, trigger_kind: triggerKind,
+        deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model });
+      const unit = emptyUnit({
+        updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs(value) }],
+        // The outbox segment is committed with the watermark it publishes.
+        records: [{ key: segmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) }],
+      });
+      await validateMemoryEffects(unit);
       await tx.apply(unit);
-      row = { ...scope, triggerKind, deterministicThroughCursor: deterministic, modelSynthesisThroughCursor: model };
+      row = { ...scope, triggerKind: String(triggerKind), deterministicThroughCursor: deterministic,
+        modelSynthesisThroughCursor: model, degradedDeterministicOnly: !synthesising };
     });
     if (!row) throw new StorageInvalidCommandError('dreaming watermark advance produced no row');
-    await options.outbox?.appendOutboxSegment({ kind: 'dreaming-watermark', triggerKind,
-      deterministicThroughCursor: row.deterministicThroughCursor, modelSynthesisThroughCursor: row.modelSynthesisThroughCursor });
     return row;
-  };
-  const gateKey = (lineage: string, targetDomain: string, cohortKey: string): string => {
-    const key = JSON.stringify(['dreaming-shadow-gate-v1', lineage, targetDomain, cohortKey]);
-    if (!parseDreamingAggregateKey(key)) throw new StorageInvalidCommandError('unregistered dreaming shadow gate key');
-    return key;
-  };
-  const recordKey = (kind: DreamingRecordKindV1, id: string): string => {
-    const family = Object.entries(MEMORY_DREAMING_RECORD_KINDS).find(([, k]) => k === kind)?.[0];
-    if (!family || !id) throw new StorageInvalidCommandError(`unknown dreaming record kind: ${kind}`);
-    const key = JSON.stringify([family, id]);
-    if (!parseDreamingRecordKey(key)) throw new StorageInvalidCommandError(`malformed dreaming record key for kind: ${kind}`);
-    return key;
   };
   const readShadowGateState: DreamingLocalStore['readShadowGateState'] = async (candidate, lineage, targetDomain, cohortKey) => {
     assertScope(candidate);
     const value = await readAggregate(gateKey(lineage, targetDomain, cohortKey));
     return value ? { ...scope, lineage, targetDomain, cohortKey, gateState: String(value['gate_state']) as DreamingGateStateV1 } : null;
   };
+  /**
+   * Point 6A, judged on both sides inside the write transaction: an existing
+   * track-controlled record is never overwritten, and an amendment may not
+   * promote an incumbent to Track control by carrying the flag itself.
+   */
+  const assertPoint6A = (incumbent: Record<string, unknown> | null, incoming: Record<string, unknown>): void => {
+    if (incumbent !== null && (incoming['trackControlled'] === true || incumbent['trackControlled'] === true)) {
+      throw new DreamingRefusal('TRACK_CONTROLLED_IMMUTABLE',
+        'track-controlled dreaming record is immutable (Point 6A)');
+    }
+  };
   const writeShadowGateState: DreamingLocalStore['writeShadowGateState'] = async (candidate, state) => {
     assertScope(candidate);
     if (!(MEMORY_LINEAGES as readonly string[]).includes(state.lineage)) throw new StorageInvalidCommandError(`unknown dreaming lineage: ${state.lineage}`);
     if (!GATE_STATES.includes(state.gateState)) throw new StorageInvalidCommandError(`unknown dreaming gate state: ${state.gateState}`);
-    await writeAggregate(gateKey(state.lineage, state.targetDomain, state.cohortKey), { gate_state: state.gateState });
+    const key = gateKey(state.lineage, state.targetDomain, state.cohortKey);
+    await bound.transact({}, async (tx) => {
+      const found = await tx.readAggregate(key);
+      const unit = emptyUnit({ updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs({ gate_state: state.gateState }) }] });
+      await validateMemoryEffects(unit);
+      await tx.apply(unit);
+    });
     return { ...scope, ...state };
   };
-  const putDreamingRecord: DreamingLocalStore['putDreamingRecord'] = async (kind, id, value) => {
+  /** Record write helper inside an already-open unit; enforces limits and 6A. */
+  const recordWriteIn = async (tx: KernelTransaction, kind: DreamingRecordKindV1,
+    id: string, value: Record<string, unknown>): Promise<AtomicUnit['records'][number]> => {
     const key = recordKey(kind, id);
     const data = canonicalizeMemoryJcs(value);
+    if (Buffer.byteLength(data, 'utf8') > MEMORY_STORAGE_LIMITS.maxEncodedBytes) {
+      throw new StorageInvalidCommandError('dreaming record exceeds the encoded byte limit');
+    }
     const contentHash = sha256Hex(data);
+    const existing = await tx.readRecord(key);
+    if (existing) {
+      const incumbent = decodeValue(existing.bytes);
+      // Point 6A runs before the identical-replay allowance: a flagged
+      // incumbent refuses every rewrite, byte-identical included.
+      assertPoint6A(incumbent, value);
+      if (existing.bytes.data === data && existing.contentHash === contentHash) return { key, bytes: { format: 'utf8', data }, contentHash };
+      throw new StorageInvalidCommandError('dreaming record representations are immutable');
+    }
+    assertPoint6A(null, value);
+    return { key, bytes: { format: 'utf8', data }, contentHash };
+  };
+  const putDreamingRecord: DreamingLocalStore['putDreamingRecord'] = async (kind, id, value) => {
     await bound.transact({}, async (tx) => {
-      const existing = await tx.readRecord(key);
-      if (existing && !(existing.bytes.data === data && existing.contentHash === contentHash)) {
-        if (decodeValue(existing.bytes)['trackControlled'] === true) {
-          throw new DreamingLocalRefusalError('TRACK_CONTROLLED_IMMUTABLE', 'track-controlled dreaming record is immutable (Point 6A)');
-        }
-        throw new StorageInvalidCommandError('dreaming record representations are immutable');
-      }
-      const unit = emptyUnit({ records: [{ key, bytes: { format: 'utf8', data }, contentHash }] });
+      const record = await recordWriteIn(tx, kind, id, value);
+      const unit = emptyUnit({ records: [record] });
       await validateMemoryEffects(unit);
       await tx.apply(unit);
     });
