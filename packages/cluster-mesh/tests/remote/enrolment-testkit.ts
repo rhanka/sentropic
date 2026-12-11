@@ -14,6 +14,7 @@ import {
   signEnrolmentPayload,
   type ClientMetaTuple,
   type EnrolmentAuditPort,
+  type SqliteEnrolmentDb,
   type EnrolmentUsage,
   type ReplayGuardPort,
   type StepUpAssurance,
@@ -52,6 +53,55 @@ export const makeStore = async () => {
   const store = createEnrolmentStore(createSqliteEnrolmentAdapter(database), {});
   await store.applySchema();
   return { database, store };
+};
+
+export interface CountedStore {
+  readonly database: DatabaseSync;
+  readonly store: ReturnType<typeof createEnrolmentStore>;
+  /** Writing statements the driver was asked to run since the last reset. */
+  writes(): number;
+  resetWrites(): void;
+}
+
+const WRITING_SQL = /^\s*(insert|update|delete|replace|create|alter|drop|vacuum)\b/i;
+
+/**
+ * The same in-memory store, with its SQL driver counting every statement that
+ * can write. "Mutates nothing" is then proven by the driver — transaction
+ * control and reads are not writes, and no row comparison can hide a rewrite.
+ */
+export const makeCountedStore = async (): Promise<CountedStore> => {
+  const database = new DatabaseSync(':memory:');
+  let writes = 0;
+  const counted: SqliteEnrolmentDb = {
+    prepare(sql: string) {
+      const statement = database.prepare(sql);
+      return {
+        all: (...params: unknown[]) => statement.all(...params) as Record<string, unknown>[],
+        get: (...params: unknown[]) => statement.get(...params) as Record<string, unknown> | undefined,
+        run: (...params: unknown[]) => {
+          if (WRITING_SQL.test(sql)) {
+            writes += 1;
+          }
+          return statement.run(...params);
+        },
+      };
+    },
+    exec(sql: string) {
+      if (WRITING_SQL.test(sql)) {
+        writes += 1;
+      }
+      database.exec(sql);
+    },
+  };
+  const store = createEnrolmentStore(createSqliteEnrolmentAdapter(counted), {});
+  await store.applySchema();
+  return {
+    database,
+    store,
+    writes: () => writes,
+    resetWrites: () => { writes = 0; },
+  };
 };
 
 export const makeKey = (): TestKey => {

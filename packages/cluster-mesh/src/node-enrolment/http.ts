@@ -215,21 +215,22 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
   };
 
   // Clause 26 wiring: starting the authority (startup LEAST rewrite, one
-  // sweep pass, periodic sweeps) is a mutating initialization, so it runs on
-  // the first route that can mutate. The read-only status route is exempt: a
-  // status probe must not rewrite, sweep or audit even when it is the very
-  // first request the process serves.
-  let startPromise: Promise<void> | null = null;
-  const ensureStarted = (): Promise<void> => {
-    startPromise ??= authority.start();
-    return startPromise;
-  };
+  // sweep pass, periodic sweeps) is a mutating initialization, so it belongs to
+  // the host lifecycle and runs when this router is assembled — never as a side
+  // effect of a request. Mutating routes wait for that same pass and fail
+  // closed on 503 if it failed. The read-only status route is exempt: a status
+  // probe must not rewrite, sweep or audit even when it is the very first
+  // request the process serves.
+  const startup = authority.start();
+  // Observe a rejection here so it surfaces on the routes that depend on the
+  // pass (as 503) instead of as an unhandled rejection.
+  startup.catch(() => undefined);
   router.use('*', async (c, next) => {
     if (c.req.path === ENROLMENT_WIRE_ROUTES.status) {
       return next();
     }
     try {
-      await ensureStarted();
+      await startup;
     } catch {
       return jsonError(503, 'enrolment-not-ready');
     }
