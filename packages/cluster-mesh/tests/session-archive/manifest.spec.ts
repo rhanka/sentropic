@@ -116,3 +116,22 @@ describe('legacy-adoption-v1 manifest (RED 1.5)', () => {
     expect(() => parseLegacyAdoptionManifest(text)).toThrow(/duplicate.*key|manifest/i);
   });
 });
+
+describe('closed-schema integrity (N5)', () => {
+  it('refuses a prototype-sensitive key instead of accepting inherited fields', () => {
+    // Pre-fix `__proto__` replaced the parsed object's prototype, so the
+    // required-field check was satisfied by an inherited `etag` and the closed
+    // schema accepted a key it never declared.
+    const injected = manifestText([entry()])
+      .replace('"remoteReceipt":{', '"remoteReceipt":{"__proto__":{"etag":"\\"abc\\""},');
+    expect(injected).toContain('__proto__');
+    expect(() => parseLegacyAdoptionManifest(injected)).toThrow(/unknown field|missing field/iu);
+  });
+
+  it('refuses a prototype-sensitive key at the top level', () => {
+    const injected = manifestText([entry()])
+      .replace('{"schema":', '{"__proto__":{"schema":"legacy-adoption-v1"},"schema":');
+    expect(injected).toContain('__proto__');
+    expect(() => parseLegacyAdoptionManifest(injected)).toThrow(/unknown field/iu);
+  });
+});

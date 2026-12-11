@@ -3,14 +3,16 @@
 // contradictions are refused; truncated digests stay unknown evidence.
 import { SessionArchiveManifestError } from './errors.js';
 import type { EvidenceLevel, LegacyAdoptionEntry, LegacyAdoptionManifest, LegacyRemoteReceipt } from './manifest-types.js';
-import { parseStrictJson } from './json.js';
+import { hasOwn, parseStrictJson } from './json.js';
 
 function fail(message: string): never { throw new SessionArchiveManifestError(message); }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const closedKeys = (obj: Record<string, unknown>, allowed: readonly string[], where: string): void => {
   for (const key of Object.keys(obj)) if (!allowed.includes(key)) fail(`${where} has unknown field "${key}"`);
-  for (const key of allowed) if (!(key in obj)) fail(`${where} is missing field "${key}"`);
+  // Own properties only: an inherited key must never satisfy a required field
+  // of the closed schema (N5).
+  for (const key of allowed) if (!hasOwn(obj, key)) fail(`${where} is missing field "${key}"`);
 };
 const stringOrNull = (value: unknown, where: string): string | null => {
   if (value !== null && typeof value !== 'string') fail(`${where} must be a string or null`);
@@ -50,13 +52,32 @@ const digestPair = (fullRaw: unknown, excerptRaw: unknown, where: string): Diges
   if (excerpts.length === 2 && excerpts[0] !== excerpts[1]) fail(`${where} carries two different digest excerpts`);
   const full = fulls[0] ?? null;
   const excerpt = excerpts[0] ?? null;
-  if (full !== null && excerpt !== null) {
-    const match = EXCERPT.exec(excerpt);
-    if (!match || !full.startsWith(match[1]!.toLowerCase()) || !full.endsWith(match[2]!.toLowerCase())) {
-      fail(`${where} excerpt contradicts the full digest`);
-    }
+  if (full !== null && excerpt !== null && !excerptMatchesDigest(excerpt, full)) {
+    fail(`${where} excerpt contradicts the full digest`);
   }
   return { full, excerpt };
+};
+
+/** A truncated operator digest agrees with a full digest on both ends. */
+export const excerptMatchesDigest = (excerpt: string, digest: string): boolean => {
+  const match = EXCERPT.exec(excerpt);
+  if (!match) return false;
+  const value = digest.toLowerCase();
+  return value.startsWith(match[1]!.toLowerCase()) && value.endsWith(match[2]!.toLowerCase());
+};
+
+/**
+ * Re-validate a digest pair once evidence from two sources is merged (N3):
+ * a stored excerpt and an incoming full digest must still agree, and each
+ * value must stay well-formed. Without this check the merged pair can carry a
+ * contradiction that the parser already refuses inside one manifest.
+ */
+export const assertConsistentDigestPair = (full: string | null, excerpt: string | null, where: string): void => {
+  if (full !== null && !FULL_DIGEST.test(full)) fail(`${where} full digest is malformed`);
+  if (excerpt !== null && !EXCERPT.test(excerpt)) fail(`${where} excerpt is malformed`);
+  if (full !== null && excerpt !== null && !excerptMatchesDigest(excerpt, full)) {
+    fail(`${where} excerpt contradicts the full digest`);
+  }
 };
 
 const stringArray = (value: unknown, where: string): string[] => {
