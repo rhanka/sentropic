@@ -168,7 +168,19 @@ import {
 // One fresh receiver direction (§7.1) per staging under test.
 const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
   createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
-import { createTrunkCreditLane } from '../../src/trunk/credit.js';
+import {
+  createTrunkCreditLane as createTrunkCreditLaneRaw,
+  type TrunkCreditLaneOptions,
+} from '../../src/trunk/credit.js';
+
+// One fresh link direction (§7.1) per lane, unless the test supplies the
+// shared sequencer explicitly.
+const createTrunkCreditLane = (
+  options: Omit<TrunkCreditLaneOptions, 'sSequencer'> & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer'>>,
+) => createTrunkCreditLaneRaw({
+  sSequencer: createTrunkLinkSequencer(options.linkGeneration),
+  ...options,
+} as TrunkCreditLaneOptions);
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
 
@@ -467,6 +479,20 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     lane.push('node-1', newSnap.records[2]!);
     expect(lane.pendingCount()).toBe(3);
     expect(lane.pull()?.record.snapId).toBe('snap-new');
+  });
+
+  it('requires the shared link s sequencer instead of keeping a private one', () => {
+    expect(() => createTrunkCreditLaneRaw({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
+    } as never)).toThrow(TypeError);
+    // Two lanes of one direction share the link-wide s without repetition.
+    const seq = createTrunkLinkSequencer(1);
+    const catLane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1, sSequencer: seq });
+    const termLane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1, sSequencer: seq });
+    catLane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'] });
+    termLane.push('node-1', { v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 1, toSeq: 5 });
+    expect(catLane.pull()?.s).toBe(0);
+    expect(termLane.pull()?.s).toBe(1);
   });
 
   it('stamps s from the shared link sequencer when one is supplied', () => {

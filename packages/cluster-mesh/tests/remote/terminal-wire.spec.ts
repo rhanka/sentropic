@@ -505,6 +505,17 @@ describe('RM-C terminal re-sync, resume and input window (ยง7.4 rules 4 and 5, ย
     expect(resume.record.s).toBe(1);
   });
 
+  it('requires an explicit firstS: multi-record terminal builders never default s to 0', () => {
+    expect(() => buildTrunkTermOutRecords(
+      { sid: SID, incarnation: 3, ch: 2 } as never,
+      [{ seq: 1, raw: asBytes('x'), atMs: 0 }],
+    )).toThrow(TypeError);
+    expect(() => buildTrunkTermAckRecords(
+      [{ inSeq: 1, result: 'applied', reason: 'ok' }],
+      { ch: 2 } as never,
+    )).toThrow(TypeError);
+  });
+
   it(`bounds the browser in-flight input window to ${TRUNK_TERM_IN_WINDOW_RECORDS} unacknowledged records and 16 KiB raw bytes`, () => {
     expect(isWithinTrunkTermInWindow(TRUNK_TERM_IN_WINDOW_RECORDS, TRUNK_TERM_IN_WINDOW_BYTES)).toBe(true);
     expect(isWithinTrunkTermInWindow(TRUNK_TERM_IN_WINDOW_RECORDS + 1, 0)).toBe(false);

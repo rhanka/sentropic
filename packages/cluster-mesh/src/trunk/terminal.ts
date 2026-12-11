@@ -56,7 +56,8 @@ export interface TrunkTermEmitContext {
   readonly sid: string;
   readonly incarnation: number;
   readonly ch?: number;
-  readonly firstS?: TrunkSInput;
+  /** First link-wide `s` of the emission (§7.1): explicit, never defaulted. */
+  readonly firstS: TrunkSInput;
 }
 
 /**
@@ -76,9 +77,12 @@ export function buildTrunkTermOutRecords(
   const records: Record<string, unknown>[] = [];
   const ch = context.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
   if (ch < 2) throw new RangeError('term.out requires a terminal channel ch >= 2 (§7.1)');
+  if (context.firstS === undefined) {
+    throw new TypeError('term.out emission requires an explicit firstS (§7.1)');
+  }
   const sequencer: TrunkLinkSequencer | null =
-    context.firstS !== undefined && typeof context.firstS === 'object' ? context.firstS : null;
-  let s = sequencer || context.firstS === undefined ? 0 : takeTrunkS(context.firstS);
+    typeof context.firstS === 'object' ? context.firstS : null;
+  let s = sequencer ? 0 : takeTrunkS(context.firstS);
   const emit = (parts: {
     firstSeq: number;
     lastSeq: number;
@@ -459,12 +463,15 @@ export type TrunkTermAckBatch =
 
 export function buildTrunkTermAckRecords(
   acks: readonly TrunkTermInputAck[],
-  envelope: { ch?: number; firstS?: TrunkSInput } = {},
+  envelope: { ch?: number; firstS: TrunkSInput },
 ): TrunkTermAckBatch {
+  if (envelope?.firstS === undefined) {
+    throw new TypeError('term.in.ack records require an explicit firstS (§7.1)');
+  }
   const records: Record<string, unknown>[] = [];
   const sequencer: TrunkLinkSequencer | null =
-    envelope.firstS !== undefined && typeof envelope.firstS === 'object' ? envelope.firstS : null;
-  let s = sequencer || envelope.firstS === undefined ? 0 : takeTrunkS(envelope.firstS);
+    typeof envelope.firstS === 'object' ? envelope.firstS : null;
+  let s = sequencer ? 0 : takeTrunkS(envelope.firstS);
   for (const ack of acks) {
     const built = buildRecord({ v: 1, t: 'term.in.ack', ch: envelope.ch ?? TRUNK_TERM_DEFAULT_CHANNEL, s: sequencer ? sequencer.next() : s, ...ack });
     if (!built.ok) return { ok: false, code: built.code };

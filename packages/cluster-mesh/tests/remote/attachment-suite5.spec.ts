@@ -10,8 +10,19 @@ import {
   type TrunkCatalogueSourceRow,
   type TrunkCatalogueStagingOptions,
 } from '../../src/trunk/catalogue.js';
-import { createTrunkCreditLane } from '../../src/trunk/credit.js';
+import {
+  createTrunkCreditLane as createTrunkCreditLaneRaw,
+  type TrunkCreditLaneOptions,
+} from '../../src/trunk/credit.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+
+// One fresh link direction (§7.1) per lane under test.
+const createTrunkCreditLane = (
+  options: Omit<TrunkCreditLaneOptions, 'sSequencer'> & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer'>>,
+) => createTrunkCreditLaneRaw({
+  sSequencer: createTrunkLinkSequencer(options.linkGeneration),
+  ...options,
+} as TrunkCreditLaneOptions);
 
 // One fresh receiver direction (§7.1) per staging under test.
 const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>

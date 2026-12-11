@@ -16,7 +16,8 @@ import { trunkRecordJcsBytes } from '../../src/trunk/wire.js';
 import {
   buildTrunkReady,
   checkTrunkUpgradeLimits,
-  createTrunkLinkVerifier,
+  createTrunkLinkVerifier as createTrunkLinkVerifierRaw,
+  type TrunkLinkVerifierOptions,
   negotiateTrunkProtocolVersion,
   rawEd25519PublicKey,
   signTrunkAuth,
@@ -27,7 +28,8 @@ import {
   TRUNK_STATE_MAX_GRANTS,
   TRUNK_STATE_MAX_PARTS,
   TRUNK_STATE_MAX_REVOCATIONS,
-  buildTrunkAuthorityImage,
+  buildTrunkAuthorityImage as buildTrunkAuthorityImageRaw,
+  type TrunkAuthorityImageInput,
   buildTrunkStateActive,
   buildTrunkStateApplied,
   createTrunkActivationGate,
@@ -36,6 +38,15 @@ import {
   type TrunkRevocationEntry,
 } from '../../src/trunk/state-sync.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+
+// Explicit first s (§7.1) for image builds and a fresh hello direction
+// per verifier, unless the test supplies its own sequencer.
+const buildTrunkAuthorityImage = (
+  input: Omit<TrunkAuthorityImageInput, 'firstS'> & Partial<Pick<TrunkAuthorityImageInput, 'firstS'>>,
+) => buildTrunkAuthorityImageRaw({ firstS: 0, ...input });
+const createTrunkLinkVerifier = (
+  options: Omit<TrunkLinkVerifierOptions, 'sSequencer'> & Partial<Pick<TrunkLinkVerifierOptions, 'sSequencer'>>,
+) => createTrunkLinkVerifierRaw({ sSequencer: createTrunkLinkSequencer(1), ...options });
 
 const T0 = '2025-06-01T12:00:00.000Z';
 const NONCE = 'abcdefghijklmnopqrstuv'; // 22 base64url characters
@@ -783,5 +794,13 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(seq.observe(5)).toBe(false); // repeated s
     expect(seq.observe(7)).toBe(false); // gapped s
     expect(seq.observe(6)).toBe(true);
+  });
+
+  it('requires an explicit s source: no builder or verifier silently defaults to 0', () => {
+    expect(() => buildTrunkAuthorityImageRaw({
+      syncGeneration: 1, stateRevision: 0, revocations: [], grants: [],
+    } as never)).toThrow(TypeError);
+    const node = keypair();
+    expect(() => createTrunkLinkVerifierRaw({ publicKey: node.publicKey } as never)).toThrow(TypeError);
   });
 });

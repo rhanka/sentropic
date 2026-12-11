@@ -13,7 +13,7 @@ import { createHash, createPublicKey, randomBytes, sign as edSign, verify as edV
 import type { KeyObject } from 'node:crypto';
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { validateTrunkRecord } from './records.js';
-import { createTrunkLinkSequencer, takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
+import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
 
 export const TRUNK_UPGRADE_MIN_MESSAGE_BYTES = 32_772;
 export const TRUNK_CHALLENGE_TTL_MS = 60_000;
@@ -115,8 +115,8 @@ export interface TrunkLinkVerifierOptions {
   readonly publicKey: KeyObject;
   readonly now?: () => Date;
   readonly challengeTtlMs?: number;
-  /** Shared link-wide `s` sequencer for this direction; one is kept internally when omitted. */
-  readonly sSequencer?: TrunkLinkSequencer;
+  /** Shared link-wide `s` sequencer for this direction (§7.1). */
+  readonly sSequencer: TrunkLinkSequencer;
   /** Versions advertised in hello and negotiated in verifyAuth; defaults to [TRUNK_PROTOCOL_VERSION]. */
   readonly protocolVersions?: readonly string[];
 }
@@ -141,7 +141,10 @@ interface IssuedChallenge {
 }
 
 export function createTrunkLinkVerifier(options: TrunkLinkVerifierOptions): TrunkLinkVerifier {
-  const sequencer = options.sSequencer ?? createTrunkLinkSequencer(1);
+  if (!options?.sSequencer) {
+    throw new TypeError('trunk link verifier requires the shared link sSequencer (§7.1)');
+  }
+  const sequencer = options.sSequencer;
   const supportedVersions = options.protocolVersions ?? [TRUNK_PROTOCOL_VERSION];
   const ttlMs = options.challengeTtlMs ?? TRUNK_CHALLENGE_TTL_MS;
   const now = options.now ?? (() => new Date());
