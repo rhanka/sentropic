@@ -202,13 +202,14 @@ describe('RM-E2 enrolment wire export (R21)', () => {
         stepUpRequired: false,
         instances: [],
       })).toEqual({ ok: true });
-      expect(await authority.enrolmentStatus(statusRequest)).toEqual(expectedOutcome);
-      // The nonce is spent: the same signed request is a replay.
-      expect(await authority.enrolmentStatus(statusRequest)).toMatchObject({ status: 'unknown' });
-      // A tampered signature over the same body is never accepted.
+      // A tampered signature before any valid admission is refused on the
+      // signature itself and consumes nothing (review N12).
       expect(await authority.enrolmentStatus({
         ...statusRequest, sig: 'A'.repeat(statusRequest.sig.length),
       })).toMatchObject({ status: 'unknown' });
+      expect(await authority.enrolmentStatus(statusRequest)).toEqual(expectedOutcome);
+      // The nonce is spent: the same signed request is a replay.
+      expect(await authority.enrolmentStatus(statusRequest)).toMatchObject({ status: 'unknown' });
     } finally {
       fixture.close();
     }
