@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from 'jose';
+import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 
 import { fromJwksPort } from '@sentropic/oauth-verify';
 
@@ -23,7 +23,7 @@ interface SigningKey {
   kid: string;
   alg: string;
   publicJwk: JWK;
-  privateKey: KeyLike;
+  privateKey: Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
 }
 
 const createSigningKey = async (kid = 'acme-qual-1'): Promise<SigningKey> => {
