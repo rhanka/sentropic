@@ -15,6 +15,7 @@ import type { KernelTransaction } from '../storage/scope-runtime.js';
 import type { ScopeGrant } from '../storage/authority.js';
 import type { AtomicUnit } from '../storage/atomic.js';
 import { StorageCasConflictError, StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
+import { isDecimalCounter, validateGrantLifetime } from '../storage/contracts.js';
 import { canonicalizeMemoryJcs, isCanonicalU64, memoryJcs } from './codec.js';
 import { MEMORY_DREAMING_RECORD_KINDS, MEMORY_DREAMING_TRIGGER_KINDS, MEMORY_LINEAGES } from './manifest.js';
 import { parseDreamingAggregateKey, parseDreamingRecordKey } from './projection.js';
@@ -235,6 +236,15 @@ export interface DreamingBoundRuntime {
   transact<T>(options: Readonly<Record<string, unknown>>, operation: (tx: KernelTransaction) => Promise<T>): Promise<{ readonly value: T }>;
   readAggregate(key: string): Promise<{ readonly version: number; readonly value: { readonly format: string; readonly data: string } } | null>;
   readRecord(key: string): Promise<{ readonly bytes: { readonly format: string; readonly data: string }; readonly contentHash: string } | null>;
+  /**
+   * Bounded multi-record snapshot read (§5.2). Optional: when the runtime
+   * exposes it, one call answers a whole list from a single captured state;
+   * otherwise the store issues every read in one synchronous pass.
+   */
+  readRecords?(keys: readonly string[], limits: {
+    readonly maxRecords: number; readonly maxEncodedBytes: number;
+  }): Promise<readonly { readonly key: string; readonly bytes: { readonly format: string; readonly data: string };
+    readonly contentHash: string }[]>;
   indexGet(key: string): Promise<{ readonly digest: string; readonly resultIds: readonly string[]; readonly resultHash: string | null } | null>;
 }
 const asDreamingBoundRuntime = (candidate: unknown): DreamingBoundRuntime => {
@@ -242,6 +252,10 @@ const asDreamingBoundRuntime = (candidate: unknown): DreamingBoundRuntime => {
   if (typeof candidate !== 'object' || candidate === null
     || required.some((name) => typeof (candidate as Readonly<Record<string, unknown>>)[name] !== 'function')) {
     throw new StorageInvalidCommandError('dreaming kernel binding does not expose the scoped runtime surface');
+  }
+  const snapshot = (candidate as Readonly<Record<string, unknown>>)['readRecords'];
+  if (snapshot !== undefined && typeof snapshot !== 'function') {
+    throw new StorageInvalidCommandError('dreaming kernel snapshot reader is not callable');
   }
   return candidate as DreamingBoundRuntime;
 };
@@ -261,17 +275,21 @@ const assertDreamingGrant = (grant: ScopeGrant<unknown> | undefined): ScopeGrant
     }
   }
   for (const field of ['authorityRevision', 'policyRevision'] as const) {
-    const value = grant[field];
-    if (typeof value !== 'string' || value.length === 0) {
-      throw new StorageDeniedError(`dreaming local store requires a pinned ${field}`);
+    // A revision is a decimal counter (the canonical grant shape), not any
+    // non-empty string: an unpinned or opaque revision cannot fence a write.
+    if (!isDecimalCounter(grant[field])) {
+      throw new StorageDeniedError(`dreaming local store requires a decimal ${field}`);
     }
   }
-  if (typeof grant.lifetime !== 'object' || grant.lifetime === null || !('kind' in grant.lifetime)) {
-    throw new StorageDeniedError('dreaming local store requires a bounded grant lifetime');
-  }
-  if (grant.lifetime.kind === 'invocation'
+  if (grant.lifetime?.kind === 'invocation'
     && (typeof grant.lifetime.invocationId !== 'string' || grant.lifetime.invocationId.length === 0)) {
     throw new StorageDeniedError('dreaming invocation grant requires an invocation id');
+  }
+  // The lifetime allowlist and its payload shape are the canonical ones, so an
+  // unknown kind or a lease without an expiry never binds.
+  const lifetime = validateGrantLifetime(grant.lifetime);
+  if (!lifetime.ok) {
+    throw new StorageDeniedError('dreaming local store requires an invocation or lease lifetime');
   }
   return grant;
 };
@@ -413,7 +431,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (!(MEMORY_LINEAGES as readonly string[]).includes(state.lineage)) throw new StorageInvalidCommandError(`unknown dreaming lineage: ${state.lineage}`);
     if (!GATE_STATES.includes(state.gateState)) throw new StorageInvalidCommandError(`unknown dreaming gate state: ${state.gateState}`);
     const key = gateKey(state.lineage, state.targetDomain, state.cohortKey);
-    await bound.transact({}, async (tx) => {
+    await transactWithRetry(async (tx) => {
       const found = await tx.readAggregate(key);
       const unit = emptyUnit({ updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs({ gate_state: state.gateState }) }] });
       await validateMemoryEffects(unit);
@@ -491,7 +509,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (SPECIALIZED_RECORD_KINDS.includes(kind)) {
       throw new StorageInvalidCommandError(`dreaming ${kind} records are written through their dedicated seam`);
     }
-    await bound.transact({}, async (tx) => {
+    await transactWithRetry(async (tx) => {
       const record = await recordWriteIn(tx, kind, id, value);
       const unit = emptyUnit({ records: [record] });
       await validateMemoryEffects(unit);
@@ -506,9 +524,17 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (!Array.isArray(ids) || ids.length > MEMORY_STORAGE_LIMITS.maxRecords) {
       throw new StorageInvalidCommandError(`dreaming list requires at most ${MEMORY_STORAGE_LIMITS.maxRecords} ids`);
     }
+    const keys = ids.map((id) => recordKey(kind, id));
+    if (keys.length === 0) return [];
+    const limits = { maxRecords: MEMORY_STORAGE_LIMITS.maxRecords,
+      maxEncodedBytes: MEMORY_STORAGE_LIMITS.maxEncodedBytes };
+    if (bound.readRecords) return (await bound.readRecords(keys, limits)).map((row) => decodeValue(row.bytes));
+    // The scoped runtime admits one operation at a time and exposes no
+    // multi-record snapshot on this branch's file scope, so the rows are read
+    // one by one; a runtime that does expose one takes the branch above.
     const rows: Record<string, unknown>[] = [];
-    for (const id of ids) {
-      const found = await bound.readRecord(recordKey(kind, id));
+    for (const key of keys) {
+      const found = await bound.readRecord(key);
       if (found) rows.push(decodeValue(found.bytes));
     }
     return rows;
@@ -520,7 +546,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   };
   const recordRefusalExtinction: DreamingLocalStore['recordRefusalExtinction'] = async (input) => {
     const digest = dreamingExtinctionMarkerDigest(input);
-    await bound.transact({}, async (tx) => {
+    await transactWithRetry(async (tx) => {
       const record = await recordWriteIn(tx, 'dreaming-refusal-extinction', digest, { extinctionMarkerDigest: digest,
         targetDomain: input.targetDomain, canonicalSubjectKey: input.canonicalSubjectKey,
         sortedCitationDigests: [...input.sortedCitationDigests].sort(), trackTemplateVersion: input.trackTemplateVersion });
@@ -537,7 +563,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
    * citations so the extinction key is canonical.
    */
   const stageProposal: DreamingLocalStore['stageProposal'] = async (proposal) => {
-    await bound.transact({}, async (tx) => {
+    await transactWithRetry(async (tx) => {
       const record = await recordWriteIn(tx, 'dreaming-proposal', proposal.proposalId,
         { ...proposal, sortedCitationDigests: [...proposal.sortedCitationDigests].sort() });
       const unit = emptyUnit({ records: [record] });
