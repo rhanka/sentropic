@@ -16,7 +16,8 @@ import { describe, expect, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
 import type { AtomicUnit } from '../../src/storage/atomic.js';
 import type { ScopeGrant } from '../../src/storage/root-facade.js';
-import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../../src/storage/errors.js';
+import { StorageCasConflictError, StorageDeniedError, StorageInvalidCommandError,
+  StorageUnavailableError } from '../../src/storage/errors.js';
 import {
   MEMORY_AGGREGATE_KINDS, MEMORY_DREAMING_AGGREGATE_KINDS, MEMORY_DREAMING_KEY_FAMILIES,
   MEMORY_DREAMING_KEY_FORMATS, MEMORY_DREAMING_QUERY_NAMES, MEMORY_DREAMING_RECORD_KINDS,
@@ -734,10 +735,35 @@ describe('dreaming local store on SqliteKernel', () => {
         .rejects.toMatchObject({ name: 'StorageDeniedError' });
       await expect(store.runPass(passTuple, { plane: 'remote' } as unknown as typeof admission, adapter()))
         .rejects.toMatchObject({ name: 'StorageDeniedError' });
-      // Rejected passes have zero synthesis calls and zero persisted effects.
+      // Rejected passes have zero synthesis calls and zero persisted effects:
+      // no receipt for any rejected tuple, no reservation entry, no watermark.
       expect(calls).toBe(0);
       expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
+      expect(await store.readWatermark(scope, 'nightly')).toBeNull();
+      const raw = kernel.bindNew(grant({ token: 'token-zero' })) as unknown as {
+        indexGet(key: string): Promise<unknown> };
+      expect(await raw.indexGet(`idem:dream-reserve:v1:${PASS_KEY_VECTOR.slice('idem:dream:v1:'.length)}`))
+        .toBeNull();
+      for (const rejected of [{ ...passTuple, tenantId: 'tenant-other' }, { ...passTuple, triggerKind: 'bogus' },
+        { ...passTuple, policyDigest: 'nope' }, { ...passTuple, fromJournalCursor: '9' }]) {
+        expect(await store.findPassReceipt(dreamingPassIdempotencyKey(rejected))).toBeNull();
+      }
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('retries a conflicted dreaming transaction at most five times', async () => {
+    let attempts = 0;
+    const conflicted = {
+      // Every attempt conflicts: the store must stop at the budget it names.
+      transact: async () => { attempts += 1; throw new StorageCasConflictError('captured root moved'); },
+      readAggregate: async () => null, readRecord: async () => null, indexGet: async () => null,
+    };
+    const store = createDreamingLocalStore({
+      kernel: { bindNew: () => conflicted } as unknown as SqliteKernel, grant: grant() });
+    await expect(store.writeShadowGateState(scope, { lineage: 'h2a', targetDomain: 'memory',
+      cohortKey: 'cohort-1', gateState: 'threshold_met_eligible' }))
+      .rejects.toBeInstanceOf(StorageCasConflictError);
+    expect(attempts).toBe(5);
   });
 
   it('refuses an admission clock or lease the reservation cannot persist', async () => {
@@ -966,56 +992,60 @@ describe('dreaming local store on SqliteKernel', () => {
     }
   });
 
-  it('answers a multi-record list from one snapshot read', async () => {
+  it('answers a multi-record list from one transaction snapshot', async () => {
     const calls: { keys: readonly string[]; limits: Record<string, unknown> }[] = [];
-    const row = (key: string): Record<string, unknown> => ({ bytes: { format: 'utf8',
-      data: JSON.stringify({ boost_row_id: key }) }, contentHash: DIGEST, key });
-    const snapshotRuntime = {
-      // #11: a list must not open a write transaction and must not read key
-      // by key, where an insertion could land between two rows.
-      transact: async () => { throw new Error('list opened a write transaction'); },
+    const row = (key: string): Record<string, unknown> => ({ key, contentHash: DIGEST,
+      bytes: { format: 'utf8', data: JSON.stringify({ boost_row_id: key }) } });
+    // The production runtime exposes its bounded batch read on the transaction
+    // and not on the handle, so a list read must run inside exactly one
+    // transaction: reading key by key can observe two visibility roots (N9).
+    const runtime = {
+      readRecord: async () => { throw new Error('list read key by key outside a snapshot'); },
       readAggregate: async () => null, indexGet: async () => null,
-      readRecord: async () => { throw new Error('list read key by key'); },
-      readRecords: async (keys: readonly string[], limits: Record<string, unknown>) => {
-        calls.push({ keys, limits });
-        return keys.map(row);
-      },
+      transact: async (_options: Record<string, unknown>,
+        operation: (tx: unknown) => Promise<unknown>): Promise<{ value: unknown }> => ({
+        value: await operation({
+          apply: async () => { throw new Error('list committed a unit'); },
+          readRecords: async (keys: readonly string[], limits: Record<string, unknown>) => {
+            calls.push({ keys, limits });
+            return keys.map(row);
+          },
+        }),
+      }),
     };
-    const perKeyRuntime = { ...snapshotRuntime, readRecords: undefined,
-      readRecord: async (key: string) => row(key) };
-    const storeOn = (runtime: unknown): ReturnType<typeof createDreamingLocalStore> => createDreamingLocalStore({
+    const store = createDreamingLocalStore({
       kernel: { bindNew: () => runtime } as unknown as SqliteKernel, grant: grant() });
-    const snapshot = await storeOn(snapshotRuntime).listRecallBoosts(['b1', 'b2']);
+    const listed = await store.listRecallBoosts(['b1', 'b2']);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.keys).toEqual([JSON.stringify(['dreaming-recall-boost-v1', 'b1']),
       JSON.stringify(['dreaming-recall-boost-v1', 'b2'])]);
     expect(calls[0]!.limits).toMatchObject({ maxRecords: expect.any(Number), maxEncodedBytes: expect.any(Number) });
-    expect(snapshot.map((entry) => entry['boost_row_id'])).toEqual([
+    expect(listed.map((entry) => entry['boost_row_id'])).toEqual([
       JSON.stringify(['dreaming-recall-boost-v1', 'b1']), JSON.stringify(['dreaming-recall-boost-v1', 'b2'])]);
-    // A runtime without the snapshot read still answers, in declared order.
-    expect((await storeOn(perKeyRuntime).listRecallBoosts(['b1'])).map((entry) => entry['boost_row_id']))
-      .toEqual([JSON.stringify(['dreaming-recall-boost-v1', 'b1'])]);
-    expect(await storeOn(perKeyRuntime).listRecallBoosts([])).toEqual([]);
-    // A non-callable snapshot reader is refused at bind, never ignored.
-    expect(() => storeOn({ ...perKeyRuntime, readRecords: 'nope' })).toThrow(/snapshot reader/);
+    // An empty list reads nothing at all.
+    expect(await store.listRecallBoosts([])).toEqual([]);
+    expect(calls).toHaveLength(1);
   });
 
-  it('bounds a per-key fallback list by the encoded byte limit', async () => {
-    // N9: the snapshot branch hands the installed limits to the runtime, so the
-    // per-key fallback must enforce the same ceiling itself instead of reading
-    // an unbounded list the memory policy never admitted.
-    const row = (key: string, padding: number): Record<string, unknown> => ({ key,
-      bytes: { format: 'utf8', data: JSON.stringify({ boost_row_id: key, padding: 'x'.repeat(padding) }) },
-      contentHash: DIGEST });
-    const fallback = { transact: async () => { throw new Error('list opened a write transaction'); },
-      readAggregate: async () => null, indexGet: async () => null,
-      readRecord: async (key: string) => row(key, MEMORY_STORAGE_LIMITS.maxEncodedBytes) };
-    const storeOn = (runtime: unknown): ReturnType<typeof createDreamingLocalStore> => createDreamingLocalStore({
-      kernel: { bindNew: () => runtime } as unknown as SqliteKernel, grant: grant() });
-    await expect(storeOn(fallback).listRecallBoosts(['b1'])).rejects.toBeInstanceOf(StorageInvalidCommandError);
-    // One row inside the ceiling still answers.
-    expect((await storeOn({ ...fallback, readRecord: async (key: string) => row(key, 16) }).listRecallBoosts(['b1']))
-      .map((entry) => entry['boost_row_id'])).toEqual([JSON.stringify(['dreaming-recall-boost-v1', 'b1'])]);
+  it('refuses a list that exceeds the combined encoded byte budget', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant() });
+      // Three rows inside the per-record ceiling, together over the list
+      // ceiling the installed memory policy pins: the bounded read refuses
+      // fail-closed instead of returning a partial list the policy never
+      // admitted (N9). Each row stays under the 512 KiB unit ceiling.
+      const padding = 'x'.repeat(409_600);
+      for (const id of ['big-1', 'big-2', 'big-3']) {
+        await store.putDreamingRecord('dreaming-recall-boost', id, boostRow(id, { padding }));
+      }
+      await expect(store.listRecallBoosts(['big-1', 'big-2', 'big-3']))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      // Each row alone still answers: the ceiling bounds the page, not a row.
+      expect((await store.listRecallBoosts(['big-1'])).map((entry) => entry['boost_row_id']))
+        .toEqual(['big-1']);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('derives the frozen outbox segment key', () => {
