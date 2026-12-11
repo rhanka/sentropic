@@ -201,7 +201,8 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(() => link.beginGeneration(Number.NaN)).toThrow(RangeError);
     expect(() => link.beginGeneration(Number.MAX_SAFE_INTEGER + 2)).toThrow(RangeError);
     expect(link.generation()).toBe(2);
-    expect(link.phase()).toBe('INITIAL_SYNC');
+    // §2.2: hello authenticates the fresh transport; only ready starts the sync.
+    expect(link.phase()).toBe('HANDSHAKING');
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 0, 'app-to-node': 1 });
   });
 
@@ -210,7 +211,8 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     activate(link);
     const held = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     const delayed = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' });
-    expect(held.next()).toBe(0);
+    // Activation itself emitted state.applied on s=0 of this direction.
+    expect(held.next()).toBe(1);
     expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     const retainedBinding = link.binding('s-1');
     if (retainedBinding === null) throw new Error('expected a binding');
