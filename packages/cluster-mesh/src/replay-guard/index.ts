@@ -27,7 +27,14 @@ export {
   replayExpiresAtMs,
   type ReplayFreshness,
 } from './freshness.js';
-export { REPLAY_LEDGER_DDL, REPLAY_LEDGER_TABLE, REPLAY_SCHEMA_VERSION } from './schema.js';
+export {
+  REPLAY_CLOCK_TABLE,
+  REPLAY_LEDGER_DDL,
+  REPLAY_LEDGER_TABLE,
+  REPLAY_META_TABLE,
+  REPLAY_POLICY_TABLE,
+  REPLAY_SCHEMA_VERSION,
+} from './schema.js';
 export {
   createPostgresReplayGuard,
   type PgReplayClient,

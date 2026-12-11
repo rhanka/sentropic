@@ -23,10 +23,11 @@ import { REPLAY_LEDGER_DDL, REPLAY_LEDGER_TABLE } from './schema.js';
 export interface PgReplayQueryResult {
   rows: Record<string, unknown>[];
   rowCount?: number | null;
+  command?: string;
 }
 export interface PgReplayClient {
   query(text: string, values?: readonly unknown[]): Promise<PgReplayQueryResult>;
-  release(): void;
+  release(error?: unknown): void;
 }
 export interface PgReplayPool {
   query(text: string, values?: readonly unknown[]): Promise<PgReplayQueryResult>;
@@ -35,8 +36,12 @@ export interface PgReplayPool {
 export interface PostgresReplayGuardOptions {
   readonly pool: PgReplayPool;
   readonly schema: string;
-  /** Authoritative-time provider; production default is the database clock. */
-  readonly dbNowMs?: () => number;
+  /**
+   * TEST SEAM ONLY: overrides the database clock for deterministic tests.
+   * Production construction must omit it; the database clock is then the
+   * only time source. Non-finite readings are refused as unavailable.
+   */
+  readonly testNowMs?: () => number;
 }
 
 const toPgPlaceholders = (sql: string): string => {
@@ -54,8 +59,15 @@ const clientSession = (client: PgReplayClient): ReplaySqlSession => ({
   },
 });
 const parseDbNow = (value: unknown): number => {
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === 'number') return value;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    if (!Number.isFinite(ms)) throw new ReplayGuardUnavailableError('database clock unreadable');
+    return ms;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new ReplayGuardUnavailableError('database clock unreadable');
+    return value;
+  }
   const ms = Date.parse(String(value));
   if (!Number.isFinite(ms)) throw new ReplayGuardUnavailableError('database clock unreadable');
   return ms;
@@ -86,7 +98,11 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     },
   };
   const dbNow = async (session: ReplaySqlSession): Promise<number> => {
-    if (options.dbNowMs) return options.dbNowMs();
+    if (options.testNowMs) {
+      const ms = options.testNowMs();
+      if (!Number.isFinite(ms)) throw new ReplayGuardUnavailableError('test clock reading is not finite');
+      return ms;
+    }
     const rows = await session.all('SELECT clock_timestamp() AS now');
     return parseDbNow(rows[0]?.now);
   };
