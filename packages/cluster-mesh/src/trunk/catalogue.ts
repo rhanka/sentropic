@@ -248,8 +248,8 @@ export interface TrunkCatalogueStagingOptions {
   sSequencer: TrunkLinkSequencer;
   /** §7.2: changes in the omission count are audited (and exposed on the slice). */
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
-  /** The authenticated attachment this staging instance serves. */
-  attachment?: TrunkAttachmentScope;
+  /** The authenticated attachment this staging instance serves (§7.2). */
+  attachment: TrunkAttachmentScope;
 }
 
 export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
@@ -279,12 +279,14 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   if (!options?.sSequencer) {
     throw new TypeError('trunk catalogue staging requires the receiver sSequencer (§7.1)');
   }
+  if (!options?.attachment) {
+    throw new TypeError('trunk catalogue staging requires the authenticated attachment (§7.2)');
+  }
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
-  const keyOf = (nodeId: string): string =>
-    options.attachment ? trunkAttachmentKey(options.attachment, nodeId) : nodeId;
+  const keyOf = (nodeId: string): string => trunkAttachmentKey(options.attachment, nodeId);
 
   // §7.2: catSeq starts at 1 and advances by exactly 1 per catalogue record.
   const catSeqContinues = (catSeq: number): boolean =>
@@ -398,7 +400,6 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     slice: (nodeId: string) => slices.get(keyOf(nodeId)) ?? null,
     sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null {
       const bound = options.attachment;
-      if (!bound) return null;
       if (scope.meshId !== bound.meshId || scope.tenantId !== bound.tenantId || scope.enrolmentRef !== bound.enrolmentRef) {
         return null;
       }

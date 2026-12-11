@@ -110,4 +110,14 @@ describe('RM-C Suite 5 attachment isolation', () => {
     expect((pulledA?.record.upserts as { workStatus: string }[])[0]?.workStatus).toBe('running');
     expect((pulledB?.record.upserts as { workStatus: string }[])[0]?.workStatus).toBe('idle');
   });
+
+  it('requires the authenticated attachment: no staging or lane keys by nodeId alone', () => {
+    expect(() => createTrunkCatalogueStagingRaw({
+      sSequencer: createTrunkLinkSequencer(1),
+    } as never)).toThrow(TypeError);
+    expect(() => createTrunkCreditLaneRaw({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
+      sSequencer: createTrunkLinkSequencer(1),
+    } as never)).toThrow(TypeError);
+  });
 });
