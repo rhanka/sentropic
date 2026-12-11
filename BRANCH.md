@@ -92,5 +92,5 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
   - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard ENV=test-replay-guard`
   - [ ] `make check-no-python ENV=test-replay-guard`
-  - [ ] Bumped `packages/cluster-mesh/package.json` to the next free minor above main and open PRs (0.32.0) with a CHANGELOG entry.
+  - [x] Bumped `packages/cluster-mesh/package.json` to the next free minor above main and open PRs (0.32.0) with a CHANGELOG entry.
   - [ ] Report written to `.tmp/cm-replay/RG-REPORT.md`; worktree clean; no push.
