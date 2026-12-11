@@ -175,8 +175,8 @@ export interface TrunkAuthorityStaging {
 }
 
 export interface TrunkAuthorityStagingOptions {
-  /** §7.2: when supplied, no instance acts until the gate opens at state.active. */
-  readonly activationGate?: TrunkActivationGate;
+  /** §7.2: mandatory — no instance acts until the gate opens at state.active. */
+  readonly activationGate: TrunkActivationGate;
 }
 
 interface PendingImage {
@@ -196,7 +196,10 @@ interface PendingImage {
 
 const partsFor = (count: number, perPart: number): number => Math.ceil(count / perPart);
 
-export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOptions = {}): TrunkAuthorityStaging {
+export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOptions): TrunkAuthorityStaging {
+  if (!options?.activationGate) {
+    throw new TypeError('trunk authority staging requires the trunk activation gate (§7.2)');
+  }
   let pending: PendingImage | null = null;
   let applied: TrunkAppliedAuthority | null = null;
   // Durable revision high-water mark: survives reset() so revision
@@ -334,7 +337,7 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
     instanceActAllowed(instanceId: string): boolean {
       // A stale or incomplete image grants no authority, and an applied
       // image grants none either until state.active opens the gate (§7.2).
-      if (options.activationGate && !options.activationGate.assertOpen().ok) return false;
+      if (!options.activationGate.assertOpen().ok) return false;
       return applied !== null && !applied.revocations.some((entry) => entry.instanceId === instanceId);
     },
     reset(): void {
@@ -342,7 +345,7 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
       // scope restarts at 1; the revision floor persists (§7.5).
       pending = null;
       applied = null;
-      options.activationGate?.reset();
+      options.activationGate.reset();
     },
   };
 }
