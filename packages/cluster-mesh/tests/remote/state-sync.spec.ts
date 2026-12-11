@@ -798,8 +798,13 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(gate.isOpen()).toBe(true);
     expect(staging.instanceActAllowed('inst-9999')).toBe(true);
     expect(staging.instanceActAllowed('inst-0000')).toBe(false);
+    // §7.5/I8: discarding the staging is receiver-local. It never re-closes
+    // the link-wide predicate, which the link owner alone transitions, so the
+    // gate stays open while the staging itself grants no authority.
     staging.reset();
-    expect(gate.isOpen()).toBe(false);
+    expect(gate.isOpen()).toBe(true);
+    expect(gate.assertOpen()).toEqual({ ok: true });
+    expect(staging.instanceActAllowed('inst-9999')).toBe(false);
   });
 
   it('allocates s link-wide from one sequencer across ready, image and state records', () => {
