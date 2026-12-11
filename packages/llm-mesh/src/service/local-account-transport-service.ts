@@ -47,6 +47,9 @@ import type {
   PreparedRouteAttempt, RouteFailureClassification,
 } from '../routing-contracts.js';
 import {
+  AccountRecoveryError, type AccountRecoveryFailureKind,
+} from '../route-account-failure.js';
+import {
   sanitizeCustodianRefreshPolicy,
   shouldRefreshProactively,
   type CustodianAccountReport,
@@ -1133,6 +1136,23 @@ export class LocalAccountTransportService {
   // ── Runtime (called via facade by h2a gateway) ─────────────────────────
   async acquire(input: AccountTransportAcquireInput): Promise<AccountTransportAcquisition> {
     await this.restorePersistedAccounts();
+    // A pinned account held under another owner scope is a hard safety
+    // refusal with its own typed code, never a generic absence that a
+    // caller could mistake for a stale candidate (design §4.2).
+    if (input.accountId) {
+      const pinned = this.accountsMap.get(input.accountId);
+      // Fail closed: a pinned acquire must present an owner scope, the
+      // pinned account must carry one, and they must be equal. Two
+      // absent scopes (omitted caller scope, legacy account) never
+      // count as a match.
+      if (pinned && (!input.ownerScopeRef || !pinned.ownerScopeRef
+        || pinned.ownerScopeRef !== input.ownerScopeRef)) {
+        throw new AccountTransportAcquireError(
+          `Account ${input.accountId} belongs to another owner scope`,
+          'scope-mismatch',
+        );
+      }
+    }
     // Attempt coordinator acquisition
     let acquisition: AccountTransportAcquisition;
     try {
@@ -1152,7 +1172,7 @@ export class LocalAccountTransportService {
       await acquisition.release?.();
       throw new AccountTransportAcquireError(
         `Account ${acquiredAccountId} has been removed`,
-        'no_active_account',
+        'account-removed',
       );
     }
 
@@ -1184,6 +1204,7 @@ export class LocalAccountTransportService {
             ...(deviceGrant ? { museDeviceAccessToken: deviceGrant } : {}),
           });
 
+          acquisition.authRefreshedDuringAcquire = true;
           // Update material with refreshed token
           acquisition.material.accessToken = refreshed.accessToken;
           if (refreshed.refreshToken) {
@@ -1232,7 +1253,127 @@ export class LocalAccountTransportService {
         return this.routeAttempt(runtime, acquisition, input.target,
           `attempt_${this.routeAttemptSequence.toString(36)}`);
       },
+      recoverSameAccountAttempt: async (input) => this.recoverRouteAttempt(runtime, input),
     };
+  }
+
+  /**
+   * Same-account recovery for the priority executor (design §5): refresh
+   * the account's own grant through the existing single-flight/CAS refresh
+   * machinery, then reacquire a fresh attempt pinned to the same account.
+   * Never bypasses removal barriers, owner scope or status checks; Muse
+   * CLI-imported and externally custodied seats are unsupported because
+   * their refresh does not come from an independent per-account grant.
+   */
+  private async recoverRouteAttempt(
+    runtime: Pick<LlmMesh, 'generate' | 'stream'>,
+    input: {
+      readonly subject: import('../routing-contracts.js').VerifiedRoutingSubject;
+      readonly accountRef: string;
+      readonly target: PlannedRouteTarget;
+      readonly requestId: string;
+      readonly attemptIndex: number;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<PreparedRouteAttempt> {
+    const { subject, accountRef, target } = input;
+    function fail(kind: AccountRecoveryFailureKind, message: string): never {
+      throw new AccountRecoveryError(kind, message);
+    }
+    if (input.signal?.aborted) fail('transient', 'Account recovery cancelled');
+    await this.restorePersistedAccounts();
+    if (await this.isAccountRemoved(accountRef).catch(() => false)) {
+      fail('removed', `Account ${accountRef} has been removed`);
+    }
+    const account = this.accountsMap.get(accountRef);
+    if (!account) fail('removed', `Account ${accountRef} has been removed`);
+    if (account.ownerScopeRef !== subject.ownerScopeRef) {
+      fail('terminal', 'Account belongs to another owner scope');
+    }
+    if (account.status === 'reauth_required' || account.status === 'disabled') {
+      fail('definitive', 'Account requires reauthentication');
+    }
+    if (isExternalSeatAccount(account)) {
+      fail('unsupported', 'Externally custodied seats cannot refresh here');
+    }
+    const isMuseSeat = account.transportProviderId === 'muse'
+      || account.transportProviderId === 'muse-code'
+      || target.transportProviderId === 'muse-code';
+    if (isMuseSeat && !isDeviceFlowSeatAccount(account)) {
+      fail('unsupported', 'CLI-imported Muse seats cannot refresh from a shared CLI store');
+    }
+    try {
+      const version = this.credentialVersions.get(accountRef) ?? 'v1.0.0';
+      const deviceGrant = this.museDeviceGrants.get(accountRef);
+      await this.refreshToken({
+        accountId: accountRef,
+        refreshToken: account.refreshToken ?? undefined,
+        credentialVersion: version,
+        ...(deviceGrant ? { museDeviceAccessToken: deviceGrant } : {}),
+      });
+    } catch (error) {
+      if (error instanceof RefreshDeferredError) {
+        fail('transient', 'Token refresh deferred; retry later');
+      }
+      if (error instanceof AccountTransportAcquireError && error.code === 'account-removed') {
+        fail('removed', error.message);
+      }
+      fail('definitive', error instanceof Error ? error.message : 'Token refresh failed');
+    }
+    if (input.signal?.aborted) fail('transient', 'Account recovery cancelled');
+    const current = this.accountsMap.get(accountRef);
+    if (!current || current.ownerScopeRef !== subject.ownerScopeRef) {
+      fail('terminal', 'Recovered account identity or owner scope mismatch');
+    }
+    if (await this.isAccountRemoved(accountRef).catch(() => false)) {
+      fail('removed', `Account ${accountRef} has been removed`);
+    }
+    if (current.status === 'reauth_required' || current.status === 'disabled') {
+      fail('definitive', 'Account requires reauthentication after refresh');
+    }
+    let acquisition: AccountTransportAcquisition;
+    try {
+      acquisition = await this.acquire({
+        accountId: accountRef,
+        ownerScopeRef: subject.ownerScopeRef,
+        targetProviderId: target.providerId,
+        transportProviderId: target.transportProviderId,
+        modelId: target.modelId,
+        userId: subject.principalRef,
+        requestId: `${input.requestId}:${input.attemptIndex}:recovery`,
+      });
+    } catch (error) {
+      if (error instanceof RefreshDeferredError) {
+        fail('transient', 'Token refresh deferred; retry later');
+      }
+      if (error instanceof AccountTransportAcquireError && error.code === 'account-removed') {
+        fail('removed', error.message);
+      }
+      fail('definitive', error instanceof Error ? error.message : 'Account reacquisition failed');
+    }
+    if (acquisition.lease.accountId !== accountRef) {
+      await acquisition.release?.().catch(() => {});
+      fail('terminal', 'Recovered acquisition identity differs from the plan pin');
+    }
+    // Snapshot the revision only now, after reacquisition: acquire may
+    // itself legitimately apply a shared in-flight refresh (or refresh
+    // a short-lived recovery token again), and the replay attestation
+    // must bind to the credential actually acquired, not to a
+    // pre-acquire snapshot that would misclassify that legitimate
+    // refresh as a supersession (design §5). Supersession after this
+    // point still fails closed at the planner's fresh-listing compare.
+    const afterAcquire = this.accountsMap.get(accountRef);
+    if (!afterAcquire || afterAcquire.ownerScopeRef !== subject.ownerScopeRef) {
+      await acquisition.release?.().catch(() => {});
+      fail('terminal', 'Recovered account identity or owner scope mismatch');
+    }
+    const refreshedRevision = this.accountRevision(afterAcquire);
+    this.routeAttemptSequence += 1;
+    return this.routeAttempt(
+      runtime, acquisition, target,
+      `attempt_${this.routeAttemptSequence.toString(36)}`,
+      { authRefreshConsumed: true, attestedRevision: refreshedRevision },
+    );
   }
 
   private async listRouteDiagnostics(
@@ -1428,6 +1569,7 @@ export class LocalAccountTransportService {
       transportProviderId: account.transportProviderId,
       supportedModelIds: supportedModelIdsForAccount(account),
       enrollmentCompletedAt: account.enrollmentCompletedAt ?? '1970-01-01T00:00:00.000Z',
+      ...(account.priority !== undefined ? { priority: account.priority } : {}),
       readiness: this.requiresReauth(account)
         ? 'reauth-required'
         : account.status === 'active' || account.status === undefined
@@ -1435,11 +1577,16 @@ export class LocalAccountTransportService {
           : account.status === 'reauth_required'
             ? 'reauth-required'
             : account.status,
-      revision: [
-        this.credentialVersions.get(account.accountId) ?? 'v1.0.0',
-        account.expiresAt ?? '', account.status ?? 'active', account.enrollmentCompletedAt ?? '',
-      ].join(':'),
+      revision: this.accountRevision(account),
       }));
+  }
+
+  /** Single source for the eligibility revision string (design §5). */
+  private accountRevision(account: AccountTransportAccount): string {
+    return [
+      this.credentialVersions.get(account.accountId) ?? 'v1.0.0',
+      account.expiresAt ?? '', account.status ?? 'active', account.enrollmentCompletedAt ?? '',
+    ].join(':');
   }
 
   private routeAttempt(
@@ -1447,6 +1594,10 @@ export class LocalAccountTransportService {
     acquisition: AccountTransportAcquisition,
     target: PlannedRouteTarget,
     attemptRef: string,
+    options?: {
+      readonly authRefreshConsumed?: boolean;
+      readonly attestedRevision?: string;
+    },
   ): PreparedRouteAttempt {
     const routeRequest = <T extends Parameters<LlmMesh['generate']>[0]>(request: T): T => ({
       ...request,
@@ -1471,8 +1622,15 @@ export class LocalAccountTransportService {
       const account = this.accountsMap.get(acquisition.lease.accountId);
       if (account) await this.persistAccountState(account);
     };
+    const attested = this.accountsMap.get(acquisition.lease.accountId);
+    const attestedRevision = options?.attestedRevision
+      ?? (attested ? this.accountRevision(attested) : undefined);
     return {
       attemptRef,
+      accountRef: acquisition.lease.accountId,
+      ...(attestedRevision !== undefined ? { revision: attestedRevision } : {}),
+      ...(options?.authRefreshConsumed || acquisition.authRefreshedDuringAcquire
+        ? { authRefreshConsumed: true as const } : {}),
       generate: (request) => runtime.generate(routeRequest(request)),
       stream: (request) => runtime.stream(routeRequest(request)),
       recordOutcome: record,
@@ -1491,6 +1649,37 @@ export class LocalAccountTransportService {
         if (terminal) return;
         terminal = true;
         await this.release(acquisition);
+      },
+      releaseForRecovery: async () => {
+        if (terminal) return { recordOutcome: async () => {}, discard: async () => {} };
+        terminal = true;
+        const deferred = await acquisition.releaseWithDeferredOutcome?.();
+        if (!deferred) await this.release(acquisition);
+        let settled = false;
+        return {
+          recordOutcome: async (classification) => {
+            if (settled) return;
+            settled = true;
+            if (deferred) {
+              await deferred.recordOutcome({
+                status: classification.reason === 'auth-failed' ? 'auth_failed'
+                  : classification.reason === 'rate-limited' ? 'rate_limited' : 'failed',
+                ...(classification.retryAfterMs !== undefined
+                  ? { retryAfterMs: classification.retryAfterMs }
+                  : {}),
+              });
+              const account = this.accountsMap.get(acquisition.lease.accountId);
+              if (account) await this.persistAccountState(account);
+            } else if (classification.reason === 'auth-failed') {
+              await this.markReauthRequired(acquisition.lease.accountId).catch(() => {});
+            }
+          },
+          discard: async () => {
+            if (settled) return;
+            settled = true;
+            await deferred?.discard();
+          },
+        };
       },
     };
   }
@@ -1613,7 +1802,7 @@ export class LocalAccountTransportService {
         }
         if ((account && !this.accountsMap.has(input.accountId))
           || await this.isAccountRemoved(input.accountId).catch(() => false)) {
-          throw new AccountTransportAcquireError(`Account ${input.accountId} has been removed`, 'no_active_account');
+          throw new AccountTransportAcquireError(`Account ${input.accountId} has been removed`, 'account-removed');
         }
         const failure: RefreshFailureKind = error instanceof ClaudeRefreshPreparationError
           ? 'retry'

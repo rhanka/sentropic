@@ -26,6 +26,11 @@ export interface EligibleAccountDescriptor {
   readonly readiness: 'ready' | 'cooldown' | 'reauth-required' | 'disabled';
   readonly revision: string;
   /**
+   * Persisted account priority (higher wins) under priority failover.
+   * Absent means 0. Only finite safe integers are valid in that mode.
+   */
+  readonly priority?: number;
+  /**
    * Trusted runtime execution-feature declaration for this account (spec
    * §16.3): only controls the serving adapter actually forwards. Absent
    * means the mesh-known transport table applies; unknown support is not
@@ -161,6 +166,8 @@ export interface RoutePlan {
   readonly policy: RoutePolicy;
   readonly councilRevision: string;
   readonly diagnostics: readonly RouteDiagnostic[];
+  /** Present only on an active priority-failover plan (see route-planner). */
+  readonly accountFailover?: 'priority';
 }
 
 export interface RouteModelInventoryEntry {
@@ -177,6 +184,7 @@ export type RouteOutcomeReason =
   | 'reauth-required'
   | 'unsupported-model'
   | 'invalid-request'
+  | 'permission-denied'
   | 'cancelled';
 
 export interface RouteFailureClassification {
@@ -204,8 +212,40 @@ export interface RouteAttemptUsage extends NativeUsagePricing {
   readonly estimated: boolean;
 }
 
+/**
+ * One-shot deferred outcome recorder returned by
+ * `PreparedRouteAttempt.releaseForRecovery`. Exactly one of
+ * `recordOutcome` or `discard` settles it; later calls are no-ops.
+ */
+export interface DeferredRouteAttemptOutcome {
+  recordOutcome(
+    classification: RouteFailureClassification, usage?: RouteAttemptUsage,
+  ): Promise<void>;
+  discard(): Promise<void>;
+}
+
 export interface PreparedRouteAttempt {
   readonly attemptRef: string;
+  /**
+   * Account this attempt was actually acquired for, when the directory can
+   * attest it. The priority executor verifies it against the plan pin
+   * before dispatch; absent keeps legacy directories compatible.
+   */
+  readonly accountRef?: string;
+  /**
+   * True when preparation already consumed this account's one refresh for
+   * the request (expiry refresh during acquisition), so a serving auth
+   * failure must not refresh again.
+   */
+  readonly authRefreshConsumed?: boolean;
+  /**
+   * Credential revision the directory attests for this acquisition, in
+   * the same form as `EligibleAccountDescriptor.revision`. Recovery
+   * reacquisition requires this attestation and compares it against a
+   * fresh eligibility listing: an unattested or superseded credential
+   * is never replayed on (design §5 invariant 2).
+   */
+  readonly revision?: string;
   readonly nativeMessages?: PreparedNativeMessages;
   generate(request: GenerateRequest): Promise<GenerateResponse>;
   stream(request: StreamRequest): Promise<StreamResult>;
@@ -213,6 +253,16 @@ export interface PreparedRouteAttempt {
   markCommitted(): Promise<void>;
   complete(usage?: RouteAttemptUsage): Promise<void>;
   releaseCancelled(): Promise<void>;
+  /**
+   * Optional deferred finalization for same-account recovery (design
+   * §5): release the live acquisition now, so a directory enforcing one
+   * live acquisition per account can reacquire the same account, while
+   * keeping a one-shot recorder for the deferred auth outcome. The
+   * attempt is terminal afterwards; settle the recorder exactly once.
+   * Directories that enforce one live acquisition per account must
+   * implement this hook for priority recovery to replay.
+   */
+  releaseForRecovery?(): Promise<DeferredRouteAttemptOutcome>;
 }
 
 export interface AccountDirectoryPort {
@@ -229,6 +279,62 @@ export interface AccountDirectoryPort {
     readonly requestId: string;
     readonly attemptIndex: number;
   }): Promise<PreparedRouteAttempt>;
+  /**
+   * Optional same-account recovery for the priority executor: refresh the
+   * account's own grant through existing machinery, reacquire a fresh
+   * attempt pinned to the same account, and return it. Implementations
+   * throw `AccountRecoveryError` kinds for removed/unsupported/transient/
+   * definitive outcomes; secrets never cross this port.
+   */
+  recoverSameAccountAttempt?(input: {
+    readonly subject: VerifiedRoutingSubject;
+    readonly accountRef: string;
+    readonly target: PlannedRouteTarget;
+    readonly requestId: string;
+    readonly attemptIndex: number;
+    readonly signal?: AbortSignal;
+  }): Promise<PreparedRouteAttempt>;
+}
+
+/** Emitted once per logical request by the account that served it. */
+export interface AccountServedEvent {
+  readonly type: 'account-served';
+  readonly accountId: string;
+}
+
+export type PriorityAccountExecutionResult<T> =
+  | { readonly kind: 'legacy' }
+  | { readonly kind: 'served'; readonly value: T; readonly accountId: string }
+  | {
+    readonly kind: 'accounts-exhausted';
+    readonly classification: RouteFailureClassification;
+    readonly error: unknown;
+  }
+  | {
+    readonly kind: 'provider-failure';
+    readonly classification: RouteFailureClassification;
+    readonly error: unknown;
+  }
+  | {
+    readonly kind: 'terminal';
+    readonly classification: RouteFailureClassification;
+    readonly error: unknown;
+  };
+
+export interface PriorityAccountExecutionOptions<T> {
+  /**
+   * Consumer dispatch for one prepared attempt. It must not retry or
+   * finalize the attempt itself; the executor owns finalization.
+   */
+  readonly dispatch: (
+    attempt: PreparedRouteAttempt,
+    controls: {
+      readonly markCommitted: () => Promise<void>;
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<T>;
+  readonly signal?: AbortSignal;
+  readonly onAccountServed?: (event: AccountServedEvent) => void | Promise<void>;
 }
 
 export interface Clock {
@@ -280,6 +386,18 @@ export interface RoutePlanner {
     requestId: string,
     attemptIndex: number,
   ): Promise<PreparedRouteAttempt>;
+  /**
+   * Mesh-owned sequential execution of an active priority plan (design
+   * §4.1). Optional so hand-rolled planners stay compatible; when the plan
+   * carries no priority marker the result is `legacy` and nothing was
+   * dispatched.
+   */
+  executePriorityAccountPlan?<T>(
+    subject: VerifiedRoutingSubject,
+    planRef: string,
+    requestId: string,
+    options: PriorityAccountExecutionOptions<T>,
+  ): Promise<PriorityAccountExecutionResult<T>>;
   describeAffinity(
     subject: VerifiedRoutingSubject, affinityKey: string, workspaceId?: string,
   ): AffinityDescription | null;
