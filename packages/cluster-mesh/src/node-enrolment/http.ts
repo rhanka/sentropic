@@ -6,12 +6,20 @@
 // the app root as the single enabled `/apps` namespace module at `/`.
 import { Hono } from 'hono';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
-import type { CeremonyOpenInput, EnrolmentAuthority } from './authority.js';
+import {
+  ownerHumanSessionRefusal,
+  type CeremonyOpenInput,
+  type EnrolmentAuthority,
+  type EnrolmentPrincipalKind,
+} from './authority.js';
 
 export interface EnrolmentSiteSession {
   readonly userId: string;
   readonly siteSessionId: string;
   readonly via: string;
+  readonly principalKind?: EnrolmentPrincipalKind;
+  readonly interactive?: boolean;
+  readonly authMethod?: 'passkey' | 'password' | 'token' | 'other';
 }
 
 export interface EnrolmentHttpOptions {
@@ -48,7 +56,7 @@ const statusForCode = (code: string): number => {
   if (code === 'ceremony_busy' || code === 'refresh-rate-limited' || code === 'refresh-busy' || code === 'node-quota-exceeded') return 429;
   if (code === 'ceremony-expired') return 410;
   if (code.endsWith('-not-found') || code === 'unknown-enrolment' || code === 'tenant-not-found') return 404;
-  if (code === 'step-up-target-mismatch') return 403;
+  if (code === 'step-up-target-mismatch' || code.startsWith('owner-')) return 403;
   if (code.includes('bad-signature') || code === 'refresh-nonce-invalid' || code.startsWith('step-up-')) return 401;
   if (code.startsWith('enrolment-') || code.includes('refused') || code.includes('mismatch') || code === 'binding-mismatch') return 403;
   return 400;
@@ -155,12 +163,19 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (session.via !== 'site-login') {
       return { ok: false, status: 401, code: 'legacy-session-refused' };
     }
+    const refused = ownerHumanSessionRefusal(session);
+    if (refused) {
+      return { ok: false, status: 403, code: refused };
+    }
     return { ok: true, session };
   };
 
   const sessionContext = (session: EnrolmentSiteSession) => ({
     userId: session.userId,
     siteSessionId: session.siteSessionId,
+    principalKind: session.principalKind,
+    interactive: session.interactive,
+    authMethod: session.authMethod,
   });
 
   const stringField = (body: JsonRecord, field: string): string => {
@@ -235,7 +250,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     const result = await authority.ceremonyApprovalView({
       ceremonyRef: stringField(read.body, 'ceremonyRef'),
       code: stringField(read.body, 'code'),
-      sessionUserId: session.session.userId,
+      session: sessionContext(session.session),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
@@ -382,12 +397,14 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (instanceId !== undefined) {
       const result = await authority.revokeInstance({
         enrolmentRef, instanceId, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
+        actorSession: sessionContext(session.session),
       });
       if (!result.ok) return jsonError(statusForCode(result.code), result.code);
       return c.json(result.value, 200);
     }
     const result = await authority.revokeRecord({
       enrolmentRef, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
+      actorSession: sessionContext(session.session),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json({ revoked: true, enrolmentRef }, 200);

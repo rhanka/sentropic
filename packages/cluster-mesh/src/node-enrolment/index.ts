@@ -73,8 +73,10 @@ export {
 export {
   EnrolmentAuthority,
   USAGE_OWNER_CLIENT,
+  ownerHumanSessionRefusal,
   parseStepUpProof,
   type AuthorityResult,
+  type EnrolmentPrincipalKind,
   type AuthoritySyncImage,
   type CeremonyInstanceRequest,
   type CeremonyOpenInput,

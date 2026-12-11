@@ -651,7 +651,7 @@ describe('RM-E review fixes: tenant inventory and day-1 scope (MAJOR)', () => {
     const fixture = await makeAuthority();
     try {
       const view = (ref: string, code: string) => fixture.authority.ceremonyApprovalView({
-        ceremonyRef: ref, code, sessionUserId: USER_ID,
+        ceremonyRef: ref, code, session: SESSION,
       });
       const first = await openCeremony(fixture, { key: makeKey(), nodeId: 'node-w1' });
       for (let index = 0; index < 3; index += 1) {
