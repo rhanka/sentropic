@@ -62,7 +62,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
 
 - [ ] **Lot RG1 — Capability contract, schema and mesh assembly**
   - [x] RED: `tests/replay-guard/rg1-contract.spec.ts` (missing guard refuses startup or protected access; duplicate consumption refused; namespace isolation across tenant, mesh, domain and principal).
-  - [ ] GREEN: `src/replay-guard/` contract, `cm_replay_ledger` schema and PostgreSQL assembly; unregistered domain fails closed.
+  - [x] GREEN: `src/replay-guard/` contract, `cm_replay_ledger` schema and PostgreSQL assembly; unregistered domain fails closed.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
     - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg1-contract.spec.ts ENV=test-replay-guard`
