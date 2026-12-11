@@ -49,6 +49,16 @@ export class DreamingRefusal extends Error {
 /** Seam port: model synthesis availability (llm-mesh; absent = D17 degraded). */
 export interface DreamingLlmPortV1 { readonly modelSynthesisAvailable: boolean }
 /**
+ * One frozen publication request handed to the outbox port: the batch the
+ * operation publishes, carried as canonical JCS bytes so a reader can
+ * reconstruct it, plus the identity the frozen segment key addresses.
+ */
+export interface DreamingOutboxBatchV1 {
+  readonly throughCursor: string;
+  readonly batchDigest: string;
+  readonly canonicalBatchBytes: string;
+}
+/**
  * Seam port: durable scope-outbox-v1 batch publication (6A-S0b). A port is
  * admitted only when it declares that profile: `segmentRecord` contributes
  * the batch record to the caller's own atomic unit, so the batch and the
@@ -58,7 +68,7 @@ export interface DreamingLlmPortV1 { readonly modelSynthesisAvailable: boolean }
 export interface DreamingScopeOutboxPortV1 {
   readonly profile: 'scope-outbox-v1';
   segmentKey(throughCursor: string, batchDigest: string): string;
-  segmentRecord(throughCursor: string, batchDigest: string): AtomicUnit['records'][number];
+  segmentRecord(batch: DreamingOutboxBatchV1): AtomicUnit['records'][number];
 }
 export interface DreamingExtinctionInputV1 {
   readonly targetDomain: string; readonly canonicalSubjectKey: string;
@@ -116,14 +126,30 @@ export interface DreamingPassAdmissionV1 {
   readonly lastActivityMs: number;
   readonly reservationLeaseMs?: number;
 }
+/** Frozen input of one execution stage: the canonical pass key and its tuple. */
+export interface DreamingExecutionInputV1 {
+  readonly passIdempotencyKey: string;
+  readonly tuple: DreamingPassTupleV1;
+}
+/**
+ * D23/D17 deterministic execution port: the pass runs its deterministic work
+ * through this typed seam and advances the cursor only to the point the port
+ * reports, so a pass never claims work it did not perform.
+ */
+export interface DreamingDeterministicPortV1 {
+  process(input: DreamingExecutionInputV1): Promise<{ readonly throughCursor: string }>;
+}
 /**
  * Model-synthesis adapter. `idempotentOnRecovery` is an adapter-level
- * capability: only an adapter that declares it may re-execute after an
- * interrupted reservation, because the previous external effect is unknown.
+ * capability and `idempotencyDomain` names the external effect domain it
+ * deduplicates in: only a replacement adapter that declares the capability
+ * *and* shares the interrupted adapter's domain may re-execute, because the
+ * previous external effect is otherwise unknown (B1/N1).
  */
 export interface DreamingSynthesisAdapterV1 {
   readonly idempotentOnRecovery: boolean;
-  synthesise(input: DreamingPassTupleV1): Promise<{ readonly batchDigest: string }>;
+  readonly idempotencyDomain: string;
+  synthesise(input: DreamingExecutionInputV1): Promise<{ readonly batchDigest: string }>;
 }
 export const DREAMING_LOCAL_QUIESCENCE_MS = 900_000 as const;
 /** Bounded optimistic-retry budget for one dreaming transaction. */
@@ -137,6 +163,13 @@ const PASS_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
 /** Reservation entries share one append-only digest: only the ownership
  * token changes, so a takeover replaces the entry instead of conflicting. */
 const RESERVATION_DIGEST = 'dreaming-pass-reservation-v1';
+/** Persisted reservation entry: token, expiry, effect domain and capability. */
+const RESERVATION_HASH_RE = /^held:v1:(sha256:[0-9a-f]{64}):([0-9]{1,15}):(sha256:[0-9a-f]{64}):([01])$/;
+/** The reservation entry persists a 15-digit millisecond expiry: a wider one
+ * could never be read back, so it is refused before the reservation exists. */
+const MAX_RESERVATION_EXPIRY_MS = 999_999_999_999_999;
+/** A stable external-effect domain name, never a free-form label. */
+const EFFECT_DOMAIN_RE = /^[a-z0-9][a-z0-9:._/-]{0,127}$/;
 const sha256Hex = (data: string): string => createHash('sha256').update(data, 'utf8').digest('hex');
 /** sha256_jcs extinction marker over the refused proposal tuple (spec 1.4). */
 export const dreamingExtinctionMarkerDigest = (input: DreamingExtinctionInputV1): string =>
@@ -151,21 +184,69 @@ export const dreamingOutboxSegmentKey = (throughCursor: string, batchDigest: str
   return JSON.stringify(['memory-outbox-v1', throughCursor, batchDigest]);
 };
 /**
- * The durable batch record for one frozen segment identity. Bytes derive from
- * the identity alone, so a redelivered (cursor, digest) segment is
- * byte-identical and the outbox reader can address it by its key.
+ * The durable batch record for one frozen segment identity (M2/N4). Bytes
+ * derive from the identity *and* from the published batch, so a redelivered
+ * (cursor, digest) segment is byte-identical and the outbox reader can
+ * reconstruct the batch it addresses instead of only its identity.
  */
-export const dreamingOutboxSegmentRecord = (throughCursor: string, batchDigest: string): AtomicUnit['records'][number] => {
-  const key = dreamingOutboxSegmentKey(throughCursor, batchDigest);
-  const data = canonicalizeMemoryJcs({ segment_key: key, through_cursor: throughCursor, batch_digest: batchDigest });
+export const dreamingOutboxSegmentRecord = (batch: DreamingOutboxBatchV1): AtomicUnit['records'][number] => {
+  const key = dreamingOutboxSegmentKey(batch.throughCursor, batch.batchDigest);
+  const data = canonicalizeMemoryJcs({ segment_key: key, through_cursor: batch.throughCursor,
+    batch_digest: batch.batchDigest, batch: JSON.parse(batch.canonicalBatchBytes) as unknown });
   return { key, bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) };
+};
+/** The canonical publication request for one (cursor, digest) batch. */
+const outboxBatch = (throughCursor: string, batchDigest: string, payload: unknown): DreamingOutboxBatchV1 =>
+  Object.freeze({ throughCursor, batchDigest, canonicalBatchBytes: canonicalizeMemoryJcs(payload) });
+/**
+ * The one segment gate (M2/N4), run on the bind probe and on every emission:
+ * the record must answer to the frozen [memory-outbox-v1, through_cursor,
+ * batch_digest] identity the store asked for, and it must carry exactly the
+ * batch bytes of that request. A port that publishes a different, empty or
+ * unreachable batch is refused before its unit can commit.
+ */
+const assertOutboxSegment = (port: DreamingScopeOutboxPortV1,
+  record: AtomicUnit['records'][number] | undefined,
+  batch: DreamingOutboxBatchV1): AtomicUnit['records'][number] => {
+  const expectedKey = dreamingOutboxSegmentKey(batch.throughCursor, batch.batchDigest);
+  if (port.segmentKey(batch.throughCursor, batch.batchDigest) !== expectedKey) {
+    throw new StorageInvalidCommandError('dreaming outbox segment key does not follow the frozen outbox tuple');
+  }
+  if (record?.key !== expectedKey) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record disagrees with its segment key');
+  }
+  if (record.bytes?.format !== 'utf8' || typeof record.bytes.data !== 'string'
+    || record.contentHash !== sha256Hex(record.bytes.data)) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry its own content hash');
+  }
+  let decoded: Record<string, unknown>;
+  try {
+    decoded = decodeValue(record.bytes);
+  } catch {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry JSON bytes');
+  }
+  if (decoded['segment_key'] !== expectedKey || decoded['through_cursor'] !== batch.throughCursor
+    || decoded['batch_digest'] !== batch.batchDigest) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not match the batch it publishes');
+  }
+  let published: string;
+  try {
+    published = canonicalizeMemoryJcs(decoded['batch']);
+  } catch {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry the published batch');
+  }
+  if (published !== batch.canonicalBatchBytes) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry the published batch bytes');
+  }
+  return record;
 };
 const DREAMING_OUTBOX_PORT: DreamingScopeOutboxPortV1 = Object.freeze({
   profile: 'scope-outbox-v1', segmentKey: dreamingOutboxSegmentKey, segmentRecord: dreamingOutboxSegmentRecord });
 /**
  * Outbox capability check at bind: a port that cannot name the profile it
- * publishes under, or whose batch record disagrees with its own segment key,
- * is refused here instead of publishing an unreachable batch.
+ * publishes under, or whose batch record does not carry the batch it is
+ * given, is refused here instead of publishing an unreachable batch. The probe
+ * runs the same gate as every emission, so bind admits nothing weaker.
  */
 const assertDreamingOutboxPort = (candidate: DreamingScopeOutboxPortV1 | undefined): DreamingScopeOutboxPortV1 => {
   if (candidate === undefined) return DREAMING_OUTBOX_PORT;
@@ -177,15 +258,8 @@ const assertDreamingOutboxPort = (candidate: DreamingScopeOutboxPortV1 | undefin
       throw new StorageInvalidCommandError(`dreaming outbox port does not implement ${member}`);
     }
   }
-  const probeDigest = `sha256:${'0'.repeat(64)}`;
-  const probe = candidate.segmentRecord('0', probeDigest);
-  if (probe?.key !== candidate.segmentKey('0', probeDigest)) {
-    throw new StorageInvalidCommandError('dreaming outbox segment record disagrees with its segment key');
-  }
-  if (typeof probe.contentHash !== 'string' || typeof probe.bytes?.data !== 'string'
-    || probe.contentHash !== sha256Hex(probe.bytes.data)) {
-    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry its own content hash');
-  }
+  const probe = outboxBatch('0', `sha256:${'0'.repeat(64)}`, { probe: 'scope-outbox-v1' });
+  assertOutboxSegment(candidate, candidate.segmentRecord(probe), probe);
   return candidate;
 };
 /** Layer 1 idempotency key: one pass, one identity (spec section 1.4). */
@@ -220,6 +294,8 @@ export interface DreamingLocalStore extends DreamingQueryReader {
 export interface DreamingLocalStoreOptions {
   readonly kernel: SqliteKernel; readonly grant: ScopeGrant<unknown>;
   readonly llm?: DreamingLlmPortV1; readonly outbox?: DreamingScopeOutboxPortV1;
+  /** D23 deterministic stage: absent = no deterministic execution path. */
+  readonly deterministic?: DreamingDeterministicPortV1;
 }
 const emptyUnit = (extra: Partial<AtomicUnit>): AtomicUnit => ({
   guards: [], records: [], appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [], indexWrites: [], ...extra });
@@ -294,6 +370,21 @@ const assertDreamingGrant = (grant: ScopeGrant<unknown> | undefined): ScopeGrant
   return grant;
 };
 
+/**
+ * A callback that only observed an already-settled receipt: the kernel refuses
+ * a transaction that applies nothing, so the observation leaves the
+ * transaction through this typed signal and the caller returns it uncommitted
+ * instead of applying an empty unit (N3).
+ */
+class DreamingReplaySignal<T> extends Error {
+  readonly value: T;
+  constructor(value: T) {
+    super('dreaming callback observed an already-settled receipt');
+    this.name = 'DreamingReplaySignal';
+    this.value = value;
+  }
+}
+
 export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): DreamingLocalStore => {
   const grant = assertDreamingGrant(options?.grant);
   const scope: DreamingScopeV1 = { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId };
@@ -356,6 +447,9 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       try {
         return (await bound.transact({}, operation)).value;
       } catch (error) {
+        // An observation that changed nothing leaves the transaction by the
+        // replay signal: the carried value is returned and nothing commits.
+        if (error instanceof DreamingReplaySignal) return error.value as T;
         if (!(error instanceof StorageCasConflictError) || attempt >= DREAMING_TRANSACTION_ATTEMPTS) throw error;
       }
     }
@@ -382,9 +476,11 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const value = { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model,
       degraded_deterministic_only: !synthesising };
     const batchDigest = `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`;
-    // The batch record comes from the outbox port, not from this module: a
-    // port that publishes a different shape cannot bind (M2).
-    const segment = outbox.segmentRecord(deterministic, batchDigest);
+    // The batch record comes from the outbox port, not from this module, and it
+    // must carry these exact batch bytes: the published segment and the
+    // watermark it publishes commit together or not at all (M2/N4).
+    const batch = outboxBatch(deterministic, batchDigest, value);
+    const segment = assertOutboxSegment(outbox, outbox.segmentRecord(batch), batch);
     const unit = emptyUnit({
       updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs(value) }],
       // The outbox segment is committed with the watermark it publishes.
@@ -449,7 +545,14 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   const resolveSupersession = async (tx: KernelTransaction,
     value: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const target = value['supersedesProposalId'];
-    if (target === undefined) return value;
+    const declared = value['supersedesDigest'];
+    if (target === undefined) {
+      // N8: a digest without a target is an orphan claim, never stored.
+      if (declared !== undefined) {
+        throw new StorageInvalidCommandError('dreaming supersession digest requires a proposal id');
+      }
+      return value;
+    }
     if (typeof target !== 'string' || target.length === 0) {
       throw new StorageInvalidCommandError('dreaming supersession requires a proposal id');
     }
@@ -459,7 +562,13 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       throw new DreamingRefusal('TRACK_CONTROLLED_IMMUTABLE',
         'track-controlled dreaming record is immutable (Point 6A)');
     }
-    return { ...value, supersedesDigest: `sha256:${found.contentHash}` };
+    const resolved = `sha256:${found.contentHash}`;
+    // A digest the caller supplied must name this incumbent: a disagreeing one
+    // is refused instead of silently overwritten.
+    if (declared !== undefined && declared !== resolved) {
+      throw new StorageInvalidCommandError('dreaming supersession supersedesDigest does not match the resolved incumbent');
+    }
+    return { ...value, supersedesDigest: resolved };
   };
   /**
    * The one admission decision for every dreaming record write: per-kind
@@ -533,9 +642,17 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     // multi-record snapshot on this branch's file scope, so the rows are read
     // one by one; a runtime that does expose one takes the branch above.
     const rows: Record<string, unknown>[] = [];
+    // N9: the fallback enforces the installed byte ceiling itself, exactly as
+    // the snapshot branch hands it to the runtime.
+    let encodedBytes = 0;
     for (const key of keys) {
       const found = await bound.readRecord(key);
-      if (found) rows.push(decodeValue(found.bytes));
+      if (!found) continue;
+      encodedBytes += Buffer.byteLength(found.bytes.data, 'utf8');
+      if (encodedBytes > limits.maxEncodedBytes) {
+        throw new StorageInvalidCommandError('dreaming list exceeds the encoded byte limit');
+      }
+      rows.push(decodeValue(found.bytes));
     }
     return rows;
   };
@@ -592,13 +709,40 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     }
     return entry.resultIds[0];
   };
-  const assertReceiptMatches = (entry: { readonly digest: string; readonly resultIds: readonly string[];
-    readonly resultHash: string | null }, passIdempotencyKey: string,
-  bytes: { readonly format: string; readonly data: string }): DreamingPassReceiptV1 => {
+  /**
+   * The single receipt gate (M1/N6), shared by persistence and retrieval: the
+   * stored tuple must re-derive the identity it is indexed under, the receipt
+   * digest must re-derive from that identity, the outbox reference must
+   * re-derive from the receipt's own cursor and batch digest, the stored bytes
+   * must be the canonical representation, and the command index — when there
+   * is one — must name this record, this batch digest and this digest. A
+   * receipt that fails any of them is never handed back as a settled pass.
+   */
+  const assertReceipt = (passIdempotencyKey: string, bytes: { readonly format: string; readonly data: string },
+    entry?: { readonly digest: string; readonly resultIds: readonly string[]; readonly resultHash: string | null }): DreamingPassReceiptV1 => {
     const receipt = decodeValue(bytes) as unknown as DreamingPassReceiptV1;
-    if (receipt.passIdempotencyKey !== passIdempotencyKey || receipt.batchDigest !== entry.digest
-      || receipt.receiptDigest !== entry.resultHash) {
-      throw new StorageUnavailableError('dreaming pass receipt index is inconsistent');
+    assertDreamingRecordValue('dreaming-pass-receipt', passIdempotencyKey, receipt as unknown as Record<string, unknown>);
+    if (dreamingPassIdempotencyKey(receipt) !== passIdempotencyKey) {
+      throw new StorageUnavailableError('dreaming pass receipt tuple does not derive its indexed idempotency key');
+    }
+    const derivedDigest = `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey,
+      batch_digest: receipt.batchDigest }))}`;
+    if (receipt.receiptDigest !== derivedDigest) {
+      throw new StorageUnavailableError('dreaming pass receipt digest does not derive from its identity');
+    }
+    if (receipt.outboxSegmentKey !== outbox.segmentKey(receipt.throughJournalCursor, receipt.batchDigest)) {
+      throw new StorageUnavailableError('dreaming pass receipt outbox reference does not derive from its tuple');
+    }
+    if (canonicalizeMemoryJcs(receipt) !== bytes.data) {
+      throw new StorageUnavailableError('dreaming pass receipt is not stored in canonical form');
+    }
+    if (entry) {
+      if (indexedReceiptKey(entry) !== receiptKey(passIdempotencyKey)) {
+        throw new StorageUnavailableError('dreaming pass receipt index names another record');
+      }
+      if (receipt.batchDigest !== entry.digest || receipt.receiptDigest !== entry.resultHash) {
+        throw new StorageUnavailableError('dreaming pass receipt index is inconsistent');
+      }
     }
     return receipt;
   };
@@ -607,18 +751,26 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (!entry) return null;
     const found = await tx.readRecord(indexedReceiptKey(entry));
     if (!found) throw new StorageUnavailableError('dreaming pass receipt index references a missing receipt');
-    return assertReceiptMatches(entry, passIdempotencyKey, found.bytes);
+    return assertReceipt(passIdempotencyKey, found.bytes, entry);
   };
   type DreamingReservationV1 =
     | { readonly kind: 'none' }
-    | { readonly kind: 'held'; readonly token: string; readonly expiresAtMs: number }
+    | { readonly kind: 'held'; readonly token: string; readonly expiresAtMs: number;
+      readonly domainDigest: string; readonly idempotent: boolean }
     | { readonly kind: 'settled' };
+  /**
+   * A reservation entry carries four facts and all four are read back: the
+   * ownership token, the expiry, the external-effect domain digest and whether
+   * the interrupted adapter declared idempotent recovery (B1/N1). An entry
+   * that does not parse is a storage-integrity failure, never a free takeover.
+   */
   const parseReservation = (entry: { readonly resultIds: readonly string[]; readonly resultHash: string | null } | null): DreamingReservationV1 => {
     if (!entry) return { kind: 'none' };
     if (entry.resultIds.length === 1) return { kind: 'settled' };
-    const match = /^held:(sha256:[0-9a-f]{64}):([0-9]{1,15})$/.exec(entry.resultHash ?? '');
+    const match = RESERVATION_HASH_RE.exec(entry.resultHash ?? '');
     if (entry.resultIds.length !== 0 || !match) throw new StorageUnavailableError('dreaming pass reservation is inconsistent');
-    return { kind: 'held', token: match[1]!, expiresAtMs: Number(match[2]) };
+    return { kind: 'held', token: match[1]!, expiresAtMs: Number(match[2]),
+      domainDigest: match[3]!, idempotent: match[4] === '1' };
   };
   const findPassReceipt: DreamingLocalStore['findPassReceipt'] = async (passIdempotencyKey) => {
     const key = assertPassKey(passIdempotencyKey);
@@ -626,61 +778,104 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (!entry) return null;
     const found = await bound.readRecord(indexedReceiptKey(entry));
     if (!found) throw new StorageUnavailableError('dreaming pass receipt index references a missing receipt');
-    return assertReceiptMatches(entry, key, found.bytes);
+    return assertReceipt(key, found.bytes, entry);
+  };
+  /**
+   * The adapter is an input like any other, so its capability declarations are
+   * validated before any effect: a missing or free-form idempotency domain
+   * cannot be compared against an interrupted reservation, so it never binds.
+   */
+  const assertSynthesisAdapter = (adapter: DreamingSynthesisAdapterV1): void => {
+    if (typeof adapter.idempotencyDomain !== 'string' || !EFFECT_DOMAIN_RE.test(adapter.idempotencyDomain)) {
+      throw new StorageInvalidCommandError('dreaming synthesis adapter requires a stable idempotency domain');
+    }
+    if (typeof adapter.idempotentOnRecovery !== 'boolean') {
+      throw new StorageInvalidCommandError('dreaming synthesis adapter requires an idempotentOnRecovery capability');
+    }
   };
   /**
    * Durable pre-synthesis reservation (B1): ownership is claimed and
    * committed before any model call, so two bindings for one scope cannot
    * both observe an absent receipt and synthesise. An expired reservation is
-   * an unknown external effect: re-execution needs an adapter that declares
-   * idempotency.
+   * an unknown external effect: re-execution needs a replacement adapter that
+   * declares idempotent recovery *inside the interrupted adapter's domain*.
    */
-  const reservePass = async (passIdempotencyKey: string, admission: DreamingPassAdmissionV1,
-    idempotentOnRecovery: boolean): Promise<{ readonly kind: 'replay'; readonly receipt: DreamingPassReceiptV1 } | { readonly kind: 'owned'; readonly token: string }> => {
-    const leaseMs = admission.reservationLeaseMs ?? DREAMING_PASS_RESERVATION_LEASE_MS;
+  const reservePass = async (passIdempotencyKey: string, admitted: DreamingPassAdmissionV1,
+    adapter: DreamingSynthesisAdapterV1): Promise<
+    { readonly kind: 'replay'; readonly receipt: DreamingPassReceiptV1 } | { readonly kind: 'owned'; readonly token: string }> => {
+    const leaseMs = admitted.reservationLeaseMs ?? DREAMING_PASS_RESERVATION_LEASE_MS;
+    const domainDigest = `sha256:${sha256Hex(adapter.idempotencyDomain)}`;
+    const idempotent = adapter.idempotentOnRecovery;
     return transactWithRetry(async (tx) => {
+      // A settled receipt leaves the callback without applying anything (N3).
       const settled = await readReceiptIn(tx, passIdempotencyKey);
-      if (settled) return { kind: 'replay' as const, receipt: settled };
+      if (settled) throw new DreamingReplaySignal({ kind: 'replay' as const, receipt: settled });
       const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
       if (state.kind === 'settled') throw new StorageUnavailableError('dreaming pass reservation is settled without a receipt');
       if (state.kind === 'held') {
-        if (admission.nowMs < state.expiresAtMs) {
+        if (admitted.nowMs < state.expiresAtMs) {
           throw new DreamingPassRefusal('PASS_IN_FLIGHT', 'dreaming pass synthesis is owned by another writer');
         }
-        if (!idempotentOnRecovery) {
+        if (!state.idempotent) {
           throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
-            'dreaming pass reservation expired with an unknown effect; refuse re-execution');
+            'dreaming pass reservation expired under an adapter that never declared idempotent recovery');
+        }
+        if (!idempotent) {
+          throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
+            'dreaming pass reservation expired and the replacement adapter does not declare idempotent recovery');
+        }
+        if (state.domainDigest !== domainDigest) {
+          throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
+            'dreaming pass reservation expired in another idempotency domain');
         }
       }
       // Derived, not random: a retried callback re-writes the same ownership.
       const token = `sha256:${sha256Hex(canonicalizeMemoryJcs({ owner: ownerId,
-        pass_idempotency_key: passIdempotencyKey, admitted_at_ms: admission.nowMs }))}`;
+        pass_idempotency_key: passIdempotencyKey, admitted_at_ms: admitted.nowMs }))}`;
       const unit = emptyUnit({ indexWrites: [{ key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
-        resultIds: [], resultHash: `held:${token}:${admission.nowMs + leaseMs}` }] });
+        resultIds: [], resultHash: `held:v1:${token}:${admitted.nowMs + leaseMs}:${domainDigest}:${idempotent ? '1' : '0'}` }] });
       await validateMemoryEffects(unit);
       await tx.apply(unit);
       return { kind: 'owned' as const, token };
     });
   };
-  const settlePass = async (input: DreamingPassTupleV1, passIdempotencyKey: string, token: string,
-    batchDigest: string): Promise<{ readonly raced: DreamingPassReceiptV1 | null; readonly receipt: DreamingPassReceiptV1 }> => {
-    const outboxSegmentKey = outbox.segmentKey(input.throughJournalCursor, batchDigest);
-    const receipt: DreamingPassReceiptV1 = { ...input, passIdempotencyKey, batchDigest, outboxSegmentKey,
+  /**
+   * The batch descriptor a settled pass publishes. It is a function of the
+   * frozen segment identity — the through cursor and the synthesis digest the
+   * adapter reported — because that identity is what the receipt cites and what
+   * the outbox addresses: a pass-specific payload would make two passes that
+   * produce the same batch under the same cursor collide on one immutable
+   * segment, while a redelivery of the same batch must stay byte-identical.
+   */
+  const passBatchPayload = (tuple: DreamingPassTupleV1, batchDigest: string): Record<string, unknown> =>
+    ({ through_journal_cursor: tuple.throughJournalCursor, synthesis_digest: batchDigest });
+  type DreamingSettleOutcomeV1 =
+    | { readonly kind: 'settled'; readonly receipt: DreamingPassReceiptV1 }
+    | { readonly kind: 'raced'; readonly receipt: DreamingPassReceiptV1 };
+  const settlePass = async (tuple: DreamingPassTupleV1, passIdempotencyKey: string, token: string,
+    batchDigest: string): Promise<DreamingSettleOutcomeV1> => {
+    const receipt: DreamingPassReceiptV1 = { ...tuple, passIdempotencyKey, batchDigest,
+      outboxSegmentKey: outbox.segmentKey(tuple.throughJournalCursor, batchDigest),
       receiptDigest: `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest }))}` };
-    const data = canonicalizeMemoryJcs(receipt);
+    const batch = outboxBatch(tuple.throughJournalCursor, batchDigest,
+      passBatchPayload(tuple, batchDigest));
     return transactWithRetry(async (tx) => {
       const prior = await readReceiptIn(tx, passIdempotencyKey);
-      if (prior) return { raced: prior, receipt };
+      // Another writer settled this pass while this one was synthesising: the
+      // observation commits nothing and returns the settled receipt (N3).
+      if (prior) throw new DreamingReplaySignal({ kind: 'raced' as const, receipt: prior });
       const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
       if (state.kind !== 'held' || state.token !== token) {
         throw new DreamingPassRefusal('PASS_OWNERSHIP_LOST', 'dreaming pass reservation is no longer owned by this writer');
       }
-      const segment = outbox.segmentRecord(input.throughJournalCursor, batchDigest);
+      const record = await recordWriteIn(tx, 'dreaming-pass-receipt', passIdempotencyKey,
+        receipt as unknown as Record<string, unknown>);
+      // The receipt is re-derived from what is about to be committed, not from
+      // the object that built it (M1/N6).
+      assertReceipt(passIdempotencyKey, record.bytes);
+      const segment = assertOutboxSegment(outbox, outbox.segmentRecord(batch), batch);
       const unit = emptyUnit({
-        records: [
-          { key: receiptKey(passIdempotencyKey), bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) },
-          segment,
-        ],
+        records: [record, segment],
         indexWrites: [
           { key: passIdempotencyKey, digest: batchDigest, resultIds: [receiptKey(passIdempotencyKey)], resultHash: receipt.receiptDigest },
           { key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
@@ -689,83 +884,151 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       });
       await validateMemoryEffects(unit);
       await tx.apply(unit);
-      return { raced: null, receipt };
+      return { kind: 'settled' as const, receipt };
     });
   };
-  /** B4: the whole tuple is checked against the binding and the registered
-   * contract before any callback runs, so a mismatched pass has no effect. */
-  const assertPassTuple = (input: DreamingPassTupleV1): void => {
-    if (input.tenantId !== scope.tenantId || input.workspaceId !== scope.workspaceId) {
+  /**
+   * B4/N2: the caller's object is validated field by field and projected into a
+   * frozen copy holding exactly the registered tuple, so a caller that keeps
+   * mutating its own object cannot change the identity this pass reserves,
+   * synthesises and persists.
+   */
+  const projectPassTuple = (input: DreamingPassTupleV1): DreamingPassTupleV1 => {
+    const field = (name: string): string => {
+      const value = (input as unknown as Record<string, unknown> | null | undefined)?.[name];
+      if (typeof value !== 'string') throw new StorageInvalidCommandError(`dreaming pass requires a string ${name}`);
+      return value;
+    };
+    const tenantId = field('tenantId');
+    const workspaceId = field('workspaceId');
+    const moduleId = field('moduleId');
+    const triggerKind = field('triggerKind');
+    const canonicalWindowId = field('canonicalWindowId');
+    const fromJournalCursor = field('fromJournalCursor');
+    const throughJournalCursor = field('throughJournalCursor');
+    const policyDigest = field('policyDigest');
+    if (tenantId !== scope.tenantId || workspaceId !== scope.workspaceId) {
       throw new StorageDeniedError('dreaming pass tuple is bound to its tenant and workspace scope');
     }
-    if (input.moduleId !== grant.moduleId) {
+    if (moduleId !== grant.moduleId) {
       throw new StorageDeniedError('dreaming pass tuple is bound to the engram-memory grant');
     }
-    if (typeof input.triggerKind !== 'string'
-      || !(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(input.triggerKind)) {
-      throw new StorageInvalidCommandError(`unregistered dreaming trigger kind: ${String(input.triggerKind)}`);
+    if (!(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(triggerKind)) {
+      throw new StorageInvalidCommandError(`unregistered dreaming trigger kind: ${triggerKind}`);
     }
-    if (typeof input.canonicalWindowId !== 'string' || input.canonicalWindowId.length === 0) {
+    if (canonicalWindowId.length === 0) {
       throw new StorageInvalidCommandError('dreaming pass requires a canonical window id');
     }
-    if (!isCanonicalU64(input.fromJournalCursor) || !isCanonicalU64(input.throughJournalCursor)) {
+    if (!isCanonicalU64(fromJournalCursor) || !isCanonicalU64(throughJournalCursor)) {
       throw new StorageInvalidCommandError('dreaming pass cursors must be canonical u64');
     }
-    if (BigInt(input.fromJournalCursor) > BigInt(input.throughJournalCursor)) {
+    if (BigInt(fromJournalCursor) > BigInt(throughJournalCursor)) {
       throw new StorageInvalidCommandError('dreaming pass from cursor must not pass its through cursor');
     }
-    if (!DIGEST_RE.test(input.policyDigest)) {
+    if (!DIGEST_RE.test(policyDigest)) {
       throw new StorageInvalidCommandError('dreaming pass requires a sha256 policy digest');
     }
+    return Object.freeze({ tenantId, workspaceId, moduleId, triggerKind, canonicalWindowId,
+      fromJournalCursor, throughJournalCursor, policyDigest });
   };
-  /** M3: D10 locality and the scheduler-owned quiescence clock, enforced by
-   * the runner rather than assumed from the arithmetic. */
-  const assertPassAdmission = (admission: DreamingPassAdmissionV1): void => {
-    if (admission?.plane !== 'local') {
+  /**
+   * M3/N7: D10 locality, the scheduler-owned quiescence clock and the values
+   * the reservation entry can actually persist are checked on a frozen
+   * projection, instead of being trusted from the arithmetic.
+   */
+  const projectAdmission = (admission: DreamingPassAdmissionV1): DreamingPassAdmissionV1 => {
+    const supplied = (admission ?? {}) as unknown as Record<string, unknown>;
+    if (supplied['plane'] !== 'local') {
       throw new StorageDeniedError('dreaming local pass requires the local execution plane (D10)');
     }
-    if (!isDreamingLocalQuiescent(admission.nowMs, admission.lastActivityMs)) {
+    const nowMs = supplied['nowMs'];
+    const lastActivityMs = supplied['lastActivityMs'];
+    if (!Number.isSafeInteger(nowMs) || !Number.isSafeInteger(lastActivityMs)
+      || (nowMs as number) < 0 || (lastActivityMs as number) < 0) {
+      throw new StorageInvalidCommandError('dreaming pass admission clock must be a non-negative safe integer');
+    }
+    if (!isDreamingLocalQuiescent(nowMs as number, lastActivityMs as number)) {
       throw new StorageDeniedError('dreaming local pass requires a quiescent scope');
     }
-    if (admission.reservationLeaseMs !== undefined
-      && (!Number.isSafeInteger(admission.reservationLeaseMs) || admission.reservationLeaseMs < 1)) {
+    const lease = supplied['reservationLeaseMs'];
+    if (lease !== undefined && (!Number.isSafeInteger(lease) || (lease as number) < 1)) {
       throw new StorageInvalidCommandError('dreaming pass reservation lease must be a positive integer');
     }
+    // The entry persists a 15-digit millisecond expiry: a wider one could never
+    // be read back, so it is refused before the reservation exists.
+    const leaseMs = (lease as number | undefined) ?? DREAMING_PASS_RESERVATION_LEASE_MS;
+    if ((nowMs as number) + leaseMs > MAX_RESERVATION_EXPIRY_MS) {
+      throw new StorageInvalidCommandError('dreaming pass reservation expiry exceeds the persisted bound');
+    }
+    const base = { plane: 'local' as const, nowMs: nowMs as number, lastActivityMs: lastActivityMs as number };
+    return Object.freeze(lease === undefined ? base : { ...base, reservationLeaseMs: leaseMs });
+  };
+  const settledOutcome = (receipt: DreamingPassReceiptV1, synthesised: boolean): DreamingPassOutcomeV1 =>
+    ({ ...receipt, kind: 'receipt', synthesised });
+  const degradedOutcome = (triggerKind: string, passIdempotencyKey: string,
+    row: DreamingWatermarkRowV1): DreamingDeterministicPassV1 =>
+    ({ kind: 'deterministic_only', ...scope, passIdempotencyKey, triggerKind,
+      deterministicThroughCursor: row.deterministicThroughCursor,
+      modelSynthesisThroughCursor: row.modelSynthesisThroughCursor, degradedDeterministicOnly: true });
+  /**
+   * D23: the deterministic stage runs through its port and reports the cursor
+   * it actually reached. A non-canonical cursor, or one outside this pass's own
+   * window, is refused: a pass never advances past work it did not do (B3/N5).
+   */
+  const runDeterministic = async (tuple: DreamingPassTupleV1, passIdempotencyKey: string): Promise<string> => {
+    const port = options.deterministic;
+    if (port === undefined) throw new StorageUnavailableError('dreaming pass requires a deterministic execution port');
+    const { throughCursor } = await port.process(Object.freeze({ passIdempotencyKey, tuple }));
+    if (!isCanonicalU64(throughCursor)) {
+      throw new StorageInvalidCommandError('dreaming deterministic port reported a non-canonical u64 cursor');
+    }
+    if (BigInt(throughCursor) < BigInt(tuple.fromJournalCursor)
+      || BigInt(throughCursor) > BigInt(tuple.throughJournalCursor)) {
+      throw new StorageInvalidCommandError('dreaming deterministic port reported a cursor outside the pass window');
+    }
+    return throughCursor;
   };
   const runPassOnce: (input: DreamingPassTupleV1, admission: DreamingPassAdmissionV1,
     adapter?: DreamingSynthesisAdapterV1) => Promise<DreamingPassResultV1> = async (input, admission, adapter) => {
     assertScope(input);
-    assertPassTuple(input);
-    assertPassAdmission(admission);
-    const passIdempotencyKey = dreamingPassIdempotencyKey(input);
+    // One frozen projection is this pass's identity everywhere below (B4/N2).
+    const tuple = projectPassTuple(input);
+    const admitted = projectAdmission(admission);
+    const passIdempotencyKey = dreamingPassIdempotencyKey(tuple);
     const existing = await findPassReceipt(passIdempotencyKey);
-    if (existing) return { ...existing, kind: 'receipt', synthesised: false };
-    const modelAvailable = options.llm?.modelSynthesisAvailable === true;
-    // B3/D17: an unavailable (or absent) adapter never reaches synthesis. The
-    // deterministic pass advances its own cursor, preserves the model cursor
-    // and makes zero model calls.
-    if (!modelAvailable || adapter === undefined) {
-      const row = await transactWithRetry((tx) => watermarkWriteIn(tx, input.triggerKind,
-        { deterministicThroughCursor: input.throughJournalCursor }, modelAvailable));
-      return { kind: 'deterministic_only', ...scope, passIdempotencyKey, triggerKind: input.triggerKind,
-        deterministicThroughCursor: row.deterministicThroughCursor,
-        modelSynthesisThroughCursor: row.modelSynthesisThroughCursor,
-        degradedDeterministicOnly: !modelAvailable };
+    if (existing) return settledOutcome(existing, false);
+    if (adapter !== undefined) assertSynthesisAdapter(adapter);
+    const synthesises = options.llm?.modelSynthesisAvailable === true && adapter !== undefined;
+    // B3/N5: the deterministic stage is a typed port and it runs before any
+    // model call. A degraded pass with no port has no execution path at all, so
+    // it is refused instead of reporting deterministic work it never performed.
+    if (options.deterministic === undefined && !synthesises) {
+      throw new StorageUnavailableError('dreaming degraded pass requires a deterministic execution port');
     }
-    const reservation = await reservePass(passIdempotencyKey, admission, adapter.idempotentOnRecovery);
-    if (reservation.kind === 'replay') return { ...reservation.receipt, kind: 'receipt', synthesised: false };
-    const { batchDigest } = await adapter.synthesise(input);
+    if (options.deterministic !== undefined) {
+      const throughCursor = await runDeterministic(tuple, passIdempotencyKey);
+      const row = await transactWithRetry((tx) => watermarkWriteIn(tx, tuple.triggerKind,
+        { deterministicThroughCursor: throughCursor }, synthesises));
+      // D17: with no synthesis the model cursor is preserved and the degraded
+      // outcome is persisted, so a later model pass may still settle the tuple.
+      if (!synthesises) return degradedOutcome(tuple.triggerKind, passIdempotencyKey, row);
+    }
+    if (adapter === undefined) throw new StorageUnavailableError('dreaming synthesising pass requires a synthesis adapter');
+    const reservation = await reservePass(passIdempotencyKey, admitted, adapter);
+    if (reservation.kind === 'replay') return settledOutcome(reservation.receipt, false);
+    const { batchDigest } = await adapter.synthesise(Object.freeze({ passIdempotencyKey, tuple }));
     if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming pass requires a sha256 batch digest');
-    const settled = await settlePass(input, passIdempotencyKey, reservation.token, batchDigest);
-    if (settled.raced) return { ...settled.raced, kind: 'receipt', synthesised: false };
-    return { ...settled.receipt, kind: 'receipt', synthesised: true };
+    const settled = await settlePass(tuple, passIdempotencyKey, reservation.token, batchDigest);
+    return settled.kind === 'raced' ? settledOutcome(settled.receipt, false) : settledOutcome(settled.receipt, true);
   };
   // Overlapping wakeups in this process (drumbeatTick + SessionStart) queue
   // per pass identity, so the second caller observes the first caller's
   // receipt instead of taking the in-flight refusal.
   const passChains = new Map<string, Promise<DreamingPassResultV1>>();
   const runPass: DreamingLocalStore['runPass'] = async (input, admission, adapter) => {
-    const key = dreamingPassIdempotencyKey(input);
+    // The queue key is the projected identity too, so a caller cannot queue one
+    // pass under another identity by mutating its own object (N2).
+    const key = dreamingPassIdempotencyKey(projectPassTuple(input));
     const previous: Promise<DreamingPassResultV1 | undefined> = passChains.get(key) ?? Promise.resolve(undefined);
     const current: Promise<DreamingPassResultV1> = previous.then(
       () => runPassOnce(input, admission, adapter),
