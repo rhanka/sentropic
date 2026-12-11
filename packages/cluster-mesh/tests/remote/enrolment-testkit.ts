@@ -15,6 +15,7 @@ import {
   type ClientMetaTuple,
   type EnrolmentAuditPort,
   type EnrolmentUsage,
+  type ReplayGuardPort,
   type StepUpAssurance,
   type StepUpProof,
 } from '../../src/node-enrolment/index.js';
@@ -82,6 +83,7 @@ export const makeAuthority = async (options: {
   readonly config?: Record<string, unknown>;
   readonly networkLookup?: unknown;
   readonly trustedProxyCidrs?: readonly string[];
+  readonly replayGuard?: ReplayGuardPort;
   readonly edgeClientIpMode?: 'unavailable' | 'trusted-proxy';
   readonly onLinkClose?: (event: { enrolmentRef: string; reason: string }) => void;
   readonly onLinkRefresh?: (event: { enrolmentRef: string; linkAuthExpiresAt: string }) => void;
@@ -127,6 +129,7 @@ export const makeAuthority = async (options: {
     refreshNonceKey: new Uint8Array(32).fill(7),
     networkLookup: options.networkLookup as never,
     trustedProxyCidrs: options.trustedProxyCidrs,
+    replayGuard: options.replayGuard,
     onLinkClose: options.onLinkClose as never,
     onLinkRefresh: options.onLinkRefresh as never,
     onLifecycle: options.onLifecycle as never,

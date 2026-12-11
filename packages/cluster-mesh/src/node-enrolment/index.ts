@@ -71,6 +71,14 @@ export {
   type EnrolmentAuditPort,
 } from './audit.js';
 export {
+  DEFAULT_REPLAY_GUARD_CAPACITY,
+  REPLAY_MAX_HORIZON_MS,
+  createProcessLocalReplayGuard,
+  type ReplayAdmission,
+  type ReplayDecision,
+  type ReplayGuardPort,
+} from './replay-guard.js';
+export {
   EnrolmentAuthority,
   USAGE_OWNER_CLIENT,
   type AuthorityResult,

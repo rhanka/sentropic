@@ -50,6 +50,10 @@ import {
 } from './types.js';
 import { ENROLMENT_USAGES } from './types.js';
 import {
+  createProcessLocalReplayGuard,
+  type ReplayGuardPort,
+} from './replay-guard.js';
+import {
   ANOMALY_STEP_UP_PURPOSE,
   anomalyStepUpTargetId,
   ceremonyOpenPayload as wireCeremonyOpenPayload,
@@ -129,6 +133,12 @@ export interface EnrolmentAuthorityOptions {
   readonly requiredAmr?: readonly string[];
   readonly networkLookup?: import('./anomaly.js').NetworkLookupPort | null;
   readonly trustedProxyCidrs?: readonly string[];
+  /**
+   * Nonce replay protection for signed single-use requests. Defaults to the
+   * bounded process-local guard; the cluster-mesh transverse `replay-guard`
+   * capability replaces it for mesh-wide, restart-surviving coverage.
+   */
+  readonly replayGuard?: ReplayGuardPort;
   /** Test/preprod only: permits seeding the isolation-fixture tenant. */
   readonly allowIsolationFixtureTenant?: boolean;
   // Clause 1 tenant inventory for first-login bootstrap (default:
@@ -232,7 +242,7 @@ export class EnrolmentAuthority {
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
   private statusInFlight = 0;
-  private readonly statusNonces = new Map<string, number>();
+  private readonly replayGuard: ReplayGuardPort;
   private preAuthInFlight = 0;
   private refreshChallengeInFlight = 0;
 
@@ -253,6 +263,7 @@ export class EnrolmentAuthority {
     this.onLifecycle = options.onLifecycle;
     this.networkLookup = options.networkLookup ?? null;
     this.trustedProxyCidrs = options.trustedProxyCidrs ?? [];
+    this.replayGuard = options.replayGuard ?? createProcessLocalReplayGuard();
     this.allowIsolationFixtureTenant = options.allowIsolationFixtureTenant ?? false;
     this.bootstrapTenantIds = options.bootstrapTenantIds ?? ['sentropic'];
     this.onInstanceRevoked = options.onInstanceRevoked;
@@ -886,26 +897,22 @@ export class EnrolmentAuthority {
   }
 
   /**
-   * Replay protection for signed status requests (review BLOCKER): a nonce is
-   * honoured once, for its acceptance window (`clientTime` ±5 min plus the 5 s
-   * inter-pod skew). The set is bounded and fail-closed: expired entries are
-   * dropped first, and a nonce that cannot be recorded is refused rather than
-   * accepted twice. It is process memory, so a status probe still performs zero
-   * store writes and zero audit writes.
+   * Replay protection for signed status requests (review BLOCKER/MAJOR): a
+   * nonce is retained until the instant its OWN signed `clientTime` can no
+   * longer pass the ±300 s window, plus the 5 s inter-pod skew — never from the
+   * receipt instant, so a future-dated request cannot outlive its entry. The
+   * guard is a port: the process-local default refuses a same-process replay
+   * only, and the cluster-mesh `replay-guard` capability replaces it. It writes
+   * no store row, so a status probe still performs zero store and audit writes.
    */
-  private consumeStatusNonce(nonce: string): boolean {
-    const nowMs = this.nowMs();
-    const windowMs = 305_000;
-    for (const [seen, expiresAtMs] of this.statusNonces) {
-      if (expiresAtMs <= nowMs) {
-        this.statusNonces.delete(seen);
-      }
-    }
-    if (this.statusNonces.has(nonce) || this.statusNonces.size >= 4096) {
-      return false;
-    }
-    this.statusNonces.set(nonce, nowMs + windowMs);
-    return true;
+  private async consumeStatusNonce(nonce: string, clientMs: number): Promise<boolean> {
+    const decision = await this.replayGuard.consume({
+      namespace: `enrolment-status/${this.binding.meshId}/${this.binding.endpoint}`,
+      nonce,
+      acceptUntilMs: clientMs + 305_000,
+      nowMs: this.nowMs(),
+    });
+    return decision === 'accepted';
   }
 
   /**
@@ -941,7 +948,7 @@ export class EnrolmentAuthority {
     if (!verifyEnrolmentPayload(record.publicKey, this.statusPayload(input), input.sig)) {
       return unknown;
     }
-    if (!this.consumeStatusNonce(input.nonce)) {
+    if (!(await this.consumeStatusNonce(input.nonce, clientMs))) {
       return unknown;
     }
     if (record.status === 'revoked') {
