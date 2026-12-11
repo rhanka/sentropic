@@ -102,6 +102,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] RED-C: rg1 schema readiness verification and database-stored policy divergence.
   - [x] RED-D: rg2 deterministic contention commit/rollback, freshness recheck, restart after pool close.
   - [x] RED-E: rg2 domain-write atomicity and branded transaction enforcement.
+  - [x] RED-F: rg2 COMMIT tag verification and ambiguous commit both branches with domain writes.
   - [ ] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
   - [ ] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
   - [ ] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.

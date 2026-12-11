@@ -59,6 +59,24 @@ const effectIds = async (env: ReplayEnv): Promise<string[]> => {
   return rows.map((r) => String(r.id));
 };
 
+type PgClient = Awaited<ReturnType<ReplayPgPool['connect']>>;
+type CommitInterceptor = (
+  client: PgClient,
+) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null; command?: string }>;
+
+const interceptCommitPool = (realPool: ReplayPgPool, onCommit: CommitInterceptor): ReplayPgPool => ({
+  query: (text, values) => realPool.query(text, values),
+  end: () => realPool.end(),
+  connect: async () => {
+    const client = await realPool.connect();
+    return {
+      release: (error?: unknown) => client.release(error),
+      query: async (text: string, values?: readonly unknown[]) =>
+        text === 'COMMIT' ? onCommit(client) : client.query(text, values),
+    };
+  },
+});
+
 describe('RG2 replay-guard on PostgreSQL', () => {
   it('admits exactly one under deterministic contention when the competitor commits', async () => {
     const env = await makeReplayEnv();
@@ -217,41 +235,92 @@ describe('RG2 replay-guard on PostgreSQL', () => {
     }
   });
 
-  it('handles ambiguous commit safely: landed consumption replays, fresh nonce proceeds', async () => {
+  it('verifies the COMMIT command tag: a ROLLBACK tag is a failure', async () => {
     const env = await makeReplayEnv();
+    const realPool = newPgPool();
     try {
       env.guard.registerPolicy(POLICY);
-      const realPool = newPgPool();
-      // Pool wrapper whose COMMIT really commits, then reports failure:
-      // the caller cannot know the outcome (ambiguous commit).
-      const ambiguousPool: ReplayPgPool = {
-        query: (text, values) => realPool.query(text, values),
-        end: () => realPool.end(),
-        connect: async () => {
-          const client = await realPool.connect();
-          return {
-            release: () => client.release(),
-            query: async (text: string, values?: readonly unknown[]) => {
-              if (text === 'COMMIT') {
-                await client.query(text, values);
-                throw new Error('connection lost after commit');
-              }
-              return client.query(text, values);
-            },
-          };
-        },
-      };
-      const ambiguous = createPostgresReplayGuard({ pool: ambiguousPool, schema: env.schema });
-      ambiguous.registerPolicy(POLICY);
-      const proof = env.signedProof();
+      const effects = await resetEffects(env);
+      const pool = interceptCommitPool(realPool, async (client) => {
+        await client.query('ROLLBACK');
+        return { rows: [], rowCount: 0, command: 'ROLLBACK' };
+      });
+      const guard = createPostgresReplayGuard({ pool, schema: env.schema });
+      guard.registerPolicy(POLICY);
+      const proof = env.signedProof({ nonceId: 'tag-1' });
       await expect(
-        ambiguous.withTransaction((tx) => ambiguous.consumeInTransaction(tx, proof)),
+        guard.withTransaction(async (tx) => {
+          expect((await guard.consumeInTransaction(tx, proof)).outcome).toBe('accepted');
+          await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['tag-rollback']);
+        }),
+      ).rejects.toThrow(/commit/i);
+      expect(await effectIds(env)).toEqual([]);
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await realPool.end().catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it('handles ambiguous commit when landed: consumption and domain write replay safely', async () => {
+    const env = await makeReplayEnv();
+    const realPool = newPgPool();
+    try {
+      env.guard.registerPolicy(POLICY);
+      const effects = await resetEffects(env);
+      const pool = interceptCommitPool(realPool, async (client) => {
+        await client.query('COMMIT');
+        throw new Error('connection lost after commit');
+      });
+      const ambiguous = createPostgresReplayGuard({ pool, schema: env.schema });
+      ambiguous.registerPolicy(POLICY);
+      const proof = env.signedProof({ nonceId: 'ambig-landed-1' });
+      await expect(
+        ambiguous.withTransaction(async (tx) => {
+          await ambiguous.consumeInTransaction(tx, proof);
+          await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['ambig-committed']);
+        }),
       ).rejects.toThrow('connection lost after commit');
-      // The commit landed: retrying the same proof is a replay (safe), and
-      // guidance to use a fresh nonce still works exactly once.
+      expect(await effectIds(env)).toEqual(['ambig-committed']);
       expect((await env.guard.consume(proof)).outcome).toBe('replay');
+      const proof2 = env.signedProof({ nonceId: 'ambig-landed-2' });
+      expect((await ambiguous.consume(proof2)).outcome).toBe('unavailable');
+      expect((await env.guard.consume(proof2)).outcome).toBe('replay');
       expect((await env.guard.consume(env.signedProof({ nonceId: 'nonce-fresh' }))).outcome).toBe('accepted');
     } finally {
+      await realPool.end().catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it('handles ambiguous commit when not landed: nothing is consumed and retry proceeds once', async () => {
+    const env = await makeReplayEnv();
+    const realPool = newPgPool();
+    try {
+      env.guard.registerPolicy(POLICY);
+      const effects = await resetEffects(env);
+      const pool = interceptCommitPool(realPool, async (client) => {
+        await client.query('ROLLBACK');
+        throw new Error('connection lost before commit');
+      });
+      const ambiguous = createPostgresReplayGuard({ pool, schema: env.schema });
+      ambiguous.registerPolicy(POLICY);
+      const proof = env.signedProof({ nonceId: 'ambig-lost-1' });
+      await expect(
+        ambiguous.withTransaction(async (tx) => {
+          await ambiguous.consumeInTransaction(tx, proof);
+          await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['ambig-rolled-back']);
+        }),
+      ).rejects.toThrow('connection lost before commit');
+      expect(await effectIds(env)).toEqual([]);
+      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
+      expect((await env.guard.consume(proof)).outcome).toBe('replay');
+      const proof2 = env.signedProof({ nonceId: 'ambig-lost-2' });
+      expect((await ambiguous.consume(proof2)).outcome).toBe('unavailable');
+      expect((await env.guard.consume(proof2)).outcome).toBe('accepted');
+    } finally {
+      await realPool.end().catch(() => undefined);
       await env.teardown();
     }
   });
