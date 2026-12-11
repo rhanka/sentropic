@@ -48,6 +48,10 @@
       "types": "./dist/speech/index.d.ts",
       "import": "./dist/speech/index.js"
     },
+    "./session-archive": {
+      "types": "./dist/session-archive/index.d.ts",
+      "import": "./dist/session-archive/index.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -259,6 +263,12 @@
   "publishConfig": {
     "provenance": true,
     "access": "public"
+  },
+  "bin": {
+    "session-archive": "./dist/session-archive/bin.js"
+  },
+  "engines": {
+    "node": ">=22.13.0 <23.0.0 || >=23.4.0"
   },
   "sideEffects": [
     "./ui/*.svelte",
