@@ -29,6 +29,13 @@ export type { MemoryNamespaceOptions };
 /** Sub-routes the /memory namespace serves through the composition. */
 export const MEMORY_PATHS = ['/v1/health', '/v1/session-front/ingest'] as const;
 
+/**
+ * Fence registry mounted-namespace completeness reads: the requireAuth
+ * fence path itself (`/v1/*`) plus every composition sub-route, the same
+ * shape as the resources `ALL /resources/artifacts/*` fence entry.
+ */
+export const MEMORY_FENCE_PATHS = ['/v1/*', ...MEMORY_PATHS] as const;
+
 const DEGRADED_MEMORY_BANNER
   = '[DEGRADED MEMORY] the memory backend is not bound in this deployment yet';
 
@@ -65,10 +72,11 @@ export const productMemoryPort: MemoryAccessPort = {
 // HTTP fence — one requireAuth on the /v1/* prefix runs ahead of the
 // composition handler on both mounts, so any current or future composition
 // route under /v1/ is fenced. A per-path allowlist would fail open when the
-// separately versioned package adds a route; MEMORY_PATHS stays only as the
-// route-coverage registry the tests check against the inner router. The
-// fence is '/v1/*', not '*', so the legacy /memory/query-intents canary
-// still 404s instead of 401ing.
+// separately versioned package adds a route; MEMORY_PATHS stays the
+// route-coverage registry the tests check against the inner router, and
+// MEMORY_FENCE_PATHS (fence path included) is the mounted-namespace fence
+// registry. The fence is '/v1/*', not '*', so the legacy
+// /memory/query-intents canary still 404s instead of 401ing.
 export const productMemoryModule: ClusterMeshHonoNamespaceModule = {
   namespace: '/memory',
   enabled: true,
