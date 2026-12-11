@@ -11,6 +11,7 @@ import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
 import { validateTrunkRecord } from './records.js';
 import type { TrunkRecordBuild } from './lifecycle.js';
+import type { TrunkLink } from './link.js';
 import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
 import type { TrunkActivationGate } from './state-sync.js';
 
@@ -240,24 +241,37 @@ export interface TrunkCatalogueStagingOptions {
   nodeId?: string;
   snapshotMaxJcsBytes?: number;
   /**
-   * The receiver's per-direction link sequencer (§7.1), shared across
-   * every channel of this direction. Staging observes each catalogue
-   * record on it exactly once at record entry, in receive order, before
-   * any content check — a refused record still consumed its own `s`, so
-   * the link-wide counter never depends on which check failed. The
+   * §7.5: the owning link. When supplied it provides the receiver's
+   * per-direction sequencer and the activation gate, and a refusal
+   * terminates it — a lane never holds link-wide state of its own.
+   */
+  readonly link?: TrunkLink;
+  /**
+   * Standalone wiring: the receiver's per-direction link sequencer (§7.1),
+   * shared across every channel of this direction. Staging observes each
+   * catalogue record on it exactly once at record entry, in receive order,
+   * before any content check — a refused record still consumed its own `s`,
+   * so the link-wide counter never depends on which check failed. The
    * caller observes every non-catalogue record of the direction on the
    * same sequencer and never re-observes a catalogue record.
    */
-  sSequencer: TrunkLinkSequencer;
+  readonly sSequencer?: TrunkLinkSequencer;
   /** §7.2: changes in the omission count are audited (and exposed on the slice). */
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
   /** The authenticated attachment this staging instance serves (§7.2). */
-  attachment: TrunkAttachmentScope;
-  /** §7.2: mandatory — staging stays closed until the gate opens at state.active. */
-  activationGate: TrunkActivationGate;
+  readonly attachment: TrunkAttachmentScope;
+  /** Standalone wiring: §7.2 — staging stays closed until the gate opens at state.active. */
+  readonly activationGate?: TrunkActivationGate;
 }
 
-export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
+/**
+ * §7.2/§7.3 rule 4: a refused catalogue record closes the connection. The
+ * result names that teardown and whether the record was ever admitted
+ * (`preAdmission`), so no refusal is silently treated as channel-local.
+ */
+export type TrunkCatalogueStagingResult =
+  | { ok: true }
+  | { ok: false; code: string; closesLink: true; preAdmission: boolean };
 
 interface OpenSnapshot {
   snapId: string;
@@ -281,16 +295,36 @@ export interface TrunkCatalogueStaging {
 const CATALOGUE_RECORD_MAX_BYTES = 8192;
 
 export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOptions): TrunkCatalogueStaging {
-  if (!options?.sSequencer) {
-    throw new TypeError('trunk catalogue staging requires the receiver sSequencer (§7.1)');
-  }
   if (!options?.attachment) {
     throw new TypeError('trunk catalogue staging requires the authenticated attachment (§7.2)');
   }
-  if (!options?.activationGate) {
-    throw new TypeError('trunk catalogue staging requires the trunk activation gate (§7.2)');
+  const link = options.link;
+  if (link === undefined) {
+    if (!options.sSequencer) {
+      throw new TypeError('trunk catalogue staging requires the receiver sSequencer (§7.1)');
+    }
+    if (!options.activationGate) {
+      throw new TypeError('trunk catalogue staging requires the trunk activation gate (§7.2)');
+    }
+  } else {
+    if (options.sSequencer !== undefined || options.activationGate !== undefined) {
+      // One owner for link-wide state: staging wired to a link cannot also
+      // be handed the sequencer or gate it must never reset (§7.5).
+      throw new TypeError('trunk catalogue staging takes s and the gate from its link, never from a second owner (§7.5)');
+    }
+    const boundScope = link.attachment();
+    if (options.attachment.meshId !== boundScope.meshId
+      || options.attachment.tenantId !== boundScope.tenantId
+      || options.attachment.enrolmentRef !== boundScope.enrolmentRef) {
+      throw new TypeError('trunk catalogue staging attachment must be the link attachment (§7.2)');
+    }
   }
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
+  const sequencer = link === undefined ? options.sSequencer as TrunkLinkSequencer : link.sequencer('node-to-app');
+  const standaloneGate = options.activationGate;
+  const active = (): boolean => (link === undefined
+    ? (standaloneGate as TrunkActivationGate).assertOpen().ok
+    : link.assertActive().ok);
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
@@ -304,22 +338,28 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   // (a fresh generation pins the first record at s = 0), never by a
   // channel-1 private counter.
   const observeS = (record: Record<string, unknown>): boolean =>
-    typeof record.s === 'number' && Number.isInteger(record.s) && options.sSequencer.observe(record.s);
-  // Every refusal discards the node's open staging; the last fully applied
-  // slice is always preserved (§7.2, §7.3 rule 4).
-  const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => {
+    typeof record.s === 'number' && Number.isInteger(record.s) && sequencer.observe(record.s);
+  // Every refusal discards the node's open staging and closes the
+  // connection (§7.3 rule 4); the last fully applied slice is preserved. A
+  // pre-admission rejection is named as such: the record never entered the
+  // pipeline, so it consumed no `s` slot and no catSeq.
+  const close = (code: string, preAdmission: boolean, nodeId?: string): TrunkCatalogueStagingResult => {
     if (nodeId !== undefined) open.delete(nodeId);
-    return { ok: false, code };
+    link?.terminate(code, { preAdmission });
+    return { ok: false, code, closesLink: true, preAdmission };
   };
+  const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => close(code, false, nodeId);
   const advance = (record: Record<string, unknown>): void => {
     lastCatSeq = record.catSeq as number;
   };
 
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
-    // §7.2: watch/catalogue stay closed until state.active; a record
-    // refused here consumes no s or catSeq and discards no slice.
-    if (!options.activationGate.assertOpen().ok) {
-      return { ok: false, code: 'sync-state-invalid' };
+    // §7.2: watch/catalogue stay closed until state.active. A catalogue
+    // record arriving here was never admitted: it consumes no `s` slot and
+    // no catSeq, discards no slice, and terminates the link before any
+    // further record is judged, because the peer violated the gate.
+    if (!active()) {
+      return close('sync-state-invalid', true);
     }
     const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
     const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
@@ -343,7 +383,8 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       return refuse('catalogue-unknown-record', nodeKey);
     }
     if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
-      return { ok: false, code: 'catalogue-node-mismatch' };
+      // §7.3 rule 4: wrong link nodeId discards staging and closes the connection.
+      return refuse('catalogue-node-mismatch');
     }
     // From here on nodeId is the internal attachment-scoped map key.
     const nodeId = keyOf(record.nodeId as string);
@@ -370,7 +411,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     }
     if (record.t === 'cat.snapshot.end') {
       const current = open.get(nodeId);
-      if (!current) return { ok: false, code: 'catalogue-unknown-snapshot' };
+      if (!current) return refuse('catalogue-unknown-snapshot');
       if (current.snapId !== (record.snapId as string)) return refuse('catalogue-interleaved', nodeId);
       if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
       if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
@@ -405,7 +446,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
     if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
     const slice = slices.get(nodeId);
-    if (!slice) return { ok: false, code: 'catalogue-unknown-slice' };
+    if (!slice) return refuse('catalogue-unknown-slice');
     const bySidMap = new Map(slice.rows.map((row) => [row.sid, row]));
     for (const upsert of record.upserts as TrunkCatalogueSourceRow[]) bySidMap.set(upsert.sid, upsert);
     for (const sid of record.removes as string[]) bySidMap.delete(sid);
