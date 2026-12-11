@@ -22,6 +22,7 @@ import type { PublicationBlobStore, PublicationService } from '../server/publica
 import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from './grants.js';
 import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
+import { pinnedRefFor, type BlobRange, type VerifiedBlobRef, type VersionedBlobReader } from './versioned-ref.js';
 
 export interface ContentRequest {
   method: string;
@@ -42,6 +43,8 @@ export interface ContentResponse {
   headers: Record<string, string>;
   bytes?: Uint8Array;
   body?: unknown;
+  /** Single-pass body served from a version-pinned reference, never a whole object. */
+  stream?: AsyncIterable<Uint8Array>;
 }
 
 export interface ContentHandlerDeps {
@@ -49,6 +52,8 @@ export interface ContentHandlerDeps {
   lifecycle: LifecycleService;
   publication: PublicationService;
   blobs: PublicationBlobStore;
+  /** Version-pinned reader; when present every content read is single-pass and pinned. */
+  versions?: VersionedBlobReader;
   grants: GrantSigner;
   tickets: TicketService;
   baseDomain: string;
@@ -79,7 +84,7 @@ function isHistoryFallback(filePath: string, accept: string | undefined): boolea
   return accept.split(',').some((part) => part.split(';')[0]?.trim() === 'text/html');
 }
 
-interface ManifestFile { path?: unknown; digest?: unknown; size?: unknown; mimeType?: unknown }
+interface ManifestFile { path?: unknown; digest?: unknown; size?: unknown; mimeType?: unknown; versionId?: unknown }
 
 function jsonResponse(status: number, body: unknown, extra: Record<string, string> = {}): ContentResponse {
   return { status, body, headers: {
@@ -144,13 +149,123 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     return bytes === undefined ? undefined : bytes.slice(start, end + 1);
   }
 
+  /**
+   * Pull one chunk before committing to a status line: a missing pinned
+   * version or an integrity failure becomes a 404, never a truncated 200.
+   */
+  async function prime(source: AsyncIterable<Uint8Array>): Promise<AsyncIterable<Uint8Array> | undefined> {
+    const iterator = source[Symbol.asyncIterator]();
+    let first: IteratorResult<Uint8Array>;
+    try {
+      first = await iterator.next();
+    } catch {
+      await iterator.return?.(undefined).catch(() => undefined);
+      return undefined;
+    }
+    if (first.done === true) return undefined;
+    return (async function* () {
+      yield first.value;
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done === true) return;
+        yield next.value;
+      }
+    })();
+  }
+
+  /** A verified reference is served as-is; an over-long body aborts the response. */
+  async function* bounded(source: AsyncIterable<Uint8Array>, size: number): AsyncIterable<Uint8Array> {
+    let served = 0;
+    for await (const chunk of source) {
+      served += chunk.byteLength;
+      if (served > size) throw new Error('pinned content exceeds its verified length');
+      yield chunk;
+    }
+    if (served !== size) throw new Error('pinned content is shorter than its verified length');
+  }
+
+  async function servePinned(
+    versions: VersionedBlobReader,
+    artifactId: string,
+    manifest: string,
+    filePath: string,
+    rangeHeader: string | undefined,
+    accept: string | undefined,
+    head: boolean,
+  ): Promise<ContentResponse> {
+    const acl = await deps.acls.getArtifactAcl(artifactId);
+    if (acl === undefined) return fail(404);
+    if (acl.storageScopeId === undefined) return fail(500);
+    const mode = deps.contentMode ?? 'safe';
+    const parsed = JSON.parse(manifest) as { files?: ManifestFile[] };
+    let file = (parsed.files ?? []).find((entry) => entry.path === filePath);
+    let servedPath = filePath;
+    if ((file === undefined || typeof file.digest !== 'string') &&
+      mode === 'application' && isHistoryFallback(filePath, accept)) {
+      file = (parsed.files ?? []).find((entry) => entry.path === 'index.html');
+      servedPath = 'index.html';
+    }
+    if (file === undefined || typeof file.digest !== 'string') return fail(404);
+    const hex = file.digest.startsWith('sha256:') ? file.digest.slice(7) : file.digest;
+    const ref: VerifiedBlobRef | undefined = pinnedRefFor(
+      `artifacts/${acl.storageScopeId}/blobs/sha256/${hex}`, file);
+    // An unverified historical reference is an integrity failure, not a licence
+    // to serve whatever the key currently holds.
+    if (ref === undefined) return fail(404);
+    const mimeType = typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream';
+    const size = ref.byteLength;
+    const scriptHashes = mode === 'application' ? deps.getScriptHashes?.(servedPath) : undefined;
+    const emitRange = (result: string): void => {
+      if (deps.metrics !== undefined && rangeHeader !== undefined) {
+        deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
+      }
+    };
+    const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
+      assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
+    let range: BlobRange | undefined;
+    if (rangeHeader !== undefined) {
+      const parsedRange = parseRange(rangeHeader, size);
+      if (parsedRange === 'unsatisfiable') {
+        emitRange('416');
+        const response = fail(416);
+        return { ...response, headers: { ...response.headers, 'content-range': `bytes */${size}` } };
+      }
+      if (parsedRange === 'full') {
+        // fall through to the whole verified object
+      } else if (parsedRange === 'ignore') {
+        emitRange('ignored');
+      } else {
+        range = { start: parsedRange.start, endInclusive: parsedRange.end };
+      }
+    }
+    if (head) {
+      return range === undefined
+        ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
+        : { status: 206, headers: { ...headersFor(range.endInclusive - range.start + 1),
+          'content-range': `bytes ${range.start}-${range.endInclusive}/${size}`, 'accept-ranges': 'bytes' } };
+    }
+    const primed = await prime(versions.openVersionStream(ref, range));
+    if (primed === undefined) return fail(404);
+    if (range !== undefined) {
+      emitRange('206');
+      return { status: 206, headers: { ...headersFor(range.endInclusive - range.start + 1),
+        'content-range': `bytes ${range.start}-${range.endInclusive}/${size}`, 'accept-ranges': 'bytes' }, stream: primed };
+    }
+    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' },
+      stream: bounded(primed, size) };
+  }
+
   async function serveFile(
     artifactId: string,
     manifest: string,
     filePath: string,
     rangeHeader: string | undefined,
     accept: string | undefined,
+    head = false,
   ): Promise<ContentResponse> {
+    if (deps.versions !== undefined) {
+      return servePinned(deps.versions, artifactId, manifest, filePath, rangeHeader, accept, head);
+    }
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return fail(404);
     if (acl.storageScopeId === undefined) return fail(500);
@@ -268,7 +383,8 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       if (!(await canReadNow(artifactId, claims.subjectId))) return fail(404);
       const filePath = resolveContentPath(request.path);
       if (filePath === undefined || isServiceWorkerPath(filePath)) return fail(404);
-      return serveFile(artifactId, release.manifest, filePath, request.range, request.accept);
+      return serveFile(artifactId, release.manifest, filePath, request.range, request.accept,
+        request.method === 'HEAD');
   }
   return {
     async handle(request: ContentRequest): Promise<ContentResponse> {
