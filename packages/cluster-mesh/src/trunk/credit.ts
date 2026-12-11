@@ -27,8 +27,8 @@ export interface TrunkCreditLaneOptions {
   readonly linkGeneration: number;
   /** Shared link-wide `s` sequencer for this lane's direction (§7.1). */
   readonly sSequencer: TrunkLinkSequencer;
-  /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing. */
-  readonly attachmentKey?: string;
+  /** Authenticated attachment key (see trunkAttachmentKey) scoping queued coalescing (§7.2). */
+  readonly attachmentKey: string;
 }
 
 export interface TrunkCreditLanePull {
@@ -112,6 +112,9 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   if (!options?.sSequencer) {
     throw new TypeError('trunk credit lane requires the shared link sSequencer (§7.1)');
   }
+  if (!options?.attachmentKey) {
+    throw new TypeError('trunk credit lane requires the authenticated attachmentKey (§7.2)');
+  }
   const ch = options.ch ?? 1;
   // §7.1/§7.4 rule 2: the encoded cap is per channel class — 8 192 bytes on
   // ch = 1 (catalogue), the full 32 768-byte trunk bound on ch >= 2
@@ -135,7 +138,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
-      const scopeKey = options.attachmentKey ? `${options.attachmentKey}\u0000${nodeId}` : nodeId;
+      const scopeKey = `${options.attachmentKey}\u0000${nodeId}`;
       if (record.t === 'cat.delta') {
         let index = -1;
         for (let i = queue.length - 1; i >= 0; i -= 1) {

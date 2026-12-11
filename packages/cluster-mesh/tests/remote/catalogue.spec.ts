@@ -24,9 +24,14 @@ import {
 import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 
-// One fresh receiver direction (§7.1) per staging under test.
+// One fresh receiver direction (§7.1) and one authenticated attachment
+// (§7.2) per staging under test.
 const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
-  createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
+  createTrunkCatalogueStagingRaw({
+    sSequencer: createTrunkLinkSequencer(1),
+    attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' },
+    ...options,
+  } as TrunkCatalogueStagingOptions);
 
 const ISO = '2025-06-01T12:00:00Z';
 

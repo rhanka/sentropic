@@ -165,9 +165,14 @@ import {
   type TrunkCatalogueStagingOptions,
 } from '../../src/trunk/catalogue.js';
 
-// One fresh receiver direction (§7.1) per staging under test.
+// One fresh receiver direction (§7.1) and one authenticated attachment
+// (§7.2) per staging under test.
 const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
-  createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
+  createTrunkCatalogueStagingRaw({
+    sSequencer: createTrunkLinkSequencer(1),
+    attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' },
+    ...options,
+  } as TrunkCatalogueStagingOptions);
 import {
   createTrunkCreditLane as createTrunkCreditLaneRaw,
   type TrunkCreditLaneOptions,
@@ -176,9 +181,10 @@ import {
 // One fresh link direction (§7.1) per lane, unless the test supplies the
 // shared sequencer explicitly.
 const createTrunkCreditLane = (
-  options: Omit<TrunkCreditLaneOptions, 'sSequencer'> & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer'>>,
+  options: Omit<TrunkCreditLaneOptions, 'sSequencer' | 'attachmentKey'> & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer' | 'attachmentKey'>>,
 ) => createTrunkCreditLaneRaw({
   sSequencer: createTrunkLinkSequencer(options.linkGeneration),
+  attachmentKey: 'test-attachment',
   ...options,
 } as TrunkCreditLaneOptions);
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
