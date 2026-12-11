@@ -59,6 +59,78 @@ describe('route candidate selection', () => {
       .toEqual(['acct_new', 'acct_old']);
   });
 
+  const priorityPolicy = {
+    ...DEFAULT_ROUTE_POLICY,
+    accountFailover: 'priority' as const,
+    rotateEquivalentAccounts: true,
+    stickyAccount: false,
+    maxAttempts: 8,
+  };
+  const museFreeAccounts = (overrides: Array<Partial<(typeof accounts)[number]>>) => [
+    {
+      accountRef: 'internal-primary', diagnosticAccountRef: 'acct_primary',
+      targetProviderId: 'gemini', transportProviderId: 'cloud-code',
+      supportedModelIds: ['gemini-3.5-flash'],
+      enrollmentCompletedAt: '2026-08-01T00:00:00Z', readiness: 'ready' as const, revision: 'r1',
+    },
+    {
+      accountRef: 'internal-secondary', diagnosticAccountRef: 'acct_secondary',
+      targetProviderId: 'gemini', transportProviderId: 'cloud-code',
+      supportedModelIds: ['gemini-3.5-flash'],
+      enrollmentCompletedAt: '2026-08-02T00:00:00Z', readiness: 'ready' as const, revision: 'r1',
+    },
+  ].map((account, index) => ({ ...account, ...overrides[index] }));
+
+  it('orders by descending priority before enrollment recency (T03)', () => {
+    const candidates = candidatesOf(selectRouteCandidates({
+      request: { requestedModel: 'gemini-3.5-flash' }, policy: priorityPolicy,
+      council: DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
+      accounts: museFreeAccounts([{ priority: 100 }, { priority: 50 }]),
+    }));
+    expect(candidates.map((c) => c.account.diagnosticAccountRef))
+      .toEqual(['acct_primary', 'acct_secondary']);
+  });
+
+  it('breaks equal priorities by enrollment recency then stable ref (T04)', () => {
+    const candidates = candidatesOf(selectRouteCandidates({
+      request: { requestedModel: 'gemini-3.5-flash' }, policy: priorityPolicy,
+      council: DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
+      accounts: museFreeAccounts([{ priority: 10 }, { priority: 10 }]),
+    }));
+    expect(candidates.map((c) => c.account.diagnosticAccountRef))
+      .toEqual(['acct_secondary', 'acct_primary']);
+  });
+
+  it('treats a missing priority as zero (T05)', () => {
+    const candidates = candidatesOf(selectRouteCandidates({
+      request: { requestedModel: 'gemini-3.5-flash' }, policy: priorityPolicy,
+      council: DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
+      accounts: museFreeAccounts([{}, { priority: 0 }]),
+    }));
+    expect(candidates.map((c) => c.account.diagnosticAccountRef))
+      .toEqual(['acct_secondary', 'acct_primary']);
+  });
+
+  it('rejects invalid persisted priorities in priority mode (T06)', () => {
+    for (const priority of [1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+      expect(() => selectRouteCandidates({
+        request: { requestedModel: 'gemini-3.5-flash' }, policy: priorityPolicy,
+        council: DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
+        accounts: museFreeAccounts([{ priority }, { priority: 50 }]),
+      })).toThrow(/priority/);
+    }
+  });
+
+  it('ignores priority without the opt-in policy (T01)', () => {
+    const candidates = candidatesOf(selectRouteCandidates({
+      request: { requestedModel: 'gemini-3.5-flash' }, policy: DEFAULT_ROUTE_POLICY,
+      council: DEFAULT_MODEL_EQUIVALENCE_COUNCIL,
+      accounts: museFreeAccounts([{ priority: 100 }, { priority: 50 }]),
+    }));
+    expect(candidates.map((c) => c.account.diagnosticAccountRef))
+      .toEqual(['acct_secondary', 'acct_primary']);
+  });
+
   it('honors an explicit ordered transport preference', () => {
     const candidates = select({
       ...DEFAULT_ROUTE_POLICY,
