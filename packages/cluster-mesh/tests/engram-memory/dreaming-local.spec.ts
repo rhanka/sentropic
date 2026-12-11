@@ -24,10 +24,11 @@ import {
   MEMORY_CONTRACT_DIGEST, MEMORY_DREAMING_CONTRACT_DIGEST, checkMemoryDreamingKeyFamilies, memoryContractManifest, memoryDescriptorDigest, memoryDreamingContractManifest,
 } from '../../src/engram-memory/manifest.js';
 import { parseDreamingAggregateKey, parseDreamingRecordKey } from '../../src/engram-memory/projection.js';
+import { canonicalizeMemoryJcs } from '../../src/engram-memory/codec.js';
 import { createMemorySqliteQueries, MEMORY_SQLITE_QUERIES } from '../../src/engram-memory/sqlite-queries.js';
 import { validateDreamingQueryInput } from '../../src/engram-memory/dreaming-queries.js';
 import {
-  createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey,
+  createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey, dreamingOutboxSegmentRecord,
   dreamingPassIdempotencyKey, DREAMING_LOCAL_QUIESCENCE_MS, isDreamingLocalQuiescent, type DreamingLlmPortV1,
   type DreamingPassResultV1, type DreamingStageProposalV1, type DreamingSynthesisAdapterV1,
 } from '../../src/engram-memory/dreaming-local.js';
@@ -528,6 +529,83 @@ describe('dreaming local store on SqliteKernel', () => {
   it('derives the frozen outbox segment key', () => {
     expect(JSON.parse(dreamingOutboxSegmentKey('7', DIGEST))).toEqual(['memory-outbox-v1', '7', DIGEST]);
     expect(() => dreamingOutboxSegmentKey('7', 'nope')).toThrow();
+  });
+
+  it('refuses an outbox port that cannot publish a durable batch', () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const port = { profile: 'scope-outbox-v1' as const, segmentKey: dreamingOutboxSegmentKey,
+        segmentRecord: dreamingOutboxSegmentRecord };
+      // M2: the profile is a capability, not a label: an undeclared or
+      // disagreeing port never binds, so no batch is published unreachable.
+      expect(() => createDreamingLocalStore({ kernel, grant: grant(),
+        outbox: { ...port, profile: 'scope-outbox-v2' } as unknown as typeof port }))
+        .toThrow(/scope-outbox-v1 profile/);
+      expect(() => createDreamingLocalStore({ kernel, grant: grant(), outbox: { ...port,
+        segmentRecord: () => ({ key: 'other', bytes: { format: 'utf8' as const, data: '{}' }, contentHash: DIGEST }) } }))
+        .toThrow(/disagrees with its segment key/);
+      expect(() => createDreamingLocalStore({ kernel, grant: grant(), outbox: { ...port,
+        segmentRecord: () => dreamingOutboxSegmentRecord('7', DIGEST) } }))
+        .toThrow();
+      expect(() => createDreamingLocalStore({ kernel, grant: grant({ token: 'token-port-ok' }), outbox: port }))
+        .not.toThrow();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rolls the watermark back when its outbox batch cannot be published', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      // Occupy the segment key the next watermark write will address with a
+      // foreign representation: the batch and the watermark it publishes
+      // share one atomic unit, so the refused segment takes the watermark
+      // with it. A separate unit would leave the cursor advanced.
+      const pending = { deterministic_through_cursor: '41', model_synthesis_through_cursor: '0',
+        degraded_deterministic_only: false };
+      const batchDigest = `sha256:${createHash('sha256').update(canonicalizeMemoryJcs(pending), 'utf8').digest('hex')}`;
+      const segmentKey = dreamingOutboxSegmentKey('41', batchDigest);
+      const foreign = canonicalizeMemoryJcs({ segment_key: segmentKey, through_cursor: '41', batch_digest: DIGEST });
+      const runtime = kernel.bindNew(grant({ token: 'token-foreign' })) as unknown as { transact<T>(
+        options: Record<string, unknown>, operation: (tx: { apply(unit: AtomicUnit): Promise<void> }) => Promise<T>): Promise<{ value: T }> };
+      await runtime.transact({}, async (tx) => {
+        await tx.apply({ guards: [], records: [{ key: segmentKey, bytes: { format: 'utf8', data: foreign },
+          contentHash: createHash('sha256').update(foreign, 'utf8').digest('hex') }], appends: [], updates: [],
+        relationships: [], barriers: [], purgeIntents: [], indexWrites: [] });
+      });
+      await expect(store.advanceWatermark(scope, 'nightly', { deterministicThroughCursor: '41' }))
+        .rejects.toMatchObject({ name: 'StorageIdempotencyConflictError' });
+      expect(await store.readWatermark(scope, 'nightly')).toBeNull();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('publishes an addressable outbox batch with the receipt that cites it', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    let kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const result = await store.runPass(passTuple, admission, { idempotentOnRecovery: false,
+        synthesise: async () => ({ batchDigest: DIGEST }) });
+      if (result.kind !== 'receipt') throw new Error('expected a settled receipt');
+      expect(result.synthesised).toBe(true);
+      kernel.close();
+      kernel = openKernel(dir);
+      // Actual outbox retrieval after reopen: the batch is addressable by the
+      // key the receipt cites and carries the tuple the receipt names.
+      const reader = kernel.bindNew(grant({ token: 'token-outbox-reader' })) as unknown as { readRecord(key: string): Promise<{
+        bytes: { format: string; data: string }; contentHash: string } | null> };
+      const segment = await reader.readRecord(result.outboxSegmentKey);
+      expect(segment).not.toBeNull();
+      const decoded = JSON.parse(segment!.bytes.data) as Record<string, unknown>;
+      expect(decoded['segment_key']).toBe(result.outboxSegmentKey);
+      expect(decoded['through_cursor']).toBe(result.throughJournalCursor);
+      expect(decoded['batch_digest']).toBe(result.batchDigest);
+      expect(`sha256:${segment!.contentHash}`).toBe(sha256(segment!.bytes.data));
+      const reopened = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-reopened' }), llm: llmDouble(true) });
+      expect(await reopened.findPassReceipt(dreamingPassIdempotencyKey(passTuple)))
+        .toMatchObject({ outboxSegmentKey: result.outboxSegmentKey, batchDigest: result.batchDigest });
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('applies the 900000 ms local quiescence with zero daemon timers', () => {
