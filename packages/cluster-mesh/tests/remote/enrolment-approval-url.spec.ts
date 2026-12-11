@@ -81,4 +81,30 @@ describe('RM-E2 approval URL', () => {
       fixture.close();
     }
   });
+
+  it('refuses a page path that would smuggle the ceremony out of the query', () => {
+    // A fragment, a query, a backslash or a dot segment would move or hide
+    // `ceremonyRef`, so the configured page must stay a plain pathname.
+    for (const pagePath of ['/enrol#fragment', '/enrol?x=1', '/enrol\\..\\evil', '/enrol/../evil', './enrol', 'enrol']) {
+      expect(() => buildEnrolmentApprovalUrl(ORIGIN, 'cerem_abc', pagePath), pagePath)
+        .toThrow('approval-page-path-invalid');
+    }
+    expect(() => buildEnrolmentApprovalUrl(`${ORIGIN}/nested`, 'cerem_abc')).toThrow('approval-origin-invalid');
+    expect(() => buildEnrolmentApprovalUrl('javascript:alert(1)', 'cerem_abc')).toThrow('approval-origin-invalid');
+    expect(() => buildEnrolmentApprovalUrl('https://user:pw@remote.sent-tech.ca', 'cerem_abc'))
+      .toThrow('approval-origin-invalid');
+  });
+
+  it('carries exactly one ceremonyRef and never the code or poll nonce', () => {
+    const url = new URL(buildEnrolmentApprovalUrl(ORIGIN, 'cerem_abc'));
+    expect(url.searchParams.getAll('ceremonyRef')).toEqual(['cerem_abc']);
+    expect([...url.searchParams.keys()]).toEqual(['ceremonyRef']);
+    expect(url.origin).toBe(ORIGIN);
+    expect(url.pathname).toBe(ENROLMENT_APPROVAL_PAGE_PATH);
+    expect(url.hash).toBe('');
+    // A hostile reference cannot add a second parameter or a fragment.
+    const injected = new URL(buildEnrolmentApprovalUrl(ORIGIN, 'a&ceremonyRef=b#frag'));
+    expect(injected.searchParams.getAll('ceremonyRef')).toEqual(['a&ceremonyRef=b#frag']);
+    expect(injected.hash).toBe('');
+  });
 });
