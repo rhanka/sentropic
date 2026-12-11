@@ -5,6 +5,12 @@
 // records pass the envelope only.
 import { describe, expect, it } from 'vitest';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
+import {
+  TRUNK_DAY1_RECORD_MAX_BYTES,
+  TRUNK_RECORD_MAX_BYTES,
+  trunkRecordJcsBytes,
+  trunkRecordMaxEncodedBytes,
+} from '../../src/trunk/wire.js';
 
 const NONCE = 'A'.repeat(22);
 const SIG_64B = 'A'.repeat(86) + '=='; // 88 base64 chars, 64 raw Ed25519 bytes
@@ -660,5 +666,34 @@ describe('trunk record schemas', () => {
     // An x- forward-compat record above the day-1 bound is refused too.
     expect(refusedCode({ v: 1, t: 'x-future', ch: 0, s: 0, blob: 'x'.repeat(9000) })).toBe('trunk_schema_bad_size');
     accepted({ v: 1, t: 'x-future', ch: 0, s: 0, blob: 'x'.repeat(100) });
+  });
+});
+
+// NEW-4: §7.1 gives term.out (and the step-2 sx.event) the full 32 768-byte
+// trunk bound while every other day-1 record stays inside 8 192 encoded
+// bytes; the raised cap is asserted here, not merely documented in wire.ts.
+describe('RM-C §7.1 per-type encoded byte caps', () => {
+  it('raises the encoded cap only for term.out and sx.event', () => {
+    expect(TRUNK_RECORD_MAX_BYTES).toBe(32768);
+    expect(TRUNK_DAY1_RECORD_MAX_BYTES).toBe(8192);
+    expect(trunkRecordMaxEncodedBytes('term.out')).toBe(TRUNK_RECORD_MAX_BYTES);
+    expect(trunkRecordMaxEncodedBytes('sx.event')).toBe(TRUNK_RECORD_MAX_BYTES);
+    for (const type of [
+      'hello', 'ready', 'auth', 'activated', 'cat.snapshot', 'cat.delta', 'cat.end',
+      'term.opened', 'term.in', 'term.in.ack', 'term.in.synced', 'term.gap', 'term.synced',
+      'sx.input', 'resume', 'ping', 'pong', 'x-future', '',
+    ]) {
+      expect(trunkRecordMaxEncodedBytes(type)).toBe(TRUNK_DAY1_RECORD_MAX_BYTES);
+    }
+  });
+
+  it('accepts a term.out at the 16 KiB raw chunk limit under its own cap', () => {
+    const maxTermOut = { ...CORPUS['term.out'], dataB64: base64Of(16384) };
+    const bytes = trunkRecordJcsBytes(maxTermOut);
+    // Proof the cap is load-bearing: this legal record is above the day-1
+    // bound a non-term.out type would be refused at.
+    expect(bytes.length).toBeGreaterThan(TRUNK_DAY1_RECORD_MAX_BYTES);
+    expect(bytes.length).toBeLessThanOrEqual(TRUNK_RECORD_MAX_BYTES);
+    accepted(maxTermOut);
   });
 });
