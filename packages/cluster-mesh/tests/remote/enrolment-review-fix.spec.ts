@@ -339,6 +339,54 @@ describe('RM-E review fixes: verified revocation roles (MAJOR)', () => {
       fixture.close();
     }
   });
+
+  it('grants exactly the clause-16 actors and never infers a role', async () => {
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared });
+    try {
+      shared.database.prepare(
+        'INSERT INTO cme_tenant_members (mesh_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run('remote-prod', 'sentropic', 'admin-2', 'tenant-admin', fixture.clock.nowIso());
+      const enrol = async (nodeId: string) => {
+        const { key, approved } = await enrolNode(fixture, { nodeId });
+        const record = approved.enrolment;
+        return { key, record, target: enrolRevokeTargetId(record.enrolmentRef) };
+      };
+      const revoke = async (
+        subject: { record: { enrolmentRef: string; workspaceScope: string }; target: string },
+        actorUserId: string,
+        over: Record<string, unknown> = {},
+      ) => fixture.authority.revokeRecord({
+        enrolmentRef: subject.record.enrolmentRef,
+        actorUserId,
+        session: { userId: actorUserId, siteSessionId: SESSION.siteSessionId, assurance: SESSION.assurance },
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: subject.target, userId: actorUserId,
+        }),
+        ...over,
+      } as never);
+      const first = await enrol('node-clause16-a');
+      // A verified tenant-admin who does not claim the role is a plain user:
+      // membership is never read as a claim.
+      expect(await revoke(first, 'admin-2'))
+        .toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // The same member with the verified role has clause-16 authority.
+      expect((await revoke(first, 'admin-2', { actorRole: 'tenant-admin' })).ok).toBe(true);
+      // A workspace-administrator claim on someone else's personal workspace is
+      // refused: day-1 workspace levels are schema-only, so only the owner of
+      // the record's own personal workspace can carry that role.
+      const second = await enrol('node-clause16-b');
+      expect(await revoke(second, 'admin-2', {
+        actorRole: 'workspace-admin', actorWorkspaceId: second.record.workspaceScope,
+      })).toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // The record's own user keeps the owner path with no role claimed.
+      expect((await revoke(second, USER_ID)).ok).toBe(true);
+      expect((await fixture.authority.store.findEnrolment(second.record.enrolmentRef))?.revokedBy)
+        .toBe('user');
+    } finally {
+      fixture.close();
+    }
+  });
 });
 
 describe('RM-E review fixes: adapter transaction isolation (MAJOR)', () => {
