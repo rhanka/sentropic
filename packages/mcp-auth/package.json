@@ -49,7 +49,7 @@
   },
   "peerDependencies": {
     "hono": "^4.10.7",
-    "jose": "^5.10.0"
+    "jose": "^5.10.0 || ^6.0.0"
   },
   "peerDependenciesMeta": {
     "hono": {
