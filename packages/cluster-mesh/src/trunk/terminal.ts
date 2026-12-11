@@ -15,6 +15,7 @@
 // eviction past 4 ended epochs surfacing term.in.synced evicted. The host
 // never renumbers: a seq hole never merges.
 import { Buffer } from 'node:buffer';
+import type { TrunkAttachmentScope } from './catalogue.js';
 import type { TrunkRecordBuild } from './lifecycle.js';
 import { validateTrunkRecord } from './records.js';
 import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
@@ -586,4 +587,141 @@ export function isWithinTrunkTermInWindow(
     unacknowledgedRecords <= TRUNK_TERM_IN_WINDOW_RECORDS &&
     unacknowledgedRawBytes <= TRUNK_TERM_IN_WINDOW_BYTES
   );
+}
+
+// §7.2 / M7: term.opened and resume are attachment-authorized acts. The
+// registry binds every terminal channel to the authenticated attachment
+// (meshId, tenantId, enrolmentRef) and to exactly one node — the same
+// binding catalogue slices and credit lanes use — so a same-sid collision
+// across tenants shares no channel state, and a foreign scope or node never
+// acquires a channel at all.
+export interface TrunkTerminalChannel {
+  readonly sid: string;
+  readonly nodeId: string;
+  readonly ch: number;
+  readonly mode: 'open' | 'resume';
+  readonly afterSeq: number;
+  readonly receivedSegBytes: number;
+}
+
+export interface TrunkTerminalChannelsOptions {
+  /** The link's authenticated attachment (§7.2); terminal channels exist only inside it. */
+  readonly attachment: TrunkAttachmentScope;
+  /** Mandatory activation gate: a closed gate opens no terminal (§7.2). */
+  readonly activationGate: TrunkActivationGate;
+  /** Node pinned by the authenticated attachment, when the link carries one. */
+  readonly nodeId?: string;
+}
+
+export interface TrunkTerminalOpenRequest {
+  readonly attachment: TrunkAttachmentScope;
+  readonly sid: string;
+  readonly nodeId?: string;
+  readonly ch?: number;
+}
+
+/** §7.5: resume names afterSeq = the last applied sequence plus the raw bytes of an in-progress segment. */
+export interface TrunkTerminalResumeRequest extends TrunkTerminalOpenRequest {
+  readonly afterSeq: number;
+  readonly receivedSegBytes: number;
+}
+
+export type TrunkTerminalChannelRefusal =
+  | { ok: false; code: 'sync-state-invalid' }
+  | { ok: false; code: 'terminal-cross-attachment' }
+  | { ok: false; code: 'terminal-node-mismatch' }
+  | { ok: false; code: 'terminal-channel-invalid' }
+  | { ok: false; code: 'terminal-channel-mismatch' };
+
+export type TrunkTerminalChannelBind =
+  | { ok: true; key: string; channel: TrunkTerminalChannel }
+  | TrunkTerminalChannelRefusal;
+
+export interface TrunkTerminalChannels {
+  open(request: TrunkTerminalOpenRequest): TrunkTerminalChannelBind;
+  resume(request: TrunkTerminalResumeRequest): TrunkTerminalChannelBind;
+  channel(sid: string): TrunkTerminalChannel | null;
+  channelsFor(scope: TrunkAttachmentScope, sid: string): TrunkTerminalChannel | null;
+  reset(): void;
+}
+
+const isChannelNumber = (value: number): boolean => Number.isInteger(value) && value >= 2;
+
+export function createTrunkTerminalChannels(options: TrunkTerminalChannelsOptions): TrunkTerminalChannels {
+  if (!options?.attachment) {
+    throw new TypeError('trunk terminal channels require the authenticated attachment (§7.2)');
+  }
+  const gate = requireGate(options.activationGate);
+  const bound = options.attachment;
+  const channels = new Map<string, TrunkTerminalChannel>();
+
+  // The attachment tuple plus sid, never sid alone: two tenants may hold the
+  // same session id without ever sharing a channel.
+  const channelKey = (scope: TrunkAttachmentScope, sid: string): string =>
+    [scope.meshId, scope.tenantId, scope.enrolmentRef, sid].join('\u0000');
+
+  const sameScope = (scope: TrunkAttachmentScope): boolean =>
+    scope.meshId === bound.meshId &&
+    scope.tenantId === bound.tenantId &&
+    scope.enrolmentRef === bound.enrolmentRef;
+
+  const bind = (mode: 'open' | 'resume', request: TrunkTerminalOpenRequest): TrunkTerminalChannelBind => {
+    // A closed gate opens nothing and, fail-closed, keeps nothing: channels
+    // never outlive the activation that authorized them.
+    if (!gate.assertOpen().ok) {
+      channels.clear();
+      return CLOSED;
+    }
+    if (!request?.attachment || !sameScope(request.attachment)) {
+      return { ok: false, code: 'terminal-cross-attachment' };
+    }
+    if (options.nodeId && request.nodeId && request.nodeId !== options.nodeId) {
+      return { ok: false, code: 'terminal-node-mismatch' };
+    }
+    const nodeId = request.nodeId ?? options.nodeId;
+    if (!nodeId) return { ok: false, code: 'terminal-channel-invalid' };
+    if (typeof request.sid !== 'string' || request.sid.length === 0) {
+      return { ok: false, code: 'terminal-channel-invalid' };
+    }
+    const ch = request.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
+    if (!isChannelNumber(ch)) return { ok: false, code: 'terminal-channel-invalid' };
+    const afterSeq = mode === 'resume' ? (request as TrunkTerminalResumeRequest).afterSeq : 0;
+    const receivedSegBytes = mode === 'resume' ? (request as TrunkTerminalResumeRequest).receivedSegBytes : 0;
+    if (!Number.isInteger(afterSeq) || afterSeq < 0) {
+      return { ok: false, code: 'terminal-channel-invalid' };
+    }
+    if (!Number.isInteger(receivedSegBytes) || receivedSegBytes < 0 || receivedSegBytes > TRUNK_TERM_CHUNK_MAX_RAW_BYTES) {
+      return { ok: false, code: 'terminal-channel-invalid' };
+    }
+    const key = channelKey(bound, request.sid);
+    const existing = channels.get(key);
+    if (existing && (existing.nodeId !== nodeId || existing.ch !== ch)) {
+      return { ok: false, code: 'terminal-channel-mismatch' };
+    }
+    const channel: TrunkTerminalChannel = {
+      sid: request.sid,
+      nodeId,
+      ch,
+      mode,
+      afterSeq,
+      receivedSegBytes,
+    };
+    channels.set(key, channel);
+    return { ok: true, key, channel };
+  };
+
+  return {
+    open: (request: TrunkTerminalOpenRequest) => bind('open', request),
+    resume: (request: TrunkTerminalResumeRequest) => bind('resume', request),
+    channel: (sid: string) => channels.get(channelKey(bound, sid)) ?? null,
+    channelsFor(scope: TrunkAttachmentScope, sid: string): TrunkTerminalChannel | null {
+      if (!sameScope(scope)) return null;
+      return channels.get(channelKey(scope, sid)) ?? null;
+    },
+    reset(): void {
+      channels.clear();
+      // The activation gate belongs to the link generation, not to this
+      // registry: link teardown resets it, never channel bookkeeping.
+    },
+  };
 }
