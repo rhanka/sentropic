@@ -53,6 +53,11 @@
     {"name":"enrolment-status-outcome-active-missing-step-up","decoder":"enrolmentStatusOutcome","accepted":false,"value":{"status":"active","serverTime":"2026-12-09T10:00:00.000Z","enrolmentRef":"er_vector1","hardExpiresAt":"2027-03-09T10:00:00.000Z","refreshExpiresAt":"2026-12-23T10:00:00.000Z"}},
     {"name":"enrolment-status-outcome-unknown-with-ref","decoder":"enrolmentStatusOutcome","accepted":false,"value":{"status":"unknown","serverTime":"2026-12-09T10:00:00.000Z","enrolmentRef":"er_vector1"}},
     {"name":"enrolment-status-outcome-hard-expired-missing-refresh","decoder":"enrolmentStatusOutcome","accepted":false,"value":{"status":"hard-expired","serverTime":"2026-12-09T10:00:00.000Z","enrolmentRef":"er_vector1","hardExpiresAt":"2027-03-09T10:00:00.000Z"}},
-    {"name":"enrolment-status-outcome-revoked-missing-revoked-at","decoder":"enrolmentStatusOutcome","accepted":false,"value":{"status":"revoked","serverTime":"2026-12-09T10:00:00.000Z","enrolmentRef":"er_vector1","reason":"user"}}
+    {"name":"enrolment-status-outcome-revoked-missing-revoked-at","decoder":"enrolmentStatusOutcome","accepted":false,"value":{"status":"revoked","serverTime":"2026-12-09T10:00:00.000Z","enrolmentRef":"er_vector1","reason":"user"}},
+    {"name":"ceremony-poll-outcome-denied-with-enrolment","decoder":"ceremonyPollOutcome","accepted":false,"value":{"status":"denied","pollNonce":"poll-nonce-vector-2","enrolmentRef":"er_vector1"}},
+    {"name":"ceremony-poll-outcome-expired-without-nonce","decoder":"ceremonyPollOutcome","accepted":false,"value":{"status":"expired"}},
+    {"name":"ceremony-open-outcome-missing-fingerprint","decoder":"ceremonyOpenOutcome","accepted":false,"value":{"ceremonyRef":"cerem_vector1","code":"ABCDEFGHIJK","pollNonce":"poll-nonce-vector-1","expiresAt":"2026-12-09T10:10:00.000Z"}},
+    {"name":"refresh-outcome-step-up-required-string","decoder":"refreshOutcome","accepted":false,"value":{"serverTime":"2026-12-09T10:00:00.000Z","lastRefreshedAt":"2026-12-09T10:00:00.000Z","refreshExpiresAt":"2026-12-23T10:00:00.000Z","hardExpiresAt":"2027-03-09T10:00:00.000Z","linkAuthExpiresAt":"2026-12-10T10:00:00.000Z","stepUpRequired":"false"}},
+    {"name":"enrolment-status-outcome-hard-expired-with-step-up","decoder":"enrolmentStatusOutcome","accepted":false,"value":{"status":"hard-expired","serverTime":"2026-12-09T10:00:00.000Z","enrolmentRef":"er_vector1","hardExpiresAt":"2027-03-09T10:00:00.000Z","refreshExpiresAt":"2026-12-23T10:00:00.000Z","stepUpRequired":false}}
   ]
 }
