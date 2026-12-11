@@ -383,30 +383,40 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
         throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
       }
+      const started = performance.now();
       try {
-        const nowIso = new Date(await dbNow(poolSession)).toISOString();
-        const result = await poolSession.run(
-          `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE expires_at <= ? ORDER BY expires_at LIMIT ?)`,
-          [nowIso, batchSize],
-        );
-        return result.changes;
+        const deleted = await withTransaction(async (tx) => {
+          const nowMs = await ensureClockQualified(tx);
+          const result = await tx.run(
+            `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE expires_at < ? ORDER BY expires_at LIMIT ?)`,
+            [new Date(nowMs).toISOString(), batchSize],
+          );
+          return result.changes;
+        });
+        purgeRuns += 1;
+        return deleted;
       } catch (error) {
+        if (error instanceof ReplayGuardUnavailableError && error.message.includes('clock regression')) throw error;
         throw new ReplayGuardUnavailableError('replay ledger purge failed', { cause: error });
+      } finally {
+        recordDuration(performance.now() - started);
       }
     },
     async snapshot(): Promise<ReplayMetricsSnapshot> {
       const snapshotDecisions = Object.fromEntries(decisions);
       try {
-        const nowIso = new Date(await dbNow(poolSession)).toISOString();
+        const nowMs = await dbNow(poolSession);
+        const nowIso = new Date(nowMs).toISOString();
+        const highWaterMs = await readHighWater(poolSession);
         const rows = await poolSession.all(
-          `SELECT count(*) FILTER (WHERE expires_at > ?::timestamptz) AS live_entries, COALESCE(max(EXTRACT(EPOCH FROM (?::timestamptz - expires_at))) FILTER (WHERE expires_at <= ?::timestamptz), 0) AS purge_lag_seconds FROM ${table}`,
+          `SELECT count(*) FILTER (WHERE expires_at >= ?::timestamptz) AS live_entries, COALESCE(max(EXTRACT(EPOCH FROM (?::timestamptz - expires_at))) FILTER (WHERE expires_at < ?::timestamptz), 0) AS purge_lag_seconds FROM ${table}`,
           [nowIso, nowIso, nowIso],
         );
         return {
           decisions: snapshotDecisions,
           liveEntries: Number(rows[0]?.live_entries ?? 0),
           purgeLagSeconds: Number(rows[0]?.purge_lag_seconds ?? 0),
-          ready: true,
+          ready: highWaterMs === undefined || nowMs >= highWaterMs,
           durationBucketsMs: Object.fromEntries(durationBuckets),
           purgeRuns,
         };

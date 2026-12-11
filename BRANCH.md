@@ -109,6 +109,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] GREEN-3: branded transactions, COMMIT-tag verification, post-commit bounded metrics, duration histogram.
   - [x] GREEN-4a: persisted database-clock high-water mark with regression refusal.
   - [x] GREEN-4b: database-stored namespace policy, serialized quotas, freshness rechecks around contention.
+  - [x] GREEN-4c: strict purge boundary under clock qualification; snapshot readiness tied to high-water mark.
   - [ ] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
   - [ ] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
   - [ ] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
