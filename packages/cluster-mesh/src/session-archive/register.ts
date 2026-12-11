@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import { archiveRowSnapshot, assertIssuedBatch, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from './archive-writes.js';
-import { assertConfinedLocalPath, observeLocalFile, type LocalObservationResult } from './local-hash.js';
+import { assertConfinedLocalPath, absentLocalEvidence, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
@@ -39,8 +39,8 @@ const forbiddenDirs = (input: SessionArchiveRegistrationInput): string[] =>
  * reused, so a changed or removed archive cannot keep stale evidence (MAJOR
  * 11).
  */
-const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string): Promise<LocalObservationResult> => {
-  if (path === null) return { observation: null, missing: false };
+const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string): Promise<HashedObservation> => {
+  if (path === null) return { observation: null, missing: false, provenance: absentLocalEvidence() };
   if (input.retainedRoot === undefined) {
     throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
   }
@@ -215,6 +215,9 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
         // The whole observed snapshot, not just the archive ids: an enrichment
         // of the same identity also invalidates this preparation (N1).
         observed: archiveRowSnapshot(current),
+        // Only a write carrying the provenance of this hashing may be
+        // persisted: preparation is the sole issuer of that proof (R3-2, N6).
+        observation: local.provenance,
       });
     }
     return { batch: issueArchiveBatch(input.stateDir, writes) };

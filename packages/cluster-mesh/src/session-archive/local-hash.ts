@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { SessionArchiveManifestError } from './errors.js';
+import { SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import type { StoredLocalObservation } from './ledger.js';
 
 export interface LocalHashOptions {
@@ -25,6 +25,71 @@ export interface LocalObservationResult {
   readonly observation: StoredLocalObservation | null;
   readonly missing: boolean;
 }
+
+/**
+ * Unforgeable proof that an observation came from hashing here: only the
+ * minting below produces one, the registry is module-private, and a copy is
+ * never in it (R3-2, N6).
+ */
+export const OBSERVATION_PROVENANCE = Symbol('session-archive.observation-provenance');
+
+export interface ObservationProvenance {
+  readonly [OBSERVATION_PROVENANCE]: 'hashed' | 'absent';
+  readonly path: string | null;
+  readonly sha256: string | null;
+  readonly sizeBytes: number | null;
+  readonly observedAt: string | null;
+  readonly missing: boolean;
+}
+
+/** An observation plus the proof of what produced it. */
+export interface HashedObservation extends LocalObservationResult {
+  readonly provenance: ObservationProvenance;
+}
+
+const MINTED = new WeakSet<object>();
+const mintProvenance = (input: {
+  readonly kind: 'hashed' | 'absent'; readonly path: string | null; readonly sha256: string | null;
+  readonly sizeBytes: number | null; readonly observedAt: string | null; readonly missing: boolean;
+}): ObservationProvenance => {
+  const token: ObservationProvenance = Object.freeze({
+    [OBSERVATION_PROVENANCE]: input.kind,
+    path: input.path, sha256: input.sha256, sizeBytes: input.sizeBytes,
+    observedAt: input.observedAt, missing: input.missing,
+  });
+  MINTED.add(token);
+  return token;
+};
+
+/** Provenance for an entry that declares no retained archive: nothing was hashed. */
+export const absentLocalEvidence = (): ObservationProvenance =>
+  mintProvenance({ kind: 'absent', path: null, sha256: null, sizeBytes: null, observedAt: null, missing: false });
+
+/**
+ * Refuse an observation the hashing did not produce, and refuse one that is
+ * not the exact observation this registration read. Derived-field consistency
+ * alone never established that (R3-2).
+ */
+export const assertObservationProvenance = (
+  token: ObservationProvenance | undefined,
+  declared: StoredLocalObservation | null,
+): LocalObservationResult => {
+  if (token === undefined || token === null || !MINTED.has(token)) {
+    throw new SessionArchiveLedgerError('an archive write must record an observation this build hashed, never one a caller declared');
+  }
+  const notThisObservation = (): never => {
+    throw new SessionArchiveManifestError('the recorded observation is not the one this registration hashed');
+  };
+  if (token.sha256 === null) {
+    if (declared !== null) notThisObservation();
+    return { observation: null, missing: token.missing };
+  }
+  if (declared === null || declared.path !== token.path || declared.sha256 !== token.sha256
+    || declared.sizeBytes !== token.sizeBytes || declared.observedAt !== token.observedAt) {
+    notThisObservation();
+  }
+  return { observation: declared, missing: false };
+};
 
 /** A directory component kept open, and by identity, for the whole read. */
 interface HeldComponent {
@@ -162,11 +227,11 @@ export const assertConfinedLocalPath = async (path: string, options: LocalHashOp
  * Observe a retained archive: hash it in bounded streaming, or report it
  * missing. Every pass re-reads the file; a stored observation is never reused.
  */
-export const observeLocalFile = async (path: string, observedAt: string, options: LocalHashOptions): Promise<LocalObservationResult> => {
+export const observeLocalFile = async (path: string, observedAt: string, options: LocalHashOptions): Promise<HashedObservation> => {
   const confined = await confine(path, options);
   if (!confined.exists) {
     await closeAncestors(confined.ancestors);
-    return { observation: null, missing: true };
+    return { observation: null, missing: true, provenance: mintProvenance({ kind: 'hashed', path, sha256: null, sizeBytes: null, observedAt, missing: true }) };
   }
   try {
     // O_NOFOLLOW: the final component is opened exactly as named, so a symlink
@@ -178,7 +243,7 @@ export const observeLocalFile = async (path: string, observedAt: string, options
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         return refuse(`local archive cannot be opened: ${path}`);
       });
-    if (handle === null) return { observation: null, missing: true };
+    if (handle === null) return { observation: null, missing: true, provenance: mintProvenance({ kind: 'hashed', path, sha256: null, sizeBytes: null, observedAt, missing: true }) };
     try {
       const before = await handle.stat({ bigint: true });
       if (!before.isFile()) refuse(`local archive is not a regular file: ${path}`);
@@ -200,13 +265,15 @@ export const observeLocalFile = async (path: string, observedAt: string, options
         refuse(`local archive changed while hashing: ${path}`);
       }
       await verifyAncestors(confined.ancestors);
+      const sha256 = hash.digest('hex');
       return {
         observation: {
-          path, sizeBytes: Number(after.size), sha256: hash.digest('hex'),
+          path, sizeBytes: Number(after.size), sha256,
           dev: String(after.dev), ino: String(after.ino), mode: Number(after.mode & 0o7777n),
           mtimeNs: String(after.mtimeNs), ctimeNs: String(after.ctimeNs), observedAt,
         },
         missing: false,
+        provenance: mintProvenance({ kind: 'hashed', path, sha256, sizeBytes: Number(after.size), observedAt, missing: false }),
       };
     } finally {
       await handle.close();

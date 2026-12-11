@@ -12,6 +12,7 @@ import { archiveRowSnapshot, issueArchiveBatch, type ArchiveWrite } from '../../
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import type { ArchiveUpsert, StoredLocalObservation } from '../../src/session-archive/ledger.js';
+import { absentLocalEvidence, OBSERVATION_PROVENANCE, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
@@ -122,7 +123,7 @@ const concurrentWrite = (stateDir: string, upsert: ArchiveUpsert): void => {
   const ledger = openSessionArchiveLedger(stateDir);
   try {
     const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
-    ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert, observed }]), new Date().toISOString());
+    ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString());
   } finally { ledger.close(); }
 };
 const cliJson = async (argv: readonly string[]): Promise<{ code: number; body: Record<string, unknown>; stderr: string }> => {
@@ -644,7 +645,7 @@ describe('prepared-write boundary (R3-2)', () => {
     const ledger = openSessionArchiveLedger(stateDir);
     try {
       const observed = archiveRowSnapshot(ledger.findArchives(forged.namespaceId, forged.objectKey));
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert: forged, observed }]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert: forged, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
         .toThrow(/etag differs from the registered receipt/iu);
     } finally { ledger.close(); }
     expect(storedEntry(stateDir, PREFIX + KEYS[0]!)?.remoteReceipt.etag).toBe('"abc"');
@@ -669,9 +670,62 @@ describe('prepared-write boundary (R3-2)', () => {
     // a declaration its own hashing does not support.
     const ledger = openSessionArchiveLedger(stateDir);
     try {
-      const write = { upsert: { ...upsert, metadata: { ...upsert.metadata, localObserved } }, observed: [] };
+      const write = { upsert: { ...upsert, metadata: { ...upsert.metadata, localObserved } }, observed: [], observation: absentLocalEvidence() };
       expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
         .toThrow(/discrepancies/iu);
+    } finally { ledger.close(); }
+    expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
+  it('refuses an observation no hashing produced', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    // Internally consistent: the operator digest is exactly the one the write
+    // declares, and no discrepancy is recorded, so every derived field agrees.
+    // Nothing but a proof of hashing can refuse it (R3-2).
+    const forged: StoredLocalObservation = {
+      path: '/retained/archive.tar.zst', sizeBytes: 5, sha256: 'a'.repeat(64),
+      dev: '1', ino: '2', mode: 0o644, mtimeNs: '1', ctimeNs: '1', observedAt: new Date().toISOString(),
+    };
+    const declared: LegacyAdoptionEntry = {
+      ...manifest.entries[0]!,
+      plaintext: { compressedSizeBytes: 5, compressedSha256: forged.sha256, compressedSha256Excerpt: null },
+      local: { path: forged.path },
+      provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'LOCAL_OBSERVED'] },
+    };
+    const upsert = upsertOf(manifest, declared);
+    const write: ArchiveWrite = {
+      upsert: {
+        ...upsert,
+        metadata: { ...upsert.metadata, localObserved: forged, discrepancies: [], missingFields: missingFieldsOf(declared, forged) },
+      },
+      observed: [],
+      // The absent-evidence token proves another observation than this write records.
+      observation: absentLocalEvidence(),
+    };
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
+        .toThrow(/hashed/iu);
+    } finally { ledger.close(); }
+    expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
+  it('refuses a provenance token copied outside the hashing code', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const genuine = absentLocalEvidence();
+    // A structurally identical token is not one of the minted ones: the
+    // registry is module-private, so only hashing can authorise a write.
+    const copied: ObservationProvenance = {
+      [OBSERVATION_PROVENANCE]: 'absent', path: null, sha256: null, sizeBytes: null, observedAt: null, missing: false,
+    };
+    expect(copied).toEqual(genuine);
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      const write: ArchiveWrite = { upsert: upsertOf(manifest, manifest.entries[0]!), observed: [], observation: copied };
+      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
+        .toThrow(/hashed/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
   });
@@ -681,7 +735,7 @@ describe('prepared-write boundary (R3-2)', () => {
     const manifest = manifestOf([entry(KEYS[0]!)]);
     const ledger = openSessionArchiveLedger(stateDir);
     try {
-      const write = { upsert: upsertOf(manifest, manifest.entries[0]!, 'CLEANUP_FENCED'), observed: [] };
+      const write = { upsert: upsertOf(manifest, manifest.entries[0]!, 'CLEANUP_FENCED'), observed: [], observation: absentLocalEvidence() };
       expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
         .toThrow(/lifecycle state CLEANUP_FENCED/iu);
     } finally { ledger.close(); }
@@ -874,7 +928,7 @@ describe('identity transitions (MAJOR 7)', () => {
     const ledger = openSessionArchiveLedger(stateDir);
     try {
       const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert, observed }]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
         .toThrow(/superseded/iu);
     } finally { ledger.close(); }
     expect(ledgerProbe(stateDir).map((row) => row.status)).toEqual(['ADOPTION_PENDING', 'SUPERSEDED']);
@@ -996,7 +1050,10 @@ describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
       completeness: 'PROVEN',
       provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'REMOTE_VERIFIED'] },
     };
-    const write: ArchiveWrite = { upsert: { ...upsertOf(manifest, smuggled), completeness: 'PROVEN' }, observed: [] };
+    const write: ArchiveWrite = {
+      upsert: { ...upsertOf(manifest, smuggled), completeness: 'PROVEN' },
+      observed: [], observation: absentLocalEvidence(),
+    };
     // A structurally built batch is refused before the ledger opens ...
     expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, writes: [write] } } }))
       .toThrow(/issued by preparation/iu);

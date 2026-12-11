@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { canonicalStringify } from './json.js';
 import { legacyArchiveId, type ArchiveRow, type ArchiveUpsert } from './ledger-types.js';
-import type { LocalObservationResult } from './local-hash.js';
+import { assertObservationProvenance, type LocalObservationResult, type ObservationProvenance } from './local-hash.js';
 import { deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf } from './register-report.js';
 
 /** One prepared write: the upsert plus the rows it was prepared against. */
@@ -17,6 +17,8 @@ export interface ArchiveWrite {
   readonly upsert: ArchiveUpsert;
   /** One digest per row observed during preparation; divergence is staleness. */
   readonly observed: readonly string[];
+  /** Proof that `upsert.metadata.localObserved` came from hashing (R3-2). */
+  readonly observation: ObservationProvenance;
 }
 
 /** Writes issued together for one target ledger. */
@@ -49,7 +51,7 @@ export const archiveRowSnapshot = (rows: readonly ArchiveRow[]): string[] => row
 export const issueArchiveBatch = (stateDir: string, writes: readonly ArchiveWrite[]): ArchiveBatch => {
   const batch: ArchiveBatch = {
     stateDir,
-    writes: writes.map((write) => ({ upsert: write.upsert, observed: [...write.observed] })),
+    writes: writes.map((write) => ({ upsert: write.upsert, observed: [...write.observed], observation: write.observation })),
   };
   deepFreeze(batch);
   ISSUED.add(batch);
@@ -184,4 +186,8 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
     if (previous.deletionEligible === true) throw new SessionArchiveConflictError(`${objectKey} carries a deletion-eligible ${previousId}`);
   }
   if (target !== undefined) assertReceiptPreserved(item, target.metadata.entry);
+  // Nothing above proves where the observation came from: only the minted
+  // provenance does, so it is checked last and refuses a hand-built observation
+  // whatever its derived fields claim (R3-2, N6).
+  assertObservationProvenance(write.observation, item.metadata.localObserved);
 };
