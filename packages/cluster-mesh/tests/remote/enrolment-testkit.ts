@@ -31,6 +31,8 @@ export const USER_ID = 'user-1';
 export const SESSION = {
   userId: USER_ID,
   siteSessionId: 'site-session-1',
+  /** Verified ID-token assurance the trusted adapter resolved. */
+  assurance: { acr: OWNER_STEP_UP_ACR, amr: ['hwk', 'user', 'mfa'] as readonly string[] },
 };
 /** OIDC client the fixture ID token was issued to (`client` proof field). */
 export const SITE_CLIENT_ID = 'sentropic-remote';

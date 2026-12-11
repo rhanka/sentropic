@@ -37,10 +37,13 @@ const ORIGIN = 'https://remote.sent-tech.ca';
 const resolveSession = (request: Request) => {
   const cookie = request.headers.get('cookie') ?? '';
   if (cookie.includes('__Host-remote_session=other')) {
-    return { userId: 'user-2', siteSessionId: 'site-other', via: 'site-login' };
+    return {
+      userId: 'user-2', siteSessionId: 'site-other', via: 'site-login',
+      acr: SESSION.assurance.acr, amr: SESSION.assurance.amr,
+    };
   }
   if (cookie.includes('__Host-remote_session=ok')) {
-    return { ...SESSION, via: 'site-login' };
+    return { ...SESSION, via: 'site-login', acr: SESSION.assurance.acr, amr: SESSION.assurance.amr };
   }
   if (cookie.includes('session=legacy')) {
     return { userId: USER_ID, siteSessionId: SESSION.siteSessionId, via: 'legacy-session' };

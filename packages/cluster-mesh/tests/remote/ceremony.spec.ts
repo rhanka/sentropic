@@ -110,7 +110,9 @@ describe('RM-E ceremony (Suite 8)', () => {
         ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', session: SESSION,
       });
       expect(wrongView).toEqual({ ok: false, code: 'ceremony-code-invalid' });
-      const otherUserSession = { userId: 'user-2', siteSessionId: 'site-other' };
+      const otherUserSession = {
+        userId: 'user-2', siteSessionId: 'site-other', assurance: SESSION.assurance,
+      };
       const otherUser = await fixture.authority.ceremonyApprovalView({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: otherUserSession,
       });

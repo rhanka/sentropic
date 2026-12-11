@@ -300,7 +300,9 @@ describe('RM-E review fixes: verified revocation roles (MAJOR)', () => {
       const revokeAs = (actorUserId: string, over: Record<string, unknown> = {}) =>
         fixture.authority.revokeRecord({
           enrolmentRef: record.enrolmentRef, actorUserId,
-          session: { userId: actorUserId, siteSessionId: SESSION.siteSessionId },
+          session: {
+            userId: actorUserId, siteSessionId: SESSION.siteSessionId, assurance: SESSION.assurance,
+          },
           ...over,
         } as never);
       // An org-admin claiming tenant-admin is not a tenant-admin.
