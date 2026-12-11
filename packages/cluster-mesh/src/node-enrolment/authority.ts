@@ -931,38 +931,45 @@ export class EnrolmentAuthority {
     }
     const proof = proofCheck.value.minted;
     const nowIso = this.nowIso();
-    return this.store.transaction(async (tx) => {
-      const current = await tx.findCeremony(input.ceremonyRef);
-      if (!current || current.status !== 'pending') {
-        return { ok: false as const, code: 'ceremony-not-found' };
-      }
-      const checked = await this.checkCeremonyCode(tx, current, input.code);
-      if (!checked.ok) {
-        return checked;
-      }
-      const revalidated = this.revalidateMintedStepUpProof(proof);
-      if (!revalidated.ok) {
-        return revalidated;
-      }
-      const consumed = await tx.consumeStepUpJti({
-        jti: proof.jti,
-        purpose: proof.purpose,
-        targetId: proof.targetId,
-        siteSessionId: proof.siteSessionId,
-        userId: proof.userId,
-        consumedAt: nowIso,
-        expiresAt: proof.expiresAt,
+    try {
+      return await this.store.transaction(async (tx) => {
+        const current = await tx.findCeremony(input.ceremonyRef);
+        if (!current || current.status !== 'pending') {
+          return { ok: false as const, code: 'ceremony-not-found' };
+        }
+        const checked = await this.checkCeremonyCode(tx, current, input.code);
+        if (!checked.ok) {
+          return checked;
+        }
+        const revalidated = this.revalidateMintedStepUpProof(proof);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
+        const consumed = await tx.consumeStepUpJti({
+          jti: proof.jti,
+          purpose: proof.purpose,
+          targetId: proof.targetId,
+          siteSessionId: proof.siteSessionId,
+          userId: proof.userId,
+          consumedAt: nowIso,
+          expiresAt: proof.expiresAt,
+        });
+        if (!consumed.ok) {
+          return consumed;
+        }
+        await tx.markCeremonyDenied(current.ceremonyRef);
+        await this.audit({
+          kind: 'enrolment.denied', meshId: current.meshId, tenantId: current.tenantId,
+          nodeId: current.nodeId, fingerprint: current.fingerprint, actor: 'user',
+        });
+        return { ok: true as const, value: { denied: true as const } };
       });
-      if (!consumed.ok) {
-        return consumed;
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
       }
-      await tx.markCeremonyDenied(current.ceremonyRef);
-      await this.audit({
-        kind: 'enrolment.denied', meshId: current.meshId, tenantId: current.tenantId,
-        nodeId: current.nodeId, fingerprint: current.fingerprint, actor: 'user',
-      });
-      return { ok: true as const, value: { denied: true as const } };
-    });
+      throw error;
+    }
   }
 
   async pollCeremony(input: {
