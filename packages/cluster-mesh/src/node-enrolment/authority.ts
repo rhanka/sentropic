@@ -55,9 +55,33 @@ export interface EnrolmentBinding {
   readonly endpoint: string;
 }
 
+export type EnrolmentPrincipalKind = 'human' | 'service';
+
 export interface SiteSessionContext {
   readonly userId: string;
   readonly siteSessionId: string;
+  readonly principalKind?: EnrolmentPrincipalKind;
+  readonly interactive?: boolean;
+  readonly authMethod?: 'passkey' | 'password' | 'token' | 'other';
+}
+
+/**
+ * R23 owner gate, fail closed: only a human principal in an interactive
+ * passkey site-login session may approve, deny or revoke. Service and
+ * agent accounts, bearer-token sessions and unclassified legacy
+ * sessions (absent fields) are refused. The host site-login classifies
+ * the principal; the fresh passkey step-up proof is checked on top.
+ */
+export function ownerHumanSessionRefusal(
+  session: SiteSessionContext | undefined,
+): string | null {
+  if (!session || session.principalKind !== 'human' || session.interactive !== true) {
+    return 'owner-human-session-required';
+  }
+  if (session.authMethod !== 'passkey') {
+    return 'owner-passkey-session-required';
+  }
+  return null;
 }
 
 export interface StepUpProof {
@@ -683,7 +707,7 @@ export class EnrolmentAuthority {
   async ceremonyApprovalView(input: {
     readonly ceremonyRef: string;
     readonly code: string;
-    readonly sessionUserId: string;
+    readonly session: SiteSessionContext;
   }): Promise<AuthorityResult<{
     readonly ceremonyRef: string;
     readonly nodeRef: string;
@@ -701,7 +725,11 @@ export class EnrolmentAuthority {
     if (!loaded.ok) {
       return { ok: false, code: loaded.code };
     }
-    if (loaded.ceremony.userId !== input.sessionUserId) {
+    const refused = ownerHumanSessionRefusal(input.session);
+    if (refused) {
+      return { ok: false, code: refused };
+    }
+    if (loaded.ceremony.userId !== input.session.userId) {
       return { ok: false, code: 'ceremony-user-mismatch' };
     }
     return this.store.transaction(async (tx) => {
@@ -743,6 +771,10 @@ export class EnrolmentAuthority {
     }
     if (loaded.ceremony.userId !== input.session.userId) {
       return { ok: false, code: 'ceremony-user-mismatch' };
+    }
+    const refused = ownerHumanSessionRefusal(input.session);
+    if (refused) {
+      return { ok: false, code: refused };
     }
     return this.store.transaction(async (tx) => {
       const ceremony = await tx.findCeremony(input.ceremonyRef);
@@ -823,6 +855,10 @@ export class EnrolmentAuthority {
     const ceremony = loaded.ceremony;
     if (ceremony.userId !== input.session.userId) {
       return { ok: false, code: 'ceremony-user-mismatch' };
+    }
+    const refused = ownerHumanSessionRefusal(input.session);
+    if (refused) {
+      return { ok: false, code: refused };
     }
     const proofCheck = await this.verifyMintedStepUpProof({
       proof: input.proof,
@@ -1905,6 +1941,10 @@ export class EnrolmentAuthority {
     if (record.userId !== input.session.userId) {
       return { ok: false, code: 'step-up-target-mismatch' };
     }
+    const refused = ownerHumanSessionRefusal(input.session);
+    if (refused) {
+      return { ok: false, code: refused };
+    }
     if (!record.stepUpRequired || !record.stepUpChallengeId || !record.stepUpSnapshot || !record.stepUpSetAt) {
       return { ok: false, code: 'step-up-not-pending' };
     }
@@ -1945,6 +1985,10 @@ export class EnrolmentAuthority {
     }
     if (record.userId !== input.session.userId) {
       return { ok: false, code: 'step-up-target-mismatch' };
+    }
+    const refused = ownerHumanSessionRefusal(input.session);
+    if (refused) {
+      return { ok: false, code: refused };
     }
     if (input.heldAction !== undefined
       && input.heldAction !== 'sessions.operate'
@@ -2108,6 +2152,10 @@ export class EnrolmentAuthority {
     }
     if (record.userId !== input.session.userId) {
       return { ok: false, code: 'habit-reader-refused' };
+    }
+    const refused = ownerHumanSessionRefusal(input.session);
+    if (refused) {
+      return { ok: false, code: refused };
     }
     // A site session alone never clears a fence (clause 27): clearing
     // requires the snapshot-bound POST /auth/step-up confirmation.
@@ -2283,10 +2331,17 @@ export class EnrolmentAuthority {
     readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
     readonly actorTenantId?: string;
     readonly actorWorkspaceId?: string;
+    readonly actorSession?: SiteSessionContext;
   }): Promise<AuthorityResult<{ record: EnrolmentRecord }>> {
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (input.actorSession !== undefined) {
+      const refused = ownerHumanSessionRefusal(input.actorSession);
+      if (refused || input.actorSession.userId !== input.actorUserId) {
+        return { ok: false, code: refused ?? 'owner-human-session-required' };
+      }
     }
     const authorized = await this.authorizeRecordAct({ ...input, record });
     if (!authorized.ok) {
@@ -2329,10 +2384,17 @@ export class EnrolmentAuthority {
     readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
     readonly actorTenantId?: string;
     readonly actorWorkspaceId?: string;
+    readonly actorSession?: SiteSessionContext;
   }): Promise<AuthorityResult<{ revoked: true }>> {
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
+    }
+    if (input.actorSession !== undefined) {
+      const refused = ownerHumanSessionRefusal(input.actorSession);
+      if (refused || input.actorSession.userId !== input.actorUserId) {
+        return { ok: false, code: refused ?? 'owner-human-session-required' };
+      }
     }
     const authorized = await this.authorizeRecordAct({ ...input, record });
     if (!authorized.ok) {

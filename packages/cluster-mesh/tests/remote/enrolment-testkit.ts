@@ -24,9 +24,12 @@ export const BINDING = {
 
 export const T0_ISO = '2026-12-09T10:00:00.000Z';
 export const USER_ID = 'user-1';
-export const SESSION: { userId: string; siteSessionId: string } = {
+export const SESSION = {
   userId: USER_ID,
   siteSessionId: 'site-session-1',
+  principalKind: 'human' as const,
+  interactive: true,
+  authMethod: 'passkey' as const,
 };
 
 export interface TestKey {

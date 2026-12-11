@@ -28,7 +28,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       const view = await fixture.authority.ceremonyApprovalView({
         ceremonyRef: opened.ceremonyRef,
         code: opened.code,
-        sessionUserId: SESSION.userId,
+        session: SESSION,
       });
       expect(view.ok).toBe(true);
       if (view.ok) {
@@ -107,21 +107,25 @@ describe('RM-E ceremony (Suite 8)', () => {
       const key = makeKey();
       const opened = await openCeremony(fixture, { key });
       const wrongView = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', sessionUserId: SESSION.userId,
+        ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', session: SESSION,
       });
       expect(wrongView).toEqual({ ok: false, code: 'ceremony-code-invalid' });
+      const otherUserSession = {
+        userId: 'user-2', siteSessionId: 'site-other', principalKind: 'human' as const,
+        interactive: true, authMethod: 'passkey' as const,
+      };
       const otherUser = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, sessionUserId: 'user-2',
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: otherUserSession,
       });
       expect(otherUser).toEqual({ ok: false, code: 'ceremony-user-mismatch' });
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const attemptResult = await fixture.authority.ceremonyApprovalView({
-          ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', sessionUserId: SESSION.userId,
+          ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', session: SESSION,
         });
         expect(attemptResult.ok).toBe(false);
       }
       const lockedView = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, sessionUserId: SESSION.userId,
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
       });
       expect(lockedView.ok).toBe(false);
       expect(await pollCeremony(fixture, key, opened.ceremonyRef, opened.pollNonce)).toEqual({ status: 'unknown' });
@@ -129,7 +133,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       const stale = await openCeremony(fixture, { key, nodeId: 'node-stale' });
       fixture.clock.advanceMs(600_001);
       const staleView = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: stale.ceremonyRef, code: stale.code, sessionUserId: SESSION.userId,
+        ceremonyRef: stale.ceremonyRef, code: stale.code, session: SESSION,
       });
       expect(staleView).toEqual({ ok: false, code: 'ceremony-expired' });
       const staleApprove = await fixture.authority.approveCeremony({
