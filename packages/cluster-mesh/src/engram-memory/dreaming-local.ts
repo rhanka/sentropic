@@ -126,46 +126,117 @@ const emptyUnit = (extra: Partial<AtomicUnit>): AtomicUnit => ({
 const decodeValue = (value: { readonly format: string; readonly data: string }): Record<string, unknown> =>
   JSON.parse(value.format === 'base64' ? Buffer.from(value.data, 'base64').toString('utf8') : value.data) as Record<string, unknown>;
 
+/**
+ * The scoped-runtime surface this store consumes, checked at bind time.
+ * `SqliteKernel.bindNew` is declared to return `unknown`, so the binding is
+ * admitted through a capability guard instead of a cast to a facade type:
+ * a kernel that does not expose the surface refuses here, at bind.
+ */
+export interface DreamingBoundRuntime {
+  transact<T>(options: Readonly<Record<string, unknown>>, operation: (tx: KernelTransaction) => Promise<T>): Promise<{ readonly value: T }>;
+  readAggregate(key: string): Promise<{ readonly version: number; readonly value: { readonly format: string; readonly data: string } } | null>;
+  readRecord(key: string): Promise<{ readonly bytes: { readonly format: string; readonly data: string }; readonly contentHash: string } | null>;
+  indexGet(key: string): Promise<{ readonly digest: string; readonly resultIds: readonly string[]; readonly resultHash: string | null } | null>;
+}
+const asDreamingBoundRuntime = (candidate: unknown): DreamingBoundRuntime => {
+  const required = ['transact', 'readAggregate', 'readRecord', 'indexGet'] as const;
+  if (typeof candidate !== 'object' || candidate === null
+    || required.some((name) => typeof (candidate as Readonly<Record<string, unknown>>)[name] !== 'function')) {
+    throw new StorageInvalidCommandError('dreaming kernel binding does not expose the scoped runtime surface');
+  }
+  return candidate as DreamingBoundRuntime;
+};
+
+/**
+ * Grant gate before binding (Point 6A mechanicality): the store stages and
+ * extinguishes, so it needs write *and* maintain, a pinned authority and
+ * policy revision, and a bounded lifetime. A read-only grant is refused
+ * here instead of at the first write.
+ */
+const assertDreamingGrant = (grant: ScopeGrant<unknown> | undefined): ScopeGrant<unknown> => {
+  if (grant?.moduleId !== 'engram-memory') throw new StorageDeniedError('dreaming local store requires the engram-memory grant');
+  const operations = grant.operations as readonly string[];
+  for (const required of ['read', 'write', 'maintain']) {
+    if (!operations.includes(required)) {
+      throw new StorageDeniedError(`dreaming local store requires the ${required} operation`);
+    }
+  }
+  for (const field of ['authorityRevision', 'policyRevision'] as const) {
+    const value = grant[field];
+    if (typeof value !== 'string' || value.length === 0) {
+      throw new StorageDeniedError(`dreaming local store requires a pinned ${field}`);
+    }
+  }
+  if (typeof grant.lifetime !== 'object' || grant.lifetime === null || !('kind' in grant.lifetime)) {
+    throw new StorageDeniedError('dreaming local store requires a bounded grant lifetime');
+  }
+  if (grant.lifetime.kind === 'invocation'
+    && (typeof grant.lifetime.invocationId !== 'string' || grant.lifetime.invocationId.length === 0)) {
+    throw new StorageDeniedError('dreaming invocation grant requires an invocation id');
+  }
+  return grant;
+};
+
 export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): DreamingLocalStore => {
-  if (options?.grant?.moduleId !== 'engram-memory') throw new StorageDeniedError('dreaming local store requires the engram-memory grant');
-  const scope: DreamingScopeV1 = { tenantId: options.grant.scope.tenantId, workspaceId: options.grant.scope.workspaceId };
+  const grant = assertDreamingGrant(options?.grant);
+  const scope: DreamingScopeV1 = { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId };
   if (!scope.tenantId || !scope.workspaceId) throw new StorageInvalidCommandError('dreaming scope requires tenant and workspace');
-  const bound = options.kernel.bindNew(options.grant) as RootScopedRuntime;
+  const bound = asDreamingBoundRuntime(options.kernel.bindNew(grant));
   const assertScope = (candidate: DreamingScopeV1): void => {
     if (candidate?.tenantId !== scope.tenantId || candidate?.workspaceId !== scope.workspaceId) {
-      throw new DreamingLocalRefusalError('SCOPE_MISMATCH', 'dreaming operation is bound to its tenant and workspace scope');
+      throw new StorageDeniedError('dreaming operation is bound to its tenant and workspace scope');
     }
   };
-  const watermarkKey = (triggerKind: DreamingTriggerKindV1): string => {
+  /** Caller-supplied trigger kind, validated as input, never as own output. */
+  const watermarkKey = (triggerKind: unknown): string => {
+    if (typeof triggerKind !== 'string' || !(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(triggerKind)) {
+      throw new StorageInvalidCommandError(`unregistered dreaming trigger kind: ${String(triggerKind)}`);
+    }
     const key = JSON.stringify(['dreaming-watermark-v1', triggerKind]);
     if (!parseDreamingAggregateKey(key)) throw new StorageInvalidCommandError(`unregistered dreaming trigger kind: ${triggerKind}`);
+    return key;
+  };
+  const gateKey = (lineage: string, targetDomain: string, cohortKey: string): string => {
+    const key = JSON.stringify(['dreaming-shadow-gate-v1', lineage, targetDomain, cohortKey]);
+    if (!parseDreamingAggregateKey(key)) throw new StorageInvalidCommandError('unregistered dreaming shadow gate key');
+    return key;
+  };
+  const recordKey = (kind: DreamingRecordKindV1, id: string): string => {
+    const family = Object.keys(MEMORY_DREAMING_RECORD_KINDS).find((name) => MEMORY_DREAMING_RECORD_KINDS[name] === kind);
+    if (!family || typeof id !== 'string' || id.length === 0) {
+      throw new StorageInvalidCommandError(`unknown dreaming record kind: ${String(kind)}`);
+    }
+    const key = JSON.stringify([family, id]);
+    if (!parseDreamingRecordKey(key)) throw new StorageInvalidCommandError(`malformed dreaming record key for kind: ${kind}`);
     return key;
   };
   const readAggregate = async (key: string): Promise<Record<string, unknown> | null> => {
     const found = await bound.readAggregate(key);
     return found ? decodeValue(found.value) : null;
   };
-  const writeAggregate = async (key: string, value: Record<string, unknown>): Promise<void> => {
-    await bound.transact({}, async (tx) => {
-      const current = await tx.readAggregate(key);
-      const unit = emptyUnit({ updates: [{ key, version: (current?.version ?? 0) + 1, value: memoryJcs(value) }] });
-      await validateMemoryEffects(unit, resolveMemoryCurrentFromAggregates(async (k) => tx.readAggregate(k)));
-      await tx.apply(unit);
-    });
-  };
+  const watermarkRow = (triggerKind: string, value: Record<string, unknown> | null): DreamingWatermarkRowV1 | null =>
+    value === null ? null : { ...scope, triggerKind,
+      deterministicThroughCursor: String(value['deterministic_through_cursor'] ?? '0'),
+      modelSynthesisThroughCursor: String(value['model_synthesis_through_cursor'] ?? '0'),
+      degradedDeterministicOnly: value['degraded_deterministic_only'] === true };
   const readWatermark: DreamingLocalStore['readWatermark'] = async (candidate, triggerKind) => {
     assertScope(candidate);
-    const value = await readAggregate(watermarkKey(triggerKind));
-    return value ? { ...scope, triggerKind,
-      deterministicThroughCursor: String(value['deterministic_through_cursor'] ?? '0'),
-      modelSynthesisThroughCursor: String(value['model_synthesis_through_cursor'] ?? '0') } : null;
+    return watermarkRow(triggerKind, await readAggregate(watermarkKey(triggerKind)));
   };
   const advanceWatermark: DreamingLocalStore['advanceWatermark'] = async (candidate, triggerKind, cursors) => {
     assertScope(candidate);
     for (const cursor of [cursors.deterministicThroughCursor, cursors.modelSynthesisThroughCursor]) {
       if (cursor !== undefined && !isCanonicalU64(cursor)) throw new StorageInvalidCommandError('dreaming watermark cursor must be a canonical u64');
     }
+    // D17 invariant on the caller's pair, before a degraded pass can clamp the
+    // model cursor away: synthesis never targets a point the deterministic
+    // pass has not reached.
+    if (cursors.deterministicThroughCursor !== undefined && cursors.modelSynthesisThroughCursor !== undefined
+      && BigInt(cursors.modelSynthesisThroughCursor) > BigInt(cursors.deterministicThroughCursor)) {
+      throw new StorageInvalidCommandError('dreaming model cursor must not pass the deterministic cursor');
+    }
     const key = watermarkKey(triggerKind);
+    const synthesising = options.llm?.modelSynthesisAvailable === true;
     let row: DreamingWatermarkRowV1 | undefined;
     await bound.transact({}, async (tx) => {
       const found = await tx.readAggregate(key);
