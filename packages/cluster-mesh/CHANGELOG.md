@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.32.0
+
+- Replay guard (R24, RG1-RG4): `@sentropic/cluster-mesh/replay-guard`
+  adds the shared PostgreSQL-backed single-use proof consumption
+  capability (`cm_replay_ledger`): policy registration at assembly,
+  atomic consumption across replicas and restarts, transactional
+  consumption with protected mutations, database-time freshness with
+  signed-deadline expiry, bounded purge, saturation refusal and
+  decision metrics, failing closed with no process-local fallback.
+  Exposes `runReplayGuardConformance`, the helper the RM-E2 R22
+  integration calls to qualify its wiring.
+
 ## 0.30.7
 
 - RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
