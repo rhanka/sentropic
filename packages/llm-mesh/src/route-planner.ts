@@ -3,8 +3,9 @@ import { prepareStoredRouteAttempt } from './route-attempt.js';
 import { InMemoryRouteHealth } from './route-health.js';
 import {
   affinityRef, RoutePlanError, SequentialIdFactory,
-  routingOwnerRef, subjectRef, type StoredAffinity, type StoredPlan,
+  routingOwnerRef, subjectRef, type StoredAffinity, type StoredCandidate, type StoredPlan,
 } from './route-planner-state.js';
+import { executePriorityAccountPlan as executePriorityAccountPlanCore } from './route-account-executor.js';
 import {
   isNativeMessagesTarget, NATIVE_ANTHROPIC_MESSAGES_MODEL_IDS,
   validateNativeModelAllowlist,
@@ -12,12 +13,15 @@ import {
 import { resolveRequestedTargets, selectRouteCandidates, type RankedRouteCandidate } from './route-selection.js';
 import type {
   AccountDirectoryPort, AffinityDescription, Clock, IdFactory, PreparedRouteAttempt,
-  AffinityMutationEvent, RouteAvailabilityDiagnostic, RoutePlan, RoutePlanInput, RoutePlanner,
+  AffinityMutationEvent, PriorityAccountExecutionOptions, PriorityAccountExecutionResult,
+  RouteAvailabilityDiagnostic, RouteFailureClassification, RoutePlan, RoutePlanInput, RoutePlanner,
   VerifiedRoutingSubject,
   RouteModelInventoryEntry, RouteQuote, RouteQuoteInput,
 } from './routing-contracts.js';
 import { computeRouteQuoteRef, isQuotedRouteTarget, quoteRoute, resolveQuotePolicy } from './route-quote.js';
-import { InMemoryRoutePolicyProfiles, resolveRouteStrategy } from './routing-policy.js';
+import {
+  InMemoryRoutePolicyProfiles, resolveRouteStrategy, RoutePolicyError,
+} from './routing-policy.js';
 import { LaunchRoutingContractError } from './launch-routing-contract.js';
 import type { RouteAffinityStore, RouteAffinityKey } from './ports/route-affinity-store.js';
 
@@ -133,6 +137,18 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       !quote || isQuotedRouteTarget(quote, target);
     const inQuote = (candidate: RankedRouteCandidate): boolean => inQuoteTarget(candidate.target);
     const strategy = resolveRouteStrategy(policy, input);
+    if (policy.accountFailover === 'priority') {
+      if (strategy.kind !== 'last-enrolled') {
+        throw new RoutePolicyError([
+          'strategy must be last-enrolled with accountFailover priority',
+        ]);
+      }
+      if (input.affinityKey) {
+        throw new RoutePolicyError([
+          'affinityKey is incompatible with accountFailover priority',
+        ]);
+      }
+    }
     const affinityStoreKey = await this.readDurableAffinity(subject, input);
     let affinity = input.affinityKey
       ? this.affinities.get(affinityRef(subject, input.affinityKey, input.workspaceId))
@@ -185,6 +201,21 @@ export class InMemoryRoutePlanner implements RoutePlanner {
         );
       }
     }
+    const priorityMode = policy.accountFailover === 'priority';
+    if (priorityMode && candidates.length > 0) {
+      // One exact route group per priority plan (design §3.2): the group of
+      // the first, highest-priority candidate. One candidate per account.
+      const first = candidates[0]!.target;
+      const seenAccounts = new Set<string>();
+      candidates = candidates.filter((candidate) => {
+        if (candidate.target.providerId !== first.providerId
+          || candidate.target.transportProviderId !== first.transportProviderId
+          || candidate.target.modelId !== first.modelId) return false;
+        if (seenAccounts.has(candidate.account.accountRef)) return false;
+        seenAccounts.add(candidate.account.accountRef);
+        return true;
+      });
+    }
     // With a quote, an affinity to an unquoted target is ignored for selection
     // (for example a sticky model the request no longer asks for).
     const stickyAccount = affinity
@@ -217,6 +248,13 @@ export class InMemoryRoutePlanner implements RoutePlanner {
     } else {
       candidates = this.visibleCandidates(candidates, inQuote, policy);
     }
+    if (policy.accountFailover === 'priority' && candidates.length > policy.maxAttempts) {
+      throw new RoutePlanError(
+        'Priority account failover attempt budget cannot accommodate all '
+        + 'eligible accounts in the selected group',
+        'invalid-plan',
+      );
+    }
     if (candidates.length === 0) {
       const matching = await this.matchingAvailabilityDiagnostics(subject, input);
       const diagnostic = matching[0];
@@ -243,11 +281,20 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       this.affinities.set(affinity.affinityRef, affinity);
     }
     const effectiveAffinity = affinity;
+    // Active only when at least two accounts are configured for the exact
+    // group (ready or not); a single configured account stays legacy (T02).
+    const firstTarget = storedCandidates[0]!.target;
+    const configuredInGroup = priorityMode
+      ? accounts.filter((account) => account.targetProviderId === firstTarget.providerId
+        && account.transportProviderId === firstTarget.transportProviderId
+        && account.supportedModelIds.includes(firstTarget.modelId)).length
+      : 0;
     const plan: RoutePlan = {
       planRef,
       expiresAt: new Date(this.clock.now().getTime() + this.planTtlMs).toISOString(),
       candidateRefs: storedCandidates.map((candidate) => candidate.candidateRef),
       policy,
+      ...(priorityMode && configuredInGroup >= 2 ? { accountFailover: 'priority' as const } : {}),
       councilRevision: this.council.revision,
       diagnostics: storedCandidates.map((candidate) => ({
         candidateRef: candidate.candidateRef,
@@ -324,11 +371,19 @@ export class InMemoryRoutePlanner implements RoutePlanner {
    */
   private visibleCandidates(candidates: RankedRouteCandidate[],
     inQuote: (candidate: RankedRouteCandidate) => boolean,
-    policy: { readonly maxAttempts: number; readonly rotateEquivalentAccounts: boolean }): RankedRouteCandidate[] {
+    policy: {
+      readonly maxAttempts: number; readonly rotateEquivalentAccounts: boolean;
+      readonly accountFailover?: string;
+    }): RankedRouteCandidate[] {
     const quoted = this.keepQuoted(candidates, inQuote);
     const visible = quoted.filter((candidate) => !this.health.isSuppressed(candidate));
-    if (visible.length > 0) return (policy.rotateEquivalentAccounts
-      ? visible : visible.filter((candidate) => candidate.account.accountRef === visible[0]!.account.accountRef)).slice(0, policy.maxAttempts);
+    if (visible.length > 0) {
+      const kept = policy.rotateEquivalentAccounts
+        ? visible : visible.filter((candidate) => candidate.account.accountRef === visible[0]!.account.accountRef);
+      // Priority mode validates the attempt budget against the full
+      // eligible group instead of silently truncating it (design §4.3).
+      return policy.accountFailover === 'priority' ? kept : kept.slice(0, policy.maxAttempts);
+    }
     const [only] = quoted;
     if (quoted.length === 1 && only && this.health.suppressedDegradable(only)) return quoted;
     return [];
@@ -357,17 +412,7 @@ export class InMemoryRoutePlanner implements RoutePlanner {
         stored, subject, planRef, candidateRef, requestId, attemptIndex,
         directory: this.options.directory, clock: this.clock,
         isNativeTarget: (target) => isNativeMessagesTarget(target, this.nativeMessagesModelIds),
-        onOutcome: (activePlan, candidate, failure) => {
-          this.health.record(candidate, failure, activePlan.policy);
-          const terminalCandidate = activePlan.candidates.at(-1) === candidate;
-          if (!failure.retryable || terminalCandidate) this.releaseRoundRobin(activePlan);
-        },
-        onCommitted: (activePlan, candidate) => this.bind(activePlan, candidate),
-        onSuccess: (activePlan, candidate) => {
-          this.health.clear(candidate);
-          return this.bind(activePlan, candidate);
-        },
-        onCancelled: (activePlan) => this.releaseRoundRobin(activePlan),
+        ...this.attemptHooks(),
       });
     } catch (error) {
       if (stored && attemptIndex + 1 >= stored.candidates.length) {
@@ -375,6 +420,96 @@ export class InMemoryRoutePlanner implements RoutePlanner {
       }
       throw error;
     }
+  }
+
+  private attemptHooks() {
+    return {
+      onOutcome: (activePlan: StoredPlan, candidate: RankedRouteCandidate,
+        failure: RouteFailureClassification) => {
+        this.health.record(candidate, failure, activePlan.policy);
+        const terminalCandidate = activePlan.candidates.at(-1) === candidate;
+        if (!failure.retryable || terminalCandidate) this.releaseRoundRobin(activePlan);
+      },
+      onCommitted: (activePlan: StoredPlan, candidate: RankedRouteCandidate) =>
+        this.bind(activePlan, candidate),
+      onSuccess: (activePlan: StoredPlan, candidate: RankedRouteCandidate) => {
+        this.health.clear(candidate);
+        return this.bind(activePlan, candidate);
+      },
+      onCancelled: (activePlan: StoredPlan) => this.releaseRoundRobin(activePlan),
+    };
+  }
+
+  async executePriorityAccountPlan<T>(
+    subject: VerifiedRoutingSubject,
+    planRef: string,
+    requestId: string,
+    options: PriorityAccountExecutionOptions<T>,
+  ): Promise<PriorityAccountExecutionResult<T>> {
+    const stored = this.plans.get(planRef);
+    if (!stored) return { kind: 'legacy' };
+    // A planRef resolved under another subject must never execute here
+    // (design §3.2 owner boundary), checked before any preparation.
+    if (stored.subjectRef !== subjectRef(subject)) {
+      return {
+        kind: 'terminal',
+        classification: { reason: 'invalid-request', retryable: false, healthScope: 'route' },
+        error: new RoutePlanError('Route plan belongs to another owner', 'invalid-plan'),
+      };
+    }
+    const directory = this.options.directory;
+    return executePriorityAccountPlanCore({
+      active: stored.plan.accountFailover === 'priority',
+      maxAttempts: stored.policy.maxAttempts,
+      candidates: stored.candidates.map((candidate) => ({
+        candidateRef: candidate.candidateRef,
+        accountRef: candidate.account.accountRef,
+        target: candidate.target,
+        ownerScopeRef: subject.ownerScopeRef,
+      })),
+      prepare: (candidate, attemptIndex) =>
+        this.prepareAttempt(subject, planRef, candidate.candidateRef, requestId, attemptIndex),
+      ...(directory.recoverSameAccountAttempt ? {
+        recover: (candidate, attemptIndex) => {
+          const storedCandidate = stored.candidates
+            .find((entry) => entry.candidateRef === candidate.candidateRef)!;
+          return this.prepareRecoveryAttempt(
+            subject, stored, storedCandidate, requestId, attemptIndex, options.signal,
+          );
+        },
+      } : {}),
+    }, requestId, options);
+  }
+
+  private async prepareRecoveryAttempt(
+    subject: VerifiedRoutingSubject,
+    stored: StoredPlan,
+    candidate: StoredCandidate,
+    requestId: string,
+    attemptIndex: number,
+    signal?: AbortSignal,
+  ): Promise<PreparedRouteAttempt> {
+    const directory = this.options.directory;
+    if (!directory.recoverSameAccountAttempt) {
+      throw new RoutePlanError('Account recovery is unavailable', 'invalid-plan');
+    }
+    return prepareStoredRouteAttempt({
+      stored, subject,
+      planRef: stored.plan.planRef,
+      candidateRef: candidate.candidateRef,
+      requestId: `${requestId}:recovery`,
+      attemptIndex,
+      directory: {
+        listEligible: (entrySubject) => directory.listEligible(entrySubject),
+        prepareAttempt: (input) => directory.recoverSameAccountAttempt!({
+          ...input, ...(signal ? { signal } : {}),
+        }),
+      },
+      recovery: true,
+      clock: this.clock,
+      isNativeTarget: (target) => isNativeMessagesTarget(target, this.nativeMessagesModelIds),
+      ...this.attemptHooks(),
+    });
   }
 
   describeAffinity(subject: VerifiedRoutingSubject, key: string, workspaceId?: string): AffinityDescription | null {
