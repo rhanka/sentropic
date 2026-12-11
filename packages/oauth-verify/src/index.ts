@@ -5,6 +5,7 @@
 // EXPORTED signatures stable; coordinate any change. Architect verdict §10:
 // verify-only — NO issuer/signing/PRM logic, NO MCP scope grammar (that lives in mcp-auth).
 
+import type { KeyObject } from 'node:crypto';
 import {
   calculateJwkThumbprint,
   createRemoteJWKSet,
@@ -13,7 +14,6 @@ import {
   jwtVerify,
   type JWK,
   type JWTPayload,
-  type KeyLike,
 } from 'jose';
 
 // ---------------------------------------------------------------------------
@@ -57,9 +57,16 @@ export interface TokenKeyHeader {
   alg?: string;
 }
 
+/**
+ * Concrete asymmetric/symmetric key material accepted by `jwtVerify` on both
+ * jose 5 (whose `KeyLike` is the structural `{ type: string }`) and jose 6
+ * (which removed `KeyLike`; its `KeyInput` is this union plus `JWK`).
+ */
+export type TokenKey = CryptoKey | KeyObject;
+
 export interface TokenKeySource {
   /** Resolve the verification key for a token's protected header. */
-  resolveKey(header: TokenKeyHeader): Promise<KeyLike | Uint8Array>;
+  resolveKey(header: TokenKeyHeader): Promise<TokenKey | Uint8Array>;
 }
 
 /**
