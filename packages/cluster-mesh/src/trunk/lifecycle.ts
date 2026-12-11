@@ -268,3 +268,154 @@ export function createTrunkRefreshVerifier(options: TrunkRefreshVerifierOptions)
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Link lifecycle matrix (DESIGN-state-model.md §2.1–§2.2, §3.1)
+//
+// One table decides whether a record may cross a link: per record type, per
+// endpoint role and per connection phase. The link owner consults it before
+// it observes `s` (inbound) or allocates one (outbound), so a refusal is a
+// verdict and never a second observation. Operational families are admitted
+// as a class here; the per-family direction and binding rules belong to the
+// catalogue, terminal and credit owners (Lots C–E).
+// ---------------------------------------------------------------------------
+
+/** §2.1: the endpoint role decides which direction is inbound on this hop. */
+export type TrunkLinkRole = 'node' | 'app';
+
+/** §2.1: the phases of one connection, in order. `TERMINATED` admits nothing. */
+export type TrunkLinkPhase =
+  | 'HANDSHAKING'
+  | 'INITIAL_SYNC'
+  | 'ACTIVE'
+  | 'REFRESHING'
+  | 'TERMINATED';
+
+export interface TrunkRecordAdmission {
+  readonly ok: true;
+}
+
+export interface TrunkRecordRefusal {
+  readonly ok: false;
+  /** `role`: the record travels the other way. `phase`: wrong phase for it. */
+  readonly reason: 'role' | 'phase';
+}
+
+export type TrunkRecordVerdict = TrunkRecordAdmission | TrunkRecordRefusal;
+
+const ADMITTED: TrunkRecordVerdict = Object.freeze({ ok: true });
+const WRONG_ROLE: TrunkRecordVerdict = Object.freeze({ ok: false, reason: 'role' } as const);
+const WRONG_PHASE: TrunkRecordVerdict = Object.freeze({ ok: false, reason: 'phase' } as const);
+
+/** §7.2: the records the app originates. */
+const APP_TO_NODE: ReadonlySet<string> = new Set([
+  'hello',
+  'state.begin',
+  'state.part',
+  'state.end',
+  'state.active',
+]);
+
+/** §7.2: the records the node originates. */
+const NODE_TO_APP: ReadonlySet<string> = new Set([
+  'ready',
+  'state.applied',
+  'enrol.lifecycle',
+]);
+
+/** §7.2: connection maintenance and closure, valid in every live phase. */
+const MAINTENANCE: ReadonlySet<string> = new Set([
+  'ping',
+  'pong',
+  'revoked',
+  'superseded',
+  'kill',
+  'bye',
+  'err',
+]);
+
+const SYNC_RECORDS: ReadonlySet<string> = new Set([
+  'state.begin',
+  'state.part',
+  'state.end',
+  'state.active',
+  'state.applied',
+]);
+
+const isLivePhase = (phase: TrunkLinkPhase): boolean => phase !== 'TERMINATED';
+
+/** The record types the link itself owns; every other type is a domain family. */
+export function isTrunkLifecycleRecord(type: string): boolean {
+  return APP_TO_NODE.has(type) || NODE_TO_APP.has(type) || MAINTENANCE.has(type);
+}
+
+const directionOfType = (type: string): 'node-to-app' | 'app-to-node' | null => {
+  if (APP_TO_NODE.has(type)) return 'app-to-node';
+  if (NODE_TO_APP.has(type)) return 'node-to-app';
+  return null;
+};
+
+const inboundDirection = (role: TrunkLinkRole): 'node-to-app' | 'app-to-node' =>
+  (role === 'node' ? 'app-to-node' : 'node-to-app');
+
+const outboundDirection = (role: TrunkLinkRole): 'node-to-app' | 'app-to-node' =>
+  (role === 'node' ? 'node-to-app' : 'app-to-node');
+
+/**
+ * May this record cross into the link? A verdict is computed before `s` is
+ * observed, so a phase or role refusal still consumes the received record's
+ * slot exactly once (§3.2).
+ */
+export function trunkInboundVerdict(
+  type: string,
+  role: TrunkLinkRole,
+  phase: TrunkLinkPhase,
+): TrunkRecordVerdict {
+  if (!isLivePhase(phase)) return WRONG_PHASE;
+  const direction = directionOfType(type);
+  if (direction !== null && direction !== inboundDirection(role)) return WRONG_ROLE;
+  // §7.2: the handshake records belong to the handshake alone.
+  if (type === 'hello' || type === 'ready') {
+    return phase === 'HANDSHAKING' ? ADMITTED : WRONG_PHASE;
+  }
+  if (SYNC_RECORDS.has(type)) {
+    if (phase === 'HANDSHAKING') return WRONG_PHASE;
+    // Activation confirms one synchronization attempt; a refresh needs the
+    // next authoritative image, so state.active is only valid while syncing.
+    if (type === 'state.active') {
+      return phase === 'INITIAL_SYNC' || phase === 'REFRESHING' ? ADMITTED : WRONG_PHASE;
+    }
+    return ADMITTED;
+  }
+  if (MAINTENANCE.has(type) || type === 'enrol.lifecycle') return ADMITTED;
+  // Operational families: never before activation, and fenced only where the
+  // family owner says so during a refresh (§2.1).
+  return phase === 'ACTIVE' || phase === 'REFRESHING' ? ADMITTED : WRONG_PHASE;
+}
+
+/**
+ * The same table for a locally originated candidate. It is evaluated before
+ * any `s` allocation: a refused local request consumes no sequence number
+ * (§3.3).
+ */
+export function trunkOutboundVerdict(
+  type: string,
+  role: TrunkLinkRole,
+  phase: TrunkLinkPhase,
+): TrunkRecordVerdict {
+  if (!isLivePhase(phase)) return WRONG_PHASE;
+  const direction = directionOfType(type);
+  if (direction !== null && direction !== outboundDirection(role)) return WRONG_ROLE;
+  if (type === 'hello' || type === 'ready') {
+    return phase === 'HANDSHAKING' ? ADMITTED : WRONG_PHASE;
+  }
+  if (SYNC_RECORDS.has(type)) {
+    if (phase === 'HANDSHAKING') return WRONG_PHASE;
+    if (type === 'state.active') {
+      return phase === 'INITIAL_SYNC' || phase === 'REFRESHING' ? ADMITTED : WRONG_PHASE;
+    }
+    return ADMITTED;
+  }
+  if (MAINTENANCE.has(type) || type === 'enrol.lifecycle') return ADMITTED;
+  return phase === 'ACTIVE' || phase === 'REFRESHING' ? ADMITTED : WRONG_PHASE;
+}
