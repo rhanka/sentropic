@@ -9,6 +9,7 @@
 import type { TrunkAttachmentScope } from './catalogue.js';
 import { createTrunkLinkSequencer, type TrunkLinkSequencer } from './seq.js';
 import { createTrunkActivationGate, type TrunkActivationGate } from './state-sync.js';
+import { createTrunkTerminalChannels, type TrunkTerminalChannels } from './terminal.js';
 
 /** §7.1: `s` is scoped per hop and per direction; one trunk link has exactly these two. */
 export type TrunkLinkDirection = 'node-to-app' | 'app-to-node';
@@ -39,6 +40,8 @@ export interface TrunkLink {
   /** The one activation gate of this link; the link owns it, no caller supplies one. */
   activationGate(): TrunkActivationGate;
   sequencer(direction: TrunkLinkDirection): TrunkLinkSequencer;
+  /** The terminal channel registry of this link generation (§7.2, §7.5). */
+  terminals(): TrunkTerminalChannels;
   isNodeAuthorized(nodeId: string): boolean;
   /** The single gate every operational entry checks: open and never terminated. */
   assertActive(): { ok: true } | { ok: false; code: 'sync-state-invalid' };
@@ -94,6 +97,21 @@ export function createTrunkLink(options: TrunkLinkOptions): TrunkLink {
   };
   const listeners: ((generation: number) => void)[] = [];
   let terminated: TrunkLinkTermination | null = null;
+  let terminalRegistry: TrunkTerminalChannels | null = null;
+
+  // One registry per generation: it reads the link's generation, so a
+  // transition invalidates the bindings a caller still holds.
+  const terminals = (): TrunkTerminalChannels => {
+    if (terminalRegistry === null) {
+      terminalRegistry = createTrunkTerminalChannels({
+        attachment,
+        activationGate: gate,
+        authorizedNodes: nodes,
+        linkGeneration: () => generation,
+      });
+    }
+    return terminalRegistry;
+  };
 
   return {
     attachment: () => attachment,
@@ -108,6 +126,7 @@ export function createTrunkLink(options: TrunkLinkOptions): TrunkLink {
       return sequencer;
     },
     isNodeAuthorized: (nodeId) => authorized.has(nodeId),
+    terminals,
     assertActive: () => (terminated === null && gate.assertOpen().ok
       ? { ok: true }
       : { ok: false, code: 'sync-state-invalid' }),
@@ -126,6 +145,7 @@ export function createTrunkLink(options: TrunkLinkOptions): TrunkLink {
       gate.reset();
       sequencers['node-to-app'].reset(nextGeneration);
       sequencers['app-to-node'].reset(nextGeneration);
+      terminalRegistry = null;
       for (const listener of [...listeners]) listener(nextGeneration);
     },
     terminate(code, terminateOptions) {
