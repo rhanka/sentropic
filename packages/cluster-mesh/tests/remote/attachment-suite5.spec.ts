@@ -15,18 +15,34 @@ import {
   type TrunkCreditLaneOptions,
 } from '../../src/trunk/credit.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
+
+// §7.2: the activation gate is mandatory on every trunk runtime surface;
+// these vectors exercise the post-activation runtime, so they run on an
+// explicitly open gate.
+const openGate = () => {
+  const gate = createTrunkActivationGate({ now: () => 0 });
+  gate.activate();
+  return gate;
+};
 
 // One fresh link direction (§7.1) per lane under test.
 const createTrunkCreditLane = (
-  options: Omit<TrunkCreditLaneOptions, 'sSequencer'> & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer'>>,
+  options: Omit<TrunkCreditLaneOptions, 'sSequencer' | 'activationGate'>
+    & Partial<Pick<TrunkCreditLaneOptions, 'sSequencer' | 'activationGate'>>,
 ) => createTrunkCreditLaneRaw({
   sSequencer: createTrunkLinkSequencer(options.linkGeneration),
+  activationGate: openGate(),
   ...options,
 } as TrunkCreditLaneOptions);
 
 // One fresh receiver direction (§7.1) per staging under test.
 const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
-  createTrunkCatalogueStagingRaw({ sSequencer: createTrunkLinkSequencer(1), ...options } as TrunkCatalogueStagingOptions);
+  createTrunkCatalogueStagingRaw({
+    sSequencer: createTrunkLinkSequencer(1),
+    activationGate: openGate(),
+    ...options,
+  } as TrunkCatalogueStagingOptions);
 
 const row = (sid: string, name: string): TrunkCatalogueSourceRow => ({
   sid,
@@ -114,10 +130,12 @@ describe('RM-C Suite 5 attachment isolation', () => {
   it('requires the authenticated attachment: no staging or lane keys by nodeId alone', () => {
     expect(() => createTrunkCatalogueStagingRaw({
       sSequencer: createTrunkLinkSequencer(1),
+      activationGate: openGate(),
     } as never)).toThrow(TypeError);
     expect(() => createTrunkCreditLaneRaw({
       hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
       sSequencer: createTrunkLinkSequencer(1),
+      activationGate: openGate(),
     } as never)).toThrow(TypeError);
   });
 });
