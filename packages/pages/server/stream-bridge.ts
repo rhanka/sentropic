@@ -30,13 +30,19 @@ export function byteCountedQueuingStrategy(highWaterMark = STREAM_HIGH_WATER_MAR
   };
 }
 
-// Node 22 conversion prefetches ahead of the byte-counted strategy
-// (measured 9 x 16 KiB chunks); callers budget for that read-ahead.
+// Node -> Fetch direction. Node 22 conversion prefetches ahead of the strategy
+// (measured 8 x 16 KiB chunks on top of the byte budget); callers budget that
+// read-ahead. The mesh path keeps requests native IncomingMessage
+// (server/mesh.ts hands context.env.incoming to the router), so no production
+// call site bridges a request body today: this helper is the Web-side seam for
+// later lots and the subject of the queue-strategy tests.
 export function nodeToWebStream(
   source: Readable,
   highWaterMark = STREAM_HIGH_WATER_MARK_BYTES,
 ): ReadableStream<Uint8Array> {
-  return Readable.toWeb(source, byteCountedQueuingStrategy(highWaterMark) as never) as ReadableStream<Uint8Array>;
+  // toWeb only reads a nested `strategy`; a bare strategy object is ignored
+  // and silently falls back to a one-chunk queue.
+  return Readable.toWeb(source, { strategy: byteCountedQueuingStrategy(highWaterMark) }) as ReadableStream<Uint8Array>;
 }
 
 export function webToNodeStream(
