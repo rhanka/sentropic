@@ -1,23 +1,21 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { mkdtemp, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
-import { parseLegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
-import { registerLegacyArchives } from '../../src/session-archive/register.js';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
-import { SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
+import { openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
+import { parseLegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
+import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
+import { planLegacyRegistration, registerLegacyArchives } from '../../src/session-archive/register.js';
+import { installNetworkDeny, networkSpecifiersIn, sessionArchiveGraph, sessionArchiveSources } from './offline-guard.js';
+import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
 
-const PREFIX = 'sessions/antoinefa-ROG-Flow-Z13-GZ302EA-GZ302EA/';
-const KEYS = [
-  'vibe/2026-12/archive-sessions-before-20261202.tar.zst.enc',
-  'muse/2026-12/archive-sessions-before-20261202.tar.zst.enc',
-  'claude/2026-12/archive-transcripts-20261110-20261126.tar.zst.enc',
-  'claude/2026-12/archive-transcripts-before-20261108.tar.zst.enc',
-];
+const PREFIX = RUNBOOK_PREFIX;
+const KEYS = RUNBOOK_UPLOADS.map((upload) => upload.key);
 const shaOf = async (path: string) => createHash('sha256').update(await readFile(path)).digest('hex');
 const entry = (suffix: string, extra: Record<string, unknown> = {}) => ({
   objectKey: PREFIX + suffix, tool: suffix.split('/')[0],
@@ -28,29 +26,108 @@ const entry = (suffix: string, extra: Record<string, unknown> = {}) => ({
   completeness: 'UNKNOWN', provenance: { receiptRefs: ['runbook'], evidenceLevels: ['OPERATOR_REPORTED'] },
   ...extra,
 });
-const manifestOf = (entries: ReturnType<typeof entry>[]) => parseLegacyAdoptionManifest(JSON.stringify({
+const manifestOf = (entries: unknown[], namespace: Record<string, unknown> = {}) => parseLegacyAdoptionManifest(JSON.stringify({
   schema: 'legacy-adoption-v1',
-  namespace: { namespaceId: 'ns-real-1', bucket: 'sentropic-session-archive', prefix: PREFIX },
+  namespace: { namespaceId: 'ns-real-1', bucket: 'sentropic-session-archive', prefix: PREFIX, ...namespace },
   entries,
 }));
 
-const dirs: string[] = [];
-const stateDir = async () => { const dir = join(await mkdtemp(join(tmpdir(), 'sa-l1-')), 'state'); dirs.push(dir); return dir; };
-afterEach(() => { for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key]; });
+const tempDirs: string[] = [];
+const makeTemp = async (prefix: string): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+const stateDirIn = async (root: string): Promise<string> => {
+  const dir = join(root, 'state');
+  await mkdir(dir, { recursive: false });
+  return dir;
+};
+const freshStateDir = async (): Promise<string> => stateDirIn(await makeTemp('sa-l1-state-'));
+
+interface LedgerProbeRow {
+  readonly object_key: string;
+  readonly status: string;
+  readonly completeness: string;
+  readonly ciphertext_size_bytes: number | null;
+  readonly kind: string | null;
+  readonly deletion_eligible: number | null;
+}
+const ledgerProbe = (stateDir: string): LedgerProbeRow[] => {
+  const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+  try {
+    return db.prepare(`SELECT a.object_key, a.status, a.completeness, a.ciphertext_size_bytes, h.kind, h.deletion_eligible
+      FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id ORDER BY a.object_key`).all() as unknown as LedgerProbeRow[];
+  } finally { db.close(); }
+};
+const ledgerExec = (stateDir: string, sql: string, ...params: Array<string | number | null>): void => {
+  const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
+  try { db.prepare(sql).run(...params); } finally { db.close(); }
+};
+const cliJson = async (argv: readonly string[]): Promise<{ code: number; body: Record<string, unknown>; stderr: string }> => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runSessionArchiveCli(argv, { stdout: (text) => out.push(text), stderr: (text) => err.push(text) });
+  return { code, body: out.join('') === '' ? {} : JSON.parse(out.join('')) as Record<string, unknown>, stderr: err.join('') };
+};
+
+beforeEach(() => {
+  // Absent credentials, established before any test runs (MAJOR 5): Lot 1
+  // must neither require nor read them.
+  for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
+});
+afterEach(async () => {
+  for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
 
 describe('registration (RED 1.1)', () => {
-  it('registers four archives with exactly zero remote calls and absent credentials', async () => {
-    const calls = { count: 0 };
-    const probe = new Proxy({}, { get: (_t, prop) => async () => { calls.count += 1; throw new Error(`unexpected remote call ${String(prop)}`); } });
-    const report = await registerLegacyArchives({ manifest: manifestOf(KEYS.map((key) => entry(key))), stateDir: await stateDir(), remoteProbe: probe });
-    expect(report.archives).toHaveLength(4);
-    expect(report.networkCalls).toBe(0);
-    expect(calls.count).toBe(0);
-    for (const archive of report.archives) {
-      expect(archive.status).toBe('ADOPTION_PENDING');
-      expect(archive.deletionEligible).toBe(false);
-      expect(archive.missingFields).toContain('remoteReceipt.versionId');
-      expect(archive.missingFields).toContain('remoteReceipt.ciphertextSha256');
+  it('registers the four runbook uploads with zero network construction', async () => {
+    const deny = installNetworkDeny();
+    const constructed: string[] = [];
+    installSessionArchiveRemoteClientFactory(() => {
+      constructed.push('remote client');
+      throw new Error('Lot 1 must not construct a remote client');
+    });
+    try {
+      expect(process.env.SESSION_ARCHIVE_S3_SECRET_ACCESS_KEY).toBeUndefined();
+      const stateDir = await freshStateDir();
+      const report = await registerLegacyArchives({ manifest: runbookManifest(), stateDir });
+      expect(report.dryRun).toBe(false);
+      expect(report.persisted).toBe(true);
+      expect(report.networkCalls).toBe(0);
+      // The boundary factory exists and is the only construction point; it was
+      // never called, and no egress primitive was touched (MAJOR 4).
+      expect(constructed).toEqual([]);
+      expect(deny.attempts).toEqual([]);
+      expect(report.archives.map((archive) => archive.objectKey)).toEqual(RUNBOOK_UPLOADS.map((upload) => PREFIX + upload.key));
+      const rows = ledgerProbe(stateDir);
+      expect(rows).toHaveLength(4);
+      for (const [index, archive] of report.archives.entries()) {
+        const upload = RUNBOOK_UPLOADS[index]!;
+        expect(archive.status).toBe('ADOPTION_PENDING');
+        expect(archive.completeness).toBe('UNKNOWN');
+        expect(archive.deletionEligible).toBe(false);
+        expect(archive.missingFields).toEqual(expect.arrayContaining([
+          'remoteReceipt.versionId', 'remoteReceipt.etag',
+          'remoteReceipt.ciphertextSha256', 'plaintext.compressedSha256', 'local.path',
+        ]));
+        expect(archive.missingFields).not.toContain('remoteReceipt.ciphertextSizeBytes');
+        const row = rows.find((item) => item.object_key === PREFIX + upload.key)!;
+        // The ledger carries the operator-reported size, never a placeholder.
+        expect(row.ciphertext_size_bytes).toBe(upload.size);
+        expect(row.kind).toBe('ADOPTION_HOLD');
+        expect(row.deletion_eligible).toBe(0);
+      }
+      expect(new Set(report.archives.map((archive) => archive.archiveId)).size).toBe(4);
+      // Static guards: nothing reachable from the module imports or reads a
+      // network client, and no credential variable is even referenced.
+      expect(networkSpecifiersIn(sessionArchiveGraph().bare)).toEqual([]);
+      expect(sessionArchiveSources()).not.toMatch(/SESSION_ARCHIVE_S3_/u);
+      expect(sessionArchiveSources()).not.toMatch(/@aws-sdk|\bfetch\s*\(/u);
+    } finally {
+      installSessionArchiveRemoteClientFactory(null);
+      deny.restore();
     }
     const srcDir = fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
     const source = readdirSync(srcDir).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(join(srcDir, f), 'utf8')).join('\n');
