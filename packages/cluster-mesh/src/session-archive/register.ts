@@ -55,73 +55,113 @@ const conflictIfBoth = (objectKey: string, field: string, incoming: string | num
   }
 };
 
-/** Phase A registration. The remoteProbe option exists only so tests can
- * prove this lot never touches a remote client; it is never invoked. */
-export const registerLegacyArchives = async (input: {
-  readonly manifest: LegacyAdoptionManifest;
-  readonly stateDir: string;
-  readonly remoteProbe?: object;
-  readonly now?: () => string;
-}): Promise<RegisterReport> => {
-  void input.remoteProbe;
+/**
+ * Every receipt field is compared: `etag`, `retentionMode` and
+ * `retentionUntil` included, so a COMPLIANCE to GOVERNANCE downgrade or a
+ * shortened retention is refused instead of overwritten (MAJOR 6).
+ */
+const assertSameReceipt = (incoming: LegacyAdoptionEntry, stored: LegacyAdoptionEntry): void => {
+  const key = incoming.objectKey;
+  conflictIfBoth(key, 'versionId', incoming.remoteReceipt.versionId, stored.remoteReceipt.versionId);
+  conflictIfBoth(key, 'etag', incoming.remoteReceipt.etag, stored.remoteReceipt.etag);
+  conflictIfBoth(key, 'ciphertextSizeBytes', incoming.remoteReceipt.ciphertextSizeBytes, stored.remoteReceipt.ciphertextSizeBytes);
+  conflictIfBoth(key, 'ciphertextSha256', incoming.remoteReceipt.ciphertextSha256, stored.remoteReceipt.ciphertextSha256);
+  conflictIfBoth(key, 'ciphertextSha256Excerpt', incoming.remoteReceipt.ciphertextSha256Excerpt, stored.remoteReceipt.ciphertextSha256Excerpt);
+  conflictIfBoth(key, 'retentionMode', incoming.remoteReceipt.retentionMode, stored.remoteReceipt.retentionMode);
+  conflictIfBoth(key, 'retentionUntil', incoming.remoteReceipt.retentionUntil, stored.remoteReceipt.retentionUntil);
+  conflictIfBoth(key, 'compressedSizeBytes', incoming.plaintext.compressedSizeBytes, stored.plaintext.compressedSizeBytes);
+  conflictIfBoth(key, 'compressedSha256', incoming.plaintext.compressedSha256, stored.plaintext.compressedSha256);
+  conflictIfBoth(key, 'kid', incoming.crypto.kid, stored.crypto.kid);
+};
+
+/** Merge the incoming entry with what is already registered, field by field. */
+const effectiveEntry = (entry: LegacyAdoptionEntry, prior: LegacyAdoptionEntry | undefined): LegacyAdoptionEntry => ({
+  ...entry,
+  remoteReceipt: {
+    versionId: entry.remoteReceipt.versionId ?? prior?.remoteReceipt.versionId ?? null,
+    etag: entry.remoteReceipt.etag ?? prior?.remoteReceipt.etag ?? null,
+    ciphertextSizeBytes: entry.remoteReceipt.ciphertextSizeBytes ?? prior?.remoteReceipt.ciphertextSizeBytes ?? null,
+    ciphertextSha256: entry.remoteReceipt.ciphertextSha256 ?? prior?.remoteReceipt.ciphertextSha256 ?? null,
+    ciphertextSha256Excerpt: entry.remoteReceipt.ciphertextSha256Excerpt ?? prior?.remoteReceipt.ciphertextSha256Excerpt ?? null,
+    retentionMode: entry.remoteReceipt.retentionMode ?? prior?.remoteReceipt.retentionMode ?? null,
+    retentionUntil: entry.remoteReceipt.retentionUntil ?? prior?.remoteReceipt.retentionUntil ?? null,
+  },
+  plaintext: {
+    compressedSizeBytes: entry.plaintext.compressedSizeBytes ?? prior?.plaintext.compressedSizeBytes ?? null,
+    compressedSha256: entry.plaintext.compressedSha256 ?? prior?.plaintext.compressedSha256 ?? null,
+    compressedSha256Excerpt: entry.plaintext.compressedSha256Excerpt ?? prior?.plaintext.compressedSha256Excerpt ?? null,
+  },
+  local: { path: entry.local.path ?? prior?.local.path ?? null },
+  completeness: deriveCompleteness(entry.provenance.evidenceLevels),
+});
+
+/** Read-only assessment: validates and hashes, writes nothing. */
+export const planLegacyRegistration = async (input: SessionArchiveRegistrationInput): Promise<RegisterReport> => {
   const now = input.now ?? (() => new Date().toISOString());
-  const { manifest } = input;
-  const prepared = await prepareEntries(manifest, now);
+  await assertLocalEvidence(input.manifest, input, '');
+  const archives: ArchiveReport[] = [];
+  for (const entry of input.manifest.entries) {
+    const localObserved = await observeLocal(entry.local.path, input, '', now());
+    const effective = effectiveEntry(entry, undefined);
+    archives.push(reportFor({
+      archiveId: legacyArchiveId({ namespaceId: input.manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId }),
+      entry: effective,
+      localObserved,
+      discrepancies: discrepanciesOf(effective, localObserved),
+      status: 'ADOPTION_PENDING',
+      completeness: deriveCompleteness(evidenceLevelsOf(localObserved)),
+      deletionEligible: false,
+    }));
+  }
+  return { dryRun: true, persisted: false, networkCalls: 0, archives };
+};
+
+/** Phase A registration. Nothing here can reach a remote client: the module
+ * imports no network client and never calls the remote-client boundary. */
+export const registerLegacyArchives = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<RegisterReport> => {
+  const now = input.now ?? (() => new Date().toISOString());
+  const { manifest, stateDir } = input;
   const digest = manifestDigestOf(manifest);
-  const ledger = openSessionArchiveLedger(input.stateDir);
+  await assertLocalEvidence(manifest, input, stateDir);
+  const ledger: SessionArchiveLedger = openSessionArchiveLedger(stateDir);
   try {
     const upserts: ArchiveUpsert[] = [];
-    const reports: ArchiveReport[] = [];
-    for (const { entry, localObserved: fresh } of prepared) {
-      const existing = ledger.findArchives(manifest.namespace.namespaceId, entry.objectKey);
-      for (const row of existing) {
-        const stored = row.metadata.entry;
-        conflictIfBoth(entry.objectKey, 'versionId', entry.remoteReceipt.versionId, stored.remoteReceipt.versionId);
-        conflictIfBoth(entry.objectKey, 'ciphertextSha256', entry.remoteReceipt.ciphertextSha256, stored.remoteReceipt.ciphertextSha256);
-        conflictIfBoth(entry.objectKey, 'ciphertextSizeBytes', entry.remoteReceipt.ciphertextSizeBytes, stored.remoteReceipt.ciphertextSizeBytes);
-        conflictIfBoth(entry.objectKey, 'compressedSha256', entry.plaintext.compressedSha256, stored.plaintext.compressedSha256);
-        conflictIfBoth(entry.objectKey, 'compressedSizeBytes', entry.plaintext.compressedSizeBytes, stored.plaintext.compressedSizeBytes);
-      }
+    for (const entry of manifest.entries) {
+      const existing: ArchiveRow[] = ledger.findArchives(manifest.namespace.namespaceId, entry.objectKey);
+      for (const row of existing) assertSameReceipt(entry, row.metadata.entry);
       const prior = existing[0]?.metadata.entry;
-      const effective: LegacyAdoptionEntry = {
-        ...entry,
-        remoteReceipt: {
-          ...entry.remoteReceipt,
-          versionId: entry.remoteReceipt.versionId ?? prior?.remoteReceipt.versionId ?? null,
-          etag: entry.remoteReceipt.etag ?? prior?.remoteReceipt.etag ?? null,
-          ciphertextSizeBytes: entry.remoteReceipt.ciphertextSizeBytes ?? prior?.remoteReceipt.ciphertextSizeBytes ?? null,
-          ciphertextSha256: entry.remoteReceipt.ciphertextSha256 ?? prior?.remoteReceipt.ciphertextSha256 ?? null,
-          retentionMode: entry.remoteReceipt.retentionMode ?? prior?.remoteReceipt.retentionMode ?? null,
-          retentionUntil: entry.remoteReceipt.retentionUntil ?? prior?.remoteReceipt.retentionUntil ?? null,
-        },
-        plaintext: {
-          ...entry.plaintext,
-          compressedSizeBytes: entry.plaintext.compressedSizeBytes ?? prior?.plaintext.compressedSizeBytes ?? null,
-          compressedSha256: entry.plaintext.compressedSha256 ?? prior?.plaintext.compressedSha256 ?? null,
-        },
-        local: { path: entry.local.path ?? prior?.local.path ?? null },
-        completeness: prior && entry.completeness === 'UNKNOWN' ? prior.completeness : entry.completeness,
-      };
-      const localObserved = fresh ?? existing[0]?.metadata.localObserved ?? null;
-      const discrepancies = discrepanciesOf(effective, localObserved);
+      const effective = effectiveEntry(entry, prior);
+      const localObserved = await observeLocal(effective.local.path, input, stateDir, now());
       const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId });
-      const previousArchiveId = existing.find((row) => row.archiveId !== archiveId)?.archiveId;
       upserts.push({
-        archiveId, previousArchiveId, namespaceId: manifest.namespace.namespaceId,
-        bucket: manifest.namespace.bucket, prefix: manifest.namespace.prefix,
-        objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId, status: 'ADOPTION_PENDING',
-        completeness: effective.completeness, kid: effective.crypto.kid,
+        archiveId,
+        previousArchiveId: existing.find((row) => row.archiveId !== archiveId)?.archiveId,
+        namespaceId: manifest.namespace.namespaceId,
+        bucket: manifest.namespace.bucket,
+        prefix: manifest.namespace.prefix,
+        objectKey: entry.objectKey,
+        versionId: effective.remoteReceipt.versionId,
+        status: 'ADOPTION_PENDING',
+        completeness: deriveCompleteness(evidenceLevelsOf(localObserved)),
+        kid: effective.crypto.kid,
         ciphertextSizeBytes: effective.remoteReceipt.ciphertextSizeBytes,
         metadata: {
-          entry: effective, manifestDigest: digest, localObserved, discrepancies,
+          entry: effective, manifestDigest: digest, localObserved,
+          discrepancies: discrepanciesOf(effective, localObserved),
           missingFields: missingFieldsOf(effective, localObserved),
           registeredAt: existing[0]?.metadata.registeredAt ?? now(),
         },
       });
-      reports.push(reportFor(archiveId, effective, localObserved, discrepancies));
     }
     ledger.applyArchives(upserts, now());
-    return { dryRun: false, persisted: true, networkCalls: 0, archives: reports };
+    // Reports are read back from the ledger: status and deletion eligibility
+    // are persisted state, never a constant (BLOCKER 2).
+    const archives = upserts.map((upsert) => {
+      const row = ledger.findArchives(upsert.namespaceId, upsert.objectKey).find((item) => item.archiveId === upsert.archiveId);
+      if (row === undefined) throw new Error(`registered archive ${upsert.archiveId} is missing from the ledger`);
+      return archiveReportFromRow(row);
+    });
+    return { dryRun: false, persisted: true, networkCalls: 0, archives };
   } finally {
     ledger.close();
   }
