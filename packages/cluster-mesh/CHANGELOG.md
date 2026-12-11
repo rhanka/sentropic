@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.7
+
+- RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
+  ceremony router, single HTTPS PoP refresh, hard expiry, anomaly detection
+  with habit memory, policy and revocation, and the public HTTP mount.
+
 ## 0.30.5
 
 - Session context binding for memory (row 26, SJ-7c): one binding builder
