@@ -6,21 +6,25 @@
 // the app root as the single enabled `/apps` namespace module at `/`.
 import { Hono } from 'hono';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
+import type { EnrolmentAuthority } from './authority.js';
 import {
-  ownerHumanSessionRefusal,
+  ENROLMENT_APPROVAL_PAGE_PATH,
+  ENROLMENT_WIRE_ROUTES,
+  buildEnrolmentApprovalUrl,
+  validateApprovalPagePath,
+  validatePublicOrigin,
   type CeremonyOpenInput,
-  type EnrolmentAuthority,
-  type EnrolmentPrincipalKind,
-} from './authority.js';
-import { ENROLMENT_APPROVAL_PAGE_PATH, buildEnrolmentApprovalUrl } from './wire.js';
+} from './wire.js';
 
+/**
+ * The authenticated site session the host adapter resolved. Identity only:
+ * human status comes from the fresh step-up proof, never from a flag the host
+ * hands over, and a non-`site-login` session kind is refused outright.
+ */
 export interface EnrolmentSiteSession {
   readonly userId: string;
   readonly siteSessionId: string;
   readonly via: string;
-  readonly principalKind?: EnrolmentPrincipalKind;
-  readonly interactive?: boolean;
-  readonly authMethod?: 'passkey' | 'password' | 'token' | 'other';
 }
 
 export interface EnrolmentHttpOptions {
@@ -67,14 +71,10 @@ const statusForCode = (code: string): number => {
 
 export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
   const authority = options.authority;
-  const approvalPagePath = options.approvalPagePath ?? ENROLMENT_APPROVAL_PAGE_PATH;
-  if (
-    !approvalPagePath.startsWith('/')
-    || approvalPagePath.startsWith('//')
-    || approvalPagePath.includes('://')
-  ) {
-    throw new Error('approval-page-path-invalid');
-  }
+  const approvalPagePath = validateApprovalPagePath(
+    options.approvalPagePath ?? ENROLMENT_APPROVAL_PAGE_PATH,
+  );
+  validatePublicOrigin(options.publicOrigin);
   const router = new Hono();
 
   const jsonError = (status: number, code: string, extra: JsonRecord = {}): Response =>
@@ -174,19 +174,12 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (session.via !== 'site-login') {
       return { ok: false, status: 401, code: 'legacy-session-refused' };
     }
-    const refused = ownerHumanSessionRefusal(session);
-    if (refused) {
-      return { ok: false, status: 403, code: refused };
-    }
     return { ok: true, session };
   };
 
   const sessionContext = (session: EnrolmentSiteSession) => ({
     userId: session.userId,
     siteSessionId: session.siteSessionId,
-    principalKind: session.principalKind,
-    interactive: session.interactive,
-    authMethod: session.authMethod,
   });
 
   const stringField = (body: JsonRecord, field: string): string => {
@@ -201,18 +194,20 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     return proofJti === '' ? null : authority.mintedStepUpProof(proofJti);
   };
 
-  // Clause 26 wiring: this shipped composition starts the authority
-  // (startup LEAST rewrite, one sweep pass, periodic sweeps) and no
-  // route serves before that first pass completes. The memoized
-  // promise serializes concurrent first requests; stopping the
-  // cadence on shutdown stays the host's `authority.stop()` call.
+  // Clause 26 wiring: starting the authority (startup LEAST rewrite, one
+  // sweep pass, periodic sweeps) is a mutating initialization, so it runs on
+  // the first route that can mutate. The read-only status route is exempt: a
+  // status probe must not rewrite, sweep or audit even when it is the very
+  // first request the process serves.
   let startPromise: Promise<void> | null = null;
   const ensureStarted = (): Promise<void> => {
     startPromise ??= authority.start();
     return startPromise;
   };
-  void ensureStarted().catch(() => undefined);
   router.use('*', async (c, next) => {
+    if (c.req.path === ENROLMENT_WIRE_ROUTES.status) {
+      return next();
+    }
     try {
       await ensureStarted();
     } catch {
@@ -268,16 +263,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     try {
       const read = await readBody(c.req.raw, 4096);
       if (!read.ok) return read.response;
-      const result = await authority.enrolmentStatus({
-        meshId: stringField(read.body, 'meshId'),
-        endpoint: stringField(read.body, 'endpoint'),
-        tenantId: stringField(read.body, 'tenantId'),
-        enrolmentRef: stringField(read.body, 'enrolmentRef'),
-        nodeId: stringField(read.body, 'nodeId'),
-        nonce: stringField(read.body, 'nonce'),
-        clientTime: stringField(read.body, 'clientTime'),
-        sig: stringField(read.body, 'sig'),
-      });
+      const result = await authority.enrolmentStatus(read.body);
       return c.json(result, 200);
     } finally {
       authority.noteStatusExit();
@@ -330,6 +316,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       ceremonyRef: stringField(read.body, 'ceremonyRef'),
       code: stringField(read.body, 'code'),
       session: sessionContext(session.session),
+      proof: await mintedProofFor(read.body),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
@@ -439,14 +426,16 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (instanceId !== undefined) {
       const result = await authority.revokeInstance({
         enrolmentRef, instanceId, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
-        actorSession: sessionContext(session.session),
+        session: sessionContext(session.session),
+        proof: await mintedProofFor(read.body),
       });
       if (!result.ok) return jsonError(statusForCode(result.code), result.code);
       return c.json(result.value, 200);
     }
     const result = await authority.revokeRecord({
       enrolmentRef, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
-      actorSession: sessionContext(session.session),
+      session: sessionContext(session.session),
+      proof: await mintedProofFor(read.body),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json({ revoked: true, enrolmentRef }, 200);

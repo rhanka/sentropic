@@ -550,14 +550,14 @@ class EnrolmentStoreImpl implements EnrolmentStore {
   async registerMintedStepUpProof(proof: MintedStepUpProof) {
     const inserted = await this.run(
       `INSERT INTO ${this.table('minted_step_up_proofs')} (
-         jti, purpose, target_id, site_session_id, user_id, acr, amr,
+         jti, purpose, target_id, site_session_id, user_id, client, tenant_id, acr, amr,
          auth_time, step_up_issued_at, expires_at
-       ) VALUES (?,?,?,?,?,?,?,?,?,?)
+       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(jti) DO NOTHING`,
       [
         proof.jti, proof.purpose, proof.targetId, proof.siteSessionId,
-        proof.userId, proof.acr, jsonText(proof.amr), proof.authTime,
-        proof.stepUpIssuedAt, proof.expiresAt,
+        proof.userId, proof.client, proof.tenantId, proof.acr, jsonText(proof.amr),
+        proof.authTime, proof.stepUpIssuedAt, proof.expiresAt,
       ],
     );
     return inserted.changes > 0
@@ -577,7 +577,8 @@ class EnrolmentStoreImpl implements EnrolmentStore {
     return {
       jti: String(row.jti), purpose: String(row.purpose),
       targetId: String(row.target_id), siteSessionId: String(row.site_session_id),
-      userId: String(row.user_id), acr: String(row.acr),
+      userId: String(row.user_id), client: String(row.client),
+      tenantId: String(row.tenant_id), acr: String(row.acr),
       amr: parseJson<string[]>(row.amr) ?? [],
       authTime: String(row.auth_time), stepUpIssuedAt: String(row.step_up_issued_at),
       expiresAt: String(row.expires_at),
