@@ -1,7 +1,8 @@
 // Registration reports: missing evidence, local/operator discrepancies, and
 // the persisted status/deletion-eligibility the ledger actually holds.
 import type { ArchiveRow, StoredDiscrepancy, StoredLocalObservation } from './ledger.js';
-import type { EvidenceLevel, LegacyAdoptionEntry } from './manifest.js';
+import type { LocalObservationResult } from './local-hash.js';
+import { excerptMatchesDigest, type EvidenceLevel, type LegacyAdoptionEntry } from './manifest.js';
 
 export interface ArchiveReport {
   readonly archiveId: string;
@@ -48,14 +49,28 @@ export const missingFieldsOf = (entry: LegacyAdoptionEntry, localObserved: Store
   return missing;
 };
 
-export const discrepanciesOf = (entry: LegacyAdoptionEntry, localObserved: StoredLocalObservation | null): StoredDiscrepancy[] => {
-  if (localObserved === null) return [];
-  const discrepancies: StoredDiscrepancy[] = [];
-  if (entry.plaintext.compressedSha256 !== null && entry.plaintext.compressedSha256 !== localObserved.sha256) {
-    discrepancies.push({ field: 'compressedSha256', operatorReported: entry.plaintext.compressedSha256, localObserved: localObserved.sha256 });
+/**
+ * Local evidence against operator evidence. A full operator digest is
+ * compared exactly; a truncated one is compared on its two ends and is never
+ * promoted to a full digest or to verified evidence (N4).
+ */
+export const discrepanciesOf = (entry: LegacyAdoptionEntry, local: LocalObservationResult): StoredDiscrepancy[] => {
+  if (local.missing) {
+    return [{ field: 'local.path', operatorReported: entry.local.path ?? 'declared', localObserved: 'missing' }];
   }
-  if (entry.plaintext.compressedSizeBytes !== null && entry.plaintext.compressedSizeBytes !== localObserved.sizeBytes) {
-    discrepancies.push({ field: 'compressedSizeBytes', operatorReported: entry.plaintext.compressedSizeBytes, localObserved: localObserved.sizeBytes });
+  const observed = local.observation;
+  if (observed === null) return [];
+  const discrepancies: StoredDiscrepancy[] = [];
+  const plaintext = entry.plaintext;
+  if (plaintext.compressedSha256 !== null && plaintext.compressedSha256 !== observed.sha256) {
+    discrepancies.push({ field: 'compressedSha256', operatorReported: plaintext.compressedSha256, localObserved: observed.sha256 });
+  }
+  if (plaintext.compressedSha256 === null && plaintext.compressedSha256Excerpt !== null
+    && !excerptMatchesDigest(plaintext.compressedSha256Excerpt, observed.sha256)) {
+    discrepancies.push({ field: 'compressedSha256Excerpt', operatorReported: plaintext.compressedSha256Excerpt, localObserved: observed.sha256 });
+  }
+  if (plaintext.compressedSizeBytes !== null && plaintext.compressedSizeBytes !== observed.sizeBytes) {
+    discrepancies.push({ field: 'compressedSizeBytes', operatorReported: plaintext.compressedSizeBytes, localObserved: observed.sizeBytes });
   }
   return discrepancies;
 };

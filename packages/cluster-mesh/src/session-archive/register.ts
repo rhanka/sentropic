@@ -5,10 +5,10 @@
 // zero remote operations: it imports no network or storage client and never
 // calls the remote-client boundary.
 import { createHash } from 'node:crypto';
-import { SessionArchiveConflictError, SessionArchiveManifestError } from './errors.js';
-import { assertConfinedLocalPath, hashLocalFile } from './local-hash.js';
-import { legacyArchiveId, openSessionArchiveLedger, type ArchiveUpsert, type ArchiveRow, type SessionArchiveLedger, type StoredLocalObservation } from './ledger.js';
-import { canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
+import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
+import { assertConfinedLocalPath, observeLocalFile, type LocalObservationResult } from './local-hash.js';
+import { legacyArchiveId, openSessionArchiveLedger, type ArchiveRow, type ArchiveWrite, type SessionArchiveLedger } from './ledger.js';
+import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
 
 
@@ -16,36 +16,47 @@ export interface SessionArchiveRegistrationInput {
   readonly manifest: LegacyAdoptionManifest;
   /** Operator-configured root holding the retained archives (MAJOR 12). */
   readonly retainedRoot?: string;
+  /** Ledger state directory: never evidence, and never written by a plan. */
+  readonly stateDir?: string;
   readonly now?: () => string;
+}
+
+/** A registration that has read the ledger and hashed its files, not yet written. */
+export interface PreparedLegacyRegistration {
+  readonly writes: readonly ArchiveWrite[];
 }
 
 const manifestDigestOf = (manifest: LegacyAdoptionManifest): string =>
   createHash('sha256').update(canonicalLegacyAdoptionManifest(manifest)).digest('hex');
 
+const forbiddenDirs = (input: SessionArchiveRegistrationInput): string[] =>
+  (input.stateDir === undefined || input.stateDir === '' ? [] : [input.stateDir]);
+
 /**
  * Local evidence is re-observed on every pass: a stored observation is never
- * reused, so a changed or removed archive cannot keep stale evidence (MAJOR 11).
+ * reused, so a changed or removed archive cannot keep stale evidence (MAJOR
+ * 11).
  */
-const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, stateDir: string, now: string): Promise<StoredLocalObservation | null> => {
-  if (path === null) return null;
+const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string): Promise<LocalObservationResult> => {
+  if (path === null) return { observation: null, missing: false };
   if (input.retainedRoot === undefined) {
     throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
   }
-  return hashLocalFile(path, now, { root: input.retainedRoot, forbid: [stateDir] });
+  return observeLocalFile(path, now, { root: input.retainedRoot, forbid: forbiddenDirs(input) });
 };
 
 /**
  * Refuse an unusable local path before the ledger exists: a manifest naming a
  * file outside the retained root, a dotfile or a symlink must not create state.
  */
-const assertLocalEvidence = async (manifest: LegacyAdoptionManifest, input: SessionArchiveRegistrationInput, stateDir: string): Promise<void> => {
+const assertLocalEvidence = async (manifest: LegacyAdoptionManifest, input: SessionArchiveRegistrationInput): Promise<void> => {
   for (const entry of manifest.entries) {
     const path = entry.local.path;
     if (path === null) continue;
     if (input.retainedRoot === undefined) {
       throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
     }
-    await assertConfinedLocalPath(path, { root: input.retainedRoot, forbid: [stateDir] });
+    await assertConfinedLocalPath(path, { root: input.retainedRoot, forbid: forbiddenDirs(input) });
   }
 };
 
@@ -71,6 +82,7 @@ const assertSameReceipt = (incoming: LegacyAdoptionEntry, stored: LegacyAdoption
   conflictIfBoth(key, 'retentionUntil', incoming.remoteReceipt.retentionUntil, stored.remoteReceipt.retentionUntil);
   conflictIfBoth(key, 'compressedSizeBytes', incoming.plaintext.compressedSizeBytes, stored.plaintext.compressedSizeBytes);
   conflictIfBoth(key, 'compressedSha256', incoming.plaintext.compressedSha256, stored.plaintext.compressedSha256);
+  conflictIfBoth(key, 'compressedSha256Excerpt', incoming.plaintext.compressedSha256Excerpt, stored.plaintext.compressedSha256Excerpt);
   conflictIfBoth(key, 'kid', incoming.crypto.kid, stored.crypto.kid);
 };
 
