@@ -2141,10 +2141,12 @@ lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV
 
 # Workspace topology (review fix 3): the shipped root install hoists jose
 # 5.10.0 and nests pages jose 6.2.18; run the token suites there, with sibling
-# dists built by the prerequisites, instead of the standalone image lock.
+# dists built by the prerequisites, instead of the standalone image lock. Uses
+# the lock-root Node 24 image: npm 10 in the pages image crashes reading the
+# root graph (edgesOut), npm 11 authors and installs it.
 .PHONY: test-pages-workspace
 test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages token suites against the real workspace install (hoisted jose 5 + nested pages jose 6; ENV inert, no compose stack)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e PAGES_WORKSPACE_TOPOLOGY=1 -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; trap "rm -rf /workspace/node_modules /workspace/packages/*/node_modules /workspace/apps/*/node_modules /workspace/api/node_modules /workspace/ui/node_modules" EXIT; npm ci --prefix /workspace --no-audit --no-fund --ignore-scripts; cd /workspace/packages/pages; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test tests/mcp-token-verification.test.ts tests/oidc-token-verification.test.ts tests/jose-boundary.test.ts; fi'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e PAGES_WORKSPACE_TOPOLOGY=1 -v "$(CURDIR):/workspace" -w /workspace node:24-alpine sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; trap "rm -rf /workspace/node_modules /workspace/packages/*/node_modules /workspace/apps/*/node_modules /workspace/api/node_modules /workspace/ui/node_modules" EXIT; npm ci --prefix /workspace --no-audit --no-fund --ignore-scripts; cd /workspace/packages/pages; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test tests/mcp-token-verification.test.ts tests/oidc-token-verification.test.ts tests/jose-boundary.test.ts; fi'
 
 # Database suites (review fix 6): disposable compose Postgres for ENV, reached
 # over the compose network. Runs as container root so the mounted docker
