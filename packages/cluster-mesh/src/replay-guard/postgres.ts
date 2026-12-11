@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import {
   DEFAULT_PURGE_BATCH_SIZE,
   ReplayGuardConfigError,
@@ -49,15 +50,11 @@ const toPgPlaceholders = (sql: string): string => {
   return sql.replace(/\?/g, () => `$${(index += 1)}`);
 };
 const quoteIdent = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
-const clientSession = (client: PgReplayClient): ReplaySqlSession => ({
-  async all(sql, params = []) {
-    return (await client.query(toPgPlaceholders(sql), params)).rows;
-  },
-  async run(sql, params = []) {
-    const result = await client.query(toPgPlaceholders(sql), params);
-    return { changes: result.rowCount ?? 0 };
-  },
-});
+interface TxMeta {
+  readonly token: object;
+  active: boolean;
+  readonly pending: ReplayDecision[];
+}
 const parseDbNow = (value: unknown): number => {
   if (value instanceof Date) {
     const ms = value.getTime();
@@ -84,9 +81,42 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
   const table = `${quoteIdent(schema)}.${quoteIdent(REPLAY_LEDGER_TABLE)}`;
   const policies = new Map<string, ResolvedReplayPolicy>();
   const decisions = new Map<string, number>();
+  const guardToken = {};
+  const txMetas = new WeakMap<ReplaySqlSession, TxMeta>();
+  const clientSession = (client: PgReplayClient): ReplaySqlSession => {
+    const session: ReplaySqlSession = {
+      async all(sql, params = []) {
+        return (await client.query(toPgPlaceholders(sql), params)).rows;
+      },
+      async run(sql, params = []) {
+        const result = await client.query(toPgPlaceholders(sql), params);
+        return { changes: result.rowCount ?? 0 };
+      },
+    };
+    txMetas.set(session, { token: guardToken, active: true, pending: [] });
+    return session;
+  };
   const record = (domain: string, outcome: ReplayDecision['outcome']): void => {
-    const key = `${domain}:${outcome}`;
+    const bucket = policies.has(domain) ? domain : 'unregistered';
+    const key = `${bucket}:${outcome}`;
     decisions.set(key, (decisions.get(key) ?? 0) + 1);
+  };
+  const DURATION_BUCKETS_MS = [1, 5, 10, 25, 50, 100, 250, 1000] as const;
+  const durationBuckets = new Map<string, number>([
+    ...DURATION_BUCKETS_MS.map((b) => [String(b), 0] as const),
+    ['+Inf', 0],
+  ]);
+  const recordDuration = (ms: number): void => {
+    const threshold = DURATION_BUCKETS_MS.find((b) => ms <= b);
+    const key = threshold === undefined ? '+Inf' : String(threshold);
+    durationBuckets.set(key, (durationBuckets.get(key) ?? 0) + 1);
+  };
+  let purgeRuns = 0;
+  const finish = (session: ReplaySqlSession, decision: ReplayDecision): ReplayDecision => {
+    const meta = txMetas.get(session);
+    if (meta) meta.pending.push(decision);
+    else record(decision.domain, decision.outcome);
+    return decision;
   };
   const poolSession: ReplaySqlSession = {
     async all(sql, params = []) {
@@ -108,12 +138,24 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
   };
   const withTransaction = async <T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
+    let session: ReplaySqlSession | undefined;
+    let commitAttempted = false;
+    let discard = false;
     try {
       await client.query('BEGIN');
-      const result = await operation(clientSession(client));
-      await client.query('COMMIT');
+      session = clientSession(client);
+      const result = await operation(session);
+      commitAttempted = true;
+      const commit = await client.query('COMMIT');
+      if (commit.command && commit.command !== 'COMMIT') {
+        discard = true;
+        throw new ReplayGuardUnavailableError(`transaction commit not confirmed (tag ${commit.command})`);
+      }
+      const meta = txMetas.get(session);
+      if (meta) for (const decision of meta.pending) record(decision.domain, decision.outcome);
       return result;
     } catch (error) {
+      if (commitAttempted) discard = true;
       try {
         await client.query('ROLLBACK');
       } catch {
@@ -121,26 +163,25 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       }
       throw error;
     } finally {
-      client.release();
+      const meta = session ? txMetas.get(session) : undefined;
+      if (meta) meta.active = false;
+      client.release(discard ? new Error('replay transaction connection discarded') : undefined);
     }
   };
   const decide = async (session: ReplaySqlSession, proof: VerifiedReplayProof): Promise<ReplayDecision> => {
     const domain = typeof proof?.domain === 'string' ? proof.domain : '';
     const policy = policies.get(domain);
     if (!policy || !isValidVerifiedReplayProof(proof, policy)) {
-      record(domain, 'invalid');
-      return { outcome: 'invalid', domain };
+      return finish(session, { outcome: 'invalid', domain });
     }
     const nowMs = await dbNow(session);
     const signedAtMs = Date.parse(proof.signedAtIso);
     const freshness = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
     if (freshness === 'expired') {
-      record(domain, 'expired');
-      return { outcome: 'expired', domain };
+      return finish(session, { outcome: 'expired', domain });
     }
     if (freshness === 'future') {
-      record(domain, 'invalid');
-      return { outcome: 'invalid', domain };
+      return finish(session, { outcome: 'invalid', domain });
     }
     const principalDigest = digestReplayIdentifier('principal', proof.principalId);
     const nonceDigest = digestReplayIdentifier('nonce', proof.nonceId);
@@ -151,8 +192,7 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       );
       if (Number(rows[0]?.live_count ?? 0) >= policy.maxLiveEntriesPerPrincipal) {
         // Saturation: refuse the new admission, never evict a live entry.
-        record(domain, 'unavailable');
-        return { outcome: 'unavailable', domain };
+        return finish(session, { outcome: 'unavailable', domain });
       }
     }
     const expiresAtIso = new Date(replayExpiresAtMs(signedAtMs, policy)).toISOString();
@@ -161,11 +201,9 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, expiresAtIso],
     );
     if (inserted.changes === 1) {
-      record(domain, 'accepted');
-      return { outcome: 'accepted', domain, expiresAtIso };
+      return finish(session, { outcome: 'accepted', domain, expiresAtIso });
     }
-    record(domain, 'replay');
-    return { outcome: 'replay', domain };
+    return finish(session, { outcome: 'replay', domain });
   };
   return {
     registerPolicy(policy: ReplayPolicy) {
@@ -205,18 +243,29 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     },
     async consume(proof) {
       const domain = typeof proof?.domain === 'string' ? proof.domain : '';
+      const started = performance.now();
       try {
         return await withTransaction((tx) => decide(tx, proof));
       } catch {
         record(domain, 'unavailable');
         return { outcome: 'unavailable', domain };
+      } finally {
+        recordDuration(performance.now() - started);
       }
     },
     async consumeInTransaction(tx, proof) {
+      const meta = tx ? txMetas.get(tx) : undefined;
+      if (!meta || meta.token !== guardToken || !meta.active) {
+        throw new ReplayGuardUnavailableError('consumeInTransaction requires an open transaction issued by this guard');
+      }
+      const started = performance.now();
       try {
         return await decide(tx, proof);
       } catch (error) {
+        if (error instanceof ReplayGuardUnavailableError) throw error;
         throw new ReplayGuardUnavailableError('transactional replay consumption failed', { cause: error });
+      } finally {
+        recordDuration(performance.now() - started);
       }
     },
     withTransaction,
@@ -248,11 +297,11 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
           liveEntries: Number(rows[0]?.live_entries ?? 0),
           purgeLagSeconds: Number(rows[0]?.purge_lag_seconds ?? 0),
           ready: true,
-          durationBucketsMs: {},
-          purgeRuns: 0,
+          durationBucketsMs: Object.fromEntries(durationBuckets),
+          purgeRuns,
         };
       } catch {
-        return { decisions: snapshotDecisions, liveEntries: 0, purgeLagSeconds: 0, ready: false, durationBucketsMs: {}, purgeRuns: 0 };
+        return { decisions: snapshotDecisions, liveEntries: 0, purgeLagSeconds: 0, ready: false, durationBucketsMs: Object.fromEntries(durationBuckets), purgeRuns };
       }
     },
   };
