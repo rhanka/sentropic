@@ -10,7 +10,8 @@ import {
   SESSION, makeAssurance, makeAuthority, makeKey, makeProof, openCeremony,
 } from './enrolment-testkit.js';
 import {
-  ENROL_APPROVE_PURPOSE, anomalyStepUpTargetId, ceremonyOpenPayload, ceremonyPollPayload,
+  ENROL_APPROVE_PURPOSE, OWNER_STEP_UP_ACR, anomalyStepUpTargetId, ceremonyOpenPayload,
+  ceremonyPollPayload,
   enrolApproveTargetId, enrolmentFingerprint, enrolmentStatusPayload, jcsCanonicalize,
   parseCeremonyOpenOutcome, parseCeremonyOpenRequest, parseCeremonyPollOutcome,
   parseCeremonyPollRequest, parseEnrolmentStatusOutcome, parseEnrolmentStatusRequest,
@@ -154,15 +155,60 @@ describe('RM-E2 enrolment wire export (R21)', () => {
         .toEqual(authority.statusPayload(status.core as never));
       // The authority accepts the codec-parsed request a peer built and
       // re-derives exactly the payload that peer signed.
-      const parsed = parseEnrolmentStatusRequest(codecByName('enrolment-status-request').value);
+      const statusRequest = codecByName('enrolment-status-request').value as {
+        readonly enrolmentRef: string;
+        readonly nodeId: string;
+        readonly clientTime: string;
+        readonly sig: string;
+      };
+      const parsed = parseEnrolmentStatusRequest(statusRequest);
       expect(parsed).not.toBeNull();
       if (parsed) {
         const { sig, ...core } = parsed;
         expect(authority.statusPayload(core)).toEqual(status.payload);
         expect(verifyEnrolmentPayload(doc.publicKey, status.payload, sig)).toBe(true);
       }
-      expect(await authority.enrolmentStatus(codecByName('enrolment-status-request').value))
-        .toMatchObject({ status: 'unknown' });
+      // Seeded with the corpus key and clock, the shared request is accepted
+      // and answers the corpus's own positive outcome — not `unknown`.
+      const expectedOutcome = codecByName('enrolment-status-outcome').value as {
+        readonly hardExpiresAt: string;
+        readonly refreshExpiresAt: string;
+      };
+      expect(await authority.store.insertEnrolment({
+        enrolmentRef: statusRequest.enrolmentRef,
+        meshId: 'remote-prod',
+        endpoint: 'wss://remote.sent-tech.ca/trunk/v1',
+        tenantId: 'sentropic',
+        userId: 'user-1',
+        nodeId: statusRequest.nodeId,
+        publicKey: doc.publicKey,
+        fingerprint: enrolmentFingerprint(Buffer.from(doc.publicKey, 'base64')),
+        deviceName: 'vector-node',
+        usages: ['sessions.observe', 'sessions.operate'],
+        workspaceScope: 'personal',
+        approval: {
+          client: 'sentropic-remote',
+          acr: OWNER_STEP_UP_ACR,
+          amr: ['hwk', 'user', 'mfa'],
+          authTime: statusRequest.clientTime,
+          jti: 'jti-vector-seed',
+        },
+        approvedAt: statusRequest.clientTime,
+        hardExpiresAt: expectedOutcome.hardExpiresAt,
+        lastRefreshedAt: statusRequest.clientTime,
+        refreshExpiresAt: expectedOutcome.refreshExpiresAt,
+        linkAuthExpiresAt: expectedOutcome.refreshExpiresAt,
+        status: 'live',
+        stepUpRequired: false,
+        instances: [],
+      })).toEqual({ ok: true });
+      expect(await authority.enrolmentStatus(statusRequest)).toEqual(expectedOutcome);
+      // The nonce is spent: the same signed request is a replay.
+      expect(await authority.enrolmentStatus(statusRequest)).toMatchObject({ status: 'unknown' });
+      // A tampered signature over the same body is never accepted.
+      expect(await authority.enrolmentStatus({
+        ...statusRequest, sig: 'A'.repeat(statusRequest.sig.length),
+      })).toMatchObject({ status: 'unknown' });
     } finally {
       fixture.close();
     }
