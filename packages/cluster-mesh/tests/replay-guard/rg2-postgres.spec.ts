@@ -4,45 +4,98 @@
 
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { createPostgresReplayGuard } from '../../src/replay-guard/index.js';
+import { createPostgresReplayGuard, digestReplayIdentifier, type VerifiedReplayProof } from '../../src/replay-guard/index.js';
 import { makeReplayEnv, newPgPool, type ReplayPgPool } from './pg-fixture.js';
 
 const POLICY = { domain: 'r22-status' } as const;
+const T0 = Date.parse('2026-12-11T12:00:00.000Z');
+const iso = (ms: number): string => new Date(ms).toISOString();
+type ReplayEnv = Awaited<ReturnType<typeof makeReplayEnv>>;
+
+const waitForLedgerWaiter = async (env: ReplayEnv): Promise<void> => {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const { rows } = await env.pool.query(
+      "SELECT count(*) AS c FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+      [`%${env.schema}%cm_replay_ledger%`],
+    );
+    if (Number(rows[0]?.c ?? 0) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error('consume did not reach database contention');
+};
+
+const beginUncommittedInsert = async (env: ReplayEnv, proof: VerifiedReplayProof, expiresAtIso: string) => {
+  const client = await env.pool.connect();
+  await client.query('BEGIN');
+  await client.query(
+    `INSERT INTO "${env.schema}".cm_replay_ledger (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      proof.tenantId,
+      proof.meshId,
+      proof.domain,
+      digestReplayIdentifier('principal', proof.principalId),
+      digestReplayIdentifier('nonce', proof.nonceId),
+      expiresAtIso,
+    ],
+  );
+  return client;
+};
 
 describe('RG2 replay-guard on PostgreSQL', () => {
-  it('admits exactly one of many concurrent consumptions across two replicas', async () => {
+  it('admits exactly one under deterministic contention when the competitor commits', async () => {
     const env = await makeReplayEnv();
-    const replica = await env.replica();
     try {
       env.guard.registerPolicy(POLICY);
-      replica.guard.registerPolicy(POLICY);
-      const proof = env.signedProof();
-      const attempts = await Promise.all([
-        ...Array.from({ length: 4 }, () => env.guard.consume(proof)),
-        ...Array.from({ length: 4 }, () => replica.guard.consume(proof)),
-      ]);
-      expect(attempts.filter((d) => d.outcome === 'accepted')).toHaveLength(1);
-      expect(attempts.filter((d) => d.outcome === 'replay')).toHaveLength(7);
-      const distinct = await Promise.all(
-        Array.from({ length: 6 }, (_, i) => replica.guard.consume(env.signedProof({ nonceId: `nonce-d${i}` }))),
-      );
-      expect(distinct.every((d) => d.outcome === 'accepted')).toBe(true);
+      const proof = env.signedProof({ nonceId: 'race-commit' });
+      const competitor = await beginUncommittedInsert(env, proof, iso(Date.now() + 600_000));
+      const pending = env.guard.consume(proof);
+      pending.catch(() => undefined);
+      try {
+        await waitForLedgerWaiter(env);
+        await competitor.query('COMMIT');
+      } finally {
+        competitor.release();
+      }
+      expect((await pending).outcome).toBe('replay');
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(1);
     } finally {
-      await replica.close();
       await env.teardown();
     }
   });
 
-  it('survives process restart: a fresh pool and guard still refuse the proof', async () => {
-    const env = await makeReplayEnv();
+  it('rechecks freshness after winning contention against a rolled-back competitor', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
     try {
       env.guard.registerPolicy(POLICY);
-      const proof = env.signedProof();
-      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
+      const proof = env.signedProof({ nonceId: 'race-rollback' });
+      const competitor = await beginUncommittedInsert(env, proof, iso(T0 + 330_000));
+      const pending = env.guard.consume(proof);
+      pending.catch(() => undefined);
+      try {
+        await waitForLedgerWaiter(env);
+        env.setDbNow(T0 + 301_000);
+        await competitor.query('ROLLBACK');
+      } finally {
+        competitor.release();
+      }
+      expect((await pending).outcome).toBe('expired');
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('survives restart after closing the original pool', async () => {
+    const env = await makeReplayEnv();
+    try {
       const first = await env.replica();
       first.guard.registerPolicy(POLICY);
-      expect((await first.guard.consume(proof)).outcome).toBe('replay');
+      const proof = env.signedProof({ nonceId: 'restart-1' });
+      expect((await first.guard.consume(proof)).outcome).toBe('accepted');
       await first.close();
+      expect((await first.guard.consume(proof)).outcome).toBe('unavailable');
       const second = await env.replica();
       second.guard.registerPolicy(POLICY);
       expect((await second.guard.consume(proof)).outcome).toBe('replay');
