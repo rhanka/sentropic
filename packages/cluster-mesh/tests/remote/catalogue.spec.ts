@@ -23,6 +23,7 @@ import {
 } from '../../src/trunk/catalogue.js';
 import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
+import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
 
 // One fresh receiver direction (§7.1) and one authenticated attachment
 // (§7.2) per staging under test.
@@ -460,6 +461,18 @@ describe('trunk catalogue staging', () => {
     const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 5 });
     if (!built.ok) throw new Error('expected build');
     expect(stage(staging, built.records[0]!)).toMatchObject({ ok: false, code: 'catalogue-s-sequence' });
+  });
+
+  it('keeps catalogue staging closed until the activation gate opens', () => {
+    const gate = createTrunkActivationGate({ now: () => 0 });
+    gate.arm();
+    const staging = createTrunkCatalogueStaging({ activationGate: gate });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    expect(stage(staging, built.records[0]!)).toMatchObject({ ok: false, code: 'sync-state-invalid' });
+    expect(gate.activate()).toBe(true);
+    for (const record of built.records) expect(stage(staging, record).ok).toBe(true);
+    expect(staging.slice('node-1')?.rows).toHaveLength(1);
   });
 
   it('builds the mandatory catalogue-too-large err record', () => {

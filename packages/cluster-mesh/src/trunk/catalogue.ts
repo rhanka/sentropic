@@ -12,6 +12,7 @@ import { sanitizeTrunkLabel } from './labels.js';
 import { validateTrunkRecord } from './records.js';
 import type { TrunkRecordBuild } from './lifecycle.js';
 import { takeTrunkS, type TrunkLinkSequencer, type TrunkSInput } from './seq.js';
+import type { TrunkActivationGate } from './state-sync.js';
 
 export interface TrunkCatalogueSourceRow {
   sid: string;
@@ -250,6 +251,8 @@ export interface TrunkCatalogueStagingOptions {
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
   /** The authenticated attachment this staging instance serves (§7.2). */
   attachment: TrunkAttachmentScope;
+  /** §7.2: when supplied, staging stays closed until the gate opens at state.active. */
+  activationGate?: TrunkActivationGate;
 }
 
 export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
@@ -307,6 +310,11 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   };
 
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
+    // §7.2: watch/catalogue stay closed until state.active; a record
+    // refused here consumes no s or catSeq and discards no slice.
+    if (options.activationGate && !options.activationGate.assertOpen().ok) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
     const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
     const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
     const nodeKey = nodeOf === undefined ? undefined : keyOf(nodeOf);
