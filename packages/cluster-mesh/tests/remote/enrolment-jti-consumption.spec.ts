@@ -3,12 +3,13 @@
 // or record state that happens to refuse a second attempt.
 import { describe, expect, it } from 'vitest';
 import {
-  SESSION, USER_ID, enrolNode, makeAuthority, makeKey, makeStore,
+  SESSION, USER_ID, doRefresh, enrolNode, makeAuthority, makeKey, makeStore,
   mintProof, openCeremony, pollCeremony,
 } from './enrolment-testkit.js';
 import {
-  ENROL_APPROVE_PURPOSE, ENROL_DENY_PURPOSE, ENROL_REVOKE_PURPOSE, EnrolmentAuditError,
-  enrolRevokeInstanceTargetId, enrolRevokeTargetId,
+  ANOMALY_STEP_UP_PURPOSE, ENROL_APPROVE_PURPOSE, ENROL_DENY_PURPOSE, ENROL_REVOKE_PURPOSE,
+  EnrolmentAuditError, anomalyStepUpTargetId, enrolRevokeInstanceTargetId,
+  enrolRevokeTargetId,
   type EnrolmentAuditPort,
 } from '../../src/node-enrolment/index.js';
 
@@ -303,6 +304,55 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
       expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
       expect((await authority.store.findEnrolment(record.enrolmentRef))?.instances)
         .toHaveLength(0);
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it('rolls anomaly-confirmation consumption back on audit failure, then consumes durably (N10)', async () => {
+    let failCleared = true;
+    const audit: EnrolmentAuditPort = {
+      async append(event) {
+        if (failCleared && event.kind === 'enrolment.anomaly.step_up_cleared') {
+          throw new EnrolmentAuditError('audit-down');
+        }
+      },
+    };
+    const shared = await makeStore();
+    const fixture = await makeAuthority({ sharedStore: shared, audit });
+    try {
+      const authority = fixture.authority;
+      const { key, approved } = await enrolNode(fixture);
+      const record = approved.enrolment;
+      expect((await doRefresh(fixture, key, record, {
+        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+      })).ok).toBe(true);
+      const pending = await authority.store.findEnrolment(record.enrolmentRef);
+      expect(pending?.stepUpRequired).toBe(true);
+      fixture.clock.advanceMs(1000);
+      const proof = await mintProof(fixture, {
+        purpose: ANOMALY_STEP_UP_PURPOSE,
+        targetId: anomalyStepUpTargetId(record.enrolmentRef, pending?.stepUpChallengeId ?? ''),
+      });
+      const confirm = () => authority.confirmAnomalyStepUp({
+        enrolmentRef: record.enrolmentRef, session: SESSION, proof,
+      });
+      expect(await confirm()).toEqual({ ok: false, code: 'audit-unavailable' });
+      expect(consumedRows(shared, proof.jti)).toHaveLength(0);
+      expect((await authority.store.findEnrolment(record.enrolmentRef))?.stepUpRequired)
+        .toBe(true);
+      failCleared = false;
+      expect((await confirm()).ok).toBe(true);
+      const rows = consumedRows(shared, proof.jti);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        jti: proof.jti,
+        purpose: ANOMALY_STEP_UP_PURPOSE,
+        target_id: proof.targetId,
+      });
+      expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
+      expect((await authority.store.findEnrolment(record.enrolmentRef))?.stepUpRequired)
+        .toBe(false);
     } finally {
       fixture.close();
     }
