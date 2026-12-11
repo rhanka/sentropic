@@ -4,7 +4,7 @@
 // (MAJOR 12).
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { SessionArchiveManifestError } from './errors.js';
 import type { StoredLocalObservation } from './ledger.js';
@@ -26,11 +26,12 @@ export interface LocalObservationResult {
   readonly missing: boolean;
 }
 
-/** A directory component kept by identity for the post-read re-check. */
+/** A directory component kept open, and by identity, for the whole read. */
 interface HeldComponent {
   readonly path: string;
   readonly dev: bigint;
   readonly ino: bigint;
+  readonly handle: FileHandle;
 }
 
 const isInside = (root: string, candidate: string): boolean => {
@@ -47,43 +48,64 @@ const declaredNameProblem = (path: string): string | null => {
   return null;
 };
 
+const closeAncestors = async (held: readonly HeldComponent[]): Promise<void> => {
+  for (const component of held) await component.handle.close().catch(() => undefined);
+};
+
 /**
  * Open every component between the resolved root and the declared parent with
- * O_NOFOLLOW: a symlinked ancestor can otherwise redirect the read outside the
- * root after the containment check (MAJOR 12 TOCTOU). The identities are kept
- * so the observation can prove no component was swapped mid-read.
+ * O_NOFOLLOW and keep the descriptor open until the read is over: a symlinked
+ * ancestor can otherwise redirect the read outside the root after the
+ * containment check, and a component swapped while hashing must still be
+ * visible to the post-read verification (MAJOR 12). Node exposes no `openat`,
+ * so the final component is opened by pathname; the residual ancestor-swap
+ * race stays outside the supported threat model (design section 12.3).
  */
 const openAncestors = async (root: string, declaredParent: string): Promise<HeldComponent[]> => {
   const held: HeldComponent[] = [];
   const relativeParent = relative(root, declaredParent);
   let current = root;
-  for (const component of relativeParent === '' ? [] : relativeParent.split(sep)) {
-    current = join(current, component);
-    const handle = await open(current, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-      // Linux reports ENOTDIR (not ELOOP) when O_NOFOLLOW meets a symlink
-      // combined with O_DIRECTORY, so the component is inspected to name the
-      // real reason.
-      .catch(async () => {
-        const info = await lstat(current).catch(() => null);
-        if (info !== null && info.isSymbolicLink()) return refuse(`local archive path must not traverse a symlinked directory: ${current}`);
-        if (info === null) return refuse(`local archive directory does not exist: ${current}`);
-        return refuse(`local archive path component is not a directory: ${current}`);
-      });
-    try {
-      const info = await handle.stat({ bigint: true });
-      held.push({ path: current, dev: info.dev, ino: info.ino });
-    } finally {
-      await handle.close();
+  try {
+    for (const component of relativeParent === '' ? [] : relativeParent.split(sep)) {
+      current = join(current, component);
+      const handle = await open(current, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+        // Linux reports ENOTDIR (not ELOOP) when O_NOFOLLOW meets a symlink
+        // combined with O_DIRECTORY, so the component is inspected to name the
+        // real reason.
+        .catch(async () => {
+          const info = await lstat(current).catch(() => null);
+          if (info !== null && info.isSymbolicLink()) return refuse(`local archive path must not traverse a symlinked directory: ${current}`);
+          if (info === null) return refuse(`local archive directory does not exist: ${current}`);
+          return refuse(`local archive path component is not a directory: ${current}`);
+        });
+      try {
+        const info = await handle.stat({ bigint: true });
+        held.push({ path: current, dev: info.dev, ino: info.ino, handle });
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        throw error;
+      }
     }
+    return held;
+  } catch (error) {
+    await closeAncestors(held);
+    throw error;
   }
-  return held;
 };
 
+/**
+ * Re-check every ancestor after the read: the held descriptor proves the pinned
+ * inode is unchanged, and the pathname lookup proves the path still resolves to
+ * it. Either divergence refuses the observation (MAJOR 12).
+ */
 const verifyAncestors = async (held: readonly HeldComponent[]): Promise<void> => {
   for (const component of held) {
-    const info = await lstat(component.path, { bigint: true }).catch(() => refuse(`local archive directory changed while hashing: ${component.path}`));
-    if (info.isSymbolicLink() || info.dev !== component.dev || info.ino !== component.ino) {
-      refuse(`local archive directory changed while hashing: ${component.path}`);
+    const changed = (): never => refuse(`local archive directory changed while hashing: ${component.path}`);
+    const pinned = await component.handle.stat({ bigint: true }).catch(changed);
+    const current = await lstat(component.path, { bigint: true }).catch(changed);
+    if (current.isSymbolicLink() || pinned.dev !== component.dev || pinned.ino !== component.ino
+      || current.dev !== component.dev || current.ino !== component.ino) {
+      changed();
     }
   }
 };
@@ -99,17 +121,26 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
   if (nameProblem !== null) refuse(nameProblem);
   const root = await realpath(options.root).catch(() => refuse(`retained archive root does not exist: ${options.root}`));
   const declaredParent = dirname(path);
-  const parent = await realpath(declaredParent).catch(() => refuse(`local archive directory does not exist: ${declaredParent}`));
-  if (!isInside(root, parent)) refuse(`local archive path is outside the retained archive root ${root}: ${path}`);
+  // Containment and the state-directory refusal are checked lexically first, so
+  // a parent that has disappeared can never become a way around the root.
+  if (!isInside(root, declaredParent)) refuse(`local archive path is outside the retained archive root ${root}: ${path}`);
   for (const forbidden of options.forbid ?? []) {
     const resolved = await realpath(forbidden).catch(() => null);
-    if (resolved !== null && (parent === resolved || isInside(resolved, parent))) {
+    if (resolved !== null && (declaredParent === resolved || isInside(resolved, declaredParent))) {
       refuse(`local archive path is inside the session archive state directory: ${path}`);
     }
   }
+  const parent = await realpath(declaredParent).catch((error: NodeJS.ErrnoException) => {
+    // A retained directory that no longer exists is missing evidence, not a
+    // reason to abort and keep a stale observation alive (MAJOR 11).
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    return refuse(`local archive directory cannot be inspected: ${declaredParent}`);
+  });
+  if (parent === null) return { path, ancestors: [], exists: false };
+  if (!isInside(root, parent)) refuse(`local archive path is outside the retained archive root ${root}: ${path}`);
   const ancestors = await openAncestors(root, declaredParent);
   const info = await lstat(path).catch((error: NodeJS.ErrnoException) =>
-    (error.code === 'ENOENT' ? null : refuse(`local archive cannot be inspected: ${path}`)));
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : refuse(`local archive cannot be inspected: ${path}`)));
   if (info === null) return { path, ancestors, exists: false };
   // Refuse a symlink or non-regular final component before any ledger exists;
   // the hashing open additionally uses O_NOFOLLOW under races.
@@ -122,7 +153,8 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
  * ledger is created, so a refused path never leaves state behind). A path
  * whose file is gone stays acceptable: it is recorded as missing evidence. */
 export const assertConfinedLocalPath = async (path: string, options: LocalHashOptions): Promise<void> => {
-  await confine(path, options);
+  const confined = await confine(path, options);
+  await closeAncestors(confined.ancestors);
 };
 
 /**
@@ -131,40 +163,54 @@ export const assertConfinedLocalPath = async (path: string, options: LocalHashOp
  */
 export const observeLocalFile = async (path: string, observedAt: string, options: LocalHashOptions): Promise<LocalObservationResult> => {
   const confined = await confine(path, options);
-  if (!confined.exists) return { observation: null, missing: true };
-  // O_NOFOLLOW: the final component is opened exactly as named, so a symlink
-  // planted under the root cannot redirect the read to a secret file.
-  const handle = await open(confined.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  if (!confined.exists) {
+    await closeAncestors(confined.ancestors);
+    return { observation: null, missing: true };
+  }
   try {
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) refuse(`local archive is not a regular file: ${path}`);
-    const hash = createHash('sha256');
-    let bytes = 0n;
-    for await (const chunk of handle.createReadStream({ autoClose: false })) {
-      hash.update(chunk as Buffer);
-      bytes += BigInt((chunk as Buffer).length);
+    // O_NOFOLLOW: the final component is opened exactly as named, so a symlink
+    // planted under the root cannot redirect the read to a secret file. A file
+    // that vanished between inspection and opening is missing evidence, not an
+    // abort that would keep the previous observation alive (MAJOR 11).
+    const handle = await open(confined.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+        return refuse(`local archive cannot be opened: ${path}`);
+      });
+    if (handle === null) return { observation: null, missing: true };
+    try {
+      const before = await handle.stat({ bigint: true });
+      if (!before.isFile()) refuse(`local archive is not a regular file: ${path}`);
+      const hash = createHash('sha256');
+      let bytes = 0n;
+      for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        hash.update(chunk as Buffer);
+        bytes += BigInt((chunk as Buffer).length);
+      }
+      const after = await handle.stat({ bigint: true });
+      if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+          before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || bytes !== after.size) {
+        refuse(`local archive changed while hashing: ${path}`);
+      }
+      // The descriptor we hashed must still be the file this path names, and no
+      // directory component may have been replaced meanwhile (MAJOR 12).
+      const current = await lstat(path, { bigint: true }).catch(() => refuse(`local archive changed while hashing: ${path}`));
+      if (current.isSymbolicLink() || !current.isFile() || current.dev !== after.dev || current.ino !== after.ino) {
+        refuse(`local archive changed while hashing: ${path}`);
+      }
+      await verifyAncestors(confined.ancestors);
+      return {
+        observation: {
+          path, sizeBytes: Number(after.size), sha256: hash.digest('hex'),
+          dev: String(after.dev), ino: String(after.ino), mode: Number(after.mode & 0o7777n),
+          mtimeNs: String(after.mtimeNs), ctimeNs: String(after.ctimeNs), observedAt,
+        },
+        missing: false,
+      };
+    } finally {
+      await handle.close();
     }
-    const after = await handle.stat({ bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
-        before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || bytes !== after.size) {
-      refuse(`local archive changed while hashing: ${path}`);
-    }
-    // The descriptor we hashed must still be the file this path names, and no
-    // directory component may have been replaced meanwhile (MAJOR 12).
-    const current = await lstat(path, { bigint: true }).catch(() => refuse(`local archive changed while hashing: ${path}`));
-    if (current.isSymbolicLink() || !current.isFile() || current.dev !== after.dev || current.ino !== after.ino) {
-      refuse(`local archive changed while hashing: ${path}`);
-    }
-    await verifyAncestors(confined.ancestors);
-    return {
-      observation: {
-        path, sizeBytes: Number(after.size), sha256: hash.digest('hex'),
-        dev: String(after.dev), ino: String(after.ino), mode: Number(after.mode & 0o7777n),
-        mtimeNs: String(after.mtimeNs), ctimeNs: String(after.ctimeNs), observedAt,
-      },
-      missing: false,
-    };
   } finally {
-    await handle.close();
+    await closeAncestors(confined.ancestors);
   }
 };
