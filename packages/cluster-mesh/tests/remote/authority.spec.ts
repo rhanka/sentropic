@@ -23,6 +23,8 @@ import {
 import {
   EnrolmentAuthority,
   createMemoryAuditPort,
+  enrolRevokeInstanceTargetId,
+  enrolRevokeTargetId,
   enrolmentFingerprint,
   signEnrolmentPayload,
 } from '../../src/node-enrolment/index.js';
@@ -50,7 +52,7 @@ const enrolOnTenant = async (
     ceremonyRef: opened.ceremonyRef,
     code: opened.code,
     session: SESSION,
-    proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
+    proof: await mintProof(fixture, { targetId: opened.ceremonyRef, tenantId }),
   });
   if (!approved.ok) {
     throw new Error(`approve refused: ${approved.code}`);
@@ -134,7 +136,9 @@ describe('RM-E policy and revocation', () => {
       const opened = await openCeremony(fixture, { key, nodeId: 'node-q3', tenantId: 'quota-tenant' });
       const refused = await fixture.authority.approveCeremony({
         ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
-        proof: await mintProof(fixture, { targetId: opened.ceremonyRef }),
+        proof: await mintProof(fixture, {
+          targetId: opened.ceremonyRef, tenantId: 'quota-tenant',
+        }),
       });
       expect(refused).toEqual({ ok: false, code: 'node-quota-exceeded' });
     } finally {
@@ -147,15 +151,54 @@ describe('RM-E policy and revocation', () => {
     try {
       const { key, approved } = await enrolNode(fixture, { nodeId: 'node-last' });
       const record = approved.enrolment;
+      const target = enrolRevokeTargetId(record.enrolmentRef);
+      // No proof at all: the human gate refuses before any capacity check.
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID,
+        session: SESSION, proof: null,
+      })).toEqual({ ok: false, code: 'step-up-required' });
+      // Well-shaped but never minted server-side: nothing to authorize.
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID,
+        session: SESSION, proof: makeProof(fixture, { purpose: 'enrol-revoke', targetId: target }),
+      })).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
+      // Another user cannot borrow the owner's session for the same proof.
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: 'user-2', session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: target, userId: 'user-2',
+        }),
+      })).toEqual({ ok: false, code: 'owner-human-session-required' });
+      // A fully proven other user still has no capacity on this record.
       expect(await fixture.authority.revokeRecord({
         enrolmentRef: record.enrolmentRef, actorUserId: 'user-2',
+        session: { userId: 'user-2', siteSessionId: SESSION.siteSessionId },
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: target, userId: 'user-2',
+        }),
       })).toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // Proof and session are both valid, but the actor tenant is not.
       expect(await fixture.authority.revokeRecord({
         enrolmentRef: record.enrolmentRef, actorUserId: USER_ID, actorTenantId: 'isolation-fixture',
+        session: SESSION,
+        proof: await mintProof(fixture, { purpose: 'enrol-revoke', targetId: target }),
       })).toEqual({ ok: false, code: 'revoke-not-authorized' });
+      // An approval proof cannot be replayed as a revocation proof.
+      const approveTargetProof = await mintProof(fixture, {
+        purpose: 'enrol-approve', targetId: target,
+      });
+      expect(await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID, session: SESSION,
+        proof: approveTargetProof,
+      })).toEqual({ ok: false, code: 'step-up-target-mismatch' });
+      const proof = await mintProof(fixture, { purpose: 'enrol-revoke', targetId: target });
       expect((await fixture.authority.revokeRecord({
-        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID,
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID, session: SESSION, proof,
       })).ok).toBe(true);
+      // The jti is single use: the same proof can never revoke twice.
+      expect((await fixture.authority.revokeRecord({
+        enrolmentRef: record.enrolmentRef, actorUserId: USER_ID, session: SESSION, proof,
+      })).ok).toBe(false);
       expect(await fixture.authority.store.isPublicKeyBlacklisted(key.publicKey)).toBe(true);
       // Last revocation keeps the durable review clock; a rotated key can
       // enrol again while the blacklisted key stays refused at open.
@@ -197,7 +240,10 @@ describe('RM-E policy and revocation', () => {
       });
       expect(inserted).toEqual({ ok: true });
       expect((await fixture.authority.revokeRecord({
-        enrolmentRef: 'er-capacity', actorUserId: USER_ID,
+        enrolmentRef: 'er-capacity', actorUserId: USER_ID, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: enrolRevokeTargetId('er-capacity'),
+        }),
       })).ok).toBe(true);
       const lateBind = await fixture.authority.store.bindInstance('er-capacity', {
         instanceId: 'inst-late', instancePublicKey: makeKey().publicKey,
@@ -239,6 +285,11 @@ describe('RM-E policy and revocation', () => {
       })).ok).toBe(true);
       expect((await fixture.authority.revokeInstance({
         enrolmentRef: record.enrolmentRef, instanceId: 'inst-c', actorUserId: USER_ID,
+        session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke',
+          targetId: enrolRevokeInstanceTargetId(record.enrolmentRef, 'inst-c'),
+        }),
       })).ok).toBe(true);
       expect(pushed).toEqual(['inst-c']);
       const stored = await fixture.authority.store.findEnrolment(record.enrolmentRef);
@@ -262,7 +313,13 @@ describe('RM-E policy and revocation', () => {
       const { approved } = await enrolNode(fixture);
       const image = await fixture.authority.buildAuthoritySyncImage({ tenantId: 'sentropic', userId: USER_ID });
       expect(fixture.authority.validateAuthoritySyncImage(image, image.stateRevision)).toEqual({ ok: true, value: { valid: true } });
-      await fixture.authority.revokeRecord({ enrolmentRef: approved.enrolment.enrolmentRef, actorUserId: USER_ID });
+      await fixture.authority.revokeRecord({
+        enrolmentRef: approved.enrolment.enrolmentRef, actorUserId: USER_ID, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke',
+          targetId: enrolRevokeTargetId(approved.enrolment.enrolmentRef),
+        }),
+      });
       const fresh = await fixture.authority.buildAuthoritySyncImage({ tenantId: 'sentropic', userId: USER_ID });
       expect(fresh.stateRevision).toBeGreaterThan(image.stateRevision);
       expect(fixture.authority.validateAuthoritySyncImage(image, fresh.stateRevision))
