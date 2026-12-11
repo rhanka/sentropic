@@ -48,12 +48,16 @@ export class DreamingRefusal extends Error {
 /** Seam port: model synthesis availability (llm-mesh; absent = D17 degraded). */
 export interface DreamingLlmPortV1 { readonly modelSynthesisAvailable: boolean }
 /**
- * Seam port: durable scope-outbox-v1 segment identity (6A-S0b). The segment
- * is written inside the same atomic unit as the watermark it publishes; the
- * port supplies the frozen key tuple only.
+ * Seam port: durable scope-outbox-v1 batch publication (6A-S0b). A port is
+ * admitted only when it declares that profile: `segmentRecord` contributes
+ * the batch record to the caller's own atomic unit, so the batch and the
+ * watermark that publishes it commit together or not at all, and its key is
+ * the frozen [memory-outbox-v1, through_cursor, batch_digest] tuple.
  */
 export interface DreamingScopeOutboxPortV1 {
+  readonly profile: 'scope-outbox-v1';
   segmentKey(throughCursor: string, batchDigest: string): string;
+  segmentRecord(throughCursor: string, batchDigest: string): AtomicUnit['records'][number];
 }
 export interface DreamingExtinctionInputV1 {
   readonly targetDomain: string; readonly canonicalSubjectKey: string;
@@ -145,7 +149,44 @@ export const dreamingOutboxSegmentKey = (throughCursor: string, batchDigest: str
   if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming outbox segment requires a sha256 batch digest');
   return JSON.stringify(['memory-outbox-v1', throughCursor, batchDigest]);
 };
-const DREAMING_OUTBOX_PORT: DreamingScopeOutboxPortV1 = Object.freeze({ segmentKey: dreamingOutboxSegmentKey });
+/**
+ * The durable batch record for one frozen segment identity. Bytes derive from
+ * the identity alone, so a redelivered (cursor, digest) segment is
+ * byte-identical and the outbox reader can address it by its key.
+ */
+export const dreamingOutboxSegmentRecord = (throughCursor: string, batchDigest: string): AtomicUnit['records'][number] => {
+  const key = dreamingOutboxSegmentKey(throughCursor, batchDigest);
+  const data = canonicalizeMemoryJcs({ segment_key: key, through_cursor: throughCursor, batch_digest: batchDigest });
+  return { key, bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) };
+};
+const DREAMING_OUTBOX_PORT: DreamingScopeOutboxPortV1 = Object.freeze({
+  profile: 'scope-outbox-v1', segmentKey: dreamingOutboxSegmentKey, segmentRecord: dreamingOutboxSegmentRecord });
+/**
+ * Outbox capability check at bind: a port that cannot name the profile it
+ * publishes under, or whose batch record disagrees with its own segment key,
+ * is refused here instead of publishing an unreachable batch.
+ */
+const assertDreamingOutboxPort = (candidate: DreamingScopeOutboxPortV1 | undefined): DreamingScopeOutboxPortV1 => {
+  if (candidate === undefined) return DREAMING_OUTBOX_PORT;
+  if (candidate.profile !== 'scope-outbox-v1') {
+    throw new StorageInvalidCommandError('dreaming outbox port does not declare the scope-outbox-v1 profile');
+  }
+  for (const member of ['segmentKey', 'segmentRecord'] as const) {
+    if (typeof candidate[member] !== 'function') {
+      throw new StorageInvalidCommandError(`dreaming outbox port does not implement ${member}`);
+    }
+  }
+  const probeDigest = `sha256:${'0'.repeat(64)}`;
+  const probe = candidate.segmentRecord('0', probeDigest);
+  if (probe?.key !== candidate.segmentKey('0', probeDigest)) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record disagrees with its segment key');
+  }
+  if (typeof probe.contentHash !== 'string' || typeof probe.bytes?.data !== 'string'
+    || probe.contentHash !== sha256Hex(probe.bytes.data)) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry its own content hash');
+  }
+  return candidate;
+};
 /** Layer 1 idempotency key: one pass, one identity (spec section 1.4). */
 export const dreamingPassIdempotencyKey = (input: DreamingPassTupleV1): string =>
   `idem:dream:v1:${sha256Hex(canonicalizeMemoryJcs({
@@ -240,6 +281,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   const scope: DreamingScopeV1 = { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId };
   if (!scope.tenantId || !scope.workspaceId) throw new StorageInvalidCommandError('dreaming scope requires tenant and workspace');
   const bound = asDreamingBoundRuntime(options.kernel.bindNew(grant));
+  /** The outbox capability is admitted once, at bind, never per pass. */
+  const outbox = assertDreamingOutboxPort(options?.outbox);
   /** This store's reservation owner identity: two bindings never share one. */
   const ownerId = randomUUID();
   const assertScope = (candidate: DreamingScopeV1): void => {
@@ -321,14 +364,13 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const value = { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model,
       degraded_deterministic_only: !synthesising };
     const batchDigest = `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`;
-    const segmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(deterministic, batchDigest);
-    // Segment bytes derive from the segment identity alone: redelivery of
-    // the same (cursor, digest) segment is byte-identical by construction.
-    const segment = canonicalizeMemoryJcs({ segment_key: segmentKey, through_cursor: deterministic, batch_digest: batchDigest });
+    // The batch record comes from the outbox port, not from this module: a
+    // port that publishes a different shape cannot bind (M2).
+    const segment = outbox.segmentRecord(deterministic, batchDigest);
     const unit = emptyUnit({
       updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs(value) }],
       // The outbox segment is committed with the watermark it publishes.
-      records: [{ key: segmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) }],
+      records: [segment],
     });
     await validateMemoryEffects(unit);
     await tx.apply(unit);
@@ -596,7 +638,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   };
   const settlePass = async (input: DreamingPassTupleV1, passIdempotencyKey: string, token: string,
     batchDigest: string): Promise<{ readonly raced: DreamingPassReceiptV1 | null; readonly receipt: DreamingPassReceiptV1 }> => {
-    const outboxSegmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(input.throughJournalCursor, batchDigest);
+    const outboxSegmentKey = outbox.segmentKey(input.throughJournalCursor, batchDigest);
     const receipt: DreamingPassReceiptV1 = { ...input, passIdempotencyKey, batchDigest, outboxSegmentKey,
       receiptDigest: `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest }))}` };
     const data = canonicalizeMemoryJcs(receipt);
@@ -607,11 +649,11 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       if (state.kind !== 'held' || state.token !== token) {
         throw new DreamingPassRefusal('PASS_OWNERSHIP_LOST', 'dreaming pass reservation is no longer owned by this writer');
       }
-      const segment = canonicalizeMemoryJcs({ segment_key: outboxSegmentKey, through_cursor: input.throughJournalCursor, batch_digest: batchDigest });
+      const segment = outbox.segmentRecord(input.throughJournalCursor, batchDigest);
       const unit = emptyUnit({
         records: [
           { key: receiptKey(passIdempotencyKey), bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) },
-          { key: outboxSegmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) },
+          segment,
         ],
         indexWrites: [
           { key: passIdempotencyKey, digest: batchDigest, resultIds: [receiptKey(passIdempotencyKey)], resultHash: receipt.receiptDigest },
