@@ -2472,6 +2472,15 @@ export class EnrolmentAuthority {
 
   // -- policy, admission and revocation (clauses 13-19) ----------------------------
 
+  /**
+   * Clause 16 revocation authority, day 1: the record's own user, a
+   * tenant-administrator verified through the membership store, and the
+   * verified owner of the record's workspace. Organisation and multi-user
+   * workspace levels are schema-only on day 1, so no organisation revoke
+   * exists and a workspace administrator is only ever the personal-workspace
+   * owner. A membership is never read as a claim: an actor who does not ask for
+   * a role gets the owner path alone.
+   */
   private async authorizeRecordAct(input: {
     readonly record: EnrolmentRecord;
     readonly actorUserId: string;
