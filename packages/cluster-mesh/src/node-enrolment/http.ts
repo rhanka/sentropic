@@ -12,6 +12,7 @@ import {
   type EnrolmentAuthority,
   type EnrolmentPrincipalKind,
 } from './authority.js';
+import { ENROLMENT_APPROVAL_PAGE_PATH, buildEnrolmentApprovalUrl } from './wire.js';
 
 export interface EnrolmentSiteSession {
   readonly userId: string;
@@ -25,6 +26,7 @@ export interface EnrolmentSiteSession {
 export interface EnrolmentHttpOptions {
   readonly authority: EnrolmentAuthority;
   readonly publicOrigin: string;
+  readonly approvalPagePath?: string;
   readonly resolveSiteSession?: (
     request: Request,
   ) => EnrolmentSiteSession | null | Promise<EnrolmentSiteSession | null>;
@@ -65,6 +67,14 @@ const statusForCode = (code: string): number => {
 
 export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
   const authority = options.authority;
+  const approvalPagePath = options.approvalPagePath ?? ENROLMENT_APPROVAL_PAGE_PATH;
+  if (
+    !approvalPagePath.startsWith('/')
+    || approvalPagePath.startsWith('//')
+    || approvalPagePath.includes('://')
+  ) {
+    throw new Error('approval-page-path-invalid');
+  }
   const router = new Hono();
 
   const jsonError = (status: number, code: string, extra: JsonRecord = {}): Response =>
@@ -226,7 +236,12 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (!result.ok) {
       return jsonError(statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
     }
-    return c.json(result.value, 200);
+    return c.json({
+      ...result.value,
+      approvalUrl: buildEnrolmentApprovalUrl(
+        options.publicOrigin, result.value.ceremonyRef, approvalPagePath,
+      ),
+    }, 200);
   });
 
   router.post('/enrolment/v1/ceremony/poll', async (c) => {

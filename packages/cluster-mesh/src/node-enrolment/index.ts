@@ -113,8 +113,11 @@ export {
 } from './anomaly.js';
 export {
   ANOMALY_STEP_UP_PURPOSE,
+  ENROLMENT_APPROVAL_PAGE_PATH,
+  ENROLMENT_APPROVAL_URL_TEMPLATE,
   ENROLMENT_WIRE_ROUTES,
   ENROL_APPROVE_PURPOSE,
+  buildEnrolmentApprovalUrl,
   anomalyStepUpTargetId,
   ceremonyOpenPayload,
   ceremonyPollPayload,
