@@ -196,4 +196,84 @@ describe('RG3 replay-guard freshness and purge', () => {
       await env.teardown();
     }
   });
+
+  it('serializes per-principal quota across replica pools under concurrency', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    const replica = await env.replica();
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status', maxLiveEntriesPerPrincipal: 3 });
+      replica.guard.registerPolicy({ domain: 'r22-status', maxLiveEntriesPerPrincipal: 3 });
+      const proofs = Array.from({ length: 10 }, (_, i) => env.signedProof({ nonceId: `race-${i}` }));
+      const attempts = await Promise.all(
+        proofs.map((proof, i) => (i % 2 === 0 ? env.guard : replica.guard).consume(proof)),
+      );
+      expect(attempts.filter((d) => d.outcome === 'accepted')).toHaveLength(3);
+      expect(attempts.filter((d) => d.outcome === 'unavailable')).toHaveLength(7);
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(3);
+    } finally {
+      await replica.close();
+      await env.teardown();
+    }
+  });
+
+  it('enforces global live-entry capacity across principals', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status', maxLiveEntriesGlobal: 2 });
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'g1', principalId: 'principal-1' }))).outcome).toBe('accepted');
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'g2', principalId: 'principal-2' }))).outcome).toBe('accepted');
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'g3', principalId: 'principal-3' }))).outcome).toBe('unavailable');
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('bounds metric domains and counts accepted only after commit', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      await env.guard.consume(env.signedProof({ domain: 'not-registered', nonceId: 'x1' }));
+      await env.guard.consume(env.signedProof({ domain: 'not-registered', nonceId: 'x2' }));
+      const proof = env.signedProof({ nonceId: 'tx-1' });
+      await expect(
+        env.guard.withTransaction(async (tx) => {
+          expect((await env.guard.consumeInTransaction(tx, proof)).outcome).toBe('accepted');
+          throw new Error('rollback metrics');
+        }),
+      ).rejects.toThrow('rollback metrics');
+      const snap = await env.guard.snapshot();
+      expect(Object.keys(snap.decisions).some((k) => k.includes('not-registered'))).toBe(false);
+      expect(snap.decisions['unregistered:invalid']).toBe(2);
+      expect(snap.decisions['r22-status:accepted'] ?? 0).toBe(0);
+      await env.guard.withTransaction((tx) => env.guard.consumeInTransaction(tx, proof));
+      expect((await env.guard.snapshot()).decisions['r22-status:accepted']).toBe(1);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('runs periodic purge and records decision durations', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    let handle: { stop(): void } | undefined;
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      expect((await env.guard.consume(env.signedProof())).outcome).toBe('accepted');
+      handle = env.guard.startPeriodicPurge({ intervalMs: 10, batchSize: 10 });
+      env.setDbNow(T0 + 331_000);
+      let purged = false;
+      for (let attempt = 0; attempt < 100 && !purged; attempt += 1) {
+        purged = (await env.guard.snapshot()).liveEntries === 0;
+        if (!purged) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(purged).toBe(true);
+      const snap = await env.guard.snapshot();
+      expect(snap.purgeRuns).toBeGreaterThanOrEqual(1);
+      const bucketTotal = Object.values(snap.durationBucketsMs ?? {}).reduce((a, b) => a + b, 0);
+      expect(bucketTotal).toBeGreaterThanOrEqual(1);
+    } finally {
+      handle?.stop();
+      await env.teardown();
+    }
+  });
 });

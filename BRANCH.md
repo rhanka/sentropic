@@ -98,6 +98,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
 - [ ] **Lot FIX1 — Review r1 closure (9 BLOCKER, MAJOR)**
   - [ ] RED: clock HWM regression, freshness recheck after contention, COMMIT tag, branded tx, DB policy, boundary, quota race, schema readiness, metrics, canonical timestamps, operational controls, conformance.
   - [x] RED-A: rg3 clock regression post-purge, expiry boundary, canonical timestamps, zero margin, non-finite clock.
+  - [x] RED-B: rg3 concurrent quota, global capacity, bounded post-commit metrics, periodic purge + histogram.
   - [ ] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
   - [ ] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
   - [ ] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
