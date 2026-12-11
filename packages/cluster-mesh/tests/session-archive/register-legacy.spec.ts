@@ -246,21 +246,40 @@ describe('registration (RED 1.4 + 1.5)', () => {
     expect(orphanArchives[0]?.deletionEligible).toBe(false);
   });
 
-  it('keeps a non-adoption hold when a provisional identity is finalized', async () => {
+  it('refuses to finalise an archive whose hold is deletion-eligible', async () => {
     const stateDir = await freshStateDir();
-    const provisional = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
     ledgerExec(stateDir, 'UPDATE holds SET deletion_eligible = 1');
-    const finalized = await registerLegacyArchives({
+    await expect(registerLegacyArchives({
       stateDir,
-      manifest: manifestOf([entry(KEYS[2]!, {
-        remoteReceipt: { versionId: 'v-2', etag: null, ciphertextSizeBytes: 100, ciphertextSha256: 'a'.repeat(64), ciphertextSha256Excerpt: null, retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10' },
-      })]),
-    });
-    expect(finalized.archives[0]?.archiveId).not.toBe(provisional.archives[0]?.archiveId);
+      manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]),
+    })).rejects.toThrow(/deletion-eligible/iu);
+    // Nothing was written: the corrupted hold is left exactly as it is and no
+    // adoption-pending row is created or overwritten over it (N2).
     const rows = ledgerProbe(stateDir);
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('ADOPTION_PENDING');
     expect(rows[0]?.kind).toBe('ADOPTION_HOLD');
     expect(rows[0]?.deletion_eligible).toBe(1);
+  });
+
+  it('retires a finalised provisional identity without deleting its row', async () => {
+    const stateDir = await freshStateDir();
+    const provisional = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    // A legitimate hold that is not the adoption hold: it must survive the
+    // identity transition, and it must never become deletion-eligible.
+    ledgerExec(stateDir, "UPDATE holds SET kind = 'RESTORE_HOLD'");
+    const finalized = await registerLegacyArchives({
+      stateDir,
+      manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]),
+    });
+    expect(finalized.archives[0]?.archiveId).not.toBe(provisional.archives[0]?.archiveId);
+    // Both identities stay readable: the earlier one is retired, never
+    // cascade-deleted with its hold and receipt (MAJOR 7).
+    expect(ledgerProbe(stateDir).map((row) => [row.status, row.kind, row.deletion_eligible])).toEqual([
+      ['ADOPTION_PENDING', 'ADOPTION_HOLD', 0],
+      ['SUPERSEDED', 'RESTORE_HOLD', 0],
+    ]);
   });
 
   it('refuses conflicting receipts without partial writes and never modifies originals', async () => {
@@ -310,13 +329,8 @@ describe('ledger privacy and schema (MAJOR 9)', () => {
     try {
       const now = new Date().toISOString();
       const manifestEntry = manifest.entries[0]!;
-      ledger.applyArchives([{
-        archiveId: legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: manifestEntry.objectKey, versionId: null }),
-        namespaceId: manifest.namespace.namespaceId, bucket: manifest.namespace.bucket, prefix: manifest.namespace.prefix,
-        objectKey: manifestEntry.objectKey, versionId: null, status: 'ADOPTION_PENDING', completeness: 'UNKNOWN',
-        kid: manifestEntry.crypto.kid, ciphertextSizeBytes: manifestEntry.remoteReceipt.ciphertextSizeBytes,
-        metadata: { entry: manifestEntry, manifestDigest: 'probe', localObserved: null, discrepancies: [], missingFields: [], registeredAt: now },
-      }], now);
+      const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: manifestEntry.objectKey, versionId: null });
+      ledger.applyArchives([{ upsert: upsertOf(manifest, manifestEntry), observedArchiveIds: [archiveId], validate: () => undefined }], now);
       const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
       expect(statSync(dbPath).mode & 0o777).toBe(0o600);
       for (const suffix of ['-wal', '-shm']) {
@@ -340,7 +354,7 @@ describe('ledger privacy and schema (MAJOR 9)', () => {
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
     try {
-      expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(1);
+      expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
       db.exec('PRAGMA user_version = 99');
     } finally { db.close(); }
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/schema version/u);
@@ -363,6 +377,38 @@ describe('retained archive confinement (MAJOR 12)', () => {
     await expect(registerLegacyArchives({ stateDir, manifest: withLocal(join(root, 'plain.tar.zst')) })).rejects.toThrow(/retained archive root/iu);
     expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(false);
   });
+
+  it('refuses a path that traverses a symlinked directory inside the root', async () => {
+    const root = await makeTemp('sa-l1-symlink-dir-');
+    await mkdir(join(root, 'real'));
+    await writeFile(join(root, 'real', 'archive.tar.zst'), 'synthetic-zstd-bytes');
+    await symlink(join(root, 'real'), join(root, 'alias'));
+    const stateDir = await freshStateDir();
+    // A directory component that stays inside the root is still never
+    // followed: each component is opened with O_NOFOLLOW (MAJOR 12).
+    await expect(registerLegacyArchives({
+      stateDir,
+      retainedRoot: root,
+      manifest: manifestOf([entry(KEYS[0]!, { local: { path: join(root, 'alias', 'archive.tar.zst') } })]),
+    })).rejects.toThrow(/symlinked directory/iu);
+    // The real path is accepted, so the refusal is about the symlink only.
+    const direct = await registerLegacyArchives({
+      retainedRoot: root,
+      stateDir,
+      manifest: manifestOf([entry(KEYS[0]!, { local: { path: join(root, 'real', 'archive.tar.zst') } })]),
+    });
+    expect(direct.archives[0]?.localObserved?.sizeBytes).toBe(statSync(join(root, 'real', 'archive.tar.zst')).size);
+  });
+
+  it('refuses a retained archive inside the ledger state directory, even in a plan', async () => {
+    const stateDir = await freshStateDir();
+    const inside = join(stateDir, 'archive.tar.zst');
+    await writeFile(inside, 'synthetic-zstd-bytes');
+    const manifest = manifestOf([entry(KEYS[0]!, { local: { path: inside } })]);
+    // A plan writes nothing, but it still knows where the ledger lives.
+    await expect(planLegacyRegistration({ manifest, retainedRoot: stateDir, stateDir }))
+      .rejects.toThrow(/state directory/iu);
+  });
 });
 
 describe('local observation freshness (MAJOR 11)', () => {
@@ -371,19 +417,42 @@ describe('local observation freshness (MAJOR 11)', () => {
     const localPath = join(root, 'archive.tar.zst');
     await writeFile(localPath, 'first-content');
     const firstSha = await shaOf(localPath);
+    const firstSize = statSync(localPath).size;
     const stateDir = await freshStateDir();
-    const manifest = manifestOf([entry(KEYS[2]!, {
-      local: { path: localPath },
-      plaintext: { compressedSizeBytes: statSync(localPath).size, compressedSha256: firstSha, compressedSha256Excerpt: null },
+    const receipt = (path: string | null) => manifestOf([entry(KEYS[2]!, {
+      local: { path },
+      plaintext: { compressedSizeBytes: firstSize, compressedSha256: firstSha, compressedSha256Excerpt: null },
     })]);
-    const first = await registerLegacyArchives({ manifest, stateDir, retainedRoot: root });
+    const first = await registerLegacyArchives({ manifest: receipt(localPath), stateDir, retainedRoot: root });
     expect(first.archives[0]?.discrepancies).toEqual([]);
     await writeFile(localPath, 'second-content-with-another-length');
     const changedSha = await shaOf(localPath);
-    // Same receipt, no local.path: the stored path is re-observed, not trusted.
-    const again = await registerLegacyArchives({ manifest, stateDir, retainedRoot: root });
+    // Same operator evidence, no local.path this time: the stored path is
+    // re-observed, not trusted, so the previous observation cannot survive the
+    // change.
+    const again = await registerLegacyArchives({ manifest: receipt(null), stateDir, retainedRoot: root });
     expect(again.archives[0]?.localObserved?.sha256).toBe(changedSha);
+    expect(again.archives[0]?.localObserved?.sizeBytes).toBe(statSync(localPath).size);
     expect(again.archives[0]?.discrepancies.map((item) => item.field)).toEqual(expect.arrayContaining(['compressedSha256', 'compressedSizeBytes']));
+  });
+
+  it('records a retained archive that disappeared instead of reusing its observation', async () => {
+    const root = await makeTemp('sa-l1-gone-');
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, 'first-content');
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[2]!, { local: { path: localPath } })]);
+    const first = await registerLegacyArchives({ manifest, stateDir, retainedRoot: root });
+    expect(first.archives[0]?.localObserved?.sha256).toBe(await shaOf(localPath));
+    await rm(localPath);
+    // A vanished archive is recorded as missing evidence; it is neither an
+    // abort that keeps the old observation nor a silent success (MAJOR 11).
+    const gone = await registerLegacyArchives({ manifest, stateDir, retainedRoot: root });
+    expect(gone.archives[0]?.localObserved).toBeNull();
+    expect(gone.archives[0]?.missingFields).toContain('local.path');
+    expect(gone.archives[0]?.discrepancies).toEqual([
+      { field: 'local.path', operatorReported: localPath, localObserved: 'missing' },
+    ]);
   });
 });
 
@@ -405,5 +474,15 @@ describe('CLI exit codes (MINOR 20)', () => {
     const invalid = await cliJson(['session-archive', 'delete-archive', '--state-dir', stateDir]);
     expect(invalid.code).toBe(30);
     expect(invalid.stderr).toMatch(/not available in Lot 1/u);
+  });
+
+  it('reports a missing flag as an operator mistake, not a ledger failure', async () => {
+    const stateDir = await freshStateDir();
+    const missingManifest = await cliJson(['session-archive', 'register-legacy', '--state-dir', stateDir, '--execute']);
+    expect(missingManifest.code).toBe(30);
+    expect(missingManifest.stderr).toMatch(/requires --manifest/u);
+    const missingValue = await cliJson(['session-archive', 'plan', '--manifest']);
+    expect(missingValue.code).toBe(30);
+    expect(missingValue.stderr).toMatch(/requires a value/u);
   });
 });
