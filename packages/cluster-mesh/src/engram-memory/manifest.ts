@@ -17,7 +17,7 @@ export const MEMORY_CONTRACT_VERSION = 'memory-binding-v1' as const;
 
 /** Pinned contract-manifest digest, co-signed C2/C6. Never recomputed silently. */
 export const MEMORY_CONTRACT_DIGEST =
-  'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee' as const;
+  'sha256:e9c9eca8e2ba965745fe90acf03bbadd6ead9111599a4e0585a587c4f9e1e2e4' as const;
 
 export const MEMORY_REQUIRED_PROFILES = Object.freeze([
   'atomic-units-v1',
@@ -61,6 +61,13 @@ export const MEMORY_QUERY_NAMES = Object.freeze([
   'memory-accepted-snapshot',
   'memory-outbox-page',
   'scope-chain-index',
+  // Lot 3-S1a dreaming queries (spec section 1.4, row 2): registered in the
+  // canonical list so the projection and query guards accept them.
+  'dreaming.readWatermark',
+  'dreaming.readShadowGateState',
+  'dreaming.listRecallBoosts',
+  'dreaming.listProposals',
+  'dreaming.findRefusalExtinction',
 ]);
 
 export const MEMORY_BOUNDARIES = Object.freeze(['scope-root', 'exact-cursor']);
@@ -79,6 +86,13 @@ export const MEMORY_CHAIN_KINDS = Object.freeze({
 export const MEMORY_RECORD_KINDS = Object.freeze({
   'memory-record-blobs': 'memory-record-blob',
   'memory-projection-outbox': 'memory-outbox-batch',
+  // Lot 3-S1a dreaming record families (spec section 1.4, row 2).
+  'dreaming-pass-receipt-v1': 'dreaming-pass-receipt',
+  'dreaming-recall-boost-v1': 'dreaming-recall-boost',
+  'dreaming-shadow-draft-v1': 'dreaming-shadow-draft',
+  'dreaming-shadow-verification-receipt-v1': 'dreaming-shadow-verification-receipt',
+  'dreaming-proposal-v1': 'dreaming-proposal',
+  'dreaming-refusal-extinction-v1': 'dreaming-refusal-extinction',
 });
 
 export const MEMORY_AGGREGATE_KINDS = Object.freeze({
@@ -88,6 +102,9 @@ export const MEMORY_AGGREGATE_KINDS = Object.freeze({
   'memory-capture-idempotency': 'memory-capture-idempotency',
   'memory-admission-outcomes': 'memory-admission-outcome',
   'memory-store-meta': 'memory-store-meta',
+  // Lot 3-S1a dreaming aggregate families (spec section 1.4, row 2).
+  'dreaming-watermark-v1': 'dreaming-watermark',
+  'dreaming-shadow-gate-v1': 'dreaming-shadow-gate-state',
 });
 
 export const MEMORY_CODEC_MANIFEST: readonly string[] = Object.freeze([
@@ -288,53 +305,96 @@ checkMemoryMetamodelContractDigest();
 
 // Dreaming declarations under memory-binding-v2 (lot 3-S1a, spec section
 // 1.4): record kinds, aggregate kinds and query names for dormant dreaming.
-// Additive only: v1 and metamodel bytes stay frozen; own pinned digest.
+// The canonical registries above are the single source of truth: every
+// dreaming view below is derived from them, and the key families are
+// executable data checked against them at load, so a declared family, kind
+// or key format can never drift from what the guards accept. Own pinned
+// digest, keyed on the dreaming contract version alone so the merge order
+// against other memory-binding-v2 lots cannot break module load.
+export const MEMORY_DREAMING_CONTRACT_VERSION = 'memory-dreaming-v1' as const;
+
+/** Pinned dreaming contract digest, from the deterministic generator. Never recomputed silently. */
 export const MEMORY_DREAMING_CONTRACT_DIGEST =
-  'sha256:361258b935ec65f92ce3f7e554b1e64ca0b8331979235bfdcac7e9c8fd8d92d5' as const;
+  'sha256:e33c0109e5f7e604e394d6aa7000bce68171785068d4d9a735b089fecd2290ba' as const;
 
-export const MEMORY_DREAMING_RECORD_KINDS = Object.freeze({
-  'dreaming-pass-receipt-v1': 'dreaming-pass-receipt',
-  'dreaming-recall-boost-v1': 'dreaming-recall-boost',
-  'dreaming-shadow-draft-v1': 'dreaming-shadow-draft',
-  'dreaming-proposal-v1': 'dreaming-proposal',
-  'dreaming-refusal-extinction-v1': 'dreaming-refusal-extinction',
-});
+export interface MemoryDreamingKeyFamily {
+  readonly family: string;
+  readonly kind: string;
+  readonly registry: 'record' | 'aggregate';
+  /** Ordered key slots after the family, matching the declared key format. */
+  readonly slots: readonly string[];
+}
 
-export const MEMORY_DREAMING_AGGREGATE_KINDS = Object.freeze({
-  'dreaming-watermark-v1': 'dreaming-watermark',
-  'dreaming-shadow-gate-v1': 'dreaming-shadow-gate-state',
-});
-
-export const MEMORY_DREAMING_QUERY_NAMES = Object.freeze([
-  'dreaming.readWatermark',
-  'dreaming.readShadowGateState',
-  'dreaming.listRecallBoosts',
-  'dreaming.listProposals',
-  'dreaming.findRefusalExtinction',
+export const MEMORY_DREAMING_KEY_FAMILIES: readonly MemoryDreamingKeyFamily[] = Object.freeze([
+  Object.freeze({ family: 'dreaming-pass-receipt-v1', kind: 'dreaming-pass-receipt', registry: 'record' as const, slots: Object.freeze(['pass_idempotency_key']) }),
+  Object.freeze({ family: 'dreaming-recall-boost-v1', kind: 'dreaming-recall-boost', registry: 'record' as const, slots: Object.freeze(['boost_id']) }),
+  Object.freeze({ family: 'dreaming-shadow-draft-v1', kind: 'dreaming-shadow-draft', registry: 'record' as const, slots: Object.freeze(['draft_id']) }),
+  Object.freeze({ family: 'dreaming-shadow-verification-receipt-v1', kind: 'dreaming-shadow-verification-receipt', registry: 'record' as const, slots: Object.freeze(['verification_receipt_id']) }),
+  Object.freeze({ family: 'dreaming-proposal-v1', kind: 'dreaming-proposal', registry: 'record' as const, slots: Object.freeze(['proposal_id']) }),
+  Object.freeze({ family: 'dreaming-refusal-extinction-v1', kind: 'dreaming-refusal-extinction', registry: 'record' as const, slots: Object.freeze(['extinction_marker_digest']) }),
+  Object.freeze({ family: 'dreaming-watermark-v1', kind: 'dreaming-watermark', registry: 'aggregate' as const, slots: Object.freeze(['trigger_kind']) }),
+  Object.freeze({ family: 'dreaming-shadow-gate-v1', kind: 'dreaming-shadow-gate-state', registry: 'aggregate' as const, slots: Object.freeze(['lineage', 'target_domain', 'cohort_key']) }),
 ]);
+
+const dreamingKinds = (registry: 'record' | 'aggregate'): Readonly<Record<string, string>> => Object.freeze(
+  Object.fromEntries(MEMORY_DREAMING_KEY_FAMILIES
+    .filter((entry) => entry.registry === registry)
+    .map((entry) => [entry.family, entry.kind] as const)),
+);
+
+/** Dreaming record families, derived from the executable key-family table. */
+export const MEMORY_DREAMING_RECORD_KINDS: Readonly<Record<string, string>> = dreamingKinds('record');
+
+/** Dreaming aggregate families, derived from the executable key-family table. */
+export const MEMORY_DREAMING_AGGREGATE_KINDS: Readonly<Record<string, string>> = dreamingKinds('aggregate');
+
+/** Dreaming named queries, derived from the canonical query registry. */
+export const MEMORY_DREAMING_QUERY_NAMES: readonly string[] = Object.freeze(
+  MEMORY_QUERY_NAMES.filter((name) => name.startsWith('dreaming.')),
+);
 
 export const MEMORY_DREAMING_TRIGGER_KINDS = Object.freeze([
   'nightly', 'mid-day', 'context-saturation', 'weekly', 'monthly',
   'cross-repository', 'late-sync-amendment',
-]);
+] as const);
 
-export const MEMORY_DREAMING_KEY_FORMATS: readonly string[] = Object.freeze([
-  '["dreaming-pass-receipt-v1","<pass_idempotency_key>"]',
-  '["dreaming-recall-boost-v1","<boost_id>"]',
-  '["dreaming-shadow-draft-v1","<draft_id>"]',
-  '["dreaming-proposal-v1","<proposal_id>"]',
-  '["dreaming-refusal-extinction-v1","<extinction_marker_digest>"]',
-  '["dreaming-watermark-v1","<trigger_kind>"]',
-  '["dreaming-shadow-gate-v1","<lineage>","<target_domain>","<cohort_key>"]',
-]);
+/** Declared key formats, derived from the same table the parsers execute. */
+export const MEMORY_DREAMING_KEY_FORMATS: readonly string[] = Object.freeze(
+  MEMORY_DREAMING_KEY_FAMILIES.map((entry) => JSON.stringify([entry.family, ...entry.slots.map((slot) => `<${slot}>`)])),
+);
+
+/** The declared family for a key prefix, or null when the family is unregistered. */
+export const dreamingKeyFamily = (family: string): MemoryDreamingKeyFamily | null =>
+  MEMORY_DREAMING_KEY_FAMILIES.find((entry) => entry.family === family) ?? null;
+
+/**
+ * Deterministic load-time check that the executable key-family table and the
+ * canonical kind registries describe exactly the same dreaming families.
+ * A drifted declaration fails here instead of silently parsing nothing.
+ */
+export const checkMemoryDreamingKeyFamilies = (): void => {
+  for (const entry of MEMORY_DREAMING_KEY_FAMILIES) {
+    const canonical: Readonly<Record<string, string>> = entry.registry === 'record' ? MEMORY_RECORD_KINDS : MEMORY_AGGREGATE_KINDS;
+    if (canonical[entry.family] !== entry.kind) {
+      throw new Error(`Dreaming key family ${entry.family} is not the canonical ${entry.registry} kind ${entry.kind}`);
+    }
+  }
+  const registered = [...Object.keys(MEMORY_RECORD_KINDS), ...Object.keys(MEMORY_AGGREGATE_KINDS)]
+    .filter((family) => family.startsWith('dreaming-'));
+  if (registered.length !== MEMORY_DREAMING_KEY_FAMILIES.length) {
+    throw new Error(`Dreaming key families do not cover the canonical dreaming kinds: ${registered.join(', ')}`);
+  }
+};
 
 /** The dreaming manifest covered by the dreaming contract digest. */
 export const memoryDreamingContractManifest = (): Record<string, unknown> => ({
-  contractVersion: MEMORY_METAMODEL_CONTRACT_VERSION,
+  contractVersion: MEMORY_DREAMING_CONTRACT_VERSION,
   recordKinds: { ...MEMORY_DREAMING_RECORD_KINDS },
   aggregateKinds: { ...MEMORY_DREAMING_AGGREGATE_KINDS },
   queryNames: [...MEMORY_DREAMING_QUERY_NAMES],
   triggerKinds: [...MEMORY_DREAMING_TRIGGER_KINDS],
+  keyFamilies: MEMORY_DREAMING_KEY_FAMILIES.map((entry) => ({ family: entry.family, kind: entry.kind,
+    registry: entry.registry, slots: [...entry.slots] })),
   keyFormats: [...MEMORY_DREAMING_KEY_FORMATS],
 });
 
@@ -347,4 +407,5 @@ export const checkMemoryDreamingContractDigest = (
   }
 };
 
+checkMemoryDreamingKeyFamilies();
 checkMemoryDreamingContractDigest();
