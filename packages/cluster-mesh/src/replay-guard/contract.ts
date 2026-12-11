@@ -73,6 +73,9 @@ export interface ReplayGuard {
    */
   consumeInTransaction(tx: ReplaySqlSession, proof: VerifiedReplayProof): Promise<ReplayDecision>;
   withTransaction<T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T>;
+  /** Delete only expired rows, in one bounded batch. Returns rows deleted. */
+  purgeExpired(options?: { readonly batchSize?: number }): Promise<number>;
+  snapshot(): Promise<ReplayMetricsSnapshot>;
 }
 
 export class ReplayGuardConfigError extends Error {
