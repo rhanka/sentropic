@@ -2153,9 +2153,12 @@ test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages 
 # socket is usable by the db-runner fixture (migration-ledger); the container
 # writes only its /tmp scratch copy. The stack stays up after the run. Test
 # files run serially: parallel files exhaust the single Postgres connection
-# budget (observed connection timeouts and comments_unavailable 503s).
+# budget (observed connection timeouts and comments_unavailable 503s). The
+# volume is recreated per run: fixtures create fixed-name databases
+# (pages_browser_upload, pages_pa1) without dropping them.
 .PHONY: test-pages-db
 test-pages-db: ## Run @sentropic/pages suites against disposable compose Postgres (DB suites run instead of skipping)
+	@$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml down -v --remove-orphans
 	@$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml up -d --wait postgres
 	@set -eu; net="$$(docker network ls --format "{{.Name}}" | grep -E "^$(COMPOSE_PROJECT_NAME)[_-]default$$" | head -1)"; [ -n "$$net" ] || { echo "ERROR: compose network not found" >&2; exit 1; }; \
 	db_user="$(POSTGRES_USER)"; db_pass="$(POSTGRES_PASSWORD)"; db_name="$(POSTGRES_DB)"; [ -n "$$db_user" ] || db_user=app; [ -n "$$db_pass" ] || db_pass=app; [ -n "$$db_name" ] || db_name=app; \
