@@ -122,3 +122,79 @@ export function refreshPayload(input: Omit<RefreshInput, 'sig'>): Record<string,
     clientTime: input.clientTime,
   };
 }
+
+export function enrolmentStatusPayload(
+  input: Omit<EnrolmentStatusInput, 'sig'>,
+): Record<string, unknown> {
+  return {
+    action: 'enrol.status',
+    meshId: input.meshId,
+    endpoint: input.endpoint,
+    tenantId: input.tenantId,
+    enrolmentRef: input.enrolmentRef,
+    nodeId: input.nodeId,
+    nonce: input.nonce,
+    clientTime: input.clientTime,
+  };
+}
+
+/** Step-up purpose for a ceremony approval proof (clause 12). */
+export const ENROL_APPROVE_PURPOSE = 'enrol-approve';
+
+/** Step-up purpose for an anomaly confirmation proof (clause 12/27). */
+export const ANOMALY_STEP_UP_PURPOSE = 'anomaly-step-up';
+
+/** Approval proofs bind to exactly this ceremony reference. */
+export function enrolApproveTargetId(ceremonyRef: string): string {
+  return ceremonyRef;
+}
+
+/** Anomaly step-up proofs bind to the enrolment and its challenge id. */
+export function anomalyStepUpTargetId(enrolmentRef: string, stepUpChallengeId: string): string {
+  return `${enrolmentRef}:${stepUpChallengeId}`;
+}
+
+export function signCeremonyOpenRequest(
+  core: Omit<CeremonyOpenInput, 'sig'>,
+  privateKey: KeyObject,
+): CeremonyOpenInput {
+  return { ...core, sig: signEnrolmentPayload(privateKey, ceremonyOpenPayload(core)) };
+}
+
+export function signCeremonyPollRequest(
+  input: { readonly ceremonyRef: string; readonly pollNonce: string },
+  privateKey: KeyObject,
+): CeremonyPollRequest {
+  return { ...input, sig: signEnrolmentPayload(privateKey, ceremonyPollPayload(input)) };
+}
+
+export function signRefreshRequest(
+  core: Omit<RefreshInput, 'sig'>,
+  privateKey: KeyObject,
+): RefreshInput {
+  return { ...core, sig: signEnrolmentPayload(privateKey, refreshPayload(core)) };
+}
+
+export function signEnrolmentStatusRequest(
+  core: Omit<EnrolmentStatusInput, 'sig'>,
+  privateKey: KeyObject,
+): EnrolmentStatusInput {
+  return { ...core, sig: signEnrolmentPayload(privateKey, enrolmentStatusPayload(core)) };
+}
+
+/** Externally reachable enrolment routes (the module mounts at the site root). */
+export const ENROLMENT_WIRE_ROUTES = {
+  ceremonyOpen: '/enrolment/v1/ceremony/open',
+  ceremonyPoll: '/enrolment/v1/ceremony/poll',
+  status: '/enrolment/v1/status',
+  ceremonyApproveView: '/enrolment/v1/ceremony/approve-view',
+  ceremonyApprove: '/enrolment/v1/ceremony/approve',
+  ceremonyDeny: '/enrolment/v1/ceremony/deny',
+  refreshChallenge: '/enrolment/v1/refresh/challenge',
+  refresh: '/enrolment/v1/refresh',
+  stepUpView: '/enrolment/v1/step-up/view',
+  stepUpConfirm: '/enrolment/v1/step-up/confirm',
+  habitReset: '/enrolment/v1/habit/reset',
+  revoke: '/enrolment/v1/revoke',
+  bootstrapFirstLogin: '/enrolment/v1/bootstrap/first-login',
+} as const;

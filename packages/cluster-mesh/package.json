@@ -243,6 +243,10 @@
     "./node-enrolment": {
       "types": "./dist/node-enrolment/index.d.ts",
       "import": "./dist/node-enrolment/index.js"
+    },
+    "./node-enrolment/wire": {
+      "types": "./dist/node-enrolment/wire.d.ts",
+      "import": "./dist/node-enrolment/wire.js"
     }
   },
   "files": [
