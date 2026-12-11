@@ -377,6 +377,29 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       throw new ReplayGuardUnavailableError('replay ledger schema mismatch: schema version missing');
     }
   };
+  const runPurge = async (batchSize: number = DEFAULT_PURGE_BATCH_SIZE): Promise<number> => {
+    if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
+      throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
+    }
+    const started = performance.now();
+    try {
+      const deleted = await withTransaction(async (tx) => {
+        const nowMs = await ensureClockQualified(tx);
+        const result = await tx.run(
+          `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE expires_at < ? ORDER BY expires_at LIMIT ?)`,
+          [new Date(nowMs).toISOString(), batchSize],
+        );
+        return result.changes;
+      });
+      purgeRuns += 1;
+      return deleted;
+    } catch (error) {
+      if (error instanceof ReplayGuardUnavailableError && error.message.includes('clock regression')) throw error;
+      throw new ReplayGuardUnavailableError('replay ledger purge failed', { cause: error });
+    } finally {
+      recordDuration(performance.now() - started);
+    }
+  };
   return {
     registerPolicy(policy: ReplayPolicy) {
       const resolved = resolveReplayPolicy(policy);
@@ -459,28 +482,19 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       }
     },
     withTransaction,
-    async purgeExpired({ batchSize = DEFAULT_PURGE_BATCH_SIZE } = {}) {
+    purgeExpired: (options?: { readonly batchSize?: number }) => runPurge(options?.batchSize),
+    startPeriodicPurge({ intervalMs = 60_000, batchSize = DEFAULT_PURGE_BATCH_SIZE } = {}) {
+      if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+        throw new ReplayGuardConfigError('purge intervalMs must be positive');
+      }
       if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
         throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
       }
-      const started = performance.now();
-      try {
-        const deleted = await withTransaction(async (tx) => {
-          const nowMs = await ensureClockQualified(tx);
-          const result = await tx.run(
-            `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE expires_at < ? ORDER BY expires_at LIMIT ?)`,
-            [new Date(nowMs).toISOString(), batchSize],
-          );
-          return result.changes;
-        });
-        purgeRuns += 1;
-        return deleted;
-      } catch (error) {
-        if (error instanceof ReplayGuardUnavailableError && error.message.includes('clock regression')) throw error;
-        throw new ReplayGuardUnavailableError('replay ledger purge failed', { cause: error });
-      } finally {
-        recordDuration(performance.now() - started);
-      }
+      const timer = setInterval(() => {
+        void runPurge(batchSize).catch(() => undefined);
+      }, intervalMs);
+      (timer as { unref?: () => void }).unref?.();
+      return { stop: () => clearInterval(timer) };
     },
     async snapshot(): Promise<ReplayMetricsSnapshot> {
       const snapshotDecisions = Object.fromEntries(decisions);
