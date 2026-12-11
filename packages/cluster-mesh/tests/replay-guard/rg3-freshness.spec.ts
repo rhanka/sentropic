@@ -4,7 +4,7 @@
 // their full signed horizon; purge never evicts unexpired entries.
 
 import { describe, expect, it } from 'vitest';
-import { evaluateReplayFreshness } from '../../src/replay-guard/index.js';
+import { ReplayGuardConfigError, evaluateReplayFreshness } from '../../src/replay-guard/index.js';
 import { makeReplayEnv } from './pg-fixture.js';
 
 const T0 = Date.parse('2026-12-11T12:00:00.000Z');
@@ -32,6 +32,8 @@ describe('RG3 replay-guard freshness and purge', () => {
       // 400s after consumption a fixed 305s TTL would have purged it; the
       // signed-horizon retention still refuses the duplicate.
       env.setDbNow(T0 + 400_000);
+      // Purge at +400s must delete nothing: expiry is T0+630s.
+      expect(await env.guard.purgeExpired()).toBe(0);
       expect((await env.guard.consume(proof)).outcome).toBe('replay');
     } finally {
       await env.teardown();
@@ -58,11 +60,68 @@ describe('RG3 replay-guard freshness and purge', () => {
       const proof = env.signedProof();
       expect((await env.guard.consume(proof)).outcome).toBe('accepted');
       env.setDbNow(T0 - 3_600_000);
-      expect(await env.guard.purgeExpired()).toBe(0);
-      expect((await env.guard.snapshot()).liveEntries).toBe(1);
-      expect((await env.guard.consume(proof)).outcome).not.toBe('accepted');
+      await expect(env.guard.purgeExpired()).rejects.toThrow('clock regression');
+      const regressed = await env.guard.snapshot();
+      expect(regressed.liveEntries).toBe(1);
+      expect(regressed.ready).toBe(false);
+      expect((await env.guard.consume(proof)).outcome).toBe('unavailable');
       env.setDbNow(T0 + 331_000);
       expect(await env.guard.purgeExpired()).toBe(1);
+      // Post-purge regression: the purged proof would be fresh again at T0,
+      // but the persisted high-water mark (T0+331s) refuses it explicitly.
+      env.setDbNow(T0);
+      expect((await env.guard.consume(proof)).outcome).toBe('unavailable');
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'regressed-fresh' }))).outcome).toBe('unavailable');
+      await expect(env.guard.purgeExpired()).rejects.toThrow('clock regression');
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('keeps freshness and purge consistent at the exact expiry boundary', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      const proof = env.signedProof();
+      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
+      env.setDbNow(T0 + 330_000);
+      expect(await env.guard.purgeExpired()).toBe(0);
+      expect((await env.guard.consume(proof)).outcome).toBe('expired');
+      env.setDbNow(T0 + 330_001);
+      expect(await env.guard.purgeExpired()).toBe(1);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('rejects non-canonical timestamps and a zero safety margin', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      expect(() => env.guard.registerPolicy({ domain: 'zero-margin', safetyMarginSec: 0 })).toThrow(ReplayGuardConfigError);
+      const nonCanonical = ['2026-12-11T12:00:00+00:00', '2026-12-11 12:00:00.000Z', '2026-12-11T12:00:00', '2026-12-11'];
+      for (const [index, signedAtIso] of nonCanonical.entries()) {
+        expect((await env.guard.consume(env.signedProof({ signedAtIso, nonceId: `bad-${index}` }))).outcome).toBe('invalid');
+      }
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('refuses consumption when the database clock reading is not finite', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'before-nan' }))).outcome).toBe('accepted');
+      env.setDbNow(Number.NaN);
+      const proof = env.signedProof({ signedAtIso: iso(T0), nonceId: 'nan-1' });
+      expect((await env.guard.consume(proof)).outcome).toBe('unavailable');
+      env.setDbNow(T0);
+      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
     } finally {
       await env.teardown();
     }
@@ -80,7 +139,7 @@ describe('RG3 replay-guard freshness and purge', () => {
       const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
       expect(Number(rows[0]?.c)).toBe(3);
       env.setDbNow(T0 + 331_000);
-      expect(await env.guard.purgeExpired()).toBeGreaterThanOrEqual(3);
+      expect(await env.guard.purgeExpired()).toBe(3);
       expect((await env.guard.consume(env.signedProof({ nonceId: 'n3' }))).outcome).toBe('accepted');
     } finally {
       await env.teardown();
