@@ -1,7 +1,7 @@
 // Draft PS-S0 browser contract for the PG-0 slice.
 export type WorkspaceRef = string;
 export type ArtifactScope = { workspaceRef: WorkspaceRef; artifactId: string };
-export type Asset = { path: string; mime: string; size: number };
+export type Asset = { path: string; mime: string; size: number; sha256?: string; versionId?: string };
 export type Account = { displayName: string; email: string; approved: boolean };
 export type Workspace = { ref: WorkspaceRef; name: string; canPublish: boolean };
 export type Role = 'viewer' | 'commenter' | 'editor' | 'admin';
