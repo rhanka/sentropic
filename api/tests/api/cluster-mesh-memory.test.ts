@@ -23,6 +23,7 @@ import {
   mountProductMemoryRoot,
 } from '../../src/app';
 import { requireAuth } from '../../src/middleware/auth';
+import { resolveClientIp } from '../../src/utils/client-ip';
 import { createCmMagicLink, sha256Hex } from '../../src/services/identity/cm-proofs';
 import { revokeSession, validateSession } from '../../src/services/session-manager';
 import {
@@ -514,7 +515,7 @@ it('imports the row 21 memory subpaths through the installed package exports', (
   });
 });
 
-it('scopes the session cookie and the public proxy to the /memory root mount', async () => {
+it('scopes the session cookie and the public proxy contract to the /memory root mount', async () => {
   // N4: auth is cookie-based and /memory sits at the origin root, outside
   // /api. A session cookie scoped Path=/api would pass every injected-header
   // test above yet never be sent by a browser to /memory/*. Pin the cookie
@@ -554,32 +555,40 @@ it('scopes the session cookie and the public proxy to the /memory root mount', a
     expect(reached.status, prefix).toBe(200);
   }
 
-  // The public (UI) origin proxies only what nginx declares: without a
-  // /memory location the SPA answers /memory/* and no browser client ever
-  // reaches the API root mount. The location must proxy to the api service
-  // with the same single-hop X-Forwarded-* provenance as /api/v1/. D1: the
-  // block is brace-matched (indent-independent), so the assertions cannot
-  // widen into the /api/v1 block below, which carries identical headers.
-  const nginx = readRepoFile('..', 'ui', 'nginx', 'default.conf');
-  const memoryLocation = nginx.search(/location ~ "\^\/memory\(\/\|/);
-  expect(memoryLocation).toBeGreaterThanOrEqual(0);
-  const openBrace = nginx.indexOf('{', memoryLocation);
-  expect(openBrace).toBeGreaterThan(memoryLocation);
-  let depth = 0;
-  let closeBrace = -1;
-  for (let index = openBrace; index < nginx.length; index += 1) {
-    if (nginx[index] === '{') depth += 1;
-    if (nginx[index] === '}') depth -= 1;
-    if (depth === 0) { closeBrace = index; break; }
+  // The api half of the public-proxy contract, asserted with no ui tree in
+  // reach (the toolbox image carries no ui sources): the /memory root mount is
+  // served by the api itself, so the request our public origin forwards — one
+  // proxy hop that appends the peer it saw to X-Forwarded-For and sets
+  // X-Real-IP/X-Forwarded-Proto — must reach the same module, and those
+  // caller-visible headers must never become an authentication input.
+  // The proxy's own location block is asserted where ui/nginx is in the tree:
+  // ui/tests/nginx-protected-resource.test.ts.
+  const forwarded = {
+    'x-real-ip': '203.0.113.7',
+    'x-forwarded-for': '1.2.3.4, 203.0.113.7',
+    'x-forwarded-proto': 'https',
+    host: 'sentropic.test',
+  };
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    const forwardedWithSession = await productApp.request(`${prefix}/v1/health`, {
+      headers: { ...forwarded, cookie: wireCookie },
+    });
+    expect(forwardedWithSession.status, prefix).toBe(200);
+    const forwardedAnonymous = await productApp.request(`${prefix}/v1/health`, {
+      headers: forwarded,
+    });
+    expect(forwardedAnonymous.status, prefix).toBe(401);
   }
-  expect(closeBrace).toBeGreaterThan(openBrace);
-  const block = nginx.slice(memoryLocation, closeBrace + 1);
-  expect(block).toContain('location ~ "^/memory(/|$)"');
-  expect(block.match(/location/g)).toHaveLength(1);
-  expect(block).toContain('proxy_pass http://api:8787;');
-  expect(block).toContain('proxy_set_header X-Real-IP $remote_addr;');
-  expect(block).toContain('proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;');
-  expect(block).toContain('proxy_set_header X-Forwarded-Proto $scheme;');
+
+  // The api reads forwarded headers in one place, resolveClientIp, which keeps
+  // only the entry our own proxy appended: the caller-prepended prefix cannot
+  // become its key. Exact hop arithmetic under both trusted-proxy modes is
+  // pinned in api/tests/unit/client-ip.test.ts.
+  const clientIpProbe = new Hono();
+  clientIpProbe.get('/client-ip', (context) => context.text(resolveClientIp(context)));
+  const resolvedIp = await (await clientIpProbe.request('/client-ip', { headers: forwarded }))
+    .text();
+  expect(resolvedIp).not.toBe('1.2.3.4');
 });
 
 it('keeps canonical memory persistence outside the application module', () => {
