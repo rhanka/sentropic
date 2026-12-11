@@ -123,7 +123,8 @@ describe('dreaming registration under memory-binding-v2', () => {
     const exemplar = (slot: string): string =>
       slot === 'trigger_kind' ? 'nightly'
         : slot === 'lineage' ? 'track'
-          : slot.endsWith('digest') ? DIGEST : 'x';
+          : slot === 'pass_idempotency_key' ? `idem:dream:v1:${'c'.repeat(64)}`
+            : slot.endsWith('digest') ? DIGEST : 'x';
     for (const entry of MEMORY_DREAMING_KEY_FAMILIES) {
       const key = JSON.stringify([entry.family, ...entry.slots.map(exemplar)]);
       const parsed = entry.registry === 'record' ? parseDreamingRecordKey(key) : parseDreamingAggregateKey(key);
@@ -139,6 +140,12 @@ describe('dreaming registration under memory-binding-v2', () => {
       .toBe('dreaming-shadow-draft');
     expect(parseDreamingRecordKey(JSON.stringify(['dreaming-shadow-verification-receipt-v1', 'receipt-1']))?.kind)
       .toBe('dreaming-shadow-verification-receipt');
+    // #13: a pass-receipt id is the derived idempotency key it settles, never
+    // an arbitrary string, so redelivery can address the receipt it holds.
+    const passKey = `idem:dream:v1:${'c'.repeat(64)}`;
+    expect(parseDreamingRecordKey(JSON.stringify(['dreaming-pass-receipt-v1', passKey]))?.recordId).toBe(passKey);
+    expect(parseDreamingRecordKey(JSON.stringify(['dreaming-pass-receipt-v1', 'arbitrary-id']))).toBeNull();
+    expect(parseDreamingRecordKey(JSON.stringify(['dreaming-pass-receipt-v1', `idem:dream:v1:${'C'.repeat(64)}`]))).toBeNull();
   });
 
   it('validates the caller trigger kind instead of a key it just built', () => {
@@ -166,6 +173,12 @@ describe('dreaming SQLite queries', () => {
     await expect(MEMORY_SQLITE_QUERIES['dreaming.listRecallBoosts']!({ ids: new Array(2001).fill('x') }, 10))
       .rejects.toBeInstanceOf(StorageInvalidCommandError);
     expect(() => validateDreamingQueryInput('dreaming.nope', {})).toThrow(/unknown/);
+    // #16: a horizon no registered dreaming query can honour is refused
+    // instead of accepted and dropped.
+    expect(() => validateDreamingQueryInput('dreaming.findRefusalExtinction',
+      { extinction_marker_digest: DIGEST, through_cursor: '7' })).toThrow(/not cursor-bounded/);
+    expect(validateDreamingQueryInput('dreaming.findRefusalExtinction', { extinction_marker_digest: DIGEST }))
+      .toEqual({ kind: 'extinction', extinctionMarkerDigest: DIGEST });
   });
 
   it('dispatches a registered dreaming name into the bound store', async () => {
@@ -372,6 +385,21 @@ describe('dreaming local store on SqliteKernel', () => {
       // A grant without write and maintain operations is refused at bind.
       expect(() => createDreamingLocalStore({ kernel, grant: { ...grant(), operations: ['read'] } }))
         .toThrow(/write operation/);
+      // #9: a revision is a decimal counter, not any non-empty string, and the
+      // lifetime kind is the canonical allowlist with its own payload.
+      expect(() => createDreamingLocalStore({ kernel, grant: grant({ authorityRevision: 'latest' }) }))
+        .toThrow(/decimal authorityRevision/);
+      expect(() => createDreamingLocalStore({ kernel, grant: grant({ policyRevision: '1x' }) }))
+        .toThrow(/decimal policyRevision/);
+      expect(() => createDreamingLocalStore({ kernel,
+        grant: grant({ lifetime: { kind: 'forever' } as unknown as ScopeGrant<unknown>['lifetime'] }) }))
+        .toThrow(/invocation or lease lifetime/);
+      expect(() => createDreamingLocalStore({ kernel,
+        grant: grant({ lifetime: { kind: 'lease' } as unknown as ScopeGrant<unknown>['lifetime'] }) }))
+        .toThrow(/invocation or lease lifetime/);
+      expect(() => createDreamingLocalStore({ kernel,
+        grant: grant({ token: 'token-lease', lifetime: { kind: 'lease', expiresAt: '2027-01-01T00:00:00.000Z' } }) }))
+        .not.toThrow();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -524,6 +552,40 @@ describe('dreaming local store on SqliteKernel', () => {
         .rejects.toMatchObject({ name: 'StorageUnavailableError' });
       expect(calls).toBe(0);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('answers a multi-record list from one snapshot read', async () => {
+    const calls: { keys: readonly string[]; limits: Record<string, unknown> }[] = [];
+    const row = (key: string): Record<string, unknown> => ({ bytes: { format: 'utf8',
+      data: JSON.stringify({ boost_row_id: key }) }, contentHash: DIGEST, key });
+    const snapshotRuntime = {
+      // #11: a list must not open a write transaction and must not read key
+      // by key, where an insertion could land between two rows.
+      transact: async () => { throw new Error('list opened a write transaction'); },
+      readAggregate: async () => null, indexGet: async () => null,
+      readRecord: async () => { throw new Error('list read key by key'); },
+      readRecords: async (keys: readonly string[], limits: Record<string, unknown>) => {
+        calls.push({ keys, limits });
+        return keys.map(row);
+      },
+    };
+    const perKeyRuntime = { ...snapshotRuntime, readRecords: undefined,
+      readRecord: async (key: string) => row(key) };
+    const storeOn = (runtime: unknown): ReturnType<typeof createDreamingLocalStore> => createDreamingLocalStore({
+      kernel: { bindNew: () => runtime } as unknown as SqliteKernel, grant: grant() });
+    const snapshot = await storeOn(snapshotRuntime).listRecallBoosts(['b1', 'b2']);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.keys).toEqual([JSON.stringify(['dreaming-recall-boost-v1', 'b1']),
+      JSON.stringify(['dreaming-recall-boost-v1', 'b2'])]);
+    expect(calls[0]!.limits).toMatchObject({ maxRecords: expect.any(Number), maxEncodedBytes: expect.any(Number) });
+    expect(snapshot.map((entry) => entry['boost_row_id'])).toEqual([
+      JSON.stringify(['dreaming-recall-boost-v1', 'b1']), JSON.stringify(['dreaming-recall-boost-v1', 'b2'])]);
+    // A runtime without the snapshot read still answers, in declared order.
+    expect((await storeOn(perKeyRuntime).listRecallBoosts(['b1'])).map((entry) => entry['boost_row_id']))
+      .toEqual([JSON.stringify(['dreaming-recall-boost-v1', 'b1'])]);
+    expect(await storeOn(perKeyRuntime).listRecallBoosts([])).toEqual([]);
+    // A non-callable snapshot reader is refused at bind, never ignored.
+    expect(() => storeOn({ ...perKeyRuntime, readRecords: 'nope' })).toThrow(/snapshot reader/);
   });
 
   it('derives the frozen outbox segment key', () => {
