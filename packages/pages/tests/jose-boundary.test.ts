@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -24,7 +24,15 @@ const KEY_ID = 'boundary-key';
 const pagesJosePath = createRequire(import.meta.url).resolve('jose');
 // Resolve from oauth-verify's real location: Node loads symlinked workspace
 // packages by realpath, so its jose import starts from packages/oauth-verify.
-const oauthRequire = createRequire(realpathSync(new URL('../node_modules/@sentropic/oauth-verify/package.json', import.meta.url)));
+// The link lives nested under pages in the standalone lock and at the root in
+// the workspace install; take the first candidate that exists.
+const oauthPkgCandidates = [
+  new URL('../node_modules/@sentropic/oauth-verify/package.json', import.meta.url),
+  new URL('../../../node_modules/@sentropic/oauth-verify/package.json', import.meta.url),
+];
+const oauthPkg = oauthPkgCandidates.find((candidate) => existsSync(candidate));
+if (!oauthPkg) throw new Error('@sentropic/oauth-verify package.json not found in either topology');
+const oauthRequire = createRequire(realpathSync(oauthPkg));
 const oauthJosePath = oauthRequire.resolve('jose');
 const joseOauth = (await import(pathToFileURL(oauthJosePath).href)) as typeof import('jose');
 
