@@ -2123,16 +2123,40 @@ PAGES_PLAYWRIGHT_MOUNT = $(if $(wildcard $(HOME)/.cache/ms-playwright),-v "$(HOM
 PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
 
 .PHONY: build-pages
-build-pages: ## Build @sentropic/pages shell bundle (standalone lock, container scratch copy)
+build-pages: ## Build @sentropic/pages shell bundle (standalone image lock, container scratch copy; ENV inert, no compose stack)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
 
 .PHONY: typecheck-pages
-typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lock, container scratch copy)
+typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone image lock, container scratch copy; ENV inert, no compose stack)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run typecheck'
 
 .PHONY: test-pages
-test-pages: ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; npm test'
+test-pages: ## Run @sentropic/pages node --test suites (standalone image lock; DB suites self-skip without DATABASE_URL, use test-pages-db; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else npm test; fi'
+
+.PHONY: lock-pages
+lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/pages --no-workspaces --legacy-peer-deps'
+
+# Workspace topology (review fix 3): the shipped root install hoists jose
+# 5.10.0 and nests pages jose 6.2.18; run the token suites there, with sibling
+# dists built by the prerequisites, instead of the standalone image lock.
+.PHONY: test-pages-workspace
+test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages token suites against the real workspace install (hoisted jose 5 + nested pages jose 6; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e PAGES_WORKSPACE_TOPOLOGY=1 -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; trap "rm -rf /workspace/node_modules /workspace/packages/*/node_modules /workspace/apps/*/node_modules /workspace/api/node_modules /workspace/ui/node_modules" EXIT; npm ci --prefix /workspace --no-audit --no-fund --ignore-scripts; cd /workspace/packages/pages; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test tests/mcp-token-verification.test.ts tests/oidc-token-verification.test.ts tests/jose-boundary.test.ts; fi'
+
+# Database suites (review fix 6): disposable compose Postgres for ENV, reached
+# over the compose network. Runs as container root so the mounted docker
+# socket is usable by the db-runner fixture (migration-ledger); the container
+# writes only its /tmp scratch copy. The stack stays up after the run.
+.PHONY: test-pages-db
+test-pages-db: ## Run @sentropic/pages suites against disposable compose Postgres (DB suites run instead of skipping)
+	@$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml up -d --wait postgres
+	@set -eu; net="$$(docker network ls --format "{{.Name}}" | grep -E "^$(COMPOSE_PROJECT_NAME)[_-]default$$" | head -1)"; [ -n "$$net" ] || { echo "ERROR: compose network not found" >&2; exit 1; }; \
+	db_user="$(POSTGRES_USER)"; db_pass="$(POSTGRES_PASSWORD)"; db_name="$(POSTGRES_DB)"; [ -n "$$db_user" ] || db_user=app; [ -n "$$db_pass" ] || db_pass=app; [ -n "$$db_name" ] || db_name=app; \
+	docker run --rm -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache --network "$$net" -e DATABASE_URL="postgres://$$db_user:$$db_pass@postgres:5432/$$db_name" -e ENV="$(ENV)" $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; apk add --no-cache docker-cli >/dev/null; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else npm test; fi'
+	@echo "test-pages-db leaves the postgres stack up; tear down with: make down-volumes ENV=$(ENV)"
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
