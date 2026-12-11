@@ -58,8 +58,9 @@ const closeAncestors = async (held: readonly HeldComponent[]): Promise<void> => 
  * ancestor can otherwise redirect the read outside the root after the
  * containment check, and a component swapped while hashing must still be
  * visible to the post-read verification (MAJOR 12). Node exposes no `openat`,
- * so the final component is opened by pathname; the residual ancestor-swap
- * race stays outside the supported threat model (design section 12.3).
+ * so the final component is opened by pathname; the residual is a transient
+ * ancestor swap, reverted before the post-read verification, which needs write
+ * access to the retained root's own parent and is accepted for Lot 1.
  */
 const openAncestors = async (root: string, declaredParent: string): Promise<HeldComponent[]> => {
   const held: HeldComponent[] = [];
