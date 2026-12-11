@@ -82,7 +82,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
     - [ ] `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/replay-guard/rg3-freshness.spec.ts ENV=test-replay-guard`
 
 - [ ] **Lot RG4 — Public API and conformance helper for RM-E2**
-  - [ ] RED: `tests/replay-guard/rg4-conformance.spec.ts` (the conformance helper RM-E2 will call rejects a guard that accepts duplicates and passes a conforming guard).
+  - [x] RED: `tests/replay-guard/rg4-conformance.spec.ts` (the conformance helper RM-E2 will call rejects a guard that accepts duplicates and passes a conforming guard).
   - [ ] GREEN: package export `./replay-guard`, documented public API, conformance test helper.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-replay-guard`
