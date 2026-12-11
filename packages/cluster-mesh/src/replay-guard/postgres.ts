@@ -19,7 +19,13 @@ import {
   parseCanonicalReplayTimestampMs,
   replayExpiresAtMs,
 } from './freshness.js';
-import { REPLAY_CLOCK_TABLE, REPLAY_LEDGER_DDL, REPLAY_LEDGER_TABLE, REPLAY_POLICY_TABLE } from './schema.js';
+import {
+  REPLAY_CLOCK_TABLE,
+  REPLAY_LEDGER_DDL,
+  REPLAY_LEDGER_TABLE,
+  REPLAY_META_TABLE,
+  REPLAY_POLICY_TABLE,
+} from './schema.js';
 
 // Structural node-postgres surface, as in node-enrolment's PG adapter.
 export interface PgReplayQueryResult {
@@ -307,6 +313,70 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     }
     return finish(session, { outcome: 'replay', domain });
   };
+  const metaTable = `${quoteIdent(schema)}.${quoteIdent(REPLAY_META_TABLE)}`;
+  const verifySchema = async (): Promise<void> => {
+    const expectedColumns: Record<string, Record<string, string>> = {
+      [REPLAY_LEDGER_TABLE]: {
+        tenant_id: 'text',
+        mesh_id: 'text',
+        replay_domain: 'text',
+        principal_digest: 'text',
+        nonce_digest: 'text',
+        consumed_at: 'timestamp with time zone',
+        expires_at: 'timestamp with time zone',
+      },
+      [REPLAY_POLICY_TABLE]: {
+        domain: 'text',
+        window_ms: 'bigint',
+        safety_margin_ms: 'bigint',
+        max_live_per_principal: 'integer',
+        max_live_global: 'integer',
+        max_identifier_length: 'integer',
+      },
+      [REPLAY_CLOCK_TABLE]: { id: 'integer', high_water_at: 'timestamp with time zone' },
+      [REPLAY_META_TABLE]: { key: 'text', value: 'text' },
+    };
+    const { rows } = await pool.query(
+      'SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = ANY($2)',
+      [schema, Object.keys(expectedColumns)],
+    );
+    const seen = new Map<string, Map<string, string>>();
+    for (const row of rows) {
+      const tableName = String(row.table_name);
+      const cols = seen.get(tableName) ?? new Map<string, string>();
+      cols.set(String(row.column_name), String(row.data_type));
+      seen.set(tableName, cols);
+    }
+    for (const [tableName, expected] of Object.entries(expectedColumns)) {
+      for (const [column, type] of Object.entries(expected)) {
+        if (seen.get(tableName)?.get(column) !== type) {
+          throw new ReplayGuardUnavailableError(`replay ledger schema mismatch at ${tableName}.${column}`);
+        }
+      }
+    }
+    const pk = await pool.query(
+      `SELECT kcu.column_name AS column_name FROM information_schema.table_constraints tc
+       JOIN information_schema.key_column_usage kcu
+         ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name
+       WHERE tc.table_schema = $1 AND tc.table_name = $2 AND tc.constraint_type = 'PRIMARY KEY' ORDER BY kcu.ordinal_position`,
+      [schema, REPLAY_LEDGER_TABLE],
+    );
+    const pkColumns = pk.rows.map((r) => String(r.column_name)).join(',');
+    if (pkColumns !== 'tenant_id,mesh_id,replay_domain,principal_digest,nonce_digest') {
+      throw new ReplayGuardUnavailableError('replay ledger schema mismatch: composite primary key missing');
+    }
+    const indexes = await pool.query(
+      'SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexname = $3',
+      [schema, REPLAY_LEDGER_TABLE, 'cm_replay_ledger_expires_idx'],
+    );
+    if (!String(indexes.rows[0]?.indexdef ?? '').includes('expires_at')) {
+      throw new ReplayGuardUnavailableError('replay ledger schema mismatch: expires_at index missing');
+    }
+    const version = await pool.query(`SELECT value FROM ${metaTable} WHERE key = 'schema_version'`);
+    if (String(version.rows[0]?.value ?? '') !== '1') {
+      throw new ReplayGuardUnavailableError('replay ledger schema mismatch: schema version missing');
+    }
+  };
   return {
     registerPolicy(policy: ReplayPolicy) {
       const resolved = resolveReplayPolicy(policy);
@@ -324,7 +394,10 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
         await client.query('SELECT pg_advisory_xact_lock(721409)');
         await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
         await client.query(REPLAY_LEDGER_DDL);
-        await client.query('COMMIT');
+        const commit = await client.query('COMMIT');
+        if (commit.command && commit.command !== 'COMMIT') {
+          throw new ReplayGuardUnavailableError(`schema commit not confirmed (tag ${commit.command})`);
+        }
       } catch (error) {
         try {
           await client.query('ROLLBACK');
@@ -338,8 +411,15 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
     },
     async assertReady() {
       try {
-        await pool.query(`SELECT 1 FROM ${table} LIMIT 1`);
+        await verifySchema();
+        for (const policy of policies.values()) await loadDbPolicy(poolSession, policy);
+        const nowMs = await dbNow(poolSession);
+        const highWaterMs = await readHighWater(poolSession);
+        if (highWaterMs !== undefined && nowMs < highWaterMs) {
+          throw new ReplayGuardUnavailableError('database clock regression detected');
+        }
       } catch (error) {
+        if (error instanceof ReplayGuardUnavailableError) throw error;
         throw new ReplayGuardUnavailableError('replay ledger not ready', { cause: error });
       }
     },
