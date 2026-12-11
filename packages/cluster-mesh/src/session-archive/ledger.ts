@@ -4,12 +4,15 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
 import type { ArchiveRow, ArchiveUpsert } from './ledger-types.js';
 
 export { SESSION_ARCHIVE_LEDGER_KEY_FILE, SESSION_ARCHIVE_SCHEMA } from './ledger-crypto.js';
 export * from './ledger-types.js';
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
+/** Schema stamp; a ledger written by a later version is refused, not guessed. */
+export const SESSION_ARCHIVE_LEDGER_VERSION = 1;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS namespaces (namespace_id TEXT PRIMARY KEY, bucket TEXT NOT NULL, prefix TEXT NOT NULL);
@@ -42,35 +45,87 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
   if (create) mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const key = loadOrCreateKey(stateDir, create);
   const db = new DatabaseSync(dbPath, { readOnly: !create });
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
-  if (create) { db.exec(SCHEMA); chmodSync(stateDir, 0o700); }
+  // A SIGKILL must not leave a 0644 receipts database behind: the files become
+  // private immediately after open, not only in close() (MAJOR 9).
+  const restrict = (): void => {
+    for (const suffix of ['', '-wal', '-shm']) {
+      const path = `${dbPath}${suffix}`;
+      if (existsSync(path)) chmodSync(path, 0o600);
+    }
+  };
+  const stampVersion = (): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+    restrict();
+    const version = stampVersion();
+    if (create) {
+      if (version === 0) {
+        // One transaction: schema creation commits once, so a cold first open
+        // pays a single fsync instead of one per statement.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          db.exec(SCHEMA);
+          db.exec(`PRAGMA user_version = ${SESSION_ARCHIVE_LEDGER_VERSION}`);
+          db.exec('COMMIT');
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
+      } else if (version !== SESSION_ARCHIVE_LEDGER_VERSION) {
+        throw new SessionArchiveLedgerError(`unsupported ledger schema version ${version}`);
+      }
+      chmodSync(stateDir, 0o700);
+      restrict();
+    } else if (version !== SESSION_ARCHIVE_LEDGER_VERSION) {
+      throw new SessionArchiveLedgerError(`unsupported ledger schema version ${version}`);
+    }
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const toRow = (raw: Record<string, unknown>): ArchiveRow => ({
     archiveId: String(raw.archive_id), namespaceId: String(raw.namespace_id), objectKey: String(raw.object_key),
     versionId: (raw.version_id as string | null) ?? null, status: String(raw.status), completeness: String(raw.completeness),
     kid: String(raw.kid), ciphertextSizeBytes: (raw.ciphertext_size_bytes as number | null) ?? null,
-    metadata: decryptBlob(key, String(raw.archive_id), String(raw.metadata_blob)),
+    deletionEligible: raw.deletion_eligible === null || raw.deletion_eligible === undefined ? null : Number(raw.deletion_eligible) === 1,
+    metadata: decryptBlob(key, { archiveId: String(raw.archive_id), namespaceId: String(raw.namespace_id), objectKey: String(raw.object_key) }, String(raw.metadata_blob)),
   });
-  const select = 'SELECT archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob FROM archives';
+  const select = `SELECT a.archive_id, a.namespace_id, a.object_key, a.version_id, a.status, a.completeness, a.kid,
+    a.ciphertext_size_bytes, a.metadata_blob, h.deletion_eligible
+    FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id`;
   return {
     stateDir,
-    findArchives: (namespaceId, objectKey) => (db.prepare(`${select} WHERE namespace_id = ? AND object_key = ? ORDER BY archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow),
-    listArchives: () => (db.prepare(`${select} ORDER BY object_key, archive_id`).all() as Array<Record<string, unknown>>).map(toRow),
+    findArchives: (namespaceId, objectKey) => (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ? ORDER BY a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow),
+    listArchives: () => (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow),
     applyArchives: (upserts, now) => {
       if (create === false) throw new Error('read-only session archive ledger cannot write');
       db.exec('BEGIN IMMEDIATE');
       try {
         for (const item of upserts) {
+          // A namespace is an S3 location: reusing its id at another
+          // bucket/prefix would silently write archives to a new place
+          // (MAJOR 8).
+          const namespace = db.prepare('SELECT bucket, prefix FROM namespaces WHERE namespace_id = ?').get(item.namespaceId) as { bucket: string; prefix: string } | undefined;
+          if (namespace !== undefined && (namespace.bucket !== item.bucket || namespace.prefix !== item.prefix)) {
+            throw new SessionArchiveConflictError(`namespace ${item.namespaceId} is registered at ${namespace.bucket}/${namespace.prefix}`);
+          }
           db.prepare('INSERT INTO namespaces(namespace_id, bucket, prefix) VALUES (?, ?, ?) ON CONFLICT(namespace_id) DO NOTHING').run(item.namespaceId, item.bucket, item.prefix);
           db.prepare('INSERT INTO known_keys(kid, fingerprint) VALUES (?, NULL) ON CONFLICT(kid) DO NOTHING').run(item.kid);
-          if (item.previousArchiveId && item.previousArchiveId !== item.archiveId) {
-            db.prepare('DELETE FROM archives WHERE archive_id = ?').run(item.previousArchiveId);
-          }
-          const blob = encryptBlob(key, item.archiveId, item.metadata);
+          const blob = encryptBlob(key, { archiveId: item.archiveId, namespaceId: item.namespaceId, objectKey: item.objectKey }, item.metadata);
           db.prepare(`INSERT INTO archives(archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(archive_id) DO UPDATE SET version_id=excluded.version_id, status=excluded.status, completeness=excluded.completeness,
               ciphertext_size_bytes=excluded.ciphertext_size_bytes, metadata_blob=excluded.metadata_blob, updated_at=excluded.updated_at`)
             .run(item.archiveId, item.namespaceId, item.objectKey, item.versionId, item.status, item.completeness, item.kid, item.ciphertextSizeBytes, blob, now, now);
+          if (item.previousArchiveId !== undefined && item.previousArchiveId !== item.archiveId) {
+            // Finalising a provisional identity preserves the holds and
+            // receipts that were attached to it; no archive row is deleted
+            // while it still owns evidence (MAJOR 7).
+            const previous = item.previousArchiveId;
+            db.prepare('UPDATE holds SET archive_id = ? WHERE archive_id = ? AND NOT EXISTS (SELECT 1 FROM holds WHERE archive_id = ?)').run(item.archiveId, previous, item.archiveId);
+            db.prepare('UPDATE receipts SET archive_id = ? WHERE archive_id = ? AND NOT EXISTS (SELECT 1 FROM receipts WHERE archive_id = ?)').run(item.archiveId, previous, item.archiveId);
+            db.prepare('DELETE FROM archives WHERE archive_id = ?').run(previous);
+          }
           db.prepare('INSERT INTO holds(archive_id, kind, deletion_eligible, created_at) VALUES (?, ?, 0, ?) ON CONFLICT(archive_id) DO NOTHING')
             .run(item.archiveId, 'ADOPTION_HOLD', now);
           const receipt = item.metadata.entry.remoteReceipt;
@@ -89,10 +144,7 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
     },
     close: () => {
       db.close();
-      if (create) for (const suffix of ['', '-wal', '-shm']) {
-        const path = `${dbPath}${suffix}`;
-        if (existsSync(path)) chmodSync(path, 0o600);
-      }
+      if (create) restrict();
     },
   };
 };
