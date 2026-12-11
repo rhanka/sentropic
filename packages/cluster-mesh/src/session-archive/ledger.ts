@@ -54,31 +54,21 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
     }
   };
   const stampVersion = (): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+  let schemaReady = false;
   try {
-    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+    // Connection-local pragmas only: opening (even a fresh ledger) performs
+    // no sync. WAL mode and the schema are deferred to the first write
+    // transaction, so a fresh registration pays one data commit in total
+    // instead of one commit per DDL statement or per archive (BLOCKER 3:
+    // measured container fsync latency is seconds per sync).
+    db.exec('PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+    if (create) chmodSync(stateDir, 0o700);
     restrict();
     const version = stampVersion();
-    if (create) {
-      if (version === 0) {
-        // One transaction: schema creation commits once, so a cold first open
-        // pays a single fsync instead of one per statement.
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          db.exec(SCHEMA);
-          db.exec(`PRAGMA user_version = ${SESSION_ARCHIVE_LEDGER_VERSION}`);
-          db.exec('COMMIT');
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      } else if (version !== SESSION_ARCHIVE_LEDGER_VERSION) {
-        throw new SessionArchiveLedgerError(`unsupported ledger schema version ${version}`);
-      }
-      chmodSync(stateDir, 0o700);
-      restrict();
-    } else if (version !== SESSION_ARCHIVE_LEDGER_VERSION) {
+    if (version !== 0 && version !== SESSION_ARCHIVE_LEDGER_VERSION) {
       throw new SessionArchiveLedgerError(`unsupported ledger schema version ${version}`);
     }
+    schemaReady = version === SESSION_ARCHIVE_LEDGER_VERSION;
   } catch (error) {
     db.close();
     throw error;
@@ -95,12 +85,27 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
     FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id`;
   return {
     stateDir,
-    findArchives: (namespaceId, objectKey) => (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ? ORDER BY a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow),
-    listArchives: () => (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow),
+    findArchives: (namespaceId, objectKey) => (schemaReady
+      ? (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ? ORDER BY a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow)
+      : []),
+    listArchives: () => (schemaReady
+      ? (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow)
+      : []),
     applyArchives: (upserts, now) => {
       if (create === false) throw new Error('read-only session archive ledger cannot write');
+      if (!schemaReady) {
+        // First write to a fresh ledger: switch to WAL (its own header sync),
+        // then schema + data commit together below in one transaction.
+        const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
+        if (mode !== 'wal') db.exec('PRAGMA journal_mode=WAL;');
+        restrict();
+      }
       db.exec('BEGIN IMMEDIATE');
       try {
+        if (!schemaReady) {
+          db.exec(SCHEMA);
+          db.exec(`PRAGMA user_version = ${SESSION_ARCHIVE_LEDGER_VERSION}`);
+        }
         for (const item of upserts) {
           // A namespace is an S3 location: reusing its id at another
           // bucket/prefix would silently write archives to a new place
@@ -137,6 +142,10 @@ const openLedger = (stateDir: string, create: boolean): SessionArchiveLedger => 
             .run(item.archiveId, receipt.versionId, receipt.etag, receipt.ciphertextSizeBytes, receipt.ciphertextSha256, item.metadata.entry.plaintext.compressedSha256, receipt.retentionMode, receipt.retentionUntil);
         }
         db.exec('COMMIT');
+        schemaReady = true;
+        // The WAL and shm files were created by this transaction under the
+        // process umask; make them private now that the commit landed.
+        restrict();
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
