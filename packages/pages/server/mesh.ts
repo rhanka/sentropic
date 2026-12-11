@@ -64,7 +64,7 @@ export function createPagesRequestHandler(deps: PagesRequestHandlerDeps): PagesR
         } else {
           const logout = path === '/auth/logout' && req.method === 'POST';
           if (path !== '/healthz' && path !== '/readyz' && !logout) await requireImport?.();
-          result = await siteRoute({ req, target, path, origin: site, signal: cancellation.signal });
+          result = await siteRoute({ req, target, path, origin: site, signal: cancellation.signal }, '');
         }
       } catch (error) {
         result = errorFor(error);
@@ -87,11 +87,13 @@ export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
 // The Pages router behind the mesh plugin assembly (design section 3.2).
 // Requires @hono/node-server HttpBindings; host classification runs inside
 // the request handler before authentication, dispatch or body consumption.
-export function createPagesMeshRouter(deps: PagesRequestHandlerDeps): Hono<{ Bindings: HttpBindings }> {
+export function createPagesMeshRouter(deps: PagesRequestHandlerDeps): Hono {
   return createPagesMeshRouterFromHandler(createPagesRequestHandler(deps));
 }
 
-export function createPagesMeshRouterFromHandler(handler: PagesRequestHandler): Hono<{ Bindings: HttpBindings }> {
+// The plugin contract mounts a default-env Hono; the Bindings typing is an
+// internal detail of the catch-all handler below.
+export function createPagesMeshRouterFromHandler(handler: PagesRequestHandler): Hono {
   const app = new Hono<{ Bindings: HttpBindings }>();
   app.all('/*', async (context) => {
     const incoming = context.env.incoming;
@@ -102,5 +104,5 @@ export function createPagesMeshRouterFromHandler(handler: PagesRequestHandler): 
     await handler(incoming, outgoing);
     return RESPONSE_ALREADY_SENT;
   });
-  return app;
+  return app as unknown as Hono;
 }
