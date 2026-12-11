@@ -288,10 +288,22 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
         enrolmentRef: record.enrolmentRef, instanceId: 'inst-jti-1',
         actorUserId: USER_ID, session: SESSION, proof,
       });
+      // A successful revocation keeps the instance row and only stamps the
+      // revoked marker, so presence and length cannot tell the two states
+      // apart: the pre-failure instance state is captured for equality.
+      const instancesBefore = (await authority.store.findEnrolment(record.enrolmentRef))?.instances;
+      expect(instancesBefore).toHaveLength(1);
+      expect(instancesBefore?.[0]).toMatchObject({ instanceId: 'inst-jti-1', status: 'live' });
+      expect(instancesBefore?.[0].revokedAt).toBeUndefined();
       expect(await revoke()).toEqual({ ok: false, code: 'audit-unavailable' });
       expect(consumedRows(shared, proof.jti)).toHaveLength(0);
-      expect((await authority.store.findEnrolment(record.enrolmentRef))?.instances)
-        .toHaveLength(1);
+      const afterFailure = await authority.store.findEnrolment(record.enrolmentRef);
+      // The persisted instance state after the failed transaction is exactly
+      // the captured pre-failure state: the revocation itself was rolled back,
+      // revokedAt included.
+      expect(afterFailure?.instances).toEqual(instancesBefore);
+      expect(afterFailure?.instances[0].status).toBe('live');
+      expect(afterFailure?.instances[0].revokedAt).toBeUndefined();
       failRevoked = false;
       expect(await revoke()).toEqual({ ok: true, value: { revoked: true } });
       const rows = consumedRows(shared, proof.jti);
@@ -304,6 +316,7 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
       expect(Date.parse(String(rows[0].expires_at))).toBe(proof.expiresAt);
       const after = await authority.store.findEnrolment(record.enrolmentRef);
       expect(after?.instances).toHaveLength(1);
+      expect(after?.instances[0]).toMatchObject({ instanceId: 'inst-jti-1', status: 'revoked' });
       expect(typeof after?.instances[0].revokedAt).toBe('string');
     } finally {
       fixture.close();
