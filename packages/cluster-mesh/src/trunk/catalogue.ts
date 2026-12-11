@@ -242,17 +242,19 @@ export interface TrunkCatalogueStagingOptions {
   /**
    * The receiver's per-direction link sequencer (§7.1), shared across
    * every channel of this direction. Staging observes each catalogue
-   * record on it in receive order; the caller observes every
-   * non-catalogue record of the direction on the same sequencer and
-   * never re-observes a catalogue record.
+   * record on it exactly once at record entry, in receive order, before
+   * any content check — a refused record still consumed its own `s`, so
+   * the link-wide counter never depends on which check failed. The
+   * caller observes every non-catalogue record of the direction on the
+   * same sequencer and never re-observes a catalogue record.
    */
   sSequencer: TrunkLinkSequencer;
   /** §7.2: changes in the omission count are audited (and exposed on the slice). */
   onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
   /** The authenticated attachment this staging instance serves (§7.2). */
   attachment: TrunkAttachmentScope;
-  /** §7.2: when supplied, staging stays closed until the gate opens at state.active. */
-  activationGate?: TrunkActivationGate;
+  /** §7.2: mandatory — staging stays closed until the gate opens at state.active. */
+  activationGate: TrunkActivationGate;
 }
 
 export type TrunkCatalogueStagingResult = { ok: true } | { ok: false; code: string };
@@ -285,6 +287,9 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   if (!options?.attachment) {
     throw new TypeError('trunk catalogue staging requires the authenticated attachment (§7.2)');
   }
+  if (!options?.activationGate) {
+    throw new TypeError('trunk catalogue staging requires the trunk activation gate (§7.2)');
+  }
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
@@ -298,7 +303,8 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   // channels, so continuity is judged by the shared receiver sequencer
   // (a fresh generation pins the first record at s = 0), never by a
   // channel-1 private counter.
-  const sContinues = (s: number): boolean => options.sSequencer.observe(s);
+  const observeS = (record: Record<string, unknown>): boolean =>
+    typeof record.s === 'number' && Number.isInteger(record.s) && options.sSequencer.observe(record.s);
   // Every refusal discards the node's open staging; the last fully applied
   // slice is always preserved (§7.2, §7.3 rule 4).
   const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => {
@@ -312,12 +318,17 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
     // §7.2: watch/catalogue stay closed until state.active; a record
     // refused here consumes no s or catSeq and discards no slice.
-    if (options.activationGate && !options.activationGate.assertOpen().ok) {
+    if (!options.activationGate.assertOpen().ok) {
       return { ok: false, code: 'sync-state-invalid' };
     }
     const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
     const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
     const nodeKey = nodeOf === undefined ? undefined : keyOf(nodeOf);
+    // §7.1: the link-wide s is observed exactly once per received record,
+    // at record entry and before any content check, so a refused record
+    // still consumed its own slot and the shared counter never depends on
+    // which refusal fired (§7.3 rule 4 closes the link on any refusal).
+    const sObserved = isObject ? observeS(record) : false;
     // §7.7 Suite 1: the 8 192-byte encoded guard runs before schema checks.
     if (isObject && jcsBytes(record) > CATALOGUE_RECORD_MAX_BYTES) {
       return refuse('catalogue-record-oversize', nodeKey);
@@ -345,7 +356,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       if (part < expectedPart) return refuse('catalogue-duplicate-part', nodeId);
       if (part > expectedPart) return refuse('catalogue-skipped-part', nodeId);
       if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
-      if (!sContinues(record.s as number)) return refuse('catalogue-s-sequence', nodeId);
+      if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
       const bytes = jcsBytes(record);
       if ((current?.bytes ?? 0) + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
       const rows = record.rows as TrunkCatalogueSourceRow[];
@@ -362,7 +373,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       if (!current) return { ok: false, code: 'catalogue-unknown-snapshot' };
       if (current.snapId !== (record.snapId as string)) return refuse('catalogue-interleaved', nodeId);
       if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
-      if (!sContinues(record.s as number)) return refuse('catalogue-s-sequence', nodeId);
+      if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
       if ((record.partCount as number) !== current.parts.length || (record.totalRows as number) !== current.rows) {
         return refuse('catalogue-end-count-mismatch', nodeId);
       }
@@ -392,7 +403,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     // cat.delta: interleaving into staged parts discards staging (§7.3 rule 4).
     if (open.has(nodeId)) return refuse('catalogue-interleaved', nodeId);
     if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
-    if (!sContinues(record.s as number)) return refuse('catalogue-s-sequence', nodeId);
+    if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
     const slice = slices.get(nodeId);
     if (!slice) return { ok: false, code: 'catalogue-unknown-slice' };
     const bySidMap = new Map(slice.rows.map((row) => [row.sid, row]));
@@ -417,7 +428,10 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       open.clear();
       slices.clear();
       lastCatSeq = null;
-      options.sSequencer.reset();
+      // The receiver's link sequencer belongs to the connection
+      // generation, not to one channel's staging: resetting it here would
+      // rewind s under active ch 0 / ch >= 2 traffic of the same
+      // direction (§7.1). Link teardown resets it, never channel staging.
     },
   };
 }

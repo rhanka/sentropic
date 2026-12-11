@@ -25,12 +25,22 @@ import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
 
+// §7.2: the activation gate is mandatory on every trunk runtime surface, so
+// a staging under test carries an explicitly open one unless it supplies
+// its own (the closed-gate vectors arm their own gate).
+const openGate = () => {
+  const gate = createTrunkActivationGate({ now: () => 0 });
+  gate.activate();
+  return gate;
+};
+
 // One fresh receiver direction (§7.1) and one authenticated attachment
 // (§7.2) per staging under test.
 const createTrunkCatalogueStaging = (options: Partial<TrunkCatalogueStagingOptions> = {}) =>
   createTrunkCatalogueStagingRaw({
     sSequencer: createTrunkLinkSequencer(1),
     attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' },
+    activationGate: openGate(),
     ...options,
   } as TrunkCatalogueStagingOptions);
 
@@ -291,7 +301,9 @@ describe('trunk catalogue staging', () => {
   it('refuses interleaved snapshots on one node but not sibling nodes on one socket', () => {
     const staging = createTrunkCatalogueStaging();
     const a = buildTrunkCatalogueSnapshot({ nodeId: 'node-a', snapId: 'snap-a', rows: rows(17, 'a-'), catSeq: 1, s: 0 });
-    const b = buildTrunkCatalogueSnapshot({ nodeId: 'node-b', snapId: 'snap-b', rows: rows(17, 'b-'), catSeq: 3, s: 2 });
+    // The refused interleaved end consumed the link-wide s 2 (§7.1), so
+    // node-b's records continue at s 3 while catSeq restarts at 3.
+    const b = buildTrunkCatalogueSnapshot({ nodeId: 'node-b', snapId: 'snap-b', rows: rows(17, 'b-'), catSeq: 3, s: 3 });
     if (!a.ok || !b.ok) throw new Error('expected builds');
     expect(stage(staging, a.records[0]).ok).toBe(true); // catSeq 1, node-a part 0
     expect(stage(staging, a.records[1]).ok).toBe(true); // catSeq 2, node-a part 1
@@ -461,6 +473,43 @@ describe('trunk catalogue staging', () => {
     const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 5 });
     if (!built.ok) throw new Error('expected build');
     expect(stage(staging, built.records[0]!)).toMatchObject({ ok: false, code: 'catalogue-s-sequence' });
+  });
+
+  it('observes the link-wide s exactly once per received record, even when the record is refused', () => {
+    const receiverS = createTrunkLinkSequencer(1);
+    const staging = createTrunkCatalogueStaging({ sSequencer: receiverS });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(17), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    // A record refused for its content still consumed its own link-wide s:
+    // the receiver observed it once, in receive order (§7.1).
+    expect(stage(staging, { ...built.records[0], catSeq: 7 })).toMatchObject({ ok: false, code: 'catalogue-cat-seq' });
+    expect(receiverS.peek()).toBe(1);
+    // A repeated s is refused without consuming a second slot.
+    expect(stage(staging, built.records[0]!)).toMatchObject({ ok: false, code: 'catalogue-s-sequence' });
+    expect(receiverS.peek()).toBe(1);
+    // The link therefore stays aligned: the next record continues at s = 1.
+    expect(stage(staging, { ...built.records[0], s: 1 }).ok).toBe(true);
+    expect(receiverS.peek()).toBe(2);
+  });
+
+  it('never resets the shared link sequencer from channel-1 staging', () => {
+    const receiverS = createTrunkLinkSequencer(1);
+    const staging = createTrunkCatalogueStaging({ sSequencer: receiverS });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 0 });
+    if (!built.ok) throw new Error('expected build');
+    for (const record of built.records) expect(stage(staging, record).ok).toBe(true);
+    staging.reset();
+    // Catalogue staging is one channel of a shared direction: its reset
+    // clears slices and catSeq only, never the link-wide s (§7.1).
+    expect(receiverS.peek()).toBe(2);
+    expect(stage(staging, built.records[0]!)).toMatchObject({ ok: false, code: 'catalogue-s-sequence' });
+  });
+
+  it('requires the trunk activation gate: catalogue staging is never opt-in', () => {
+    expect(() => createTrunkCatalogueStagingRaw({
+      sSequencer: createTrunkLinkSequencer(1),
+      attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' },
+    } as never)).toThrow(TypeError);
   });
 
   it('keeps catalogue staging closed until the activation gate opens', () => {
