@@ -10,11 +10,12 @@ import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
 import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reader-grant.ts';
 import {
   LOGOUT_DONE_PATH, OAUTH_CALLBACK_PATH, type OidcSessionPort, type PageAccessPort,
-  type PageMetadata, type PageStorePort, type ReaderTicketIssuerPort, type ReleaseFile, type ReleaseReaderPort,
-  type SiteActor, type ZipReaderPort,
+  type PageMetadata, type PageStorePort, type ReaderTicketIssuerPort, type ReleaseFile, type ReleaseFileStream,
+  type ReleaseReaderPort, type SiteActor, type ZipReaderPort,
 } from './ports.ts';
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
-import { injectReaderAgent } from './reader-agent.ts';
+import { injectReaderAgent, injectReaderAgentStream } from './reader-agent.ts';
+import { webStreamFrom } from './stream-bridge.ts';
 import { publishedIcon } from './favicon.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import type { PagesComments } from './comments/comments.ts';
@@ -201,10 +202,29 @@ function releaseMime(segments: string[]) {
   return mime && !bundleError([{ path: segments.join('/'), mime, size: 0 }], false) ? mime : '';
 }
 
+type ParsedRange = { start: number; endInclusive: number } | 'ignore' | 'unsatisfiable';
+
+/** RFC 9110 single-range subset: anything else is ignored, one bad range is unsatisfiable. */
+function singleRange(header: string | undefined, size: number): ParsedRange {
+  const match = header === undefined ? null : /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (match[1] === '' && match[2] === '')) return 'ignore';
+  if (size === 0) return 'unsatisfiable';
+  const [, rawStart = '', rawEnd = ''] = match;
+  if (rawStart === '') {
+    const length = Number(rawEnd);
+    return length === 0 ? 'unsatisfiable' : { start: Math.max(0, size - length), endInclusive: size - 1 };
+  }
+  const start = Number(rawStart);
+  const endInclusive = rawEnd === '' ? size - 1 : Math.min(Number(rawEnd), size - 1);
+  return start >= size || endInclusive < start ? 'unsatisfiable' : { start, endInclusive };
+}
+
 export { injectReaderAgent };
 
 type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
-  currentReleaseId(id: string): Promise<string | null>; readOnly: boolean };
+  currentReleaseId(id: string): Promise<string | null>; readOnly: boolean;
+  /** Page metadata source; with a pinned reader, raw reads go through immutable versions. */
+  page?: (id: string) => Promise<PageMetadata | null> };
 type RawOptions = {
   artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'grantAge'>;
 } | LegacyRaw;
@@ -263,6 +283,43 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
+  /** Serves one release file from its pinned version. Fails closed on anything unpinned. */
+  async function pinnedResponse(source: { page: NonNullable<LegacyRaw['page']>;
+    open: NonNullable<ReleaseReaderPort['openFile']> }, route: Route, method: string, id: string,
+    releaseId: string, path: string): Promise<Response> {
+    const page = await source.page(id);
+    // A grant only unlocks the release it was minted for, and only pinned files are readable.
+    const asset = page?.releaseId === releaseId ? page.files.find((entry) => entry.path === path) : undefined;
+    const versionId = asset?.versionId;
+    if (!asset || !versionId) return notFound();
+    const range = singleRange(route.req.headers.range, asset.size);
+    if (range === 'unsatisfiable') {
+      return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${asset.size}` } });
+    }
+    let file: ReleaseFileStream | null;
+    try {
+      file = await source.open(id, releaseId, path, range === 'ignore' ? { versionId } : { versionId, range });
+    } catch (error) {
+      if ((error as { code?: string }).code === 'pinned_version_missing') return notFound();
+      throw error;
+    }
+    if (!file) return notFound();
+    const partial = range !== 'ignore';
+    const headers = new Headers({ 'Content-Type': asset.mime || file.contentType, 'Accept-Ranges': 'bytes',
+      'Content-Length': String(partial ? range.endInclusive - range.start + 1 : file.size) });
+    if (partial) headers.set('Content-Range', `bytes ${range.start}-${range.endInclusive}/${file.size}`);
+    const status = partial ? 206 : 200;
+    if (method === 'HEAD') {
+      await file.stream[Symbol.asyncIterator]().return?.(undefined);
+      return new Response(null, { status, headers });
+    }
+    if (agent && asset.mime === 'text/html' && !partial) {
+      headers.delete('Content-Length');
+      return new Response(webStreamFrom(injectReaderAgentStream(file.stream)), { status, headers });
+    }
+    return new Response(webStreamFrom(file.stream), { status, headers });
+  }
+
   async function releaseFile(route: Route, id: string, segments: string[]) {
     const method = route.req.method;
     if (method !== 'GET' && method !== 'HEAD') return notFound();
@@ -296,7 +353,11 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     if (!grant || !await active(id, grant.accessGrantId)) return notFound();
     if (document(route)) return legacy.readOnly
       ? new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } }) : forbidden();
-    const file = await legacy.reader.getFile(id, grant.releaseId, segments.join('/'));
+    const path = segments.join('/');
+    if (legacy.page && legacy.reader.openFile) {
+      return pinnedResponse({ page: legacy.page, open: legacy.reader.openFile }, route, method, id, grant.releaseId, path);
+    }
+    const file = await legacy.reader.getFile(id, grant.releaseId, path);
     if (!file) return notFound();
     const bytes = Buffer.from(file.bytes);
     return new Response(method === 'HEAD' ? null : agent && mime === 'text/html' ? injectReaderAgent(bytes) : bytes,

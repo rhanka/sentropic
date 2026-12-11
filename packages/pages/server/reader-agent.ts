@@ -39,7 +39,7 @@ function plan(bytes: Buffer) {
   return { offset, tag };
 }
 
-export function injectReaderAgent(bytes: Buffer): Buffer {
+export function injectReaderAgent(bytes: Buffer) {
   const { offset, tag } = plan(bytes);
   return Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
 }

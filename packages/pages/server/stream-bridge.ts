@@ -52,6 +52,42 @@ export function webToNodeStream(
   return Readable.fromWeb(source as never, { highWaterMark });
 }
 
+// Async-iterable -> Fetch direction, pulled one chunk per request so a slow
+// reader cannot make the source run ahead of the byte-counted queue.
+export function webStreamFrom(
+  source: AsyncIterable<Uint8Array>,
+  highWaterMark = STREAM_HIGH_WATER_MARK_BYTES,
+): ReadableStream<Uint8Array> {
+  const iterator = source[Symbol.asyncIterator]();
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    try {
+      await iterator.return?.(undefined);
+    } catch {
+      // The source already failed; there is nothing left to release.
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await iterator.next();
+        if (done) {
+          closed = true;
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+        await close();
+      }
+    },
+    cancel: close,
+  }, byteCountedQueuingStrategy(highWaterMark));
+}
+
 export interface RequestCancellation {
   readonly signal: AbortSignal;
   dispose(): void;
