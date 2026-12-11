@@ -10,8 +10,12 @@ const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 const U64_RE = /^(0|[1-9][0-9]*)$/;
 const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const PASS_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
-/** The closed five workspace triggers a boost row may project onto (S3-C-08). */
-const WORKSPACE_TRIGGER_KINDS = Object.freeze(['nightly', 'mid-day', 'context-saturation', 'weekly', 'monthly'] as const);
+/** Remote-only triggers (spec 3-E1) never emit a workspace boost projection. */
+const REMOTE_ONLY_TRIGGER_KINDS: readonly string[] = Object.freeze(['cross-repository', 'late-sync-amendment']);
+/** The closed workspace trigger set a boost row may project onto (S3-C-08),
+ * derived from the registered contract instead of a second hand-written list. */
+const WORKSPACE_TRIGGER_KINDS: readonly string[] = Object.freeze(
+  MEMORY_DREAMING_TRIGGER_KINDS.filter((kind) => !REMOTE_ONLY_TRIGGER_KINDS.includes(kind)));
 
 const fail = (kind: string, field: string, expectation: string): never => {
   throw new StorageInvalidCommandError(`dreaming ${kind} record requires ${expectation} at ${field}`);
