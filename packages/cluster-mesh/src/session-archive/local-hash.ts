@@ -65,9 +65,9 @@ const openAncestors = async (root: string, declaredParent: string): Promise<Held
       // real reason.
       .catch(async () => {
         const info = await lstat(current).catch(() => null);
-        if (info !== null && info.isSymbolicLink()) refuse(`local archive path must not traverse a symlinked directory: ${current}`);
-        if (info === null) refuse(`local archive directory does not exist: ${current}`);
-        refuse(`local archive path component is not a directory: ${current}`);
+        if (info !== null && info.isSymbolicLink()) return refuse(`local archive path must not traverse a symlinked directory: ${current}`);
+        if (info === null) return refuse(`local archive directory does not exist: ${current}`);
+        return refuse(`local archive path component is not a directory: ${current}`);
       });
     try {
       const info = await handle.stat({ bigint: true });
