@@ -282,6 +282,58 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     assertScope(candidate);
     return watermarkRow(triggerKind, await readAggregate(watermarkKey(triggerKind)));
   };
+  /**
+   * Optimistic exclusion: a concurrent writer that published between this
+   * transaction's capture and its commit invalidates it (the kernel rechecks
+   * the captured visibility root). Re-running the callback is mandatory, not
+   * cosmetic: the retry observes the committed reservation and refuses,
+   * instead of overwriting another writer's ownership.
+   */
+  const transactWithRetry = async <T>(operation: (tx: KernelTransaction) => Promise<T>): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return (await bound.transact({}, operation)).value;
+      } catch (error) {
+        if (!(error instanceof StorageCasConflictError) || attempt >= DREAMING_TRANSACTION_ATTEMPTS) throw error;
+      }
+    }
+  };
+  /** One watermark write inside an already-open transaction; shared by the
+   * explicit advance and by a D17 degraded pass. */
+  const watermarkWriteIn = async (tx: KernelTransaction, triggerKind: string,
+    cursors: { readonly deterministicThroughCursor?: string; readonly modelSynthesisThroughCursor?: string },
+    synthesising: boolean): Promise<DreamingWatermarkRowV1> => {
+    const key = watermarkKey(triggerKind);
+    const found = await tx.readAggregate(key);
+    const current = found ? decodeValue(found.value) : null;
+    const currentDeterministic = String(current?.['deterministic_through_cursor'] ?? '0');
+    const currentModel = String(current?.['model_synthesis_through_cursor'] ?? '0');
+    const deterministic = cursors.deterministicThroughCursor ?? currentDeterministic;
+    const model = synthesising ? cursors.modelSynthesisThroughCursor ?? currentModel : currentModel;
+    if (BigInt(deterministic) < BigInt(currentDeterministic) || BigInt(model) < BigInt(currentModel)) {
+      throw new StorageInvalidCommandError('dreaming watermark cursor must not regress');
+    }
+    // D17 invariant: model synthesis never runs ahead of the deterministic cursor.
+    if (BigInt(model) > BigInt(deterministic)) {
+      throw new StorageInvalidCommandError('dreaming model cursor must not pass the deterministic cursor');
+    }
+    const value = { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model,
+      degraded_deterministic_only: !synthesising };
+    const batchDigest = `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`;
+    const segmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(deterministic, batchDigest);
+    // Segment bytes derive from the segment identity alone: redelivery of
+    // the same (cursor, digest) segment is byte-identical by construction.
+    const segment = canonicalizeMemoryJcs({ segment_key: segmentKey, through_cursor: deterministic, batch_digest: batchDigest });
+    const unit = emptyUnit({
+      updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs(value) }],
+      // The outbox segment is committed with the watermark it publishes.
+      records: [{ key: segmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) }],
+    });
+    await validateMemoryEffects(unit);
+    await tx.apply(unit);
+    return { ...scope, triggerKind, deterministicThroughCursor: deterministic,
+      modelSynthesisThroughCursor: model, degradedDeterministicOnly: !synthesising };
+  };
   const advanceWatermark: DreamingLocalStore['advanceWatermark'] = async (candidate, triggerKind, cursors) => {
     assertScope(candidate);
     for (const cursor of [cursors.deterministicThroughCursor, cursors.modelSynthesisThroughCursor]) {
@@ -294,42 +346,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       && BigInt(cursors.modelSynthesisThroughCursor) > BigInt(cursors.deterministicThroughCursor)) {
       throw new StorageInvalidCommandError('dreaming model cursor must not pass the deterministic cursor');
     }
-    const key = watermarkKey(triggerKind);
     const synthesising = options.llm?.modelSynthesisAvailable === true;
-    let row: DreamingWatermarkRowV1 | undefined;
-    await bound.transact({}, async (tx) => {
-      const found = await tx.readAggregate(key);
-      const current = found ? decodeValue(found.value) : null;
-      const currentDeterministic = String(current?.['deterministic_through_cursor'] ?? '0');
-      const currentModel = String(current?.['model_synthesis_through_cursor'] ?? '0');
-      const deterministic = cursors.deterministicThroughCursor ?? currentDeterministic;
-      const model = synthesising ? cursors.modelSynthesisThroughCursor ?? currentModel : currentModel;
-      if (BigInt(deterministic) < BigInt(currentDeterministic) || BigInt(model) < BigInt(currentModel)) {
-        throw new StorageInvalidCommandError('dreaming watermark cursor must not regress');
-      }
-      // D17 invariant: model synthesis never runs ahead of the deterministic cursor.
-      if (BigInt(model) > BigInt(deterministic)) {
-        throw new StorageInvalidCommandError('dreaming model cursor must not pass the deterministic cursor');
-      }
-      const value = { deterministic_through_cursor: deterministic, model_synthesis_through_cursor: model,
-        degraded_deterministic_only: !synthesising };
-      const batchDigest = `sha256:${sha256Hex(canonicalizeMemoryJcs(value))}`;
-      const segmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(deterministic, batchDigest);
-      // Segment bytes derive from the segment identity alone: redelivery of
-      // the same (cursor, digest) segment is byte-identical by construction.
-      const segment = canonicalizeMemoryJcs({ segment_key: segmentKey, through_cursor: deterministic, batch_digest: batchDigest });
-      const unit = emptyUnit({
-        updates: [{ key, version: (found?.version ?? 0) + 1, value: memoryJcs(value) }],
-        // The outbox segment is committed with the watermark it publishes.
-        records: [{ key: segmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) }],
-      });
-      await validateMemoryEffects(unit);
-      await tx.apply(unit);
-      row = { ...scope, triggerKind: String(triggerKind), deterministicThroughCursor: deterministic,
-        modelSynthesisThroughCursor: model, degradedDeterministicOnly: !synthesising };
-    });
-    if (!row) throw new StorageInvalidCommandError('dreaming watermark advance produced no row');
-    return row;
+    return transactWithRetry((tx) => watermarkWriteIn(tx, triggerKind, cursors, synthesising));
   };
   const readShadowGateState: DreamingLocalStore['readShadowGateState'] = async (candidate, lineage, targetDomain, cohortKey) => {
     assertScope(candidate);
