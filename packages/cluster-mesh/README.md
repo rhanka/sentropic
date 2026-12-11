@@ -400,6 +400,31 @@ caller's transaction for protected mutations), failing closed when the
 ledger is unavailable. Callers build verified proofs from authenticated
 claims through their trusted verification adapter. The R22 enrolment
 integration calls `runReplayGuardConformance` to qualify its wiring.
+Freshness is evaluated against the database clock only (the
+`testNowMs` construction option is a test seam and must never be set in
+production); namespace policies are stored in the database and enforced
+identically by every replica; `consumeInTransaction` accepts only a
+transaction issued by the guard's own `withTransaction`.
+
+### Durability qualification — release gate
+
+Production use is gated on explicit qualification of the backing
+PostgreSQL deployment. A successful readiness check does not establish
+these guarantees, and the guard must stay out of production paths until
+an operator has qualified all of the following:
+
+- durable commits: no acknowledged ledger entry is lost on failover;
+- fenced primary ownership: a demoted primary cannot accept writes;
+- failover and recovery without loss of acknowledged consumption;
+- after uncertain recovery or backup restoration, affected proofs are
+  refused until their maximum validity horizon has passed or they have
+  been invalidated;
+- periodic purge is scheduled in the deployment
+  (`startPeriodicPurge`, or an equivalent external `purgeExpired` loop).
+
+Asynchronous failover that can lose acknowledged consumption records
+does not qualify. This gate is operational: it is documented here and
+in the delivery report, and is not faked by unit or integration tests.
 
 ## Publication
 
