@@ -26,6 +26,12 @@ export interface VerifiedSiteLoginClaims {
   readonly amr?: readonly string[];
   /** `auth_time` claim: epoch seconds. */
   readonly authTime?: number;
+  /**
+   * `iat` claim of the verified ID token: epoch seconds. This is the
+   * independently verified issuance instant the authority records; the local
+   * minting instant is never substituted for it (review N2).
+   */
+  readonly issuedAtSec: number;
 }
 
 export interface OwnerStepUpMintInput {
@@ -104,6 +110,23 @@ export function mintOwnerStepUpProof(input: OwnerStepUpMintInput): OwnerStepUpMi
   if (nowSec - authTime > (input.maxAuthAgeSec ?? 600)) {
     return { ok: false, code: 'step-up-proof-expired' };
   }
+  // Issuance metadata comes from the verified token, never from this
+  // process's clock: without a valid `iat` there is nothing to vouch for the
+  // authentication, and an authentication long before that issuance is not
+  // the step-up the issuance authorized.
+  const issuedAtSec = claims.issuedAtSec;
+  if (typeof issuedAtSec !== 'number' || !Number.isInteger(issuedAtSec) || issuedAtSec <= 0) {
+    return { ok: false, code: 'step-up-issued-at-invalid' };
+  }
+  if (issuedAtSec > nowSec + 5) {
+    return { ok: false, code: 'step-up-issued-at-invalid' };
+  }
+  if (nowSec - issuedAtSec > (input.maxAuthAgeSec ?? 600)) {
+    return { ok: false, code: 'step-up-proof-expired' };
+  }
+  if (authTime < issuedAtSec - 5) {
+    return { ok: false, code: 'step-up-auth-time-invalid' };
+  }
   return {
     ok: true,
     proof: {
@@ -118,6 +141,6 @@ export function mintOwnerStepUpProof(input: OwnerStepUpMintInput): OwnerStepUpMi
       expiresAt: input.nowMs + (input.proofTtlMs ?? 300_000),
     },
     assurance: { acr, amr: [...amr] },
-    issuedAt: new Date(input.nowMs).toISOString(),
+    issuedAt: new Date(issuedAtSec * 1000).toISOString(),
   };
 }
