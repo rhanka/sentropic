@@ -232,9 +232,11 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
           liveEntries: Number(rows[0]?.live_entries ?? 0),
           purgeLagSeconds: Number(rows[0]?.purge_lag_seconds ?? 0),
           ready: true,
+          durationBucketsMs: {},
+          purgeRuns: 0,
         };
       } catch {
-        return { decisions: snapshotDecisions, liveEntries: 0, purgeLagSeconds: 0, ready: false };
+        return { decisions: snapshotDecisions, liveEntries: 0, purgeLagSeconds: 0, ready: false, durationBucketsMs: {}, purgeRuns: 0 };
       }
     },
   };
