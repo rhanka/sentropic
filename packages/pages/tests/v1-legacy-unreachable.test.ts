@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { test } from 'node:test';
@@ -28,8 +29,28 @@ function fakeReq(method: string, path: string, body?: string, sameOrigin = true)
   return { req, target: path, path: path.split('?', 1)[0], origin: site };
 }
 
+test('app.ts keeps legacy construction behind the if (artifacts) guard', () => {
+  const source = readFileSync(new URL('../server/app.ts', import.meta.url), 'utf8');
+  // Exact guard in adapters(): `if (artifacts) {` returns the v1 site/raw
+  // routes; legacy S3 clients, page store/access and the v0 comments
+  // authority below it are constructed only when openPagesArtifacts is null.
+  const guard = source.indexOf('      if (artifacts) {');
+  assert.ok(guard >= 0, 'exact guard line missing from app.ts');
+  const v1Route = source.indexOf('v1: { artifacts:');
+  assert.ok(v1Route > guard, 'v1 route must be built inside the guard');
+  for (const legacyConstruction of ['createS3ClientsFromEnv', 'createPageStore', 'createPageAccess', 'createV0CommentsAuthority']) {
+    assert.ok(source.indexOf(legacyConstruction, guard) > v1Route, `${legacyConstruction} must sit behind the guard`);
+  }
+});
+
 test('v1 site dispatch serves artifact routes and v1 ports instead of legacy handlers', async () => {
-  const calls = { gate: 0, grant: 0, revoke: 0, favicon: 0, shareList: 0, modList: 0 };
+  const calls = { gate: 0, grant: 0, revoke: 0, favicon: 0, shareList: 0, shareChange: 0, lookup: 0, modList: 0, withdraw: 0, issue: 0 };
+  const legacyCalls: string[] = [];
+  let commentsCalls = 0;
+  const trip = (name: string) => async () => {
+    legacyCalls.push(name);
+    throw new Error(`legacy ${name} reached in v1 mode`);
+  };
   const invoked: string[] = [];
   const logs: string[] = [];
   let current: SiteActor | null = actor;
@@ -47,7 +68,7 @@ test('v1 site dispatch serves artifact routes and v1 ports instead of legacy han
     },
     zip: { read: async () => { throw new Error('not probed'); } },
     ready: async () => undefined,
-    comments: { enabled: false, route: async () => { throw new Error('not probed'); }, close: async () => undefined },
+    comments: { enabled: false, route: async () => { commentsCalls++; throw new Error('comments route reached in v1 mode'); }, close: async () => undefined },
     log: (message: string) => logs.push(message),
     v1: {
       artifacts: {
@@ -59,16 +80,32 @@ test('v1 site dispatch serves artifact routes and v1 ports instead of legacy han
         gate: async () => { calls.gate++; return { artifactId: PAGE, releaseId: RELEASE, channel: 'stable', consentRequired: false }; },
         grant: async () => { calls.grant++; return 'granted'; },
         revoke: async () => { calls.revoke++; return true; },
-        issue: async () => ({ flowId: 'f', ticketId: 't', targetOrigin: RAW_ORIGIN }),
+        issue: async () => { calls.issue++; return { flowId: 'f', ticketId: 't', targetOrigin: RAW_ORIGIN }; },
         favicon: async () => { calls.favicon++; return { bytes: Buffer.from('icon'), type: 'image/png' }; },
         resolve: async () => ({ artifactId: PAGE }),
       },
-      sharing: { lookup: async () => [], list: async () => { calls.shareList++; return []; }, change: async () => undefined },
-      moderation: { list: async () => { calls.modList++; return []; }, listOwned: async () => [], withdraw: async () => undefined },
+      sharing: { lookup: async () => { calls.lookup++; return []; }, list: async () => { calls.shareList++; return []; }, change: async () => { calls.shareChange++; } },
+      moderation: { list: async () => { calls.modList++; return []; }, listOwned: async () => [], withdraw: async () => { calls.withdraw++; } },
       browserUpload: false,
       countUpload: async () => undefined,
       publishUploadedFiles: async () => ({ ok: true }),
       readOnly: false, mcpAuth: null,
+    },
+    // Dual injection (review fix 5): failing legacy adapters ride along with
+    // v1; any legacy call in v1 mode records + throws and fails below.
+    legacy: {
+      readOnly: false,
+      grantConsent: trip('grantConsent'), hasRelease: trip('hasRelease'),
+      pageWrites: { runSerialized: trip('pageWrites.runSerialized') },
+      uploadAttemptsPerHour: 20, lookupAttemptsPerHour: 30,
+      pages: { getPage: trip('pages.getPage'), publishPage: trip('pages.publishPage'),
+        listPages: trip('pages.listPages'), listAllPages: trip('pages.listAllPages'), deletePage: trip('pages.deletePage') },
+      reader: { getFile: trip('reader.getFile') },
+      tickets: { mint: trip('tickets.mint') },
+      hasConsent: trip('hasConsent'),
+      access: { recordSignIn: trip('access.recordSignIn'), readerGrant: trip('access.readerGrant'),
+        hasReaderGrant: trip('access.hasReaderGrant'), lookupPeople: trip('access.lookupPeople'),
+        listAccess: trip('access.listAccess'), setAccess: trip('access.setAccess') },
     },
   } as unknown as Parameters<typeof createSiteRouter>[0];
   const router = createSiteRouter(options);
@@ -92,9 +129,24 @@ test('v1 site dispatch serves artifact routes and v1 ports instead of legacy han
   current = { ...actor, admin: true };
   const adminPages = await router(fakeReq('GET', '/admin/pages'));
   assert.deepEqual([adminPages.status, calls.modList], [200, 1]);
+  const setAccess = await router(fakeReq('POST', '/api/artifacts_set_access',
+    JSON.stringify({ pageId: PAGE, email: 'x@example.test', role: 'viewer' })));
+  assert.deepEqual([setAccess.status, calls.shareChange], [204, 1]);
+  const lookup = await router(fakeReq('GET', `/api/artifacts_lookup_people?pageId=${PAGE}&q=x`));
+  assert.deepEqual([lookup.status, calls.lookup], [200, 1]);
+  const withdraw = await router(fakeReq('POST', '/admin/pages/delete', JSON.stringify({ artifactId: PAGE })));
+  assert.deepEqual([withdraw.status, calls.withdraw], [204, 1]);
+  const activation = await router(fakeReq('POST', '/reader-activation', JSON.stringify({
+    artifactId: PAGE, releaseId: RELEASE, targetOrigin: RAW_ORIGIN, channel: 'stable', nonce: 'a'.repeat(43),
+  })));
+  assert.deepEqual([activation.status, calls.issue], [200, 1]);
+  const comments = await router(fakeReq('POST', `/api/comments/${PAGE}/threads`, '{}'));
+  assert.equal(comments.status, 404);
   current = null;
   const refused = await router(fakeReq('POST', '/reader-activation', '{}', false));
   assert.equal(refused.status, 403);
+  assert.deepEqual(legacyCalls, [], 'no legacy adapter may run in v1 mode');
+  assert.equal(commentsCalls, 0, 'comments route must not run in v1 mode');
   assert.ok(logs.some((line) => line.includes('"mode":"v1"')), logs.join('\n'));
 });
 
