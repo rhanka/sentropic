@@ -26,6 +26,7 @@ import { requireAuth } from '../../src/middleware/auth';
 import { createCmMagicLink, sha256Hex } from '../../src/services/identity/cm-proofs';
 import { revokeSession, validateSession } from '../../src/services/session-manager';
 import {
+  MEMORY_FENCE_PATHS,
   MEMORY_PATHS,
   createMemoryNamespaceModule,
   productMemoryModule,
@@ -246,8 +247,12 @@ it('keeps both mounts symmetric and confines the root plugin blast radius', asyn
   );
   expect(registration?.module).toBe(productMemoryModule);
   // Registry equality stays as the drift alarm beside the mounted-table
-  // coverage above (D2).
-  expect(registration?.authPaths).toEqual(MEMORY_PATHS);
+  // coverage above (D2). The fence registry includes the `/v1/*` fence
+  // path itself: main's mounted-namespace completeness contract registers
+  // every router path, fence wildcards included (cf. the resources
+  // artifacts fence entry), so authPaths is MEMORY_FENCE_PATHS, while
+  // MEMORY_PATHS above stays the composition sub-route coverage list.
+  expect(registration?.authPaths).toEqual(MEMORY_FENCE_PATHS);
 
   // D3: the two mounts share handler identity on the fence — the same
   // requireAuth reference guards /api/v1/memory/v1/* and /memory/v1/*, so
