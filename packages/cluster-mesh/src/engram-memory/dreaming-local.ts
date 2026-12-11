@@ -333,37 +333,126 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const found = await bound.readRecord(recordKey(kind, id));
     return found ? decodeValue(found.bytes) : null;
   };
-  const listRecallBoosts: DreamingLocalStore['listRecallBoosts'] = async (ids) => {
-    if (!Array.isArray(ids) || ids.length > 2000 || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
-      throw new StorageInvalidCommandError('dreaming listRecallBoosts requires bounded string ids');
+  const listRecords = async (kind: DreamingRecordKindV1, ids: readonly string[]): Promise<readonly Record<string, unknown>[]> => {
+    if (!Array.isArray(ids) || ids.length > MEMORY_STORAGE_LIMITS.maxRecords) {
+      throw new StorageInvalidCommandError(`dreaming list requires at most ${MEMORY_STORAGE_LIMITS.maxRecords} ids`);
     }
     const rows: Record<string, unknown>[] = [];
     for (const id of ids) {
-      const found = await bound.readRecord(recordKey('dreaming-recall-boost', id));
+      const found = await bound.readRecord(recordKey(kind, id));
       if (found) rows.push(decodeValue(found.bytes));
     }
     return rows;
   };
+  const listRecallBoosts: DreamingLocalStore['listRecallBoosts'] = async (ids) => listRecords('dreaming-recall-boost', ids);
   const findRefusalExtinction: DreamingLocalStore['findRefusalExtinction'] = async (digest) => {
     if (!DIGEST_RE.test(digest)) throw new StorageInvalidCommandError('extinction marker digest must be a sha256 digest');
     return readDreamingRecord('dreaming-refusal-extinction', digest);
   };
   const recordRefusalExtinction: DreamingLocalStore['recordRefusalExtinction'] = async (input) => {
     const digest = dreamingExtinctionMarkerDigest(input);
-    await putDreamingRecord('dreaming-refusal-extinction', digest, { extinctionMarkerDigest: digest,
-      targetDomain: input.targetDomain, canonicalSubjectKey: input.canonicalSubjectKey,
-      sortedCitationDigests: [...input.sortedCitationDigests].sort(), trackTemplateVersion: input.trackTemplateVersion });
+    await bound.transact({}, async (tx) => {
+      const record = await recordWriteIn(tx, 'dreaming-refusal-extinction', digest, { extinctionMarkerDigest: digest,
+        targetDomain: input.targetDomain, canonicalSubjectKey: input.canonicalSubjectKey,
+        sortedCitationDigests: [...input.sortedCitationDigests].sort(), trackTemplateVersion: input.trackTemplateVersion });
+      const unit = emptyUnit({ records: [record] });
+      await validateMemoryEffects(unit);
+      await tx.apply(unit);
+    });
     return digest;
   };
+  /**
+   * Extinction guard and proposal write in one transaction: the check is a
+   * guard inside the write's atomic unit, not a read followed by a write, so
+   * a concurrent extinction cannot let the proposal survive.
+   */
   const stageProposal: DreamingLocalStore['stageProposal'] = async (proposal) => {
     const digest = dreamingExtinctionMarkerDigest(proposal);
-    if (await findRefusalExtinction(digest)) {
-      throw new DreamingLocalRefusalError('REFUSED_PROPOSAL_EXTINCT',
-        'proposal matches a terminal Track refusal extinction marker', 409);
-    }
-    await putDreamingRecord('dreaming-proposal', proposal.proposalId, { ...proposal,
-      sortedCitationDigests: [...proposal.sortedCitationDigests].sort() });
+    await bound.transact({}, async (tx) => {
+      const extinct = await tx.readRecord(recordKey('dreaming-refusal-extinction', digest));
+      if (extinct) {
+        throw new DreamingRefusal('REFUSED_PROPOSAL_EXTINCT',
+          'proposal matches a terminal Track refusal extinction marker', 409);
+      }
+      const record = await recordWriteIn(tx, 'dreaming-proposal', proposal.proposalId,
+        { ...proposal, sortedCitationDigests: [...proposal.sortedCitationDigests].sort() });
+      const unit = emptyUnit({ records: [record] });
+      await validateMemoryEffects(unit);
+      await tx.apply(unit);
+    });
   };
+  const receiptKey = (passIdempotencyKey: string): string => recordKey('dreaming-pass-receipt', passIdempotencyKey);
+  const findPassReceipt: DreamingLocalStore['findPassReceipt'] = async (passIdempotencyKey) => {
+    if (typeof passIdempotencyKey !== 'string' || !passIdempotencyKey.startsWith('idem:dream:v1:')) {
+      throw new StorageInvalidCommandError('dreaming pass receipt requires an idem:dream:v1: key');
+    }
+    // The command index is the canonical idempotency surface: a receipt is
+    // only ever reachable through the identity that produced it.
+    const entry = await bound.indexGet(passIdempotencyKey);
+    if (!entry) return null;
+    const found = await bound.readRecord(entry.resultIds[0] ?? '');
+    return found ? decodeValue(found.bytes) as unknown as DreamingPassReceiptV1 : null;
+  };
+  const runPassOnce: DreamingLocalStore['runPass'] = async (input, synthesise) => {
+    const passIdempotencyKey = dreamingPassIdempotencyKey(input);
+    const existing = await findPassReceipt(passIdempotencyKey);
+    if (existing) return { ...existing, synthesised: false };
+    const outcome = await synthesise(input);
+    const { batchDigest } = outcome;
+    if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming pass requires a sha256 batch digest');
+    const outboxSegmentKey = (options.outbox ?? DREAMING_OUTBOX_PORT).segmentKey(input.throughJournalCursor, batchDigest);
+    const receipt: DreamingPassReceiptV1 = { ...input, passIdempotencyKey, batchDigest, outboxSegmentKey,
+      receiptDigest: `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest }))}` };
+    const data = canonicalizeMemoryJcs(receipt);
+    let raced: DreamingPassReceiptV1 | undefined;
+    await bound.transact({}, async (tx) => {
+      // Re-check the command index inside the write transaction: a pass
+      // that committed while this synthesis was in flight wins, and this
+      // call returns its receipt instead of writing a duplicate.
+      const prior = await tx.findIdempotency({ key: passIdempotencyKey });
+      if (prior) {
+        const priorRecord = await tx.readRecord(prior.resultIds[0] ?? receiptKey(passIdempotencyKey));
+        if (priorRecord) raced = decodeValue(priorRecord.bytes) as unknown as DreamingPassReceiptV1;
+        return;
+      }
+      const segment = canonicalizeMemoryJcs({ segment_key: outboxSegmentKey, pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest });
+      const unit = emptyUnit({
+        records: [
+          { key: receiptKey(passIdempotencyKey), bytes: { format: 'utf8', data }, contentHash: sha256Hex(data) },
+          { key: outboxSegmentKey, bytes: { format: 'utf8', data: segment }, contentHash: sha256Hex(segment) },
+        ],
+        indexWrites: [{ key: passIdempotencyKey, digest: batchDigest, resultIds: [receiptKey(passIdempotencyKey)], resultHash: receipt.receiptDigest }],
+      });
+      await validateMemoryEffects(unit);
+      await tx.apply(unit);
+    });
+    if (raced) return { ...raced, synthesised: false };
+    return { ...receipt, synthesised: true };
+  };
+  // Overlapping wakeups in this process (drumbeatTick + SessionStart) queue
+  // per pass identity, so the second caller observes the first caller's
+  // receipt instead of synthesising again. The in-transaction re-check
+  // above covers a receipt committed by another binder meanwhile.
+  const passChains = new Map<string, Promise<DreamingPassOutcomeV1>>();
+  const runPass: DreamingLocalStore['runPass'] = async (input, synthesise) => {
+    const key = dreamingPassIdempotencyKey(input);
+    const previous: Promise<DreamingPassOutcomeV1 | undefined> = passChains.get(key) ?? Promise.resolve(undefined);
+    const current: Promise<DreamingPassOutcomeV1> = previous.then(
+      () => runPassOnce(input, synthesise),
+      () => runPassOnce(input, synthesise),
+    );
+    passChains.set(key, current);
+    const cleanup = (): void => { if (passChains.get(key) === current) passChains.delete(key); };
+    void current.then(cleanup, cleanup);
+    return current;
+  };
+  const readWatermarkRow: DreamingQueryReader['readWatermarkRow'] = async (input) =>
+    (await readWatermark(scope, input.triggerKind)) as unknown as Record<string, unknown> | null;
+  const readShadowGateStateRow: DreamingQueryReader['readShadowGateStateRow'] = async (input) =>
+    (await readShadowGateState(scope, input.lineage, input.targetDomain, input.cohortKey)) as unknown as Record<string, unknown> | null;
+  const listDreamingRecordRows: DreamingQueryReader['listDreamingRecordRows'] = async (kind, ids) => listRecords(kind, ids);
+  const findRefusalExtinctionRow: DreamingQueryReader['findRefusalExtinctionRow'] = async (digest) => findRefusalExtinction(digest);
   return Object.freeze({ scope, readWatermark, advanceWatermark, readShadowGateState, writeShadowGateState,
-    putDreamingRecord, readDreamingRecord, listRecallBoosts, recordRefusalExtinction, findRefusalExtinction, stageProposal });
+    putDreamingRecord, readDreamingRecord, listRecallBoosts, recordRefusalExtinction, findRefusalExtinction, stageProposal,
+    findPassReceipt, runPass, readWatermarkRow, readShadowGateStateRow, listDreamingRecordRows, findRefusalExtinctionRow });
 };
