@@ -2151,13 +2151,15 @@ test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages 
 # Database suites (review fix 6): disposable compose Postgres for ENV, reached
 # over the compose network. Runs as container root so the mounted docker
 # socket is usable by the db-runner fixture (migration-ledger); the container
-# writes only its /tmp scratch copy. The stack stays up after the run.
+# writes only its /tmp scratch copy. The stack stays up after the run. Test
+# files run serially: parallel files exhaust the single Postgres connection
+# budget (observed connection timeouts and comments_unavailable 503s).
 .PHONY: test-pages-db
 test-pages-db: ## Run @sentropic/pages suites against disposable compose Postgres (DB suites run instead of skipping)
 	@$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml up -d --wait postgres
 	@set -eu; net="$$(docker network ls --format "{{.Name}}" | grep -E "^$(COMPOSE_PROJECT_NAME)[_-]default$$" | head -1)"; [ -n "$$net" ] || { echo "ERROR: compose network not found" >&2; exit 1; }; \
 	db_user="$(POSTGRES_USER)"; db_pass="$(POSTGRES_PASSWORD)"; db_name="$(POSTGRES_DB)"; [ -n "$$db_user" ] || db_user=app; [ -n "$$db_pass" ] || db_pass=app; [ -n "$$db_name" ] || db_name=app; \
-	docker run --rm -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache --network "$$net" -e DATABASE_URL="postgres://$$db_user:$$db_pass@postgres:5432/$$db_name" -e ENV="$(ENV)" $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; apk add --no-cache docker-cli >/dev/null; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else npm test; fi'
+	docker run --rm -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache --network "$$net" -e DATABASE_URL="postgres://$$db_user:$$db_pass@postgres:5432/$$db_name" -e ENV="$(ENV)" $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; apk add --no-cache docker-cli >/dev/null; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/*.test.ts; fi'
 	@echo "test-pages-db leaves the postgres stack up; tear down with: make down-volumes ENV=$(ENV)"
 
 .PHONY: pack-artifacts
