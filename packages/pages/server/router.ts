@@ -126,7 +126,7 @@ export function errorFor(cause: unknown): Response {
   return errorResponse(500, 'internal_error');
 }
 
-type Route = { req: IncomingMessage; origin: string; target: string; path: string };
+type Route = { req: IncomingMessage; origin: string; target: string; path: string; signal?: AbortSignal };
 
 const sameOrigin = ({ req, origin }: Route) =>
   req.headers.origin === origin && req.headers['sec-fetch-site'] === 'same-origin';
