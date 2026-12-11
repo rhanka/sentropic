@@ -50,6 +50,7 @@ export interface CeremonyOpenOutcome {
   readonly pollNonce: string;
   readonly expiresAt: string;
   readonly fingerprint: string;
+  readonly approvalUrl?: string;
 }
 
 export interface RefreshChallengeRequest {
@@ -198,3 +199,22 @@ export const ENROLMENT_WIRE_ROUTES = {
   revoke: '/enrolment/v1/revoke',
   bootstrapFirstLogin: '/enrolment/v1/bootstrap/first-login',
 } as const;
+
+/** Default same-origin browser approval page path (owner opens this URL). */
+export const ENROLMENT_APPROVAL_PAGE_PATH = '/enrolment/approve';
+
+/** Approval URL template; only ceremonyRef is carried, never a secret. */
+export const ENROLMENT_APPROVAL_URL_TEMPLATE = '/enrolment/approve?ceremonyRef={ceremonyRef}';
+
+/**
+ * Builds the owner browser approval URL from the configured site origin.
+ * The ceremony code is typed on the page, never placed in the URL.
+ */
+export function buildEnrolmentApprovalUrl(
+  publicOrigin: string,
+  ceremonyRef: string,
+  pagePath: string = ENROLMENT_APPROVAL_PAGE_PATH,
+): string {
+  const origin = publicOrigin.endsWith('/') ? publicOrigin.slice(0, -1) : publicOrigin;
+  return `${origin}${pagePath}?ceremonyRef=${encodeURIComponent(ceremonyRef)}`;
+}
