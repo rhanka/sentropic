@@ -78,7 +78,7 @@ export function pageDisplayTitle(title: string, importedTitle?: string | null) {
 
 export type PagesReaderOptions = PagesSharingOptions & {
   content: Pick<ContentHandlerDeps, 'acls' | 'publication' | 'lifecycle' | 'versions' | 'references' | 'allowLegacyReads'> & {
-    blobs: Pick<ContentHandlerDeps['blobs'], 'getBlob' | 'getBlobRange'>;
+    blobs: Pick<ContentHandlerDeps['blobs'], 'getBlob' | 'getBlobRange' | 'openBlobBody'>;
   };
   profileDigest: string;
 };
@@ -205,6 +205,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
   const raw = createContentHandler({ ...content, baseDomain, grants, tickets, isApprovedAccount: approved, blobs: {
     getBlob: content.blobs.getBlob.bind(content.blobs),
     getBlobRange: content.blobs.getBlobRange?.bind(content.blobs),
+    openBlobBody: content.blobs.openBlobBody?.bind(content.blobs),
     putBlob: denyBlobWrite,
     deleteBlob: denyBlobWrite,
     listKeys: denyBlobWrite,
