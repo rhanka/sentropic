@@ -10,7 +10,7 @@ import {
   type ReplaySqlSession,
   type VerifiedReplayProof,
 } from '../../src/replay-guard/index.js';
-import { makeReplayEnv } from './pg-fixture.js';
+import { makeReplayEnv, type ReplayReplica } from './pg-fixture.js';
 
 const makeProcessLocalGuard = (): ReplayGuard => {
   const seen = new Set<string>();
@@ -42,27 +42,45 @@ describe('RG4 replay-guard conformance helper', () => {
     const env = await makeReplayEnv();
     const primary = await env.replica();
     const replica = await env.replica();
-    const reconstructed = await env.replica();
+    let reconstructed: ReplayReplica | undefined;
     let primaryClosed = false;
+    let factoryCalled = false;
     try {
-      await expect(
-        runReplayGuardConformance({
-          guard: primary.guard,
-          replicaGuard: replica.guard,
-          reconstructedGuard: reconstructed.guard,
-          signedProof: env.signedProof,
-          closePrimaryPool: async () => {
-            primaryClosed = true;
-            await primary.close();
-          },
-        }),
-      ).resolves.toBeUndefined();
+      const target = {
+        guard: primary.guard,
+        replicaGuard: replica.guard,
+        reconstructGuard: async () => {
+          expect(primaryClosed).toBe(true);
+          factoryCalled = true;
+          reconstructed = await env.replica();
+          return reconstructed.guard;
+        },
+        signedProof: env.signedProof,
+        closePrimaryPool: async () => {
+          await primary.close();
+          primaryClosed = true;
+        },
+      };
+      await expect(runReplayGuardConformance(target)).resolves.toBeUndefined();
+      expect(factoryCalled).toBe(true);
     } finally {
       if (!primaryClosed) await primary.close().catch(() => undefined);
       await replica.close().catch(() => undefined);
-      await reconstructed.close().catch(() => undefined);
+      await reconstructed?.close().catch(() => undefined);
       await env.teardown();
     }
+  });
+
+  it.each([1, 2.5, 65, Infinity, NaN])('rejects a concurrency value of %s before running qualification', async (concurrentAttempts) => {
+    const target = {
+      guard: makeProcessLocalGuard(),
+      replicaGuard: makeProcessLocalGuard(),
+      reconstructGuard: async () => makeProcessLocalGuard(),
+      signedProof: () => { throw new Error('qualification started'); },
+      closePrimaryPool: async () => undefined,
+      concurrentAttempts,
+    };
+    await expect(runReplayGuardConformance(target)).rejects.toThrow(/concurrentAttempts/);
   });
 
   it('rejects a process-local guard that cannot survive cross-replica checks', async () => {
@@ -80,7 +98,7 @@ describe('RG4 replay-guard conformance helper', () => {
       runReplayGuardConformance({
         guard: makeProcessLocalGuard(),
         replicaGuard: makeProcessLocalGuard(),
-        reconstructedGuard: makeProcessLocalGuard(),
+        reconstructGuard: async () => makeProcessLocalGuard(),
         signedProof,
         closePrimaryPool: async () => undefined,
       }),
@@ -113,7 +131,7 @@ describe('RG4 replay-guard conformance helper', () => {
       runReplayGuardConformance({
         guard: makeDuplicateAcceptingGuard(),
         replicaGuard: makeDuplicateAcceptingGuard(),
-        reconstructedGuard: makeDuplicateAcceptingGuard(),
+        reconstructGuard: async () => makeDuplicateAcceptingGuard(),
         signedProof,
         closePrimaryPool: async () => undefined,
       }),
