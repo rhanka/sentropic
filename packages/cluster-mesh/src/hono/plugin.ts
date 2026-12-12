@@ -1,3 +1,5 @@
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
 import type {
   ClusterMeshNamespace,
   ClusterMeshNamespaceModule,
@@ -8,10 +10,18 @@ import { Hono } from 'hono';
 import type { ClusterMeshRuntime } from '../runtime/generation.js';
 import { createNamespaceRegistry } from '../runtime/namespace-registry.js';
 
+/** The Node upgrade triple a mesh host hands to a namespace upgrade surface. */
+export interface ClusterMeshUpgradeSocket {
+  readonly request: IncomingMessage;
+  readonly socket: Duplex;
+  readonly head: Buffer;
+}
+
 export type ClusterMeshHonoNamespaceModule = ClusterMeshNamespaceModule<
   Hono,
   VerifiedInvocationContextPort,
-  InvocationReceiptPort
+  InvocationReceiptPort,
+  ClusterMeshUpgradeSocket
 >;
 
 export interface ClusterMeshPluginOptions {
