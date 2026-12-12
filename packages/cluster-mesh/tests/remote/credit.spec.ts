@@ -201,8 +201,8 @@ const createTrunkCreditLane = (
   ...options,
 } as TrunkCreditLaneOptions);
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
-import { createTrunkLinkOwner } from '../../src/trunk/link.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
+import { createTrunkTestLink } from './link-testkit.js';
 import { activateTrunkLink } from './link-testkit.js';
 
 const creditRow = (sid: string): TrunkCatalogueSourceRow => ({
@@ -581,7 +581,7 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
   // bookkeeping and fails closed through its stale capability, while the
   // owner installs the next generation once for every new lane.
   it('moves every lane of a link through one generation transition', () => {
-    const link = createTrunkLinkOwner({
+    const link = createTrunkTestLink({
       attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-1' },
       authorizedNodes: ['node-1', 'node-2'],
       role: 'node',
@@ -590,6 +590,13 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     // handshake has already consumed the first two node→app slots.
     activateTrunkLink(link);
     const wired = { hopId: 'trunk-1', direction: 'node-to-app' as const, attachmentKey: 'test-attachment', link };
+    const terminal = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const bound = link.bindTerminal(terminal, { attachment: link.attachment(), sid: 'sess-1', nodeId: 'node-2' });
+    if (!bound.ok) throw new Error(`expected allocation: ${bound.code}`);
+    expect(link.openTerminal(terminal, bound.handle, {
+      generation: 1, incarnation: 1, status: 'open', latestSeq: 0,
+      gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+    })).toMatchObject({ ok: true, record: { t: 'term.opened', s: 2 } });
     const catalogueLane = createTrunkCreditLaneRaw({ ...wired, ch: 1 });
     const terminalLane = createTrunkCreditLaneRaw({ ...wired, ch: 2 });
     const delta = (sid: string) => ({
@@ -601,9 +608,9 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     };
     catalogueLane.push('node-1', delta('a-00'));
     terminalLane.push('node-2', termOut);
-    expect(catalogueLane.pull()?.s).toBe(2);
+    expect(catalogueLane.pull()?.s).toBe(3);
     // §7.1: one `s` space per direction, shared across channels.
-    expect(terminalLane.pull()?.s).toBe(3);
+    expect(terminalLane.pull()).toMatchObject({ s: 4, catSeq: 1, cumulativeBytes: 1 });
     catalogueLane.push('node-1', delta('a-01'));
     // A lane never moves the link generation on its own, and the wired
     // surface refuses to mix a link with hand-wired shared state.
