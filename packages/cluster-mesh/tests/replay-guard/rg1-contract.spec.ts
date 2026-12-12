@@ -227,4 +227,27 @@ describe('RG1 replay-guard contract', () => {
       await pool.end();
     }
   });
+
+  it.each(['deferrable', 'unlogged'] as const)('refuses a %s replay ledger', async (mode) => {
+    const env = await makeReplayEnv();
+    const table = `"${env.schema}".cm_replay_ledger`;
+    try {
+      if (mode === 'deferrable') {
+        await env.pool.query(`ALTER TABLE ${table} DROP CONSTRAINT cm_replay_ledger_pkey,
+          ADD PRIMARY KEY (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest) DEFERRABLE`);
+      } else {
+        await env.pool.query(`ALTER TABLE ${table} SET UNLOGGED`);
+      }
+      await expect(env.guard.assertReady()).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      expect((await env.guard.snapshot()).ready).toBe(false);
+    } finally {
+      if (mode === 'deferrable') {
+        await env.pool.query(`ALTER TABLE ${table} DROP CONSTRAINT cm_replay_ledger_pkey,
+          ADD PRIMARY KEY (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest)`);
+      } else {
+        await env.pool.query(`ALTER TABLE ${table} SET LOGGED`);
+      }
+      await env.teardown();
+    }
+  });
 });
