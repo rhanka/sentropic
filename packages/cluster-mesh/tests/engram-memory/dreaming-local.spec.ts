@@ -1187,6 +1187,60 @@ describe('dreaming local store on SqliteKernel', () => {
     }
   });
 
+  it('refuses a receipt whose outbox segment is missing or inconsistent', async () => {
+    // R4-M5: a receipt that is internally honest (derives its key and digest,
+    // agrees with its index) is still not a settled pass unless the durable
+    // segment it cites exists, is the closed canonical envelope, matches the
+    // receipt tuple, and carries a payload deriving the batch digest.
+    const key = dreamingPassIdempotencyKey(passTuple);
+    const recordKey = JSON.stringify(['dreaming-pass-receipt-v1', key]);
+    const segmentKey = dreamingOutboxSegmentKey('7', SYNTH_DIGEST);
+    const honestDigest = sha256(canonicalizeMemoryJcs({ pass_idempotency_key: key,
+      batch_digest: SYNTH_DIGEST }));
+    const receipt = { ...passTuple, passIdempotencyKey: key, batchDigest: SYNTH_DIGEST,
+      outboxSegmentKey: segmentKey, receiptDigest: honestDigest };
+    const segmentFor = (batch: unknown, pretty = false): { key: string;
+      bytes: { format: string; data: string }; contentHash: string } => {
+      const decoded = { segment_key: segmentKey, through_cursor: '7', batch_digest: SYNTH_DIGEST, batch };
+      const data = pretty ? JSON.stringify(decoded, null, 2) : canonicalizeMemoryJcs(decoded);
+      return { key: segmentKey, bytes: { format: 'utf8', data },
+        contentHash: sha256(data).slice('sha256:'.length) };
+    };
+    const rounds: readonly { name: string; segment: ReturnType<typeof segmentFor> | null }[] = [
+      { name: 'missing segment', segment: null },
+      { name: 'payload does not derive the batch digest', segment: segmentFor({ tampered: 'batch' }) },
+      { name: 'envelope bytes are not canonical', segment: segmentFor(
+        JSON.parse(SYNTH_BATCH_BYTES) as unknown, true) },
+    ];
+    for (const [index, round] of rounds.entries()) {
+      const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+      const kernel = openKernel(dir);
+      try {
+        const canonical = canonicalizeMemoryJcs(receipt);
+        const runtime = kernel.bindNew(grant({ token: `token-seg-${index}` })) as unknown as {
+          transact<T>(options: Record<string, unknown>, operation: (tx: {
+            apply(unit: AtomicUnit): Promise<void> }) => Promise<T>): Promise<{ value: T }> };
+        await runtime.transact({}, async (tx) => {
+          await tx.apply({ guards: [], records: [
+            { key: recordKey, bytes: { format: 'utf8', data: canonical },
+              contentHash: sha256(canonical).slice('sha256:'.length) },
+            ...(round.segment ? [round.segment] : []),
+          ], appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [],
+          indexWrites: [{ key, digest: SYNTH_DIGEST, resultIds: [recordKey], resultHash: honestDigest }] });
+        });
+        const store = createDreamingLocalStore({ kernel, grant: grant({ token: `token-seg-reader-${index}` }),
+          llm: llmDouble(true) });
+        await expect(store.findPassReceipt(key), round.name).rejects
+          .toMatchObject({ name: 'StorageUnavailableError' });
+        let calls = 0;
+        await expect(store.runPass(passTuple, admission, adapterDouble(
+          async () => { calls += 1; return { batchDigest: DIGEST }; })), round.name)
+          .rejects.toMatchObject({ name: 'StorageUnavailableError' });
+        expect(calls, round.name).toBe(0);
+      } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+
   it('answers a multi-record list from one transaction snapshot', async () => {
     const calls: { keys: readonly string[]; limits: Record<string, unknown> }[] = [];
     const row = (key: string): Record<string, unknown> => ({ key, contentHash: DIGEST,
