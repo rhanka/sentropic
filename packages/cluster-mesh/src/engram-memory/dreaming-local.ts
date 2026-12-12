@@ -773,7 +773,9 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (receipt.receiptDigest !== derivedDigest) {
       throw new StorageUnavailableError('dreaming pass receipt digest does not derive from its identity');
     }
-    if (receipt.outboxSegmentKey !== outbox.segmentKey(receipt.throughJournalCursor, receipt.batchDigest)) {
+    // R4-M5: the reference is derived through the frozen canonical key
+    // function, never through the (adapter-supplied) outbox port.
+    if (receipt.outboxSegmentKey !== dreamingOutboxSegmentKey(receipt.throughJournalCursor, receipt.batchDigest)) {
       throw new StorageUnavailableError('dreaming pass receipt outbox reference does not derive from its tuple');
     }
     if (canonicalizeMemoryJcs(receipt) !== bytes.data) {
@@ -789,12 +791,69 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     }
     return receipt;
   };
+  /**
+   * R4-M5/M1: retrieval independently establishes outbox integrity. The
+   * segment the receipt cites must exist, carry its own content hash, be
+   * the closed canonical envelope byte for byte, match the receipt's cursor
+   * and batch digest, and carry a payload whose sha256 is that digest —
+   * the same relationship settlePass verified before publishing. A receipt
+   * beside a missing or inconsistent segment is a storage-integrity
+   * failure, never a settled pass.
+   */
+  const assertReceiptSegment = async (
+    readRecord: (key: string) => Promise<{ readonly bytes: { readonly format: string; readonly data: string };
+      readonly contentHash: string } | null>,
+    receipt: DreamingPassReceiptV1): Promise<void> => {
+    const fail = (message: string): never => { throw new StorageUnavailableError(message); };
+    const segment = await readRecord(receipt.outboxSegmentKey);
+    if (!segment) fail('dreaming pass receipt references a missing outbox segment');
+    if (segment.bytes.format !== 'utf8' || typeof segment.bytes.data !== 'string'
+      || segment.contentHash !== sha256Hex(segment.bytes.data)) {
+      fail('dreaming pass receipt outbox segment does not carry its own content hash');
+    }
+    let decoded: Record<string, unknown>;
+    try {
+      decoded = decodeValue(segment.bytes);
+    } catch {
+      return fail('dreaming pass receipt outbox segment does not carry JSON bytes');
+    }
+    const fields = Object.keys(decoded).sort();
+    if (fields.length !== 4 || fields[0] !== 'batch' || fields[1] !== 'batch_digest'
+      || fields[2] !== 'segment_key' || fields[3] !== 'through_cursor') {
+      fail('dreaming pass receipt outbox segment is not the closed canonical segment envelope');
+    }
+    let canonicalEnvelope: string;
+    try {
+      canonicalEnvelope = canonicalizeMemoryJcs(decoded);
+    } catch {
+      return fail('dreaming pass receipt outbox segment is not the closed canonical segment envelope');
+    }
+    if (canonicalEnvelope !== segment.bytes.data) {
+      fail('dreaming pass receipt outbox segment is not byte-identical to the closed canonical segment envelope');
+    }
+    if (decoded['segment_key'] !== receipt.outboxSegmentKey
+      || decoded['through_cursor'] !== receipt.throughJournalCursor
+      || decoded['batch_digest'] !== receipt.batchDigest) {
+      fail('dreaming pass receipt outbox segment does not match its receipt');
+    }
+    let published: string;
+    try {
+      published = canonicalizeMemoryJcs(decoded['batch']);
+    } catch {
+      return fail('dreaming pass receipt outbox segment does not carry the published batch');
+    }
+    if (`sha256:${sha256Hex(published)}` !== receipt.batchDigest) {
+      fail('dreaming pass receipt outbox segment payload does not derive the batch digest');
+    }
+  };
   const readReceiptIn = async (tx: KernelTransaction, passIdempotencyKey: string): Promise<DreamingPassReceiptV1 | null> => {
     const entry = await tx.findIdempotency({ key: passIdempotencyKey });
     if (!entry) return null;
     const found = await tx.readRecord(indexedReceiptKey(entry));
     if (!found) throw new StorageUnavailableError('dreaming pass receipt index references a missing receipt');
-    return assertReceipt(passIdempotencyKey, found.bytes, entry);
+    const receipt = assertReceipt(passIdempotencyKey, found.bytes, entry);
+    await assertReceiptSegment((key) => tx.readRecord(key), receipt);
+    return receipt;
   };
   type DreamingReservationV1 =
     | { readonly kind: 'none' }
@@ -824,7 +883,9 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (!entry) return null;
     const found = await bound.readRecord(indexedReceiptKey(entry));
     if (!found) throw new StorageUnavailableError('dreaming pass receipt index references a missing receipt');
-    return assertReceipt(key, found.bytes, entry);
+    const receipt = assertReceipt(key, found.bytes, entry);
+    await assertReceiptSegment((recordKey) => bound.readRecord(recordKey), receipt);
+    return receipt;
   };
   /**
    * R4-B2/B1: one immutable adapter binding, captured synchronously at entry.
@@ -960,7 +1021,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     batch: DreamingOutboxBatchV1): Promise<DreamingSettleOutcomeV1> => {
     const batchDigest = batch.batchDigest;
     const receipt: DreamingPassReceiptV1 = { ...tuple, passIdempotencyKey, batchDigest,
-      outboxSegmentKey: outbox.segmentKey(tuple.throughJournalCursor, batchDigest),
+      outboxSegmentKey: dreamingOutboxSegmentKey(tuple.throughJournalCursor, batchDigest),
       receiptDigest: `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest }))}` };
     return transactWithRetry(async (tx) => {
       const prior = await readReceiptIn(tx, passIdempotencyKey);
