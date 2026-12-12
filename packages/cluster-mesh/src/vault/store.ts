@@ -322,8 +322,12 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
       const kek = deriveVaultKek(input.vmk, salt);
       const opened = openVaultBytes(kek, verifier, vaultKekCheckAad(document.vaultId, document.hostGeneration));
       // One uniform outcome: a wrong key, an edited identity and an edited
-      // verifier are indistinguishable here, and the store stays locked.
-      if (opened === undefined || Buffer.from(opened).toString('utf8') !== VAULT_KEK_CHECK_PLAINTEXT) {
+      // verifier are indistinguishable here, and the store stays locked. The
+      // released verifier bytes are temporary and are always cleared.
+      const released = opened !== undefined &&
+        Buffer.from(opened).toString('utf8') === VAULT_KEK_CHECK_PLAINTEXT;
+      opened?.fill(0);
+      if (!released) {
         kek.fill(0);
         return { ok: false, code: 'UNLOCK_REFUSED', reason: 'vault master key does not release this container' };
       }
@@ -357,75 +361,81 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
           ? { ok: false, code: 'SECRET_VALUE_TOO_LARGE', reason: 'individual secret value exceeds the 16 KiB ceiling' }
           : { ok: false, code: 'RECORD_INVALID', reason: padded.reason };
       }
-      const kek = state.kek;
-      const wallet = document.wallets.find((stored) => stored.walletId === walletId);
-      const wrapped = wallet === undefined
-        ? undefined
-        : decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES);
-      const freshWek = wallet === undefined ? new Uint8Array(randomBytes(VAULT_KEY_BYTES)) : undefined;
-      const wek = requireVaultKeyWidth(freshWek ?? (wrapped === undefined
-        ? undefined
-        : openVaultBytes(kek, wrapped, vaultWalletWekAad(document.vaultId, walletId))));
-      if (wek === undefined) {
-        return wallet === undefined
-          ? { ok: false, code: 'STORE_UNAVAILABLE', reason: 'wallet key envelope is unusable' }
-          : { ok: false, code: 'DECRYPT_FAILED', reason: 'wallet key envelope does not open' };
-      }
       try {
-        const dek = new Uint8Array(randomBytes(VAULT_KEY_BYTES));
+        const kek = state.kek;
+        const wallet = document.wallets.find((stored) => stored.walletId === walletId);
+        const wrapped = wallet === undefined
+          ? undefined
+          : decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES);
+        const freshWek = wallet === undefined ? new Uint8Array(randomBytes(VAULT_KEY_BYTES)) : undefined;
+        const wek = requireVaultKeyWidth(freshWek ?? (wrapped === undefined
+          ? undefined
+          : openVaultBytes(kek, wrapped, vaultWalletWekAad(document.vaultId, walletId))));
+        if (wek === undefined) {
+          return wallet === undefined
+            ? { ok: false, code: 'STORE_UNAVAILABLE', reason: 'wallet key envelope is unusable' }
+            : { ok: false, code: 'DECRYPT_FAILED', reason: 'wallet key envelope does not open' };
+        }
         try {
-          const record = Object.freeze({
-            walletId, secretId, version, bucketBytes: padded.padded.length,
-            wrappedDek: encodeVaultBase64(sealVaultBytes(wek, dek,
-              vaultVersionDekAad(document.vaultId, walletId, secretId, version))),
-            ciphertext: encodeVaultBase64(sealVaultBytes(dek, padded.padded,
-              vaultSecretRecordAad(document.vaultId, walletId, secretId, version))),
-          });
-          // A new wallet is enrolled in the same atomic commit as its version,
-          // so a refused write cannot leave a wallet without a record.
-          const wallets = wallet === undefined
-            ? [...document.wallets, Object.freeze({
-              walletId, wrappedWek: encodeVaultBase64(sealVaultBytes(kek, wek,
-                vaultWalletWekAad(document.vaultId, walletId))),
-            })]
-            : document.wallets;
-          const next: VaultContainerDocument = Object.freeze({
-            ...document, wallets: Object.freeze(wallets),
-            versions: Object.freeze([...document.versions, record]),
-          });
-          const serialized = serializeVaultContainer(next);
-          // Every V1 ceiling is enforced on the prospective state BEFORE the
-          // atomic replace (erratum r4 section 3): a refused write never
-          // touches the file and never mutates the in-memory document.
-          const currentBytes = Buffer.byteLength(text, 'utf8');
-          const nextBytes = Buffer.byteLength(serialized, 'utf8');
-          const applied = applyVaultMutationChecked(
-            {
-              wallets: document.wallets.map((stored) => stored.walletId),
-              retainedVersions: document.versions.length,
-              snapshotBytes: currentBytes,
-            },
-            {
-              addWallet: wallet === undefined ? walletId : undefined,
-              addRetainedVersions: 1,
-              addSnapshotBytes: nextBytes - currentBytes,
-              secretValueBytes: value.byteLength,
-            },
-          );
-          if (!applied.ok) return { ok: false, code: applied.code, reason: applied.reason };
+          const dek = new Uint8Array(randomBytes(VAULT_KEY_BYTES));
           try {
-            writeVaultContainerFile(filePath, serialized);
-          } catch {
-            return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be written' };
+            const record = Object.freeze({
+              walletId, secretId, version, bucketBytes: padded.padded.length,
+              wrappedDek: encodeVaultBase64(sealVaultBytes(wek, dek,
+                vaultVersionDekAad(document.vaultId, walletId, secretId, version))),
+              ciphertext: encodeVaultBase64(sealVaultBytes(dek, padded.padded,
+                vaultSecretRecordAad(document.vaultId, walletId, secretId, version))),
+            });
+            // A new wallet is enrolled in the same atomic commit as its version,
+            // so a refused write cannot leave a wallet without a record.
+            const wallets = wallet === undefined
+              ? [...document.wallets, Object.freeze({
+                walletId, wrappedWek: encodeVaultBase64(sealVaultBytes(kek, wek,
+                  vaultWalletWekAad(document.vaultId, walletId))),
+              })]
+              : document.wallets;
+            const next: VaultContainerDocument = Object.freeze({
+              ...document, wallets: Object.freeze(wallets),
+              versions: Object.freeze([...document.versions, record]),
+            });
+            const serialized = serializeVaultContainer(next);
+            // Every V1 ceiling is enforced on the prospective state BEFORE the
+            // atomic replace (erratum r4 section 3): a refused write never
+            // touches the file and never mutates the in-memory document.
+            const currentBytes = Buffer.byteLength(text, 'utf8');
+            const nextBytes = Buffer.byteLength(serialized, 'utf8');
+            const applied = applyVaultMutationChecked(
+              {
+                wallets: document.wallets.map((stored) => stored.walletId),
+                retainedVersions: document.versions.length,
+                snapshotBytes: currentBytes,
+              },
+              {
+                addWallet: wallet === undefined ? walletId : undefined,
+                addRetainedVersions: 1,
+                addSnapshotBytes: nextBytes - currentBytes,
+                secretValueBytes: value.byteLength,
+              },
+            );
+            if (!applied.ok) return { ok: false, code: applied.code, reason: applied.reason };
+            try {
+              writeVaultContainerFile(filePath, serialized);
+            } catch {
+              return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be written' };
+            }
+            document = next;
+            text = serialized;
+            return { ok: true, metadata: vaultContainerMetadata(next, nextBytes) };
+          } finally {
+            dek.fill(0);
           }
-          document = next;
-          text = serialized;
-          return { ok: true, metadata: vaultContainerMetadata(next, nextBytes) };
         } finally {
-          dek.fill(0);
+          wek.fill(0);
         }
       } finally {
-        wek.fill(0);
+        // The padded frame is this call's plaintext: temporary, so it is
+        // cleared on every exit, including a refusal.
+        padded.padded.fill(0);
       }
     },
     unsealSecretVersion: (input: unknown): VaultUnsealResult => {
@@ -466,9 +476,15 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
             ? undefined
             : openVaultBytes(dek, ciphertext, vaultSecretRecordAad(document.vaultId, walletId, secretId, version));
           if (frame === undefined) return { ok: false, code: 'DECRYPT_FAILED', reason: 'sealed value does not open' };
-          const unpadded = unpadVaultPlaintext(frame);
-          if (!unpadded.ok) return { ok: false, code: 'PADDING_INVALID', reason: unpadded.reason };
-          return { ok: true, value: unpadded.payload, bucketBytes: record.bucketBytes };
+          try {
+            const unpadded = unpadVaultPlaintext(frame);
+            if (!unpadded.ok) return { ok: false, code: 'PADDING_INVALID', reason: unpadded.reason };
+            // The payload is a copy of the frame, so clearing the frame below
+            // leaves the value handed out here intact.
+            return { ok: true, value: unpadded.payload, bucketBytes: record.bucketBytes };
+          } finally {
+            frame.fill(0);
+          }
         } finally {
           dek.fill(0);
         }
