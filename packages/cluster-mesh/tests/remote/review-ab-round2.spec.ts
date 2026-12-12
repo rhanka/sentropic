@@ -129,4 +129,102 @@ describe('round 2 link admission and lifecycle', () => {
     expect(node.snapshot().sequences['app-to-node']).toBe(1);
   });
 
+  it('rearms automatic expiry on an attempt restart at the original deadline', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const node = owner('node');
+      const transport = node.transport();
+      expect(node.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
+
+      finishTrunkHandshake(node);
+      expect(node.dispatchInbound(transport, trunkTestEmptyImage(2).records[0]).ok).toBe(true);
+      vi.advanceTimersByTime(4_000);
+      const begin = trunkTestEmptyImage(3).records[0]!;
+      expect(node.dispatchInbound(transport, { ...begin, syncGeneration: 2 }).ok).toBe(true);
+      vi.advanceTimersByTime(10_999);
+      expect(node.phase()).toBe('INITIAL_SYNC');
+      vi.advanceTimersByTime(1);
+      expect(node.termination()?.code).toBe('sync-state-invalid');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('round 2 emission integrity', () => {
+  it('preserves lifecycle and sequence when serialization fails', () => {
+    const app = owner('app');
+    const before = app.snapshot();
+    const versions = ['trunk/1'];
+    Object.defineProperty(versions, 'toJSON', {
+      value() { throw new Error('serialization failure'); },
+    });
+    const badHello = { ...withoutS(trunkTestHello(0)), protocolVersions: versions };
+    expect(app.dispatchOutbound(outboundCapFor(app), badHello).ok).toBe(false);
+    expect(app.snapshot()).toEqual(before);
+    expect(app.admittedOutbound()).toEqual([]);
+  });
+
+  it('does not reenter the clock when its callback reads an open predicate', () => {
+    let armed = false;
+    let reads = 0;
+    const link = owner('node', { now: () => {
+      if (armed && ++reads === 1) cap.assertOpen();
+      return 0;
+    } });
+    const cap = outboundCapFor(link);
+    activateTrunkLink(link);
+    armed = true;
+    expect(link.dispatchOutbound(cap, ping).ok).toBe(true);
+    expect(reads).toBe(1);
+  });
+
+  it('refuses inherited schema keys without an observation', () => {
+    expect(validateTrunkEnvelope({ v: 1, t: 'constructor', ch: 0, s: 0 }))
+      .toEqual({ ok: false, code: 'trunk_schema_unknown_type', field: 't' });
+  });
+
+  it('only settles delivery at the queue head and aborts after a failed write', () => {
+    const app = owner('app');
+    const transport = app.transport();
+    const cap = outboundCapFor(app);
+    expect(app.dispatchOutbound(cap, ping).ok).toBe(true);
+    expect(app.dispatchOutbound(cap, ping).ok).toBe(true);
+    const [first, second] = app.admittedOutbound();
+    const settle = Reflect.get(app, 'settleOutbound');
+    expect(settle(transport, second, true)).toBe(false);
+    expect(settle(transport, first, true)).toBe(true);
+    expect(app.admittedOutbound()).toEqual([second]);
+    expect(settle(transport, second, false)).toBe(true);
+    expect(app.termination()?.code).toBe('outbound-delivery-failed');
+    expect(app.admittedOutbound()).toEqual([]);
+    expect(app.snapshot().sequences['app-to-node']).toBe(2);
+  });
+
+  it('admits only one unsent authority page and preserves the next slot under backpressure', () => {
+    const app = owner('app');
+    const cap = outboundCapFor(app);
+    expect(app.dispatchOutbound(cap, withoutS(trunkTestHello(0))).ok).toBe(true);
+    finishTrunkHandshake(app);
+    const image = buildTrunkAuthorityImage({
+      syncGeneration: 1, stateRevision: 1, firstS: cap.peek(), grants: [],
+      revocations: Array.from({ length: 17 }, (_, index) => ({
+        instanceId: `instance-${String(index).padStart(2, '0')}`,
+        revokedBy: 'tenant-admin' as const,
+        revokedAt: '2026-12-11T00:00:00.000Z',
+      })),
+    });
+    if (!image.ok) throw new Error(image.code);
+    const [begin, first, second, end] = image.records;
+    expect(app.dispatchOutbound(cap, withoutS(begin!)).ok).toBe(true);
+    expect(app.dispatchOutbound(cap, withoutS(first!)).ok).toBe(true);
+    const before = cap.peek();
+    expect(app.dispatchOutbound(cap, withoutS(second!))).toEqual({ ok: false, code: 'outbound-queue-full' });
+    expect(cap.peek()).toBe(before);
+    for (const record of app.admittedOutbound()) expect(app.settleOutbound(app.transport(), record, true)).toBe(true);
+    expect(app.dispatchOutbound(cap, withoutS(second!))).toMatchObject({ ok: true, s: before });
+    expect(app.dispatchOutbound(cap, withoutS(end!)).ok).toBe(true);
+  });
+
 });
