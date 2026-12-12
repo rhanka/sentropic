@@ -143,3 +143,30 @@ test('refuses an oversized archive before any range request', async () => {
   assert.deepEqual(ranges, []);
 });
 
+
+test('keeps the existing entry policy: root index, uniqueness, paths, encryption', async () => {
+  await assert.rejects(() => extract(buildZip([{ path: 'page.html', data: PAGE }])), /index\.html/i);
+  await assert.rejects(() => extract(buildZip([
+    { path: 'index.html', data: PAGE }, { path: 'index.html', data: PAGE },
+  ])), /unique/i);
+  await assert.rejects(() => extract(buildZip([
+    { path: 'index.html', data: PAGE }, { path: '../escape.html', data: SHEET },
+  ])), /outside/i);
+  await assert.rejects(() => extract(buildZip([
+    { path: 'index.html', data: PAGE }, { path: 'link.html', data: SHEET, unixMode: 0o120777 },
+  ])), /regular files|directories/i);
+});
+
+test('enforces the existing unpacked budgets', async () => {
+  const chunk = new Uint8Array(3 * MiB);
+  await assert.rejects(() => extract(buildZip([
+    { path: 'index.html', data: PAGE }, { path: 'a.css', data: chunk }, { path: 'b.css', data: chunk },
+  ])), /16 MiB/i);
+});
+
+test('visits entries sequentially in central-directory order', async () => {
+  const names = ['index.html', 'a.css', 'b.css', 'c.css'];
+  const body = buildZip(names.map((path) => ({ path, data: path === 'index.html' ? PAGE : SHEET })));
+  const { seen } = await extract(body);
+  assert.deepEqual(seen.map((row) => row.entry.path), names);
+});
