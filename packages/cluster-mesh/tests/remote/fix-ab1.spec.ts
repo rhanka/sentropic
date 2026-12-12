@@ -350,3 +350,145 @@ describe('review F10 — envelope admission precedes observation, domain validat
     expect(missingS.snapshot().sequences['app-to-node']).toBe(0);
   });
 });
+
+describe('review F9 — transactional outbound admission', () => {
+  it('deep-freezes admitted records including nested payloads', () => {
+    const link = createTrunkLinkOwner({
+      attachment: TRUNK_TEST_ATTACHMENT, authorizedNodes: ['node-1'], role: 'app',
+    });
+    const transport = link.transport();
+    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
+    const built = buildTrunkAuthorityImage({
+      syncGeneration: 1,
+      stateRevision: 1,
+      revocations: [{ instanceId: 'inst-1', revokedAt: '2026-12-11T00:00:00.000Z', revokedBy: 'tenant-admin' }],
+      grants: [],
+      firstS: 1,
+    });
+    if (!built.ok) throw new Error(`expected image: ${built.code}`);
+    expect(link.dispatchOutbound(withoutS(built.records[0] as Record<string, unknown>)).ok).toBe(true);
+    const part = link.dispatchOutbound(withoutS(built.records[1] as Record<string, unknown>));
+    if (!part.ok) throw new Error(`expected part: ${part.code}`);
+    const entries = part.record.entries as Array<Record<string, unknown>>;
+    expect(Object.isFrozen(entries)).toBe(true);
+    expect(Object.isFrozen(entries[0])).toBe(true);
+    expect(() => { entries[0]!.instanceId = 'attacker'; }).toThrow(TypeError);
+    expect(entries[0]!.instanceId).toBe('inst-1');
+  });
+
+  it('admits generated acknowledgements and records every outbound record in order', () => {
+    const node = openNode();
+    activateTrunkLink(node);
+    expect(node.admittedOutbound().map((record) => record.t)).toEqual(['ready', 'state.applied']);
+    expect(node.admittedOutbound().map((record) => record.s)).toEqual([0, 1]);
+    expect(Object.isFrozen(node.admittedOutbound())).toBe(true);
+    expect(() => { (node.admittedOutbound() as Record<string, unknown>[]).pop(); }).toThrow(TypeError);
+    expect(node.admittedOutbound()).toHaveLength(2);
+
+    const app = openApp();
+    activateTrunkApp(app);
+    expect(app.admittedOutbound().map((record) => record.t))
+      .toEqual(['hello', 'state.begin', 'state.end', 'state.active']);
+    expect(app.admittedOutbound().map((record) => record.s)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('appends nothing and consumes no s when an outbound candidate is refused', () => {
+    const link = openApp();
+    const transport = link.transport();
+    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
+    const admittedBefore = link.admittedOutbound().length;
+    expect(link.dispatchOutbound({
+      v: 1, t: 'cat.delta', ch: 1, catSeq: 1, nodeId: 'node-1', upserts: [], removes: [],
+    })).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.admittedOutbound()).toHaveLength(admittedBefore);
+    expect(link.snapshot().sequences['app-to-node']).toBe(1);
+  });
+});
+
+describe('review F5 (outbound) — deadline enforcement and fenced expiration', () => {
+  it('refuses and terminates outbound activation at the deadline', () => {
+    const clocked = clock();
+    const link = openApp(clocked.now);
+    const transport = link.transport();
+    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
+    clocked.at(15_000);
+    expect(link.dispatchOutbound(withoutS(image(1).records[0] as Record<string, unknown>)))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.phase()).toBe('TERMINATED');
+    expect(link.snapshot().authorityActive).toBe(false);
+    expect(link.snapshot().sequences['app-to-node']).toBe(1);
+  });
+
+  it('refuses outbound maintenance past the refresh deadline', () => {
+    const clocked = clock();
+    const link = openNode(clocked.now);
+    const transport = link.transport();
+    activateTrunkLink(link);
+    clocked.at(1_000);
+    expect(link.dispatchInbound(transport, image(4, 2).records[0] as Record<string, unknown>).ok).toBe(true);
+    clocked.at(16_000);
+    expect(link.dispatchOutbound({ v: 1, t: 'ping', ch: 0 })).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.phase()).toBe('TERMINATED');
+  });
+
+  it('expires only for the exact generation and sync-attempt tokens', () => {
+    const clocked = clock();
+    const link = openNode(clocked.now);
+    const transport = link.transport();
+    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
+    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, 1))).ok).toBe(true);
+    clocked.at(20_000);
+    expect(link.expireIfDue({ generation: 99, syncGeneration: 1 })).toBe(false);
+    expect(link.phase()).toBe('INITIAL_SYNC');
+    expect(link.expireIfDue({ generation: 1, syncGeneration: 99 })).toBe(false);
+    expect(link.phase()).toBe('INITIAL_SYNC');
+    expect(link.expireIfDue({ generation: 1, syncGeneration: 1 })).toBe(true);
+    expect(link.phase()).toBe('TERMINATED');
+
+    const freshClock = clock();
+    const fresh = openNode(freshClock.now);
+    expect(fresh.dispatchInbound(fresh.transport(), trunkTestHello(0)).ok).toBe(true);
+    expect(fresh.dispatchOutbound(withoutS(trunkTestReady(0, 1))).ok).toBe(true);
+    expect(fresh.expireIfDue({ generation: 1, syncGeneration: 1 })).toBe(false);
+    expect(fresh.phase()).toBe('INITIAL_SYNC');
+  });
+});
+
+describe('review F12 — the clock is sampled before mutation behind a command boundary', () => {
+  it('refuses reentrant lifecycle mutation from inside the now() callback', () => {
+    const state = { armed: false, attempts: [] as string[], calls: 0 };
+    let link: TrunkLinkOwner;
+    const sabotagingNow = () => {
+      if (state.armed) {
+        state.calls += 1;
+        if (state.calls === 1) {
+          try { link.beginGeneration(2); } catch { state.attempts.push('beginGeneration:threw'); }
+          try { link.terminate('reentrant'); } catch { state.attempts.push('terminate:threw'); }
+          const nested = link.dispatchInbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 9 });
+          state.attempts.push(`dispatchInbound:${nested.ok ? 'ok' : nested.code}`);
+        }
+      }
+      return 0;
+    };
+    link = createTrunkLinkOwner({
+      attachment: TRUNK_TEST_ATTACHMENT, authorizedNodes: ['node-1'], role: 'node', now: sabotagingNow,
+    });
+    expect(link.dispatchInbound(link.transport(), trunkTestHello(0)).ok).toBe(true);
+    state.armed = true;
+    const ready = link.dispatchOutbound(withoutS(trunkTestReady(0, 1)));
+    state.armed = false;
+    if (!ready.ok) throw new Error(`expected ready: ${ready.code}`);
+    expect(state.attempts).toEqual([
+      'beginGeneration:threw',
+      'terminate:threw',
+      'dispatchInbound:reentrant-command',
+    ]);
+    expect(state.calls).toBe(1);
+    expect(link.generation()).toBe(1);
+    expect(link.phase()).toBe('INITIAL_SYNC');
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 1 });
+  });
+});
