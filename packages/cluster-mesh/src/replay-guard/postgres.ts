@@ -484,12 +484,22 @@ export const createPostgresReplayGuardCore = (
       [REPLAY_META_TABLE]: 'key',
     };
     const keys = await pool.query(
-      `SELECT tc.table_name, kcu.column_name FROM information_schema.table_constraints tc
-       JOIN information_schema.key_column_usage kcu
-         ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name
-       WHERE tc.table_schema = $1 AND tc.table_name = ANY($2) AND tc.constraint_type = 'PRIMARY KEY'
-       ORDER BY tc.table_name, kcu.ordinal_position`,
-      [schema, Object.keys(expectedKeys)],
+      `SELECT t.relname AS table_name, col.attname AS column_name
+         FROM pg_class t
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+         JOIN pg_index pk ON pk.indrelid = t.oid AND pk.indisprimary
+         CROSS JOIN LATERAL unnest(pk.indkey) WITH ORDINALITY AS k(attnum, position)
+         JOIN pg_attribute col ON col.attrelid = t.oid AND col.attnum = k.attnum
+        WHERE n.nspname = $1 AND t.relname = ANY($2)
+          AND t.relpersistence = 'p' AND t.relkind = 'r'
+          AND pk.indimmediate AND pk.indisvalid AND pk.indisready AND k.position <= pk.indnkeyatts
+          AND (t.relname <> $3 OR NOT EXISTS (
+            SELECT 1 FROM pg_index arbiter
+             WHERE arbiter.indrelid = t.oid AND NOT arbiter.indimmediate
+               AND (arbiter.indisunique OR arbiter.indisexclusion)
+          ))
+        ORDER BY t.relname, k.position`,
+      [schema, Object.keys(expectedKeys), REPLAY_LEDGER_TABLE],
     );
     const primaryKeys = new Map<string, string[]>();
     for (const row of keys.rows) {
@@ -498,14 +508,24 @@ export const createPostgresReplayGuardCore = (
     }
     for (const [tableName, expected] of Object.entries(expectedKeys)) {
       if ((primaryKeys.get(tableName) ?? []).join(',') !== expected) {
-        throw new ReplayGuardUnavailableError(`replay ledger schema mismatch: primary key of ${tableName} is not ${expected}`);
+        throw new ReplayGuardUnavailableError(
+          `replay ledger schema mismatch: primary key of ${tableName} must be immediate on a durable table (${expected})`,
+        );
       }
     }
     const indexes = await pool.query(
-      'SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexname = $3',
+      `SELECT 1 FROM pg_index i
+         JOIN pg_class t ON t.oid = i.indrelid
+         JOIN pg_namespace n ON n.oid = t.relnamespace
+         JOIN pg_class ix ON ix.oid = i.indexrelid
+         JOIN pg_am am ON am.oid = ix.relam
+         JOIN pg_attribute col ON col.attrelid = t.oid AND col.attnum = i.indkey[0]
+        WHERE n.nspname = $1 AND t.relname = $2 AND ix.relname = $3
+          AND am.amname = 'btree' AND col.attname = 'expires_at'
+          AND i.indisvalid AND i.indisready AND i.indpred IS NULL`,
       [schema, REPLAY_LEDGER_TABLE, 'cm_replay_ledger_expires_idx'],
     );
-    if (!String(indexes.rows[0]?.indexdef ?? '').includes('expires_at')) {
+    if (indexes.rows.length === 0) {
       throw new ReplayGuardUnavailableError('replay ledger schema mismatch: expires_at index missing');
     }
     const version = await pool.query(`SELECT value FROM ${metaTable} WHERE key = 'schema_version'`);
@@ -522,27 +542,30 @@ export const createPostgresReplayGuardCore = (
   const probeLedgerWrites = async (): Promise<void> => {
     const client = await pool.connect();
     let discard = false;
+    let probeSucceeded = false;
     try {
       await client.query('BEGIN');
       await client.query("SET LOCAL lock_timeout = '2s'");
       await client.query(
         `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at)
-         VALUES ('__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', clock_timestamp())`,
+         VALUES ('__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', clock_timestamp())
+         ON CONFLICT DO NOTHING`,
       );
-      await client.query(`DELETE FROM ${table} WHERE tenant_id = '__replay_probe__'`);
+      await client.query(`DELETE FROM ${table} WHERE tenant_id = '__replay_probe__' AND mesh_id = '__replay_probe__'
+        AND replay_domain = '__replay_probe__' AND principal_digest = '__replay_probe__' AND nonce_digest = '__replay_probe__'`);
       await client.query(`UPDATE ${clockTable} SET high_water_at = high_water_at WHERE id = 1`);
       await client.query(
         `INSERT INTO ${policyTable} (domain, window_ms, safety_margin_ms, max_live_per_principal, max_live_global, max_identifier_length)
          VALUES ('__replay_probe__', 1, 1, NULL, NULL, 1) ON CONFLICT (domain) DO NOTHING`,
       );
-      await client.query('ROLLBACK');
+      probeSucceeded = true;
+      await confirmRollback(client);
     } catch (error) {
       discard = true;
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        // Uncertain either way; the probe failure is what matters.
+      if (probeSucceeded) {
+        throw new ReplayGuardUnavailableError('replay readiness probe rollback not confirmed', { cause: error });
       }
+      await confirmRollback(client).catch(() => undefined);
       throw new ReplayGuardUnavailableError('replay ledger is not writable', { cause: error });
     } finally {
       client.release(discard ? new Error('replay readiness probe discarded the connection') : undefined);
@@ -630,11 +653,8 @@ export const createPostgresReplayGuardCore = (
         // A failed apply, or an unconfirmed commit, leaves the connection in an
         // unknown state: discard it rather than reuse it for consumption.
         discard = true;
-        try {
-          await client.query('ROLLBACK');
-        } catch {
-          // Preserve the original failure.
-        }
+        await confirmRollback(client).catch(() => undefined);
+        if (error instanceof ReplayGuardUnavailableError) throw error;
         throw new ReplayGuardUnavailableError('replay ledger schema apply failed', { cause: error });
       } finally {
         client.release(discard ? new Error('replay schema connection discarded') : undefined);
