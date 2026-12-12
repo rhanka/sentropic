@@ -1222,6 +1222,55 @@ describe('concurrent registration (N1)', () => {
       .toBe('9998\n2026-01-03T00:00:00.000Z\nfedcba9876543210\n');
   });
 
+  it('preserves the confirmation failure and the lock cleanup failure through registration (N12-6)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    let checkpoints = 0;
+    let removed = false;
+    const originalPrepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const statement = originalPrepare.call(this, sql);
+      if (sql.includes('wal_checkpoint(FULL)')) {
+        checkpoints += 1;
+        // The first checkpoint is the open confirmation; fail the second,
+        // inside applyArchives, and take the lock entry away so the cleanup
+        // close in its failure handler fails too.
+        if (checkpoints === 2 && !removed) {
+          removed = true;
+          unlinkSync(lockPath);
+          Object.defineProperty(statement, 'get', { value: () => ({ busy: 0, log: 5, checkpointed: 3 }) });
+        }
+      }
+      return statement;
+    });
+    const refusal = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })
+      .then(() => undefined, (error: unknown) => String(error));
+    vi.restoreAllMocks();
+    expect(removed).toBe(true);
+    expect(refusal).toMatch(/busy/iu);
+    expect(refusal).toMatch(/cannot release the session archive ledger lock/iu);
+  });
+
+  it('preserves a preparation failure and its lock cleanup failure (N12-6)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const root = await makeTemp('sa-l1-n126-');
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, 'synthetic-zstd-bytes');
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    const hashing = vi.spyOn(localHash, 'observeLocalFile').mockImplementation(async () => {
+      try { unlinkSync(lockPath); } catch { /* the entry is already gone */ }
+      throw new Error('simulated hashing failure');
+    });
+    const refusal = await registerLegacyArchives({
+      manifest: manifestOf([entry(KEYS[1]!, { local: { path: localPath } })]), retainedRoot: root, stateDir,
+    }).then(() => undefined, (error: unknown) => String(error));
+    hashing.mockRestore();
+    expect(refusal).toMatch(/simulated hashing failure/u);
+    expect(refusal).toMatch(/cannot release the session archive ledger lock/u);
+  });
+
   it('reads format eligibility before confirmation and revalidates it after (N12-1, item 4)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
