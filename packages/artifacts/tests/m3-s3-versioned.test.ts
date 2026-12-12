@@ -229,3 +229,24 @@ describe('node readable cancellation', () => {
     expect(pulls).toBe(1);
   });
 });
+
+// M4 fix1 — a copy answer that names no destination version is not proof that
+// the version the key holds now came from this copy, so a staged publication
+// fails closed instead of pinning through a HEAD.
+describe('staged publication without an attributed version', () => {
+  const key = keyFor('hello');
+  const source = { key, versionId: 'v-src',
+    sha256: `sha256:${createHash('sha256').update('hello').digest('hex')}`, byteLength: 5 };
+
+  it('refuses to pin the current version in place of the copy answer', async () => {
+    const sent: string[] = [];
+    const store = createS3VersionedBlobStore({ bucket: BUCKET, client: {
+      async send(command: { constructor: { name: string } }) {
+        sent.push(command.constructor.name);
+        return { $metadata: { httpStatusCode: 200 } };
+      },
+    } as never });
+    await expect(store.putVerifiedStagedBlob(key, source)).rejects.toThrow(/no destination version/);
+    expect(sent).toEqual(['CopyObjectCommand']);
+  });
+});
