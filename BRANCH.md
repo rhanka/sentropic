@@ -68,8 +68,8 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
 
 - [ ] **Lot 1c — Size-limit atomicity**
   - [x] RED: each V1 ceiling (16 KiB secret, 32 wallets, 512 retained versions, 16 MiB snapshot) enforced at and beyond its boundary; a refused multi-part mutation leaves prior state unchanged.
-  - [ ] GREEN: limit constants and checked mutation transition in `src/vault/core.ts`, refused before any commit.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
+  - [x] GREEN: limit constants and checked mutation transition in `src/vault/core.ts`, refused before any commit.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
 - [ ] **Lot 1d — Padding boundaries**
   - [ ] RED: fixed buckets 1, 4, 16, 32 KiB with the authenticated internal length field; exact bucket boundaries, oversized refusal, tampered padding refusal, round-trip.
