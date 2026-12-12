@@ -11,6 +11,7 @@ import { jcsCanonicalize } from '../../src/sessions/relay-wire.js';
 import type { TrunkCatalogueSourceRow, TrunkCatalogueStaging } from '../../src/trunk/catalogue.js';
 import type { TrunkLinkCapability, TrunkLinkDirection, TrunkLinkOwner, TrunkTerminalHandle, TrunkTransport } from '../../src/trunk/link.js';
 import { validateTrunkRecord } from '../../src/trunk/records.js';
+import type { TrunkSequencePort } from '../../src/trunk/seq.js';
 import { buildTrunkAuthorityImage, type TrunkAuthorityImage } from '../../src/trunk/state-sync.js';
 import {
   TRUNK_TEST_ATTACHMENT, TRUNK_TEST_NONCE, outboundCapFor, trunkTestActive, trunkTestAuth,
@@ -57,6 +58,14 @@ export interface TracePropAck {
   readonly reason: string;
 }
 
+/** §7.2/N3-1: the push tuple one probe exercises, field by field. */
+export interface TracePropagationFields {
+  readonly instanceId?: string;
+  readonly fromMeshId: string;
+  readonly fromTenantId: string;
+  readonly resourceKind: string;
+}
+
 /** §7.2: what one authority image carries, as the trace's own events define it. */
 export interface TraceAuthorityGrant {
   readonly fromMeshId: string;
@@ -76,7 +85,9 @@ const TRACE_REVOKED_AT = '2026-12-11T00:00:00.000Z';
  * applied image from one that merely advanced a counter: the first refresh
  * revokes the generation-1 instance and adds a second grant, the next drops
  * the session grant the app pushes under, and the third carries no grant at
- * all while revoking an instance that never bound on this connection.
+ * all while revoking an instance that never bound on this connection. The
+ * app's third image carries a revocation part and a grant part, so its
+ * contents are read from a genuinely multi-part image, not from a single one.
  */
 export const traceAuthoritySpec = (attempt: number, role: 'node' | 'app'): TraceAuthoritySpec => {
   const scope = TRUNK_TEST_ATTACHMENT;
@@ -88,12 +99,14 @@ export const traceAuthoritySpec = (attempt: number, role: 'node' | 'app'): Trace
     fromMeshId: scope.meshId, fromTenantId: `${scope.tenantId}-b`, resourceKinds: ['artifact'],
   };
   switch (attempt % 4) {
-    // The app emits one page at a time from its own queue, so its images stay
-    // single-part; the node receives them and can stage both kinds.
+    // The node receives every kind this hop can stage; the app emits one page
+    // at a time from its own queue, so only its %4 = 2 image has two parts.
     case 1: return role === 'node'
       ? { revocations: [revoke('inst-1')], grants: [session, artifact] }
       : { revocations: [revoke('inst-1')], grants: [] };
-    case 2: return { revocations: [], grants: [artifact] };
+    case 2: return role === 'node'
+      ? { revocations: [], grants: [artifact] }
+      : { revocations: [revoke('inst-x')], grants: [artifact] };
     case 3: return { revocations: [revoke('inst-x')], grants: [] };
     default: return { revocations: [], grants: [session] };
   }
@@ -700,12 +713,7 @@ export const termOpenedRecord = (
  */
 export const tracePropagationDecision = (
   model: TraceModel,
-  fields: {
-    readonly instanceId?: string;
-    readonly fromMeshId: string;
-    readonly fromTenantId: string;
-    readonly resourceKind: string;
-  },
+  fields: TracePropagationFields,
 ): TracePropAck => {
   const committed = model.committedAuthority;
   if (committed === null) return { status: 'refused', reason: 'propagation-unvalidated' };
@@ -718,6 +726,59 @@ export const tracePropagationDecision = (
     && grant.resourceKinds.includes(fields.resourceKind));
   return allowed ? { status: 'accepted', reason: '' } : { status: 'refused', reason: 'propagation-not-allowed' };
 };
+
+/**
+ * §7.2/N3-1: one push and the one ack it must draw. The caller names the tuple
+ * it wants exercised, so each grant dimension (mesh, tenant, kind) and each
+ * revocation is probed on its own instead of only the granted tuple.
+ */
+export const expectTracePropagation = (
+  model: TraceModel,
+  fields: TracePropagationFields,
+  xferId: string,
+): TracePropAck => {
+  const decision = tracePropagationDecision(model, fields);
+  const result = expectTraceInbound(model, {
+    v: 1, t: 'prop.push', ch: 0, s: model.inboundObserved, xferId,
+    fromMeshId: fields.fromMeshId,
+    fromTenantId: fields.fromTenantId,
+    fromEnrolmentRef: 'er-2',
+    resourceKind: fields.resourceKind,
+    resourceId: 'res-1',
+    meta: {},
+    ...(fields.instanceId === undefined ? {} : { instanceId: fields.instanceId }),
+  }, { ok: true, observed: true });
+  if (!result.ok) throw new Error('expected prop.push admission');
+  const ack = {
+    v: 1, t: 'prop.ack', ch: 0, s: model.emitted, xferId, ...decision,
+  };
+  expect(result.emitted).toEqual([ack]);
+  queueTraceEmission(model, ack);
+  // The answer is proven by the emitted record; `propAcks` is the table of acks
+  // this hop *received*, which on the app hop stays empty (§7.2).
+  return decision;
+};
+
+/**
+ * §7.2/N3-1: while an image is still staging it validates nothing, so the same
+ * probe is answered `propagation-unvalidated` — the answer the whole image will
+ * either grant or refuse. It spends the one slot `buildImage` reserves for it,
+ * so the image's own `s` chain stays intact.
+ */
+export const expectStagedPropagation = (
+  model: TraceModel,
+  fields: TracePropagationFields,
+  xferId: string,
+): TracePropAck => {
+  expect(model.pendingAuthority).not.toBeNull();
+  const decision = expectTracePropagation(model, fields, xferId);
+  expect(decision).toEqual({ status: 'refused', reason: 'propagation-unvalidated' });
+  model.coverage.add('staged-propagation');
+  return decision;
+};
+
+/** §7.2/N3-1: outbound slots one staged probe consumes inside the image. */
+export const STAGING_PROBE_SLOTS = 1;
 
 /** Settle the queue head: the model's own expectation of the queue advances. */
 export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
@@ -784,11 +845,43 @@ export const reconnectTraceGeneration = (model: TraceModel): TrunkTransport => {
 };
 
 /**
+ * §6/N3-1: a bounded port over the hop's own `s` space that leaves `reserved`
+ * slots free right after the begin record. The image's records skip them, so a
+ * probe dispatched mid-image takes exactly the reserved slot and no image
+ * record is renumbered around it.
+ */
+const reservingPort = (firstS: number | TrunkSequencePort, reserved: number): TrunkSequencePort => {
+  let next = typeof firstS === 'number' ? firstS : firstS.next();
+  const generation = typeof firstS === 'number' ? 1 : firstS.generation();
+  let taken = 0;
+  return {
+    next: () => {
+      const s = next;
+      next += 1;
+      taken += 1;
+      if (taken === 1) next += reserved;
+      return s;
+    },
+    peek: () => next,
+    observe: (s) => {
+      if (s !== next) return false;
+      next += 1;
+      return true;
+    },
+    generation: () => generation,
+  };
+};
+
+/**
  * §7.2: each sync attempt stages its own image contents. The begin counters
  * and the part chain are derived from that spec, and the model remembers the
  * spec it is staging so the applied authority is known once state.end lands.
  */
-const buildImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
+const buildImage = (
+  model: TraceModel,
+  firstS: number | TrunkSequencePort,
+  reservedAfterBegin = 0,
+): TrunkAuthorityImage => {
   const spec = traceAuthoritySpec(model.syncAttempt, model.role);
   model.syncAttempt += 1;
   // §7.2: entering a sync attempt resets the applied authority, so nothing
@@ -799,7 +892,7 @@ const buildImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
     stateRevision: model.nextRevision,
     revocations: spec.revocations,
     grants: spec.grants,
-    firstS,
+    firstS: reservedAfterBegin === 0 ? firstS : reservingPort(firstS, reservedAfterBegin),
   });
   if (!image.ok) throw new Error(`expected authority image: ${image.code}`);
   expect(image.records[0]).toMatchObject({
@@ -985,6 +1078,12 @@ const imageInbound = (
 };
 
 const imageOutbound = (model: TraceModel, record: Record<string, unknown>): void => {
+  // §7.2/I11: the sender holds at most one state page in its outbound queue, so
+  // every page already admitted is settled before the next one is sent. The
+  // settlements are the trace's own, derived from its predicted queue.
+  if (record.t === 'state.part') {
+    while (model.queue.some((queued) => queued.t === 'state.part')) settleTraceHead(model);
+  }
   outboundRecord(model, record);
   model.imageSteps += 1;
 };
@@ -1165,19 +1264,24 @@ export const nodeRefreshSteps = (model: TraceModel): TraceStep[] => {
   ];
 };
 
-/** App-hop authority refresh as individual events, optionally with one
- * refused state.active (authority moved past the image) before it lands. */
+/**
+ * App-hop authority refresh as individual events, optionally with one refused
+ * state.active (authority moved past the image) before it lands, and optionally
+ * with a propagation probe answered while the image is still staging (N3-1).
+ */
 export const appRefreshSteps = (
   model: TraceModel,
   authority: { revision: number },
   failActiveOnce: boolean,
+  stagingProbe?: TracePropagationFields,
 ): TraceStep[] => {
   const { link } = model;
   let image: TrunkAuthorityImage | null = null;
   const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
+  const reserved = stagingProbe === undefined ? 0 : STAGING_PROBE_SLOTS;
   const steps: TraceStep[] = [
     recordStep(() => {
-      image = buildImage(model, model.emitted);
+      image = buildImage(model, model.emitted, reserved);
       imageOutbound(model, arts().records[0] as Record<string, unknown>);
       model.phase = 'REFRESHING';
       model.syncGeneration = model.nextSyncGeneration;
@@ -1186,6 +1290,13 @@ export const appRefreshSteps = (
       model.authorityActive = false;
       model.coverage.add('refresh-begin');
     }),
+  ];
+  if (stagingProbe !== undefined) {
+    steps.push(plainStep(() => {
+      expectStagedPropagation(model, stagingProbe, `x-${model.generation}-staged-${model.syncAttempt}`);
+    }));
+  }
+  steps.push(
     repeatRecord(() => {
       imageOutbound(model, arts().records[model.imageCursor] as Record<string, unknown>);
       model.imageCursor += 1;
@@ -1209,7 +1320,7 @@ export const appRefreshSteps = (
       });
       model.coverage.add('refresh-applied');
     }),
-  ];
+  );
   if (failActiveOnce) {
     steps.push(plainStep(() => {
       authority.revision = model.nextRevision + 1;
