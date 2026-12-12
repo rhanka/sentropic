@@ -3,7 +3,8 @@ import { z } from 'zod';
 
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
-import { SESSION_TURN_SCOPES } from '../../services/chat/session-turn-authorizer';
+import { SESSION_TURN_SCOPES, type SessionTurnAuthorizeRecord, type SessionTurnRefusalCode }
+  from '../../services/chat/session-turn-authorizer';
 
 /**
  * The two pilot paths that are not part of the frozen v1.1 turn contract
@@ -45,6 +46,11 @@ export interface SessionTurnPilotDeps {
   /** Version-bumping renewal of `updatedAt`, the anchor of the derived lease. */
   renew(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
   generation(): { generationId: string; status: string } | undefined;
+  /**
+   * One record per lease or list decision, accepted or refused. Required: a host that serves the
+   * pilot surface cannot answer without an audit sink. It never carries the token or a payload byte.
+   */
+  audit(record: SessionTurnAuthorizeRecord): void;
   /** The caller own workspace sessions, most recent first. */
   list(input: {
     tenantId: string;
@@ -87,57 +93,74 @@ const MAX_SESSION_LIST_LIMIT = 50;
 export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): SessionTurnPilotRoutes => {
   const now = deps.now ?? Date.now;
   const leaseSeconds = deps.leaseSeconds ?? SESSION_TURN_LEASE_SECONDS;
+  // One record per decision: identity and outcome only, never the token, its header or a payload.
+  const recorder = (operation: 'lease' | 'sessions', requestId?: string) => {
+    const startedAt = now();
+    return (
+      outcome: 'accepted' | 'refused',
+      detail: Partial<SessionTurnAuthorizeRecord> = {},
+    ): void => deps.audit({ event: 'session.turn.authorize', outcome, operation, requestId,
+      ...detail, latencyMs: now() - startedAt });
+  };
+  const refusal = (reasonCode: SessionTurnRefusalCode, detail: Partial<SessionTurnAuthorizeRecord> = {}) =>
+    ({ reasonCode, ...detail });
 
   const lease: Handler = async (c) => {
+    const record = recorder('lease', c.req.header('x-request-id') ?? undefined);
     const parsed = leaseRequest.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'invalid_session_turn' }, 400);
     const { sessionId, workspaceId } = parsed.data;
 
     const principal = await deps.verify(c.req.raw);
-    if (!principal) return c.json({ error: 'session_turn_authority_refused' }, 403);
+    if (!principal) {
+      record('refused', refusal('token_refused', { sessionId, workspaceId }));
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
     if (!principal.scopes.includes(SESSION_TURN_SCOPES.submit)) {
+      record('refused', refusal('scope_refused', { principalId: principal.principalId, sessionId, workspaceId }));
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
     const membership = await deps.membership(id(principal.principalId), workspaceId);
-    if (!membership) return c.json({ error: 'session_turn_authority_refused' }, 403);
-    if (!await deps.workspaceAccess(id(principal.principalId), workspaceId)) {
+    if (!membership) {
+      record('refused', refusal('non_member', { principalId: principal.principalId, sessionId, workspaceId }));
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
+    if (!await deps.workspaceAccess(id(principal.principalId), workspaceId)) {
+      record('refused', refusal('workspace_refused', { principalId: principal.principalId,
+        sessionId, tenantId: membership.tenantId, workspaceId }));
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
+    const authority = { principalId: principal.principalId, tenantId: membership.tenantId,
+      sessionId, workspaceId };
 
     // A lease is only meaningful on the generation this host serves: the client re-leases after a
     // cutover instead of resuming a turn the new generation cannot claim.
     const generation = deps.generation();
     if (!generation || generation.status !== 'active') {
+      record('refused', refusal('generation_stale', authority));
       return c.json({ error: 'session_turn_unavailable' }, 503);
     }
 
     const existing = await deps.binding(sessionId);
     let bound: SessionWorkspaceBinding;
     if (!existing) {
-      bound = await deps.attach({
-        principalId: principal.principalId,
-        sessionId,
-        tenantId: membership.tenantId,
-        workspaceId,
-      });
+      bound = await deps.attach(authority);
     } else {
       // One uniform refusal for a foreign tenant and a foreign principal: no existence oracle.
       if (existing.tenantId !== membership.tenantId || existing.principalId !== principal.principalId) {
+        record('refused', refusal('binding_refused', authority));
         return c.json({ error: 'session_turn_authority_refused' }, 403);
       }
       if (existing.status !== 'attached') {
         // `ended` keeps its workspace history and `detached` is re-attached, never re-leased here.
         if (existing.status === 'detached' && existing.workspaceId === workspaceId) {
-          bound = await deps.attach({
-            principalId: principal.principalId,
-            sessionId,
-            tenantId: membership.tenantId,
-            workspaceId,
-          });
+          bound = await deps.attach(authority);
         } else {
+          record('refused', refusal('binding_refused', { ...authority, tenantId: existing.tenantId }));
           return c.json({ error: 'session_turn_conflict' }, 409);
         }
       } else if (existing.workspaceId !== workspaceId) {
+        record('refused', refusal('binding_refused', authority));
         return c.json({ error: 'session_turn_conflict' }, 409);
       } else {
         const next: SessionWorkspaceBinding = {
@@ -145,11 +168,16 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
           updatedAt: new Date(now()).toISOString(),
           version: existing.version + 1,
         };
-        if (!await deps.renew(existing, next)) return c.json({ error: 'session_turn_conflict' }, 409);
+        if (!await deps.renew(existing, next)) {
+          record('refused', refusal('binding_refused', authority));
+          return c.json({ error: 'session_turn_conflict' }, 409);
+        }
         bound = next;
       }
     }
 
+    record('accepted', { ...authority, generationId: generation.generationId, sessionId: bound.sessionId,
+      tenantId: bound.tenantId, workspaceId: bound.workspaceId });
     return c.json({
       bindingVersion: bound.version,
       generationId: generation.generationId,
@@ -165,19 +193,29 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
    * recently active first. A read token suffices: listing grants no authority by itself.
    */
   const sessions: Handler = async (c) => {
+    const record = recorder('sessions', c.req.header('x-request-id') ?? undefined);
     const parsed = sessionsQuery.safeParse(c.req.query());
     if (!parsed.success) return c.json({ error: 'invalid_session_turn' }, 400);
     const { workspaceId } = parsed.data;
     const limit = Math.min(MAX_SESSION_LIST_LIMIT, parsed.data.limit ?? DEFAULT_SESSION_LIST_LIMIT);
 
     const principal = await deps.verify(c.req.raw);
-    if (!principal) return c.json({ error: 'session_turn_authority_refused' }, 403);
+    if (!principal) {
+      record('refused', refusal('token_refused', { workspaceId }));
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
     if (!principal.scopes.includes(SESSION_TURN_SCOPES.read)) {
+      record('refused', refusal('scope_refused', { principalId: principal.principalId, workspaceId }));
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
     const membership = await deps.membership(id(principal.principalId), workspaceId);
-    if (!membership) return c.json({ error: 'session_turn_authority_refused' }, 403);
+    if (!membership) {
+      record('refused', refusal('non_member', { principalId: principal.principalId, workspaceId }));
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
     if (!await deps.workspaceAccess(id(principal.principalId), workspaceId)) {
+      record('refused', refusal('workspace_refused', { principalId: principal.principalId,
+        tenantId: membership.tenantId, workspaceId }));
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
 
@@ -187,6 +225,7 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       tenantId: membership.tenantId,
       workspaceId,
     });
+    record('accepted', { principalId: principal.principalId, tenantId: membership.tenantId, workspaceId });
     return c.json({ sessions: listed, workspaceId }, 200);
   };
 

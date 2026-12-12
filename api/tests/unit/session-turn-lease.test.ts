@@ -21,6 +21,12 @@ const binding = (overrides: Partial<SessionWorkspaceBinding> = {}): SessionWorks
   ...overrides,
 });
 
+interface AuditRecord {
+  event: string; outcome: 'accepted' | 'refused'; reasonCode?: string; requestId?: string;
+  operation: string; principalId?: string; tenantId?: string; workspaceId?: string; sessionId?: string;
+  generationId?: string; latencyMs: number;
+}
+
 const harness = (options: {
   scopes?: string[];
   existing?: SessionWorkspaceBinding | null;
@@ -32,8 +38,10 @@ const harness = (options: {
 } = {}) => {
   const attach = vi.fn(async () => binding({ version: 1, updatedAt: new Date(NOW).toISOString() }));
   const renew = vi.fn(async () => options.casWins ?? true);
+  const records: AuditRecord[] = [];
   const routes = createSessionTurnPilotRoutes({
     attach,
+    audit: record => records.push(record as AuditRecord),
     binding: vi.fn(async () => (options.existing === undefined ? null : options.existing)),
     generation: () => ({ generationId: GENERATION_ID, status: options.generationStatus ?? 'active' }),
     leaseSeconds: 1800,
@@ -51,7 +59,7 @@ const harness = (options: {
     SESSION_TURN_PILOT_PATHS.lease,
     { body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, method: 'POST' },
   );
-  return { app, attach, lease, renew };
+  return { app, attach, lease, records, renew };
 };
 
 describe('session turn lease endpoint', () => {
@@ -84,6 +92,34 @@ describe('session turn lease endpoint', () => {
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
     expect(attach).not.toHaveBeenCalled();
     expect(renew).not.toHaveBeenCalled();
+  });
+
+  it('audits every lease decision without recording a credential', async () => {
+    const granted = harness({ existing: null, scopes: ['session:turn:submit'] });
+    await granted.lease();
+    expect(granted.records).toEqual([{
+      event: 'session.turn.authorize', outcome: 'accepted', operation: 'lease', principalId: 'principal-1',
+      tenantId: 'tenant-1', workspaceId: 'workspace-1', sessionId: 'session-1', generationId: GENERATION_ID,
+      latencyMs: 0,
+    }]);
+
+    const refused = harness({ scopes: ['session:turn:read'] });
+    await refused.lease();
+    expect(refused.records).toEqual([expect.objectContaining({
+      event: 'session.turn.authorize', outcome: 'refused', reasonCode: 'scope_refused', operation: 'lease',
+      sessionId: 'session-1', latencyMs: 0,
+    })]);
+
+    const anonymous = harness();
+    await anonymous.lease();
+    expect(anonymous.records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'token_refused', operation: 'lease',
+    })]);
+
+    // The record set is the whole audit trail: no bearer value, no header, no payload.
+    const serialized = JSON.stringify([...granted.records, ...refused.records, ...anonymous.records]);
+    expect(serialized).not.toContain('Bearer');
+    expect(serialized).not.toContain('authorization');
   });
 
   it('creates the lease on a session with no binding', async () => {
