@@ -9,14 +9,17 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import {
-  decodeVaultBase64, encodeVaultBase64, isVaultHostGeneration, isVaultIdentifier, parseVaultContainer,
-  serializeVaultContainer, vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES,
+  decodeVaultBase64, encodeVaultBase64, isVaultHostGeneration, isVaultIdentifier, isVaultVersionNumber,
+  parseVaultContainer, serializeVaultContainer, vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES,
   VAULT_SEALED_MAX_BYTES, VAULT_SEALED_MIN_BYTES,
   type VaultContainerDocument, type VaultStoreMetadata,
 } from './container.js';
-import { isVaultPlainRecord, resolveVaultStartupState, VAULT_MAX_SNAPSHOT_BYTES } from './core.js';
+import {
+  isVaultPlainRecord, padVaultPlaintext, resolveVaultStartupState, VAULT_MAX_SNAPSHOT_BYTES,
+} from './core.js';
 import {
   deriveVaultKek, openVaultBytes, sealVaultBytes, VAULT_KEK_CHECK_PLAINTEXT, VAULT_KEY_BYTES, vaultKekCheckAad,
+  vaultSecretRecordAad, vaultVersionDekAad, vaultWalletWekAad,
 } from './seal.js';
 
 export type VaultStoreOpenRefusalCode =
@@ -30,17 +33,11 @@ export interface VaultStore {
   readonly locked: boolean;
   metadata(): VaultStoreMetadata;
   unlock(input: unknown): VaultUnlockResult;
+  /** Seal one immutable secret version and commit it atomically. */
+  writeSecretVersion(input: unknown): VaultWriteResult;
   lock(): void;
   close(): void;
 }
-
-export type VaultUnlockResult =
-  | { readonly ok: true; readonly locked: false }
-  | {
-    readonly ok: false;
-    readonly code: 'UNLOCK_INVALID' | 'UNLOCK_REFUSED' | 'STORE_CLOSED';
-    readonly reason: string;
-  };
 
 export type VaultStoreRefusalCode =
   | 'STORE_LOCKED' | 'STORE_CLOSED' | 'STORE_UNAVAILABLE' | 'RECORD_INVALID' | 'VERSION_IMMUTABLE'
@@ -63,6 +60,14 @@ export type VaultUnsealResult =
   | { readonly ok: true; readonly value: Uint8Array; readonly bucketBytes: number }
   | { readonly ok: false; readonly code: VaultStoreRefusalCode; readonly reason: string };
 
+export type VaultUnlockResult =
+  | { readonly ok: true; readonly locked: false }
+  | {
+    readonly ok: false;
+    readonly code: 'UNLOCK_INVALID' | 'UNLOCK_REFUSED' | 'STORE_CLOSED';
+    readonly reason: string;
+  };
+
 export type VaultStoreOpenResult =
   | {
     readonly ok: true;
@@ -82,6 +87,7 @@ export interface VaultStoreOpenInput {
 const OPEN_KEYS = new Set(['filePath', 'create', 'startup']);
 const CREATE_KEYS = new Set(['vaultId', 'hostGeneration', 'vmk']);
 const UNLOCK_KEYS = new Set(['vmk']);
+const RECORD_KEYS = new Set(['walletId', 'secretId', 'version', 'value']);
 
 const refuseOpen = (code: VaultStoreOpenRefusalCode, reason: string): VaultStoreOpenResult =>
   ({ ok: false, code, reason });
@@ -175,7 +181,7 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
     get locked() {
       return state.kek === undefined;
     },
-    metadata: () => vaultContainerMetadata(document, snapshotBytes),
+    metadata: () => vaultContainerMetadata(document, Buffer.byteLength(text, 'utf8')),
     // The release path that produces this key material is V1c; here an
     // already-released VMK is accepted and never stored.
     unlock: (input: unknown): VaultUnlockResult => {
@@ -201,6 +207,84 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
       state.kek = kek;
       return { ok: true, locked: false };
     },
+    writeSecretVersion: (input: unknown): VaultWriteResult => {
+      if (state.closed) return { ok: false, code: 'STORE_CLOSED', reason: 'store is closed' };
+      if (state.kek === undefined) {
+        return { ok: false, code: 'STORE_LOCKED', reason: 'store is locked: no released key material' };
+      }
+      if (!isVaultPlainRecord(input) || !Object.keys(input).every((key) => RECORD_KEYS.has(key))) {
+        return { ok: false, code: 'RECORD_INVALID', reason: 'record is not a closed identifier and bytes shape' };
+      }
+      const walletId = input.walletId;
+      const secretId = input.secretId;
+      const version = input.version;
+      const value = input.value;
+      if (!isVaultIdentifier(walletId) || !isVaultIdentifier(secretId) ||
+        !isVaultVersionNumber(version) || !(value instanceof Uint8Array)) {
+        return { ok: false, code: 'RECORD_INVALID', reason: 'record is not a closed identifier and bytes shape' };
+      }
+      if (document.versions.some((stored) => stored.walletId === walletId &&
+        stored.secretId === secretId && stored.version === version)) {
+        return { ok: false, code: 'VERSION_IMMUTABLE', reason: 'this version slot is already sealed' };
+      }
+      const padded = padVaultPlaintext(value);
+      if (!padded.ok) {
+        return padded.code === 'PADDED_SIZE_EXCEEDED'
+          ? { ok: false, code: 'SECRET_VALUE_TOO_LARGE', reason: 'individual secret value exceeds the 16 KiB ceiling' }
+          : { ok: false, code: 'RECORD_INVALID', reason: padded.reason };
+      }
+      const kek = state.kek;
+      const wallet = document.wallets.find((stored) => stored.walletId === walletId);
+      const wrapped = wallet === undefined
+        ? undefined
+        : decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
+      const freshWek = wallet === undefined ? new Uint8Array(randomBytes(VAULT_KEY_BYTES)) : undefined;
+      const wek = freshWek ?? (wrapped === undefined
+        ? undefined
+        : openVaultBytes(kek, wrapped, vaultWalletWekAad(document.vaultId, walletId)));
+      if (wek === undefined) {
+        return wallet === undefined
+          ? { ok: false, code: 'STORE_UNAVAILABLE', reason: 'wallet key envelope is unusable' }
+          : { ok: false, code: 'DECRYPT_FAILED', reason: 'wallet key envelope does not open' };
+      }
+      try {
+        const dek = new Uint8Array(randomBytes(VAULT_KEY_BYTES));
+        try {
+          const record = Object.freeze({
+            walletId, secretId, version, bucketBytes: padded.padded.length,
+            wrappedDek: encodeVaultBase64(sealVaultBytes(wek, dek,
+              vaultVersionDekAad(document.vaultId, walletId, secretId, version))),
+            ciphertext: encodeVaultBase64(sealVaultBytes(dek, padded.padded,
+              vaultSecretRecordAad(document.vaultId, walletId, secretId, version))),
+          });
+          // A new wallet is enrolled in the same atomic commit as its version,
+          // so a refused write cannot leave a wallet without a record.
+          const wallets = wallet === undefined
+            ? [...document.wallets, Object.freeze({
+              walletId, wrappedWek: encodeVaultBase64(sealVaultBytes(kek, wek,
+                vaultWalletWekAad(document.vaultId, walletId))),
+            })]
+            : document.wallets;
+          const next: VaultContainerDocument = Object.freeze({
+            ...document, wallets: Object.freeze(wallets),
+            versions: Object.freeze([...document.versions, record]),
+          });
+          const serialized = serializeVaultContainer(next);
+          try {
+            writeVaultContainerFile(filePath, serialized);
+          } catch {
+            return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be written' };
+          }
+          document = next;
+          text = serialized;
+          return { ok: true, metadata: vaultContainerMetadata(next, Buffer.byteLength(serialized, 'utf8')) };
+        } finally {
+          dek.fill(0);
+        }
+      } finally {
+        wek.fill(0);
+      }
+    },
     lock: () => {
       releaseKey();
     },
@@ -212,6 +296,6 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
   return {
     ok: true, store, locked: true,
     startupMode: startup.state.startupMode,
-    metadata: vaultContainerMetadata(document, snapshotBytes),
+    metadata: vaultContainerMetadata(document, Buffer.byteLength(text, 'utf8')),
   };
 }
