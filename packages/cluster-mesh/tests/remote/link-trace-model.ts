@@ -1058,11 +1058,26 @@ export const runTraceInterleaved = (
 ): void => {
   runTracePhases(model, steps, step, () => {
     const chosen = chooseTraceInterlude(model, random, interludes());
-    if (chosen.operational) {
-      if (model.pendingAuthority !== null) model.coverage.add('interleaved-sync');
-      if (model.phase === 'REFRESHING') model.coverage.add('interleaved-refresh');
-    }
+    // §6/M3: coverage is witnessed AFTER the event runs, from the sequence
+    // movement it actually caused — never from the declared flag alone. A
+    // sync witness needs an admitted record (emitted or observed `s` moved)
+    // while a multipart image (partCount > 1) was still incomplete; a
+    // refresh witness needs the same admitted movement while refreshing
+    // with an image pending. Each hop's mandatory list requires its own
+    // witness, so a single-part or unadmitted interleave satisfies neither.
+    const pendingBefore = model.pendingAuthority !== null;
+    const multipartBefore = model.imagePartCount > 1;
+    const incompleteBefore = pendingBefore && model.imageSteps < model.imagePartCount + 2;
+    const refreshingBefore = model.phase === 'REFRESHING';
+    const sequenceBefore = model.emitted + model.inboundObserved;
     step(chosen.run);
+    const admitted = model.emitted + model.inboundObserved > sequenceBefore;
+    if (chosen.operational && admitted && incompleteBefore && multipartBefore) {
+      model.coverage.add('interleaved-sync');
+    }
+    if (chosen.operational && admitted && refreshingBefore && pendingBefore) {
+      model.coverage.add('interleaved-refresh');
+    }
   });
 };
 
