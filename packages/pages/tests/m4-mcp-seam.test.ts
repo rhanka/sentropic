@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { classifyArtifactFailure, ArtifactOperationError } from '@sentropic/artifacts/server/outcome-contract';
 import { createStagedPublication } from '../server/adapters/staged-publication.ts';
-import { createPagesArtifactRoutes } from '../server/v1/artifact-routes.ts';
+import { createPagesArtifactRoutes, seamPublicationFailure } from '../server/v1/artifact-routes.ts';
 import type { StagedReleaseFile } from '../server/ports.ts';
 import { MiB, actor, fakeStaging } from './fixtures/m4-staged.ts';
 
@@ -31,8 +31,8 @@ async function* slices(text: string, chunkBytes = 64 * 1024) {
 type StagedCall = { tool: string; artifactId: string; idempotencyKey: string;
   expectedCurrentReleaseId: string | null; files: readonly StagedReleaseFile[] };
 
-function fixture() {
-  const staging = fakeStaging();
+function fixture(inject: { onAppend?: (chunk: Uint8Array) => void } = {}) {
+  const staging = fakeStaging(inject.onAppend);
   const stagedCalls: StagedCall[] = [];
   const invoked: string[] = [];
   const calls: Array<{ tool: string; args: unknown }> = [];
@@ -132,8 +132,11 @@ test('refuses malformed and oversize streamed publishes without publishing', asy
       artifactId: ARTIFACT, idempotencyKey: randomUUID(), expectedCurrentReleaseId: null,
       files: [{ path: 'index.html', mimeType: 'text/html', text: bigText }] } } }));
   assert.ok(oversize);
-  const payload = await oversize.json() as { result?: { isError: boolean } };
-  assert.equal(payload.result?.isError, true, 'oversize publish must fail, not publish');
+  // M5 — one file over its own decoded budget is a request-size refusal: the
+  // pre-seam reader answered 413 before the profile ever saw the body.
+  assert.equal(oversize.status, 413, await oversize.clone().text());
+  assert.deepEqual(await oversize.json(), { code: 'body_too_large' },
+    'oversize publish must fail, not publish');
   assert.equal(f.stagedCalls.length, 0);
   assert.equal(f.invoked.length, 0);
 });
@@ -162,9 +165,11 @@ test('withdraws every sealed reference when the aggregate content bound refuses'
       expectedCurrentReleaseId: null, files } } });
   const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
   assert.ok(response);
-  const payload = await response.json() as { id: number; result: { isError: boolean } };
-  assert.equal(payload.result.isError, true, 'an over-budget attempt must fail, not publish');
-  assert.equal(f.stagedCalls.length, 0);
+  // M5 — a request whose content exceeds its configured bound answers the body
+  // contract the pre-seam reader gave (413 body_too_large), not an envelope.
+  assert.equal(response.status, 413, await response.clone().text());
+  assert.deepEqual(await response.json(), { code: 'body_too_large' });
+  assert.equal(f.stagedCalls.length, 0, 'an over-budget attempt must fail, not publish');
   assert.equal(f.staging.objects.size, 0, 'a refused attempt left a sealed staging version behind');
   assert.equal(f.staging.discarded.length, 5, 'every sealed field must be withdrawn, the last one included');
 });
@@ -214,4 +219,46 @@ test('normalizes the call arguments once and keeps the profile refusal for a mal
   assert.equal(payload.id, 33);
   assert.equal(payload.result.isError, true, 'the profile must refuse the malformed value');
   assert.equal(payload.result.structuredContent.error?.code, 'invalid_request', JSON.stringify(payload));
+});
+
+test('answers an ingestion failure with the walked id and the walked operation', async () => {
+  // M5 — a failure raised while the request is walked cannot answer a null id:
+  // the id was already on the wire. The operation the failure is classified
+  // under is the walked tool, not a fixed publication name.
+  const failure = new Error('staging storage unavailable');
+  const f = fixture({ onAppend: () => { throw failure; } });
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 44, method: 'tools/call', params: {
+    name: 'artifacts_publish_bundle_v2', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>x</p>' }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { id: number; result: { isError: boolean;
+    structuredContent: { ok: boolean; error?: { code?: string } } } };
+  assert.equal(payload.id, 44, 'the JSON-RPC id must survive an ingestion failure');
+  assert.equal(payload.result.isError, true);
+  assert.equal(payload.result.structuredContent.ok, false);
+  assert.equal(typeof payload.result.structuredContent.error?.code, 'string');
+  assert.equal(f.staging.objects.size, 0, 'a refused attempt left a sealed staging version behind');
+  const classified = seamPublicationFailure('artifacts_publish_bundle_v2', failure);
+  assert.equal(classified.operation, 'publish_bundle_v2', 'the failure must name the walked operation');
+  assert.equal(classified.status, 500);
+});
+
+test('refuses a structurally unbounded walk with the body contract, not an envelope', async () => {
+  // M5 — a document the walker cannot finish was never a call: it answers 400
+  // with the body code the route contract already uses, and never an envelope
+  // carrying a request that does not exist.
+  const f = fixture();
+  let deep: unknown = 'x';
+  for (let level = 0; level < 40; level += 1) deep = { nested: deep };
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 45, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, opaque: deep,
+      files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>x</p>' }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 400, await response.clone().text());
+  assert.deepEqual(await response.json(), { code: 'invalid_request' });
+  assert.equal(f.staging.objects.size, 0);
 });

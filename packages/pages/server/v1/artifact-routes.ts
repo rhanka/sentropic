@@ -8,7 +8,7 @@ import { maxFileBytes, maxReleaseBytes } from '../../core/src/ports/profile.ts';
 import { STAGED_MARKER } from '../adapters/json-token-walker.ts';
 import { ingestJsonStream, type ContentFieldSpec } from '../adapters/mcp-json-stream.ts';
 import { userKeyFor } from '../adapters/s3.ts';
-import type { StagedPublication } from '../adapters/staged-publication.ts';
+import { StagingLimitError, type StagedPublication } from '../adapters/staged-publication.ts';
 import type { StagedContent } from '../adapters/staging.ts';
 import type { SiteActor, StagedReleaseFile } from '../ports.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
@@ -36,6 +36,20 @@ export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | '
 
 const error = (status: number, code: string) => Response.json({ code }, { status });
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
+
+/**
+ * M5 — one ingestion failure under the operation that was actually walked.
+ * Exported so the classification the seam applies to a walked request can be
+ * asserted without a transport: the operation is the walked tool, never a
+ * fixed publication name, and the status and body come from one projection.
+ */
+export function seamPublicationFailure(tool: string, cause: unknown) {
+  const operation = tool.startsWith('artifacts_') ? tool.slice('artifacts_'.length) : tool;
+  const failure = classifyArtifactFailure(cause, { invocationId: randomUUID(), operation,
+    phase: 'entry', commitState: 'not_committed' });
+  const projected = projectArtifactHttpOutcome({ ok: false, failure }, true);
+  return { operation, status: projected.status, body: projected.body };
+}
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
   mcpAuth: McpAuth | null = null, staged?: { publication: StagedPublication }) {
@@ -73,6 +87,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const SEAM_MAX_ARRAY_ITEMS = 4096;
   const SEAM_MAX_STAGED_FIELDS = 256;
   const seamActive = staged !== undefined && host.publishStaged !== undefined;
+  /** What the walker learned about the call before its content arrived. */
+  type SeamIdentity = { id?: unknown; tool?: string };
   type SeamOutcome = { kind: 'published'; result: Awaited<ReturnType<ArtifactApp['execute']>> }
     | { kind: 'failure'; cause: unknown };
   const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -80,12 +96,33 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const isJsonFailure = (failure: unknown): boolean => failure instanceof Error &&
     (/^JSON request/.test(failure.message) || /^duplicate field/.test(failure.message) ||
       /^JSON number/.test(failure.message));
+  /**
+   * M5 — the bounds that describe how much there is, not how it is shaped. The
+   * pre-seam reader refused such a request before it ever became a call, with
+   * 413 `body_too_large`; the walker reaches the same conclusion on the wire,
+   * so it answers the same contract instead of an envelope.
+   */
+  const volumeBound = (failure: unknown): boolean => failure instanceof StagingLimitError ||
+    (failure instanceof Error && (/^publication body exceeds/.test(failure.message) ||
+      /exceeds its \d+-byte bound|exceeds its \d+-byte limit/.test(failure.message) ||
+      /^JSON metadata exceeds its \d+-character bound$/.test(failure.message) ||
+      /^JSON request exceeds its \d+-token complexity bound$/.test(failure.message)));
+  /** Structural refusals: valid JSON the walk cannot serve under its bounds. */
+  const structuralBound = (failure: unknown): boolean => failure instanceof Error &&
+    (/^JSON (nesting|array|object|key) exceeds/.test(failure.message) || /^unexpected /.test(failure.message) ||
+      /^field .* was not consumed whole$/.test(failure.message) || /^byte array /.test(failure.message));
+  /** The answer for a request the walk could not turn into a call at all. */
+  const seamRejection = (failure: unknown): Response | undefined => {
+    if (volumeBound(failure)) return error(413, 'body_too_large');
+    if (isJsonFailure(failure)) return error(400, 'invalid_json');
+    return structuralBound(failure) ? error(400, 'invalid_request') : undefined;
+  };
   /** Index of a walker-minted staged marker; caller JSON can never forge one. */
   const stagedIndexOf = (value: unknown): number | undefined =>
     isRecord(value) && (value as Record<symbol, unknown>)[STAGED_MARKER] === true &&
       typeof value.$staged === 'number' ? value.$staged : undefined;
 
-  async function ingestStaged(bytes: AsyncIterable<Uint8Array>) {
+  async function ingestStaged(bytes: AsyncIterable<Uint8Array>, identity: SeamIdentity) {
     const publication = staged!.publication;
     const attemptId = randomUUID();
     const done: StagedContent[] = [];
@@ -94,13 +131,24 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const counted = async function* () {
       for await (const chunk of bytes) {
         total += chunk.byteLength;
-        if (total > SEAM_BODY_LIMIT) throw new Error('publication body exceeds its size bound');
+        if (total > SEAM_BODY_LIMIT) {
+          throw new StagingLimitError(`publication body exceeds its ${SEAM_BODY_LIMIT}-byte bound`);
+        }
         yield chunk;
       }
     };
     try {
       const result = await ingestJsonStream<StagedContent>({ bytes: counted(), contentFields: CONTENT_FIELDS,
         placeholders: true,
+        observe: (key, value, depth) => {
+          // The identity of the call is learned before its content: the id at
+          // depth 1 and the tool name at depth 2 are what a failure has to
+          // answer with (M5) and what authorizes the staging that follows (M3).
+          if (depth === 1 && key === 'id' && (typeof value === 'string' || typeof value === 'number')) {
+            identity.id = value;
+          }
+          if (depth === 2 && key === 'name' && typeof value === 'string') identity.tool = value;
+        },
         limits: { maxDepth: 32, maxKeyChars: 1024, maxMetadataChars: SEAM_METADATA_CHARS,
           // Two different budgets, deliberately: the walker bounds what one body
           // may decode to, which is never more than the wire bound below, while
@@ -118,7 +166,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
           // The staged bytes are what the publication will reference, so their
           // aggregate — not the wire size — is the retained budget.
           stagedBytes += content.byteLength;
-          if (stagedBytes > maxReleaseBytes) throw new Error('publication content exceeds its size bound');
+          if (stagedBytes > maxReleaseBytes) {
+            throw new StagingLimitError(`publication content exceeds its ${maxReleaseBytes}-byte bound`);
+          }
           return content;
         } });
       return { document: result.document, staged: result.staged };
@@ -128,11 +178,13 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
   }
 
-  function seamFailure(tool: ArtifactsToolName, cause: unknown) {
-    return projectArtifactHttpOutcome({ ok: false, failure: classifyArtifactFailure(cause,
-      { invocationId: randomUUID(), operation: tool.slice('artifacts_'.length), phase: 'entry',
-        commitState: 'not_committed' }) }, true);
+  function seamFailure(tool: string, cause: unknown) {
+    return seamPublicationFailure(tool, cause);
   }
+  /** A tool error envelope: one shape for a success and for a refusal. */
+  const toolEnvelope = (id: unknown, body: unknown, isError: boolean) => Response.json({ jsonrpc: '2.0',
+    id: typeof id === 'string' || typeof id === 'number' ? id : null,
+    result: { isError, structuredContent: body, content: [{ type: 'text', text: JSON.stringify(body) }] } });
 
   /** Binds each inline file entry to its staged reference, or `undefined`. */
   function stagedFilesFromArgs(args: Record<string, unknown>, stagedList: readonly StagedContent[])
@@ -224,14 +276,19 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>,
     stream?: () => AsyncIterable<Uint8Array>) {
     if (stream === undefined || !seamActive) return mcpDispatch(request, actor, await read(), undefined);
+    const identity: SeamIdentity = {};
     let walked: Awaited<ReturnType<typeof ingestStaged>>;
     try {
-      walked = await ingestStaged(stream());
+      walked = await ingestStaged(stream(), identity);
     } catch (failure) {
-      if (isJsonFailure(failure)) return error(400, 'invalid_json');
-      const projected = seamFailure('artifacts_publish', failure);
-      return Response.json({ jsonrpc: '2.0', id: null, result: { isError: true,
-        structuredContent: projected.body, content: [{ type: 'text', text: JSON.stringify(projected.body) }] } });
+      // A request the walk could not turn into a call was never a call: it
+      // answers the body contract, not an envelope about a request that does
+      // not exist. A failure raised after the identity was walked keeps the
+      // id the client sent and the operation that was walked.
+      const rejected = seamRejection(failure);
+      if (rejected !== undefined) return rejected;
+      const projected = seamFailure(identity.tool ?? 'artifacts_publish', failure);
+      return toolEnvelope(identity.id, projected.body, true);
     }
     try {
       return await mcpDispatch(request, actor, isRecord(walked.document) ? walked.document : {}, walked.staged);
@@ -461,12 +518,14 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
     if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
     if (stream !== undefined && seamActive && method === 'POST' && PUBLISH_TOOLS.has(name)) {
+      const identity: SeamIdentity = {};
       let walked: Awaited<ReturnType<typeof ingestStaged>>;
       try {
-        walked = await ingestStaged(stream());
+        walked = await ingestStaged(stream(), identity);
       } catch (failure) {
-        if (isJsonFailure(failure)) return error(400, 'invalid_json');
-        const projected = seamFailure(name, failure);
+        const rejected = seamRejection(failure);
+        if (rejected !== undefined) return rejected;
+        const projected = seamFailure(identity.tool ?? name, failure);
         return Response.json(projected.body, { status: projected.status });
       }
       const { workspaceRef, ...args } = isRecord(walked.document) ? walked.document : {};
