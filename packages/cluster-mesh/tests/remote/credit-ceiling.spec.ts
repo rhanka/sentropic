@@ -298,17 +298,36 @@ describe('RM-C Lot D credit ceilings: terminal record and byte walls', () => {
     expect(paused.cumulativeBytes + chunk).toBe(1 + 8 * chunk);
     expect(lane.pullRefusal()).toBeNull();
     expect(lane.pendingCount()).toBe(1);
+    // The byte raise carries record headroom of its own: the resumed chunk
+    // leaves three records of credit behind, so the next refusal can only come
+    // from the byte ceiling and never from a spent record window.
+    const recordHeadroom = 3;
     expect(grantLimits(link, TERM_CH, {
-      seq: paused.sendLimitSeq, bytes: paused.sendLimitBytes + overage,
+      seq: paused.sendLimitSeq + recordHeadroom, bytes: paused.sendLimitBytes + overage,
     })).toBe('allow');
+    const beforeResume = link.snapshot().sequences['node-to-app'];
     expect(lane.pull()).not.toBeNull();
     const resumed = ledgerOf(link, TERM_CH);
     expect(resumed.cumulativeRecords).toBe(REMOTE_CREDIT_MAX_RECORDS + 1);
     expect(resumed.cumulativeBytes).toBe(REMOTE_CREDIT_MAX_BYTES + overage);
     expect(resumed.cumulativeBytes).toBe(resumed.sendLimitBytes);
+    expect(resumed.sendLimitSeq - resumed.cumulativeRecords).toBe(recordHeadroom);
+    const sentAfterResume = link.snapshot().sequences['node-to-app'];
+    expect(sentAfterResume).toBe(beforeResume + 1);
     lane.push('node-1', termOut(chunk));
     expect(lane.pull()).toBeNull();
     expect(lane.pullRefusal()).toBeNull();
-    expect(ledgerOf(link, TERM_CH)).toMatchObject({ cumulativeBytes: resumed.cumulativeBytes });
+    expect(lane.pendingCount()).toBe(1);
+    // Exhaustion is a pause, not a send: the ledger keeps every absolute value
+    // and the transport sequence stays exactly where the last send left it.
+    expect(ledgerOf(link, TERM_CH)).toMatchObject({
+      cumulativeRecords: resumed.cumulativeRecords,
+      cumulativeBytes: resumed.cumulativeBytes,
+      sendLimitSeq: resumed.sendLimitSeq,
+      sendLimitBytes: resumed.sendLimitBytes,
+      creditRevision: resumed.creditRevision,
+      nextOrdinal: resumed.nextOrdinal,
+    });
+    expect(link.snapshot().sequences['node-to-app']).toBe(sentAfterResume);
   });
 });
