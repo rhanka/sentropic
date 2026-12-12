@@ -36,8 +36,10 @@ const canonicalLocation = (path: string): string => {
   return join(canonicalLocation(parent), basename(path));
 };
 
+export const canonicalLedgerLocation = (stateDir: string): string => canonicalLocation(resolve(stateDir));
+
 export const captureLedgerBinding = (stateDir: string): LedgerBinding => {
-  const canonical = canonicalLocation(resolve(stateDir));
+  const canonical = canonicalLedgerLocation(stateDir);
   const dbPath = join(canonical, SESSION_ARCHIVE_LEDGER_FILE);
   const directory = inspect(canonical, () => lstatSync(canonical, { bigint: true }));
   const database = inspect(dbPath, () => lstatSync(dbPath, { bigint: true }));
@@ -116,7 +118,7 @@ const entryIdentity = (directory: HeldDirectory, name: string): string | null =>
 
 /** Hold the ledger directory open; a missing directory is created only when asked. */
 export const holdDirectory = (stateDir: string, create: boolean): HeldDirectory | null => {
-  const canonical = canonicalLocation(resolve(stateDir));
+  const canonical = canonicalLedgerLocation(stateDir);
   if (create) {
     try { mkdirSync(canonical, { recursive: true, mode: 0o700 }); } catch (error) {
       throw new SessionArchiveLedgerError(`cannot create session archive ledger directory ${canonical}: ${String(error)}`);

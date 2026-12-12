@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import { archiveRowSnapshot, assertPreparedWrites, effectiveEntry, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from './archive-writes.js';
-import { bindingOf, captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
+import { bindingOf, canonicalLedgerLocation, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
@@ -154,10 +154,11 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
   // The ledger objects are held before the first asynchronous step, and the
   // initial binding is derived from those descriptors: while they are held
   // the kernel cannot free their inodes, so no replacement can borrow the
-  // recorded identity during preparation (R4-4). An absent directory has no
-  // object to hold; only then is the binding captured from the location.
-  const retained = holdLedgerHandles(input.stateDir, false);
-  const ledgerBinding = retained !== null ? bindingOf(retained) : captureLedgerBinding(input.stateDir);
+  // recorded identity during preparation (R4-4). If acquisition observes
+  // absence, keep that observation at the resolved location.
+  const stateDir = canonicalLedgerLocation(input.stateDir);
+  const retained = holdLedgerHandles(stateDir, false);
+  const ledgerBinding = retained !== null ? bindingOf(retained) : Object.freeze({ stateDir, directoryId: null, ledgerId: null });
   const retainedRoot = input.retainedRoot === undefined ? undefined : resolve(input.retainedRoot);
   let manifest: ReturnType<typeof assertValidLegacyAdoptionManifest>;
   let authority: IssuedPreparation;
