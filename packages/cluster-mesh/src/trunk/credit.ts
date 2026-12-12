@@ -275,10 +275,21 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
             return null;
           }
           if (ch === 1) candidate.catSeq = window.nextSequence();
+          // F11/N2/I11: credit is accounted to the authoritative identity —
+          // the catalogue record's nodeId on ch = 1, the current terminal
+          // binding's node on ch >= 2 — never the queued head's node claim.
+          const accountingNodeId = ch === 1
+            ? (typeof candidate.nodeId === 'string' ? candidate.nodeId : null)
+            : (link?.binding(ch)?.nodeId ?? null);
+          if (accountingNodeId === null || accountingNodeId !== head.nodeId) {
+            refusal = { code: accountingNodeId === null ? 'invalid_record' : 'invalid_node_id' };
+            queue.shift();
+            return null;
+          }
           const bytes = ch >= 2 && typeof candidate.dataB64 === 'string'
             ? Buffer.from(candidate.dataB64, 'base64').byteLength
             : jcsBytes(candidate);
-          const quoted = window.previewSend(head.nodeId, bytes);
+          const quoted = window.previewSend(accountingNodeId, bytes);
           if (!quoted.ok) {
             if (quoted.reason !== 'credit_exhausted') {
               refusal = { code: quoted.reason };
@@ -294,41 +305,76 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
             }
             return null;
           }
-          window.send(head.nodeId, bytes);
+          // The final send result is authoritative: the admitting fence
+          // makes window mutation between preview and commit impossible,
+          // so a divergence is a loud invariant failure, never a silent
+          // success under previewed numbers (N2).
+          const sent = window.send(accountingNodeId, bytes);
+          if (!sent.ok || sent.seq !== quoted.seq || sent.cumulativeBytes !== quoted.cumulativeBytes) {
+            throw new RangeError('credit commit diverged from its preview (§7.4)');
+          }
           queue.shift();
           return {
             record: admitted.record,
-            catSeq: quoted.seq,
+            catSeq: sent.seq,
             s: admitted.s,
-            cumulativeBytes: quoted.cumulativeBytes,
+            cumulativeBytes: sent.cumulativeBytes,
           };
         } finally {
           admitting = false;
         }
       }
-      const result = window.send(head.nodeId, jcsBytes(head.record));
-      if (!result.ok) {
-        if (result.reason === 'credit_exhausted') return null; // paused; record stays queued
+      // F11/N2/I11: account to the authoritative identity. On ch = 1 that
+      // is the record's own nodeId; a standalone terminal lane has no
+      // binding table and term.out carries no nodeId, so the queued node
+      // is its only identity source. A mismatch refuses before any spend.
+      const accountingNodeId = ch === 1
+        ? (typeof head.record.nodeId === 'string' ? head.record.nodeId : null)
+        : head.nodeId;
+      if (accountingNodeId === null || accountingNodeId !== head.nodeId) {
+        refusal = { code: accountingNodeId === null ? 'invalid_record' : 'invalid_node_id' };
+        queue.shift();
+        return null;
+      }
+      // Preview the stamped prospective record before spending anything:
+      // a refusal (oversize, exhausted or schema-invalid) conserves both
+      // the credit ordinal and the standalone `s` (abc3).
+      let candidate: Record<string, unknown>;
+      try {
+        candidate = structuredClone({ ...head.record, s: standaloneSequencer.peek() });
+      } catch {
+        refusal = { code: 'invalid_record' };
+        queue.shift();
+        return null;
+      }
+      if (ch === 1) candidate.catSeq = window.nextSequence();
+      const bytes = ch >= 2 && typeof candidate.dataB64 === 'string'
+        ? Buffer.from(candidate.dataB64, 'base64').byteLength
+        : jcsBytes(candidate);
+      const quoted = window.previewSend(accountingNodeId, bytes);
+      if (!quoted.ok) {
+        if (quoted.reason === 'credit_exhausted') return null; // paused; record stays queued
         // Typed refusal instead of throwing: an oversize (or badly keyed)
         // record can never cross, so it leaves the queue and the caller
         // reads the refusal from pullRefusal().
-        refusal = { code: result.reason };
+        refusal = { code: quoted.reason };
         queue.shift();
         return null;
+      }
+      if (!validateTrunkRecord(candidate).ok) {
+        refusal = { code: 'invalid_record' };
+        queue.shift();
+        return null;
+      }
+      const result = window.send(accountingNodeId, bytes);
+      if (!result.ok || result.seq !== quoted.seq || result.cumulativeBytes !== quoted.cumulativeBytes) {
+        throw new RangeError('credit commit diverged from its preview (§7.4)');
       }
       // catSeq is a ch = 1 catalogue field only (§7.2): the closed
       // schemas refuse it as an unknown field on every other record, so
       // a ch >= 2 lane stamps only the window ordinal into its result.
       if (ch === 1) head.record.catSeq = result.seq;
       head.record.s = standaloneSequencer.next();
-      // The final wire form is validated before it leaves the lane, so
-      // a schema-invalid record is a typed refusal here, never a
-      // receiver-side refusal after sending.
-      if (!validateTrunkRecord(head.record).ok) {
-        refusal = { code: 'invalid_record' };
-        queue.shift();
-        return null;
-      }
       queue.shift();
       return {
         record: head.record,
