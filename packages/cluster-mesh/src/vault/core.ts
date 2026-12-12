@@ -200,3 +200,78 @@ export function applyVaultMutationChecked(state: VaultCoreState, mutation: unkno
     }),
   };
 }
+
+/** Fixed padding buckets in bytes (erratum r4 section 3). */
+export const VAULT_PADDING_BUCKETS_BYTES = [1024, 4096, 16384, 32768] as const;
+/** Authenticated internal length field: 4-byte big-endian payload length. */
+export const VAULT_INTERNAL_LENGTH_BYTES = 4;
+
+export type VaultPaddingClassification =
+  | { readonly ok: true; readonly bucketBytes: number; readonly framedBytes: number; readonly paddingBytes: number }
+  | { readonly ok: false; readonly code: 'PADDING_LENGTH_INVALID' | 'PADDED_SIZE_EXCEEDED'; readonly reason: string };
+
+/** Classify one payload length against the fixed buckets. The internal
+ * length field counts toward the bucket, so a payload of 16381..16384
+ * bytes lands in the 32 KiB bucket and anything above the 16 KiB secret
+ * ceiling is refused. The same classification sizes reveal envelopes;
+ * exact plaintext lengths are never exposed outside the padded frame. */
+export function classifyVaultPadding(payloadBytes: unknown): VaultPaddingClassification {
+  if (!isCount(payloadBytes)) {
+    return { ok: false, code: 'PADDING_LENGTH_INVALID', reason: 'payload length must be a non-negative integer' };
+  }
+  if (payloadBytes > VAULT_MAX_SECRET_VALUE_BYTES) {
+    return { ok: false, code: 'PADDED_SIZE_EXCEEDED', reason: 'payload exceeds the 16 KiB ceiling and the largest bucket' };
+  }
+  const framedBytes = payloadBytes + VAULT_INTERNAL_LENGTH_BYTES;
+  const bucketBytes = VAULT_PADDING_BUCKETS_BYTES.find((bucket) => bucket >= framedBytes);
+  if (bucketBytes === undefined) {
+    return { ok: false, code: 'PADDED_SIZE_EXCEEDED', reason: 'framed payload exceeds the largest padding bucket' };
+  }
+  return { ok: true, bucketBytes, framedBytes, paddingBytes: bucketBytes - framedBytes };
+}
+
+export type VaultPaddedPlaintext =
+  | { readonly ok: true; readonly padded: Uint8Array }
+  | { readonly ok: false; readonly code: 'PADDING_LENGTH_INVALID' | 'PADDED_SIZE_EXCEEDED'; readonly reason: string };
+
+/** Frame payload bytes with the internal length field and zero padding
+ * to the classified bucket. Padding happens before encryption in the
+ * caller; this module performs no envelope cryptography. */
+export function padVaultPlaintext(payload: Uint8Array): VaultPaddedPlaintext {
+  if (!(payload instanceof Uint8Array)) {
+    return { ok: false, code: 'PADDING_LENGTH_INVALID', reason: 'payload must be bytes' };
+  }
+  const classified = classifyVaultPadding(payload.length);
+  if (!classified.ok) return classified;
+  const padded = new Uint8Array(classified.bucketBytes);
+  new DataView(padded.buffer).setUint32(0, payload.length);
+  padded.set(payload, VAULT_INTERNAL_LENGTH_BYTES);
+  return { ok: true, padded };
+}
+
+export type VaultUnpaddedPlaintext =
+  | { readonly ok: true; readonly payload: Uint8Array }
+  | { readonly ok: false; readonly code: 'PADDING_INVALID'; readonly reason: string };
+
+/** Reverse `padVaultPlaintext`: the input must be exactly one bucket,
+ * its internal length must fit the frame, and every padding byte must
+ * be zero. Any deviation refuses instead of guessing a plaintext. */
+export function unpadVaultPlaintext(padded: Uint8Array): VaultUnpaddedPlaintext {
+  const refuse = (reason: string): VaultUnpaddedPlaintext => ({ ok: false, code: 'PADDING_INVALID', reason });
+  if (!(padded instanceof Uint8Array) ||
+    !(VAULT_PADDING_BUCKETS_BYTES as readonly number[]).includes(padded.length) ||
+    padded.length < VAULT_INTERNAL_LENGTH_BYTES) {
+    return refuse('padded input is not exactly one padding bucket');
+  }
+  const view = new DataView(padded.buffer, padded.byteOffset, padded.byteLength);
+  const payloadBytes = view.getUint32(0);
+  if (payloadBytes > VAULT_MAX_SECRET_VALUE_BYTES ||
+    VAULT_INTERNAL_LENGTH_BYTES + payloadBytes > padded.length) {
+    return refuse('internal length field does not fit the bucket');
+  }
+  const padding = padded.subarray(VAULT_INTERNAL_LENGTH_BYTES + payloadBytes);
+  if (padding.some((byte) => byte !== 0)) {
+    return refuse('padding bytes are not all zero');
+  }
+  return { ok: true, payload: padded.slice(VAULT_INTERNAL_LENGTH_BYTES, VAULT_INTERNAL_LENGTH_BYTES + payloadBytes) };
+}
