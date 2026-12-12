@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -29,9 +29,12 @@ function walk(directory: string, prefix = ''): string[] {
   assert.ok(lstatSync(join(directory, prefix)).isDirectory(), `${prefix}: expected a directory`);
   for (const entry of readdirSync(join(directory, prefix), { withFileTypes: true })) {
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    // Install and build outputs are not relocated sources.
+    // RC1 review F3: no directory is skipped, whatever its name. The package
+    // only ever has top-level install and build outputs, outside the walked
+    // roots, so a nested `node_modules` or `dist` is drift and must fail closed
+    // here instead of disappearing from the equivalence proof.
     if (entry.isDirectory()) {
-      if (entry.name !== 'node_modules' && entry.name !== 'dist') found.push(...walk(directory, relative));
+      found.push(...walk(directory, relative));
     } else {
       assert.ok(entry.isFile(), `${relative}: expected a regular file or directory`);
       found.push(relative);
@@ -52,6 +55,50 @@ function validatePaths(paths: string[]) {
   }
   assert.equal(new Set(paths).size, paths.length, 'manifest paths must be unique');
 }
+
+// RC1 review F2: the provenance is verified, not merely interpolated into an
+// error message. Kept as a function so the rejection cases below prove the
+// check is not vacuous.
+function assertProvenance(source: Baseline['source']) {
+  assert.equal(source.repository, 'rhanka/sentropic-apps',
+    'the baseline repository must be the canonical owner/repository');
+  assert.match(source.commit, /^[0-9a-f]{40}$/,
+    'the baseline commit must be a full 40-character lowercase hex SHA');
+  assert.equal(source.prefix, 'apps/remote/',
+    'the baseline prefix must be the relocated apps/remote directory');
+}
+
+test('baseline names the exact sentropic-apps provenance', () => {
+  assertProvenance(baseline.source);
+});
+
+test('the provenance check rejects an empty, truncated, uppercase or foreign source', () => {
+  const source = baseline.source;
+  assert.doesNotThrow(() => assertProvenance(source), 'the pinned provenance must be accepted');
+  const rejections: Array<[string, Baseline['source']]> = [
+    ['empty commit', { ...source, commit: '' }],
+    ['truncated commit', { ...source, commit: 'b0a2fcc' }],
+    ['uppercase commit', { ...source, commit: source.commit.toUpperCase() }],
+    ['non-hex commit', { ...source, commit: 'z'.repeat(40) }],
+    ['over-long commit', { ...source, commit: `${source.commit}0` }],
+    ['short repository', { ...source, repository: 'sentropic-apps' }],
+    ['foreign repository', { ...source, repository: 'other/sentropic-apps' }],
+    ['wrong prefix', { ...source, prefix: 'apps/rtc/' }],
+    ['prefix without trailing slash', { ...source, prefix: 'apps/remote' }],
+  ];
+  for (const [label, mutated] of rejections) {
+    assert.throws(() => assertProvenance(mutated), label);
+  }
+});
+
+test('pinned digests are lowercase SHA-256 and the additions never overlap them', () => {
+  for (const [path, pinned] of Object.entries(baseline.files)) {
+    assert.match(pinned, /^[0-9a-f]{64}$/, `${path}: the digest must be a lowercase 64-character SHA-256`);
+  }
+  const overlap = baseline.addedAfterRelocation.filter((path) => path in baseline.files);
+  assert.deepEqual(overlap, [],
+    'a post-relocation addition must not also carry a pinned relocated digest');
+});
 
 test('baseline pins only in-package paths and names the post-relocation additions', () => {
   // Count keys before JSON.parse can silently replace a duplicate value. Match
@@ -103,4 +150,24 @@ test('the relocation walk rejects symlinks both under a root and as a root', (t)
   symlinkSync(join(root, 'src'), join(fixture, 'alias'));
   assert.throws(() => walk(fixture), /alias.*expected a regular file or directory/);
   assert.throws(() => walk(fixture, 'alias'), /alias.*expected a directory/);
+});
+
+// RC1 review F3: `walk` used to drop any directory named `node_modules` or
+// `dist` at any depth, so `src/dist/x.ts` never reached the digest comparison
+// and the equivalence proof silently shrank.
+test('the relocation walk covers every directory, including install and build names', (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'remote-equivalence-walk-'));
+  t.after(() => rmSync(fixture, { force: true, recursive: true }));
+  const nested = [
+    'src/deep/kept.ts',
+    'src/dist/kept.ts',
+    'src/node_modules/kept.ts',
+    'tests/fixtures/node_modules/kept.ts',
+  ];
+  for (const relative of nested) {
+    mkdirSync(dirname(join(fixture, relative)), { recursive: true });
+    writeFileSync(join(fixture, relative), 'export {};\n');
+  }
+  assert.deepEqual(walk(fixture).sort(), [...nested].sort(),
+    'no directory may be skipped by name; a nested install or build directory is drift');
 });
