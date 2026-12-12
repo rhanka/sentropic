@@ -25,6 +25,10 @@ export type JsonIngestLimits = {
   maxDepth?: number;
   maxKeyChars?: number;
   maxMetadataChars?: number;
+  maxTokens?: number;
+  maxNumberChars?: number;
+  maxArrayItems?: number;
+  maxStagedFields?: number;
   maxContentBytes?: number;
 };
 
@@ -59,9 +63,15 @@ export async function ingestJsonStream<T>(input: {
     bytes: input.bytes,
     placeholders: input.placeholders,
     limits: {
+      // Forwarded one by one: the walker applies its own default to each bound
+      // the caller leaves out, so an omitted limit is never a disabled one.
       maxDepth: input.limits?.maxDepth,
       maxKeyChars: input.limits?.maxKeyChars,
       maxMetadataChars: input.limits?.maxMetadataChars,
+      maxTokens: input.limits?.maxTokens,
+      maxNumberChars: input.limits?.maxNumberChars,
+      maxArrayItems: input.limits?.maxArrayItems,
+      maxStagedFields: input.limits?.maxStagedFields,
     },
     field: (key) => {
       const field = fields.get(key);
