@@ -5,7 +5,6 @@ import { SessionArchiveLedgerError } from './errors.js';
 
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
 export const SESSION_ARCHIVE_LEDGER_LOCK_FILE = `${SESSION_ARCHIVE_LEDGER_FILE}.lock`;
-export const SESSION_ARCHIVE_LEDGER_MARKER_FILE = `${SESSION_ARCHIVE_LEDGER_FILE}.application-id`;
 
 export interface LedgerBinding {
   readonly stateDir: string;
