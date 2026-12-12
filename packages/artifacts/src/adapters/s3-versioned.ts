@@ -9,7 +9,7 @@
  * already published release and a missing version fails closed.
  */
 import {
-  GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client,
+  CopyObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client,
 } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
 import { ReadableStream } from 'node:stream/web';
@@ -192,6 +192,34 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
       if (verified.sha256 !== ref.sha256 || verified.byteLength !== ref.byteLength) {
         throw new PublicationDigestMismatchError(
           `publication digest mismatch for ${key}: stored ${verified.sha256} (${verified.byteLength} bytes)`);
+      }
+      return ref;
+    },
+    /**
+     * M4 wiring — publish one staged version at its CAS key. The exact source
+     * version is copied server-side (no bytes enter this process), the new
+     * destination version is captured, and one streaming read-back must match
+     * the staged digest and length before the reference is returned.
+     */
+    async putVerifiedStagedBlob(key: string, source: VerifiedBlobRef): Promise<VerifiedBlobRef> {
+      assertBlobKey(key);
+      if (blobDigestOfKey(key) !== source.sha256) {
+        throw new Error(`staged digest ${source.sha256} does not name destination key ${key}`);
+      }
+      if (!isImmutableVersionId(source.versionId)) {
+        throw new PinnedVersionMissingError('staged reference pins no version');
+      }
+      const copySource = `${bucket}/${source.key.split('/').map(encodeURIComponent).join('/')}?versionId=${encodeURIComponent(source.versionId)}`;
+      const out = await client.send(new CopyObjectCommand({ Bucket: bucket, Key: key, CopySource: copySource }));
+      const versionId = isImmutableVersionId(out.VersionId) ? out.VersionId : await currentVersion(key);
+      if (versionId === undefined) {
+        throw new Error(`S3 bucket versioning is required to publish a staged blob: ${key}`);
+      }
+      const ref: VerifiedBlobRef = { key, versionId, sha256: source.sha256, byteLength: source.byteLength };
+      const verified = await digestOfStream(readVersion(ref));
+      if (verified.sha256 !== ref.sha256 || verified.byteLength !== ref.byteLength) {
+        throw new PublicationDigestMismatchError(
+          `publication digest mismatch for ${key}: stored ${verified.sha256} (${verified.byteLength} bytes), staged ${ref.sha256}`);
       }
       return ref;
     },
