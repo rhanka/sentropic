@@ -24,8 +24,13 @@
 // The generator is a hand-rolled mulberry32 PRNG: no new dependency, and one
 // seed replays one trace on every run.
 import { describe, expect, it } from 'vitest';
-import { type TrunkCatalogueStaging } from '../../src/trunk/catalogue.js';
+import {
+  buildTrunkCatalogueSnapshot,
+  type TrunkCatalogueSourceRow,
+  type TrunkCatalogueStaging,
+} from '../../src/trunk/catalogue.js';
 import { createTrunkCreditLane, type TrunkCreditLane } from '../../src/trunk/credit.js';
+import { trunkInboundVerdict } from '../../src/trunk/lifecycle.js';
 import {
   type TrunkLinkCapability,
   type TrunkLinkDirection,
@@ -41,6 +46,8 @@ import {
   outboundCapFor,
   terminalCapFor,
   TRUNK_TEST_ATTACHMENT,
+  trunkTestActive,
+  withoutS,
 } from './link-testkit.js';
 
 const NONCE_B = 'BBBBBBBBBBBBBBBBBBBBBB';
@@ -616,3 +623,348 @@ describe('RM-C Lot F both hops (§7.1, §7.5)', () => {
   });
 });
 
+const ISO = '2026-12-11T00:00:00.000Z';
+
+const catalogueRow = (sid: string): TrunkCatalogueSourceRow => ({
+  sid,
+  name: `name-${sid}`,
+  workspaceLabel: `ws-${sid}`,
+  cliHost: 'cli-1',
+  workStatus: '_working',
+  terminalHost: NODE,
+  startedAt: ISO,
+});
+
+const catalogueRows = (count: number): TrunkCatalogueSourceRow[] =>
+  Array.from({ length: count }, (_, index) => catalogueRow(`s-${String(index).padStart(2, '0')}`));
+
+/** An activated app-role hop: the requester side of the trunk hop (§7.2). */
+const appHop = (now: () => number, authority: { revision: number } = { revision: 1 }): TrunkLinkOwner => {
+  const link = createTrunkTestLink({
+    attachment: TRUNK_TEST_ATTACHMENT,
+    authorizedNodes: [NODE, 'node-2'],
+    role: 'app',
+    now,
+    deadlineMs: 15_000,
+    // §7.2: the app compares a staged image with durable authority before it
+    // serializes state.active, so the trace advances that store explicitly.
+    currentAuthorityRevision: () => authority.revision,
+  });
+  activateTrunkApp(link);
+  return link;
+};
+
+const resumeInput = (ch: number, epoch: number | null): Parameters<TrunkLinkOwner['translateResume']>[1] => ({
+  sid: `sess-${ch}`,
+  nodeId: NODE,
+  ch,
+  mode: 'observe',
+  afterSeq: 0,
+  receivedSegBytes: 0,
+  cols: 80,
+  rows: 24,
+  epoch,
+  lastAckedInSeq: 0,
+  generation: 1,
+  incarnation: 1,
+});
+
+describe('RM-C Lot F app-hop trace and teardown (§2.2, §4.1, §7.2)', () => {
+  it('holds I1–I18 after every app-hop event of a seeded trace', () => {
+    let clock = 2_000_000;
+    const now = (): number => clock;
+    const authority = { revision: 1 };
+    const link = appHop(now, authority);
+    const model = createModel(link, [NODE, 'node-2']);
+    const random = mulberry32(0x5eed_0002);
+    const currentHandle = (ch: number): TrunkTerminalHandle | null =>
+      model.handles.find((entry) => entry.generation === model.generation
+        && entry.handle.ch === ch && entry.handle.isCurrent())?.handle ?? null;
+
+    const resume = (): boolean => {
+      const ch = [2, 3, 4].find((candidate) => !model.allocations.has(candidate));
+      if (ch === undefined) return false;
+      const epoch = model.revision % 2 === 0 ? model.revision : null;
+      const translated = link.translateResume(terminalCapFor(link), resumeInput(ch, epoch));
+      if (!translated.ok) throw new Error(`expected a resume translation: ${translated.code}`);
+      // I9/§7.2: the prescribed records take consecutive slots and are never a resume.
+      expect(translated.records.map((record) => record.t)).toEqual(
+        epoch === null ? ['term.open'] : ['term.open', 'term.in.sync'],
+      );
+      expect(translated.records.map((record) => record.s)).toEqual(
+        epoch === null ? [model.emitted] : [model.emitted, model.emitted + 1],
+      );
+      // Both records are admissible on the node hop's inbound matrix.
+      for (const record of translated.records) {
+        expect(trunkInboundVerdict(record.t as string, 'node', 'ACTIVE')).toEqual({ ok: true });
+      }
+      model.emitted += translated.records.length;
+      model.allocations.set(ch, { sid: `sess-${ch}`, nodeId: NODE });
+      model.handles.push({ handle: translated.handle, generation: model.generation });
+      expect(translated.handle.state()).toBe('PENDING');
+      return true;
+    };
+
+    const reopen = (): boolean => {
+      const ch = [...model.allocations.keys()].find((candidate) => currentHandle(candidate) !== null);
+      const handle = ch === undefined ? null : currentHandle(ch);
+      if (ch === undefined || handle === null) return false;
+      const reopened = link.reopenTerminal(terminalCapFor(link), handle, {
+        mode: 'observe', afterSeq: 40, receivedSegBytes: 12, cols: 120, rows: 40,
+      });
+      if (!reopened.ok) throw new Error(`expected a re-open: ${reopened.code}`);
+      expect(reopened.record).toMatchObject({ t: 'term.open', ch, s: model.emitted });
+      model.emitted += 1;
+      return true;
+    };
+
+    const close = (): boolean => {
+      const ch = [...model.allocations.keys()].find((candidate) => currentHandle(candidate) !== null);
+      const handle = ch === undefined ? null : currentHandle(ch);
+      if (ch === undefined || handle === null) return false;
+      const sid = model.allocations.get(ch)?.sid as string;
+      const sequenceBefore = link.snapshot().sequences[model.direction];
+      expect(link.closeTerminal(terminalCapFor(link), handle)).toMatchObject({ ok: true, ch });
+      // I8/I12/I13 — closing spends no `s`, drops the mapping and kills the handle.
+      expect(link.snapshot().sequences[model.direction]).toBe(sequenceBefore);
+      expect(link.binding(ch)).toBeNull();
+      expect(link.bindingForSid(sid)).toBeNull();
+      expect(handle.isCurrent()).toBe(false);
+      expect(link.reopenTerminal(terminalCapFor(link), handle, {
+        mode: 'observe', afterSeq: 0, receivedSegBytes: 0, cols: 80, rows: 24,
+      })).toEqual({ ok: false, code: 'terminal-unauthorized' });
+      model.allocations.delete(ch);
+      return true;
+    };
+
+    const catalogue = (): boolean => {
+      if (model.surface === null) model.surface = link.attachCatalogue({ nodeId: NODE });
+      const catSeq = (model.catSeq ?? 0) + 1;
+      const built = buildTrunkCatalogueSnapshot({
+        nodeId: NODE,
+        snapId: `snap-${catSeq}`,
+        rows: catalogueRows(3),
+        catSeq,
+        s: link.snapshot().sequences[model.inboundDirection],
+      });
+      if (!built.ok) throw new Error(`expected a snapshot: ${built.code}`);
+      const before = link.snapshot().sequences[model.inboundDirection];
+      for (const record of built.records) expect(model.surface.stage(record).ok).toBe(true);
+      // I10/I17 — every catalogue record observed its own slot exactly once.
+      expect(link.snapshot().sequences[model.inboundDirection]).toBe(before + built.records.length);
+      model.inboundObserved = before + built.records.length;
+      model.catSeq = catSeq + built.records.length - 1;
+      // I16 — the committed slice is complete, never a half-staged image.
+      expect(link.catalogueSlice(NODE)).toMatchObject({ fresh: true, snapId: `snap-${catSeq}` });
+      return true;
+    };
+
+    const refresh = (): boolean => {
+      const syncGeneration = (link.syncGeneration() ?? 0) + 1;
+      const revision = model.revision + 1;
+      const image = buildTrunkAuthorityImage({
+        syncGeneration, stateRevision: revision, revocations: [], grants: [], firstS: model.emitted,
+      });
+      if (!image.ok) throw new Error(`expected a refresh image: ${image.code}`);
+      const capability = outboundCapFor(link);
+      const allocationsBefore = [...model.allocations.keys()].sort();
+      for (const record of image.records) {
+        expect(link.dispatchOutbound(capability, withoutS(record)).ok).toBe(true);
+        model.emitted += 1;
+      }
+      expect(link.phase()).toBe('REFRESHING');
+      const head = image.records[0] as Record<string, unknown>;
+      expect(inbound(model, {
+        v: 1,
+        t: 'state.applied',
+        ch: 0,
+        s: model.inboundObserved,
+        syncGeneration: head.syncGeneration,
+        stateRevision: head.stateRevision,
+        imageSha256: image.imageSha256,
+      }).ok).toBe(true);
+      // I8 — an image at or beyond another authority revision never serializes:
+      // the app holds state.active back and spends no `s` on the refusal.
+      authority.revision = revision + 1;
+      expect(link.dispatchOutbound(capability, withoutS(trunkTestActive(image))))
+        .toEqual({ ok: false, code: 'authority-revision-changed' });
+      expect(link.snapshot().sequences[model.direction]).toBe(model.emitted);
+      authority.revision = revision;
+      expect(link.dispatchOutbound(capability, withoutS(trunkTestActive(image))).ok).toBe(true);
+      model.emitted += 1;
+      expect(link.phase()).toBe('ACTIVE');
+      // I6 — an authority refresh preserves every connection-local allocation.
+      expect([...model.allocations.keys()].sort()).toEqual(allocationsBefore);
+      model.revision = revision;
+      return true;
+    };
+
+    const events: (() => boolean)[] = [
+      resume, resume, reopen, close, catalogue, refresh,
+      (): boolean => {
+        // §7.2: the app originates the subscription, and the node's matrix
+        // admits it — the two hops share the wire, never a direction.
+        const watching = link.dispatchOutbound(outboundCapFor(link), { v: 1, t: 'watch.start', ch: 0 });
+        if (!watching.ok) return false;
+        expect(watching).toMatchObject({ ok: true, s: model.emitted });
+        expect(trunkInboundVerdict('watch.start', 'node', 'ACTIVE')).toEqual({ ok: true });
+        model.emitted += 1;
+        return true;
+      },
+      (): boolean => {
+        // §7.2: an answer the app never receives is refused by the matrix, and
+        // the refusal still consumed its own inbound slot exactly once.
+        expect(inbound(model, {
+          v: 1, t: 'instance.bound', ch: 0, s: model.inboundObserved,
+          instanceId: 'inst-1', status: 'live', reason: '', bindNonce: NONCE_B,
+        })).toMatchObject({
+          ok: false, code: 'record-not-admitted', observed: true, terminated: false,
+        });
+        expect(link.instanceNonce()).not.toBe(NONCE_B);
+        return true;
+      },
+      (): boolean => {
+        const pushed = inbound(model, {
+          v: 1,
+          t: 'prop.push',
+          ch: 0,
+          s: model.inboundObserved,
+          xferId: `x-${model.emitted}`,
+          fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
+          fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId,
+          fromEnrolmentRef: 'er-2',
+          resourceKind: 'session',
+          resourceId: 'res-1',
+          meta: {},
+        });
+        expect(pushed).toMatchObject({ ok: true, observed: true });
+        // §7.2: every push is answered with exactly one prop.ack.
+        expect(link.admittedOutbound().at(-1)).toMatchObject({ t: 'prop.ack', s: model.emitted });
+        model.emitted += 1;
+        return true;
+      },
+      (): boolean => settleHead(model),
+      (): boolean => {
+        if (model.lastSettled === null) return false;
+        expect(link.settleOutbound(link.transport(), model.lastSettled, true)).toBe(false);
+        return true;
+      },
+      (): boolean => {
+        const staleAttempt = (link.syncGeneration() ?? 0) + 1;
+        expect(link.expireIfDue({
+          generation: model.generation, syncGeneration: staleAttempt,
+        })).toBe(false);
+        expect(link.termination()).toBeNull();
+        return true;
+      },
+    ];
+
+    assertInvariants(model);
+    for (let step = 0; step < 16; step += 1) {
+      let applied = false;
+      for (let attempt = 0; attempt < 4 && !applied; attempt += 1) {
+        const event = events[Math.floor(random() * events.length)] as () => boolean;
+        applied = event();
+        clock += 20;
+      }
+      assertInvariants(model);
+      if (link.termination() !== null) break;
+    }
+    expect(model.catSeq).not.toBeNull();
+
+    // I3 — terminating the app hop retires the receiver surface of its generation.
+    if (link.termination() === null) {
+      link.terminate('bye', { lifecycleToken: link.lifecycleToken() });
+      expect(link.termination()).toMatchObject({ code: 'bye' });
+      assertInvariants(model);
+    }
+  });
+
+  it('observes nothing from a stale transport, a delayed completion or a retired receiver', () => {
+    const link = appHop(() => 3_000_000);
+    const surface = link.attachCatalogue({ nodeId: NODE });
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: NODE, snapId: 'snap-1', rows: catalogueRows(3), catSeq: 1, s: link.snapshot().sequences['node-to-app'],
+    });
+    if (!built.ok) throw new Error(`expected a snapshot: ${built.code}`);
+    for (const record of built.records) expect(surface.stage(record).ok).toBe(true);
+    expect(surface.slice(NODE)).toMatchObject({ snapId: 'snap-1', fresh: true });
+
+    const staleTransport = link.transport();
+    const head = link.admittedOutbound()[0];
+    const inboundBefore = link.snapshot().sequences['app-to-node'];
+    link.beginGeneration(link.generation() + 1, link.lifecycleToken());
+    activateTrunkApp(link);
+    // I1/I10 — a callback of the replaced transport observes nothing at all.
+    expect(link.dispatchInbound(staleTransport, {
+      v: 1, t: 'ping', ch: 0, s: inboundBefore,
+    })).toMatchObject({ ok: false, code: 'stale-transport', observed: false, terminated: false });
+    expect(link.snapshot().sequences['app-to-node']).toBe(inboundBefore);
+    // I10 — a delayed completion for a record of the previous generation settles nothing.
+    if (head !== undefined) expect(link.settleOutbound(staleTransport, head, true)).toBe(false);
+    // I4 — a delayed timer of the previous generation expires nothing.
+    expect(link.expireIfDue({
+      generation: link.generation() - 1, syncGeneration: link.syncGeneration(),
+    })).toBe(false);
+    expect(link.termination()).toBeNull();
+    // I17 — the surface of the replaced generation observes nothing of its own.
+    expect(surface.slice(NODE)).toBeNull();
+    expect(surface.sliceFor(TRUNK_TEST_ATTACHMENT, NODE)).toBeNull();
+
+    // I3 — and a terminated generation retires its own receiver surface too.
+    const current = link.attachCatalogue({ nodeId: NODE });
+    const fresh = buildTrunkCatalogueSnapshot({
+      nodeId: NODE, snapId: 'snap-2', rows: catalogueRows(3), catSeq: 1, s: link.snapshot().sequences['node-to-app'],
+    });
+    if (!fresh.ok) throw new Error(`expected a snapshot: ${fresh.code}`);
+    for (const record of fresh.records) expect(current.stage(record).ok).toBe(true);
+    expect(current.slice(NODE)).toMatchObject({ snapId: 'snap-2', fresh: true });
+    link.terminate('bye', { lifecycleToken: link.lifecycleToken() });
+    expect(current.slice(NODE)).toBeNull();
+    expect(current.sliceFor(TRUNK_TEST_ATTACHMENT, NODE)).toBeNull();
+    // Historical reads stay on the owner API (§4.3).
+    expect(link.catalogueSlice(NODE)).toMatchObject({ snapId: 'snap-2', fresh: false });
+  });
+
+  it('tears the app-side resume mapping down with its binding, its close and its generation', () => {
+    const link = appHop(() => 4_000_000);
+    const capability = terminalCapFor(link);
+    const first = link.translateResume(capability, resumeInput(2, null));
+    if (!first.ok) throw new Error(`expected a translation: ${first.code}`);
+    expect(first.handle.state()).toBe('PENDING');
+    expect(link.binding(2)).toMatchObject({ sid: 'sess-2', ch: 2, state: 'PENDING' });
+    expect(link.bindingForSid('sess-2')?.ch).toBe(2);
+
+    // I8/I12 — one session owns one channel, and a refused translation spends no `s`.
+    const sequenceBefore = link.snapshot().sequences['app-to-node'];
+    expect(link.translateResume(capability, { ...resumeInput(2, null), sid: 'sess-9' }))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(link.snapshot().sequences['app-to-node']).toBe(sequenceBefore);
+
+    // A close destroys the mapping: the handle, the channel and the session all go.
+    expect(link.closeTerminal(capability, first.handle)).toMatchObject({ ok: true, ch: 2 });
+    expect(link.binding(2)).toBeNull();
+    expect(link.bindingForSid('sess-2')).toBeNull();
+    expect(first.handle.isCurrent()).toBe(false);
+    expect(link.reopenTerminal(capability, first.handle, {
+      mode: 'observe', afterSeq: 0, receivedSegBytes: 0, cols: 80, rows: 24,
+    })).toEqual({ ok: false, code: 'terminal-unauthorized' });
+
+    // A later resume of the same session starts a fresh binding, never the old one.
+    const again = link.translateResume(capability, resumeInput(2, null));
+    if (!again.ok) throw new Error(`expected a new translation: ${again.code}`);
+    expect(again.handle).not.toBe(first.handle);
+    expect(again.handle.state()).toBe('PENDING');
+
+    // I5/I13 — a generation replacement retires the mapping without a close.
+    link.beginGeneration(link.generation() + 1, link.lifecycleToken());
+    expect(again.handle.isCurrent()).toBe(false);
+    expect(again.handle.channel()).toBeNull();
+    activateTrunkApp(link);
+    expect(link.binding(2)).toBeNull();
+    expect(link.bindingForSid('sess-2')).toBeNull();
+    // The replaced generation's capability can never translate again.
+    expect(link.translateResume(capability, resumeInput(2, null)))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+  });
+});
