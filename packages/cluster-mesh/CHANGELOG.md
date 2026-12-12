@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.10
+
+- Dreaming binding (lot 3-S1a): dreaming record, aggregate and query kinds
+  registered under memory-binding-v2 in the manifest and the SQLite
+  projection, with a pinned digest; dual-cursor watermarks and shadow gate
+  state persisted by the local SQLite dreaming store, which enforces Point
+  6A and refusal-extinction guards. The dreaming-local pass runner reserves
+  passes durably, settles against an execution idempotency receipt and
+  fences stale owners on recovery. The combined descriptor and scheduler
+  wiring remain upstream dependencies. Engram peer pinned to 0.29.2.
+
 ## 0.30.8
 
 - Row 22 memory projection (6A-S1c/S1d): the `/memory` namespace modules
@@ -14,13 +25,6 @@
 - RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
   ceremony router, single HTTPS PoP refresh, hard expiry, anomaly detection
   with habit memory, policy and revocation, and the public HTTP mount.
-
-## 0.30.6
-
-- Dreaming binding (lot 3-S1a): dreaming record, aggregate and query kinds
-  registered under memory-binding-v2 with a pinned digest; dual-cursor
-  watermarks, shadow gate state, Point 6A and refusal-extinction guards in
-  the local SQLite dreaming store. Engram peer pinned to 0.29.2.
 
 ## 0.30.5
 
