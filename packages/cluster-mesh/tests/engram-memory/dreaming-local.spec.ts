@@ -764,6 +764,55 @@ describe('dreaming local store on SqliteKernel', () => {
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('returns the raced receipt when a replacement settles while the original synthesis is pending', async () => {
+    // R4-m2/N3: the original owner stays parked inside synthesis past its
+    // lease; a same-domain idempotent replacement takes over, settles, and
+    // the original's settle then observes the settled receipt (the raced
+    // branch) instead of applying anything or losing silently.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    let openGate: (() => void) | undefined;
+    let running: Promise<DreamingPassResultV1> | undefined;
+    try {
+      const leaseMs = 1_000;
+      const leased = { ...admission, reservationLeaseMs: leaseMs };
+      const original = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
+      const replacement = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }),
+        llm: llmDouble(true), deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
+      let parked!: () => void;
+      const parkedInSynthesis = new Promise<void>((resolve) => { parked = resolve; });
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      let originalCalls = 0;
+      let replacementCalls = 0;
+      running = original.runPass(passTuple, leased, adapterDouble(async () => {
+        originalCalls += 1; parked(); await gate; return { batchDigest: DIGEST };
+      }, { idempotentOnRecovery: true }));
+      await parkedInSynthesis;
+      const expired = { ...leased, nowMs: admission.nowMs + leaseMs + 1 };
+      const settled = await replacement.runPass(passTuple, expired, adapterDouble(async () => {
+        replacementCalls += 1; return { batchDigest: DIGEST };
+      }, { idempotentOnRecovery: true }));
+      expect(settled.kind).toBe('receipt');
+      if (settled.kind !== 'receipt') throw new Error('expected a settled receipt');
+      expect(settled.synthesised).toBe(true);
+      expect(replacementCalls).toBe(1);
+      openGate?.();
+      const raced = await running;
+      expect(raced.kind).toBe('receipt');
+      if (raced.kind !== 'receipt') throw new Error('expected the raced receipt');
+      expect(raced.synthesised).toBe(false);
+      expect(raced.receiptDigest).toBe(settled.receiptDigest);
+      expect(raced.passIdempotencyKey).toBe(settled.passIdempotencyKey);
+      expect(originalCalls).toBe(1);
+      expect((await replacement.findPassReceipt(PASS_KEY_VECTOR))?.receiptDigest).toBe(settled.receiptDigest);
+    } finally {
+      openGate?.();
+      await running?.catch(() => undefined);
+      kernel.close(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses uncertain re-execution after an interrupted pass', async () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
