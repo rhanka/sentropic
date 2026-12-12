@@ -565,6 +565,20 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(next.pull()?.s).toBe(0);
   });
 
+  // §8: production-owned sequencers and gates are not reachable from any
+  // operational surface — the owner exposes no accessor for them, so no
+  // standalone mutator can operate on production-owned state.
+  it('exposes no sequencer, gate, registry or transition accessor on the owner', () => {
+    const link = createTrunkTestLink({
+      attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-1' },
+      authorizedNodes: ['node-1'], role: 'node',
+    });
+    for (const key of ['sequencer', 'activationGate', 'onTransition', 'terminals']) {
+      expect(key in link).toBe(false);
+    }
+    expect(link.operations()).not.toHaveProperty('reconnect');
+  });
+
   it('requires the trunk activation gate and holds the queue untouched while the link is closed', () => {
     expect(() => createTrunkCreditLaneRaw({
       hopId: 'trunk-1', direction: 'node-to-app', ch: 1, linkGeneration: 1,
