@@ -6,6 +6,7 @@ import type { BrokerAudit } from '../audit/broker.ts';
 import type { BrowserFrame, BrowserRecord, BrokerSocket } from '../broker/protocol.ts';
 import { remoteMounts } from '../ports/remote.ts';
 import { LinkSequence, TRUNK_RECORD_MAX_BYTES } from './jcs-wire.ts';
+import { createBrowserTransport, createTrunkTransport, type MeshTransportOptions, type MeshTransportPeer } from './mesh-transport.ts';
 import type { BrowserConnection, BrowserUpgrade } from './remote.ts';
 import type { StaticTrunkConnection, UpgradeSocket } from './trunk-v1-static.ts';
 
@@ -145,46 +146,20 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
     peer.on('error', () => { options.audit.record('protocol-error'); });
   }
 
-  // A write is refused only when the peer is gone or its queue passed the hard
-  // cap: pressure is reported, never turned into silent frame loss below it.
-  function accepts(peer: WebSocket, bytes: number): boolean {
-    if (peer.readyState !== peer.OPEN) return false;
-    if (peer.bufferedAmount + bytes <= maxBufferedBytes) return true;
-    closeSocket(peer, 1009);
-    return false;
+  // Backpressure, refusal and write-failure reporting belong to the transport
+  // adapters, so the broker and the trunk see the same contract here as on the
+  // dedicated listeners.
+  function transportOptions(peer: WebSocket): MeshTransportOptions {
+    return { peer: peer as unknown as MeshTransportPeer, maxBufferedBytes };
   }
 
   function browserSocket(peer: WebSocket): BrowserSocket {
-    const inflight = new Set<Promise<void>>();
-    return {
-      write(frame) {
-        const encoded = JSON.stringify(frame);
-        if (!accepts(peer, Buffer.byteLength(encoded))) return false;
-        const pending = new Promise<void>((resolve) => { peer.send(encoded, () => { resolve(); }); })
-          .finally(() => { inflight.delete(pending); });
-        inflight.add(pending);
-        return true;
-      },
-      flush: () => Promise.all(inflight).then(() => undefined),
-      close(reason) {
-        const code = reason === 'draining' ? 1001 : reason === 'protocol-error' ? 1008 : 1000;
-        closeSocket(peer, code);
-      },
-    };
+    return createBrowserTransport(transportOptions(peer));
   }
 
   function trunkTransport(peer: WebSocket): UpgradeSocket {
-    const inflight = new Set<Promise<void>>();
     return {
-      write(bytes) {
-        if (!accepts(peer, bytes.byteLength)) return false;
-        const pending = new Promise<void>((resolve) => { peer.send(bytes, { binary: true }, () => { resolve(); }); })
-          .finally(() => { inflight.delete(pending); });
-        inflight.add(pending);
-        return true;
-      },
-      flush: () => Promise.all(inflight).then(() => undefined),
-      close: (code = 1000) => { closeSocket(peer, code); },
+      ...createTrunkTransport(transportOptions(peer)),
       onMessage(listener) {
         peer.on('message', (data, isBinary) => {
           if (!isBinary) {
