@@ -582,6 +582,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // after checking the current authority, so only the activation record does.
   const authority: TrunkAuthorityStaging = createTrunkAuthorityStaging({
     activationGate: { assertOpen },
+    preservePendingOnRefusal: role === 'app',
   });
 
   // §7.2/F6/F7: validate a successor begin against explicit monotonic state
@@ -616,14 +617,84 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
 
   const currentTransport = (): TrunkTransport => transportToken;
 
-  const terminateNow = (code: string, preAdmission = false): void => {
+  const clearDeadline = (): void => {
+    clearTimeout(deadlineTimer);
+    deadlineTimer = undefined;
+    deadlineAt = null;
+  };
+
+  const clearOutbound = (): void => {
+    admitted.length = 0;
+    admittedBytes = 0;
+    statePageQueued = false;
+  };
+
+  const terminateNow = (code: string, preAdmission = false, flush = false): void => {
     if (terminated === null) terminated = Object.freeze({ code, preAdmission });
     phase = 'TERMINATED';
-    deadlineAt = null;
+    clearDeadline();
+    if (!flush) clearOutbound();
+    catalogue?.discardPending();
+    syncInFlight = false;
+    peerAck = null;
+    appliedEmitted = null;
     // §2.2: termination discards incomplete (and applied) authority staging;
     // the durable revision floor inside staging survives (§7.5).
     authority.reset();
   };
+
+  const armDeadline = (at: number): void => {
+    clearTimeout(deadlineTimer);
+    if (deadlineAt === null) return;
+    const connected = transportToken;
+    const attempt = syncGeneration;
+    const timer = setTimeout(() => {
+      if (timer !== deadlineTimer || connected !== transportToken || attempt !== syncGeneration) return;
+      if (inCommand) {
+        armDeadline(at);
+        return;
+      }
+      enterCommand();
+      try {
+        const sampled = sampleNow();
+        if (expiredAt(sampled)) terminateNow('sync-state-invalid');
+        else armDeadline(sampled);
+      } finally {
+        exitCommand();
+      }
+    }, Math.max(0, deadlineAt - at));
+    deadlineTimer = timer;
+    timer.unref?.();
+  };
+
+  const beginSynchronization = (fields: Record<string, unknown>): void => {
+    syncGeneration = fields.syncGeneration as number;
+    lastBeginGeneration = null;
+    syncInFlight = false;
+    peerAck = null;
+    appliedEmitted = null;
+    deadlineAt = sampleNow() + deadlineMs;
+    phase = 'INITIAL_SYNC';
+    armDeadline(sampleNow());
+  };
+
+  const restartDeadline = (enteringRefresh: boolean): void => {
+    if (enteringRefresh) {
+      phase = 'REFRESHING';
+      deadlineAt = sampleNow() + deadlineMs;
+    }
+    armDeadline(sampleNow());
+  };
+
+  const isHello = (fields: Record<string, unknown>): boolean =>
+    challenge === null && fields.meshId === attachment.meshId && fields.tenantId === attachment.tenantId;
+
+  const matchesChallenge = (fields: Record<string, unknown>): boolean =>
+    challenge !== null && !authenticated
+    && fields.nonce === challenge.nonce && fields.endpoint === challenge.endpoint
+    && fields.serverTime === challenge.serverTime && fields.meshId === attachment.meshId
+    && fields.tenantId === attachment.tenantId && fields.enrolmentRef === attachment.enrolmentRef
+    && typeof fields.nodeId === 'string' && authorized.has(fields.nodeId);
 
   const snapshot = (): TrunkLinkSnapshot => Object.freeze({
     generation,
@@ -862,32 +933,47 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     };
     // 5. Domain validation: the slot is already consumed exactly once, so
     // an invalid payload terminates as an admitted refusal, never silently.
-    const schema = validateTrunkRecord(record);
+    let fields: Record<string, unknown>;
+    try {
+      const schema = validateTrunkRecord(record);
+      if (!schema.ok) return refusal(schema.code);
+      fields = freezeAdmittedRecord(record as Record<string, unknown>);
+    } catch {
+      return refusal('trunk_payload_invalid');
+    }
+    const schema = validateTrunkRecord(fields);
     if (!schema.ok) return refusal(schema.code);
-    const fields = record as Record<string, unknown>;
+    if (fields.t !== type || fields.s !== s) return refusal('trunk_payload_invalid');
     // 6. Commit: the phase transitions of §2.2, with the authority image
     // staged inside the same aggregate.
     if (type === 'hello') {
-      if (phase !== 'HANDSHAKING') return refusal('sync-state-invalid');
-      helloSeen = true;
+      if (!isHello(fields)) return refusal('sync-state-invalid');
+      challenge = fields;
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'auth') {
+      let proof: TrunkVerifyAuthResult | undefined;
+      try {
+        proof = verifyAuth?.(fields);
+      } catch {
+        return refusal('auth-bad-signature');
+      }
+      if (proof?.ok !== true) return refusal(proof?.code ?? 'auth-bad-signature');
+      if (!matchesChallenge(fields)) return refusal('auth-bad-challenge');
+      bindNonce = proof.bindNonce;
+      authenticated = true;
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'ready') {
       // F4: readiness is bound to a completed handshake and to this
       // connection generation; an uncorrelated ready terminates the link.
-      if (phase !== 'HANDSHAKING' || !helloSeen || fields.linkGeneration !== generation) {
+      if (!authenticated || fields.linkGeneration !== generation) {
         return refusal('sync-state-invalid');
       }
-      syncGeneration = fields.syncGeneration as number;
-      lastBeginGeneration = null;
-      syncInFlight = false;
-      peerAck = null;
-      appliedEmitted = null;
-      deadlineAt = sampleNow() + deadlineMs;
-      phase = 'INITIAL_SYNC';
+      beginSynchronization(fields);
       return { ok: true, observed: true, emitted: [] };
     }
-    if (type === 'revoked' || type === 'superseded' || type === 'kill' || type === 'bye') {
+    if (isClosure(type)) {
       // §7.5: closure on the current transport ends this generation.
       return refusal(type);
     }
@@ -896,18 +982,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'err' && fields.code === 'enrolment-refresh-expired') {
-      terminateNow('enrolment-refresh-expired', true);
-      return {
-        ok: false, code: 'enrolment-refresh-expired', observed: true, terminated: true, preAdmission: true,
-      };
+      return refusal('enrolment-refresh-expired');
     }
     if (type === 'state.begin') {
       const admitted = admitBegin(fields);
       if (!admitted.ok) return refusal('sync-state-invalid');
-      if (admitted.enteringRefresh) {
-        phase = 'REFRESHING';
-        if (deadlineAt === null) deadlineAt = sampleNow() + deadlineMs;
-      }
+      restartDeadline(admitted.enteringRefresh);
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'state.part' || type === 'state.end') {
@@ -915,7 +995,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         syncInFlight = false;
         return refusal('sync-state-invalid');
       }
-      if (!authority.stage(record).ok) {
+      if (!authority.stage(fields).ok) {
         syncInFlight = false;
         return refusal('sync-state-invalid');
       }
@@ -950,7 +1030,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return refusal('sync-state-invalid');
       }
       phase = 'ACTIVE';
-      deadlineAt = null;
+      clearDeadline();
       peerAck = null;
       appliedEmitted = null;
       return { ok: true, observed: true, emitted: [] };
