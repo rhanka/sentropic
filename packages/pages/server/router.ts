@@ -296,12 +296,21 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     if (range === 'unsatisfiable') {
       return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${asset.size}` } });
     }
-    let file: ReleaseFileStream | null;
-    try {
-      file = await source.open(id, releaseId, path, range === 'ignore' ? { versionId } : { versionId, range });
-    } catch (error) {
-      if ((error as { code?: string }).code === 'pinned_version_missing') return notFound();
-      throw error;
+    // A replica can answer 404 for a version the store has already written: the
+    // publication is pinned before every replica serves it. Re-read the same
+    // immutable version within the bounded window, so a lagging replica delays
+    // the read instead of failing it; every attempt asks for the version the
+    // manifest published, so a late answer can never substitute other bytes.
+    let file: ReleaseFileStream | null = null;
+    const deadline = Date.now() + RELEASE_WAIT_MS;
+    for (let attempt = 0; !file; attempt += 1) {
+      try {
+        file = await source.open(id, releaseId, path, range === 'ignore' ? { versionId } : { versionId, range });
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'pinned_version_missing') throw error;
+      }
+      if (file || Date.now() >= deadline) break;
+      await sleep(Math.min(RELEASE_RETRY_BASE_MS * 2 ** attempt, RELEASE_RETRY_CAP_MS));
     }
     if (!file) return notFound();
     const partial = range !== 'ignore';
