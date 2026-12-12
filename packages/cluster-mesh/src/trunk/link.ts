@@ -805,6 +805,16 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     catalogueAttached = false;
   };
 
+  // §2.2/I5: watch, instance binding and propagation are connection-local.
+  // Termination and generation replacement retire exactly the same state.
+  const resetConnectionLocalState = (): void => {
+    watching = false;
+    instanceNonce = null;
+    instanceStatus.clear();
+    propagationFence = null;
+    propAcks.clear();
+  };
+
   const terminateNow = (code: string, preAdmission = false, flush = false): void => {
     if (terminated === null) terminated = Object.freeze({ code, preAdmission });
     phase = 'TERMINATED';
@@ -821,6 +831,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     // §2.2: termination discards incomplete (and applied) authority staging;
     // the durable revision floor inside staging survives (§7.5).
     authority.reset();
+    resetConnectionLocalState();
   };
 
   const armDeadline = (at: number): void => {
@@ -1804,11 +1815,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // gone (its transport is stale), so a new one may attach.
       catalogue.retire();
       retireCatalogueReceiver();
-      watching = false;
-      instanceNonce = null;
-      instanceStatus.clear();
-      propagationFence = null;
-      propAcks.clear();
+      resetConnectionLocalState();
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
