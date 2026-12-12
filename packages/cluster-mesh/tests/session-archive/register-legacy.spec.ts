@@ -995,6 +995,45 @@ describe('concurrent registration (N1)', () => {
     expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
   });
 
+  it('refuses a present lock with its path, recorded pid and creation time (item 2)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    writeFileSync(lockPath, '4242\n2026-01-02T03:04:05.000Z\n0123456789abcdef\n', { mode: 0o600 });
+    const refusal = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })
+      .then(() => undefined, (error: unknown) => String(error));
+    // The busy error names what an operator needs to act offline: the entry,
+    // the pid that created it and when.
+    expect(refusal).toMatch(/busy/u);
+    expect(refusal).toContain(lockPath);
+    expect(refusal).toContain('4242');
+    expect(refusal).toContain('2026-01-02T03:04:05.000Z');
+    // Nothing reclaims it: the entry survives the refusal untouched.
+    expect(readFileSync(lockPath, 'utf8')).toBe('4242\n2026-01-02T03:04:05.000Z\n0123456789abcdef\n');
+  });
+
+  it('never reclaims a lock left by a dead pid and recovers offline only (item 2)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    // A pid no live process can hold: liveness is not authoritative across pid
+    // namespaces, so no probe may reclaim this entry (N11-1).
+    const record = '2147483646\n2026-01-02T03:04:05.000Z\n0123456789abcdef\n';
+    writeFileSync(lockPath, record, { mode: 0o600 });
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/busy/u);
+    expect(readFileSync(lockPath, 'utf8')).toBe(record);
+    // The documented offline recovery: an operator who verified that no
+    // registration runs removes the entry, and the next registration proceeds.
+    unlinkSync(lockPath);
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).resolves.toMatchObject({ persisted: true });
+  });
+
+  it('probes no process liveness at all (item 2)', () => {
+    // Reclamation by liveness was deleted, not disabled: no signal probe and no
+    // liveness helper remain in the module.
+    expect(sessionArchiveSources()).not.toMatch(/processAlive|process\.kill/u);
+  });
+
   it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
