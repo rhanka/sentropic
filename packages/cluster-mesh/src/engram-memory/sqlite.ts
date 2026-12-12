@@ -16,7 +16,7 @@ import type { NeutralMemoryHandle, NeutralWriterFence } from './neutral-contract
 import { createSqliteKernel, type SqliteKernel } from '../storage/sqlite/index.js';
 import type { SqliteOpenOptions } from '../storage/sqlite/engine.js';
 import { MEMORY_DESCRIPTOR, MEMORY_REQUIRED_PROFILES } from './manifest.js';
-import { MEMORY_SQLITE_QUERIES } from './sqlite-queries.js';
+import { createMemorySqliteQueries, MEMORY_SQLITE_QUERIES } from './sqlite-queries.js';
 import { MEMORY_STORAGE_LIMITS } from './limits.js';
 import { isCanonicalU64 } from './codec.js';
 import type { MemoryNeutralHostDriver } from './neutral-handle.js';
@@ -82,6 +82,7 @@ export interface MemorySqliteRegistration {
   readonly descriptor: typeof MEMORY_DESCRIPTOR;
   readonly qualification: typeof MEMORY_SQLITE_QUALIFICATION;
   readonly queries: typeof MEMORY_SQLITE_QUERIES;
+  readonly createQueries: typeof createMemorySqliteQueries;
   readonly limits: typeof MEMORY_STORAGE_LIMITS;
 }
 
@@ -90,6 +91,7 @@ export const createMemorySqliteRegistration = async (): Promise<MemorySqliteRegi
     descriptor: MEMORY_DESCRIPTOR,
     qualification: MEMORY_SQLITE_QUALIFICATION,
     queries: MEMORY_SQLITE_QUERIES,
+    createQueries: createMemorySqliteQueries,
     limits: MEMORY_STORAGE_LIMITS,
   });
 

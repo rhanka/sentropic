@@ -12,6 +12,37 @@
   Exposes `runReplayGuardConformance`, the helper the RM-E2 R22
   integration calls to qualify its wiring.
 
+## 0.30.10
+
+- Dreaming binding (lot 3-S1a): dreaming record, aggregate and query kinds
+  registered under memory-binding-v2 in the manifest and the SQLite
+  projection, with a pinned digest; dual-cursor watermarks and shadow gate
+  state persisted by the local SQLite dreaming store, which enforces Point
+  6A and refusal-extinction guards. The dreaming-local pass runner reserves
+  passes durably, settles against an execution idempotency receipt and
+  fences stale owners on recovery. The combined descriptor and scheduler
+  wiring remain upstream dependencies. Engram peer pinned to 0.29.2.
+
+## 0.30.9
+
+- RM-E2 enrolment closures (`./node-enrolment`): every owner act — approve,
+  deny and revoke — requires a fresh single-use site-login proof, bound to the
+  RP client and to a verified issuance time, and the human status comes from
+  that proof alone, never from a flag the host hands over.
+- R22 `status` contract: `POST /enrolment/v1/status` answers a signed,
+  read-only status and never starts, sweeps or audits. Replay uniqueness is
+  enforced in process, behind the replaceable `ReplayGuardPort`
+  (`createProcessLocalReplayGuard`); mesh-wide uniqueness remains the separate
+  `replay-guard` capability (R24), which replaces the port without touching the
+  authority.
+- Proof-only HTTP surface: the module mounts the enrolment routes from the
+  signed wire contract (`./node-enrolment/wire`, route constants and payload
+  builders) and carries identity only, so no owner-writable state reaches the
+  authority without its proof.
+- Strict wire decoders and conformance vectors: one runtime codec per wire
+  type, with exact key sets, enum membership and per-state outcome invariants,
+  and a negative vector for every decoder.
+
 ## 0.30.8
 
 - Row 22 memory projection (6A-S1c/S1d): the `/memory` namespace modules

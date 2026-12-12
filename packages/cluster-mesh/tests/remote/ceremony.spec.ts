@@ -9,6 +9,7 @@ import {
   CLIENT_META,
   SESSION,
   enrolNode,
+  makeAssurance,
   makeAuthority,
   makeKey,
   makeProof,
@@ -17,7 +18,6 @@ import {
   pollCeremony,
 } from './enrolment-testkit.js';
 import { signEnrolmentPayload } from '../../src/node-enrolment/index.js';
-import { isoAddMs } from '../../src/node-enrolment/index.js';
 
 describe('RM-E ceremony (Suite 8)', () => {
   it('approves a valid ceremony, seeds the client habit and answers poll enrolled', async () => {
@@ -28,7 +28,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       const view = await fixture.authority.ceremonyApprovalView({
         ceremonyRef: opened.ceremonyRef,
         code: opened.code,
-        sessionUserId: SESSION.userId,
+        session: SESSION,
       });
       expect(view.ok).toBe(true);
       if (view.ok) {
@@ -107,21 +107,24 @@ describe('RM-E ceremony (Suite 8)', () => {
       const key = makeKey();
       const opened = await openCeremony(fixture, { key });
       const wrongView = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', sessionUserId: SESSION.userId,
+        ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', session: SESSION,
       });
       expect(wrongView).toEqual({ ok: false, code: 'ceremony-code-invalid' });
+      const otherUserSession = {
+        userId: 'user-2', siteSessionId: 'site-other', assurance: SESSION.assurance,
+      };
       const otherUser = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, sessionUserId: 'user-2',
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: otherUserSession,
       });
       expect(otherUser).toEqual({ ok: false, code: 'ceremony-user-mismatch' });
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const attemptResult = await fixture.authority.ceremonyApprovalView({
-          ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', sessionUserId: SESSION.userId,
+          ceremonyRef: opened.ceremonyRef, code: 'XXXXXXXXXX', session: SESSION,
         });
         expect(attemptResult.ok).toBe(false);
       }
       const lockedView = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, sessionUserId: SESSION.userId,
+        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
       });
       expect(lockedView.ok).toBe(false);
       expect(await pollCeremony(fixture, key, opened.ceremonyRef, opened.pollNonce)).toEqual({ status: 'unknown' });
@@ -129,7 +132,7 @@ describe('RM-E ceremony (Suite 8)', () => {
       const stale = await openCeremony(fixture, { key, nodeId: 'node-stale' });
       fixture.clock.advanceMs(600_001);
       const staleView = await fixture.authority.ceremonyApprovalView({
-        ceremonyRef: stale.ceremonyRef, code: stale.code, sessionUserId: SESSION.userId,
+        ceremonyRef: stale.ceremonyRef, code: stale.code, session: SESSION,
       });
       expect(staleView).toEqual({ ok: false, code: 'ceremony-expired' });
       const staleApprove = await fixture.authority.approveCeremony({
@@ -146,7 +149,7 @@ describe('RM-E ceremony (Suite 8)', () => {
     }
   });
 
-  it('refuses initial-login proof, cross-target jti, replayed jti and sub-assurance', async () => {
+  it('refuses unminted proof, cross-target jti, replayed jti and sub-assurance', async () => {
     const fixture = await makeAuthority();
     try {
       const key = makeKey();
@@ -161,12 +164,23 @@ describe('RM-E ceremony (Suite 8)', () => {
       expect(await approveWith(makeProof(fixture, {
         targetId: 'cerem_other',
       }))).toEqual({ ok: false, code: 'step-up-target-mismatch' });
+      // Well-shaped and correctly bound, but the browser never minted it: the
+      // authority only trusts a server-side mint for the exact record.
       expect(await approveWith(makeProof(fixture, {
-        targetId: opened.ceremonyRef, acr: 'phr',
-      }))).toEqual({ ok: false, code: 'step-up-assurance-refused' });
-      expect(await approveWith(makeProof(fixture, {
-        targetId: opened.ceremonyRef, amr: ['hwk', 'user'],
-      }))).toEqual({ ok: false, code: 'step-up-assurance-refused' });
+        targetId: opened.ceremonyRef,
+      }))).toEqual({ ok: false, code: 'step-up-proof-unregistered' });
+      // Assurance is verified from the ID token at mint time, never from the
+      // proof record: a bearer ACR or a password-only AMR is refused there.
+      expect(await fixture.authority.registerMintedStepUpProof({
+        proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
+        assurance: makeAssurance({ acr: 'urn:sentropic:loa:bearer' }),
+        issuedAt: fixture.clock.nowIso(),
+      })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
+      expect(await fixture.authority.registerMintedStepUpProof({
+        proof: makeProof(fixture, { targetId: opened.ceremonyRef }),
+        assurance: makeAssurance({ amr: ['hwk', 'user', 'pwd'] }),
+        issuedAt: fixture.clock.nowIso(),
+      })).toEqual({ ok: false, code: 'step-up-assurance-refused' });
       const good = await mintProof(fixture, { targetId: opened.ceremonyRef });
       const approved = await approveWith(good);
       expect(approved.ok).toBe(true);
@@ -193,31 +207,63 @@ describe('RM-E ceremony (Suite 8)', () => {
     }
   });
 
-  it('applies the 5 s auth_time leeway and rejects older or future auth_time', async () => {
+  it('applies the 5 s auth_time skew leeway and rejects future or aged proofs', async () => {
     const fixture = await makeAuthority();
     try {
-      const now = fixture.clock.nowIso();
-      const tryApprove = async (nodeId: string, authTime: string, issuedAt: string) => {
+      const attempt = async (nodeId: string, options: {
+        authTimeOffsetSec?: number;
+        expiresInMs?: number;
+        advanceAfterMintMs?: number;
+      }) => {
         const key = makeKey();
         const opened = await openCeremony(fixture, { key, nodeId });
+        const proof = await mintProof(fixture, {
+          targetId: opened.ceremonyRef,
+          authTime: fixture.clock.nowSec() + (options.authTimeOffsetSec ?? 0),
+          ...(options.expiresInMs === undefined
+            ? {}
+            : { expiresAt: Date.parse(fixture.clock.nowIso()) + options.expiresInMs }),
+        });
+        if (options.advanceAfterMintMs) {
+          fixture.clock.advanceMs(options.advanceAfterMintMs);
+        }
         return fixture.authority.approveCeremony({
           ceremonyRef: opened.ceremonyRef,
           code: opened.code,
           session: SESSION,
-          proof: await mintProof(fixture, { targetId: opened.ceremonyRef, authTime, stepUpIssuedAt: issuedAt }),
+          proof,
         });
       };
-      // auth_time 4 s before issuance: inside the floor(issued)-5 window.
-      expect((await tryApprove('node-leeway', isoAddMs(now, -4_000), now)).ok).toBe(true);
-      // auth_time 6 s before issuance: outside.
-      expect(await tryApprove('node-old', isoAddMs(now, -6_000), now)).toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
-      // auth_time 5 s in the future: inside now+5.
-      expect((await tryApprove('node-future-ok', isoAddMs(now, 5_000), isoAddMs(now, 5_000))).ok).toBe(true);
-      // auth_time 60 s in the future: outside.
-      expect(await tryApprove('node-future', isoAddMs(now, 60_000), isoAddMs(now, 60_000))).toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
-      // auth_time 301 s old with issuance then: proof too old.
-      const oldAuth = isoAddMs(now, -301_000);
-      expect(await tryApprove('node-expired', oldAuth, oldAuth)).toEqual({ ok: false, code: 'step-up-proof-expired' });
+      // auth_time 5 s in the future: inside the inter-pod skew leeway.
+      expect((await attempt('node-future-ok', { authTimeOffsetSec: 5 })).ok).toBe(true);
+      // auth_time 6 s in the future: outside, refused at mint.
+      await expect(attempt('node-future', { authTimeOffsetSec: 6 }))
+        .rejects.toThrow(/step-up-auth-time-invalid/);
+      // Minted fresh, used 2 s later with a 1 s expiry: refused as expired.
+      expect(await attempt('node-expiry', { expiresInMs: 1_000, advanceAfterMintMs: 2_000 }))
+        .toEqual({ ok: false, code: 'step-up-proof-expired' });
+      // Minted fresh with a long expiry, used 301 s later: outside the window.
+      expect(await attempt('node-aged', { expiresInMs: 3_600_000, advanceAfterMintMs: 301_000 }))
+        .toEqual({ ok: false, code: 'step-up-proof-expired' });
+      // Authentication older than the issuance that vouches for it: the
+      // retained 5 s bound refuses it, not the 300 s proof age.
+      const staleAuth = async (nodeId: string, offsetSec: number) => {
+        const opened = await openCeremony(fixture, { key: makeKey(), nodeId });
+        return fixture.authority.registerMintedStepUpProof({
+          proof: makeProof(fixture, {
+            targetId: opened.ceremonyRef,
+            authTime: fixture.clock.nowSec() - offsetSec,
+          }),
+          assurance: makeAssurance(),
+          issuedAt: fixture.clock.nowIso(),
+        });
+      };
+      expect(await staleAuth('node-auth-before', 30))
+        .toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
+      expect(await staleAuth('node-auth-skew', 6))
+        .toEqual({ ok: false, code: 'step-up-auth-time-invalid' });
+      expect(await staleAuth('node-auth-on-bound', 5))
+        .toEqual({ ok: true, value: { registered: true } });
     } finally {
       fixture.close();
     }
@@ -280,7 +326,12 @@ describe('RM-E ceremony (Suite 8)', () => {
       const key = makeKey();
       const opened = await openCeremony(fixture, { key });
       const denied = await fixture.authority.denyCeremony({
-        ceremonyRef: opened.ceremonyRef, code: opened.code, session: SESSION,
+        ceremonyRef: opened.ceremonyRef,
+        code: opened.code,
+        session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-deny', targetId: opened.ceremonyRef,
+        }),
       });
       expect(denied).toEqual({ ok: true, value: { denied: true } });
       const polled = await pollCeremony(fixture, key, opened.ceremonyRef, opened.pollNonce);
