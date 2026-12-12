@@ -97,8 +97,10 @@ export interface VersionReferencesPort {
   read(releaseId: string): Promise<unknown>;
   /**
    * N4 — the recorded cutover marker of the storage scope, `undefined` when
-   * none was recorded yet. A port that cannot answer it never licenses the
-   * compatibility path.
+   * none is recorded. A missing, unanswerable or unparseable marker never
+   * licenses the compatibility path: a scope that predates pinning (or was
+   * pinned before this boundary existed) must record its migration boundary
+   * explicitly before any release in it reads as historical.
    */
   readCutover?(): Promise<unknown>;
 }
@@ -253,14 +255,16 @@ export function createContentHandler(deps: ContentHandlerDeps) {
   }
 
   /**
-   * N4 — the recorded cutover instant. `undefined` means the marker cannot be
-   * trusted (no port, unreadable or unparseable) and no compatibility is
-   * licensed; `null` means the scope recorded none yet, so every release in it
-   * predates pinning. Only a positive answer is cached: the marker is
-   * create-only, while an absent one must be re-read rather than remembered.
+   * N4 — the recorded cutover instant. `undefined` means no compatibility is
+   * licensed: no port, an unreadable or unparseable marker, or none recorded
+   * at all. Marker absence never proves a release predates pinning — a lost
+   * marker and a genuinely pre-pinning scope are indistinguishable, so both
+   * fail closed until an explicit migration boundary is recorded. Only a
+   * positive answer is cached: the marker is create-only, while an absent
+   * one must be re-read rather than remembered.
    */
-  async function resolvedCutover(): Promise<{ at: number } | null | undefined> {
-    if (cutoverAt !== undefined) return { at: cutoverAt };
+  async function resolvedCutover(): Promise<number | undefined> {
+    if (cutoverAt !== undefined) return cutoverAt;
     const read = deps.references?.readCutover;
     if (read === undefined) return undefined;
     let stored: unknown;
@@ -269,21 +273,26 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     } catch {
       return undefined;
     }
-    if (stored === undefined) return null;
     const marker = parsePinCutoverMarker(stored);
     if (marker === undefined) return undefined;
     cutoverAt = Date.parse(marker.cutoverAt);
-    return { at: cutoverAt };
+    return cutoverAt;
   }
 
-  /** A release is historical only when it provably predates pinned publication. */
-  async function isHistoricalRelease(createdAt: unknown): Promise<boolean> {
+  /**
+   * A release is historical only when it provably predates pinned
+   * publication: the manifest sealed at publication must not record pinned
+   * publication, a cutover must be recorded, and the publication time must
+   * precede it strictly (equality is pinned-era).
+   */
+  async function isHistoricalRelease(createdAt: unknown, publicationMode: unknown): Promise<boolean> {
+    if (publicationMode === 'pinned') return false;
     const cutover = await resolvedCutover();
     if (cutover === undefined) return false;
     const published = createdAt instanceof Date ? createdAt.getTime()
       : typeof createdAt === 'string' ? Date.parse(createdAt) : Number.NaN;
     if (!Number.isFinite(published)) return false;
-    return cutover === null || published < cutover.at;
+    return published < cutover;
   }
 
   /**
@@ -362,7 +371,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     if (acl === undefined) return fail(404);
     if (acl.storageScopeId === undefined) return fail(500);
     const mode = deps.contentMode ?? 'safe';
-    const parsed = JSON.parse(manifest) as { files?: ManifestFile[] };
+    const parsed = JSON.parse(manifest) as { files?: ManifestFile[]; publicationMode?: unknown };
     let file = (parsed.files ?? []).find((entry) => entry.path === filePath);
     let servedPath = filePath;
     if ((file === undefined || typeof file.digest !== 'string') &&
@@ -394,7 +403,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         // cutover. A release published under pinning keeps failing closed when
         // its sidecar disappears, and a marker that cannot be answered,
         // parsed or trusted never licenses the compatibility path.
-        if (!(await isHistoricalRelease(createdAt))) return fail(404);
+        if (!(await isHistoricalRelease(createdAt, parsed.publicationMode))) return fail(404);
         if (deps.allowLegacyPins === true) ref = pinnedRefFor(key, file);
         if (ref === undefined) {
           if (deps.allowLegacyReads !== true) return fail(404);
