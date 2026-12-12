@@ -460,3 +460,152 @@ export const reconnectTraceGeneration = (model: TraceModel): TrunkTransport => {
   model.coverage.add('reconnect');
   return stale;
 };
+
+const emptyImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
+  const image = buildTrunkAuthorityImage({
+    syncGeneration: model.nextSyncGeneration,
+    stateRevision: model.nextRevision,
+    revocations: [],
+    grants: [{ fromMeshId: TRUNK_TEST_ATTACHMENT.meshId, fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId, resourceKinds: ['session'] }],
+    firstS,
+  });
+  if (!image.ok) throw new Error(`expected authority image: ${image.code}`);
+  return image;
+};
+
+const activeRecord = (model: TraceModel, image: TrunkAuthorityImage): Record<string, unknown> => {
+  const head = image.records[0] as Record<string, unknown>;
+  return {
+    v: 1, t: 'state.active', ch: 0, s: model.inboundObserved,
+    syncGeneration: head.syncGeneration, stateRevision: head.stateRevision,
+    imageSha256: image.imageSha256,
+  };
+};
+
+const finishActivation = (model: TraceModel): void => {
+  model.phase = 'ACTIVE';
+  model.deadlineAt = null;
+  model.nextRevision += 1;
+  model.nextSyncGeneration += 1;
+  model.coverage.add('activation');
+};
+
+/** Node-hop lifecycle as individual alphabet events: hello, auth, ready,
+ * begin, part, end (emitting state.applied), state.active. */
+export const nodeHandshakeSteps = (model: TraceModel): (() => void)[] => {
+  const { link } = model;
+  let image: TrunkAuthorityImage | null = null;
+  return [
+    () => {
+      expectTraceInbound(model, trunkTestHello(model.inboundObserved), { ok: true, observed: true });
+      model.coverage.add('hello');
+    },
+    () => {
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestAuth(link.attachment())));
+      model.coverage.add('auth');
+    },
+    () => {
+      expectTraceInbound(model, trunkTestReady(model.inboundObserved, model.generation), { ok: true, observed: true });
+      model.phase = 'INITIAL_SYNC';
+      model.syncGeneration = model.nextSyncGeneration;
+      model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
+      model.instanceNonce = TRUNK_TEST_NONCE;
+      model.coverage.add('ready');
+    },
+    () => {
+      image = emptyImage(model, model.inboundObserved);
+      expectTraceInbound(model, image.records[0] as Record<string, unknown>, { ok: true, observed: true });
+      model.authorityPending = true;
+      model.coverage.add('state-begin');
+    },
+    () => {
+      const records = (image as TrunkAuthorityImage).records;
+      for (const record of records.slice(1, -1)) {
+        expectTraceInbound(model, record, { ok: true, observed: true });
+        model.coverage.add('state-part');
+      }
+    },
+    () => {
+      const records = (image as TrunkAuthorityImage).records;
+      const result = expectTraceInbound(model, records[records.length - 1] as Record<string, unknown>, { ok: true, observed: true });
+      if (!result.ok) throw new Error('expected state.end admission');
+      expect(result.emitted).toHaveLength(1);
+      expect(result.emitted[0]).toMatchObject({ t: 'state.applied', s: model.emitted });
+      model.emitted += 1;
+      model.authorityPending = false;
+      model.authorityActive = true;
+      model.coverage.add('state-end');
+    },
+    () => {
+      expectTraceInbound(model, activeRecord(model, image as TrunkAuthorityImage), { ok: true, observed: true });
+      installTraceCredit(model, 1);
+      finishActivation(model);
+    },
+  ];
+};
+
+/** App-hop lifecycle as individual alphabet events: hello, auth, ready,
+ * begin, part, end outbound, state.applied inbound, state.active outbound. */
+export const appHandshakeSteps = (
+  model: TraceModel,
+  authority: { revision: number },
+): (() => void)[] => {
+  const { link } = model;
+  let image: TrunkAuthorityImage | null = null;
+  return [
+    () => {
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestHello(0)));
+      model.coverage.add('hello');
+    },
+    () => {
+      expectTraceInbound(model, trunkTestAuth(link.attachment()), { ok: true, observed: true });
+      model.instanceNonce = TRUNK_TEST_NONCE;
+      model.coverage.add('auth');
+    },
+    () => {
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestReady(1, model.generation)));
+      model.phase = 'INITIAL_SYNC';
+      model.syncGeneration = model.nextSyncGeneration;
+      model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
+      model.instanceNonce = TRUNK_TEST_NONCE;
+      model.coverage.add('ready');
+    },
+    () => {
+      image = emptyImage(model, model.emitted);
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(image.records[0] as Record<string, unknown>));
+      model.authorityPending = true;
+      model.coverage.add('state-begin');
+    },
+    () => {
+      const records = (image as TrunkAuthorityImage).records;
+      for (const record of records.slice(1, -1)) {
+        expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
+        model.coverage.add('state-part');
+      }
+    },
+    () => {
+      const records = (image as TrunkAuthorityImage).records;
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(records[records.length - 1] as Record<string, unknown>));
+      model.authorityPending = false;
+      model.authorityActive = true;
+      model.coverage.add('state-end');
+    },
+    () => {
+      const head = (image as TrunkAuthorityImage).records[0] as Record<string, unknown>;
+      expectTraceInbound(model, {
+        v: 1, t: 'state.applied', ch: 0, s: model.inboundObserved,
+        syncGeneration: head.syncGeneration, stateRevision: head.stateRevision,
+        imageSha256: (image as TrunkAuthorityImage).imageSha256,
+      }, { ok: true, observed: true });
+      model.coverage.add('state-applied');
+    },
+    () => {
+      authority.revision = model.nextRevision;
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestActive(image as TrunkAuthorityImage)));
+      finishActivation(model);
+    },
+  ];
+};
+
+/** Node-hop authority refresh as individual events; credit and catalogue
+ * counters are untouched by construction and asserted throughout (I6). */
