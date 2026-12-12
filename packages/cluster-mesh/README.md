@@ -390,6 +390,95 @@ const mesh = createDegenerateClusterMesh({
 console.log(mesh.capabilities.mode); // single-node
 ```
 
+## Replay guard (R24)
+
+`@sentropic/cluster-mesh/replay-guard` is the shared, PostgreSQL-backed
+single-use proof consumption capability: `createPostgresReplayGuard`
+registers per-domain policies and durably consumes verified proofs
+(`consume` for protected reads, `consumeInTransaction` inside the
+caller's transaction for protected mutations), failing closed when the
+ledger is unavailable. Callers build verified proofs from authenticated
+claims through their trusted verification adapter. The R22 enrolment
+integration calls `runReplayGuardConformance` as a wiring smoke test.
+It supplies independent replica clients and a factory that opens a fresh
+client after the primary pool closes. Production qualification exercises
+separate deployed processes and database recovery.
+
+Freshness and purge use the database timestamp. The guard qualifies each
+observation against the durable high-water mark and an independent clock
+reference anchored at process startup. Keep replica and database clocks
+synchronized within five seconds. The guard persists the exact qualified
+timestamp while holding the singleton row lock through transaction
+completion. A missing clock row in an existing schema requires operator
+recovery under the durability gate below.
+
+Namespace policies are stored in the database and enforced identically by
+every replica. `consumeInTransaction` accepts a session issued by the
+guard's own `withTransaction`. Await all session operations before returning
+from the callback. The session accepts a single PostgreSQL statement per
+call, and the guard owns transaction control.
+
+### Durability qualification — release gate
+
+Production use is gated on explicit qualification of the backing
+PostgreSQL deployment. A successful readiness check does not establish
+these guarantees, and the guard must stay out of production paths until
+an operator has qualified all of the following:
+
+- durable commits: no acknowledged ledger entry is lost on failover;
+- fenced primary ownership: a demoted primary cannot accept writes;
+- failover and recovery without loss of acknowledged consumption;
+- after uncertain recovery or backup restoration, affected proofs are
+  refused until their maximum validity horizon has passed or they have
+  been invalidated;
+- periodic purge is scheduled in the deployment
+  (`startPeriodicPurge`, or an equivalent external `purgeExpired` loop).
+
+Asynchronous failover that can lose acknowledged consumption records
+does not qualify. This gate is operational: it is documented here and
+in the delivery report, and is not faked by unit or integration tests.
+
+### Changing a namespace policy
+
+The database row is authoritative: the first registration of a domain
+inserts its policy (`ON CONFLICT DO NOTHING`), later re-registrations
+only read it, and a replica whose registered policy differs from the
+stored row refuses every protected call with
+`ReplayGuardUnavailableError`. A policy edit is therefore a deployment
+of its own, never a rolling restart:
+
+1. Disable protected traffic and old-policy issuance for the domain.
+   Drain its in-flight requests and pause all manual and scheduled purge
+   workers before changing the stored row.
+2. Reject all old-policy proofs at the verification boundary using a
+   signed policy generation or retired signing credentials. If you can
+   establish when old-policy issuance ended, you can instead keep the domain
+   disabled until strictly after the latest possible old-policy signed
+   timestamp plus the **new** `windowSec`. Include any future timestamp skew
+   allowed at issuance. Both procedures cover proofs whose ledger rows have
+   already been purged.
+3. Update the stored policy and start replicas with the matching policy.
+   Run `assertReady()` on each replica before enabling protected traffic
+   and resuming purge. Keep the verification boundary in place for
+   retired proofs.
+
+### Metrics and purge accounting
+
+`snapshot()` reports consumption and purge separately so a slow purge
+can never be mistaken for slow protected calls:
+`durationBucketsMs` covers public `consume`/`consumeInTransaction` only;
+`purgeDurationBucketsMs`, `purgeRuns` and `purgeFailures` cover
+`purgeExpired`/`startPeriodicPurge` only, and `purgeFailures` counts
+runs that ended in error since start-up. `startPeriodicPurge` accepts
+`intervalMs` in 100 ms .. 24 h. All timer handles and manual calls on the
+same guard share one in-flight slot. A timer skips a busy slot and a
+manual call receives an unavailable error. A transaction that aborts
+after attempting consumption records unavailable for that attempt.
+`ready` reflects reachability, schema shape, namespace policies and
+clock state; it does not prove writability — only `assertReady()` runs
+the rolled-back write probe, so readiness must not be gated on
+`snapshot()` alone.
+
 ## Publication
 
 Manual publication is forbidden. For the first release, merge the validated package,
