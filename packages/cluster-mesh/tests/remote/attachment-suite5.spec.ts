@@ -14,10 +14,11 @@ import {
   createTrunkCreditLane as createTrunkCreditLaneRaw,
   type TrunkCreditLaneOptions,
 } from '../../src/trunk/credit.js';
-import { createTrunkLinkOwner, type TrunkTerminalHandle } from '../../src/trunk/link.js';
+import { type TrunkTerminalHandle } from '../../src/trunk/link.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
 import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
 import { createTrunkTerminalTable } from '../../src/trunk/terminal.js';
+import { createTrunkTestLink } from './link-testkit.js';
 import { activateTrunkLink } from './link-testkit.js';
 
 // §7.2: the activation gate is mandatory on every trunk runtime surface;
@@ -73,7 +74,7 @@ const TENANT_A = { meshId: 'remote-prod', tenantId: 'tenant-a', enrolmentRef: 'e
 const TENANT_B = { meshId: 'remote-prod', tenantId: 'tenant-b', enrolmentRef: 'er-b' } as const;
 
 // One owner per link under test, in the node role (§2.1).
-const openLink = (nodes: readonly string[] = ['node-1']) => createTrunkLinkOwner({
+const openLink = (nodes: readonly string[] = ['node-1']) => createTrunkTestLink({
   attachment: TENANT_A,
   authorizedNodes: [...nodes],
   role: 'node',
@@ -172,7 +173,7 @@ describe('RM-C Suite 5 attachment isolation', () => {
 describe('RM-C Suite 5 terminal attachment isolation', () => {
   it('keys terminal channels by the full attachment tuple, not sid alone', () => {
     const a = openLink();
-    const b = createTrunkLinkOwner({ attachment: TENANT_B, authorizedNodes: ['node-1'], role: 'node' });
+    const b = createTrunkTestLink({ attachment: TENANT_B, authorizedNodes: ['node-1'], role: 'node' });
     activateTrunkLink(a, TENANT_A);
     activateTrunkLink(b, TENANT_B);
     const openA = a.bindTerminal(a.issueCapability({ purpose: 'terminal', direction: a.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
@@ -327,7 +328,7 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
   // N1: node authorization comes from the attachment's authenticated node
   // set, never from the requested node.
   it('requires the authenticated node set of the attachment', () => {
-    expect(() => createTrunkLinkOwner({
+    expect(() => createTrunkTestLink({
       attachment: TENANT_A,
       authorizedNodes: [] as string[],
       role: 'node',
@@ -354,22 +355,21 @@ describe('RM-C trunk link owner', () => {
     expect(link.assertActive()).toEqual({ ok: true });
     // §1.2: capabilities, never a mutable gate; one `s` space per direction,
     // shared by every capability of that direction.
-    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
-    const sibling = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
-    const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    const toApp = link.issueCapability({ purpose: 'lifecycle', direction: 'node-to-app' });
+    const sibling = link.issueCapability({ purpose: 'lifecycle', direction: 'node-to-app' });
+    const toNode = link.issueCapability({ purpose: 'lifecycle', direction: 'app-to-node' });
     expect(toApp.direction).toBe('node-to-app');
     expect(toNode.direction).toBe('app-to-node');
     expect(toApp.generation()).toBe(1);
     expect(sibling.peek()).toBe(toApp.peek());
-    // §7.2: activation emitted ready and state.applied on the first two slots
+    // §7.2: activation emitted auth and state.applied on the first two slots
     // of this direction.
     const start = toApp.peek();
     const ping = { v: 1, t: 'ping', ch: 0 };
     expect(link.dispatchOutbound(toApp, ping)).toMatchObject({ ok: true, s: start });
     expect(link.dispatchOutbound(sibling, ping)).toMatchObject({ ok: true, s: start + 1 });
-    // The inbound space only ever moved by observation: hello, the two image
-    // records and state.active consumed slots 0–3.
-    expect(toNode.peek()).toBe(4);
+    // Hello, ready, both image records and state.active consumed slots 0–4.
+    expect(toNode.peek()).toBe(5);
     expect(link.isNodeAuthorized('node-1')).toBe(true);
     expect(link.isNodeAuthorized('node-9')).toBe(false);
   });
@@ -377,15 +377,15 @@ describe('RM-C trunk link owner', () => {
   it('resets the activation predicate and both s spaces exactly once per generation transition', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const toApp = link.issueCapability({ purpose: 'lifecycle', direction: 'node-to-app' });
     const allocatedResult = link.dispatchOutbound(toApp, { v: 1, t: 'ping', ch: 0 });
     if (!allocatedResult.ok) throw new Error('expected allocation');
     const allocated = allocatedResult.s;
-    // The activation records consumed slots 0–3; the next inbound slot is 4.
-    expect(link.dispatchInbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 4 }).ok).toBe(true);
+    // The activation records consumed slots 0–4; the next inbound slot is 5.
+    expect(link.dispatchInbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 5 }).ok).toBe(true);
     expect(link.snapshot().sequences).toEqual({
       'node-to-app': allocated + 1,
-      'app-to-node': 5,
+      'app-to-node': 6,
     });
     const staleTransport = link.transport();
     link.beginGeneration(2, link.lifecycleToken());
@@ -414,12 +414,13 @@ describe('RM-C trunk link owner', () => {
   });
 
   it('requires the authenticated attachment, an authenticated node set and a forward generation', () => {
-    expect(() => createTrunkLinkOwner({ authorizedNodes: ['node-1'], role: 'node' } as never)).toThrow(TypeError);
-    expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: [], role: 'node' } as never)).toThrow(TypeError);
-    expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: [''], role: 'node' } as never)).toThrow(TypeError);
+    expect(() => createTrunkTestLink({ authorizedNodes: ['node-1'], role: 'node' } as never)).toThrow(TypeError);
+    expect(() => createTrunkTestLink({ attachment: TENANT_A, role: 'node' } as never)).toThrow(TypeError);
+    expect(() => createTrunkTestLink({ attachment: TENANT_A, authorizedNodes: [], role: 'node' } as never)).toThrow(TypeError);
+    expect(() => createTrunkTestLink({ attachment: TENANT_A, authorizedNodes: [''], role: 'node' } as never)).toThrow(TypeError);
     // §2.1: the endpoint role decides the direction of every capability.
-    expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: ['node-1'] } as never)).toThrow(TypeError);
-    const link = createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: ['node-1'], role: 'node' });
+    expect(() => createTrunkTestLink({ attachment: TENANT_A, authorizedNodes: ['node-1'] } as never)).toThrow(TypeError);
+    const link = createTrunkTestLink({ attachment: TENANT_A, authorizedNodes: ['node-1'], role: 'node' });
     expect(() => link.beginGeneration(0, link.lifecycleToken())).toThrow(RangeError);
     expect(() => link.beginGeneration(1, link.lifecycleToken())).toThrow(RangeError);
   });
