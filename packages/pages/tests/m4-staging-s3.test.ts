@@ -219,9 +219,11 @@ test('carries the attempt signal on every S3 call it makes', async () => {
   const controller = new AbortController();
   const sent: Array<{ name: string; signal?: AbortSignal }> = [];
   const client = { async send(command: { constructor: { name: string } },
-    options?: { abortSignal?: AbortSignal }) {
+    // `unknown` keeps the double assignable to both overloads of S3Client.send
+    // (options object and callback); only the options form is used here.
+    options?: unknown) {
     const name = command.constructor.name;
-    sent.push({ name, signal: options?.abortSignal });
+    sent.push({ name, signal: (options as { abortSignal?: AbortSignal } | undefined)?.abortSignal });
     if (name === 'CreateMultipartUploadCommand') return { UploadId: 'upload-1' };
     if (name === 'UploadPartCommand') return { ETag: 'etag-1' };
     if (name === 'CompleteMultipartUploadCommand') return { VersionId: 'version-1' };
