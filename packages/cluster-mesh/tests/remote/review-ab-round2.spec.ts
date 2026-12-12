@@ -227,4 +227,50 @@ describe('round 2 emission integrity', () => {
     expect(app.dispatchOutbound(cap, withoutS(end!)).ok).toBe(true);
   });
 
+  it('keeps the next credit ordinal available after dispatcher refusal', () => {
+    const node = owner('node');
+    activateTrunkLink(node);
+    const lane = createTrunkCreditLane({
+      hopId: 'trunk-1', ch: 1, direction: 'node-to-app', attachmentKey: 'scope', link: node,
+    });
+    lane.push('node-1', { ...delta, unexpected: true });
+    const before = node.snapshot().sequences;
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'invalid_record' });
+    expect(node.snapshot().sequences).toEqual(before);
+    lane.push('node-1', delta);
+    expect(lane.pull()).toMatchObject({ catSeq: 1, s: before['node-to-app'] });
+  });
+
+  it('allows catalogue ingress and credited output during a live refresh', () => {
+    const app = owner('app');
+    const node = owner('node');
+    activateTrunkApp(app);
+    activateTrunkLink(node);
+    const receiver = createTrunkCatalogueStaging({ attachment: TRUNK_TEST_ATTACHMENT, link: app });
+    expect(() => receiver.reset()).toThrow(TypeError);
+    const cap = outboundCapFor(app);
+    const refresh = buildTrunkAuthorityImage({
+      syncGeneration: 2, stateRevision: 2, firstS: cap.peek(), revocations: [], grants: [],
+    });
+    if (!refresh.ok) throw new Error(refresh.code);
+    expect(app.dispatchOutbound(cap, withoutS(refresh.records[0]!)).ok).toBe(true);
+    expect(node.dispatchInbound(node.transport(), refresh.records[0]!).ok).toBe(true);
+    expect(app.phase()).toBe('REFRESHING');
+    expect(node.phase()).toBe('REFRESHING');
+
+    const snapshot = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'first', rows: [], catSeq: 1, s: 2 });
+    if (!snapshot.ok) throw new Error(snapshot.code);
+    const lane = createTrunkCreditLane({
+      hopId: 'trunk-1', ch: 1, direction: 'node-to-app', attachmentKey: 'scope', link: node,
+    });
+    for (const record of snapshot.records) {
+      lane.push('node-1', record);
+      const outbound = lane.pull();
+      if (outbound === null) throw new Error('expected credited catalogue output during refresh');
+      expect(receiver.stage(outbound.record)).toEqual({ ok: true });
+    }
+    expect(receiver.slice('node-1')).toMatchObject({ snapId: 'first', rows: [] });
+    expect(app.snapshot().sequences['node-to-app']).toBe(2 + snapshot.records.length);
+  });
 });
