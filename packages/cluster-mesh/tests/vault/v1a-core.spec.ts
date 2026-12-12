@@ -5,9 +5,10 @@
 // here: identifiers, counts and lengths only.
 import { describe, expect, it } from 'vitest';
 import {
-  applyVaultMutationChecked, EMPTY_VAULT_CORE_STATE, resolveVaultStartupState,
-  validateVaultUnlockConfiguration, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_SECRET_VALUE_BYTES,
-  VAULT_MAX_SNAPSHOT_BYTES, VAULT_MAX_WALLETS,
+  applyVaultMutationChecked, classifyVaultPadding, EMPTY_VAULT_CORE_STATE, padVaultPlaintext,
+  resolveVaultStartupState, unpadVaultPlaintext, validateVaultUnlockConfiguration,
+  VAULT_INTERNAL_LENGTH_BYTES, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_SECRET_VALUE_BYTES,
+  VAULT_MAX_SNAPSHOT_BYTES, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES,
 } from '../../src/vault/core.js';
 
 describe('V1a default locking at startup', () => {
@@ -154,5 +155,57 @@ describe('V1a size-limit atomicity', () => {
       expect(result).toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
       if (!result.ok) expect(result.state).toEqual(before);
     }
+  });
+});
+
+describe('V1a padding boundaries', () => {
+  it('pins the fixed buckets and the internal length field', () => {
+    expect(VAULT_PADDING_BUCKETS_BYTES).toEqual([1024, 4096, 16384, 32768]);
+    expect(VAULT_INTERNAL_LENGTH_BYTES).toBe(4);
+  });
+
+  it('classifies payloads at every bucket boundary, length field included', () => {
+    // payload -> bucket: the 4-byte internal length counts toward the bucket.
+    for (const [payload, bucket] of [
+      [0, 1024], [1020, 1024], [1021, 4096], [4092, 4096],
+      [4093, 16384], [16380, 16384], [16381, 32768], [16384, 32768],
+    ] as const) {
+      expect(classifyVaultPadding(payload)).toEqual({
+        ok: true, bucketBytes: bucket,
+        framedBytes: payload + VAULT_INTERNAL_LENGTH_BYTES,
+        paddingBytes: bucket - payload - VAULT_INTERNAL_LENGTH_BYTES,
+      });
+    }
+    expect(classifyVaultPadding(16384 + 1)).toMatchObject({ ok: false, code: 'PADDED_SIZE_EXCEEDED' });
+    for (const bad of [-1, 1.5, Number.NaN, '1024', undefined]) {
+      expect(classifyVaultPadding(bad)).toMatchObject({ ok: false, code: 'PADDING_LENGTH_INVALID' });
+    }
+  });
+
+  it('pads synthetic bytes to the bucket and round-trips through the length field', () => {
+    const payload = new Uint8Array(1021).fill(0x61);
+    const padded = padVaultPlaintext(payload);
+    expect(padded.ok).toBe(true);
+    if (!padded.ok) return;
+    expect(padded.padded.length).toBe(4096);
+    expect(new DataView(padded.padded.buffer).getUint32(0)).toBe(1021);
+    expect(padded.padded.subarray(1025)).toEqual(new Uint8Array(4096 - 1025));
+    const restored = unpadVaultPlaintext(padded.padded);
+    expect(restored).toEqual({ ok: true, payload });
+  });
+
+  it('refuses tampered, truncated or malformed padded input', () => {
+    const padded = padVaultPlaintext(new Uint8Array(10).fill(0x62));
+    if (!padded.ok) throw new Error('padding setup failed');
+    const tamperedPadding = Uint8Array.from(padded.padded);
+    tamperedPadding[tamperedPadding.length - 1] = 1;
+    expect(unpadVaultPlaintext(tamperedPadding)).toMatchObject({ ok: false, code: 'PADDING_INVALID' });
+    const tamperedLength = Uint8Array.from(padded.padded);
+    new DataView(tamperedLength.buffer).setUint32(0, 4096);
+    expect(unpadVaultPlaintext(tamperedLength)).toMatchObject({ ok: false, code: 'PADDING_INVALID' });
+    expect(unpadVaultPlaintext(padded.padded.subarray(0, 1000))).toMatchObject({ ok: false, code: 'PADDING_INVALID' });
+    expect(unpadVaultPlaintext(new Uint8Array(0))).toMatchObject({ ok: false, code: 'PADDING_INVALID' });
+    expect(padVaultPlaintext('not-bytes' as never)).toMatchObject({ ok: false, code: 'PADDING_LENGTH_INVALID' });
+    expect(padVaultPlaintext(new Uint8Array(16384 + 1))).toMatchObject({ ok: false, code: 'PADDED_SIZE_EXCEEDED' });
   });
 });

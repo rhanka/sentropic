@@ -72,7 +72,7 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
 - [ ] **Lot 1d — Padding boundaries**
-  - [ ] RED: fixed buckets 1, 4, 16, 32 KiB with the authenticated internal length field; exact bucket boundaries, oversized refusal, tampered padding refusal, round-trip.
+  - [x] RED: fixed buckets 1, 4, 16, 32 KiB with the authenticated internal length field; exact bucket boundaries, oversized refusal, tampered padding refusal, round-trip.
   - [ ] GREEN: padding classifier and pad/unpad in `src/vault/core.ts` (padding before encryption; no envelope cryptography in this slice).
   - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
