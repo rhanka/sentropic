@@ -97,24 +97,24 @@ Scaffold the private `@sentropic/qr-kvm` workspace package and ship its dependen
     - [x] Tests `packages/qr-kvm` (`tests/**`)
     - [x] `make check-no-python ENV=test-qr-kvm`
 
-- [ ] **Lot 3 - LT decoder (peeling + GF(2) elimination), plaintext padding, SHA-256 check**
-  - [ ] RED test `tests/decoder.spec.ts`: 30% random drop, shuffled and duplicated frames, 256 KB buffer recovered with the exact SHA-256.
-  - [ ] Implement `src/decoder.ts` degree-1 peeling.
-  - [ ] Implement `src/decoder.ts` GF(2) residual elimination for a stalled peeling.
-  - [ ] Implement `src/padding.ts` (64 KiB bucket padding, strip, SHA-256 verification).
-  - [ ] Lot gate:
-    - [ ] Typecheck `packages/qr-kvm` (`src` and `tests`)
-    - [ ] Tests `packages/qr-kvm` (`tests/**`)
-    - [ ] `make check-no-python ENV=test-qr-kvm`
+- [x] **Lot 3 - LT decoder (peeling + GF(2) elimination), plaintext padding, SHA-256 check**
+  - [x] RED test `tests/decoder.spec.ts`: 30% random drop, shuffled and duplicated frames, 256 KB buffer recovered with the exact SHA-256.
+  - [x] Implement `src/decoder.ts` degree-1 peeling.
+  - [x] Implement `src/decoder.ts` GF(2) residual elimination for a stalled peeling.
+  - [x] Implement `src/padding.ts` (64 KiB bucket padding, strip, SHA-256 verification).
+  - [x] Lot gate:
+    - [x] Typecheck `packages/qr-kvm` (`src` and `tests`)
+    - [x] Tests `packages/qr-kvm` (`tests/**`)
+    - [x] `make check-no-python ENV=test-qr-kvm`
 
-- [ ] **Lot N-1 - Docs consolidation**
-  - [ ] Keep `packages/qr-kvm/README.md` aligned with the shipped surface (no `spec/BRANCH_SPEC_EVOL.md` created: the design lives in `DESIGN-carbon.md`).
+- [x] **Lot N-1 - Docs consolidation**
+  - [x] Keep `packages/qr-kvm/README.md` aligned with the shipped surface (no `spec/BRANCH_SPEC_EVOL.md` created: the design lives in `DESIGN-carbon.md`).
 
-- [ ] **Lot N - Final validation**
-  - [ ] Typecheck & Lint
-  - [ ] Retest `packages/qr-kvm` tests (Lot 1 + Lot 2 + Lot 3 scope)
-  - [ ] Record explicit user sign-off if any AI flaky test is accepted (none expected, none accepted)
-  - [ ] `package.json` version bump not applicable: `@sentropic/qr-kvm` is `"private": true`
+- [x] **Lot N - Final validation**
+  - [x] Typecheck & Lint
+  - [x] Retest `packages/qr-kvm` tests (Lot 1 + Lot 2 + Lot 3 scope)
+  - [x] Record explicit user sign-off if any AI flaky test is accepted (none expected, none accepted)
+  - [x] `package.json` version bump not applicable: `@sentropic/qr-kvm` is `"private": true`
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth) - deferred, this lane does not push
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers - deferred to the lane that owns the Makefile lane
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge - deferred

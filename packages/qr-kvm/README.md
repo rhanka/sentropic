@@ -23,7 +23,7 @@ The droplet nonce is `nonceBase XOR (0x0000000000000000 || frameSeq)`. The manif
 
 ## Entrypoints
 
-- `@sentropic/qr-kvm` — key derivation (`generatePsk`, `derivePskKey`, `derivePassphraseKey`), transfer secrets, manifest/droplet seal and open, Base45, PRNG, robust soliton sampler, systematic droplet generator, hybrid decoder and padding helpers.
+- `@sentropic/qr-kvm` — key derivation (`generatePsk`, `createTransferKeys`, `deriveTransferKey`, `derivePassphraseKey`), transfer secrets, manifest/droplet seal and open, Base45, PRNG, robust soliton sampler, systematic droplet generator, hybrid decoder (`LtDecoder`) and padding helpers (`paddedLength`, `padToBuckets`, `stripPadding`, `sha256`, `verifySha256`).
 
 ## Tests
 
