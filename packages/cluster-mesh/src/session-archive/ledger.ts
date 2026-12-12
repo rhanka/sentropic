@@ -383,6 +383,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
         throw error;
       }
       assertConnected();
+      // Early refusal only: an ineligible format is turned away before the
+      // WAL switch below writes anything. The authoritative comparison is
+      // the one inside the transaction (N12-2).
+      refuseIneligibleFormat(headerField(db, 'application_id'), tableCount());
       if (!schemaReady) {
         // First write to a fresh ledger: switch to WAL (its own header sync),
         // then schema + data commit together below in one transaction.
@@ -391,6 +395,16 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       }
       db.exec('BEGIN IMMEDIATE');
       try {
+        // Schema state and application id are re-read and compared here,
+        // inside the write transaction and before any initialization: the
+        // values cached at open never authorize a schema write by
+        // themselves, so a format validated here cannot be this
+        // transaction's own write (ruling 11.4, N12-2).
+        const transactionApplicationId = headerField(db, 'application_id');
+        const transactionTables = tableCount();
+        if (transactionApplicationId !== formatApplicationId || (transactionTables > 0) !== schemaReady) {
+          throw new SessionArchiveConflictError(`stale snapshot: the ledger format changed at ${stateDir} after this ledger was opened`);
+        }
         if (!schemaReady) {
           db.exec(SCHEMA);
           // The ledger format magic is written once, at creation, inside the
@@ -398,11 +412,6 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
           // later open checks it, and a foreign value is refused (ruling 11.1).
           db.exec(`PRAGMA main.application_id = ${SESSION_ARCHIVE_LEDGER_APPLICATION_ID}`);
         }
-        // The format gate decided at open is a registration decision, so it is
-        // re-read here on the confirmed connection, inside the write
-        // transaction: a page 1 that changed since the open refuses the batch
-        // instead of writing into a ledger another module now claims
-        // (ruling 11.4).
         if (headerField(db, 'application_id') !== SESSION_ARCHIVE_LEDGER_APPLICATION_ID) {
           throw new SessionArchiveConflictError(`stale snapshot: the ledger format magic changed at ${stateDir}`);
         }
@@ -469,6 +478,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
         throw error;
       }
       schemaReady = true;
+      formatApplicationId = SESSION_ARCHIVE_LEDGER_APPLICATION_ID;
       // Post-commit work is reported as committed state, never as a rollback
       // failure (N7): the rows are durable at this point.
       try {
