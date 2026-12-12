@@ -8,7 +8,9 @@ const summary = (sessionId: string, updatedAt: string, activeTurnId: string | nu
   updatedAt, workspaceId: 'workspace-1',
 });
 
-const harness = (options: { scopes?: string[]; rows?: ReturnType<typeof summary>[] } = {}) => {
+const harness = (options: {
+  scopes?: string[]; rows?: ReturnType<typeof summary>[]; workspaceAccess?: boolean;
+} = {}) => {
   const list = vi.fn(async () => options.rows ?? []);
   const routes = createSessionTurnPilotRoutes({
     attach: vi.fn(),
@@ -21,6 +23,7 @@ const harness = (options: { scopes?: string[]; rows?: ReturnType<typeof summary>
     verify: vi.fn(async () => (
       options.scopes === undefined ? null : { principalId: 'principal-1', scopes: options.scopes }
     )),
+    workspaceAccess: vi.fn(async () => options.workspaceAccess ?? true),
   });
   const app = new Hono();
   app.get(SESSION_TURN_PILOT_PATHS.sessions, routes.sessions);
@@ -67,12 +70,20 @@ describe('session turn workspace session list', () => {
       membership: vi.fn(async () => null), renew: vi.fn(), verify: vi.fn(async () => (
         { principalId: 'principal-1', scopes: ['session:turn:read'] }
       )),
+      workspaceAccess: vi.fn(async () => true),
     });
     const isolated = new Hono();
     isolated.get(SESSION_TURN_PILOT_PATHS.sessions, routes.sessions);
 
     expect((await get(isolated)).status).toBe(403);
     expect((await get(app)).status).toBe(200);
+  });
+
+  it('refuses to list a workspace the caller holds no role on', async () => {
+    const { app, list } = harness({ scopes: ['session:turn:read'], workspaceAccess: false });
+
+    expect((await get(app)).status).toBe(403);
+    expect(list).not.toHaveBeenCalled();
   });
 
   it('validates the workspace and clamps the limit', async () => {

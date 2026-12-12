@@ -27,6 +27,8 @@ const harness = (options: {
   generationStatus?: string;
   casWins?: boolean;
   attaches?: boolean;
+  /** `false` models an approved tenant member with no role on this workspace. */
+  workspaceAccess?: boolean;
 } = {}) => {
   const attach = vi.fn(async () => binding({ version: 1, updatedAt: new Date(NOW).toISOString() }));
   const renew = vi.fn(async () => options.casWins ?? true);
@@ -41,6 +43,7 @@ const harness = (options: {
     verify: vi.fn(async () => (
       options.scopes === undefined ? null : { principalId: 'principal-1', scopes: options.scopes }
     )),
+    workspaceAccess: vi.fn(async () => options.workspaceAccess ?? true),
   });
   const app = new Hono();
   app.post(SESSION_TURN_PILOT_PATHS.lease, routes.lease);
@@ -67,6 +70,18 @@ describe('session turn lease endpoint', () => {
     const response = await lease();
 
     expect(response.status).toBe(403);
+    expect(attach).not.toHaveBeenCalled();
+    expect(renew).not.toHaveBeenCalled();
+  });
+
+  it('refuses a lease for a workspace the caller holds no role on', async () => {
+    const { attach, lease, renew } = harness({
+      existing: null, scopes: ['session:turn:submit'], workspaceAccess: false,
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
     expect(attach).not.toHaveBeenCalled();
     expect(renew).not.toHaveBeenCalled();
   });

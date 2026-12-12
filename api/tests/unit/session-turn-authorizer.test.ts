@@ -40,6 +40,8 @@ const turn = (operation = 'submit', overrides: Record<string, unknown> = {}) => 
 const authorizeWith = async (options: {
   token: string; operation?: string; turnGenerationId?: string; activeGenerationId?: string;
   membership?: { tenantId: string } | null; session?: SessionWorkspaceBinding | null;
+  /** `false` models an approved tenant member with no role on this workspace. */
+  workspaceAccess?: boolean;
   /** `null` omits the override so the deployment resource resolver answers (the production shape). */
   resource?: string | null;
   /** The origin the request is served from; deployment configuration is independent of it. */
@@ -50,6 +52,7 @@ const authorizeWith = async (options: {
     issuer: ISSUER, keySource,
     ...(options.resource === null ? {} : { resource: options.resource ?? RESOURCE }),
     membership: async () => options.membership === undefined ? { tenantId } : options.membership,
+    workspaceAccess: async () => options.workspaceAccess ?? true,
     binding: async () => options.session === undefined ? binding() : options.session,
     generation: () => ({ generationId: options.activeGenerationId ?? generationId, status: 'active' as const }),
     leaseSeconds, now: () => NOW, audit: record => records.push(record as AuditRecord),
@@ -156,12 +159,23 @@ it('refuses a stale generation, an expired lease, a non-member and a foreign bin
   }
 });
 
+it('requires workspace authorization, not merely an approved tenant membership', async () => {
+  // The caller is an approved member of the tenant but holds no role on the turn's workspace.
+  const { authority, records } = await authorizeWith({ token: submitToken, workspaceAccess: false });
+  expect(authority).toBeNull();
+  expect(records).toEqual([expect.objectContaining({
+    outcome: 'refused', reasonCode: 'workspace_refused', operation: 'submit',
+    principalId, tenantId, workspaceId, sessionId, turnId: 'turn-1',
+  })]);
+});
+
 it('records audit entries that carry no token and no task plaintext', async () => {
   const task = 'Read the secret deployment notes';
   const records: AuditRecord[] = [];
   const authorizer = createSessionTurnAuthorizer({
     issuer: ISSUER, resource: RESOURCE, keySource, leaseSeconds, now: () => NOW,
-    membership: async () => ({ tenantId }), binding: async () => binding(),
+    membership: async () => ({ tenantId }), workspaceAccess: async () => true,
+    binding: async () => binding(),
     generation: () => ({ generationId, status: 'active' }),
     audit: record => records.push(record as AuditRecord),
   });

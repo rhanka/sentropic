@@ -31,7 +31,7 @@ export const sessionTurnResource = (): string => {
 };
 
 export type SessionTurnRefusalCode = 'path_refused' | 'token_refused' | 'scope_refused' | 'non_member'
-  | 'binding_refused' | 'generation_stale' | 'lease_expired';
+  | 'workspace_refused' | 'binding_refused' | 'generation_stale' | 'lease_expired';
 
 /** One record per authorization decision. It never carries the token, the task or any payload byte. */
 export interface SessionTurnAuthorizeRecord {
@@ -59,6 +59,11 @@ export interface SessionTurnAuthorizerInput {
   readonly keySource: TokenKeySource;
   /** Active workspace membership; the returned tenant is authoritative, never a request field. */
   readonly membership: (principalId: string, workspaceId: string) => Promise<{ tenantId: string } | null>;
+  /**
+   * The workspace access policy, not tenant membership alone: a role on THIS workspace. Every turn
+   * operation and both pilot endpoints answer through it, so the five operations cannot disagree.
+   */
+  readonly workspaceAccess: (principalId: string, workspaceId: string) => Promise<boolean>;
   readonly binding: (sessionId: string) => Promise<SessionWorkspaceBinding | null>;
   /** The generation this host currently serves. */
   readonly generation: () => { generationId: string; status: string };
@@ -147,6 +152,10 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
     const membership = await input.membership(verified.principalId, turn.workspaceId);
     if (!membership) return refuse('non_member', principal);
     const tenant = { ...principal, tenantId: membership.tenantId, workspaceId: turn.workspaceId };
+    // Tenant membership is not workspace authorization: the caller needs a role on the workspace.
+    if (!await input.workspaceAccess(verified.principalId, turn.workspaceId)) {
+      return refuse('workspace_refused', tenant);
+    }
     const session = await input.binding(turn.sessionId);
     if (!session || session.status !== 'attached' || session.sessionId !== turn.sessionId
       || session.workspaceId !== turn.workspaceId || session.tenantId !== membership.tenantId
