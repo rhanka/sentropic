@@ -1,45 +1,42 @@
-# Feature: RM-E — cluster-mesh node enrolment (WET-2.2 clauses 1–27)
+# Feature: @sentropic/qr-kvm dependency-free codec core (lots 1-3)
 
 ## Objective
-Implement lot RM-E of the Remote plan: the `@sentropic/cluster-mesh/node-enrolment` enrolment authority — store (node record + instance sub-identities + consumed step-up `jti` and refresh-nonce tables + per-node habit profile + revoked public-key blacklist + clause 19 propagation rules/grants), ceremony router with library-wide `jti`-keyed request-bound per-workstation 2FA, single HTTPS PoP refresh engine, configurable `maxEnrolmentAge` hard expiry, anomaly detection with anti-poisoning habit memory (clause 27 evidence classes), CIDR-only `resolveTrustedClientIp`, audit, first-login bootstrap and the one `/apps` HTTP module factory — increment by increment, each RED first (§7.7 Suites 8–9).
+Scaffold the private `@sentropic/qr-kvm` workspace package and ship its dependency-free core: authenticated AES-256-GCM framing, the deterministic systematic LT fountain code, and the hybrid peeling + GF(2) decoder that recovers a 256 KB buffer after losing 30% of the frames.
 
 ## Scope / Guardrails
-- Scope limited to lot RM-E of the Remote plan (spec frozen on `origin/main`; conductor copy read at `.tmp/remote-fastlane-spec.md`, not edited).
-- Make-only workflow, no direct Docker commands; tests run via `make test-cluster-mesh SCOPE=<test> ENV=test-remote-e` (never `ENV=dev`). PostgreSQL qualification uses `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=<test> ENV=test-remote-e`.
-- No push from this branch; the conductor owns merge, publication sequencing and the package version bump (joint RM-C + RM-E release) — `packages/cluster-mesh/package.json` `version` must NOT be bumped here, only the `./node-enrolment` export entry is added.
-- The parallel RM-C lane owns `packages/cluster-mesh/src/trunk/**` — this branch never touches it; trunk handshake/schema types this lot needs are re-declared as a minimal local interface and noted in the report for the later join.
-- Each increment lands as its own commit (~150 changed lines), `git add <explicit files>` then `make commit MSG="feat(cluster-mesh): RM-E <increment>"`.
-- All new text in English; no client or customer names (public repo).
+- Scope limited to `packages/qr-kvm/**` (source, tests, package manifest) and this file.
+- This lane is the fast-track dependency-free core only (design lots 1, 2, 3); `ffmpeg`, `qr`, `zxing-wasm` and the CLI are out of scope.
+- Node built-ins only (`node:crypto`, `node:zlib`); zero npm runtime dependency, zero Python.
+- No migration in `api/drizzle/*.sql` (not applicable to this branch).
+- Make-only workflow, no direct Docker commands.
+- Root workspace `/home/antoinefa/src/sentropic` is reserved for user dev/UAT (`ENV=dev`) and must remain stable.
+- Branch development happens in isolated worktree `tmp/qr-kvm`.
+- Automated test campaigns must run on a dedicated environment (`ENV=test-qr-kvm`), never on root `dev`.
+- In every `make` command, `ENV=<env>` must be passed as the last argument.
+- All new text in English.
+- Never raise a test timeout; never weaken an assertion; no secret value, key or passphrase is ever printed in logs or test output.
+- No push from this lane.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
+  - `packages/qr-kvm/**`
   - `BRANCH.md`
-  - `packages/cluster-mesh/src/node-enrolment/**`
-  - `packages/cluster-mesh/src/remote/**`
-  - `packages/cluster-mesh/tests/remote/**`
-  - `packages/cluster-mesh/package.json` (exports map `./node-enrolment` entry only, no version bump)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
-  - `spec/**` (frozen specification)
-  - `packages/cluster-mesh/src/trunk/**` (RM-C lane)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql` (max 1 file) — not used
-  - `.github/workflows/**` — used by `BR3-EX2` (post-publication cluster-mesh PEERS tuple)
-  - `scripts/ci/**` — used by `BR3-EX1` (recorded install universe and its fixtures)
-  - `package.json`, `package-lock.json`, `api/package-lock.json` — used by `BR3-EX3` (dependency overrides and recorded locks)
+  - `package.json` (root workspace entry only)
+  - `package-lock.json` (regenerated through `make lock-root`)
 - **Exception process**:
-  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Declare exception ID `BRQRK-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
   - Mirror the same exception in this file under `## Feedback Loop`.
 
 ## Feedback Loop
-- `attention`: conductor launched RM-E without a worktree BRANCH.md; `make scope-check` requires one per the mandatory branch discipline, so this file was created from `plan/BRANCH_TEMPLATE.md` with the RM-E launch-packet scope. Impact: none on code; rollback: conductor may replace it with the conductor-owned plan file.
-- `BR3-EX1 — scripts/ci recorded install universe follows the 3-S1a peer floor`: reason, the frozen spec requires `@sentropic/engram@0.29.2`, and the recorded universe (`scripts/ci/optional-peer-pins.json`) plus its fixtures still recorded the 0.29.1-era exact peer `@sentropic/mcp-platform@0.4.3` while the published 0.29.2 pins 0.4.4 exactly (registry integrity, never hand-written); impact, CI recorded universe and fixture assertions only, no runtime or published code; rollback, revert the commit that carries this exception.
-- `BR3-EX2 — .github/workflows/ci.yml post-publication PEERS tuple`: reason, the two post-publication cluster-mesh qualification steps still requested `@sentropic/engram@0.29.1`, which the 0.30.10 peer floor (`>=0.29.2 <0.30.0`) rejects; impact, release-train qualification tuple only, mirrored in `scripts/ci/publishable-ci-wiring.test.mjs`; rollback, revert the commit that carries this exception.
-- `BR3-EX3 — root and api dependency locks restore main's unzipper fix`: reason, the 0.30.8 merge resolution reverted `unzipper` from main's 0.12.5 back to 0.12.4 (GHSA-2756-j7rr-9464, high, published 2026-12-07) and left the engram 0.29.2 lock record with 0.29.1 peer metadata; impact, `package.json` overrides plus the recorded `unzipper` and engram peer records in `package-lock.json`/`api/package-lock.json`, restored to the integrity values main and the registry already record; rollback, revert the commit that carries this exception.
+- `attention` (builder): no generic per-package make lane exists. `make test-harness`, `make typecheck-harness`, `make test-local-scheduler` etc. are hand-written per package, and `make test-packages SCOPE=...` only routes `packages/auth-ui`. Running this package's tests through `make` therefore requires new Makefile targets, which are forbidden here. The Makefile was left untouched; the exact recipes and the CI job are proposed in the lane report for conductor authorization.
+- `BR1188-EX1` (conditional path): `package-lock.json` must record the new `packages/qr-kvm` workspace member, otherwise root `npm ci` (api image, `prepare-node-workspace`) fails on an out-of-sync lock. Reason: workspace membership. Impact: lockfile only, regenerated by `make lock-root`, no dependency graph change beyond the new workspace entry. Rollback: `git checkout package-lock.json` and delete `packages/qr-kvm`.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -48,30 +45,76 @@ Implement lot RM-E of the Remote plan: the `@sentropic/cluster-mesh/node-enrolme
   - Never amend tests with additive timeouts.
   - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
   - Capture explicit user sign-off before merge.
-  - Recorded 2026-12-09: `make test-cluster-mesh ENV=test-remote-e` (full) finished 2195 passed / 34 failed / 299 skipped. Signatures: 32x `Test timed out in 5000ms` plus hook timeouts (`tests/identity/a20b-helpers.ts` afterAll). Failing files: `tests/identity/{custody-*,replica-sync,service-tenancy,atomic-person-deletion}`, `tests/storage/sqlite-{admission,capabilities,corpus,identity,transaction-port}`, `tests/workspace-store*`, `tests/engram-memory/l5-v2-binding-and-qualification`, `tests/packaging/prepare-artifacts`. No `tests/remote/**` failure. Scoped rerun of `tests/identity/service-tenancy.spec.ts` on the same commit: 3 failed / 16 passed, all timeouts, a different subset than the full run. Direct probe on this host measured 15-20 s sync latency per fresh file-backed SQLite/WAL creation. Base-commit comparison at `88eb8e6d67` (temporary worktree, same scope/command): 3 failed / 16 passed, all timeouts — same failure class without RM-E code. RM-E diff touches none of these paths.
+- Not applicable in this lane: no AI provider, no network, no clock; every fixture is seeded deterministically.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
 - [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
-- Rationale: single-owner lot (RM-E) inside the Remote plan; the conductor merges lot branches.
+- Rationale: one self-contained package with no shared runtime surface; the three lots are sequential (codec -> droplet generator -> decoder) and share one test lane.
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- **Multi-branch**: no UAT on sub-branches; UAT happens only after integration on the main branch.
+- UAT checkpoints must be listed as checkboxes inside each relevant lot (no separate UAT section).
+- Execution flow (mandatory):
+  - Develop and run tests in `tmp/qr-kvm`.
+  - Push branch before UAT.
+  - Run user UAT from root workspace, `ENV=dev`.
+  - Switch back to `tmp/qr-kvm` after UAT.
+- No UAT checkpoint in this lane: the deliverable is a library surface exercised exclusively by automated tests (the operator-facing CLI arrives in lot 6).
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify branch with `harness check branch` (PASS C1).
-  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `rules/testing.md`.
-  - [x] Read the frozen spec §5.5, §6 (WET-2.2 in full), §7.7 Suites 8–9, §10.2 RM-E row and the realization-increments rows RM-E.
-  - [x] Baseline `make test-cluster-mesh SCOPE=tests/remote ENV=test-remote-e` green.
-- [ ] **Lot 1 — RM-E increments (each RED first: write the named test, run it, see it fail for the expected reason, implement, rerun green, commit separately)**
-  - [x] Increment 1 — persistence: `tests/remote/enrolment-store.spec.ts` (empty PostgreSQL and SQLite, node record + instance sub-identities, consumed step-up `jti` / refresh-nonce / habit profile / key-blacklist tables, clause 19 allow-rules and grants, concurrent first approval, restart and old compatible schema) + `./node-enrolment` export with packaging test
-  - [x] Increment 2 — ceremony: `tests/remote/ceremony.spec.ts` (Suite 8 ceremony cases: valid, stale, wrong-key, blacklisted-key, initial-login reuse, cross-target `jti` across all usages, `5 s` inter-pod `auth_time` leeway, capped pending queue)
-  - [x] Increment 3 — refresh and hard expiry: `tests/remote/enrolment-refresh-expiry.spec.ts` (Suite 8: stateless `/refresh/challenge`, signed `/refresh`, dropped-`200` retry, `±1 h` `clientTime` skew, concurrent revocation race, clause 17 reconnect exemption, out-of-bounds `maxEnrolmentAge` and removed scoring keys, lowered-config effective-expiry vector, injected-clock warnings and `0 s`-grace hard expiry)
-  - [x] Increment 4 — anomaly and habit memory: `tests/remote/enrolment-anomaly.spec.ts` (Suite 9: unauthenticated safety invariant, pong-only probe vectors, clause 27 evidence classes, `unavailable` vs `trusted-proxy` fixtures, anti-poisoning, idempotent step-up, privacy/reader rules)
-  - [x] Increment 5 — policy and revocation: `tests/remote/authority.spec.ts` (capacity, last revocation, cross-tenant and stale-image fixtures)
-  - [x] Increment 6 — public mount, bootstrap and audit: `tests/remote/enrolment-http.spec.ts` (one `/apps` module including `/refresh/*`, `/step-up/confirm`, `/habit/reset`; empty store; failing audit writer)
-- [ ] **Lot 2 — Final gates**
-  - [ ] `make test-cluster-mesh ENV=test-remote-e` (full) — 2195 passed, 34 failed (all 5 s timeouts in unrelated identity/storage/workspace files under host contention; every RM-E suite green), see flaky record below
-  - [x] `cluster-mesh-pg-test` lane for the PostgreSQL specs (`SCOPE=tests/remote/enrolment-store.spec.ts`, 29/29 passed)
-  - [x] `make typecheck-cluster-mesh ENV=test-remote-e`
-  - [x] `make pack-cluster-mesh ENV=test-remote-e` (PASS `@sentropic/cluster-mesh@0.30.1`)
-  - [x] `make check-no-python ENV=test-remote-e` (ZERO PYTHON OK)
-  - [x] Final report at `.tmp/rv/remote-rm-e/REPORT.md`
+- [x] **Lot 0 - Baseline & constraints**
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `rules/testing.md` and the design sources (`DESIGN-carbon.md`, `REQUEST.md`).
+  - [x] Confirm isolated worktree `tmp/qr-kvm`, branch `feat/qr-kvm` from `origin/main`, clean tree, no leftover bundle/patch.
+  - [x] Capture the make targets usable by this lane: `make commit`, `make lock-root`, `make check-no-python`, `make scope-check`.
+  - [x] Define environment mapping: `ENV=test-qr-kvm` for every gate.
+  - [x] Confirm command style: `make ... ENV=<env>` with `ENV` last.
+  - [x] Confirm scope and guardrails, declare `BR1188-EX1`.
+  - [x] Record the missing generic per-package lane in `## Feedback Loop`.
+
+- [ ] **Lot 1 - Package scaffold, key derivation, authenticated frame codec, Base45**
+  - [x] Scaffold `packages/qr-kvm`: `package.json` (private), `tsconfig.json`, `tsconfig.test.json`, `LICENSE`, `README.md`.
+  - [x] Regenerate `package-lock.json` for the new workspace member (`make lock-root`, `BR1188-EX1`).
+  - [ ] RED test `tests/frames.spec.ts`: tampered AAD, tampered ciphertext and wrong key all fail; 10 000 frames never repeat a nonce.
+  - [ ] RED test `tests/base45.spec.ts`: RFC 9285 round-trip, invalid input rejection, independent BigInt reference cross-check.
+  - [ ] Implement `src/base45.ts` (Base45 framing).
+  - [ ] Implement `src/keys.ts` (`hkdf` pre-shared key, `scrypt` passphrase, transfer secrets).
+  - [ ] Implement `src/frames.ts` (58-byte manifest header, 14-byte droplet header, AES-256-GCM seal/open, nonce derivation).
+  - [ ] Implement `src/index.ts` public surface.
+  - [ ] Lot gate:
+    - [ ] Typecheck `packages/qr-kvm` (`src` and `tests`)
+    - [ ] Tests `packages/qr-kvm` (`tests/**`)
+    - [ ] `make check-no-python ENV=test-qr-kvm`
+
+- [ ] **Lot 2 - Deterministic PRNG, robust soliton sampler, systematic LT droplets**
+  - [ ] RED test `tests/droplets.spec.ts`: 50 KB buffer yields the deterministic systematic `1..K` prefix and the expected degrees.
+  - [ ] Implement `src/prng.ts` (`xoshiro128**` + `splitmix32` seeding).
+  - [ ] Implement `src/soliton.ts` (robust soliton, `c = 0.1`, `delta = 0.05`, cumulative sampler).
+  - [ ] Implement `src/droplets.ts` (systematic pass, repair pass, neighbor derivation from `ltSeed`, XOR helpers).
+  - [ ] Lot gate:
+    - [ ] Typecheck `packages/qr-kvm` (`src` and `tests`)
+    - [ ] Tests `packages/qr-kvm` (`tests/**`)
+    - [ ] `make check-no-python ENV=test-qr-kvm`
+
+- [ ] **Lot 3 - LT decoder (peeling + GF(2) elimination), plaintext padding, SHA-256 check**
+  - [ ] RED test `tests/decoder.spec.ts`: 30% random drop, shuffled and duplicated frames, 256 KB buffer recovered with the exact SHA-256.
+  - [ ] Implement `src/decoder.ts` degree-1 peeling.
+  - [ ] Implement `src/decoder.ts` GF(2) residual elimination for a stalled peeling.
+  - [ ] Implement `src/padding.ts` (64 KiB bucket padding, strip, SHA-256 verification).
+  - [ ] Lot gate:
+    - [ ] Typecheck `packages/qr-kvm` (`src` and `tests`)
+    - [ ] Tests `packages/qr-kvm` (`tests/**`)
+    - [ ] `make check-no-python ENV=test-qr-kvm`
+
+- [ ] **Lot N-1 - Docs consolidation**
+  - [ ] Keep `packages/qr-kvm/README.md` aligned with the shipped surface (no `spec/BRANCH_SPEC_EVOL.md` created: the design lives in `DESIGN-carbon.md`).
+
+- [ ] **Lot N - Final validation**
+  - [ ] Typecheck & Lint
+  - [ ] Retest `packages/qr-kvm` tests (Lot 1 + Lot 2 + Lot 3 scope)
+  - [ ] Record explicit user sign-off if any AI flaky test is accepted (none expected, none accepted)
+  - [ ] `package.json` version bump not applicable: `@sentropic/qr-kvm` is `"private": true`
+  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth) - deferred, this lane does not push
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers - deferred to the lane that owns the Makefile lane
+  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge - deferred
