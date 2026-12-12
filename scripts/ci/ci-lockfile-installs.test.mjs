@@ -77,24 +77,24 @@ test('should have exact versions and integrity for every frozen registry artifac
 test('should serve an optional peer exact pin absent from the workspace lock from the recorded universe', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  // The qualified optional peer @sentropic/engram@0.29.1 (recorded in the workspace lock) pins
+  // The qualified optional peer @sentropic/engram@0.29.2 (recorded in the workspace lock) pins
   // @sentropic/mcp-platform exactly, while the workspace lock only links the 0.4.4 workspace.
   const engram = rootLock.packages['node_modules/@sentropic/engram'];
-  assert.equal(engram.version, '0.29.1');
-  assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.3');
+  assert.equal(engram.version, '0.29.2');
+  assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.4');
   assert.equal(rootLock.packages['node_modules/@sentropic/mcp-platform']?.link, true, 'workspace lock only links the workspace version');
-  assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('mcp-platform') && r.version === '0.4.3'), 'no mcp-platform 0.4.3 anywhere in the workspace lock');
+  assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('mcp-platform') && r.version === '0.4.4'), 'no mcp-platform 0.4.4 anywhere in the workspace lock');
   const versions = lockedVersions(root);
-  const pinned = versions.get('@sentropic/mcp-platform')?.get('0.4.3');
+  const pinned = versions.get('@sentropic/mcp-platform')?.get('0.4.4');
   assert.ok(pinned, 'the exact peer is recorded in the committed optional-peer pin lock');
-  assert.equal(pinned.dist.tarball, 'https://registry.npmjs.org/@sentropic/mcp-platform/-/mcp-platform-0.4.3.tgz');
+  assert.equal(pinned.dist.tarball, 'https://registry.npmjs.org/@sentropic/mcp-platform/-/mcp-platform-0.4.4.tgz');
   assert.match(pinned.dist.integrity, /^sha512-[A-Za-z0-9+/=]+$/);
   const registry = await frozenRegistry(versions);
   try {
     const doc = await (await fetch(`${registry.url}/${encodeURIComponent('@sentropic/mcp-platform')}`)).json();
-    assert.ok(doc.versions['0.4.3'], 'frozen packument serves the exact peer the optional peer requires');
-    assert.equal(doc.versions['0.4.3'].dist.integrity, pinned.dist.integrity);
-    assert.equal(doc.versions['0.4.3'].dependencies['@modelcontextprotocol/sdk'], '^1.31.0');
+    assert.ok(doc.versions['0.4.4'], 'frozen packument serves the exact peer the optional peer requires');
+    assert.equal(doc.versions['0.4.4'].dist.integrity, pinned.dist.integrity);
+    assert.equal(doc.versions['0.4.4'].dependencies['@modelcontextprotocol/sdk'], '^1.31.0');
   } finally { await registry.close(); }
 });
 
@@ -112,7 +112,7 @@ test('should resolve an optional peer whose own exact peer only the pin lock pro
   pack('pin-parent', '0.4.4');
   pack('pin-parent', '0.4.3');
   // Host depends on the ranged parent (like cluster-mesh -> mcp-platform); the optional peer
-  // pins the exact 0.4.3 absent from the workspace lock (like engram -> mcp-platform 0.4.3).
+  // pins an exact version the workspace lock does not record, so only the pin lock can satisfy it.
   pack('pin-host', '1.0.0', { dependencies: { 'pin-parent': '>=0.4.0 <0.5.0' } });
   pack('pin-peer', '1.0.0', { peerDependencies: { 'pin-parent': '0.4.3' }, peerDependenciesMeta: { 'pin-parent': { optional: true } } });
   const upstream = http.createServer((req, res) => {
