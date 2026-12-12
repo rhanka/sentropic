@@ -1,6 +1,6 @@
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 import { generateKeyPair, SignJWT } from 'jose';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { createSessionTurnAuthorizer, SESSION_TURN_SCOPES } from '../../src/services/chat/session-turn-authorizer';
 
 const ISSUER = 'https://auth.sent-tech.ca';
@@ -40,16 +40,21 @@ const turn = (operation = 'submit', overrides: Record<string, unknown> = {}) => 
 const authorizeWith = async (options: {
   token: string; operation?: string; turnGenerationId?: string; activeGenerationId?: string;
   membership?: { tenantId: string } | null; session?: SessionWorkspaceBinding | null;
+  /** `null` omits the override so the deployment resource resolver answers (the production shape). */
+  resource?: string | null;
+  /** The origin the request is served from; deployment configuration is independent of it. */
+  origin?: string;
 }) => {
   const records: AuditRecord[] = [];
   const authorizer = createSessionTurnAuthorizer({
-    issuer: ISSUER, resource: RESOURCE, keySource,
+    issuer: ISSUER, keySource,
+    ...(options.resource === null ? {} : { resource: options.resource ?? RESOURCE }),
     membership: async () => options.membership === undefined ? { tenantId } : options.membership,
     binding: async () => options.session === undefined ? binding() : options.session,
     generation: () => ({ generationId: options.activeGenerationId ?? generationId, status: 'active' as const }),
     leaseSeconds, now: () => NOW, audit: record => records.push(record as AuditRecord),
   });
-  const request = new Request(`https://sentropic.sent-tech.ca${turn(options.operation ?? 'submit').path}`, {
+  const request = new Request(`https://${options.origin ?? 'sentropic.sent-tech.ca'}${turn(options.operation ?? 'submit').path}`, {
     method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'x-request-id': 'request-1' },
   });
   const authority = await authorizer.authorize(request, {
@@ -88,6 +93,31 @@ it('refuses a token minted for another resource, whatever scope it carries', asy
   expect(records).toEqual([expect.objectContaining({
     outcome: 'refused', reasonCode: 'token_refused', operation: 'submit', sessionId, turnId: 'turn-1',
   })]);
+});
+
+it('pins the verification audience to the registered resource, never to the request origin', async () => {
+  // The deployment registers one RFC 8707 resource; the next request arrives on another origin.
+  const registered = 'https://sentropic.sent-tech.ca/api/v1/auth/session/turn/v1';
+  const requestOriginResource = 'https://other-origin.test/api/v1/auth/session/turn/v1';
+  vi.stubEnv('SESSION_TURN_RESOURCE_URI', '');
+  vi.stubEnv('OAUTH_ISSUER_URL', 'https://sentropic.sent-tech.ca');
+  try {
+    const accepted = await authorizeWith({
+      origin: 'other-origin.test', resource: null,
+      token: await mint({ sub: principalId, scope: SESSION_TURN_SCOPES.submit }, registered),
+    });
+    expect(accepted.authority).not.toBeNull();
+    expect(accepted.records[0]).toMatchObject({ outcome: 'accepted', operation: 'submit' });
+
+    const derived = await authorizeWith({
+      origin: 'other-origin.test', resource: null,
+      token: await mint({ sub: principalId, scope: SESSION_TURN_SCOPES.submit }, requestOriginResource),
+    });
+    expect(derived.authority).toBeNull();
+    expect(derived.records[0]).toMatchObject({ outcome: 'refused', reasonCode: 'token_refused' });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it('keeps the read scope read-only: submit and cancel refuse it, stream accepts it', async () => {
