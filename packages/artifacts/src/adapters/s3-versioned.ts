@@ -17,7 +17,7 @@ import { verifyBytesForKey } from '../server/blob-bridge.js';
 import type { ReleaseReferencesStore } from '../server/publication.js';
 import type { VersionReferencesPort } from '../content/handler.js';
 import {
-  digestOfStream, isImmutableVersionId, PinnedVersionMissingError, PublicationDigestMismatchError,
+  digestOfStream, isImmutableVersionId, parsePinCutoverMarker, PinnedVersionMissingError, PublicationDigestMismatchError,
   type BlobRange, type BlobVersionStore, type OpenVersionBody, type VerifiedBlobRef, type VersionedReferenceDocument,
 } from '../content/versioned-ref.js';
 
@@ -234,6 +234,19 @@ export function createS3VersionedReferences(
     if (cutoverKey === undefined) throw new Error('S3 references need a scope id or a cutover key');
     return cutoverKey;
   };
+  const readCutover = async (): Promise<unknown> => {
+    const key = markerKey();
+    let out;
+    try {
+      out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    } catch (error) {
+      if (MISSING_OBJECT_NAMES.has(errorName(error))) return undefined;
+      throw error;
+    }
+    const text = await out.Body?.transformToString();
+    if (typeof text !== 'string') throw new Error('pinned publication cutover marker has no body');
+    return JSON.parse(text) as unknown;
+  };
   return {
     async create(document: VersionedReferenceDocument): Promise<boolean> {
       const key = keyFor(document.releaseId);
@@ -260,30 +273,24 @@ export function createS3VersionedReferences(
       if (typeof text !== 'string') throw new Error(`verified references for ${releaseId} have no body`);
       return JSON.parse(text) as unknown;
     },
-    async recordCutover(cutoverAt: string): Promise<void> {
+    async ensureCutover(cutoverAt: string): Promise<string> {
+      const marker = parsePinCutoverMarker({ cutoverAt });
+      if (marker === undefined) throw new Error('pinned publication cutover marker is not canonical');
       const key = markerKey();
       try {
         await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, IfNoneMatch: '*',
-          ContentType: 'application/json', Body: new TextEncoder().encode(JSON.stringify({ cutoverAt })),
+          ContentType: 'application/json', Body: new TextEncoder().encode(JSON.stringify({ cutoverAt: marker.cutoverAt })),
         }));
+        return marker.cutoverAt;
       } catch (error) {
-        // The first marker wins: an existing boundary is never moved.
-        if (errorName(error) === 'PreconditionFailed') return;
-        throw error;
+        // The first marker wins and is authoritative: read it back instead
+        // of trusting this caller's clock. Unreadable means fail closed.
+        if (errorName(error) !== 'PreconditionFailed') throw error;
+        const recorded = parsePinCutoverMarker(await readCutover());
+        if (recorded === undefined) throw new Error('recorded cutover marker is unreadable');
+        return recorded.cutoverAt;
       }
     },
-    async readCutover(): Promise<unknown> {
-      const key = markerKey();
-      let out;
-      try {
-        out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-      } catch (error) {
-        if (MISSING_OBJECT_NAMES.has(errorName(error))) return undefined;
-        throw error;
-      }
-      const text = await out.Body?.transformToString();
-      if (typeof text !== 'string') throw new Error('pinned publication cutover marker has no body');
-      return JSON.parse(text) as unknown;
-    },
+    readCutover,
   };
 }
