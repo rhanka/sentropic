@@ -80,7 +80,7 @@ const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
 const activate = (link: TrunkLinkOwner): void => {
   const transport = link.transport();
   expect(link.dispatchInbound(transport, hello(0)).ok).toBe(true);
-  expect(link.dispatchOutbound(withoutS(ready(0))).ok).toBe(true);
+  expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(ready(0))).ok).toBe(true);
   expect(link.phase()).toBe('INITIAL_SYNC');
   const image = emptyImage(1);
   for (const record of image.records) expect(link.dispatchInbound(transport, record).ok).toBe(true);
@@ -148,25 +148,26 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect((outbound as unknown as Record<string, unknown>).arm).toBeUndefined();
 
     // §7.1: one `s` space per direction, shared by every capability of it.
-    // Nothing has been emitted yet on this handshaking link.
+    // Nothing has been emitted yet on this handshaking link. Allocation is
+    // dispatcher submission only — capabilities carry no next()/observe() (F1).
+    const transport = link.transport();
     const sibling = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const ping = { v: 1, t: 'ping', ch: 0 };
     expect(outbound.peek()).toBe(0);
-    expect(outbound.next()).toBe(0);
-    expect(sibling.next()).toBe(1);
-    expect(outbound.next()).toBe(2);
+    expect(link.dispatchOutbound(outbound, ping)).toMatchObject({ ok: true, s: 0 });
+    expect(link.dispatchOutbound(sibling, ping)).toMatchObject({ ok: true, s: 1 });
+    expect(link.dispatchOutbound(outbound, ping)).toMatchObject({ ok: true, s: 2 });
     expect(inbound.peek()).toBe(0);
-    expect(() => inbound.next()).toThrow(RangeError);
-    expect(outbound.observe(0)).toBe(false);
-    expect(inbound.observe(0)).toBe(true);
+    expect(link.dispatchOutbound(inbound, ping)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.dispatchInbound(transport, { v: 1, t: 'ping', ch: 0, s: 0 }).ok).toBe(true);
     expect(outbound.peek()).toBe(3);
 
     // I1: a capability outlives its generation only as a refusal.
-    const transport = link.transport();
-    expect(link.dispatchInbound(transport, { v: 1, t: 'ping', ch: 0, s: 1 }).ok).toBe(true);
-    const next = link.beginGeneration(2);
+    const next = link.beginGeneration(2, link.lifecycleToken());
     expect(next.generation).toBe(2);
-    expect(() => outbound.next()).toThrow(RangeError);
-    expect(inbound.observe(2)).toBe(false);
+    expect(link.dispatchOutbound(outbound, ping)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.dispatchInbound(transport, { v: 1, t: 'ping', ch: 0, s: 1 }))
+      .toMatchObject({ ok: false, code: 'stale-transport' });
     expect(outbound.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     // The stale use consumed nothing of the new generation.
     expect(link.snapshot().sequences['node-to-app']).toBe(0);
@@ -177,14 +178,14 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     activate(link);
     const transport = link.transport();
     const capability = link.issueCapability({ purpose: 'catalogue-staging', direction: 'node-to-app' });
-    capability.next();
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.dispatchOutbound(capability, { v: 1, t: 'ping', ch: 0 }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     expect(link.bindingForSid('s-1')).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
-    link.terminate('terminal-protocol');
+    link.terminate('terminal-protocol', { lifecycleToken: link.lifecycleToken() });
     expect(link.termination()).toEqual({ code: 'terminal-protocol', preAdmission: false });
 
     // I2 / I5: one transition replaces every connection-local component at once.
-    const fresh = link.beginGeneration(2);
+    const fresh = link.beginGeneration(2, link.lifecycleToken());
     expect(fresh).toEqual({ id: expect.any(String), generation: 2 });
     expect(link.snapshot()).toMatchObject({
       generation: 2,
@@ -204,13 +205,13 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(link.snapshot().sequences['app-to-node']).toBe(1);
 
     // I1: repeated, decreasing and malformed generations are refused outright.
-    expect(() => link.beginGeneration(2)).toThrow(RangeError);
-    expect(() => link.beginGeneration(1)).toThrow(RangeError);
-    expect(() => link.beginGeneration(0)).toThrow(RangeError);
-    expect(() => link.beginGeneration(-4)).toThrow(RangeError);
-    expect(() => link.beginGeneration(1.5)).toThrow(RangeError);
-    expect(() => link.beginGeneration(Number.NaN)).toThrow(RangeError);
-    expect(() => link.beginGeneration(Number.MAX_SAFE_INTEGER + 2)).toThrow(RangeError);
+    expect(() => link.beginGeneration(2, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(1, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(0, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(-4, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(1.5, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(Number.NaN, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(Number.MAX_SAFE_INTEGER + 2, link.lifecycleToken())).toThrow(RangeError);
     expect(link.generation()).toBe(2);
     // §2.2: hello authenticates the fresh transport; only ready starts the sync.
     expect(link.phase()).toBe('HANDSHAKING');
@@ -223,19 +224,22 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     const held = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     const delayed = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' });
     // Activation emitted ready (0) and state.applied (1) on this direction.
-    expect(held.next()).toBe(2);
-    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    expect(link.dispatchOutbound(held, { v: 1, t: 'ping', ch: 0 })).toMatchObject({ ok: true, s: 2 });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error('expected a binding');
     // I13: the handle the owner issued for that binding, retained across the transition.
     const retained = bound.handle;
 
-    link.beginGeneration(2);
+    const staleTransport = link.transport();
+    link.beginGeneration(2, link.lifecycleToken());
     const fresh = link.transport();
     link.dispatchInbound(fresh, hello(0));
 
     // I1: a completion that carries the previous generation revalidates and fails.
-    expect(() => delayed.next()).toThrow(RangeError);
-    expect(delayed.observe(1)).toBe(false);
+    expect(link.dispatchOutbound(delayed, { v: 1, t: 'ping', ch: 0 }))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.dispatchInbound(staleTransport, { v: 1, t: 'ping', ch: 0, s: 1 }))
+      .toMatchObject({ ok: false, code: 'stale-transport' });
     expect(delayed.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
     // I13: a retained binding of the old generation can never become valid again.
     // The verdict itself is asserted (review F15): the stale capability is
@@ -264,7 +268,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     const link = openOwner();
     activate(link);
     const transport = link.transport();
-    link.terminate('catalogue-cat-seq');
+    link.terminate('catalogue-cat-seq', { lifecycleToken: link.lifecycleToken() });
     expect(link.phase()).toBe('TERMINATED');
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
 
@@ -283,11 +287,11 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(link.phase()).toBe('TERMINATED');
     expect(link.termination()).toEqual({ code: 'catalogue-cat-seq', preAdmission: false });
     // A second termination never rewrites the first cause.
-    link.terminate('later-cause');
+    link.terminate('later-cause', { lifecycleToken: link.lifecycleToken() });
     expect(link.termination()).toEqual({ code: 'catalogue-cat-seq', preAdmission: false });
 
     // §7.5: a reconnect installs a new generation; the terminated one is gone.
-    link.beginGeneration(3);
+    link.beginGeneration(3, link.lifecycleToken());
     expect(link.termination()).toBeNull();
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
   });
