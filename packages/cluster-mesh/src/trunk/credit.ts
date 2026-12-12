@@ -55,9 +55,17 @@ export interface TrunkCreditLaneRefusal {
   /**
    * `sync-state-invalid` is the closed-activation refusal (§7.2): nothing
    * crossed and the lane stays paused with its queue intact until
-   * state.active. Every other code drops the head record for good.
+   * state.active. `credit-unallocated` and `terminal-unauthorized` refuse a
+   * record whose ledger or binding is gone (§4.2). Every other code drops the
+   * head record for good.
    */
-  readonly code: 'record_oversize' | 'invalid_node_id' | 'invalid_record' | 'sync-state-invalid';
+  readonly code:
+    | 'record_oversize'
+    | 'invalid_node_id'
+    | 'invalid_record'
+    | 'credit-unallocated'
+    | 'terminal-unauthorized'
+    | 'sync-state-invalid';
 }
 
 export interface TrunkCreditLane {
@@ -126,6 +134,21 @@ const encoder = new TextEncoder();
 
 const jcsBytes = (value: unknown): number => encoder.encode(jcsCanonicalize(value)).length;
 
+type CreditWindow = ReturnType<typeof createRemoteChannelCreditWindow>;
+
+/** §3.3: a ledger submission that pauses the lane instead of dropping its head. */
+const PAUSED = (code: string): boolean =>
+  code === 'credit-exhausted' || code === 'sync-state-invalid' || code === 'outbound-queue-full';
+
+/** §4.2: the owner's refusal vocabulary, mapped to the lane's typed refusals. */
+const refusalCodeOf = (code: string): TrunkCreditLaneRefusal['code'] => {
+  if (code === 'credit-record-oversize') return 'record_oversize';
+  if (code === 'credit-node-mismatch') return 'invalid_node_id';
+  if (code === 'credit-unallocated') return 'credit-unallocated';
+  if (code === 'terminal-unauthorized') return 'terminal-unauthorized';
+  return 'invalid_record';
+};
+
 /** §7.1: a lane's direction names its hop; only the trunk's node→app lane attaches to a trunk link. */
 const linkDirectionOf = (direction: TrunkCreditLaneOptions['direction']): TrunkLinkDirection => {
   if (direction === 'node-to-app') return 'node-to-app';
@@ -170,23 +193,29 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       maxRecordBytes,
     });
 
-  let linkGeneration = link === undefined ? options.linkGeneration as number : link.generation();
+  // §4.2: a link-bound lane holds no ledger of its own — the owner's channel
+  // table does. The lane only queues, submits and reports its refusal; the
+  // standalone wiring keeps its private window until Lot F removes it.
+  const bound = link === undefined
+    ? null
+    : Object.freeze({
+      link,
+      generation: link.generation(),
+      capability: link.issueCapability({
+        purpose: 'credit-lane',
+        direction: linkDirectionOf(options.direction),
+        channel: ch,
+      }),
+      operations: link.operations(),
+    });
+  let linkGeneration = bound === null ? options.linkGeneration as number : bound.generation;
   let creditRevision = 1;
-  let window = createWindow(linkGeneration);
-  // §7.5: the link owns the generation, the gate and the shared `s`; a lane
-  // wired to it only ever resets its own window, revision and queue.
-  // F11: the link-bound lane is fenced by its own generation-bound
-  // capability; allocation happens only inside dispatcher admission.
-  const boundCapability = link === undefined
-    ? undefined
-    : link.issueCapability({ purpose: 'credit-lane', direction: linkDirectionOf(options.direction), channel: ch });
-  const operations = link?.operations();
-  const boundGeneration = link === undefined ? undefined : link.generation();
+  let window: CreditWindow | null = bound === null ? createWindow(linkGeneration) : null;
   const standaloneSequencer = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
-  const active = (): boolean => (link === undefined || boundCapability === undefined
+  const active = (): boolean => (bound === null
     ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
-    : boundCapability.assertOpen().ok);
+    : bound.capability.assertOpen().ok);
   let refusal: TrunkCreditLaneRefusal | null = null;
   let admitting = false;
   const queue: QueuedRecord[] = [];
@@ -200,13 +229,126 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   // §7.5 / I8: a lane never subscribes to the link's generation change. The
   // owner installs a fresh lane per generation; a lane of a previous
   // generation keeps failing closed through its stale capability instead of
-  // being called back during the transition. Lot D moves the ledger under the
-  // owner's channel table.
+  // being called back during the transition.
+
+  // §4.2/§7.4: the owner commits the record, the ledger ordinal, the bytes and
+  // the `s` slot together; the lane reports that commit and never counts.
+  const pullLinked = (
+    context: NonNullable<typeof bound>,
+    head: QueuedRecord,
+  ): TrunkCreditLanePull | null => {
+    if (ch === 1) {
+      // The catalogue scope key is the record's own node; a lane that queued
+      // another one misuses its ledger.
+      const recordNode = typeof head.record.nodeId === 'string' ? head.record.nodeId : null;
+      if (recordNode === null || recordNode !== head.nodeId) {
+        refusal = { code: recordNode === null ? 'invalid_record' : 'invalid_node_id' };
+        queue.shift();
+        return null;
+      }
+    } else {
+      const bindingNode = context.link.binding(ch)?.nodeId ?? null;
+      if (bindingNode !== null && bindingNode !== head.nodeId) {
+        refusal = { code: 'invalid_node_id' };
+        queue.shift();
+        return null;
+      }
+    }
+    admitting = true;
+    try {
+      const submitted = context.operations.dispatchOutbound(context.capability, head.record);
+      if (!submitted.ok) {
+        if (PAUSED(submitted.code)) return null; // paused; record stays queued
+        refusal = { code: refusalCodeOf(submitted.code) };
+        queue.shift();
+        return null;
+      }
+      const credit = submitted.credit;
+      if (credit === undefined) {
+        throw new RangeError('trunk owner admitted a credit record without a ledger commit (§7.4)');
+      }
+      queue.shift();
+      return {
+        record: submitted.record,
+        catSeq: credit.ordinal,
+        s: submitted.s,
+        cumulativeBytes: credit.cumulativeBytes,
+      };
+    } finally {
+      admitting = false;
+    }
+  };
+
+  // §7.5: the standalone wiring keeps its own window and stamps both units
+  // itself until Lot F deletes this path.
+  const pullStandalone = (
+    target: CreditWindow,
+    head: QueuedRecord,
+  ): TrunkCreditLanePull | null => {
+    // F11/N2/I11: account to the authoritative identity. On ch = 1 that
+    // is the record's own nodeId; a standalone terminal lane has no
+    // binding table and term.out carries no nodeId, so the queued node
+    // is its only identity source. A mismatch refuses before any spend.
+    const accountingNodeId = ch === 1
+      ? (typeof head.record.nodeId === 'string' ? head.record.nodeId : null)
+      : head.nodeId;
+    if (accountingNodeId === null || accountingNodeId !== head.nodeId) {
+      refusal = { code: accountingNodeId === null ? 'invalid_record' : 'invalid_node_id' };
+      queue.shift();
+      return null;
+    }
+    // Preview the stamped prospective record before spending anything:
+    // a refusal (oversize, exhausted or schema-invalid) conserves both
+    // the credit ordinal and the standalone `s` (abc3).
+    let candidate: Record<string, unknown>;
+    try {
+      candidate = structuredClone({ ...head.record, s: standaloneSequencer.peek() });
+    } catch {
+      refusal = { code: 'invalid_record' };
+      queue.shift();
+      return null;
+    }
+    if (ch === 1) candidate.catSeq = target.nextSequence();
+    const bytes = ch >= 2 && typeof candidate.dataB64 === 'string'
+      ? Buffer.from(candidate.dataB64, 'base64').byteLength
+      : jcsBytes(candidate);
+    const quoted = target.previewSend(accountingNodeId, bytes);
+    if (!quoted.ok) {
+      if (quoted.reason === 'credit_exhausted') return null; // paused; record stays queued
+      // Typed refusal instead of throwing: an oversize (or badly keyed)
+      // record can never cross, so it leaves the queue and the caller
+      // reads the refusal from pullRefusal().
+      refusal = { code: quoted.reason };
+      queue.shift();
+      return null;
+    }
+    if (!validateTrunkRecord(candidate).ok) {
+      refusal = { code: 'invalid_record' };
+      queue.shift();
+      return null;
+    }
+    const result = target.send(accountingNodeId, bytes);
+    if (!result.ok || result.seq !== quoted.seq || result.cumulativeBytes !== quoted.cumulativeBytes) {
+      throw new RangeError('credit commit diverged from its preview (§7.4)');
+    }
+    // catSeq is a ch = 1 catalogue field only (§7.2): the closed
+    // schemas refuse it as an unknown field on every other record, so
+    // a ch >= 2 lane stamps only the window ordinal into its result.
+    if (ch === 1) head.record.catSeq = result.seq;
+    head.record.s = standaloneSequencer.next();
+    queue.shift();
+    return {
+      record: head.record,
+      catSeq: result.seq,
+      s: head.record.s as number,
+      cumulativeBytes: result.cumulativeBytes,
+    };
+  };
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
       if (admitting) throw new RangeError('credit admission in progress');
-      if (link !== undefined && boundGeneration !== link.generation()) return;
+      if (bound !== null && bound.generation !== bound.link.generation()) return;
       const scopeKey = `${options.attachmentKey}\u0000${nodeId}`;
       if (record.t === 'cat.delta') {
         let index = -1;
@@ -247,10 +389,10 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       // F11: a previous-generation lane whose replacement link is active
       // fails closed loudly instead of pulling onto the new generation.
       if (
-        link !== undefined
-        && boundGeneration !== link.generation()
+        bound !== null
+        && bound.generation !== bound.link.generation()
         && queue.length > 0
-        && link.assertActive().ok
+        && bound.link.assertActive().ok
       ) {
         throw new RangeError('trunk capability belongs to a previous generation (§1.2)');
       }
@@ -263,131 +405,20 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       }
       const head = queue[0];
       if (!head) return null;
-      if (operations !== undefined && boundCapability !== undefined) {
-        admitting = true;
-        try {
-          let candidate: Record<string, unknown>;
-          try {
-            candidate = structuredClone({ ...head.record, s: boundCapability.peek() });
-          } catch {
-            refusal = { code: 'invalid_record' };
-            queue.shift();
-            return null;
-          }
-          if (ch === 1) candidate.catSeq = window.nextSequence();
-          // F11/N2/I11: credit is accounted to the authoritative identity —
-          // the catalogue record's nodeId on ch = 1, the current terminal
-          // binding's node on ch >= 2 — never the queued head's node claim.
-          const accountingNodeId = ch === 1
-            ? (typeof candidate.nodeId === 'string' ? candidate.nodeId : null)
-            : (link?.binding(ch)?.nodeId ?? null);
-          if (accountingNodeId === null || accountingNodeId !== head.nodeId) {
-            refusal = { code: accountingNodeId === null ? 'invalid_record' : 'invalid_node_id' };
-            queue.shift();
-            return null;
-          }
-          const bytes = ch >= 2 && typeof candidate.dataB64 === 'string'
-            ? Buffer.from(candidate.dataB64, 'base64').byteLength
-            : jcsBytes(candidate);
-          const quoted = window.previewSend(accountingNodeId, bytes);
-          if (!quoted.ok) {
-            if (quoted.reason !== 'credit_exhausted') {
-              refusal = { code: quoted.reason };
-              queue.shift();
-            }
-            return null;
-          }
-          const admitted = operations.dispatchOutbound(boundCapability, candidate);
-          if (!admitted.ok) {
-            if (admitted.code !== 'outbound-queue-full') {
-              refusal = { code: 'invalid_record' };
-              queue.shift();
-            }
-            return null;
-          }
-          // The final send result is authoritative: the admitting fence
-          // makes window mutation between preview and commit impossible,
-          // so a divergence is a loud invariant failure, never a silent
-          // success under previewed numbers (N2).
-          const sent = window.send(accountingNodeId, bytes);
-          if (!sent.ok || sent.seq !== quoted.seq || sent.cumulativeBytes !== quoted.cumulativeBytes) {
-            throw new RangeError('credit commit diverged from its preview (§7.4)');
-          }
-          queue.shift();
-          return {
-            record: admitted.record,
-            catSeq: sent.seq,
-            s: admitted.s,
-            cumulativeBytes: sent.cumulativeBytes,
-          };
-        } finally {
-          admitting = false;
-        }
-      }
-      // F11/N2/I11: account to the authoritative identity. On ch = 1 that
-      // is the record's own nodeId; a standalone terminal lane has no
-      // binding table and term.out carries no nodeId, so the queued node
-      // is its only identity source. A mismatch refuses before any spend.
-      const accountingNodeId = ch === 1
-        ? (typeof head.record.nodeId === 'string' ? head.record.nodeId : null)
-        : head.nodeId;
-      if (accountingNodeId === null || accountingNodeId !== head.nodeId) {
-        refusal = { code: accountingNodeId === null ? 'invalid_record' : 'invalid_node_id' };
-        queue.shift();
-        return null;
-      }
-      // Preview the stamped prospective record before spending anything:
-      // a refusal (oversize, exhausted or schema-invalid) conserves both
-      // the credit ordinal and the standalone `s` (abc3).
-      let candidate: Record<string, unknown>;
-      try {
-        candidate = structuredClone({ ...head.record, s: standaloneSequencer.peek() });
-      } catch {
-        refusal = { code: 'invalid_record' };
-        queue.shift();
-        return null;
-      }
-      if (ch === 1) candidate.catSeq = window.nextSequence();
-      const bytes = ch >= 2 && typeof candidate.dataB64 === 'string'
-        ? Buffer.from(candidate.dataB64, 'base64').byteLength
-        : jcsBytes(candidate);
-      const quoted = window.previewSend(accountingNodeId, bytes);
-      if (!quoted.ok) {
-        if (quoted.reason === 'credit_exhausted') return null; // paused; record stays queued
-        // Typed refusal instead of throwing: an oversize (or badly keyed)
-        // record can never cross, so it leaves the queue and the caller
-        // reads the refusal from pullRefusal().
-        refusal = { code: quoted.reason };
-        queue.shift();
-        return null;
-      }
-      if (!validateTrunkRecord(candidate).ok) {
-        refusal = { code: 'invalid_record' };
-        queue.shift();
-        return null;
-      }
-      const result = window.send(accountingNodeId, bytes);
-      if (!result.ok || result.seq !== quoted.seq || result.cumulativeBytes !== quoted.cumulativeBytes) {
-        throw new RangeError('credit commit diverged from its preview (§7.4)');
-      }
-      // catSeq is a ch = 1 catalogue field only (§7.2): the closed
-      // schemas refuse it as an unknown field on every other record, so
-      // a ch >= 2 lane stamps only the window ordinal into its result.
-      if (ch === 1) head.record.catSeq = result.seq;
-      head.record.s = standaloneSequencer.next();
-      queue.shift();
-      return {
-        record: head.record,
-        catSeq: result.seq,
-        s: head.record.s as number,
-        cumulativeBytes: result.cumulativeBytes,
-      };
+      if (bound !== null) return pullLinked(bound, head);
+      if (window !== null) return pullStandalone(window, head);
+      return null;
     },
     pullRefusal(): TrunkCreditLaneRefusal | null {
       return refusal;
     },
     applyCredit(grant: RemoteCreditGrant): FrameDecision {
-      if (admitting || (link !== undefined && !boundCapability?.assertOpen().ok)) return 'relay_frame_conflict';
+      // §4.2: a link-bound lane submits the grant to the owner's channel
+      // ledger through its own capability and keeps no count of its own.
+      if (bound !== null) {
+        return admitting ? 'relay_frame_conflict' : bound.link.applyCredit(bound.capability, grant);
+      }
+      if (admitting || window === null) return 'relay_frame_conflict';
       const decision = window.applyCredit(grant);
       if (decision === 'allow') {
         creditRevision = grant.creditRevision;
@@ -401,13 +432,18 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       return linkGeneration;
     },
     creditRevision(): number {
+      // §4.2: the bound lane reports its channel ledger's revision; only the
+      // standalone wiring still carries a number of its own.
+      if (bound !== null) {
+        return bound.link.creditLedger(ch, linkDirectionOf(options.direction))?.creditRevision ?? 1;
+      }
       return creditRevision;
     },
     reconnect(nextGeneration: number): void {
       // §7.5: the generation transition is the link owner's act. Resetting
       // the shared sequencer and gate from one lane would rewind `s` under
       // its siblings and could close an already reactivated generation.
-      if (link !== undefined) {
+      if (bound !== null) {
         throw new TypeError('trunk credit lane generation transitions belong to the trunk link (§7.5)');
       }
       if (!Number.isSafeInteger(nextGeneration) || nextGeneration < 1) {
