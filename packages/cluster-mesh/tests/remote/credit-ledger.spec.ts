@@ -81,7 +81,7 @@ describe('RM-C Lot D credit ownership: allocation and binding integrity', () => 
       purpose: 'credit-lane', direction: 'node-to-app', channel: 0,
     })).toThrow(RangeError);
     expect(link.creditLedger(2, 'node-to-app')).toBeNull();
-    // Channel 1 is pre-allocated at handshake, so its ledger opens with the full window.
+    // The catalogue ledger was installed at activation, with the full window.
     expect(link.creditLedger(1, 'node-to-app')).toEqual({
       ch: 1, direction: 'node-to-app', generation: 1, allocationId: expect.any(Number), creditRevision: 1,
       nextOrdinal: 1, cumulativeRecords: 0, cumulativeBytes: 0,
@@ -152,5 +152,42 @@ describe('RM-C Lot D credit ownership: allocation and binding integrity', () => 
     expect(link.creditLedger(2, 'node-to-app')).toMatchObject({
       creditRevision: 2, receivedThroughSeq: 0, sendLimitSeq: 8, sendLimitBytes: 131072,
     });
+  });
+
+  it('installs the catalogue ledger at activation only — never at construction, issuance or after termination', () => {
+    const link = createTrunkTestLink({
+      attachment: TRUNK_TEST_ATTACHMENT,
+      authorizedNodes: ['node-1', 'node-2'],
+      role: 'node',
+    });
+    const creditLaneCapability = (): unknown => link.issueCapability({
+      purpose: 'credit-lane', direction: 'node-to-app', channel: 1,
+    });
+    // §4.2: construction installs nothing, and capability issuance is not a
+    // ledger mutation — it can only bind to a ledger activation installed.
+    expect(link.creditLedger(1, 'node-to-app')).toBeNull();
+    expect(creditLaneCapability).toThrow(RangeError);
+    expect(() => laneOn(link, 1)).toThrow(RangeError);
+    expect(link.creditLedger(1, 'node-to-app')).toBeNull();
+    activateTrunkLink(link);
+    expect(link.creditLedger(1, 'node-to-app')).toMatchObject({
+      generation: 1, nextOrdinal: 1, cumulativeRecords: 0, cumulativeBytes: 0,
+      creditRevision: 1, sendLimitSeq: 8, sendLimitBytes: 131072,
+    });
+    expect(creditLaneCapability).not.toThrow();
+    // A replacement handshake installs its ledger at its own activation only.
+    link.beginGeneration(2, link.lifecycleToken());
+    expect(link.creditLedger(1, 'node-to-app')).toBeNull();
+    expect(creditLaneCapability).toThrow(RangeError);
+    expect(link.creditLedger(1, 'node-to-app')).toBeNull();
+    activateTrunkLink(link);
+    expect(link.creditLedger(1, 'node-to-app')).toMatchObject({
+      generation: 2, nextOrdinal: 1, cumulativeRecords: 0, cumulativeBytes: 0, creditRevision: 1,
+    });
+    // Termination destroys the ledger and issuance cannot resurrect it.
+    link.terminate('credit-lifecycle-closed', { lifecycleToken: link.lifecycleToken() });
+    expect(link.creditLedger(1, 'node-to-app')).toBeNull();
+    expect(creditLaneCapability).toThrow(RangeError);
+    expect(link.creditLedger(1, 'node-to-app')).toBeNull();
   });
 });
