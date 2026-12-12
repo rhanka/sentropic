@@ -4,8 +4,8 @@
 // their full signed horizon; purge never evicts unexpired entries.
 
 import { describe, expect, it } from 'vitest';
-import { ReplayGuardConfigError, evaluateReplayFreshness } from '../../src/replay-guard/index.js';
-import { makeReplayEnv } from './pg-fixture.js';
+import { ReplayGuardConfigError, createPostgresReplayGuard, evaluateReplayFreshness } from '../../src/replay-guard/index.js';
+import { makeReplayEnv, type ReplayPgPool } from './pg-fixture.js';
 
 const T0 = Date.parse('2026-12-11T12:00:00.000Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -333,10 +333,12 @@ describe('RG3 replay-guard freshness and purge', () => {
       // that starts a run per interval piles up waiters behind it.
       const blocker = await env.pool.connect();
       let handle: { stop(): void } | undefined;
+      let secondHandle: { stop(): void } | undefined;
       try {
         await blocker.query('BEGIN');
         await blocker.query(`SELECT high_water_at FROM "${env.schema}".cm_replay_clock_state WHERE id = 1 FOR UPDATE`);
         handle = env.guard.startPeriodicPurge({ intervalMs: 100, batchSize: 10 });
+        secondHandle = env.guard.startPeriodicPurge({ intervalMs: 100, batchSize: 10 });
         await new Promise((resolve) => setTimeout(resolve, 600));
         const { rows } = await env.pool.query(
           "SELECT count(*) AS c FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
@@ -345,6 +347,7 @@ describe('RG3 replay-guard freshness and purge', () => {
         expect(Number(rows[0]?.c)).toBe(1);
       } finally {
         handle?.stop();
+        secondHandle?.stop();
         await blocker.query('ROLLBACK').catch(() => undefined);
         blocker.release();
       }
@@ -401,6 +404,137 @@ describe('RG3 replay-guard freshness and purge', () => {
       expect(new Date(String(rows[0]?.high_water_at)).getTime()).toBe(T0 + 331_000);
     } finally {
       await env.teardown();
+    }
+  });
+
+  it('qualifies the first clock sample on a reconstructed guard before reporting ready or purging', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    const original = await env.replica();
+    const policy = { domain: 'r22-status' };
+    const proof = env.signedProof();
+    original.guard.registerPolicy(policy);
+    try {
+      expect((await original.guard.consume(proof)).outcome).toBe('accepted');
+    } finally {
+      await original.close();
+    }
+    env.setClockOnly(T0 + 331_000);
+    const reconstructed = await env.replica();
+    reconstructed.guard.registerPolicy(policy);
+    try {
+      await expect(reconstructed.guard.assertReady()).rejects.toThrow(/discontinuity/);
+      expect((await reconstructed.guard.snapshot()).ready).toBe(false);
+      await expect(reconstructed.guard.purgeExpired()).rejects.toThrow(/discontinuity/);
+      expect((await reconstructed.guard.snapshot()).purgeFailures).toBe(1);
+      env.setClockOnly(T0);
+      expect((await reconstructed.guard.consume(proof)).outcome).toBe('replay');
+      env.setDbNow(T0 + 331_000);
+      expect(await reconstructed.guard.purgeExpired()).toBe(1);
+      await reconstructed.close();
+      const afterPurge = await env.replica();
+      afterPurge.guard.registerPolicy(policy);
+      try {
+        expect((await afterPurge.guard.consume(proof)).outcome).toBe('expired');
+      } finally {
+        await afterPurge.close();
+      }
+    } finally {
+      await reconstructed.close().catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it('does not provision missing clock state in an existing schema', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      await env.pool.query(`DELETE FROM "${env.schema}".cm_replay_clock_state`);
+      await expect(env.guard.applySchema()).rejects.toThrow(/clock state missing/);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('persists the single database timestamp sampled for purge', async () => {
+    const env = await makeReplayEnv();
+    let sampled: unknown;
+    const samplesPerStatement: number[] = [];
+    const pool: ReplayPgPool = {
+      query: (text, values) => env.pool.query(text, values),
+      end: () => env.pool.end(),
+      connect: async () => {
+        const client = await env.pool.connect();
+        return {
+          release: (error) => client.release(error),
+          query: async (statement, values) => {
+            const text = typeof statement === 'string' ? statement : statement.text;
+            const occurrences = text.match(/clock_timestamp\(\)/g)?.length ?? 0;
+            const result = await client.query(statement, values);
+            if (text.includes('cm_replay_clock_state') && occurrences > 0) {
+              samplesPerStatement.push(occurrences);
+              sampled = result.rows[0]?.db_now;
+            }
+            return result;
+          },
+        };
+      },
+    };
+    try {
+      const guard = createPostgresReplayGuard({ pool, schema: env.schema });
+      expect(await guard.purgeExpired()).toBe(0);
+      const { rows } = await env.pool.query(`SELECT high_water_at FROM "${env.schema}".cm_replay_clock_state`);
+      expect(samplesPerStatement).toEqual([1]);
+      expect(sampled).toBeInstanceOf(Date);
+      expect(rows[0]?.high_water_at).toEqual(sampled);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('keeps purged old-policy proofs expired after the widened acceptance horizon', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    const policy = { domain: 'r22-status' };
+    const original = await env.replica();
+    const oldProof = env.signedProof({ signedAtIso: iso(T0 + 300_000) });
+    try {
+      original.guard.registerPolicy(policy);
+      expect((await original.guard.consume(oldProof)).outcome).toBe('accepted');
+      env.setDbNow(T0 + 630_001);
+      expect(await original.guard.purgeExpired()).toBe(1);
+    } finally {
+      await original.close();
+    }
+    // Issuance stopped at T0. Include the maximum future skew and leave the
+    // entire new inclusive freshness window behind before the policy edit.
+    try {
+      env.setDbNow(T0 + 900_001);
+      await env.pool.query(`UPDATE "${env.schema}".cm_replay_policy SET window_ms = 600000 WHERE domain = $1`, [policy.domain]);
+      const widened = await env.replica();
+      try {
+        widened.guard.registerPolicy({ ...policy, windowSec: 600 });
+        await expect(widened.guard.assertReady()).resolves.toBeUndefined();
+        expect((await widened.guard.consume(oldProof)).outcome).toBe('expired');
+        expect((await widened.guard.consume(env.signedProof())).outcome).toBe('accepted');
+      } finally {
+        await widened.close();
+      }
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('isolates concurrent fixture environments and their teardown', async () => {
+    const first = await makeReplayEnv({ dbNowMs: T0 });
+    const second = await makeReplayEnv({ dbNowMs: T0 });
+    const policy = { domain: 'r22-status' };
+    try {
+      second.guard.registerPolicy(policy);
+      const proof = second.signedProof();
+      expect((await second.guard.consume(proof)).outcome).toBe('accepted');
+      await first.teardown();
+      expect((await second.guard.consume(proof)).outcome).toBe('replay');
+    } finally {
+      await first.teardown();
+      await second.teardown();
     }
   });
 });
