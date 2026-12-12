@@ -52,6 +52,11 @@ export interface TraceSlice {
   fresh: boolean;
 }
 
+export interface TracePropAck {
+  readonly status: string;
+  readonly reason: string;
+}
+
 export type TracePhase = 'HANDSHAKING' | 'INITIAL_SYNC' | 'ACTIVE' | 'REFRESHING' | 'TERMINATED';
 
 export interface TraceModel {
@@ -86,6 +91,11 @@ export interface TraceModel {
   watching: boolean;
   instanceNonce: string | null;
   instanceStatus: Map<string, string>;
+  /** §2.2/I5: instance ids a replacement or termination cleared, still absent. */
+  retiredInstanceIds: string[];
+  propAcks: Map<string, TracePropAck>;
+  /** §2.2/I5: transfer ids a replacement or termination cleared, still absent. */
+  retiredXferIds: string[];
   propagationFence: number | null;
   surface: TrunkCatalogueStaging | null;
   retiredSurfaces: TrunkCatalogueStaging[];
@@ -122,11 +132,33 @@ export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): Tr
   watching: false,
   instanceNonce: null,
   instanceStatus: new Map(),
+  retiredInstanceIds: [],
+  propAcks: new Map(),
+  retiredXferIds: [],
   propagationFence: null,
   surface: null,
   retiredSurfaces: [],
   coverage: new Set(),
 });
+
+/**
+ * §2.2/I5: watch, instance binding and propagation are connection-local, and a
+ * replacement generation retires exactly what termination retires. The model
+ * keeps the cleared identities so their absence stays observable afterwards.
+ */
+const retireConnectionLocalState = (model: TraceModel): void => {
+  for (const instanceId of model.instanceStatus.keys()) {
+    if (!model.retiredInstanceIds.includes(instanceId)) model.retiredInstanceIds.push(instanceId);
+  }
+  for (const xferId of model.propAcks.keys()) {
+    if (!model.retiredXferIds.includes(xferId)) model.retiredXferIds.push(xferId);
+  }
+  model.instanceStatus.clear();
+  model.propAcks.clear();
+  model.watching = false;
+  model.instanceNonce = null;
+  model.propagationFence = null;
+};
 
 /** I5: a replacement generation resets every connection-local expectation. */
 export const resetTraceGeneration = (model: TraceModel, generation: number): void => {
@@ -149,10 +181,7 @@ export const resetTraceGeneration = (model: TraceModel, generation: number): voi
   model.inboundObserved = 0;
   model.catSeqNext = 1;
   model.openStaging = null;
-  model.watching = false;
-  model.instanceNonce = null;
-  model.instanceStatus.clear();
-  model.propagationFence = null;
+  retireConnectionLocalState(model);
   if (model.surface !== null) model.retiredSurfaces.push(model.surface);
   model.surface = null;
   for (const [nodeId, slice] of model.slices) model.slices.set(nodeId, { ...slice, fresh: false });
@@ -169,10 +198,7 @@ export const terminateTraceModel = (model: TraceModel, code: string): void => {
   model.authorityActive = false;
   model.authorityPending = false;
   model.openStaging = null;
-  model.watching = false;
-  model.instanceNonce = null;
-  model.instanceStatus.clear();
-  model.propagationFence = null;
+  retireConnectionLocalState(model);
   model.coverage.add('termination');
 };
 
@@ -383,6 +409,14 @@ export const assertTraceInvariants = (model: TraceModel): void => {
   for (const [instanceId, status] of model.instanceStatus) {
     expect(link.instanceStatus(instanceId)).toBe(status);
   }
+  for (const [xferId, ack] of model.propAcks) expect(link.propagationAck(xferId)).toEqual(ack);
+  expect(link.propagationAck('xfer-never-seen')).toBeNull();
+  // I5 — every identity a replacement or a termination cleared stays absent:
+  // "replaced exactly once" is only observable as the cleared entries' absence.
+  for (const instanceId of model.retiredInstanceIds) {
+    expect(link.instanceStatus(instanceId)).toBeNull();
+  }
+  for (const xferId of model.retiredXferIds) expect(link.propagationAck(xferId)).toBeNull();
 
   // Receiver surfaces: the current one mirrors committed slices, retired
   // ones (terminated or replaced generation) observe nothing.
