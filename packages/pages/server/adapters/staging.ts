@@ -38,21 +38,22 @@ export interface StagingSession {
 
 export interface StagingPort {
   /** Opens one private, non-public staging object outside the reader surface. */
-  open(input: { key: string; contentType: string }): Promise<StagingSession>;
+  open(input: { key: string; contentType: string; signal?: AbortSignal }): Promise<StagingSession>;
   /** Streams one sealed version back, for digest verification only. */
-  openSealed(input: { key: string; versionId: string }): Promise<AsyncIterable<Uint8Array>>;
+  openSealed(input: { key: string; versionId: string; signal?: AbortSignal }): Promise<AsyncIterable<Uint8Array>>;
   /**
    * M4 wiring — streams one inclusive byte range of a sealed version, for ZIP
    * random access over the staged archive. `byteLength` is the declared
    * length of the answered range.
    */
-  openRange?(input: { key: string; versionId: string; start: number; endInclusive: number }): Promise<{
+  openRange?(input: { key: string; versionId: string; start: number; endInclusive: number;
+    signal?: AbortSignal }): Promise<{
     byteLength: number;
     stream: AsyncIterable<Uint8Array>;
     cancel?(): Promise<void>;
   }>;
   /** Deletes a staged object (one version when `versionId` is given). */
-  discard?(input: { key: string; versionId?: string }): Promise<void>;
+  discard?(input: { key: string; versionId?: string; signal?: AbortSignal }): Promise<void>;
 }
 
 /** The verified identity of staged content, safe to reference from a release. */
@@ -95,7 +96,10 @@ export async function stageContent(
     const stop = aborted(signal);
     if (stop) throw stop;
   };
-  const session = await options.staging.open({ key: options.key, contentType: options.contentType });
+  // An attempt that was cancelled on arrival opens nothing at all.
+  raise();
+  const session = await options.staging.open({ key: options.key, contentType: options.contentType,
+    ...(signal === undefined ? {} : { signal }) });
   const hash = createHash('sha256');
   let byteLength = 0;
   // One reused part buffer: its size bounds what this writer can hold, whatever
@@ -155,6 +159,8 @@ export async function stageContent(
     raise();
     await verifySealed(options.staging, { key: options.key, versionId }, { sha256, byteLength }, signal);
   } catch (failure) {
+    // The attempt may be aborted at this point: withdrawing the version it
+    // sealed must not be cancelled with it.
     await options.staging.discard?.({ key: options.key, versionId }).catch(() => undefined);
     throw failure;
   }
@@ -176,7 +182,7 @@ async function verifySealed(
 ): Promise<void> {
   const hash = createHash('sha256');
   let byteLength = 0;
-  for await (const chunk of await staging.openSealed(sealed)) {
+  for await (const chunk of await staging.openSealed({ ...sealed, ...(signal === undefined ? {} : { signal }) })) {
     const stop = aborted(signal);
     if (stop) throw stop;
     if (!(chunk instanceof Uint8Array)) throw new Error('sealed staging object yielded a non-byte chunk');
