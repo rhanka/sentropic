@@ -7,7 +7,7 @@
 // key release) are absent here on purpose. Only identifiers, sizes and sealed
 // blobs appear in this module: a value enters a call and never a log.
 import { randomBytes } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, unlinkSync } from 'node:fs';
 import {
   createVaultContainerFile, decodeVaultBase64, encodeVaultBase64, isVaultFileError, isVaultHostGeneration,
   isVaultIdentifier, isVaultVersionNumber, parseVaultContainer, serializeVaultContainer, vaultContainerLockPath,
@@ -106,24 +106,49 @@ type VaultContainerRead =
     readonly reason: string;
   };
 
+/** One descriptor, read-only. `O_NOFOLLOW` is the POSIX flag that makes
+ * opening a symlinked final component fail instead of following it; a platform
+ * without it falls back to the checked open below. */
+const VAULT_CONTAINER_OPEN_FLAGS =
+  constants.O_RDONLY | ((constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0);
+
 /** Read one container through a single descriptor: the regular-file check, the
  * size gate and the bytes all come from the opened file, and the read is
  * bounded to one byte past the measured size. A path that grew, shrank or was
  * swapped between the measurement and the read refuses instead of being
- * trusted, and nothing else is ever read from the path. */
+ * trusted, and nothing else is ever read from the path. Ownership, reading and
+ * the later atomic replace address one file, so a path that is not exactly one
+ * name for one regular file is refused rather than opened. */
 const readVaultContainerText = (filePath: string): VaultContainerRead => {
   let handle: number;
   try {
-    handle = openSync(filePath, 'r');
+    // A symlinked final component names another file through this path: the
+    // alias would take a claim of its own while reading the same document, so
+    // it is refused before anything is opened through it. `O_NOFOLLOW` below
+    // repeats the refusal atomically, for a link that appeared in between.
+    if (lstatSync(filePath).isSymbolicLink()) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container path is a symbolic link' };
+    }
+    handle = openSync(filePath, VAULT_CONTAINER_OPEN_FLAGS);
   } catch (error) {
-    return isVaultFileError(error, 'ENOENT')
-      ? { ok: false, code: 'CONTAINER_NOT_FOUND', reason: 'no container exists at this path' }
-      : { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container is unreadable' };
+    if (isVaultFileError(error, 'ENOENT')) {
+      return { ok: false, code: 'CONTAINER_NOT_FOUND', reason: 'no container exists at this path' };
+    }
+    if (isVaultFileError(error, 'ELOOP')) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container path is a symbolic link' };
+    }
+    return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container is unreadable' };
   }
   try {
     const stats = fstatSync(handle);
     if (!stats.isFile()) {
       return { ok: false, code: 'CONTAINER_INVALID', reason: 'container path is not a regular file' };
+    }
+    // One name for one container: a second hard link carries the same file
+    // under another path, where it would take its own claim and its own
+    // replacement history, so a shared file is refused instead of served.
+    if (stats.nlink !== 1) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container path is not the only link to its file' };
     }
     if (stats.size > VAULT_MAX_SNAPSHOT_BYTES) {
       return { ok: false, code: 'CONTAINER_INVALID', reason: 'container exceeds the complete encrypted state ceiling' };

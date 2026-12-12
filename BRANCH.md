@@ -139,8 +139,8 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] fix1 section appended to `.tmp/rv/vault-v1a/REPORT-s2.md`; everything committed; no push.
 
 - [ ] **Lot R2 — Review s2 round 2 (fix2)**
-  - [ ] R2 MAJOR final-component aliases (symlink, hard link) refused: RED.
-  - [ ] R2 MAJOR final-component aliases (symlink, hard link) refused: GREEN.
+  - [x] R2 MAJOR final-component aliases (symlink, hard link) refused: RED.
+  - [x] R2 MAJOR final-component aliases (symlink, hard link) refused: GREEN.
   - [ ] R5 MAJOR nonregular container paths opened without blocking: RED.
   - [ ] R5 MAJOR nonregular container paths opened without blocking: GREEN.
   - [ ] N1 MAJOR ownership released on every unsuccessful open: RED.
