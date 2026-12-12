@@ -29,10 +29,48 @@ const mount = (turns: object | null | undefined) => {
 describe('product session-turn wiring', () => {
   it('serves the pilot endpoints on product and keeps them absent on auth-idp', () => {
     expect(sessionTurnPortsFor('product')).toMatchObject({
-      authorize: expect.any(Function), lease: expect.any(Function),
+      authorize: expect.any(Function), lease: expect.any(Function), sessions: expect.any(Function),
     });
     // `auth-idp` never mounts the turn routes at all: the path stays a plain 404.
     expect(sessionTurnPortsFor('auth-idp')).toBeUndefined();
+  });
+
+  it('mounts the complete execution host, including submit, stream and cancel', () => {
+    expect(sessionTurnPortsFor('product')).toMatchObject({
+      authorize: expect.any(Function), preflight: expect.any(Function),
+      submit: expect.any(Function), stream: expect.any(Function), cancel: expect.any(Function),
+    });
+  });
+
+  it('refuses an unauthenticated turn on the real authorizer instead of the unwired 503', async () => {
+    const app = mount(sessionTurnPortsFor('product'));
+    for (const operation of ['submit', 'stream', 'cancel'] as const) {
+      const response = await app.request(`/api/v1/auth/session/turn/v1/${operation}`, {
+        body: JSON.stringify({ sessionId: 'session-1', workspaceId: 'workspace-1', generationId, turnId: 'turn-1',
+          ...(operation === 'submit' && { task: 'report', payloadDigest: 'a'.repeat(64) }),
+          ...(operation === 'stream' && { afterSequence: 0 }) }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      });
+
+      // A composed host authenticates every operation; only an unwired one answered `503`.
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
+    }
+  });
+
+  it('keeps the frozen refusal on a namespace that is served but unconfigured', async () => {
+    const app = mount(null);
+    const response = await app.request('/api/v1/auth/session/turn/v1/submit', {
+      body: JSON.stringify({ sessionId: 'session-1', workspaceId: 'workspace-1', generationId, turnId: 'turn-1',
+        task: 'report', payloadDigest: 'a'.repeat(64) }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    });
+
+    // `null` means the root serves the namespace without a control runtime: v1.1 refuses as before.
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
   });
 
   it('verifies the Bearer token before it serves a lease', async () => {
@@ -46,19 +84,6 @@ describe('product session-turn wiring', () => {
     // The real authorizer runs (no key IO without a token) instead of the unwired `503`.
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
-  });
-
-  it('answers the frozen unavailable refusal on an operation the host does not serve', async () => {
-    const app = mount(sessionTurnPortsFor('product'));
-    const response = await app.request('/api/v1/auth/session/turn/v1/submit', {
-      body: JSON.stringify({ sessionId: 'session-1', workspaceId: 'workspace-1', generationId, turnId: 'turn-1',
-        task: 'report', payloadDigest: 'a'.repeat(64) }),
-      headers: { 'content-type': 'application/json' },
-      method: 'POST',
-    });
-
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
   });
 
   it('maps the cluster-mesh capacity reservation to the turn quota port', () => {
