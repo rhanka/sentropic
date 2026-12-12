@@ -40,7 +40,14 @@ export const TRUNK_TERM_ENDED_EPOCHS = 4;
 export const TRUNK_TERM_IN_WINDOW_RECORDS = 256;
 export const TRUNK_TERM_IN_WINDOW_BYTES = 16384;
 
-const TRUNK_TERM_DEFAULT_CHANNEL = 2;
+const TRUNK_TERM_FIRST_CHANNEL = 2;
+
+/** §7.1: terminal channels are dynamically allocated by the requester from ch >= 2. */
+export const TRUNK_TERM_DEFAULT_CHANNEL = TRUNK_TERM_FIRST_CHANNEL;
+
+/** §7.1: channels 0 (link) and 1 (catalogue) are fixed; only ch >= 2 names a terminal. */
+export const isTrunkTerminalChannelNumber = (value: number): boolean =>
+  Number.isInteger(value) && value >= TRUNK_TERM_FIRST_CHANNEL;
 
 const buildRecord = (record: Record<string, unknown>): TrunkRecordBuild => {
   const check = validateTrunkRecord(record);
@@ -626,6 +633,139 @@ export function isWithinTrunkTermInWindow(
     unacknowledgedRecords <= TRUNK_TERM_IN_WINDOW_RECORDS &&
     unacknowledgedRawBytes <= TRUNK_TERM_IN_WINDOW_BYTES
   );
+}
+
+// §4.1: one authoritative channel table per hop generation, with the channel
+// states UNALLOCATED → PENDING → OPEN → CLOSED. The table is a bounded data
+// structure: the authenticated attachment, the activation predicate and the
+// connection generation belong to the link owner, which is the only surface
+// that allocates (bindTerminal) and confirms (term.opened) a channel here.
+export type TrunkTerminalChannelState = 'UNALLOCATED' | 'PENDING' | 'OPEN' | 'CLOSED';
+
+/** §4.1: one binding, keyed by channel identity — never by a `sid` alone. */
+export interface TrunkTerminalChannel {
+  readonly sid: string;
+  readonly nodeId: string;
+  readonly ch: number;
+  readonly mode: 'open' | 'resume';
+  readonly afterSeq: number;
+  readonly receivedSegBytes: number;
+  readonly state: 'PENDING' | 'OPEN';
+  /** §7.5: the connection generation that owns this binding. */
+  readonly generation: number;
+  /** §4.1: the host identity is a binding field of its own, not the channel identity. */
+  readonly hostGeneration: number | null;
+  readonly incarnation: number | null;
+}
+
+/** §4.1: the requester-side allocation of one terminal channel. */
+export interface TrunkTerminalAllocation {
+  readonly sid: string;
+  readonly nodeId: string;
+  readonly ch: number;
+  readonly mode: 'open' | 'resume';
+  readonly afterSeq: number;
+  readonly receivedSegBytes: number;
+}
+
+export type TrunkTerminalConfirmation =
+  | { ok: true; binding: TrunkTerminalChannel }
+  | { ok: false; reason: 'unallocated' | 'identity' | 'host' };
+
+/**
+ * §4.1: the channel table of one link generation. A session keeps exactly one
+ * binding per generation and no two live or pending bindings occupy one
+ * channel (I12). There is no gate, no generation source and no reset here: the
+ * owner installs a fresh table per generation, so a binding of a replaced
+ * generation is gone rather than reusable (I13).
+ */
+export interface TrunkTerminalTable {
+  readonly generation: number;
+  allocate(
+    allocation: TrunkTerminalAllocation,
+  ): { ok: true; binding: TrunkTerminalChannel } | { ok: false };
+  confirm(input: {
+    readonly ch: number;
+    readonly sid: string;
+    readonly nodeId: string;
+    readonly hostGeneration: number;
+    readonly incarnation: number;
+  }): TrunkTerminalConfirmation;
+  binding(ch: number): TrunkTerminalChannel | null;
+  bindingForSid(sid: string): TrunkTerminalChannel | null;
+  bindings(): readonly TrunkTerminalChannel[];
+}
+
+export function createTrunkTerminalTable(generation: number): TrunkTerminalTable {
+  if (!Number.isSafeInteger(generation) || generation < 1) {
+    throw new RangeError('trunk terminal table requires a link generation (§7.5)');
+  }
+  const channels = new Map<number, TrunkTerminalChannel>();
+  const copy = (binding: TrunkTerminalChannel): TrunkTerminalChannel => Object.freeze({ ...binding });
+
+  return {
+    generation,
+    allocate(allocation) {
+      const existing = channels.get(allocation.ch);
+      if (
+        existing !== undefined
+        && (existing.sid !== allocation.sid || existing.nodeId !== allocation.nodeId)
+      ) {
+        return { ok: false };
+      }
+      // §7.2: term.opened confirms an existing pending allocation, so a
+      // re-allocation continues that binding (and its state).
+      const binding: TrunkTerminalChannel = {
+        sid: allocation.sid,
+        nodeId: allocation.nodeId,
+        ch: allocation.ch,
+        mode: allocation.mode,
+        afterSeq: allocation.afterSeq,
+        receivedSegBytes: allocation.receivedSegBytes,
+        state: existing?.state ?? 'PENDING',
+        generation,
+        hostGeneration: existing?.hostGeneration ?? null,
+        incarnation: existing?.incarnation ?? null,
+      };
+      channels.set(allocation.ch, binding);
+      return { ok: true, binding: copy(binding) };
+    },
+    confirm(input) {
+      const existing = channels.get(input.ch);
+      if (existing === undefined) return { ok: false, reason: 'unallocated' };
+      if (existing.sid !== input.sid || existing.nodeId !== input.nodeId) {
+        return { ok: false, reason: 'identity' };
+      }
+      // §7.5: a host restart changes the incarnation, so a confirmed binding
+      // never accepts another host identity.
+      if (
+        existing.state === 'OPEN'
+        && (existing.hostGeneration !== input.hostGeneration
+          || existing.incarnation !== input.incarnation)
+      ) {
+        return { ok: false, reason: 'host' };
+      }
+      const binding: TrunkTerminalChannel = {
+        ...existing,
+        state: 'OPEN',
+        hostGeneration: input.hostGeneration,
+        incarnation: input.incarnation,
+      };
+      channels.set(input.ch, binding);
+      return { ok: true, binding: copy(binding) };
+    },
+    binding(ch) {
+      const existing = channels.get(ch);
+      return existing === undefined ? null : copy(existing);
+    },
+    bindingForSid(sid) {
+      for (const binding of channels.values()) {
+        if (binding.sid === sid) return copy(binding);
+      }
+      return null;
+    },
+    bindings: () => [...channels.values()].map(copy),
+  };
 }
 
 // §7.2 / M7: term.opened and resume are attachment-authorized acts. The
