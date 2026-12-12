@@ -16,10 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 import {
-  assertTraceInvariants, createTraceModel, nodeHandshakeSteps, nodeRefreshSteps,
+  appHandshakeSteps, assertTraceInvariants, createTraceModel, nodeHandshakeSteps, nodeRefreshSteps,
   runTraceSteps, type TraceModel, type TraceStep,
 } from './link-trace-model.js';
-import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink } from './link-testkit.js';
+import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink, terminalCapFor } from './link-testkit.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const TRUNK = join(SRC, 'trunk');
@@ -157,6 +157,38 @@ const OPERATIONS_SURFACE = [
   'bindTerminal', 'closeTerminal', 'dispatchOutbound', 'openTerminal', 'reopenTerminal',
   'translateResume',
 ];
+
+/**
+ * §8/M5: the owner surface pinned independently of the production interface —
+ * this literal table is the expectation, and both the `TrunkLinkOwner`
+ * interface declaration and the live owner object (either hop role, active
+ * or refreshing) must match it. Adding an accessor to the interface and the
+ * implementation together therefore still fails here.
+ */
+const OWNER_SURFACE = [
+  'admittedOutbound', 'applyCredit', 'assertActive', 'attachCatalogue', 'attachment',
+  'authorizedNodes', 'beginGeneration', 'bindTerminal', 'binding', 'bindingForSid',
+  'catalogueSlice', 'catalogueSliceFor', 'closeTerminal', 'creditLedger', 'deadlineAt',
+  'dispatchInbound', 'dispatchOutbound', 'expireIfDue', 'generation', 'instanceNonce',
+  'instanceStatus', 'issueCapability', 'isNodeAuthorized', 'lifecycleToken', 'openTerminal',
+  'operations', 'phase', 'propagationAck', 'propagationFence', 'reopenTerminal', 'role',
+  'settleOutbound', 'snapshot', 'syncGeneration', 'terminate', 'termination', 'translateResume',
+  'transport', 'watching',
+];
+
+/** §1.2: the members of an owner-issued capability, pinned exactly. */
+const CAPABILITY_SURFACE = [
+  'assertActive', 'assertOpen', 'attachment', 'direction', 'generation',
+  'isNodeAuthorized', 'peek', 'purpose', 'snapshot',
+];
+
+/** §4.1: the members of a terminal binding handle, pinned exactly. */
+const HANDLE_SURFACE = [
+  'channel', 'ch', 'generation', 'isCurrent', 'nodeId', 'sid', 'state',
+];
+
+/** §4.3: the members of the attached catalogue receiver surface, pinned exactly. */
+const CATALOGUE_SURFACE = ['retire', 'reset', 'slice', 'sliceFor', 'stage'];
 
 const SOURCE_OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
@@ -503,7 +535,10 @@ describe('RM-C §8 operational source inventory', () => {
 
     const ownerActive = ownKeys(link);
     const operationsActive = ownKeys(link.operations());
-    expect(ownerActive).toEqual(interfaceMembers('trunk/link.ts', 'TrunkLinkOwner'));
+    // §8/M5: the literal table is the expectation — the production interface
+    // declaration and the live node-hop object must both match it exactly.
+    expect(interfaceMembers('trunk/link.ts', 'TrunkLinkOwner')).toEqual(OWNER_SURFACE);
+    expect(ownerActive).toEqual(OWNER_SURFACE);
     expect(operationsActive).toEqual(OPERATIONS_SURFACE);
     expect(pickKeys('trunk/link.ts', 'TrunkLinkOperations')).toEqual(OPERATIONS_SURFACE);
     expect(Object.isFrozen(link)).toBe(true);
@@ -530,5 +565,71 @@ describe('RM-C §8 operational source inventory', () => {
 
     // The one generation transition is the authenticated lifecycle entry.
     expect(() => link.beginGeneration(2, link.lifecycleToken())).not.toThrow();
+  });
+
+  it('exposes the same literal surface on the app hop and pins its returned capabilities', () => {
+    const clock = { t: 1_000_000 };
+    const authority = { revision: 0 };
+    const link = createTrunkTestLink({
+      attachment: TRUNK_TEST_ATTACHMENT, authorizedNodes: ['node-1', 'node-2'], role: 'app',
+      now: () => clock.t, deadlineMs: 15_000, currentAuthorityRevision: () => authority.revision,
+    });
+    const model: TraceModel = createTraceModel(link, 'app');
+    const step = (fn: () => void): void => {
+      model.clock = clock.t;
+      fn();
+      assertTraceInvariants(model);
+      clock.t += 20;
+    };
+    runTraceSteps(model, appHandshakeSteps(model, authority), step);
+    expect(model.phase).toBe('ACTIVE');
+
+    // §8/M5: both hop roles expose exactly the literal owner surface; the
+    // app role additionally hands out the catalogue receiver surface.
+    expect(ownKeys(link)).toEqual(OWNER_SURFACE);
+    expect(ownKeys(link.operations())).toEqual(OPERATIONS_SURFACE);
+    expect(Object.isFrozen(link)).toBe(true);
+    expect(Object.isFrozen(link.operations())).toBe(true);
+    const surface = link.attachCatalogue({ nodeId: 'node-1' });
+    expect(ownKeys(surface)).toEqual(CATALOGUE_SURFACE);
+
+    // §1.2: an issued capability carries exactly the reviewed members.
+    const capability = link.issueCapability({ purpose: 'inventory', direction: 'app-to-node' });
+    expect(ownKeys(capability)).toEqual(CAPABILITY_SURFACE);
+    expect(Object.isFrozen(capability)).toBe(true);
+
+    // §4.1: the handle a resume translation returns is pinned member for member.
+    const translated = link.translateResume(terminalCapFor(link), {
+      sid: 'sess-2', nodeId: 'node-1', ch: 2, mode: 'observe', afterSeq: 0,
+      receivedSegBytes: 0, cols: 80, rows: 24, epoch: 1, lastAckedInSeq: 0,
+      generation: 1, incarnation: 1,
+    });
+    if (!translated.ok) throw new Error(`expected resume translation: ${translated.code}`);
+    expect(ownKeys(translated.handle)).toEqual(HANDLE_SURFACE);
+    expect(Object.isFrozen(translated.handle)).toBe(true);
+  });
+
+  it('pins the node-hop capability and terminal handle members', () => {
+    const { link, model, clock } = nodeOwner();
+    const step = (fn: () => void): void => {
+      model.clock = clock.t;
+      fn();
+      assertTraceInvariants(model);
+      clock.t += 20;
+    };
+    runTraceSteps(model, nodeHandshakeSteps(model), step);
+    expect(model.phase).toBe('ACTIVE');
+    expect(ownKeys(link)).toEqual(OWNER_SURFACE);
+
+    const capability = link.issueCapability({ purpose: 'inventory', direction: 'node-to-app' });
+    expect(ownKeys(capability)).toEqual(CAPABILITY_SURFACE);
+    expect(Object.isFrozen(capability)).toBe(true);
+
+    const bound = link.bindTerminal(terminalCapFor(link), {
+      attachment: TRUNK_TEST_ATTACHMENT, sid: 'sess-2', nodeId: 'node-1', ch: 2,
+    });
+    if (!bound.ok) throw new Error(`expected allocation: ${bound.code}`);
+    expect(ownKeys(bound.handle)).toEqual(HANDLE_SURFACE);
+    expect(Object.isFrozen(bound.handle)).toBe(true);
   });
 });
