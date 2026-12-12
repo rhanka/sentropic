@@ -440,7 +440,13 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
       open.delete(nodeId);
       advance(record);
       if ((record.truncatedRows as number) !== previousTruncated) {
-        audit?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+        // N1/I8: the slice is committed; an audit sink failure must not
+        // escape into the dispatcher and void its defined admission result.
+        try {
+          audit?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+        } catch {
+          // Audit notification is best-effort beside committed state.
+        }
       }
       return { ok: true };
     }
