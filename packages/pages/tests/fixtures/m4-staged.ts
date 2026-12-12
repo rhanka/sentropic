@@ -1,4 +1,6 @@
 import { IncomingMessage } from 'node:http';
+import { deflateRawSync } from 'node:zlib';
+import { crc32 } from '../../server/adapters/zip.ts';
 import { Socket } from 'node:net';
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import { createShell } from '../../shell/svelte/host.ts';
@@ -82,6 +84,42 @@ export function legacyRouter(staging: StagingPort) {
     },
   } as unknown as Parameters<typeof createSiteRouter>[0]);
   return { router, published };
+}
+
+const u16 = (view: DataView, at: number, value: number) => view.setUint16(at, value, true);
+const u32 = (view: DataView, at: number, value: number) => view.setUint32(at, value, true);
+
+/** Builds a real single-disk ZIP (stored or deflated entries), as a client would. */
+export function buildZip(sources: Array<{ path: string; data: Uint8Array; method?: 0 | 8 }>): Uint8Array {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const source of sources) {
+    const name = Buffer.from(source.path, 'utf8');
+    const method = source.method ?? 8;
+    const body = method === 8 ? deflateRawSync(source.data) : Buffer.from(source.data);
+    const crc = crc32(source.data);
+    const local = Buffer.alloc(30 + name.length);
+    const lv = new DataView(local.buffer, local.byteOffset, local.byteLength);
+    u32(lv, 0, 0x04034b50); u16(lv, 4, 20); u16(lv, 6, 0x800); u16(lv, 8, method);
+    u32(lv, 14, crc); u32(lv, 18, body.length); u32(lv, 22, source.data.length); u16(lv, 26, name.length);
+    name.copy(local, 30);
+    const central = Buffer.alloc(46 + name.length);
+    const cv = new DataView(central.buffer, central.byteOffset, central.byteLength);
+    u32(cv, 0, 0x02014b50); u16(cv, 4, 0x031e); u16(cv, 6, 20); u16(cv, 8, 0x800); u16(cv, 10, method);
+    u32(cv, 16, crc); u32(cv, 20, body.length); u32(cv, 24, source.data.length); u16(cv, 28, name.length);
+    u32(cv, 38, 0o100644 * 0x10000); u32(cv, 42, offset);
+    name.copy(central, 46);
+    locals.push(local, body);
+    centrals.push(central);
+    offset += local.length + body.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  const ev = new DataView(end.buffer, end.byteOffset, end.byteLength);
+  u32(ev, 0, 0x06054b50); u16(ev, 8, sources.length); u16(ev, 10, sources.length);
+  u32(ev, 12, directory.length); u32(ev, 16, offset);
+  return new Uint8Array(Buffer.concat([...locals, directory, end]));
 }
 
 export function uploadReq(path: string, body: Uint8Array, contentType: string, extra: Record<string, string> = {}) {
