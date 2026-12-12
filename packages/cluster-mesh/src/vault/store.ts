@@ -115,6 +115,18 @@ const createDocument = (input: { vaultId: string; hostGeneration: number; vmk: U
   }
 };
 
+/** Validate a closed enrollment record and hand it back typed, so the create
+ * path never re-reads an unvalidated field. */
+const enrollmentRecord = (value: unknown): { vaultId: string; hostGeneration?: number; vmk: Uint8Array } | undefined => {
+  if (!isVaultPlainRecord(value) || !Object.keys(value).every((key) => CREATE_KEYS.has(key))) return undefined;
+  const vaultId = value.vaultId;
+  const hostGeneration = value.hostGeneration;
+  const vmk = value.vmk;
+  if (!isVaultIdentifier(vaultId) || !(vmk instanceof Uint8Array) || vmk.byteLength !== VAULT_KEY_BYTES) return undefined;
+  if (hostGeneration !== undefined && !isVaultHostGeneration(hostGeneration)) return undefined;
+  return { vaultId, hostGeneration, vmk };
+};
+
 /** Open, or enrol, one vault container. Every successful result is locked: the
  * resolved startup mode is reported, never applied as an unlock. */
 export function openVaultStore(input: unknown): VaultStoreOpenResult {
@@ -126,10 +138,8 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
   const startup = resolveVaultStartupState(input.startup);
   if (!startup.ok) return refuseOpen(startup.code, startup.reason);
 
-  const create = input.create;
-  if (create !== undefined && (!isVaultPlainRecord(create) || !Object.keys(create).every((key) => CREATE_KEYS.has(key)) ||
-    !isVaultIdentifier(create.vaultId) || !(create.vmk instanceof Uint8Array) || create.vmk.byteLength !== VAULT_KEY_BYTES ||
-    (create.hostGeneration !== undefined && !isVaultHostGeneration(create.hostGeneration)))) {
+  const create = enrollmentRecord(input.create);
+  if (input.create !== undefined && create === undefined) {
     return refuseOpen('OPEN_INVALID', 'create input is not a closed enrollment record');
   }
   let exists: boolean;
