@@ -5,8 +5,10 @@ import {
   type ClusterMeshHonoNamespaceModule,
   type NamespaceCutoverKey,
   type SessionPathProjection,
+  type SessionTurnRoutePorts,
 } from '@sentropic/cluster-mesh';
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
+import { sessionTurnPortsFor } from '../../services/chat/session-turn-wiring';
 import { sessionDeviceHandlers } from './session-device';
 import { sessionLifecycleHandlers } from './session-lifecycle';
 
@@ -77,7 +79,9 @@ const createModule = (
     handlers: sessionLifecycleHandlers,
     devices: sessionDeviceHandlers,
     projection,
-    turns: compositionRoot === 'product' ? null : undefined,
+    // `product` serves the turn namespace (authority and provisioning are wired; a run operation
+    // without an execution host keeps the frozen `503`); `auth-idp` does not mount it at all (`404`).
+    turns: sessionTurnPortsFor(compositionRoot) as SessionTurnRoutePorts | null | undefined,
     control: {
       runtime: control.runtime,
       store: control.store,
