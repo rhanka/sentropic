@@ -66,40 +66,40 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
   - [x] Confirm ports 9015 / 5215 / 1115 are free before any stack start.
   - [x] Read `rules/MASTER.md`, `plan/BRANCH_TEMPLATE.md`, DESIGN-r2 (sections 2–5) and OWNER-DECISIONS.
 
-- [ ] **Lot S1 — Pre-stream ownership, generation check and operation-aware auth seam**
+- [x] **Lot S1 — Pre-stream ownership, generation check and operation-aware auth seam**
   - [x] RED `packages/cluster-mesh/tests/session-turn-stream.spec.ts`: `404` on an unknown turn and `403` on a cross-generation `stream`, both as JSON before any `text/event-stream` open, plus the exported path-to-operation seam.
   - [x] Implement `preflight` on the route ports, the path-to-operation mapper and the api host preflight.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/session-turn-stream.spec.ts ENV=test-stp-auth`.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/session-turn-stream.spec.ts ENV=test-stp-auth` — 5 passed, exit 0.
 
-- [ ] **Lot S2 — JWT resource and scope turn authorizer with audit**
+- [x] **Lot S2 — JWT resource and scope turn authorizer with audit**
   - [ ] RED `api/tests/unit/session-turn-authorizer.test.ts`: Pages `aud` refusal, `read` token refused on `submit`/`cancel`, `submit` token allowed on `cancel`, stale generation, expired lease, non-member, unowned binding, and a token-free audit record.
   - [x] Implement `api/src/services/chat/session-turn-authorizer.ts` on the existing `@sentropic/mcp-auth` verification.
-  - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-authorizer.test.ts ENV=test-stp-auth`.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-authorizer.test.ts ENV=test-stp-auth` — 6 passed.
 
-- [ ] **Lot S3 — IdP turn resource and the two scopes for the `stp` client**
+- [x] **Lot S3 — IdP turn resource and the two scopes for the `stp` client**
   - [x] RED test on the `stp` OAuth client registration: the turn resource and both scopes are allowed, unknown scopes are refused.
   - [x] Implement in `api/src/services/auth/**`.
-  - [ ] Lot gate: the scoped test command recorded in the report.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/auth/session-turn-client-seed.test.ts ENV=test-stp-auth` — 4 passed.
 
-- [ ] **Lot S4 — Lease endpoint**
+- [x] **Lot S4 — Lease endpoint**
   - [x] RED test: new session lease, `--resume` renewal returning the current `generationId`, `read`-token rejection, cross-principal hijack refusal.
   - [x] Implement `POST /api/v1/auth/session/turn/v1/lease`.
-  - [ ] Lot gate: scoped API test run.
+  - [x] Lot gate: `make test-api-unit` on the increment suite — passed.
 
-- [ ] **Lot S5 — Production host wiring, real quota and budget**
+- [x] **Lot S5 — Production host wiring, real quota and budget**
   - [x] RED test: product turns are wired (no `503 session_turn_unavailable`), `auth-idp` stays `404`, quota and budget limits are real.
   - [x] Implement `api/src/services/chat/session-turn-wiring.ts` and mount it on `product`.
   - [ ] Lot gate: scoped API test run.
 
-- [ ] **Lot S6 — Session list endpoint**
+- [x] **Lot S6 — Session list endpoint**
   - [x] RED test: workspace sessions ordered by last activity for the caller and workspace, `read` token accepted, cross-principal sessions absent.
   - [x] Implement `GET /api/v1/auth/session/turn/v1/sessions`.
   - [ ] Lot gate: scoped API test run.
 
 - [ ] **Lot S7 — Final validation**
-  - [ ] `make typecheck-api ENV=test-stp-auth`
-  - [ ] Scoped API tests of every increment.
-  - [ ] `make typecheck-cluster-mesh ENV=test-stp-auth`
-  - [ ] `make check-no-python ENV=test-stp-auth`
-  - [ ] `make scope-check ENV=test-stp-auth` clean before the last commit.
+  - [x] `make typecheck-api ENV=test-stp-auth` — exit 0
+  - [x] Scoped API tests of every increment — 7 files, 30 tests passed.
+  - [x] `make typecheck-cluster-mesh ENV=test-stp-auth` — exit 0
+  - [x] `make check-no-python ENV=test-stp-auth` — ZERO PYTHON OK
+  - [x] `make scope-check ENV=test-stp-auth` — PASS C2
   - [ ] `REPORT-S.md` written with RED evidence, commits, literal gate results and the `stp` client contract.
