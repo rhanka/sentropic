@@ -66,21 +66,25 @@ describe('V1a scope-specific unlock configuration refused', () => {
     for (const input of [
       { unlockDomain: 'scope' },
       { unlockDomain: 'per-scope' },
+      { unlockDomain: 'scope-specific' },
       { scopeUnlock: { scope: 'project-1', startupMode: 'unattended' } },
       { scopes: [{ scope: 'project-1', startupMode: 'locked' }] },
       { workspaceUnlock: 'locked' },
       { projectUnlock: 'unattended' },
       { secretUnlock: true },
       { scopeStartupMode: 'locked' },
+      { unlockByScope: true },
     ]) {
       expect(validateVaultUnlockConfiguration(input)).toMatchObject({ ok: false, code: 'SCOPE_UNLOCK_REFUSED' });
     }
   });
 
   it('keeps scope-specific escalation supported without implying an unlock domain', () => {
-    expect(validateVaultUnlockConfiguration({
-      scopeEscalation: { scope: 'project-1', mode: 'single-operation' },
-    })).toEqual({ ok: true, configuration: { unlockDomain: 'instance', cryptographicIsolationByScope: false } });
+    for (const mode of ['single-operation', 'bounded-lease', 'operation-set']) {
+      expect(validateVaultUnlockConfiguration({
+        scopeEscalation: { scope: 'project-1', mode },
+      })).toEqual({ ok: true, configuration: { unlockDomain: 'instance', cryptographicIsolationByScope: false } });
+    }
     expect(validateVaultUnlockConfiguration({
       scopeEscalation: { scope: 'project-1', mode: 'everything' },
     })).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
@@ -154,15 +158,19 @@ describe('V1a size-limit atomicity', () => {
       addWallet: 'wallet-b', secretValueBytes: 16 * 1024 + 1, addRetainedVersions: 1, addSnapshotBytes: 10,
     });
     expect(refused).toMatchObject({ ok: false, code: 'SECRET_VALUE_TOO_LARGE' });
-    if (!refused.ok) expect(refused.state).toEqual(before);
+    if (!refused.ok) expect(refused.state).toBe(before);
     expect(before).toEqual({ wallets: ['wallet-a'], retainedVersions: 1, snapshotBytes: 100 });
   });
 
   it('applies a valid multi-part mutation as one immutable transition', () => {
     const before = state();
-    expect(applyVaultMutationChecked(before, {
+    const applied = applyVaultMutationChecked(before, {
       addWallet: 'wallet-b', secretValueBytes: 16 * 1024, addRetainedVersions: 2, addSnapshotBytes: 50,
-    })).toEqual({ ok: true, state: { wallets: ['wallet-a', 'wallet-b'], retainedVersions: 3, snapshotBytes: 150 } });
+    });
+    expect(applied).toEqual({ ok: true, state: { wallets: ['wallet-a', 'wallet-b'], retainedVersions: 3, snapshotBytes: 150 } });
+    if (!applied.ok) return;
+    expect(Object.isFrozen(applied.state)).toBe(true);
+    expect(Object.isFrozen(applied.state.wallets)).toBe(true);
     expect(before.wallets).toEqual(['wallet-a']);
   });
 
@@ -200,10 +208,13 @@ describe('V1a size-limit atomicity', () => {
     for (const mutation of [
       { secretValueBytes: -1 }, { addRetainedVersions: 1.5 }, { addSnapshotBytes: Number.NaN },
       { addWallet: 'wallet-a' }, { addWallet: '' }, { unknownField: 1 },
+      // Review s1 MINOR: counts stay safe integers, so a ceiling comparison
+      // can never run on a precision-lost number.
+      { secretValueBytes: Number.MAX_SAFE_INTEGER + 1 }, { addSnapshotBytes: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
       const result = applyVaultMutationChecked(before, mutation);
       expect(result).toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
-      if (!result.ok) expect(result.state).toEqual(before);
+      if (!result.ok) expect(result.state).toBe(before);
     }
   });
 });
