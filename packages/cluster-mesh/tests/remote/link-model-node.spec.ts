@@ -13,8 +13,8 @@ import {
   TRACE_CHANNELS, applyTraceGrant, assertTraceInvariants, createTraceModel, expectDeepFrozen,
   expectTraceInbound, expectTraceOutboundRefusal, installTraceCredit, jcsBytesOf, mulberry32,
   nodeHandshakeSteps, nodeRefreshSteps, queueTraceEmission, reconnectTraceGeneration,
-  settleTraceHead, terminateTraceEvent, terminateTraceModel, traceGrant,
-  type TraceAllocation, type TraceCredit, type TraceModel,
+  runTraceInterleaved, settleTraceHead, terminateTraceEvent, terminateTraceModel, traceGrant,
+  type TraceAllocation, type TraceCredit, type TraceInterlude, type TraceModel, type TraceSteps,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -59,26 +59,18 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       assertTraceInvariants(model);
       clock.t += 20;
     };
-    // §6/N2-5: synchronization records are not an uninterrupted scripted
-    // block. After every lifecycle or refresh record the trace draws one
-    // outbound-space event from its own eligible set, so a delta, a terminal
-    // send, a grant or a settlement really lands between state.begin, its
-    // parts and state.end — on the other sequence space, so the image's own
-    // `s` chain stays consecutive.
-    const runInterleaved = (steps: (() => void)[]): void => {
-      for (const fn of steps) {
-        step(fn);
-        const events = outboundInterludes();
-        const chosen = events[Math.floor(random() * events.length)] as () => void;
-        if (model.phase === 'REFRESHING' && chosen !== foreignExpiry) {
-          model.coverage.add('interleaved-refresh');
-        }
-        step(chosen);
-      }
-      model.coverage.add('interleaved-sync');
+    // §6/N2-5/N3-3: synchronization records are not an uninterrupted scripted
+    // block. Every image record is its own step — asserted to cross exactly one
+    // record — and one outbound-space event is drawn between them, so a delta,
+    // a terminal send or a settlement really lands while the image is
+    // incomplete, on the other sequence space, so the image's own `s` chain
+    // stays consecutive.
+    const runInterleaved = (steps: TraceSteps): void => {
+      runTraceInterleaved(model, random, steps, step, outboundInterludes);
     };
 
     const delta = (): void => {
+      topUp(1);
       const credit = model.credit.get(1) as TraceCredit;
       const expected = {
         v: 1, t: 'cat.delta', ch: 1, s: model.emitted, catSeq: credit.nextOrdinal,
@@ -126,6 +118,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     const emitOut = (): void => {
       const allocation = [...model.allocations.values()].find((a) => a.state === 'OPEN');
       if (allocation === undefined) throw new Error('no open allocation');
+      topUp(allocation.ch);
       const credit = model.credit.get(allocation.ch) as TraceCredit;
       const expected = {
         v: 1, t: 'term.out', ch: allocation.ch, s: model.emitted, sid: allocation.sid,
@@ -152,6 +145,17 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       model.coverage.add(ch === 1 ? 'grant-catalogue' : 'grant-terminal');
     };
 
+    // §7.4: at its ceiling the lane pauses without consuming or refusing the
+    // head, so the trace grants the window it needs before it queues a record —
+    // a paused send is a real protocol state, never a drawn outcome.
+    const topUp = (ch: number): void => {
+      const credit = model.credit.get(ch) as TraceCredit;
+      if (credit.cumulativeRecords + 1 > credit.sendLimitSeq
+        || credit.sendLimitBytes - credit.cumulativeBytes < 4096) {
+        grantOn(ch);
+      }
+    };
+
     const close = (): void => {
       const allocation = [...model.allocations.values()][0] as TraceAllocation;
       expect(link.closeTerminal(terminalCapFor(link), allocation.handle))
@@ -164,6 +168,8 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     };
 
     const snapshotStart = (): void => {
+      if (pendingPub !== null) throw new Error('a snapshot publish is already in flight');
+      topUp(1);
       const credit = model.credit.get(1) as TraceCredit;
       pubCount += 1;
       const snapId = `snap-pub-${pubCount}`;
@@ -185,6 +191,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
 
     const snapshotPull = (): void => {
       if (pendingPub === null) throw new Error('no pending snapshot');
+      topUp(1);
       const expected = pendingPub.records[pendingPub.index] as Record<string, unknown>;
       const pulled = laneFor(1).pull();
       if (pulled === null) throw new Error('expected snapshot record admission');
@@ -292,24 +299,34 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
      * chain the image occupies. Before activation only the closed gate can be
      * probed; from REFRESHING on, established data traffic is admitted.
      */
-    const outboundInterludes = (): (() => void)[] => {
-      const events: (() => void)[] = [];
+    const outboundInterludes = (): TraceInterlude[] => {
+      const events: TraceInterlude[] = [];
       if (model.phase === 'INITIAL_SYNC') {
-        events.push(() => {
-          expectTraceOutboundRefusal(model, outboundCapFor(link), {
-            v: 1, t: 'cat.delta', ch: 1, nodeId: NODE, upserts: [], removes: [],
-          }, 'sync-state-invalid');
-          model.coverage.add('closed-gate');
+        events.push({
+          operational: false,
+          run: () => {
+            expectTraceOutboundRefusal(model, outboundCapFor(link), {
+              v: 1, t: 'cat.delta', ch: 1, nodeId: NODE, upserts: [], removes: [],
+            }, 'sync-state-invalid');
+            model.coverage.add('closed-gate');
+          },
         });
       }
       if (model.phase === 'ACTIVE' || model.phase === 'REFRESHING') {
-        if (pendingPub === null) events.push(delta);
-        if (model.emitted > model.settled) events.push(() => { lastSettled = settleTraceHead(model); });
-        if ([...model.allocations.values()].some((a) => a.state === 'OPEN')) events.push(emitOut);
+        if (pendingPub === null) events.push({ operational: true, run: delta });
+        if (model.emitted > model.settled) {
+          events.push({ operational: false, run: () => { lastSettled = settleTraceHead(model); } });
+        }
+        if ([...model.allocations.values()].some((a) => a.state === 'OPEN')) {
+          events.push({ operational: true, run: emitOut });
+        }
         const grantChannels = [1, ...model.allocations.keys()];
-        events.push(() => grantOn(grantChannels[Math.floor(random() * grantChannels.length)] as number));
+        events.push({
+          operational: false,
+          run: () => grantOn(grantChannels[Math.floor(random() * grantChannels.length)] as number),
+        });
       }
-      events.push(foreignExpiry);
+      events.push({ operational: false, run: foreignExpiry });
       return events;
     };
 
@@ -340,6 +357,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     // admits one delta whose nested row and enclosing array it then rewrites
     // in place: the admitted record, its frozen copy included, is unchanged.
     const mutationProbe = (): void => {
+      topUp(1);
       const credit = model.credit.get(1) as TraceCredit;
       const row = { ...pubRow('s-mut'), name: 'probe-name' };
       const callerRows = [row];
@@ -376,7 +394,13 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     // a duplicate settlement of an already settled record.
     step(bindInstance);
     step(ackPush);
-    if (model.emitted === model.settled) step(delta);
+    // The catalogue lane is FIFO: a publish the interludes left in flight is
+    // pulled to its end before the mandatory records below join the lane, and
+    // the delta is not conditional on the draw — the outcome list requires it.
+    step(() => {
+      while (pendingPub !== null) snapshotPull();
+    });
+    step(delta);
     step(() => { lastSettled = settleTraceHead(model); });
     step(() => {
       expect(link.settleOutbound(link.transport(), lastSettled as Record<string, unknown>, true)).toBe(false);
@@ -394,7 +418,10 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       step(emitOut);
       step(() => grantOn(openCh));
     }
-    step(snapshotStart);
+    step(() => {
+      while (pendingPub !== null) snapshotPull();
+      snapshotStart();
+    });
     step(snapshotPull);
     step(snapshotPull);
     runInterleaved(nodeRefreshSteps(model));

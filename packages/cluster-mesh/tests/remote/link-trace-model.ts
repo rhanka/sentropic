@@ -152,6 +152,12 @@ export interface TraceModel {
   /** §3.3/I11: the exact records the model predicts are pending in the queue. */
   queue: Record<string, unknown>[];
   coverage: Set<string>;
+  /** §6/N3-3: records dispatched since the harness reset the step counter. */
+  syncRecordsInStep: number;
+  /** §6/N3-3: record cursor and progress of the image currently staging. */
+  imagePartCount: number;
+  imageCursor: number;
+  imageSteps: number;
 }
 
 export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): TraceModel => ({
@@ -196,6 +202,10 @@ export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): Tr
   retiredSurfaces: [],
   queue: [],
   coverage: new Set(),
+  syncRecordsInStep: 0,
+  imagePartCount: 0,
+  imageCursor: 1,
+  imageSteps: 0,
 });
 
 /**
@@ -803,6 +813,10 @@ const buildImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
     expect(record).toMatchObject({ t: 'state.part', part: index });
   });
   model.pendingAuthority = spec;
+  // §6/N3-3: the image is recorded one record per step from here on.
+  model.imagePartCount = image.partCount;
+  model.imageCursor = 1;
+  model.imageSteps = 0;
   return image;
 };
 
@@ -836,151 +850,298 @@ const finishActivation = (model: TraceModel): void => {
   model.coverage.add('activation');
 };
 
+/**
+ * §6/N3-3: one alphabet phase. A `oneRecord` phase dispatches exactly one link
+ * record, and the harness asserts that count on every step, so a multi-part
+ * image can never be batched into a single step. `whileMore` marks the phase
+ * that must run once per remaining record of the staging image.
+ */
+export interface TraceStep {
+  readonly run: () => void;
+  readonly whileMore?: () => boolean;
+  readonly oneRecord?: boolean;
+}
+
+export type TraceSteps = readonly TraceStep[];
+
+/** §6/N3-3: one dispatched record per step. */
+const recordStep = (run: () => void): TraceStep => ({ run, oneRecord: true });
+
+/** §6/N3-3: one image record per step, repeated while the image has more. */
+const repeatRecord = (run: () => void, whileMore: () => boolean): TraceStep => ({
+  run, whileMore, oneRecord: true,
+});
+
+/** A phase that dispatches no admitted record of its own (a staging probe). */
+const plainStep = (run: () => void): TraceStep => ({ run });
+
+/** §6/N3-3: one drawable event between two synchronization records. */
+export interface TraceInterlude {
+  readonly run: () => void;
+  /** Whether the event lands a record rather than probing a closed gate. */
+  readonly operational: boolean;
+}
+
+/**
+ * §6/N3-3: while an image is incomplete the trace interleaves real traffic,
+ * never only an ineffective timer callback; outside an image the whole set is
+ * drawable. `interleaved-sync` is claimed only by a record that landed while a
+ * multi-record image was still incomplete.
+ */
+export const chooseTraceInterlude = (
+  model: TraceModel,
+  random: () => number,
+  events: readonly TraceInterlude[],
+): TraceInterlude => {
+  if (model.pendingAuthority !== null) {
+    const operational = events.filter((event) => event.operational);
+    if (operational.length > 0) {
+      return operational[Math.floor(random() * operational.length)] as TraceInterlude;
+    }
+  }
+  return events[Math.floor(random() * events.length)] as TraceInterlude;
+};
+
+/**
+ * §6/N3-3: the plan is a sequence of alphabet phases, each dispatching its own
+ * record; the harness asserts the step crossed exactly one, and `after` runs
+ * between two records of the same image.
+ */
+const runTracePhases = (
+  model: TraceModel,
+  steps: TraceSteps,
+  step: (fn: () => void) => void,
+  after: (phase: TraceStep) => void,
+): void => {
+  for (const phase of steps) {
+    if (phase.whileMore !== undefined && !phase.whileMore()) continue;
+    for (;;) {
+      model.syncRecordsInStep = 0;
+      step(phase.run);
+      if (phase.oneRecord === true) expect(model.syncRecordsInStep).toBe(1);
+      after(phase);
+      if (phase.whileMore === undefined || !phase.whileMore()) break;
+    }
+  }
+};
+
+/** One plan run straight through, for specs that only need the lifecycle. */
+export const runTraceSteps = (
+  model: TraceModel,
+  steps: TraceSteps,
+  step: (fn: () => void) => void,
+): void => runTracePhases(model, steps, step, () => undefined);
+
+/**
+ * §6/N3-3: one synchronization plan with one drawn interlude before the next
+ * record of the image.
+ */
+export const runTraceInterleaved = (
+  model: TraceModel,
+  random: () => number,
+  steps: TraceSteps,
+  step: (fn: () => void) => void,
+  interludes: () => TraceInterlude[],
+): void => {
+  runTracePhases(model, steps, step, () => {
+    const chosen = chooseTraceInterlude(model, random, interludes());
+    if (chosen.operational) {
+      if (model.pendingAuthority !== null) model.coverage.add('interleaved-sync');
+      if (model.phase === 'REFRESHING') model.coverage.add('interleaved-refresh');
+    }
+    step(chosen.run);
+  });
+};
+
+const countRecord = (model: TraceModel): void => {
+  model.syncRecordsInStep += 1;
+};
+
+/** One admitted inbound record, counted for the per-step assertion. */
+const inboundRecord = (
+  model: TraceModel,
+  record: Record<string, unknown>,
+): Extract<ReturnType<TrunkLinkOwner['dispatchInbound']>, { ok: true }> => {
+  const result = expectTraceInbound(model, record, { ok: true, observed: true });
+  if (!result.ok) throw new Error(`expected inbound admission: ${String(record.t)}`);
+  countRecord(model);
+  return result;
+};
+
+/** One admitted outbound record, counted for the per-step assertion. */
+const outboundRecord = (model: TraceModel, record: Record<string, unknown>): void => {
+  expectTraceOutbound(model, outboundCapFor(model.link), withoutS(record));
+  countRecord(model);
+};
+
+/** One record of the staging image: counted for the step and the image. */
+const imageInbound = (
+  model: TraceModel,
+  record: Record<string, unknown>,
+): Extract<ReturnType<TrunkLinkOwner['dispatchInbound']>, { ok: true }> => {
+  const result = inboundRecord(model, record);
+  model.imageSteps += 1;
+  return result;
+};
+
+const imageOutbound = (model: TraceModel, record: Record<string, unknown>): void => {
+  outboundRecord(model, record);
+  model.imageSteps += 1;
+};
+
+/**
+ * §6/N3-3: the image's records and the steps that crossed them are one to one.
+ * Checked before the final record, so a batched part or a skipped part shows
+ * up as a count mismatch rather than as a silent multi-record step.
+ */
+const expectImageStepsOneToOne = (model: TraceModel, image: TrunkAuthorityImage): void => {
+  expect(model.imageSteps).toBe(image.records.length - 1);
+  expect(model.imageCursor).toBe(model.imagePartCount + 1);
+};
+
 /** Node-hop lifecycle as individual alphabet events: hello, auth, ready,
- * begin, part, end (emitting state.applied), state.active. */
-export const nodeHandshakeSteps = (model: TraceModel): (() => void)[] => {
+ * begin, one part per step, end (emitting state.applied), state.active. */
+export const nodeHandshakeSteps = (model: TraceModel): TraceStep[] => {
   const { link } = model;
   let image: TrunkAuthorityImage | null = null;
+  const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
   return [
-    () => {
-      expectTraceInbound(model, trunkTestHello(model.inboundObserved), { ok: true, observed: true });
+    recordStep(() => {
+      inboundRecord(model, trunkTestHello(model.inboundObserved));
       model.coverage.add('hello');
-    },
-    () => {
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestAuth(link.attachment())));
+    }),
+    recordStep(() => {
+      outboundRecord(model, trunkTestAuth(link.attachment()));
       model.coverage.add('auth');
-    },
-    () => {
-      expectTraceInbound(model, trunkTestReady(model.inboundObserved, model.generation), { ok: true, observed: true });
+    }),
+    recordStep(() => {
+      inboundRecord(model, trunkTestReady(model.inboundObserved, model.generation));
       model.phase = 'INITIAL_SYNC';
       model.syncGeneration = model.nextSyncGeneration;
       model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
       model.instanceNonce = TRUNK_TEST_NONCE;
       model.coverage.add('ready');
-    },
-    () => {
+    }),
+    recordStep(() => {
       image = buildImage(model, model.inboundObserved);
-      expectTraceInbound(model, image.records[0] as Record<string, unknown>, { ok: true, observed: true });
+      imageInbound(model, arts().records[0] as Record<string, unknown>);
       model.authorityPending = true;
       model.coverage.add('state-begin');
-    },
-    () => {
-      const records = (image as TrunkAuthorityImage).records;
-      for (const record of records.slice(1, -1)) {
-        expectTraceInbound(model, record, { ok: true, observed: true });
-        model.coverage.add('state-part');
-      }
-    },
-    () => {
-      const records = (image as TrunkAuthorityImage).records;
-      const result = expectTraceInbound(model, records[records.length - 1] as Record<string, unknown>, { ok: true, observed: true });
-      if (!result.ok) throw new Error('expected state.end admission');
-      const applied = expectTraceStateApplied(model, image as TrunkAuthorityImage);
+    }),
+    repeatRecord(() => {
+      imageInbound(model, arts().records[model.imageCursor] as Record<string, unknown>);
+      model.imageCursor += 1;
+      model.coverage.add('state-part');
+    }, () => model.imageCursor <= model.imagePartCount),
+    recordStep(() => {
+      const records = arts().records;
+      expectImageStepsOneToOne(model, arts());
+      const result = imageInbound(model, records[records.length - 1] as Record<string, unknown>);
+      const applied = expectTraceStateApplied(model, arts());
       expect(result.emitted).toEqual([applied]);
       queueTraceEmission(model, applied);
-      commitAuthority(model, image as TrunkAuthorityImage);
+      commitAuthority(model, arts());
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('state-end');
-    },
-    () => {
-      expectTraceInbound(model, activeRecord(model, image as TrunkAuthorityImage), { ok: true, observed: true });
+    }),
+    recordStep(() => {
+      inboundRecord(model, activeRecord(model, arts()));
       installTraceCredit(model, 1);
       finishActivation(model);
-    },
+    }),
   ];
 };
 
 /** App-hop lifecycle as individual alphabet events: hello, auth, ready,
- * begin, part, end outbound, state.applied inbound, state.active outbound. */
+ * begin, one part per step, end outbound, state.applied inbound, state.active. */
 export const appHandshakeSteps = (
   model: TraceModel,
   authority: { revision: number },
-): (() => void)[] => {
+): TraceStep[] => {
   const { link } = model;
   let image: TrunkAuthorityImage | null = null;
+  const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
   return [
-    () => {
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestHello(0)));
+    recordStep(() => {
+      outboundRecord(model, trunkTestHello(0));
       model.coverage.add('hello');
-    },
-    () => {
-      expectTraceInbound(model, trunkTestAuth(link.attachment()), { ok: true, observed: true });
+    }),
+    recordStep(() => {
+      inboundRecord(model, trunkTestAuth(link.attachment()));
       model.instanceNonce = TRUNK_TEST_NONCE;
       model.coverage.add('auth');
-    },
-    () => {
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestReady(1, model.generation)));
+    }),
+    recordStep(() => {
+      outboundRecord(model, trunkTestReady(1, model.generation));
       model.phase = 'INITIAL_SYNC';
       model.syncGeneration = model.nextSyncGeneration;
       model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
       model.instanceNonce = TRUNK_TEST_NONCE;
       model.coverage.add('ready');
-    },
-    () => {
+    }),
+    recordStep(() => {
       image = buildImage(model, model.emitted);
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(image.records[0] as Record<string, unknown>));
+      imageOutbound(model, arts().records[0] as Record<string, unknown>);
       model.authorityPending = true;
       model.coverage.add('state-begin');
-    },
-    () => {
-      const records = (image as TrunkAuthorityImage).records;
-      for (const record of records.slice(1, -1)) {
-        expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
-        model.coverage.add('state-part');
-      }
-    },
-    () => {
-      const records = (image as TrunkAuthorityImage).records;
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(records[records.length - 1] as Record<string, unknown>));
-      commitAuthority(model, image as TrunkAuthorityImage);
+    }),
+    repeatRecord(() => {
+      imageOutbound(model, arts().records[model.imageCursor] as Record<string, unknown>);
+      model.imageCursor += 1;
+      model.coverage.add('state-part');
+    }, () => model.imageCursor <= model.imagePartCount),
+    recordStep(() => {
+      const records = arts().records;
+      expectImageStepsOneToOne(model, arts());
+      imageOutbound(model, records[records.length - 1] as Record<string, unknown>);
+      commitAuthority(model, arts());
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('state-end');
-    },
-    () => {
-      const head = (image as TrunkAuthorityImage).records[0] as Record<string, unknown>;
-      expectTraceInbound(model, {
+    }),
+    recordStep(() => {
+      const head = arts().records[0] as Record<string, unknown>;
+      inboundRecord(model, {
         v: 1, t: 'state.applied', ch: 0, s: model.inboundObserved,
         syncGeneration: head.syncGeneration, stateRevision: head.stateRevision,
-        imageSha256: (image as TrunkAuthorityImage).imageSha256,
-      }, { ok: true, observed: true });
+        imageSha256: arts().imageSha256,
+      });
       model.coverage.add('state-applied');
-    },
-    () => {
+    }),
+    recordStep(() => {
       authority.revision = model.nextRevision;
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestActive(image as TrunkAuthorityImage)));
+      outboundRecord(model, trunkTestActive(arts()));
       finishActivation(model);
-    },
+    }),
   ];
 };
 
-/** Node-hop authority refresh as individual events; credit and catalogue
- * counters are untouched by construction and asserted throughout (I6). */
-export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
+/** Node-hop authority refresh as individual events, one image record per step;
+ * credit and catalogue counters are untouched by construction (I6). */
+export const nodeRefreshSteps = (model: TraceModel): TraceStep[] => {
   let image: TrunkAuthorityImage | null = null;
   const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
   return [
-    () => {
+    recordStep(() => {
       image = buildImage(model, model.inboundObserved);
-      expectTraceInbound(model, image.records[0] as Record<string, unknown>, { ok: true, observed: true });
+      imageInbound(model, arts().records[0] as Record<string, unknown>);
       model.phase = 'REFRESHING';
       model.syncGeneration = model.nextSyncGeneration;
       model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
       model.authorityPending = true;
       model.authorityActive = false;
       model.coverage.add('refresh-begin');
-    },
-    () => {
-      for (const record of arts().records.slice(1, -1)) {
-        expectTraceInbound(model, record, { ok: true, observed: true });
-        model.coverage.add('refresh-part');
-      }
-    },
-    () => {
+    }),
+    repeatRecord(() => {
+      imageInbound(model, arts().records[model.imageCursor] as Record<string, unknown>);
+      model.imageCursor += 1;
+      model.coverage.add('refresh-part');
+    }, () => model.imageCursor <= model.imagePartCount),
+    recordStep(() => {
       const records = arts().records;
-      const result = expectTraceInbound(model, records[records.length - 1] as Record<string, unknown>, { ok: true, observed: true });
-      if (!result.ok) throw new Error('expected state.end admission');
+      expectImageStepsOneToOne(model, arts());
+      const result = imageInbound(model, records[records.length - 1] as Record<string, unknown>);
       const applied = expectTraceStateApplied(model, arts());
       expect(result.emitted).toEqual([applied]);
       queueTraceEmission(model, applied);
@@ -988,10 +1149,10 @@ export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('refresh-end');
-    },
-    () => {
+    }),
+    recordStep(() => {
       const revision = model.nextRevision;
-      expectTraceInbound(model, activeRecord(model, arts()), { ok: true, observed: true });
+      inboundRecord(model, activeRecord(model, arts()));
       if (model.propagationFence !== null && revision >= model.propagationFence) {
         model.propagationFence = null;
       }
@@ -1000,7 +1161,7 @@ export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
       model.nextRevision += 1;
       model.nextSyncGeneration += 1;
       model.coverage.add('refresh-complete');
-    },
+    }),
   ];
 };
 
@@ -1010,64 +1171,63 @@ export const appRefreshSteps = (
   model: TraceModel,
   authority: { revision: number },
   failActiveOnce: boolean,
-): (() => void)[] => {
+): TraceStep[] => {
   const { link } = model;
   let image: TrunkAuthorityImage | null = null;
   const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
-  const steps: (() => void)[] = [
-    () => {
+  const steps: TraceStep[] = [
+    recordStep(() => {
       image = buildImage(model, model.emitted);
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(image.records[0] as Record<string, unknown>));
+      imageOutbound(model, arts().records[0] as Record<string, unknown>);
       model.phase = 'REFRESHING';
       model.syncGeneration = model.nextSyncGeneration;
       model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
       model.authorityPending = true;
       model.authorityActive = false;
       model.coverage.add('refresh-begin');
-    },
-    () => {
-      for (const record of arts().records.slice(1, -1)) {
-        expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
-        model.coverage.add('refresh-part');
-      }
-    },
-    () => {
+    }),
+    repeatRecord(() => {
+      imageOutbound(model, arts().records[model.imageCursor] as Record<string, unknown>);
+      model.imageCursor += 1;
+      model.coverage.add('refresh-part');
+    }, () => model.imageCursor <= model.imagePartCount),
+    recordStep(() => {
       const records = arts().records;
-      expectTraceOutbound(model, outboundCapFor(link), withoutS(records[records.length - 1] as Record<string, unknown>));
+      expectImageStepsOneToOne(model, arts());
+      imageOutbound(model, records[records.length - 1] as Record<string, unknown>);
       commitAuthority(model, arts());
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('refresh-end');
-    },
-    () => {
+    }),
+    recordStep(() => {
       const head = arts().records[0] as Record<string, unknown>;
-      expectTraceInbound(model, {
+      inboundRecord(model, {
         v: 1, t: 'state.applied', ch: 0, s: model.inboundObserved,
         syncGeneration: head.syncGeneration, stateRevision: head.stateRevision,
         imageSha256: arts().imageSha256,
-      }, { ok: true, observed: true });
+      });
       model.coverage.add('refresh-applied');
-    },
+    }),
   ];
   if (failActiveOnce) {
-    steps.push(() => {
+    steps.push(plainStep(() => {
       authority.revision = model.nextRevision + 1;
       expectTraceOutboundRefusal(
         model, outboundCapFor(link), withoutS(trunkTestActive(arts())), 'authority-revision-changed',
       );
       model.coverage.add('refused-active');
       authority.revision = model.nextRevision;
-    });
+    }));
   }
-  steps.push(() => {
+  steps.push(recordStep(() => {
     authority.revision = model.nextRevision;
-    expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestActive(arts())));
+    outboundRecord(model, trunkTestActive(arts()));
     model.phase = 'ACTIVE';
     model.deadlineAt = null;
     model.nextRevision += 1;
     model.nextSyncGeneration += 1;
     model.coverage.add('refresh-complete');
-  });
+  }));
   return steps;
 };
-
