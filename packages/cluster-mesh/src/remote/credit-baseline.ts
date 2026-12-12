@@ -135,22 +135,29 @@ export function createRemoteChannelCreditWindow(options: {
   let sentBytes = 0;
   const recordEnds: Array<readonly [number, number]> = [[0, 0]];
 
+  const previewSend = (nodeId: string, byteLength: number): RemoteWindowSendResult => {
+    if (typeof nodeId !== 'string' || !NODE_ID_ASCII.test(nodeId)) {
+      return { ok: false, reason: 'invalid_node_id' };
+    }
+    if (!Number.isInteger(byteLength) || byteLength < 1 || byteLength > options.maxRecordBytes) {
+      return { ok: false, reason: 'record_oversize' };
+    }
+    if (nextSeq > sendLimitSeq || sentBytes + byteLength > sendLimitBytes) {
+      return { ok: false, reason: 'credit_exhausted' };
+    }
+    return { ok: true, nodeId, seq: nextSeq, cumulativeBytes: sentBytes + byteLength };
+  };
+
   return {
+    nextSequence: () => nextSeq,
+    previewSend,
     send(nodeId: string, byteLength: number): RemoteWindowSendResult {
-      if (typeof nodeId !== 'string' || !NODE_ID_ASCII.test(nodeId)) {
-        return { ok: false, reason: 'invalid_node_id' };
-      }
-      if (!Number.isInteger(byteLength) || byteLength < 1 || byteLength > options.maxRecordBytes) {
-        return { ok: false, reason: 'record_oversize' };
-      }
-      if (nextSeq > sendLimitSeq || sentBytes + byteLength > sendLimitBytes) {
-        return { ok: false, reason: 'credit_exhausted' };
-      }
-      const seq = nextSeq;
+      const result = previewSend(nodeId, byteLength);
+      if (!result.ok) return result;
       nextSeq += 1;
-      sentBytes += byteLength;
-      recordEnds.push([seq, sentBytes]);
-      return { ok: true, nodeId, seq, cumulativeBytes: sentBytes };
+      sentBytes = result.cumulativeBytes;
+      recordEnds.push([result.seq, sentBytes]);
+      return result;
     },
     applyCredit(grant: RemoteCreditGrant): FrameDecision {
       const decision = evaluateRemoteCreditGrant(grant, {

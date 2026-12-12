@@ -179,14 +179,16 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   // capability; allocation happens only inside dispatcher admission.
   const boundCapability = link === undefined
     ? undefined
-    : link.issueCapability({ purpose: 'credit-lane', direction: linkDirectionOf(options.direction) });
+    : link.issueCapability({ purpose: 'credit-lane', direction: linkDirectionOf(options.direction), channel: ch });
+  const operations = link?.operations();
   const boundGeneration = link === undefined ? undefined : link.generation();
   const standaloneSequencer = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
   const active = (): boolean => (link === undefined || boundCapability === undefined
     ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
-    : boundCapability.assertActive().ok);
+    : boundCapability.assertOpen().ok);
   let refusal: TrunkCreditLaneRefusal | null = null;
+  let admitting = false;
   const queue: QueuedRecord[] = [];
   const resetLane = (nextGeneration: number): void => {
     linkGeneration = nextGeneration;
@@ -203,6 +205,8 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
 
   return {
     push(nodeId: string, record: Record<string, unknown>): void {
+      if (admitting) throw new RangeError('credit admission in progress');
+      if (link !== undefined && boundGeneration !== link.generation()) return;
       const scopeKey = `${options.attachmentKey}\u0000${nodeId}`;
       if (record.t === 'cat.delta') {
         let index = -1;
@@ -238,6 +242,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       queue.push({ nodeId, scopeKey, record });
     },
     pull(): TrunkCreditLanePull | null {
+      if (admitting) return null;
       refusal = null;
       // F11: a previous-generation lane whose replacement link is active
       // fails closed loudly instead of pulling onto the new generation.
@@ -258,6 +263,49 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       }
       const head = queue[0];
       if (!head) return null;
+      if (operations !== undefined && boundCapability !== undefined) {
+        admitting = true;
+        try {
+          let candidate: Record<string, unknown>;
+          try {
+            candidate = structuredClone({ ...head.record, s: boundCapability.peek() });
+          } catch {
+            refusal = { code: 'invalid_record' };
+            queue.shift();
+            return null;
+          }
+          if (ch === 1) candidate.catSeq = window.nextSequence();
+          const bytes = ch >= 2 && typeof candidate.dataB64 === 'string'
+            ? Buffer.from(candidate.dataB64, 'base64').byteLength
+            : jcsBytes(candidate);
+          const quoted = window.previewSend(head.nodeId, bytes);
+          if (!quoted.ok) {
+            if (quoted.reason !== 'credit_exhausted') {
+              refusal = { code: quoted.reason };
+              queue.shift();
+            }
+            return null;
+          }
+          const admitted = operations.dispatchOutbound(boundCapability, candidate);
+          if (!admitted.ok) {
+            if (admitted.code !== 'outbound-queue-full') {
+              refusal = { code: 'invalid_record' };
+              queue.shift();
+            }
+            return null;
+          }
+          window.send(head.nodeId, bytes);
+          queue.shift();
+          return {
+            record: admitted.record,
+            catSeq: quoted.seq,
+            s: admitted.s,
+            cumulativeBytes: quoted.cumulativeBytes,
+          };
+        } finally {
+          admitting = false;
+        }
+      }
       const result = window.send(head.nodeId, jcsBytes(head.record));
       if (!result.ok) {
         if (result.reason === 'credit_exhausted') return null; // paused; record stays queued
@@ -272,25 +320,6 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       // schemas refuse it as an unknown field on every other record, so
       // a ch >= 2 lane stamps only the window ordinal into its result.
       if (ch === 1) head.record.catSeq = result.seq;
-      if (link !== undefined && boundCapability !== undefined) {
-        // F11: the dispatcher allocates `s`, validates the final wire form
-        // and admits the record to the ordered log in one commit.
-        const candidate = { ...head.record };
-        delete candidate.s;
-        const admitted = link.dispatchOutbound(boundCapability, candidate);
-        if (!admitted.ok) {
-          refusal = { code: 'invalid_record' };
-          queue.shift();
-          return null;
-        }
-        queue.shift();
-        return {
-          record: admitted.record,
-          catSeq: result.seq,
-          s: admitted.s,
-          cumulativeBytes: result.cumulativeBytes,
-        };
-      }
       head.record.s = standaloneSequencer.next();
       // The final wire form is validated before it leaves the lane, so
       // a schema-invalid record is a typed refusal here, never a
@@ -312,6 +341,7 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       return refusal;
     },
     applyCredit(grant: RemoteCreditGrant): FrameDecision {
+      if (admitting || (link !== undefined && !boundCapability?.assertOpen().ok)) return 'relay_frame_conflict';
       const decision = window.applyCredit(grant);
       if (decision === 'allow') {
         creditRevision = grant.creditRevision;
