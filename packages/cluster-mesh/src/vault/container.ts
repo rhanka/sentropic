@@ -17,8 +17,15 @@ export const VAULT_GCM_NONCE_BYTES = 12;
 export const VAULT_GCM_TAG_BYTES = 16;
 /** Smallest sealed blob: a nonce and an empty authenticated body's tag. */
 export const VAULT_SEALED_MIN_BYTES = VAULT_GCM_NONCE_BYTES + VAULT_GCM_TAG_BYTES;
-/** Largest sealed blob outside the version ciphertext: a wrapped 32-byte key. */
-export const VAULT_SEALED_MAX_BYTES = VAULT_GCM_NONCE_BYTES + 32 + VAULT_GCM_TAG_BYTES;
+/** One wrapped 32-byte key: nonce, key and tag. Every key envelope in the
+ * container wraps exactly one key, so this width is the only admissible one
+ * and an envelope of another width is structurally impossible. */
+export const VAULT_SEALED_KEY_BYTES = VAULT_GCM_NONCE_BYTES + 32 + VAULT_GCM_TAG_BYTES;
+/** The verifier plaintext width (`cm-vault-kek-check/v1`, defined in
+ * `seal.ts`), so the verifier envelope has exactly one admissible width too. */
+export const VAULT_KEK_CHECK_PLAINTEXT_BYTES = 21;
+export const VAULT_SEALED_VERIFIER_BYTES =
+  VAULT_GCM_NONCE_BYTES + VAULT_KEK_CHECK_PLAINTEXT_BYTES + VAULT_GCM_TAG_BYTES;
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
@@ -115,14 +122,14 @@ export function parseVaultContainer(text: string): VaultContainerDocument | unde
   if (parsed.format !== VAULT_CONTAINER_FORMAT || parsed.schema !== VAULT_CONTAINER_SCHEMA) return undefined;
   if (!isVaultIdentifier(parsed.vaultId) || !isVaultHostGeneration(parsed.hostGeneration)) return undefined;
   if (decodeVaultBase64(parsed.salt, VAULT_KEK_SALT_BYTES, VAULT_KEK_SALT_BYTES) === undefined) return undefined;
-  if (decodeVaultBase64(parsed.kekCheck, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES) === undefined) return undefined;
+  if (decodeVaultBase64(parsed.kekCheck, VAULT_SEALED_VERIFIER_BYTES, VAULT_SEALED_VERIFIER_BYTES) === undefined) return undefined;
 
   if (!Array.isArray(parsed.wallets) || parsed.wallets.length > VAULT_MAX_WALLETS) return undefined;
   const walletIds = new Set<string>();
   for (const wallet of parsed.wallets) {
     if (!isVaultPlainRecord(wallet) || !hasExactlyKeys(wallet, WALLET_KEYS)) return undefined;
     if (!isVaultIdentifier(wallet.walletId) || walletIds.has(wallet.walletId)) return undefined;
-    if (decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES) === undefined) return undefined;
+    if (decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES) === undefined) return undefined;
     walletIds.add(wallet.walletId);
   }
 
@@ -138,7 +145,7 @@ export function parseVaultContainer(text: string): VaultContainerDocument | unde
     // size cannot be inflated over the real sealed length.
     if (decodeVaultBase64(version.ciphertext, version.bucketBytes + VAULT_SEALED_MIN_BYTES,
       version.bucketBytes + VAULT_SEALED_MIN_BYTES) === undefined) return undefined;
-    if (decodeVaultBase64(version.wrappedDek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES) === undefined) return undefined;
+    if (decodeVaultBase64(version.wrappedDek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES) === undefined) return undefined;
     const slot = `${version.walletId}\u0000${version.secretId}\u0000${version.version}`;
     if (slots.has(slot)) return undefined;
     slots.add(slot);

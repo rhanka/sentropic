@@ -132,7 +132,7 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] R5 MAJOR size and bounded read through one descriptor: RED.
   - [x] R5 MAJOR size and bounded read through one descriptor: GREEN.
   - [x] R6 MINOR exact envelope widths: RED.
-  - [ ] R6 MINOR exact envelope widths: GREEN.
+  - [x] R6 MINOR exact envelope widths: GREEN.
   - [ ] R7 MINOR temporary frame clearing: RED.
   - [ ] R7 MINOR temporary frame clearing: GREEN.
   - [ ] Lot gate: `make typecheck-cluster-mesh`, scoped vault tests, `make check-no-python` (`ENV=test-vault-v1a`).

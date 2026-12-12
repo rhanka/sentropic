@@ -11,8 +11,8 @@ import { closeSync, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
 import {
   createVaultContainerFile, decodeVaultBase64, encodeVaultBase64, isVaultFileError, isVaultHostGeneration,
   isVaultIdentifier, isVaultVersionNumber, parseVaultContainer, serializeVaultContainer, vaultContainerLockPath,
-  vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES, VAULT_SEALED_MAX_BYTES,
-  VAULT_SEALED_MIN_BYTES,
+  vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES, VAULT_SEALED_KEY_BYTES,
+  VAULT_SEALED_MIN_BYTES, VAULT_SEALED_VERIFIER_BYTES,
   type VaultContainerDocument, type VaultStoreMetadata,
 } from './container.js';
 import {
@@ -144,6 +144,17 @@ const readVaultContainerText = (filePath: string): VaultContainerRead => {
   } finally {
     closeSync(handle);
   }
+};
+
+/** A key envelope of this format seals exactly one 32-byte key, so a released
+ * key of any other width means the envelope is structurally impossible: it
+ * refuses uniformly and nothing of it is kept. */
+const requireVaultKeyWidth = (key: Uint8Array | undefined): Uint8Array | undefined => {
+  if (key === undefined || key.byteLength !== VAULT_KEY_BYTES) {
+    key?.fill(0);
+    return undefined;
+  }
+  return key;
 };
 
 /** One exclusive owner per canonical container path in this process. A second
@@ -304,7 +315,7 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
         return { ok: false, code: 'UNLOCK_INVALID', reason: 'unlock input must carry exactly one vault master key' };
       }
       const salt = decodeVaultBase64(document.salt, VAULT_KEK_SALT_BYTES, VAULT_KEK_SALT_BYTES);
-      const verifier = decodeVaultBase64(document.kekCheck, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
+      const verifier = decodeVaultBase64(document.kekCheck, VAULT_SEALED_VERIFIER_BYTES, VAULT_SEALED_VERIFIER_BYTES);
       if (salt === undefined || verifier === undefined) {
         return { ok: false, code: 'UNLOCK_REFUSED', reason: 'container verifier is unusable' };
       }
@@ -350,11 +361,11 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
       const wallet = document.wallets.find((stored) => stored.walletId === walletId);
       const wrapped = wallet === undefined
         ? undefined
-        : decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
+        : decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES);
       const freshWek = wallet === undefined ? new Uint8Array(randomBytes(VAULT_KEY_BYTES)) : undefined;
-      const wek = freshWek ?? (wrapped === undefined
+      const wek = requireVaultKeyWidth(freshWek ?? (wrapped === undefined
         ? undefined
-        : openVaultBytes(kek, wrapped, vaultWalletWekAad(document.vaultId, walletId)));
+        : openVaultBytes(kek, wrapped, vaultWalletWekAad(document.vaultId, walletId))));
       if (wek === undefined) {
         return wallet === undefined
           ? { ok: false, code: 'STORE_UNAVAILABLE', reason: 'wallet key envelope is unusable' }
@@ -437,16 +448,16 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
       if (record === undefined || wallet === undefined) {
         return { ok: false, code: 'NOT_FOUND', reason: 'no sealed version at this slot' };
       }
-      const wrapped = decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
-      const wek = wrapped === undefined
+      const wrapped = decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES);
+      const wek = requireVaultKeyWidth(wrapped === undefined
         ? undefined
-        : openVaultBytes(state.kek, wrapped, vaultWalletWekAad(document.vaultId, walletId));
+        : openVaultBytes(state.kek, wrapped, vaultWalletWekAad(document.vaultId, walletId)));
       if (wek === undefined) return { ok: false, code: 'DECRYPT_FAILED', reason: 'wallet key envelope does not open' };
       try {
-        const wrappedDek = decodeVaultBase64(record.wrappedDek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
-        const dek = wrappedDek === undefined
+        const wrappedDek = decodeVaultBase64(record.wrappedDek, VAULT_SEALED_KEY_BYTES, VAULT_SEALED_KEY_BYTES);
+        const dek = requireVaultKeyWidth(wrappedDek === undefined
           ? undefined
-          : openVaultBytes(wek, wrappedDek, vaultVersionDekAad(document.vaultId, walletId, secretId, version));
+          : openVaultBytes(wek, wrappedDek, vaultVersionDekAad(document.vaultId, walletId, secretId, version)));
         if (dek === undefined) return { ok: false, code: 'DECRYPT_FAILED', reason: 'version key envelope does not open' };
         try {
           const ciphertext = decodeVaultBase64(record.ciphertext,
