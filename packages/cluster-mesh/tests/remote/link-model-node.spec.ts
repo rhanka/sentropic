@@ -353,30 +353,41 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       pendingPub = null;
     };
 
-    // §3.3/N3-2: the candidate's containers stay the caller's. The probe
-    // admits one delta whose nested row and enclosing array it then rewrites
-    // in place: the admitted record, its frozen copy included, is unchanged.
+    // §3.3/N3-2/M2: the candidate's containers stay the caller's, at every
+    // depth. The probe admits one delta built from caller-owned `upserts`
+    // and `removes` arrays that share nothing with the expectation, then
+    // rewrites the row, both arrays and their first entries in place: the
+    // admitted record, its frozen copy included, is unchanged — and a lane
+    // that rewrote the candidate during push cannot rewrite the expectation.
     const mutationProbe = (): void => {
       topUp(1);
       const credit = model.credit.get(1) as TraceCredit;
       const row = { ...pubRow('s-mut'), name: 'probe-name' };
       const callerRows = [row];
+      const marker = `a-mut-${model.emitted}`;
+      const callerRemoves = [marker];
       const expected = {
         v: 1, t: 'cat.delta', ch: 1, s: model.emitted, catSeq: credit.nextOrdinal,
-        nodeId: NODE, upserts: [{ ...row }], removes: [`a-mut-${model.emitted}`],
+        nodeId: NODE, upserts: [{ ...row }], removes: [marker],
       };
       const lane = laneFor(1);
-      lane.push(NODE, { ...expected, s: 0, catSeq: 0, upserts: callerRows });
+      lane.push(NODE, {
+        v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0,
+        nodeId: NODE, upserts: callerRows, removes: callerRemoves,
+      });
       const pulled = lane.pull();
       if (pulled === null) throw new Error('expected catalogue delta admission');
       expect(pulled.record).toEqual(expected);
-      // Rewriting the caller's row and appending to its array reaches nothing
-      // the owner admitted: the expectation, derived before dispatch, still
-      // holds field for field.
+      // Rewriting the caller's row and both of its arrays reaches nothing
+      // the owner admitted: the expectation, derived before dispatch and
+      // detached from the candidate, still holds field for field.
       row.name = 'mutated-by-caller';
       callerRows.push(pubRow('s-mut-2'));
+      callerRemoves.push('mutated-by-caller');
+      callerRemoves[0] = 'rewritten-by-caller';
       expect(pulled.record).toEqual(expected);
       expect((pulled.record.upserts as TrunkCatalogueSourceRow[])).toHaveLength(1);
+      expect(pulled.record.removes).toEqual([marker]);
       expectDeepFrozen(pulled.record);
       credit.cumulativeBytes += jcsBytesOf(expected);
       credit.nextOrdinal += 1;
