@@ -120,3 +120,83 @@ export function validateVaultUnlockConfiguration(input?: unknown): VaultUnlockCo
   }
   return accepted;
 }
+
+/** V1 storage ceilings (erratum r4 section 3). */
+export const VAULT_MAX_SECRET_VALUE_BYTES = 16 * 1024;
+export const VAULT_MAX_WALLETS = 32;
+export const VAULT_MAX_RETAINED_VERSIONS = 512;
+export const VAULT_MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+
+/** Count-only vault state: wallet names and sizes, never secret values. */
+export interface VaultCoreState {
+  readonly wallets: readonly string[];
+  readonly retainedVersions: number;
+  readonly snapshotBytes: number;
+}
+
+export const EMPTY_VAULT_CORE_STATE: VaultCoreState = Object.freeze({
+  wallets: Object.freeze([]), retainedVersions: 0, snapshotBytes: 0,
+});
+
+export type VaultMutationRefusalCode =
+  | 'SECRET_VALUE_TOO_LARGE' | 'WALLET_LIMIT_EXCEEDED' | 'VERSION_LIMIT_EXCEEDED'
+  | 'SNAPSHOT_TOO_LARGE' | 'MUTATION_INVALID';
+
+export type VaultMutationApplication =
+  | { readonly ok: true; readonly state: VaultCoreState }
+  | { readonly ok: false; readonly code: VaultMutationRefusalCode; readonly reason: string; readonly state: VaultCoreState };
+
+const MUTATION_KEYS = new Set(['addWallet', 'addRetainedVersions', 'addSnapshotBytes', 'secretValueBytes']);
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+const isCoreState = (value: unknown): value is VaultCoreState =>
+  isRecord(value) && Array.isArray(value.wallets) &&
+  value.wallets.every((wallet) => typeof wallet === 'string' && wallet.length > 0) &&
+  new Set(value.wallets).size === value.wallets.length &&
+  isCount(value.retainedVersions) && isCount(value.snapshotBytes);
+
+/** Apply one mutation only if every V1 ceiling still holds afterwards.
+ * Limits are enforced independently BEFORE committing (erratum section
+ * 3): an oversized or malformed mutation is refused whole, the returned
+ * state is the unchanged prior state, and no partial write is observable.
+ * A valid mutation returns a new immutable state; the input is never
+ * mutated. `secretValueBytes` is a size fact about the proposed value;
+ * the value itself never enters this module. */
+export function applyVaultMutationChecked(state: VaultCoreState, mutation: unknown): VaultMutationApplication {
+  const refuse = (code: VaultMutationRefusalCode, reason: string): VaultMutationApplication =>
+    ({ ok: false, code, reason, state });
+  if (!isCoreState(state) || !isRecord(mutation) ||
+    !Object.keys(mutation).every((key) => MUTATION_KEYS.has(key))) {
+    return refuse('MUTATION_INVALID', 'state or mutation is not a closed record');
+  }
+  const addWallet = mutation.addWallet;
+  const addRetainedVersions = mutation.addRetainedVersions === undefined ? 0 : mutation.addRetainedVersions;
+  const addSnapshotBytes = mutation.addSnapshotBytes === undefined ? 0 : mutation.addSnapshotBytes;
+  if ((addWallet !== undefined && (typeof addWallet !== 'string' || addWallet.length === 0 ||
+      state.wallets.includes(addWallet))) ||
+    !isCount(addRetainedVersions) || !isCount(addSnapshotBytes) ||
+    (mutation.secretValueBytes !== undefined && !isCount(mutation.secretValueBytes))) {
+    return refuse('MUTATION_INVALID', 'mutation counts, wallet name or secret size fact are malformed');
+  }
+  if (mutation.secretValueBytes !== undefined && mutation.secretValueBytes > VAULT_MAX_SECRET_VALUE_BYTES) {
+    return refuse('SECRET_VALUE_TOO_LARGE', 'individual secret value exceeds the 16 KiB ceiling');
+  }
+  if (addWallet !== undefined && state.wallets.length + 1 > VAULT_MAX_WALLETS) {
+    return refuse('WALLET_LIMIT_EXCEEDED', 'wallet count exceeds the per-vault ceiling');
+  }
+  if (state.retainedVersions + addRetainedVersions > VAULT_MAX_RETAINED_VERSIONS) {
+    return refuse('VERSION_LIMIT_EXCEEDED', 'retained secret versions exceed the per-vault ceiling');
+  }
+  if (state.snapshotBytes + addSnapshotBytes > VAULT_MAX_SNAPSHOT_BYTES) {
+    return refuse('SNAPSHOT_TOO_LARGE', 'complete encrypted state snapshot exceeds the 16 MiB ceiling');
+  }
+  return {
+    ok: true,
+    state: Object.freeze({
+      wallets: Object.freeze(addWallet === undefined ? [...state.wallets] : [...state.wallets, addWallet]),
+      retainedVersions: state.retainedVersions + addRetainedVersions,
+      snapshotBytes: state.snapshotBytes + addSnapshotBytes,
+    }),
+  };
+}
