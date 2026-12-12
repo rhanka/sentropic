@@ -135,35 +135,7 @@ export const holdDirectory = (stateDir: string, create: boolean): HeldDirectory 
   }
 };
 
-/**
- * Hold one ledger file open. Creation is exclusive and private, so a file
- * another writer created in the meantime is refused instead of adopted (MAJOR
- * 9); the pathname never supplies the object, the descriptor does.
- */
-export const holdFile = (directory: HeldDirectory, name: string, create: boolean): HeldFile | null => {
-  const path = anchoredName(directory, name);
-  let handle: number;
-  try {
-    handle = openSync(path, fileFlags);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ELOOP') {
-      throw new SessionArchiveLedgerError(`session archive ledger ${name} must not be a symlink: ${directory.stateDir}`);
-    }
-    if (code !== 'ENOENT') {
-      throw new SessionArchiveLedgerError(`cannot inspect session archive ledger ${name} at ${directory.stateDir}: ${String(error)}`);
-    }
-    if (!create) return null;
-    try {
-      handle = openSync(path, fileFlags | constants.O_CREAT | constants.O_EXCL, 0o600);
-    } catch (creation) {
-      // EEXIST: a concurrent writer created it after this ledger looked.
-      if ((creation as NodeJS.ErrnoException).code === 'EEXIST') {
-        throw new SessionArchiveLedgerError(`stale snapshot: the ledger at ${directory.stateDir} changed identity while opening`);
-      }
-      throw new SessionArchiveLedgerError(`cannot create session archive ledger ${name} at ${directory.stateDir}: ${String(creation)}`);
-    }
-  }
+const finishHeldFile = (directory: HeldDirectory, name: string, handle: number): HeldFile => {
   try {
     const info = fstatSync(handle, { bigint: true });
     if (!info.isFile()) throw new SessionArchiveLedgerError(`session archive ledger ${name} is not a regular file: ${directory.stateDir}`);
@@ -175,6 +147,51 @@ export const holdFile = (directory: HeldDirectory, name: string, create: boolean
 };
 
 /**
+ * Hold the ledger file that already exists, or report its absence. This is
+ * the only acquisition allowed to adopt an existing object; creation is a
+ * separate act below, so the two can never be confused by a race.
+ */
+export const holdExistingFile = (directory: HeldDirectory, name: string): HeldFile | null => {
+  const path = anchoredName(directory, name);
+  let handle: number;
+  try {
+    handle = openSync(path, fileFlags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP') {
+      throw new SessionArchiveLedgerError(`session archive ledger ${name} must not be a symlink: ${directory.stateDir}`);
+    }
+    throw new SessionArchiveLedgerError(`cannot inspect session archive ledger ${name} at ${directory.stateDir}: ${String(error)}`);
+  }
+  return finishHeldFile(directory, name, handle);
+};
+
+/**
+ * Create the ledger file exclusively and privately. The open attempts
+ * creation directly — never an ordinary open first — so a database another
+ * writer created after absence was verified fails with EEXIST and is refused
+ * as a stale snapshot instead of adopted (exclusive creation).
+ */
+export const createExclusiveFile = (directory: HeldDirectory, name: string): HeldFile => {
+  const path = anchoredName(directory, name);
+  let handle: number;
+  try {
+    handle = openSync(path, fileFlags | constants.O_CREAT | constants.O_EXCL, 0o600);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') {
+      throw new SessionArchiveLedgerError(`stale snapshot: the ledger at ${directory.stateDir} changed identity while opening`);
+    }
+    if (code === 'ELOOP') {
+      throw new SessionArchiveLedgerError(`session archive ledger ${name} must not be a symlink: ${directory.stateDir}`);
+    }
+    throw new SessionArchiveLedgerError(`cannot create session archive ledger ${name} at ${directory.stateDir}: ${String(error)}`);
+  }
+  return finishHeldFile(directory, name, handle);
+};
+
+/**
  * Hold the ledger directory, and its database when one exists. Creating the
  * database is a write decision the opener takes against an identity it has
  * already verified, never a side effect of holding.
@@ -183,7 +200,7 @@ export const holdLedgerHandles = (stateDir: string, create: boolean): LedgerHand
   const directory = holdDirectory(stateDir, create);
   if (directory === null) return null;
   try {
-    return { directory, database: holdFile(directory, SESSION_ARCHIVE_LEDGER_FILE, false) };
+    return { directory, database: holdExistingFile(directory, SESSION_ARCHIVE_LEDGER_FILE) };
   } catch (error) {
     closeSync(directory.handle);
     throw error;

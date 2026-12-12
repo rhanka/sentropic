@@ -989,6 +989,35 @@ describe('prepared-write boundary (R3-2)', () => {
     expect(listExistingArchives(stateDir)).toEqual([]);
   });
 
+  it('refuses a database created concurrently instead of adopting it (exclusive creation)', async () => {
+    const stateDir = await freshStateDir();
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    const hold = ledgerFiles.holdLedgerHandles;
+    const concurrent = vi.spyOn(ledgerFiles, 'holdLedgerHandles').mockImplementationOnce((dir, create) => {
+      const handles = hold(dir, create);
+      // Another writer creates the database after absence was verified and
+      // before this open creates it: adopting it would write into a foreign
+      // ledger chosen by the race winner, not by this preparation.
+      writeFileSync(dbPath, '');
+      return handles;
+    });
+    // The direct write boundary carries no expected binding: only exclusive
+    // creation stands between this open and the foreign file. Opening or
+    // applying must refuse it, and the foreign file must stay untouched.
+    let ledger: ReturnType<typeof openSessionArchiveLedger> | undefined;
+    try {
+      expect(() => {
+        ledger = openSessionArchiveLedger(stateDir);
+        ledger.applyArchives(prepared.batch, new Date().toISOString());
+      }).toThrow(/stale snapshot/iu);
+    } finally {
+      concurrent.mockRestore();
+      ledger?.close();
+    }
+    expect(statSync(dbPath).size).toBe(0);
+  });
+
   it('distinguishes ledger inspection errors from genuine absence', async () => {
     const root = await makeTemp('sa-l1-inspect-ledger-');
     expect(() => captureLedgerBinding(join(root, 'x'.repeat(300)))).toThrow(/cannot inspect.*ledger/iu);
