@@ -19,6 +19,7 @@ import {
   parseCanonicalReplayTimestampMs,
   replayExpiresAtMs,
 } from './freshness.js';
+import { replayStatement } from './postgres-statement.js';
 import {
   REPLAY_CLOCK_TABLE,
   REPLAY_LEDGER_DDL,
@@ -34,7 +35,10 @@ export interface PgReplayQueryResult {
   command?: string;
 }
 export interface PgReplayClient {
-  query(text: string, values?: readonly unknown[]): Promise<PgReplayQueryResult>;
+  query(
+    statement: string | { text: string; values: readonly unknown[]; queryMode: 'extended' },
+    values?: readonly unknown[],
+  ): Promise<PgReplayQueryResult>;
   release(error?: unknown): void;
 }
 export interface PgReplayPool {
@@ -71,23 +75,6 @@ const CLOCK_CONTINUITY_TOLERANCE_MS = 5_000;
 /** Bounded scheduling range: below 100ms is a busy loop, above a day is a typo. */
 const MIN_PURGE_INTERVAL_MS = 100;
 const MAX_PURGE_INTERVAL_MS = 86_400_000;
-/**
- * Statements that would hand transaction ownership back to the callback. The
- * guard's session may issue statements *inside* its transaction only, so a
- * caller-controlled COMMIT/ROLLBACK/BEGIN is refused at the boundary.
- */
-const TX_CONTROL_KEYWORDS = new Set(['BEGIN', 'START', 'COMMIT', 'ROLLBACK', 'ABORT', 'END', 'SAVEPOINT', 'RELEASE', 'PREPARE']);
-const assertCallerStatement = (sql: string): void => {
-  const withoutComments = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
-  for (const statement of withoutComments.split(';')) {
-    const [head] = statement.trim().split(/\s+/);
-    if (head && TX_CONTROL_KEYWORDS.has(head.toUpperCase())) {
-      throw new ReplayGuardConfigError(
-        `${head.toUpperCase()} is not permitted through the replay transaction session; the guard owns the transaction`,
-      );
-    }
-  }
-};
 class FreshnessRecheckError extends Error {
   constructor(
     readonly kind: 'expired' | 'invalid',
@@ -99,8 +86,8 @@ class FreshnessRecheckError extends Error {
 }
 
 interface TxMeta {
-  readonly token: object;
   active: boolean;
+  readonly inFlight: Set<Promise<unknown>>;
   readonly pending: ReplayDecision[];
   /**
    * Set when the transaction must not commit: a freshness revalidation failed
@@ -110,6 +97,18 @@ interface TxMeta {
    */
   rollbackOnly?: Error;
 }
+const trackOperation = <T>(meta: TxMeta, operation: Promise<T>): Promise<T> => {
+  const tracked = operation.finally(() => meta.inFlight.delete(tracked));
+  meta.inFlight.add(tracked);
+  return tracked;
+};
+
+const confirmRollback = async (client: PgReplayClient): Promise<void> => {
+  const result = await client.query('ROLLBACK');
+  if (result.command !== 'ROLLBACK') {
+    throw new ReplayGuardUnavailableError(`transaction rollback not confirmed (tag ${String(result.command)})`);
+  }
+};
 const parseDbNow = (value: unknown): number => {
   if (value instanceof Date) {
     const ms = value.getTime();
@@ -162,34 +161,28 @@ export const createPostgresReplayGuardCore = (
   const policyTable = `${quoteIdent(schema)}.${quoteIdent(REPLAY_POLICY_TABLE)}`;
   const policies = new Map<string, ResolvedReplayPolicy>();
   const decisions = new Map<string, number>();
-  const guardToken = {};
   const txMetas = new WeakMap<ReplaySqlSession, TxMeta>();
   /** Previous qualified observation of this guard, for continuity checking. */
   let lastObservation: ReplayGuardClockReading | undefined;
-  const clientSession = (client: PgReplayClient): ReplaySqlSession => {
-    const meta: TxMeta = { token: guardToken, active: true, pending: [] };
-    const assertUsable = (sql: string): void => {
+  const clientSession = (client: PgReplayClient): { session: ReplaySqlSession; meta: TxMeta } => {
+    const meta: TxMeta = { active: true, inFlight: new Set(), pending: [] };
+    const query = async (sql: string, values: readonly unknown[]): Promise<PgReplayQueryResult> => {
       if (!meta.active) throw new ReplayGuardUnavailableError('replay transaction was released');
       if (meta.rollbackOnly) throw meta.rollbackOnly;
-      assertCallerStatement(sql);
+      const text = replayStatement(sql);
+      return trackOperation(meta, client.query({ text, values, queryMode: 'extended' }));
     };
     const session: ReplaySqlSession = {
       async all(sql, params = []) {
-        assertUsable(sql);
-        return (await client.query(toPgPlaceholders(sql), params)).rows;
+        return (await query(sql, params)).rows;
       },
       async run(sql, params = []) {
-        assertUsable(sql);
-        const result = await client.query(toPgPlaceholders(sql), params);
+        const result = await query(sql, params);
         return { changes: result.rowCount ?? 0 };
       },
     };
     txMetas.set(session, meta);
-    return session;
-  };
-  const markRollbackOnly = (session: ReplaySqlSession, reason: Error): void => {
-    const meta = txMetas.get(session);
-    if (meta) meta.rollbackOnly ??= reason;
+    return { session, meta };
   };
   const record = (domain: string, outcome: ReplayDecision['outcome']): void => {
     const bucket = policies.has(domain) ? domain : 'unregistered';
