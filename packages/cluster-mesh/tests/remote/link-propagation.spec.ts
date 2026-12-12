@@ -67,7 +67,17 @@ const activateAppWith = (link: TrunkLinkOwner, image: ReturnType<typeof imageWit
   const transport = startTrunkSync(link);
   const capability = outboundCapFor(link);
   const head = image.records[0] as Record<string, unknown>;
-  for (const record of image.records) expect(link.dispatchOutbound(capability, withoutS(record)).ok).toBe(true);
+  // §3.3: one state page is in flight at a time, so the fixture drains the
+  // admitted queue in wire order after each candidate, as a delivering
+  // transport does before the next record is offered.
+  const send = (record: Record<string, unknown>): void => {
+    const sent = link.dispatchOutbound(capability, record);
+    if (!sent.ok) throw new Error(`expected dispatch: ${sent.code}`);
+    for (const queued of link.admittedOutbound()) {
+      expect(link.settleOutbound(transport, queued, true)).toBe(true);
+    }
+  };
+  for (const record of image.records) send(withoutS(record));
   expect(link.dispatchInbound(transport, {
     v: 1,
     t: 'state.applied',
@@ -77,7 +87,7 @@ const activateAppWith = (link: TrunkLinkOwner, image: ReturnType<typeof imageWit
     stateRevision: head.stateRevision,
     imageSha256: image.imageSha256,
   }).ok).toBe(true);
-  expect(link.dispatchOutbound(capability, withoutS(trunkTestActive(image))).ok).toBe(true);
+  send(withoutS(trunkTestActive(image)));
   expect(link.phase()).toBe('ACTIVE');
 };
 
@@ -161,7 +171,7 @@ describe('RM-C Lot E propagation handlers', () => {
     if (!accepted.ok) throw new Error(`expected admission: ${accepted.code}`);
     const ack = emittedOnly(accepted.emitted);
     expect(ack).toMatchObject({
-      t: 'prop.ack', ch: 0, s: 5, xferId: 'x-1', status: 'accepted', reason: '',
+      t: 'prop.ack', ch: 0, s: 6, xferId: 'x-1', status: 'accepted', reason: '',
     });
     expect(link.assertActive()).toEqual({ ok: true });
 
@@ -180,7 +190,7 @@ describe('RM-C Lot E propagation handlers', () => {
     const link = createTrunkTestLink({ attachment: SCOPE, authorizedNodes: ['node-1'], role: 'app' });
     activateAppWith(link, imageWith({
       grants: [grant],
-      revocations: [{ instanceId: 'inst-9', revokedAt: ISO, revokedBy: 'tenant-admin', stateRevision: 1 }],
+      revocations: [{ instanceId: 'inst-9', revokedAt: ISO, revokedBy: 'tenant-admin' }],
       firstS: 2,
     }));
     const result = dispatch(link, { ...pushRecord('x-1', { instanceId: 'inst-9' }), s: nextInbound(link) });
