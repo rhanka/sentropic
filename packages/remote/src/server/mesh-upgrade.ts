@@ -296,11 +296,27 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
             return rejectUpgrade(socket.socket, '400 Bad Request');
           }
           preAuth += 1;
-          return trunkServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
+          // The reservation is released on exactly one terminal outcome: the
+          // peer is upgraded, the handshake is aborted, the socket errors, or
+          // `handleUpgrade` throws. A reservation is never left behind.
+          let reserved = true;
+          const release = () => {
+            if (!reserved) return;
+            reserved = false;
             preAuth -= 1;
-            track(peer);
-            if (!options.trunk.dial(requestFromUpgrade(raw), trunkTransport(peer))) closeSocket(peer, 1000);
-          });
+          };
+          socket.socket.once('close', release);
+          socket.socket.once('error', release);
+          try {
+            return trunkServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
+              release();
+              track(peer);
+              if (!options.trunk.dial(requestFromUpgrade(raw), trunkTransport(peer))) closeSocket(peer, 1000);
+            });
+          } catch (error) {
+            release();
+            throw error;
+          }
         }
         return rejectUpgrade(socket.socket, '404 Not Found');
       },
