@@ -54,6 +54,14 @@ export interface VersionedBlobReader {
 /** Publishes once and verifies the exact destination version before release. */
 export interface VersionedBlobWriter {
   putVerifiedBlob(key: string, bytes: Uint8Array): Promise<VerifiedBlobRef>;
+  /**
+   * M4 wiring — publishes one already-staged version at a digest-addressed
+   * destination: the exact source version is copied server-side and the
+   * destination version is verified by streaming read-back before it is
+   * returned. Absent means the store cannot publish staged content, and
+   * staged publication input fails closed instead of falling back to bytes.
+   */
+  putVerifiedStagedBlob?(key: string, source: VerifiedBlobRef): Promise<VerifiedBlobRef>;
 }
 
 export interface BlobVersionStore extends VersionedBlobReader, VersionedBlobWriter {

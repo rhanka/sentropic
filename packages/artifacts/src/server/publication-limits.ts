@@ -64,10 +64,28 @@ export function validatePublicationFiles(files: PublicationFileInput[], limits: 
       file.mimeType.length > 256 || /[\u0000-\u001f\u007f]/.test(file.mimeType)) {
       throw new Error('invalid publication MIME type');
     }
-    if (!(file.bytes instanceof Uint8Array) || file.bytes.byteLength > limits.maxFileBytes) {
+    // Exactly one content source: inline bytes, or an already-staged verified
+    // reference whose declared length carries the same budgets (M4 wiring).
+    const hasBytes = file.bytes instanceof Uint8Array;
+    const hasStaged = file.staged !== undefined;
+    if (hasBytes === hasStaged) throw new Error('publication file needs exactly one content source');
+    let fileBytes: number;
+    if (hasStaged) {
+      const staged = file.staged!;
+      if (typeof staged.key !== 'string' || staged.key.length === 0 || staged.key.length > 1024 ||
+        typeof staged.versionId !== 'string' || staged.versionId.length === 0 || staged.versionId.length > 1024 ||
+        typeof staged.sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(staged.sha256) ||
+        !Number.isSafeInteger(staged.byteLength) || staged.byteLength < 0) {
+        throw new Error('invalid publication staged reference');
+      }
+      fileBytes = staged.byteLength;
+    } else {
+      fileBytes = file.bytes!.byteLength;
+    }
+    if (fileBytes > limits.maxFileBytes) {
       throw new Error('invalid publication file byte budget');
     }
-    total += file.bytes.byteLength;
+    total += fileBytes;
     if (total > limits.maxTotalBytes) throw new Error('invalid publication total byte budget');
   }
 }

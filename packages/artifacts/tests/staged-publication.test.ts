@@ -84,7 +84,8 @@ describe('staged publication files', () => {
     };
     const identity = createArtifactCommand(compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), 'artifacts_publish',
       { artifactId, idempotencyKey: 'key-1', files: [{ path: 'index.html', mimeType: 'text/html', bytes: [...bytes] }] },
-      { actorId: 'owner-1' } as never, createRadarKeyDerivation({ storageScopeId: 'scope-1', actorIds: ['owner-1'] })).identity;
+      { ownerId: 'owner-1', actorId: 'owner-1', storageScopeId: 'scope-1', artifactId },
+      createRadarKeyDerivation({ storageScopeId: 'scope-1', actorIds: ['owner-1'] })).identity;
     const outcome = await createGuardedPublicationService(deps).publishFinalized({
       ownerId: 'owner-1', actorId: 'owner-1', storageScopeId: 'scope-1', artifactId, profile: {},
       files: [{ path: 'index.html', mimeType: 'text/html', staged }],
