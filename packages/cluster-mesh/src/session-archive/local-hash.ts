@@ -6,10 +6,10 @@
 // resolution goes through /proc/self/fd, so this module requires Linux with
 // procfs mounted and refuses where it is unavailable (R5-2).
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
+import { closeSync, constants, fstatSync, lstatSync, openSync, read, realpathSync, statSync, type BigIntStats } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
+import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import type { StoredLocalObservation } from './ledger.js';
 
 export interface LocalHashOptions {
@@ -82,6 +82,7 @@ export interface ObservationConfinement {
 
 interface TokenContext extends ObservationConfinement {
   readonly preparation: object | null;
+  readonly ancestors?: readonly DirectoryIdentity[];
 }
 
 const TOKEN_CONTEXT = new WeakMap<object, TokenContext>();
@@ -124,7 +125,7 @@ const mintProvenance = (input: {
     observedAt: input.observedAt, missing: input.missing,
   });
   MINTED.add(token);
-  TOKEN_CONTEXT.set(token, Object.freeze({ root: context.root, forbid: Object.freeze([...context.forbid]), preparation: context.preparation }));
+  TOKEN_CONTEXT.set(token, Object.freeze({ ...context, forbid: Object.freeze([...context.forbid]) }));
   return token;
 };
 
@@ -186,11 +187,14 @@ export const assertObservationProvenance = (
 };
 
 /** A directory component kept open, and by identity, for the whole read. */
-interface HeldComponent {
+interface DirectoryIdentity {
   readonly path: string;
   readonly dev: bigint;
   readonly ino: bigint;
-  readonly handle: FileHandle;
+}
+
+interface HeldComponent extends DirectoryIdentity {
+  readonly handle: number;
 }
 
 const isInside = (root: string, candidate: string): boolean => {
@@ -200,6 +204,9 @@ const isInside = (root: string, candidate: string): boolean => {
 
 const refuse = (message: string): never => { throw new SessionArchiveManifestError(message); };
 
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
+const dirFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+
 const declaredNameProblem = (path: string): string | null => {
   if (!isAbsolute(path)) return `local archive path must be absolute: ${path}`;
   if (basename(path).startsWith('.')) return `local archive path must not be a dotfile: ${path}`;
@@ -207,14 +214,16 @@ const declaredNameProblem = (path: string): string | null => {
   return null;
 };
 
-const closeHandles = async (handles: readonly FileHandle[]): Promise<void> => {
-  for (const handle of handles) await handle.close().catch(() => undefined);
+const closeHandles = (handles: readonly number[]): void => {
+  for (const handle of handles) {
+    try { closeSync(handle); } catch { /* release the remaining handles */ }
+  }
 };
 
 /** Give back every descriptor a confinement owns, leaf included. */
-const closeConfined = async (confined: ConfinedPath): Promise<void> => {
-  if (confined.leaf !== null) await confined.leaf.close().catch(() => undefined);
-  await closeHandles(confined.ancestors.map((component) => component.handle));
+const closeConfined = (confined: ConfinedPath): void => {
+  const directoryHandles = confined.ancestors.map((component) => component.handle);
+  closeHandles(confined.leaf === null ? directoryHandles : [confined.leaf, ...directoryHandles]);
 };
 
 /**
@@ -224,11 +233,11 @@ const closeConfined = async (confined: ConfinedPath): Promise<void> => {
  * that once led to it, so a swapped ancestor cannot redirect the read (MAJOR
  * 12).
  */
-const pinnedChild = (parent: FileHandle, name: string, fdDir: string): string => `${fdDir}/${parent.fd}/${name}`;
+const pinnedChild = (parent: number, name: string, fdDir: string): string => `${fdDir}/${parent}/${name}`;
 
 /** Pin one directory and record the inode the descriptor keeps open. */
-const pin = async (handle: FileHandle, path: string): Promise<HeldComponent> => {
-  const info = await handle.stat({ bigint: true });
+const pin = (handle: number, path: string): HeldComponent => {
+  const info = fstatSync(handle, { bigint: true });
   return { path, dev: info.dev, ino: info.ino, handle };
 };
 
@@ -238,17 +247,16 @@ const pin = async (handle: FileHandle, path: string): Promise<HeldComponent> => 
  * it. A substituted component refuses the observation; one that genuinely
  * vanished reports missing evidence instead (MAJOR 11, MAJOR 12).
  */
-const verifyAncestors = async (held: readonly HeldComponent[]): Promise<boolean> => {
-  for (const component of held) {
+const verifyAncestors = (held: readonly HeldComponent[], fdDir: string): boolean => {
+  for (const [index, component] of held.entries()) {
     const changed = (): never => refuse(`local archive directory changed while hashing: ${component.path}`);
-    const pinned = await component.handle.stat({ bigint: true }).catch(changed);
-    const current = await lstat(component.path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-      return changed();
-    });
-    if (current === null) return false;
-    if (current.isSymbolicLink() || pinned.dev !== component.dev || pinned.ino !== component.ino
-      || current.dev !== component.dev || current.ino !== component.ino) {
+    const parent = held[index - 1];
+    const name = parent === undefined ? sep : pinnedChild(parent.handle, basename(component.path), fdDir);
+    try {
+      const current = lstatSync(name, { bigint: true });
+      if (!current.isDirectory() || current.dev !== component.dev || current.ino !== component.ino) changed();
+    } catch (error) {
+      if (isMissing(error)) return false;
       changed();
     }
   }
@@ -259,49 +267,50 @@ interface ConfinedPath {
   /** The pinned chain, root first and the declared parent last. */
   readonly ancestors: HeldComponent[];
   /** The opened final component, or null when the file is not there. */
-  readonly leaf: FileHandle | null;
+  readonly leaf: number | null;
   /** The resolved retained root this confinement was acquired under. */
   readonly root: string;
   /** The resolved forbidden directories this confinement was acquired under. */
   readonly forbid: readonly string[];
 }
 
-/**
- * Acquire the retained root through descriptor-relative traversal from the
- * filesystem root, which is the only anchor a caller cannot substitute. Opening
- * the resolved root by pathname with `O_NOFOLLOW` protects its final component
- * only: an intermediate ancestor could be replaced by a symlink between
- * resolution and opening, and the substituted directory would be accepted
- * because the original identity was never captured (MAJOR 12).
- */
-const openRootChain = async (
-  root: string,
-  options: LocalHashOptions,
-  fdDir: string,
-  owned: FileHandle[],
-  ancestors: HeldComponent[],
-): Promise<FileHandle> => {
-  const anchor = await open(sep, constants.O_RDONLY | constants.O_DIRECTORY)
-    .catch(() => refuse('retained archive root cannot be anchored at the filesystem root'));
-  owned.push(anchor);
-  ancestors.push(await pin(anchor, sep));
-  let parent = anchor;
-  let current: string = sep;
-  for (const component of root.split(sep).filter((name) => name !== '')) {
-    current = join(current, component);
-    const handle = await open(pinnedChild(parent, component, fdDir), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return refuse(`retained archive root does not exist: ${options.root}`);
-        // `realpath` resolved the root already, so a symlink met here was
-        // substituted after resolution: it is never followed.
-        return refuse(`retained archive root must not traverse a symlinked directory: ${current}`);
-      });
-    owned.push(handle);
-    ancestors.push(await pin(handle, current));
-    options.afterPin?.(current);
-    parent = handle;
+const canonicalPath = (path: string, missing: () => string): string => {
+  try { return realpathSync(path); } catch (error) {
+    if (isMissing(error)) return missing();
+    return refuse(`local archive path cannot be inspected: ${path}`);
   }
-  return parent;
+};
+
+const openDirectory = (name: string, path: string): number | null => {
+  try { return openSync(name, dirFlags); } catch {
+    // O_DIRECTORY | O_NOFOLLOW reports ENOTDIR for a symlink. Inspect its
+    // pinned name to separate it from a missing component.
+    let info;
+    try { info = lstatSync(name); } catch (error) {
+      if (isMissing(error)) return null;
+      return refuse(`local archive directory cannot be inspected: ${path}`);
+    }
+    if (info.isSymbolicLink()) return refuse(`local archive path must not traverse a symlinked directory: ${path}`);
+    if (!info.isDirectory()) return refuse(`local archive path component is not a directory: ${path}`);
+    return refuse(`local archive directory cannot be inspected: ${path}`);
+  }
+};
+
+const openLeaf = (name: string, path: string): number | null => {
+  try { return openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+    if (isMissing(error)) return null;
+    if ((error as NodeJS.ErrnoException).code === 'ELOOP') return refuse(`local archive must not be a symlink: ${path}`);
+    return refuse(`local archive cannot be opened: ${path}`);
+  }
+};
+
+const assertDescriptorTraversal = (anchor: HeldComponent, fdDir: string): void => {
+  const unsupported = (): never => refuse(`descriptor-relative traversal requires procfs at ${fdDir}: unsupported filesystem environment`);
+  try {
+    const resolved = statSync(pinnedChild(anchor.handle, '.', fdDir), { bigint: true });
+    if (resolved.dev === anchor.dev && resolved.ino === anchor.ino && resolved.isDirectory()) return;
+  } catch { /* report an unsupported descriptor directory below */ }
+  unsupported();
 };
 
 /**
@@ -312,33 +321,25 @@ const openRootChain = async (
  * 12). Descriptors move to the caller only on success: a refusal closes
  * everything it opened (R4-3).
  */
-const confine = async (path: string, options: LocalHashOptions): Promise<ConfinedPath> => {
+const confine = (path: string, options: LocalHashOptions, canonical = false): ConfinedPath => {
   const nameProblem = declaredNameProblem(path);
   if (nameProblem !== null) refuse(nameProblem);
   const fdDir = options.fdDir ?? '/proc/self/fd';
-  // Descriptor-relative traversal is the confinement mechanism itself: when
-  // procfs is unavailable its lookups fail as ENOENT and existing archives
-  // would read as missing evidence. Fail closed on the environment instead
-  // (R5-2).
-  const fdInfo = await lstat(fdDir).catch(() => null);
-  if (fdInfo === null || !fdInfo.isDirectory()) {
-    refuse(`descriptor-relative traversal requires procfs at ${fdDir}: unsupported filesystem environment`);
-  }
-  const root = await realpath(options.root).catch(() => refuse(`retained archive root does not exist: ${options.root}`));
-  const declaredParent = dirname(path);
+  const root = canonical ? options.root : canonicalPath(options.root, () => refuse(`retained archive root does not exist: ${options.root}`));
+  const declaredParent = resolve(dirname(path));
   // Containment and the state-directory refusal are checked lexically first, so
   // a parent that has disappeared can never become a way around the root.
   if (!isInside(root, declaredParent)) refuse(`local archive path is outside the retained archive root ${root}: ${path}`);
   const resolvedForbid: string[] = [];
   for (const forbidden of options.forbid ?? []) {
-    const resolved = await realpath(forbidden).catch(() => resolve(forbidden));
+    const resolved = canonical ? forbidden : canonicalPath(forbidden, () => resolve(forbidden));
     resolvedForbid.push(resolved);
     if (declaredParent === resolved || isInside(resolved, declaredParent)) {
       refuse(`local archive path is inside the session archive state directory: ${path}`);
     }
   }
   const ancestors: HeldComponent[] = [];
-  const owned: FileHandle[] = [];
+  const owned: number[] = [];
   let transferred = false;
   try {
     const rootHandle = await openRootChain(root, options, fdDir, owned, ancestors);
