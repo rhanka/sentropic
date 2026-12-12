@@ -1,10 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
 import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
+import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
 import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
+import { maxFileBytes, maxReleaseBytes } from '../../core/src/ports/profile.ts';
+import { STAGED_MARKER } from '../adapters/json-token-walker.ts';
+import { ingestJsonStream, type ContentFieldSpec } from '../adapters/mcp-json-stream.ts';
 import { userKeyFor } from '../adapters/s3.ts';
-import type { SiteActor } from '../ports.ts';
+import type { StagedPublication } from '../adapters/staged-publication.ts';
+import type { StagedContent } from '../adapters/staging.ts';
+import type { SiteActor, StagedReleaseFile } from '../ports.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
+import type { StagedPublishInput } from './artifacts.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
@@ -22,12 +30,15 @@ export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | '
   storageScopeId: string;
   actor(request: Request): Promise<Actor | null>;
   invoke(tool: ArtifactsToolName, args: unknown, actor: Actor): ReturnType<ArtifactApp['execute']>;
+  /** M4 wiring — staged publication for the streaming seam; absent = no seam. */
+  publishStaged?(input: StagedPublishInput, actor: Actor): ReturnType<ArtifactApp['execute']>;
 };
 
 const error = (status: number, code: string) => Response.json({ code }, { status });
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
 
-export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false, mcpAuth: McpAuth | null = null) {
+export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
+  mcpAuth: McpAuth | null = null, staged?: { publication: StagedPublication }) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -38,6 +49,147 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
     } }] as const;
   }));
+
+  // M4 wiring — streaming publication seam (design r2 §4.6). Publication
+  // tools/call and HTTP publish routes are walked as they arrive: inline
+  // file contents stage incrementally and reach the host as staged
+  // references; the pre-parsed body reader never runs for them. Requests the
+  // seam cannot serve purely inline (assets, edits, keep-unmodified) fall
+  // back to the existing invocation with contents restored from staging, so
+  // every existing contract keeps its exact outcome shape.
+  const PUBLISH_TOOLS = new Set(['artifacts_publish', 'artifacts_publish_bundle', 'artifacts_publish_bundle_v2']);
+  const CONTENT_FIELDS: readonly ContentFieldSpec[] = [
+    { name: 'text', encoding: 'utf8' }, { name: 'bytes', encoding: 'byteArray' },
+  ];
+  const SEAM_BODY_LIMIT = 4 * maxReleaseBytes + 1024 * 1024;
+  const seamActive = staged !== undefined && host.publishStaged !== undefined;
+  type SeamOutcome = { kind: 'published'; result: Awaited<ReturnType<ArtifactApp['execute']>> }
+    | { kind: 'failure'; cause: unknown } | { kind: 'fallback' };
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const isJsonFailure = (failure: unknown): boolean => failure instanceof Error &&
+    (/^JSON request/.test(failure.message) || /^duplicate field/.test(failure.message) ||
+      /^JSON number/.test(failure.message));
+  /** Index of a walker-minted staged marker; caller JSON can never forge one. */
+  const stagedIndexOf = (value: unknown): number | undefined =>
+    isRecord(value) && (value as Record<symbol, unknown>)[STAGED_MARKER] === true &&
+      typeof value.$staged === 'number' ? value.$staged : undefined;
+
+  async function ingestStaged(bytes: AsyncIterable<Uint8Array>) {
+    const publication = staged!.publication;
+    const attemptId = randomUUID();
+    const done: StagedContent[] = [];
+    let total = 0;
+    const counted = async function* () {
+      for await (const chunk of bytes) {
+        total += chunk.byteLength;
+        if (total > SEAM_BODY_LIMIT) throw new Error('publication body exceeds its size bound');
+        yield chunk;
+      }
+    };
+    try {
+      const result = await ingestJsonStream<StagedContent>({ bytes: counted(), contentFields: CONTENT_FIELDS,
+        placeholders: true,
+        limits: { maxDepth: 32, maxKeyChars: 1024, maxMetadataChars: SEAM_BODY_LIMIT,
+          maxContentBytes: maxReleaseBytes },
+        sink: async (field, chunks) => {
+          const content = await publication.stageField({ field, bytes: chunks, attemptId, index: done.length });
+          done.push(content);
+          return content;
+        } });
+      return { document: result.document, staged: result.staged };
+    } catch (failure) {
+      await publication.discard(done);
+      throw failure;
+    }
+  }
+
+  function seamFailure(tool: ArtifactsToolName, cause: unknown) {
+    return projectArtifactHttpOutcome({ ok: false, failure: classifyArtifactFailure(cause,
+      { invocationId: randomUUID(), operation: tool.slice('artifacts_'.length), phase: 'entry',
+        commitState: 'not_committed' }) }, true);
+  }
+
+  /** Binds each inline file entry to its staged reference, or `undefined`. */
+  function stagedFilesFromArgs(args: Record<string, unknown>, stagedList: readonly StagedContent[])
+    : StagedReleaseFile[] | undefined {
+    if (!Array.isArray(args.files)) return undefined;
+    const files: StagedReleaseFile[] = [];
+    const used = new Set<number>();
+    for (const entry of args.files) {
+      if (!isRecord(entry)) return undefined;
+      const marks = (['text', 'bytes'] as const).flatMap((key) => {
+        const index = stagedIndexOf(entry[key]);
+        return index === undefined ? [] : [index];
+      });
+      if (marks.length !== 1 || used.has(marks[0])) return undefined;
+      used.add(marks[0]);
+      const content = stagedList[marks[0]];
+      if (content === undefined || typeof entry.path !== 'string' || typeof entry.mimeType !== 'string') {
+        return undefined;
+      }
+      files.push({ path: entry.path, mime: entry.mimeType, size: content.byteLength, staged: content });
+    }
+    return files;
+  }
+
+  /** Restores inline contents from staging for the resolution fallback. */
+  async function restoreArgs(args: Record<string, unknown>, stagedList: readonly StagedContent[]) {
+    const publication = staged!.publication;
+    const files: unknown[] = [];
+    for (const entry of Array.isArray(args.files) ? args.files : []) {
+      if (!isRecord(entry)) { files.push(entry); continue; }
+      const copy: Record<string, unknown> = { ...entry };
+      for (const key of ['text', 'bytes'] as const) {
+        const index = stagedIndexOf(entry[key]);
+        if (index === undefined) continue;
+        const bytes = await publication.readStaged(stagedList[index]);
+        copy[key] = key === 'text' ? new TextDecoder().decode(bytes) : Array.from(bytes);
+      }
+      files.push(copy);
+    }
+    return { ...args, files };
+  }
+
+  /**
+   * Serves one pure-inline publication from staged references. Ordinary
+   * arguments go through the compiled profile validation (with an empty
+   * stand-in text per file, whose decoded-size budget staging already
+   * enforced); anything the seam cannot serve exactly falls back.
+   */
+  async function seamPublish(tool: ArtifactsToolName, args: Record<string, unknown>,
+    stagedList: readonly StagedContent[], actor: Actor): Promise<SeamOutcome> {
+    if (args.edits !== undefined || (Array.isArray(args.assets) && args.assets.length > 0) ||
+      args.keepUnmodifiedPaths === true) return { kind: 'fallback' };
+    const files = stagedFilesFromArgs(args, stagedList);
+    if (files === undefined) return { kind: 'fallback' };
+    try {
+      host.profile.validate(tool, { ...args, files: files.map((file) => ({ path: file.path, mimeType: file.mime, text: '' })) },
+        typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined);
+    } catch {
+      return { kind: 'fallback' };
+    }
+    if (tool === 'artifacts_publish') {
+      try {
+        for (const file of files) await staged!.publication.validateStagedMime(file);
+      } catch (cause) {
+        return { kind: 'failure', cause };
+      }
+    }
+    const metadata: StagedPublishInput['metadata'] = {};
+    if (typeof args.title === 'string') metadata.title = args.title;
+    if (typeof args.description === 'string') metadata.description = args.description;
+    if (typeof args.icon === 'string' || args.icon === null) metadata.icon = args.icon;
+    const result = await host.publishStaged!({
+      tool: tool as StagedPublishInput['tool'], artifactId: args.artifactId as string,
+      idempotencyKey: args.idempotencyKey as string,
+      expectedCurrentReleaseId: (args.expectedCurrentReleaseId as string | null | undefined) ?? null,
+      ...(isRecord(args.profile) ? { profile: args.profile } : {}),
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+      files,
+    }, actor);
+    return { kind: 'published', result };
+  }
 
   async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>) {
     const message = await read();
@@ -162,7 +314,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
   }
 
-  return async (request: Request, read: () => Promise<Record<string, unknown>>): Promise<Response | undefined> => {
+  return async (request: Request, read: () => Promise<Record<string, unknown>>,
+    stream?: () => AsyncIterable<Uint8Array>): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const path = url.pathname;
     const uploadMatch = uploadPath.exec(path);
@@ -231,6 +384,37 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (!actor.scopes.includes(scopeFor(name))) return error(403, 'forbidden');
     if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
     if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
+    if (stream !== undefined && seamActive && method === 'POST' && PUBLISH_TOOLS.has(name)) {
+      let walked: Awaited<ReturnType<typeof ingestStaged>>;
+      try {
+        walked = await ingestStaged(stream());
+      } catch (failure) {
+        if (isJsonFailure(failure)) return error(400, 'invalid_json');
+        const projected = seamFailure(name, failure);
+        return Response.json(projected.body, { status: projected.status });
+      }
+      const { workspaceRef, ...args } = isRecord(walked.document) ? walked.document : {};
+      if (workspaceRef !== undefined && workspaceRef !== 'personal') {
+        await staged!.publication.discard(walked.staged);
+        return error(403, 'forbidden');
+      }
+      try {
+        const outcome = await seamPublish(name, args, walked.staged, actor);
+        if (outcome.kind === 'published') {
+          const projected = projectArtifactHttpOutcome(outcome.result, true);
+          return Response.json(projected.body, { status: projected.status });
+        }
+        if (outcome.kind === 'failure') {
+          const projected = seamFailure(name, outcome.cause);
+          return Response.json(projected.body, { status: projected.status });
+        }
+        const restored = await restoreArgs(args, walked.staged);
+        const result = projectArtifactHttpOutcome(await host.invoke(name, restored, actor), true);
+        return Response.json(result.body, { status: result.status });
+      } finally {
+        await staged!.publication.discard(walked.staged);
+      }
+    }
     const { workspaceRef, ...args } = method === 'GET' ? Object.fromEntries(url.searchParams) : await read();
     if (workspaceRef !== undefined && workspaceRef !== 'personal') return error(403, 'forbidden');
     const result = projectArtifactHttpOutcome(await host.invoke(name, args, actor), true);
