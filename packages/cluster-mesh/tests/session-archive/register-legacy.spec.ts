@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
-import { archiveRowSnapshot, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from '../../src/session-archive/archive-writes.js';
+import { archiveRowSnapshot, beginArchivePreparation, issueArchiveBatch, type ArchiveBatch, type ArchivePreparation, type ArchiveWrite } from '../../src/session-archive/archive-writes.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
-import { absentLocalEvidence, assertConfinedLocalPath, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
+import { absentLocalEvidence, assertConfinedLocalPath, confinementContext, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
@@ -119,8 +119,12 @@ const upsertOf = (manifest: LegacyAdoptionManifest, entryOverride: LegacyAdoptio
   };
 };
 /** Issue writes for one validated manifest, the way preparation does. */
-const issue = (manifest: LegacyAdoptionManifest, stateDir: string, writes: readonly ArchiveWrite[]): ArchiveBatch =>
-  issueArchiveBatch({ manifest, stateDir, writes });
+const issue = (
+  manifest: LegacyAdoptionManifest,
+  stateDir: string,
+  writes: readonly ArchiveWrite[],
+  preparation: ArchivePreparation = beginArchivePreparation({ confinement: { root: '', forbid: [] } }),
+): ArchiveBatch => issueArchiveBatch({ manifest, stateDir, writes, preparation });
 /** Write through the ledger as a concurrent process already did, then close. */
 const concurrentWrite = (stateDir: string, manifest: LegacyAdoptionManifest, upsert: ArchiveUpsert): void => {
   const ledger = openSessionArchiveLedger(stateDir);
@@ -821,7 +825,8 @@ describe('prepared-write boundary (R3-2)', () => {
     // Only hashing mints evidence, so the contradicting observation is a real
     // one: the file hashes to its own digest, the receipt claims b…, and the
     // write records no discrepancy (R3-2).
-    const hashed = await observeLocalFile(path, new Date().toISOString(), { root });
+    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []) });
+    const hashed = await observeLocalFile(path, new Date().toISOString(), { root, preparation });
     const localObserved = hashed.observation;
     expect(localObserved).not.toBeNull();
     const manifest = manifestOf([entry(KEYS[0]!)]);
@@ -842,7 +847,7 @@ describe('prepared-write boundary (R3-2)', () => {
         observed: [],
         observation: hashed.provenance,
       };
-      expect(() => ledger.applyArchives(issue(manifestOf([declared]), stateDir, [write]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(manifestOf([declared]), stateDir, [write], preparation), new Date().toISOString()))
         .toThrow(/discrepancies/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
@@ -996,6 +1001,7 @@ describe('prepared-write boundary (R3-2)', () => {
 });
 
 describe('defensive copying (R5-1, N5)', () => {
+  const preparation = (): ArchivePreparation => beginArchivePreparation({ confinement: { root: '', forbid: [] } });
   const genuine = async (): Promise<{ stateDir: string; manifest: LegacyAdoptionManifest; write: ArchiveWrite }> => {
     const stateDir = await freshStateDir();
     const manifest = manifestOf([entry(KEYS[0]!)]);
@@ -1014,7 +1020,7 @@ describe('defensive copying (R5-1, N5)', () => {
     });
     Object.defineProperty(metadata, OBSERVATION_PROVENANCE, { value: 'hashed' });
     const marked = { ...write.upsert, metadata } as unknown as ArchiveUpsert;
-    expect(() => issueArchiveBatch({ manifest, stateDir, writes: [{ ...write, upsert: marked }] }))
+    expect(() => issueArchiveBatch({ manifest, stateDir, writes: [{ ...write, upsert: marked }], preparation: preparation() }))
       .toThrow(/accessor/iu);
   });
 
@@ -1023,7 +1029,7 @@ describe('defensive copying (R5-1, N5)', () => {
     const metadata = { ...write.upsert.metadata } as Record<string, unknown>;
     Object.defineProperty(metadata, OBSERVATION_PROVENANCE, { value: 'hashed' });
     const batch = issueArchiveBatch({
-      manifest, stateDir,
+      manifest, stateDir, preparation: preparation(),
       writes: [{ ...write, upsert: { ...write.upsert, metadata } as unknown as ArchiveUpsert }],
     });
     metadata.missingFields = ['injected'];
@@ -1039,7 +1045,7 @@ describe('defensive copying (R5-1, N5)', () => {
     // parsing produces exactly that shape): the copy keeps it prototype-free.
     const dictionary = Object.assign(Object.create(null) as Record<string, unknown>, write.upsert.metadata, poisoned);
     const batch = issueArchiveBatch({
-      manifest, stateDir,
+      manifest, stateDir, preparation: preparation(),
       writes: [{ ...write, upsert: { ...write.upsert, metadata: dictionary } as unknown as ArchiveUpsert }],
     });
     // An own `__proto__` key stays data: assigning it on `{}` replaces the
