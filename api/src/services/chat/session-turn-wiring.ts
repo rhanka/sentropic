@@ -13,6 +13,7 @@ import { clusterMeshAdapter } from '../cluster-mesh-adapter';
 import { createDrizzleBindingStore, sessionWorkspaceService } from '../cluster-mesh/session-workspace';
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { pgTextArray } from '../llm-metering/budget-admission';
+import { getWorkspaceRole } from '../workspace-access';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier } from './session-turn-authorizer';
 
 /** Default turn allowance in micro-USD; a deployment overrides it with `SESSION_TURN_BUDGET_MICROS`. */
@@ -47,6 +48,14 @@ const membershipOf = async (principalId: string, workspaceId: string): Promise<{
   const membership = await findCmMembership(principalId, workspace.tenantId);
   return membership?.status === 'approved' ? { tenantId: workspace.tenantId } : null;
 };
+
+/**
+ * The workspace access policy, not tenant membership alone: `requireWorkspaceAccess` expressed as a
+ * decision. One implementation answers the authorizer and both pilot endpoints, so the five turn
+ * operations cannot disagree about who may act on a workspace.
+ */
+const workspaceAccessOf = async (principalId: string, workspaceId: string): Promise<boolean> =>
+  (await getWorkspaceRole(principalId, workspaceId)) !== null;
 
 /** The caller's own attached workspace sessions, most recently active first, with any running turn. */
 const listWorkspaceSessions = async (input: {
@@ -108,6 +117,7 @@ export const sessionTurnPortsFor = (
     binding: sessionId => store.findBySession(sessionId),
     generation,
     membership: membershipOf,
+    workspaceAccess: workspaceAccessOf,
   });
   // The pilot endpoints provision authority; provisioning needs no execution port to answer.
   const pilot = createSessionTurnPilotRoutes({
@@ -123,6 +133,7 @@ export const sessionTurnPortsFor = (
     membership: membershipOf,
     renew: (current, next) => store.compareAndSet(current, next),
     verify: request => tokens.verify(request),
+    workspaceAccess: workspaceAccessOf,
   });
   return { authorize, lease: pilot.lease, sessions: pilot.sessions };
 };

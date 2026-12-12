@@ -32,6 +32,8 @@ export interface SessionTurnPilotDeps {
   verify(request: Request): Promise<SessionTurnPilotPrincipal | null>;
   /** Tenant the principal shares with the workspace, or `null` when the principal is not a member. */
   membership(principalId: string, workspaceId: string): Promise<{ tenantId: string } | null>;
+  /** The workspace access policy (a role on this workspace), never tenant membership alone. */
+  workspaceAccess(principalId: string, workspaceId: string): Promise<boolean>;
   binding(sessionId: string): Promise<SessionWorkspaceBinding | null>;
   /** Create or re-attach the binding on the workspace (validates the workspace and its rights). */
   attach(input: {
@@ -98,6 +100,9 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     }
     const membership = await deps.membership(id(principal.principalId), workspaceId);
     if (!membership) return c.json({ error: 'session_turn_authority_refused' }, 403);
+    if (!await deps.workspaceAccess(id(principal.principalId), workspaceId)) {
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
 
     // A lease is only meaningful on the generation this host serves: the client re-leases after a
     // cutover instead of resuming a turn the new generation cannot claim.
@@ -172,6 +177,9 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     }
     const membership = await deps.membership(id(principal.principalId), workspaceId);
     if (!membership) return c.json({ error: 'session_turn_authority_refused' }, 403);
+    if (!await deps.workspaceAccess(id(principal.principalId), workspaceId)) {
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
 
     const listed = await deps.list({
       limit,
