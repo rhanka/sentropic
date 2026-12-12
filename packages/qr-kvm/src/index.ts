@@ -39,3 +39,20 @@ export {
   sealManifest,
 } from './frames.js';
 export type { DropletFrame, Manifest } from './frames.js';
+export { Xoshiro128, mixSeed } from './prng.js';
+export {
+  SOLITON_C,
+  SOLITON_DELTA,
+  cumulativeWeights,
+  robustSolitonDistribution,
+  sampleDegree,
+} from './soliton.js';
+export {
+  DEFAULT_EXPANSION,
+  DEFAULT_LT_SEED,
+  buildDroplets,
+  dropletDegree,
+  dropletIndices,
+  xorInto,
+} from './droplets.js';
+export type { BuildDropletsInput, BuiltDroplets, Droplet } from './droplets.js';

@@ -73,29 +73,29 @@ Scaffold the private `@sentropic/qr-kvm` workspace package and ship its dependen
   - [x] Confirm scope and guardrails, declare `BR1188-EX1`.
   - [x] Record the missing generic per-package lane in `## Feedback Loop`.
 
-- [ ] **Lot 1 - Package scaffold, key derivation, authenticated frame codec, Base45**
+- [x] **Lot 1 - Package scaffold, key derivation, authenticated frame codec, Base45**
   - [x] Scaffold `packages/qr-kvm`: `package.json` (private), `tsconfig.json`, `tsconfig.test.json`, `LICENSE`, `README.md`.
   - [x] Regenerate `package-lock.json` for the new workspace member (`make lock-root`, `BR1188-EX1`).
-  - [ ] RED test `tests/frames.spec.ts`: tampered AAD, tampered ciphertext and wrong key all fail; 10 000 frames never repeat a nonce.
-  - [ ] RED test `tests/base45.spec.ts`: RFC 9285 round-trip, invalid input rejection, independent BigInt reference cross-check.
-  - [ ] Implement `src/base45.ts` (Base45 framing).
-  - [ ] Implement `src/keys.ts` (`hkdf` pre-shared key, `scrypt` passphrase, transfer secrets).
-  - [ ] Implement `src/frames.ts` (58-byte manifest header, 14-byte droplet header, AES-256-GCM seal/open, nonce derivation).
-  - [ ] Implement `src/index.ts` public surface.
-  - [ ] Lot gate:
-    - [ ] Typecheck `packages/qr-kvm` (`src` and `tests`)
-    - [ ] Tests `packages/qr-kvm` (`tests/**`)
-    - [ ] `make check-no-python ENV=test-qr-kvm`
+  - [x] RED test `tests/frames.spec.ts`: tampered AAD, tampered ciphertext and wrong key all fail; 10 000 frames never repeat a nonce.
+  - [x] RED test `tests/base45.spec.ts`: RFC 9285 round-trip, invalid input rejection, independent BigInt reference cross-check.
+  - [x] Implement `src/base45.ts` (Base45 framing).
+  - [x] Implement `src/keys.ts` (`hkdf` pre-shared key, `scrypt` passphrase, transfer secrets).
+  - [x] Implement `src/frames.ts` (58-byte manifest header, 14-byte droplet header, AES-256-GCM seal/open, nonce derivation).
+  - [x] Implement `src/index.ts` public surface.
+  - [x] Lot gate:
+    - [x] Typecheck `packages/qr-kvm` (`src` and `tests`)
+    - [x] Tests `packages/qr-kvm` (`tests/**`)
+    - [x] `make check-no-python ENV=test-qr-kvm`
 
-- [ ] **Lot 2 - Deterministic PRNG, robust soliton sampler, systematic LT droplets**
-  - [ ] RED test `tests/droplets.spec.ts`: 50 KB buffer yields the deterministic systematic `1..K` prefix and the expected degrees.
-  - [ ] Implement `src/prng.ts` (`xoshiro128**` + `splitmix32` seeding).
-  - [ ] Implement `src/soliton.ts` (robust soliton, `c = 0.1`, `delta = 0.05`, cumulative sampler).
-  - [ ] Implement `src/droplets.ts` (systematic pass, repair pass, neighbor derivation from `ltSeed`, XOR helpers).
-  - [ ] Lot gate:
-    - [ ] Typecheck `packages/qr-kvm` (`src` and `tests`)
-    - [ ] Tests `packages/qr-kvm` (`tests/**`)
-    - [ ] `make check-no-python ENV=test-qr-kvm`
+- [x] **Lot 2 - Deterministic PRNG, robust soliton sampler, systematic LT droplets**
+  - [x] RED test `tests/droplets.spec.ts`: 50 KB buffer yields the deterministic systematic `1..K` prefix and the expected degrees.
+  - [x] Implement `src/prng.ts` (`xoshiro128**` + `splitmix32` seeding).
+  - [x] Implement `src/soliton.ts` (robust soliton, `c = 0.1`, `delta = 0.05`, cumulative sampler).
+  - [x] Implement `src/droplets.ts` (systematic pass, repair pass, neighbor derivation from `ltSeed`, XOR helpers).
+  - [x] Lot gate:
+    - [x] Typecheck `packages/qr-kvm` (`src` and `tests`)
+    - [x] Tests `packages/qr-kvm` (`tests/**`)
+    - [x] `make check-no-python ENV=test-qr-kvm`
 
 - [ ] **Lot 3 - LT decoder (peeling + GF(2) elimination), plaintext padding, SHA-256 check**
   - [ ] RED test `tests/decoder.spec.ts`: 30% random drop, shuffled and duplicated frames, 256 KB buffer recovered with the exact SHA-256.
