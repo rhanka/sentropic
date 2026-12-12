@@ -19,26 +19,55 @@ export type FakeS3Request = {
 };
 
 export class FakeS3Store implements SiteObjectStorePort {
+  /** The current (latest) object per key, which an unversioned read answers. */
   readonly objects = new Map<string, StoredObject>();
+  /** Every immutable version the bucket stamped, per key. */
+  readonly versions = new Map<string, Map<string, StoredObject>>();
   readonly ops: Array<{ op: 'get' | 'head' | 'put' | 'delete' | 'list'; key: string }> = [];
   /** Exact-key PUT failures remaining (interrupted publishes, index retries). */
   readonly putFailures = new Map<string, number>();
   failAllPuts: Error | null = null;
+  private captures = 0;
+  private latestVersion = new Map<string, string>();
 
   failNextPut(key: string, times = 1): void {
     this.putFailures.set(key, (this.putFailures.get(key) ?? 0) + times);
   }
 
-  async get(key: string): Promise<StoredObject | null> {
+  /**
+   * Seeds one immutable version into a bucket that stamps versions, exactly
+   * like an accepted write: the seeded bytes become the latest object and stay
+   * readable under `versionId` after a newer version overwrites the key.
+   */
+  seed(key: string, object: StoredObject, versionId = `version-${++this.captures}`): string {
+    this.objects.set(key, { contentType: object.contentType, bytes: object.bytes.slice() });
+    const stored = { contentType: object.contentType, bytes: object.bytes.slice() };
+    const byVersion = this.versions.get(key) ?? new Map<string, StoredObject>();
+    byVersion.set(versionId, stored);
+    this.versions.set(key, byVersion);
+    this.latestVersion.set(key, versionId);
+    return versionId;
+  }
+
+  /** The version id the bucket stamped on the last write to this key. */
+  lastVersionOf(key: string): string | undefined {
+    return this.latestVersion.get(key);
+  }
+
+  async get(key: string, versionId?: string): Promise<StoredObject | null> {
     this.ops.push({ op: 'get', key });
-    const found = this.objects.get(key);
+    const found = this.lookup(key, versionId);
     return found ? { contentType: found.contentType, bytes: found.bytes.slice() } : null;
   }
 
-  async head(key: string): Promise<{ contentType: string; size: number } | null> {
+  async head(key: string, versionId?: string): Promise<{ contentType: string; size: number } | null> {
     this.ops.push({ op: 'head', key });
-    const found = this.objects.get(key);
+    const found = this.lookup(key, versionId);
     return found ? { contentType: found.contentType, size: found.bytes.length } : null;
+  }
+
+  private lookup(key: string, versionId?: string): StoredObject | undefined {
+    return versionId === undefined ? this.objects.get(key) : this.versions.get(key)?.get(versionId);
   }
 
   async put(key: string, object: StoredObject): Promise<void> {
@@ -49,12 +78,14 @@ export class FakeS3Store implements SiteObjectStorePort {
       this.putFailures.set(key, remaining - 1);
       throw new Error(`FakeS3 PUT ${key}: injected failure.`);
     }
-    this.objects.set(key, { contentType: object.contentType, bytes: object.bytes.slice() });
+    this.seed(key, object);
   }
 
   async delete(key: string): Promise<void> {
     this.ops.push({ op: 'delete', key });
     this.objects.delete(key);
+    this.versions.delete(key);
+    this.latestVersion.delete(key);
   }
 
   async list(prefix: string): Promise<string[]> {
@@ -91,6 +122,9 @@ export const createFakeS3Fetch = (
 ): typeof fetch & { requests: FakeS3Request[] } => {
   const requests: FakeS3Request[] = [];
   const endpoint = options.endpoint.replace(/\/+$/, '');
+  // A versioned bucket: every accepted write becomes an immutable version, and
+  // a read with `versionId` answers those exact bytes even after a newer write
+  // replaced the key, which is what a pinned release depends on.
 
   const fetchFn = (async (input: string | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
@@ -151,20 +185,50 @@ export const createFakeS3Fetch = (
       } catch {
         return new Response('SlowDown', { status: 503 });
       }
-      return new Response(null, { status: 200 });
+      // The captured version is what a pinned publication reads back and serves.
+      const stamped = fake.lastVersionOf(key);
+      if (stamped === undefined) return new Response('SlowDown', { status: 503 });
+      return new Response(null, { status: 200, headers: { 'x-amz-version-id': stamped } });
     }
+    const versionId = url.searchParams.get('versionId') ?? undefined;
     if (method === 'HEAD') {
-      const found = await fake.head(key);
+      const found = await fake.head(key, versionId);
       if (!found) return new Response('NoSuchKey', { status: 404 });
       return new Response(null, {
         headers: { 'content-type': found.contentType, 'content-length': String(found.size) },
       });
     }
     if (method === 'GET') {
-      const found = await fake.get(key);
+      const found = await fake.get(key, versionId);
       if (!found) return new Response('NoSuchKey', { status: 404 });
-      return new Response(new Uint8Array(found.bytes), {
-        headers: { 'content-type': found.contentType, 'content-length': String(found.bytes.length) },
+      const total = found.bytes.length;
+      const range = headers.get('range');
+      const headersOut: Record<string, string> = {
+        'content-type': found.contentType,
+        'accept-ranges': 'bytes',
+      };
+      if (range === null) {
+        return new Response(new Uint8Array(found.bytes), {
+          headers: { ...headersOut, 'content-length': String(total) },
+        });
+      }
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      const start = match ? Number(match[1] || '0') : Number.NaN;
+      const end = match ? (match[2] === '' ? total - 1 : Number(match[2])) : Number.NaN;
+      if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= total) {
+        return new Response('InvalidRange', {
+          status: 416,
+          headers: { ...headersOut, 'content-range': `bytes */${total}` },
+        });
+      }
+      const last = Math.min(end, total - 1);
+      return new Response(new Uint8Array(found.bytes.slice(start, last + 1)), {
+        status: 206,
+        headers: {
+          ...headersOut,
+          'content-range': `bytes ${start}-${last}/${total}`,
+          'content-length': String(last - start + 1),
+        },
       });
     }
     return new Response('NotImplemented', { status: 501 });
