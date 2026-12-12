@@ -6,8 +6,13 @@
 // referenced by name or size fact only.
 import { resolveVaultQualificationPolicy } from './policy.js';
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+/** Plain records only: an inherited prototype could smuggle keys past the
+ * closed key sets, so any other prototype refuses as malformed. */
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
 
 /** Initial lock state of the single instance unlock domain. */
 export interface VaultStartupState {
@@ -164,11 +169,16 @@ const MUTATION_KEYS = new Set(['addWallet', 'addRetainedVersions', 'addSnapshotB
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
+/** A prior state is trusted only inside every V1 ceiling: a corrupt state
+ * read back from unvalidated storage refuses as malformed instead of being
+ * stamped valid by a mutation that omits the matching add. */
 const isCoreState = (value: unknown): value is VaultCoreState =>
   isRecord(value) && Array.isArray(value.wallets) &&
+  value.wallets.length <= VAULT_MAX_WALLETS &&
   value.wallets.every((wallet) => typeof wallet === 'string' && wallet.length > 0) &&
   new Set(value.wallets).size === value.wallets.length &&
-  isCount(value.retainedVersions) && isCount(value.snapshotBytes);
+  isCount(value.retainedVersions) && value.retainedVersions <= VAULT_MAX_RETAINED_VERSIONS &&
+  isCount(value.snapshotBytes) && value.snapshotBytes <= VAULT_MAX_SNAPSHOT_BYTES;
 
 /** Apply one mutation only if every V1 ceiling still holds afterwards.
  * Limits are enforced independently BEFORE committing (erratum section
@@ -199,10 +209,10 @@ export function applyVaultMutationChecked(state: VaultCoreState, mutation: unkno
   if (addWallet !== undefined && state.wallets.length + 1 > VAULT_MAX_WALLETS) {
     return refuse('WALLET_LIMIT_EXCEEDED', 'wallet count exceeds the per-vault ceiling');
   }
-  if (state.retainedVersions + addRetainedVersions > VAULT_MAX_RETAINED_VERSIONS) {
+  if (addRetainedVersions > VAULT_MAX_RETAINED_VERSIONS - state.retainedVersions) {
     return refuse('VERSION_LIMIT_EXCEEDED', 'retained secret versions exceed the per-vault ceiling');
   }
-  if (state.snapshotBytes + addSnapshotBytes > VAULT_MAX_SNAPSHOT_BYTES) {
+  if (addSnapshotBytes > VAULT_MAX_SNAPSHOT_BYTES - state.snapshotBytes) {
     return refuse('SNAPSHOT_TOO_LARGE', 'complete encrypted state snapshot exceeds the 16 MiB ceiling');
   }
   return {

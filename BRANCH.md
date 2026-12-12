@@ -91,7 +91,7 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] R3 MAJOR padding classification exposes the bucket size only: RED.
   - [x] R3 MAJOR padding classification exposes the bucket size only: GREEN.
   - [x] R4 MAJOR `isCoreState` enforces the V1 state ceilings and plain records: RED.
-  - [ ] R4 MAJOR `isCoreState` enforces the V1 state ceilings and plain records: GREEN.
+  - [x] R4 MAJOR `isCoreState` enforces the V1 state ceilings and plain records: GREEN.
   - [ ] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: RED.
   - [ ] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: GREEN.
   - [ ] Lot gate: `make typecheck-cluster-mesh`, scoped vault tests, `make check-no-python` (`ENV=test-vault-v1a`).
