@@ -58,11 +58,22 @@ export interface TokenKeyHeader {
 }
 
 /**
- * Concrete asymmetric/symmetric key material accepted by `jwtVerify` on both
- * jose 5 (whose `KeyLike` is the structural `{ type: string }`) and jose 6
- * (which removed `KeyLike`; its `KeyInput` is this union plus `JWK`).
+ * The key shape jose 5 published as `KeyLike = { type: string }` (node's
+ * `KeyObject` and the WebCrypto `CryptoKey` both expose `type`). It stays in
+ * the public port so a 0.1.x key source that returns jose's own key type — for
+ * example straight from `importJWK`, which jose 5 types `KeyLike | Uint8Array`
+ * — keeps compiling against this package.
  */
-export type TokenKey = CryptoKey | KeyObject;
+export interface StructuralKey {
+  type: string;
+}
+
+/**
+ * Verification key material accepted by the port: the concrete shapes jose 6
+ * verifies (it removed `KeyLike` in favour of `KeyInput`) plus the structural
+ * jose 5 shape above, which every concrete key satisfies.
+ */
+export type TokenKey = CryptoKey | KeyObject | StructuralKey;
 
 export interface TokenKeySource {
   /** Resolve the verification key for a token's protected header. */

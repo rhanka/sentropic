@@ -1,7 +1,7 @@
-import { SignJWT } from 'jose';
+import { importJWK, SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 
-import { fromJwksPort, parseScopes, TokenVerifyError, verifyAccessToken } from '../src/index.js';
+import { fromJwksPort, parseScopes, TokenVerifyError, verifyAccessToken, type TokenKeySource } from '../src/index.js';
 import { createMemoryJwksProvider, createSigningKey, type TestSigningKey } from './__fixtures__/jwks.js';
 
 const now = new Date('2026-01-01T00:00:00.000Z');
@@ -124,5 +124,25 @@ describe('verifyAccessToken', () => {
     await expect(verifyAccessToken({ audience, issuer, keySource, now, token: 'not-a-jwt' })).rejects.toBeInstanceOf(
       TokenVerifyError
     );
+  });
+
+  it('accepts a key source written against the published KeyLike contract', async () => {
+    const key = await createSigningKey();
+    const token = await signAccessToken(key);
+    const record = await createMemoryJwksProvider([key]).findKeyByKid(key.kid);
+    // A 0.1.x implementation resolved its key by returning jose's own
+    // `importJWK` result, typed `KeyLike | Uint8Array` with the structural
+    // `KeyLike = { type: string }`. That shape must still verify, not only
+    // compile: the port must not demand a concrete class.
+    const keySource: TokenKeySource = {
+      async resolveKey(): Promise<{ type: string } | Uint8Array> {
+        if (!record) throw new Error('the fixture key is missing');
+        return importJWK(record.publicJwk, record.alg);
+      },
+    };
+
+    const claims = await verifyAccessToken({ audience, issuer, keySource, now, token });
+
+    expect(claims.sub).toBe('service-rp');
   });
 });
