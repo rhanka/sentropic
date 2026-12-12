@@ -165,18 +165,28 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
    * The singleton row is locked for the rest of the transaction: a clock
    * reading behind the mark is a regression and refuses the operation.
    */
-  const ensureClockQualified = async (session: ReplaySqlSession): Promise<number> => {
-    const nowMs = await dbNow(session);
+  const ensureClockQualified = async (session: ReplaySqlSession, updateHighWater = true): Promise<number> => {
+    const rows = await session.all(
+      `SELECT high_water_at, clock_timestamp() AS db_now FROM ${clockTable} WHERE id = 1 FOR UPDATE`,
+    );
+    let nowMs: number;
+    if (options.testNowMs) {
+      nowMs = options.testNowMs();
+      if (!Number.isFinite(nowMs)) throw new ReplayGuardUnavailableError('test clock reading is not finite');
+    } else if (rows.length > 0) {
+      nowMs = parseDbNow(rows[0]?.db_now);
+    } else {
+      const clockRows = await session.all('SELECT clock_timestamp() AS now');
+      nowMs = parseDbNow(clockRows[0]?.now);
+    }
     const nowIso = new Date(nowMs).toISOString();
-    let rows = await session.all(`SELECT high_water_at FROM ${clockTable} WHERE id = 1 FOR UPDATE`);
     if (rows.length === 0) {
       await session.run(`INSERT INTO ${clockTable} (id, high_water_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING`, [nowIso]);
-      rows = await session.all(`SELECT high_water_at FROM ${clockTable} WHERE id = 1 FOR UPDATE`);
+      return nowMs;
     }
-    if (rows.length === 0) throw new ReplayGuardUnavailableError('database clock state unreadable');
     const highWaterMs = parseDbNow(rows[0]?.high_water_at);
     if (nowMs < highWaterMs) throw new ReplayGuardUnavailableError('database clock regression detected');
-    await session.run(`UPDATE ${clockTable} SET high_water_at = ? WHERE id = 1`, [nowIso]);
+    if (updateHighWater) await session.run(`UPDATE ${clockTable} SET high_water_at = ? WHERE id = 1`, [nowIso]);
     return nowMs;
   };
   const withTransaction = async <T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T> => {
@@ -294,7 +304,7 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
           return finish(session, { outcome: 'unavailable', domain });
         }
       }
-      nowMs = await ensureClockQualified(session);
+      nowMs = await ensureClockQualified(session, false);
       const afterLock = evaluateReplayFreshness({ signedAtMs, nowMs, windowMs: policy.windowMs });
       if (afterLock === 'expired') return finish(session, { outcome: 'expired', domain });
       if (afterLock === 'future') return finish(session, { outcome: 'invalid', domain });
@@ -305,7 +315,7 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, expiresAtIso],
     );
     if (inserted.changes === 1) {
-      const recheckNowMs = await ensureClockQualified(session);
+      const recheckNowMs = await ensureClockQualified(session, false);
       const recheck = evaluateReplayFreshness({ signedAtMs, nowMs: recheckNowMs, windowMs: policy.windowMs });
       if (recheck === 'expired') throw new FreshnessRecheckError('expired', 'proof expired while waiting for consumption');
       if (recheck === 'future') throw new FreshnessRecheckError('invalid', 'proof future-dated at consumption recheck');
@@ -414,7 +424,7 @@ export const createPostgresReplayGuard = (options: PostgresReplayGuardOptions): 
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT pg_advisory_xact_lock(721409)');
+        await client.query('SELECT pg_advisory_xact_lock(721409, hashtext($1))', [schema]);
         await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
         await client.query(REPLAY_LEDGER_DDL);
         const commit = await client.query('COMMIT');
