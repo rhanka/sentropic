@@ -7,9 +7,10 @@
 // key release) are absent here on purpose. Only identifiers, sizes and sealed
 // blobs appear in this module: a value enters a call and never a log.
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import {
-  decodeVaultBase64, encodeVaultBase64, isVaultHostGeneration, isVaultIdentifier, isVaultVersionNumber,
+  createVaultContainerFile, decodeVaultBase64, encodeVaultBase64, isVaultFileError, isVaultHostGeneration,
+  isVaultIdentifier, isVaultVersionNumber,
   parseVaultContainer, serializeVaultContainer, vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES,
   VAULT_SEALED_MAX_BYTES, VAULT_SEALED_MIN_BYTES,
   type VaultContainerDocument, type VaultStoreMetadata,
@@ -96,11 +97,6 @@ const REFERENCE_KEYS = new Set(['walletId', 'secretId', 'version']);
 
 const refuseOpen = (code: VaultStoreOpenRefusalCode, reason: string): VaultStoreOpenResult =>
   ({ ok: false, code, reason });
-
-/** One filesystem refusal, by its POSIX error code: the open path maps a
- * missing file and an occupied one without leaking a path or a message. */
-const isVaultFileError = (error: unknown, code: string): boolean =>
-  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 
 type VaultContainerRead =
   | { readonly ok: true; readonly text: string }
@@ -195,14 +191,6 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
   if (input.create !== undefined && create === undefined) {
     return refuseOpen('OPEN_INVALID', 'create input is not a closed enrollment record');
   }
-  let exists: boolean;
-  try {
-    exists = existsSync(filePath);
-  } catch {
-    return refuseOpen('STORE_UNAVAILABLE', 'container path is unreadable');
-  }
-  if (create !== undefined && exists) return refuseOpen('CONTAINER_EXISTS', 'a container already exists at this path');
-  if (create === undefined && !exists) return refuseOpen('CONTAINER_NOT_FOUND', 'no container exists at this path');
 
   let document: VaultContainerDocument;
   let text: string;
@@ -226,11 +214,8 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
     return refuseOpen('CONTAINER_INVALID', 'container exceeds the complete encrypted state ceiling');
   }
   if (create !== undefined) {
-    try {
-      writeVaultContainerFile(filePath, text);
-    } catch {
-      return refuseOpen('STORE_UNAVAILABLE', 'container could not be written');
-    }
+    const created = createVaultContainerFile(filePath, text);
+    if (!created.ok) return refuseOpen(created.code, created.reason);
   }
 
   const state: { closed: boolean; kek: Uint8Array | undefined } = { closed: false, kek: undefined };
