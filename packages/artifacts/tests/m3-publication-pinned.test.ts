@@ -6,7 +6,7 @@
  * nothing at all.
  */
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createS3VersionedReferences } from '../src/adapters/s3-versioned.js';
 import {
   parseVersionedReferenceDocument, type VerifiedBlobRef, type VersionedBlobReader,
@@ -20,6 +20,8 @@ import { createIdempotencyStore, createMemoryIdempotencyKv } from '../src/server
 
 const SCOPE = 'scope-1';
 const ARTIFACT = '11111111-1111-4111-8111-111111111111';
+/** A second artifact in the same scope: the cutover marker is per scope. */
+const ARTIFACT_SECOND = '22222222-2222-4222-8222-222222222222';
 const FILES = [
   { path: 'index.html', mimeType: 'text/html', bytes: new TextEncoder().encode('<p>one</p>') },
   { path: 'app.js', mimeType: 'text/javascript', bytes: new TextEncoder().encode('two') },
@@ -118,21 +120,54 @@ describe('pinned publication', () => {
   });
 
   it('keeps concurrent first publications at or after the recorded cutover', async () => {
-    // Two processes race their first pinned publication: the loser receives
-    // the winner's boundary and must publish at or after it, so neither
-    // release can ever be classified historical.
+    // Two processes race their first pinned publication into one storage scope:
+    // the marker is create-only, so the winner records its own instant and the
+    // loser reads that winner's instant back. The two publications overlap in
+    // time and carry different clocks, which is what makes the loser's
+    // read-back (not a constant, not its own clock) the authoritative boundary:
+    // neither release may then be classified historical.
+    const winnerMs = Date.parse('2027-06-01T00:00:00.000Z');
+    const loserMs = Date.parse('2027-01-01T00:00:00.000Z');
     let recorded: string | undefined;
+    let calls = 0;
+    let winnerEntered!: () => void;
+    const winnerInside = new Promise<void>((resolve) => { winnerEntered = resolve; });
+    let releaseWinner!: () => void;
+    const winnerHeld = new Promise<void>((resolve) => { releaseWinner = resolve; });
     const references: ReleaseReferencesStore = {
       async create() { return true; },
-      async ensureCutover(cutoverAt) { recorded ??= '2027-01-01T00:00:00.000Z'; return recorded; },
+      async ensureCutover(cutoverAt) {
+        calls += 1;
+        if (calls === 1) {
+          // The winner records its own instant, then stays inside the marker
+          // write until the loser has already asked for the boundary.
+          recorded = cutoverAt;
+          winnerEntered();
+          await winnerHeld;
+          return recorded;
+        }
+        return recorded!;
+      },
     };
     const first = service({ versions: versionedWriter(), references });
     const second = service({ versions: versionedWriter(), references });
-    const [a, b] = [await first.published.publish(input),
-      await second.published.publish({ ...input, idempotencyKey: 'concurrent-second' })];
-    for (const [svc, result] of [[first, a], [second, b]] as const) {
-      const release = await svc.state.getRelease(result.releaseId);
-      expect(Date.parse(release!.createdAt)).toBeGreaterThanOrEqual(Date.parse(recorded!));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(winnerMs);
+    try {
+      const winner = first.published.publish(input);
+      await winnerInside;
+      clock.mockReturnValue(loserMs);
+      const loser = second.published.publish({ ...input, artifactId: ARTIFACT_SECOND, idempotencyKey: 'concurrent-second' });
+      releaseWinner();
+      const [a, b] = await Promise.all([winner, loser]);
+      expect(recorded).toBe(new Date(winnerMs).toISOString());
+      const winnerRelease = await first.state.getRelease(a.releaseId);
+      const loserRelease = await second.state.getRelease(b.releaseId);
+      // The winner publishes at its own instant; the loser's earlier clock is
+      // clamped up to the winner's boundary, never below it.
+      expect(winnerRelease!.createdAt).toBe(recorded);
+      expect(loserRelease!.createdAt).toBe(recorded);
+    } finally {
+      clock.mockRestore();
     }
   });
 
