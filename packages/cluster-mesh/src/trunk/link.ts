@@ -1071,6 +1071,20 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
   };
 
+  // §7.2: one authoritative instance status per connection. The active
+  // authority image outranks every connection-local outcome, and no binding
+  // outcome ever downgrades a revocation — binding, propagation and the
+  // owner read all consult this single effective state.
+  const effectiveInstanceStatus = (instanceId: string): TrunkInstanceStatus | null => {
+    if (authority.isInstanceRevoked(instanceId)) return 'revoked';
+    return instanceStatus.get(instanceId) ?? null;
+  };
+
+  const recordInstanceStatus = (instanceId: string, status: TrunkInstanceStatus): void => {
+    if (status !== 'revoked' && effectiveInstanceStatus(instanceId) === 'revoked') return;
+    instanceStatus.set(instanceId, status);
+  };
+
   // §7.2 Clause 4: a bind is answered from the enrolled key alone. The
   // asserted key never authorizes itself, the signed tuple is the link tuple
   // authenticated at handshake (a bind that cannot name exactly one authorized
@@ -1085,9 +1099,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const nonce = randomBytes(16).toString('base64url');
     instanceNonce = nonce;
     const instanceId = fields.instanceId as string;
-    const enrolled = nodes.length === 1 ? (instanceKeyOf?.(instanceId) ?? null) : null;
+    // REBUILD-E decision 5: a bind whose link tuple cannot name exactly one
+    // authorized node is a signature failure, never an unknown instance.
+    if (nodes.length !== 1) return { status: 'refused', reason: 'bad-signature', nonce };
+    const enrolled = instanceKeyOf?.(instanceId) ?? null;
     if (enrolled === null) return { status: 'refused', reason: 'unknown-instance', nonce };
-    if (instanceStatus.get(instanceId) === 'revoked') {
+    // A valid signature alone never re-admits an instance the authoritative
+    // revocation image (or this connection) revoked.
+    if (effectiveInstanceStatus(instanceId) === 'revoked') {
       return { status: 'refused', reason: 'instance-revoked', nonce };
     }
     // Only the reason vocabulary of instance.bound exists: a bind that does
@@ -1117,10 +1136,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const image = authority.activeImage();
     if (image === null) return { status: 'refused', reason: 'propagation-unvalidated' };
     const instanceId = fields.instanceId;
-    if (
-      typeof instanceId === 'string'
-      && (authority.isInstanceRevoked(instanceId) || instanceStatus.get(instanceId) === 'revoked')
-    ) return { status: 'refused', reason: 'instance-revoked' };
+    if (typeof instanceId === 'string' && effectiveInstanceStatus(instanceId) === 'revoked') {
+      return { status: 'refused', reason: 'instance-revoked' };
+    }
     const allowed = image.grants.some((grant) => grant.fromMeshId === fields.fromMeshId
       && grant.fromTenantId === fields.fromTenantId
       && grant.resourceKinds.includes(fields.resourceKind as string));
@@ -1348,18 +1366,18 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         bindNonce: outcome.nonce,
       });
       if (!bound.ok) return refusal('sync-state-invalid');
-      instanceStatus.set(fields.instanceId as string, outcome.status);
+      recordInstanceStatus(fields.instanceId as string, outcome.status);
       return { ok: true, observed: true, emitted: [bound.record] };
     }
     if (type === 'instance.bound') {
       // §7.2: the binding outcome of this connection, recorded node-side.
-      instanceStatus.set(fields.instanceId as string, fields.status === 'live' ? 'live' : 'refused');
+      recordInstanceStatus(fields.instanceId as string, fields.status === 'live' ? 'live' : 'refused');
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'instance.revoked') {
       // §7.2: revocation is durable on the app side; the node records it and
       // refuses that instance's next act instead of closing the link.
-      instanceStatus.set(fields.instanceId as string, 'revoked');
+      recordInstanceStatus(fields.instanceId as string, 'revoked');
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'prop.grant') {
@@ -1571,7 +1589,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (!proposed.ok) return proposed;
       if (proposed.record.t !== 'prop.push') return { ok: false, code: 'sync-state-invalid' };
       const instanceId = proposed.record.instanceId;
-      if (typeof instanceId === 'string' && instanceStatus.get(instanceId) === 'revoked') {
+      if (typeof instanceId === 'string' && effectiveInstanceStatus(instanceId) === 'revoked') {
         return { ok: false, code: 'instance-revoked' };
       }
       return commitOutbound(proposed);
@@ -1996,7 +2014,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     catalogueSlice: (nodeId) => catalogue.slice(nodeId),
     catalogueSliceFor: (scope, nodeId) => catalogue.sliceFor(scope, nodeId),
     watching: () => watching,
-    instanceStatus: (instanceId) => instanceStatus.get(instanceId) ?? null,
+    instanceStatus: (instanceId) => effectiveInstanceStatus(instanceId),
     propagationFence: () => propagationFence,
     propagationAck: (xferId) => propAcks.get(xferId) ?? null,
     admittedOutbound: () => Object.freeze([...admitted]),

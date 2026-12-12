@@ -164,6 +164,26 @@ describe('RM-C Lot E propagation handlers', () => {
     if (!other.ok) throw new Error(`expected push: ${other.code}`);
   });
 
+  it('refuses an outbound push naming an instance the active image revoked', () => {
+    const link = nodeLink();
+    refreshNode(link, imageWith({
+      syncGeneration: 2,
+      stateRevision: 2,
+      firstS: nextInbound(link),
+      revocations: [{ instanceId: 'inst-1', revokedAt: ISO, revokedBy: 'tenant-admin' }],
+    }));
+    // One authoritative revocation state: the image revocation is the
+    // effective status even though this connection never recorded it.
+    expect(link.instanceStatus('inst-1')).toBe('revoked');
+    const capability = propagationCapability(link);
+    const before = nextOutbound(link);
+    expect(link.dispatchOutbound(capability, pushRecord('x-1', { instanceId: 'inst-1' })))
+      .toEqual({ ok: false, code: 'instance-revoked' });
+    expect(nextOutbound(link)).toBe(before);
+    const other = link.dispatchOutbound(capability, pushRecord('x-2', { instanceId: 'inst-2' }));
+    if (!other.ok) throw new Error(`expected push: ${other.code}`);
+  });
+
   it('authorizes a push against the destination grant and answers with one ack', () => {
     const link = createTrunkTestLink({ attachment: SCOPE, authorizedNodes: ['node-1'], role: 'app' });
     activateAppWith(link, imageWith({ grants: [grant], firstS: 2 }));

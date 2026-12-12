@@ -238,6 +238,78 @@ describe('RM-C Lot E instance handlers', () => {
     expect(link.instanceStatus('inst-1')).toBe('live');
   });
 
+  it('refuses binding an instance the active authority image revoked', () => {
+    const link = createTrunkTestLink({
+      attachment: SCOPE,
+      authorizedNodes: ['node-1'],
+      role: 'app',
+      instanceKeyOf: (instanceId) => (instanceId === 'inst-1' ? instanceRaw : null),
+    });
+    activateAppWith(link, imageWith({
+      firstS: 2,
+      revocations: [{ instanceId: 'inst-1', revokedAt: ISO, revokedBy: 'tenant-admin' }],
+    }));
+    // A valid signature over the current nonce never re-admits an instance
+    // the authoritative image revoked (REVIEW-de B BLOCKER).
+    const result = dispatch(link, instanceBind(link, 'inst-1', TRUNK_TEST_NONCE));
+    if (!result.ok) throw new Error(`expected admission: ${result.code}`);
+    const bound = emittedOnly(result.emitted);
+    expect(bound).toMatchObject({ status: 'refused', reason: 'instance-revoked' });
+    expect(link.instanceStatus('inst-1')).toBe('revoked');
+    // The refusal rotates the nonce but never downgrades the revocation:
+    // the next, correctly signed bind is refused the same way.
+    const retry = dispatch(link, instanceBind(link, 'inst-1', bound.bindNonce as string));
+    if (!retry.ok) throw new Error(`expected admission: ${retry.code}`);
+    expect(emittedOnly(retry.emitted)).toMatchObject({ status: 'refused', reason: 'instance-revoked' });
+    expect(link.instanceStatus('inst-1')).toBe('revoked');
+    expect(link.assertActive()).toEqual({ ok: true });
+  });
+
+  it('keeps a revocation above a later live binding outcome', () => {
+    const link = nodeLink();
+    const inbound = () => link.snapshot().sequences['app-to-node'];
+    expect(dispatch(link, {
+      v: 1,
+      t: 'instance.revoked',
+      ch: 0,
+      s: inbound(),
+      instanceId: 'inst-1',
+      revokedAt: ISO,
+      revokedBy: 'tenant-admin',
+      stateRevision: 1,
+    }).ok).toBe(true);
+    expect(link.instanceStatus('inst-1')).toBe('revoked');
+    // A stale live outcome arriving after the revocation never revives it.
+    expect(dispatch(link, {
+      v: 1,
+      t: 'instance.bound',
+      ch: 0,
+      s: inbound(),
+      instanceId: 'inst-1',
+      status: 'live',
+      reason: '',
+      bindNonce: FRESH_NONCE,
+    }).ok).toBe(true);
+    expect(link.instanceStatus('inst-1')).toBe('revoked');
+  });
+
+  it('refuses a bind as bad-signature when the link names several nodes', () => {
+    const link = createTrunkTestLink({
+      attachment: SCOPE,
+      authorizedNodes: ['node-1', 'node-2'],
+      role: 'app',
+      instanceKeyOf: () => instanceRaw,
+    });
+    activateAppWith(link, imageWith({ firstS: 2 }));
+    // Documented decision (REBUILD-E §5): a bind whose link tuple cannot
+    // name exactly one authorized node is a signature failure, never an
+    // unknown instance.
+    const result = dispatch(link, instanceBind(link, 'inst-1', TRUNK_TEST_NONCE));
+    if (!result.ok) throw new Error(`expected admission: ${result.code}`);
+    expect(emittedOnly(result.emitted)).toMatchObject({ status: 'refused', reason: 'bad-signature' });
+    expect(link.assertActive()).toEqual({ ok: true });
+  });
+
   it('records the instance outcomes pushed by the app and refuses its next act', () => {
     const link = nodeLink();
     expect(dispatch(link, {
