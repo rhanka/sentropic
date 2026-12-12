@@ -221,14 +221,15 @@ export const VAULT_PADDING_BUCKETS_BYTES = [1024, 4096, 16384, 32768] as const;
 export const VAULT_INTERNAL_LENGTH_BYTES = 4;
 
 export type VaultPaddingClassification =
-  | { readonly ok: true; readonly bucketBytes: number; readonly framedBytes: number; readonly paddingBytes: number }
+  | { readonly ok: true; readonly bucketBytes: number }
   | { readonly ok: false; readonly code: 'PADDING_LENGTH_INVALID' | 'PADDED_SIZE_EXCEEDED'; readonly reason: string };
 
 /** Classify one payload length against the fixed buckets. The internal
  * length field counts toward the bucket, so a payload of 16381..16384
  * bytes lands in the 32 KiB bucket and anything above the 16 KiB secret
- * ceiling is refused. The same classification sizes reveal envelopes;
- * exact plaintext lengths are never exposed outside the padded frame. */
+ * ceiling is refused. The classification sizes reveal envelopes, so it
+ * exposes the coarse bucket size only: frame and padding arithmetic stays
+ * module-private and no exact plaintext length ever leaves this module. */
 export function classifyVaultPadding(payloadBytes: unknown): VaultPaddingClassification {
   if (!isCount(payloadBytes)) {
     return { ok: false, code: 'PADDING_LENGTH_INVALID', reason: 'payload length must be a non-negative integer' };
@@ -241,7 +242,7 @@ export function classifyVaultPadding(payloadBytes: unknown): VaultPaddingClassif
   if (bucketBytes === undefined) {
     return { ok: false, code: 'PADDED_SIZE_EXCEEDED', reason: 'framed payload exceeds the largest padding bucket' };
   }
-  return { ok: true, bucketBytes, framedBytes, paddingBytes: bucketBytes - framedBytes };
+  return { ok: true, bucketBytes };
 }
 
 export type VaultPaddedPlaintext =
