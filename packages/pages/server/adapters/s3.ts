@@ -504,27 +504,33 @@ async function verifiedLength(res: Response, key: string, range: BlobRange | und
   return total > end ? total : refuse(`Content-Range total ${total} cannot contain the requested span`);
 }
 
-/** How much of a 200 answer is inspected for an embedded error document. */
-const EMBEDDED_ERROR_BYTES = 64 * 1024;
+/** How much of a 200 answer is inspected for an embedded error or its result. */
+const OPERATION_ANSWER_BYTES = 32 * 1024;
 
 /**
  * Reads at most `limit` bytes of a response body as text, then releases the
  * reader: the rest of the answer is cancelled so no socket outlives the call.
+ * The bound is hard — a chunk that straddles it is cut, never kept whole, so
+ * the inspection cannot be stretched by the answer's own buffering.
  */
-async function readBoundedText(res: Response, limit: number): Promise<string> {
+async function readBoundedText(res: Response, limit: number): Promise<{ text: string; truncated: boolean }> {
   const reader = res.body?.getReader();
-  if (reader === undefined) return '';
+  if (reader === undefined) return { text: '', truncated: false };
   const decoder = new TextDecoder();
   let text = '';
   let total = 0;
   try {
     while (total < limit) {
       const { done, value } = await reader.read();
-      if (done === true) break;
-      text += decoder.decode(value, { stream: true });
-      total += value.byteLength;
+      if (done === true) return { text: text + decoder.decode(), truncated: false };
+      const room = Math.min(value.byteLength, limit - total);
+      text += decoder.decode(value.subarray(0, room), { stream: true });
+      total += room;
+      if (room < value.byteLength) return { text: text + decoder.decode(), truncated: true };
     }
-    return text + decoder.decode();
+    // The bound is reached exactly: the answer may still hold the rest of its
+    // document, so the caller is told the head was cut rather than complete.
+    return { text: text + decoder.decode(), truncated: !(await reader.read()).done };
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -534,18 +540,25 @@ async function readBoundedText(res: Response, limit: number): Promise<string> {
 /**
  * M4 wiring — S3 answers a server-side copy or a multipart completion with
  * `200 OK` and an `<Error>` document when the operation failed (design r2
- * §4.4). The status alone does not prove the object was written, so the
- * bounded head of the answer is inspected before the call is treated as a
- * success; an embedded error is refused with its own code and message.
+ * §4.4). The status alone does not prove the object was written, and neither
+ * does an answer that stops before its result document ends: the bounded head
+ * must carry the operation's own complete result, so a truncated or partial
+ * answer is refused instead of being read as success.
  */
-async function refuseEmbeddedError(operation: string, key: string, res: Response): Promise<void> {
-  const text = await readBoundedText(res, EMBEDDED_ERROR_BYTES);
-  if (!text.includes('<Error>')) return;
-  const code = /<Code>([\s\S]*?)<\/Code>/.exec(text)?.[1];
-  const message = /<Message>([\s\S]*?)<\/Message>/.exec(text)?.[1];
-  throw codedError('s3_embedded_error', `S3 ${operation} ${key}: ${
-    code === undefined ? 'an embedded error document' : unescapeXml(code)
-  }: ${message === undefined ? 'no message' : unescapeXml(message)}.`);
+async function assertOperationResult(operation: string, key: string, res: Response, root: string): Promise<void> {
+  const { text, truncated } = await readBoundedText(res, OPERATION_ANSWER_BYTES);
+  if (text.includes('<Error>')) {
+    const code = /<Code>([\s\S]*?)<\/Code>/.exec(text)?.[1];
+    const message = /<Message>([\s\S]*?)<\/Message>/.exec(text)?.[1];
+    throw codedError('s3_embedded_error', `S3 ${operation} ${key}: ${
+      code === undefined ? 'an embedded error document' : unescapeXml(code)
+    }: ${message === undefined ? 'no message' : unescapeXml(message)}.`);
+  }
+  const complete = new RegExp(`<${root}(?:\\s[^>]*)?/>|<${root}(?:\\s[^>]*)?>[\\s\\S]*</${root}>`).test(text);
+  if (!complete) {
+    throw codedError('s3_incomplete_answer',
+      `S3 ${operation} ${key}: the answer carries no complete <${root}> document${truncated ? ' within its bound' : ''}.`);
+  }
 }
 
 export type PinnedSiteStore = SiteObjectStorePort & { putPinned: NonNullable<SiteObjectStorePort['putPinned']> };
@@ -613,14 +626,15 @@ export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
       const { res } = await signedFetch(config, 'PUT', input.destKey, undefined, null,
         input.contentType ?? null, undefined, headers);
       if (!res.ok) await s3Error('COPY', input.destKey, res);
-      await refuseEmbeddedError('COPY', input.destKey, res);
-      let versionId = res.headers.get('x-amz-version-id');
+      await assertOperationResult('COPY', input.destKey, res, 'CopyObjectResult');
+      // M14: the copy answer is the only operation-bound identity. Reading the
+      // version back with a HEAD would name whatever version the key carries
+      // now — a concurrent write included — and the withdrawal of a failed
+      // attempt would then remove the wrong bytes.
+      const versionId = res.headers.get('x-amz-version-id');
       if (!versionId || versionId === 'null') {
-        const head = await signedFetch(config, 'HEAD', input.destKey, undefined, null, null);
-        versionId = head.res.headers.get('x-amz-version-id');
-      }
-      if (!versionId || versionId === 'null') {
-        throw new Error(`S3 COPY ${input.destKey}: bucket versioning is required for staged publications.`);
+        throw new Error(`S3 COPY ${input.destKey}: the answer names no version; ` +
+          'bucket versioning is required for staged publications.');
       }
       return { versionId };
     },
@@ -695,16 +709,17 @@ const escapeXmlText = (value: string): string =>
  */
 export function createS3StagingPort(raw: S3StoreConfig): import('./staging.ts').StagingPort {
   const config = checkStoreConfig(raw);
-  const versionOf = async (key: string, header: string | null): Promise<string> => {
-    let versionId = header;
-    if (!versionId || versionId === 'null') {
-      const head = await signedFetch(config, 'HEAD', key, undefined, null, null);
-      versionId = head.res.headers.get('x-amz-version-id');
+  /**
+   * The version a write captured, as its own answer names it (M14). A HEAD of
+   * the key would attribute whatever version the key carries now to this
+   * attempt, which is not an identity a withdrawal may act on.
+   */
+  const versionOf = (key: string, operation: string, header: string | null): string => {
+    if (!header || header === 'null') {
+      throw new Error(`S3 ${operation} ${key}: the answer names no version; ` +
+        'bucket versioning is required for staged publications.');
     }
-    if (!versionId || versionId === 'null') {
-      throw new Error(`S3 staging ${key}: bucket versioning is required for staged publications.`);
-    }
-    return versionId;
+    return header;
   };
   return {
     async open({ key, contentType }) {
@@ -737,7 +752,7 @@ export function createS3StagingPort(raw: S3StoreConfig): import('./staging.ts').
             const { res } = await signedFetch(config, 'PUT', key, undefined, new Uint8Array(0), contentType);
             if (!res.ok) await s3Error('PUT', key, res);
             settled = true;
-            return { versionId: await versionOf(key, res.headers.get('x-amz-version-id')) };
+            return { versionId: versionOf(key, 'PUT', res.headers.get('x-amz-version-id')) };
           }
           const id = await ensure();
           const body = textEncoder.encode('<?xml version="1.0" encoding="UTF-8"?>' +
@@ -745,11 +760,12 @@ export function createS3StagingPort(raw: S3StoreConfig): import('./staging.ts').
               `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${escapeXmlText(part.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`);
           const { res } = await signedFetch(config, 'POST', key, [['uploadId', id]], body, 'application/xml');
           if (!res.ok) await s3Error('POST', key, res);
-          // A completion can answer 200 and still report a failed assembly, so
-          // the answer is inspected before the version is taken as sealed.
-          await refuseEmbeddedError('POST', key, res);
+          // A completion can answer 200 and still report a failed assembly, and
+          // one that stops before its result document ends proves nothing, so
+          // the complete answer is inspected before the attempt is sealed.
+          await assertOperationResult('POST', key, res, 'CompleteMultipartUploadResult');
           settled = true;
-          return { versionId: await versionOf(key, res.headers.get('x-amz-version-id')) };
+          return { versionId: versionOf(key, 'multipart completion', res.headers.get('x-amz-version-id')) };
         },
         async abort() {
           if (settled || uploadId === undefined) return;
@@ -1008,8 +1024,8 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
         // M4 wiring — finalize each staged version: copy the exact staged
         // version to its release key, then verify the destination version by
         // one streaming digest pass against the staged reference. One file at
-        // a time; a failure removes every destination copy made so far and
-        // meta.json is written only after all copies verify.
+        // a time; the metadata commit runs inside the same attempt, so a failure
+        // withdraws every copy made so far until meta.json references them.
         const copyPinned = store.copyPinned?.bind(store);
         const openPinned = store.openPinned?.bind(store);
         const deleteVersion = store.deleteVersion?.bind(store);
@@ -1024,6 +1040,11 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
         }
         const pins = new Map<string, { sha256: string; versionId: string }>();
         const copied: Array<{ key: string; versionId: string }> = [];
+        // M12: the metadata commit belongs to the same attempt as the copies.
+        // Until meta.json is committed nothing references them, so a failed
+        // commit must withdraw them; once it is committed the release does
+        // reference them, and withdrawing would be the destructive choice.
+        let metadataCommitted = false;
         try {
           for (const [index, file] of files.entries()) {
             const { versionId } = await copyPinned({
@@ -1044,22 +1065,25 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
             }
             pins.set(file.path, { sha256: file.staged.sha256, versionId });
           }
+          await jsonPut(pageMetaKey(prefix, page.id), pins.size === 0 ? page : {
+            ...page,
+            files: page.files.map((asset) => {
+              const pin = pins.get(asset.path);
+              return pin ? { ...asset, sha256: pin.sha256, versionId: pin.versionId } : asset;
+            }),
+          });
+          metadataCommitted = true;
+          const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt };
+          await jsonPut(indexKey, summary);
         } catch (failure) {
-          // Withdraw the exact copies this attempt made. Deleting the keys
-          // would only mark them, leaving the failed copies live and hiding
-          // whatever version was there before.
-          await Promise.allSettled(copied.map((copy) => deleteVersion(copy.key, copy.versionId)));
+          if (!metadataCommitted) {
+            // Withdraw the exact copies this attempt made. Deleting the keys
+            // would only mark them, leaving the failed copies live and hiding
+            // whatever version was there before.
+            await Promise.allSettled(copied.map((copy) => deleteVersion(copy.key, copy.versionId)));
+          }
           throw failure;
         }
-        await jsonPut(pageMetaKey(prefix, page.id), pins.size === 0 ? page : {
-          ...page,
-          files: page.files.map((asset) => {
-            const pin = pins.get(asset.path);
-            return pin ? { ...asset, sha256: pin.sha256, versionId: pin.versionId } : asset;
-          }),
-        });
-        const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt };
-        await jsonPut(indexKey, summary);
       }));
     },
     async listPages(actor: SiteActor): Promise<PageSummary[]> {
