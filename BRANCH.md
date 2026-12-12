@@ -60,7 +60,7 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
 - No push happens from this branch, so UAT runs on the merged branch.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/stp-turn-auth`, branch `feat/stp-session-turn-auth`, clean `git status`.
   - [x] Confirm no leftover bundle/patch/git copy from a previous sandboxed run.
   - [x] Confirm ports 9015 / 5215 / 1115 are free before any stack start.
@@ -72,7 +72,7 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
   - [x] Lot gate: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/session-turn-stream.spec.ts ENV=test-stp-auth` — 5 passed, exit 0.
 
 - [x] **Lot S2 — JWT resource and scope turn authorizer with audit**
-  - [ ] RED `api/tests/unit/session-turn-authorizer.test.ts`: Pages `aud` refusal, `read` token refused on `submit`/`cancel`, `submit` token allowed on `cancel`, stale generation, expired lease, non-member, unowned binding, and a token-free audit record.
+  - [x] RED `api/tests/unit/session-turn-authorizer.test.ts`: Pages `aud` refusal, `read` token refused on `submit`/`cancel`, `submit` token allowed on `cancel`, stale generation, expired lease, non-member, unowned binding, and a token-free audit record.
   - [x] Implement `api/src/services/chat/session-turn-authorizer.ts` on the existing `@sentropic/mcp-auth` verification.
   - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-authorizer.test.ts ENV=test-stp-auth` — 6 passed.
 
@@ -89,17 +89,17 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
 - [x] **Lot S5 — Production host wiring, real quota and budget**
   - [x] RED test: product turns are wired (no `503 session_turn_unavailable`), `auth-idp` stays `404`, quota and budget limits are real.
   - [x] Implement `api/src/services/chat/session-turn-wiring.ts` and mount it on `product`.
-  - [ ] Lot gate: scoped API test run.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-wiring.test.ts ENV=test-stp-auth` — 5 passed.
 
 - [x] **Lot S6 — Session list endpoint**
   - [x] RED test: workspace sessions ordered by last activity for the caller and workspace, `read` token accepted, cross-principal sessions absent.
   - [x] Implement `GET /api/v1/auth/session/turn/v1/sessions`.
-  - [ ] Lot gate: scoped API test run.
+  - [x] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-sessions.test.ts ENV=test-stp-auth` — 4 passed.
 
-- [ ] **Lot S7 — Final validation**
+- [x] **Lot S7 — Final validation**
   - [x] `make typecheck-api ENV=test-stp-auth` — exit 0
   - [x] Scoped API tests of every increment — 7 files, 30 tests passed.
   - [x] `make typecheck-cluster-mesh ENV=test-stp-auth` — exit 0
   - [x] `make check-no-python ENV=test-stp-auth` — ZERO PYTHON OK
   - [x] `make scope-check ENV=test-stp-auth` — PASS C2
-  - [ ] `REPORT-S.md` written with RED evidence, commits, literal gate results and the `stp` client contract.
+  - [x] `REPORT-S.md` written with RED evidence, commits, literal gate results and the `stp` client contract.
