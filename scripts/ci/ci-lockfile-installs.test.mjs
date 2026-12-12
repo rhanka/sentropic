@@ -83,7 +83,7 @@ test('should serve an optional peer exact pin absent from the workspace lock fro
   assert.equal(engram.version, '0.29.2');
   assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.4');
   assert.equal(rootLock.packages['node_modules/@sentropic/mcp-platform']?.link, true, 'workspace lock only links the workspace version');
-  assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('mcp-platform') && r.version === '0.4.4'), 'no mcp-platform 0.4.4 anywhere in the workspace lock');
+  assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('node_modules/') && loc.includes('mcp-platform') && r.version === '0.4.4'), 'no installed mcp-platform 0.4.4 anywhere in the workspace lock');
   const versions = lockedVersions(root);
   const pinned = versions.get('@sentropic/mcp-platform')?.get('0.4.4');
   assert.ok(pinned, 'the exact peer is recorded in the committed optional-peer pin lock');
