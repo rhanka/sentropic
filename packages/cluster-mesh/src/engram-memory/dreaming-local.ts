@@ -128,6 +128,24 @@ export interface DreamingPassAdmissionV1 {
   readonly lastActivityMs: number;
   readonly reservationLeaseMs?: number;
 }
+/** The frozen attestation request: exactly what execution would run. */
+export interface DreamingAdmissionAttestationInputV1 {
+  readonly passIdempotencyKey: string;
+  readonly tuple: DreamingPassTupleV1;
+  readonly admission: DreamingPassAdmissionV1;
+}
+/**
+ * M3 authoritative admission provenance: the scheduler/host seam (the
+ * unmerged 3-H1 trigger client and WD-2 scheduler sit behind this port).
+ * The authority is bound once at store creation by trusted host wiring and
+ * attests the frozen admission projection; caller-supplied clocks are
+ * claims to be attested, never proof. Anything but an explicit `true`
+ * refuses execution, and no authority bound fails closed — a settled
+ * receipt replay performs no execution and needs no attestation.
+ */
+export interface DreamingAdmissionAuthorityV1 {
+  attest(input: DreamingAdmissionAttestationInputV1): Promise<boolean>;
+}
 /** Frozen input of one execution stage: the canonical pass key and its tuple. */
 export interface DreamingExecutionInputV1 {
   readonly passIdempotencyKey: string;
@@ -305,6 +323,16 @@ const bindDeterministicPort = (candidate: DreamingDeterministicPortV1 | undefine
   const { process } = candidate;
   return Object.freeze({ process: (input: DreamingExecutionInputV1) => process.call(candidate, input) });
 };
+/** The admission authority is snapshotted at bind (M3), like every seam. */
+const bindAdmissionAuthority = (candidate: DreamingAdmissionAuthorityV1 | undefined):
+  DreamingAdmissionAuthorityV1 | undefined => {
+  if (candidate === undefined) return undefined;
+  if (typeof candidate.attest !== 'function') {
+    throw new StorageInvalidCommandError('dreaming admission authority requires an attest function');
+  }
+  const { attest } = candidate;
+  return Object.freeze({ attest: (input: DreamingAdmissionAttestationInputV1) => attest.call(candidate, input) });
+};
 const assertDreamingOutboxPort = (candidate: DreamingScopeOutboxPortV1 | undefined): DreamingScopeOutboxPortV1 => {
   if (candidate === undefined) return DREAMING_OUTBOX_PORT;
   if (candidate.profile !== 'scope-outbox-v1') {
@@ -353,6 +381,8 @@ export interface DreamingLocalStoreOptions {
   readonly llm?: DreamingLlmPortV1; readonly outbox?: DreamingScopeOutboxPortV1;
   /** D23 deterministic stage: absent = no deterministic execution path. */
   readonly deterministic?: DreamingDeterministicPortV1;
+  /** M3: scheduler-owned admission attestation, bound once at creation. */
+  readonly admissionAuthority?: DreamingAdmissionAuthorityV1;
 }
 const emptyUnit = (extra: Partial<AtomicUnit>): AtomicUnit => ({
   guards: [], records: [], appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [], indexWrites: [], ...extra });
@@ -439,6 +469,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   const outbox = assertDreamingOutboxPort(options?.outbox);
   /** The deterministic port is admitted and snapshotted once, at bind. */
   const deterministic = bindDeterministicPort(options?.deterministic);
+  /** The admission authority is admitted and snapshotted once, at bind. */
+  const admissionAuthority = bindAdmissionAuthority(options?.admissionAuthority);
   /** This store's reservation owner identity: two bindings never share one. */
   const ownerId = randomUUID();
   const assertScope = (candidate: DreamingScopeV1): void => {
@@ -1171,6 +1203,17 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     // pass is refused instead of reporting work it never performed.
     if (deterministic === undefined) {
       throw new StorageUnavailableError('dreaming pass requires a deterministic execution port');
+    }
+    // M3: authoritative admission provenance, checked on the frozen
+    // projections after the settled-receipt replay above (a replay executes
+    // nothing) and before reservation, deterministic or model effects.
+    if (admissionAuthority === undefined) {
+      throw new StorageUnavailableError('dreaming pass requires an admission authority');
+    }
+    const attested = await admissionAuthority.attest(
+      Object.freeze({ passIdempotencyKey, tuple, admission: admitted }));
+    if (attested !== true) {
+      throw new StorageDeniedError('dreaming pass admission is not attested by the admission authority');
     }
     // R4-M3 ordering: durable ownership is established BEFORE the
     // deterministic stage on a synthesising pass. A concurrent binding is
