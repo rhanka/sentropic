@@ -711,7 +711,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     activationDeadlineAt: deadlineAt,
     syncGeneration,
     authorityActive: authority.activeImage() !== null,
-    authorityPending: syncInFlight,
+    // abc3: report the staging's internal pending image, not the link's
+    // syncInFlight tracker, so termination cleanup is actually observable.
+    authorityPending: authority.hasPending(),
     sequences: Object.freeze({
       'node-to-app': sequences['node-to-app'].peek(),
       'app-to-node': sequences['app-to-node'].peek(),
