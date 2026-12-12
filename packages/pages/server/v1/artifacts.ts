@@ -469,8 +469,9 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
         throw new RequestError(403, 'forbidden');
       }
       const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-      const entries = input.files.map(({ path, mime, staged }) =>
-        [path, mime, staged.sha256, staged.byteLength]).sort(([a], [b]) => a.localeCompare(b));
+      const entries: Array<[string, string, string, number]> = input.files.map(
+        ({ path, mime, staged }): [string, string, string, number] =>
+          [path, mime, staged.sha256, staged.byteLength]).sort(([a], [b]) => a.localeCompare(b));
       const internalKey = hash(['pages-staged-publish/v1', storageScopeId, ctx.actorId, input.tool,
         input.artifactId, input.idempotencyKey]) as FinalizeRequest['internalKey'];
       const result = await filePublication.publishFinalized({
@@ -491,11 +492,14 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
       } }).receipt;
       let manifest = receipt.manifest;
       const parsed = parseManifest(manifest);
-      const projected = (await directory.describePrincipal(storageScopeId, parsed.ownerId))?.userRef ?? UNKNOWN_USER_REF;
-      if (projected !== parsed.ownerId) {
-        const { digest: _drop, ...body } = parsed;
-        manifest = canonicalManifest({ ...body, ownerId: projected,
-          digest: manifestDigest({ ...body, ownerId: projected }) });
+      const rawOwner = parsed.ownerId;
+      if (typeof rawOwner === 'string') {
+        const projected = (await directory.describePrincipal(storageScopeId, rawOwner))?.userRef ?? UNKNOWN_USER_REF;
+        if (projected !== rawOwner) {
+          const { digest: _drop, ...body } = parsed;
+          manifest = canonicalManifest({ ...body, ownerId: projected,
+            digest: manifestDigest({ ...body, ownerId: projected }) });
+        }
       }
       return { ...result, result: { status: 201, body: {
         artifactId: input.artifactId, releaseId: receipt.releaseId, manifest,
