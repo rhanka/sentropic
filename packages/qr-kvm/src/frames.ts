@@ -12,6 +12,9 @@ export const DROPLET_HEADER_BYTES = 14;
 export const GCM_TAG_BYTES = 16;
 export const DROPLET_META_BYTES = 6;
 
+/** Droplet AAD binding: the GCM tag of the sealed manifest, so no droplet outlives its manifest. */
+export const MANIFEST_BINDING_BYTES = GCM_TAG_BYTES;
+
 export const COMPRESSION_NONE = 0x00;
 export const COMPRESSION_BROTLI = 0x01;
 
@@ -51,6 +54,15 @@ function assertSecrets(keys: TransferKeys): void {
   }
   if (keys.transferId.length !== TRANSFER_ID_BYTES) {
     throw new QrKvmError('bad-secret-length', `transferId must be ${TRANSFER_ID_BYTES} bytes`);
+  }
+}
+
+function assertBinding(binding: Uint8Array): void {
+  if (!(binding instanceof Uint8Array) || binding.length !== MANIFEST_BINDING_BYTES) {
+    throw new QrKvmError(
+      'bad-manifest-binding',
+      `a manifest binding must be ${MANIFEST_BINDING_BYTES} bytes`,
+    );
   }
 }
 
@@ -194,9 +206,14 @@ export function openManifest(keys: TransferKeys, frame: Uint8Array): Manifest {
   return decodeManifestBody(body);
 }
 
-/** Seal one droplet: the 14-byte clear header is the AAD, the payload is `ltSeed || ltDegree || xorBlock`. */
-export function sealDroplet(keys: TransferKeys, droplet: DropletFrame): Uint8Array {
+/** Seal one droplet: the AAD is the 14-byte clear header plus the manifest binding. */
+export function sealDroplet(
+  keys: TransferKeys,
+  droplet: DropletFrame,
+  binding: Uint8Array,
+): Uint8Array {
   assertSecrets(keys);
+  assertBinding(binding);
   assertFrameSeq(droplet.frameSeq);
   if (droplet.frameSeq === MANIFEST_FRAME_SEQ) {
     throw new QrKvmError('bad-frame-seq', 'a droplet must not reuse the manifest frame sequence');
@@ -225,11 +242,25 @@ export function sealDroplet(keys: TransferKeys, droplet: DropletFrame): Uint8Arr
   payloadView.setUint32(0, droplet.ltSeed);
   payloadView.setUint16(4, droplet.ltDegree);
   payload.set(droplet.block, DROPLET_META_BYTES);
-  return concat(header, seal(keys.key, frameNonce(keys, droplet.frameSeq), header, payload));
+  const aad = concat(header, binding);
+  return concat(header, seal(keys.key, frameNonce(keys, droplet.frameSeq), aad, payload));
+}
+
+/**
+ * The binding every droplet must present: the GCM tag of the sealed manifest frame. That tag
+ * exists only once the manifest is authenticated, so a droplet is admitted inside that exact
+ * manifest and nowhere else.
+ */
+export function manifestBindingOf(sealedManifest: Uint8Array): Uint8Array {
+  if (sealedManifest.length < MANIFEST_HEADER_BYTES + GCM_TAG_BYTES + 49) {
+    throw new QrKvmError('truncated', 'a manifest frame must carry the header, the body and the tag');
+  }
+  return Uint8Array.from(sealedManifest.subarray(sealedManifest.length - GCM_TAG_BYTES));
 }
 
 /** Open a droplet frame; a blurred, torn or injected frame never reaches the LT decoder. */
-export function openDroplet(keys: TransferKeys, frame: Uint8Array): DropletFrame {
+export function openDroplet(keys: TransferKeys, frame: Uint8Array, binding: Uint8Array): DropletFrame {
+  assertBinding(binding);
   const minimum = DROPLET_HEADER_BYTES + DROPLET_META_BYTES + GCM_TAG_BYTES + 1;
   if (frame.length < minimum) {
     throw new QrKvmError('truncated', `a droplet frame needs at least ${minimum} bytes`);
@@ -241,7 +272,8 @@ export function openDroplet(keys: TransferKeys, frame: Uint8Array): DropletFrame
   if (frameSeq === MANIFEST_FRAME_SEQ) {
     throw new QrKvmError('bad-frame-seq', 'a droplet must not reuse the manifest frame sequence');
   }
-  const payload = open(keys.key, frameNonce(keys, frameSeq), header, frame.subarray(DROPLET_HEADER_BYTES));
+  const aad = concat(header, binding);
+  const payload = open(keys.key, frameNonce(keys, frameSeq), aad, frame.subarray(DROPLET_HEADER_BYTES));
   if (payload.length < DROPLET_META_BYTES + 1) {
     throw new QrKvmError('bad-droplet', 'a droplet payload must carry its metadata and a payload byte');
   }

@@ -256,8 +256,8 @@ describe('frame nonces', () => {
   it('leaves the transfer secrets untouched when sealing', async () => {
     const keys = await fixtureKeys();
     const before = { nonceBase: Uint8Array.from(keys.nonceBase), salt: Uint8Array.from(keys.salt) };
-    sealManifest(keys, MANIFEST);
-    sealDroplet(keys, { frameSeq: 1, flags: 0, ltSeed: 1, ltDegree: 1, block: BLOCK });
+    const binding = manifestBindingOf(sealManifest(keys, MANIFEST));
+    sealDroplet(keys, { frameSeq: 1, flags: 0, ltSeed: 1, ltDegree: 1, block: BLOCK }, binding);
     expect(keys.nonceBase).toEqual(before.nonceBase);
     expect(keys.salt).toEqual(before.salt);
   });
