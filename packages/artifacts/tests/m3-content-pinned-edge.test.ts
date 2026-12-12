@@ -192,3 +192,107 @@ describe('the recorded cutover limits compatibility', () => {
     expect(reads).toEqual([]);
   });
 });
+/** A compatibility store that only streams: it records ranges and releases. */
+function streamingBlobs(text: string, options: { byteLength?: number } = {}) {
+  const bytes = new TextEncoder().encode(text);
+  const opened: Array<{ start: number; endInclusive: number } | undefined> = [];
+  const cancelled: number[] = [];
+  const blobs = {
+    getBlob: () => { throw new Error('whole-blob read on the compatibility path'); },
+    getBlobRange: () => { throw new Error('whole-blob read on the compatibility path'); },
+    async openBlobBody(_key: string, range?: { start: number; endInclusive: number }) {
+      opened.push(range);
+      const start = range?.start ?? 0;
+      const end = range?.endInclusive ?? bytes.byteLength - 1;
+      return {
+        byteLength: options.byteLength ?? bytes.byteLength,
+        cancel: async () => { cancelled.push(1); },
+        stream: (async function* () { yield bytes.subarray(start, end + 1); })(),
+      };
+    },
+  } as unknown as ContentHandlerDeps['blobs'];
+  return { blobs, opened, cancelled };
+}
+
+describe('recorded cutover and streamed compatibility reads', () => {
+  const historical = { read: async () => undefined, readCutover: async () => ({ cutoverAt: CUTOVER }) };
+
+  it('streams a historical release instead of materializing its bytes', async () => {
+    const { blobs, opened, cancelled } = streamingBlobs(TEXT);
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: HISTORICAL, blobs })();
+    expect(response.status).toBe(200);
+    expect(response.bytes).toBeUndefined();
+    expect(response.headers['content-length']).toBe(String(Buffer.byteLength(TEXT)));
+    expect(await drain(response.stream!)).toBe(TEXT);
+    expect(opened).toEqual([undefined]);
+    expect(cancelled).toHaveLength(1);
+  });
+
+  it('range-caps a historical read instead of fetching the whole object', async () => {
+    const { blobs, opened } = streamingBlobs(TEXT);
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: HISTORICAL, blobs })('GET', 'bytes=2-5');
+    expect(response.status).toBe(206);
+    expect(response.headers['content-range']).toBe(`bytes 2-5/${Buffer.byteLength(TEXT)}`);
+    expect(response.bytes).toBeUndefined();
+    expect(await drain(response.stream!)).toBe(TEXT.slice(2, 6));
+    expect(opened).toEqual([{ start: 2, endInclusive: 5 }]);
+  });
+
+  it('treats every release as historical until a cutover marker is recorded', async () => {
+    const { blobs } = streamingBlobs(TEXT);
+    const response = await handlerFor({ entry: { versionId: undefined },
+      references: { read: async () => undefined, readCutover: async () => undefined }, allowLegacyReads: true,
+      publishedAt: AFTER_CUTOVER, blobs })();
+    expect(response.status).toBe(200);
+    expect(response.bytes).toBeUndefined();
+    expect(await drain(response.stream!)).toBe(TEXT);
+  });
+
+  it('refuses compatibility when the marker cannot be answered, read or parsed', async () => {
+    const { blobs, opened } = streamingBlobs(TEXT);
+    const base = { entry: { versionId: undefined }, allowLegacyReads: true, publishedAt: HISTORICAL, blobs };
+    for (const references of [
+      { read: async () => undefined },
+      { read: async () => undefined, readCutover: async () => { throw new Error('marker unavailable'); } },
+      { read: async () => undefined, readCutover: async () => ({ cutoverAt: 'not-a-time' }) },
+      { read: async () => undefined, readCutover: async () => null },
+    ]) {
+      const response = await handlerFor({ ...base, references })();
+      expect(response.status).toBe(404);
+      expect(response.stream).toBeUndefined();
+      expect(response.bytes).toBeUndefined();
+    }
+    expect(opened).toEqual([]);
+  });
+
+  it('never falls back to a whole-body read when the store cannot stream', async () => {
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: HISTORICAL })();
+    expect(response.status).toBe(404);
+    expect(response.bytes).toBeUndefined();
+    expect(response.stream).toBeUndefined();
+  });
+
+  it('refuses a stored object whose length contradicts the release manifest', async () => {
+    const { blobs } = streamingBlobs(TEXT, { byteLength: Buffer.byteLength(TEXT) + 1 });
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: HISTORICAL, blobs })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+  });
+
+  it('aborts a historical body that ends before its declared length', async () => {
+    const blobs = {
+      async openBlobBody() {
+        return { byteLength: Buffer.byteLength(TEXT), cancel: async () => undefined,
+          stream: (async function* () { yield new TextEncoder().encode(TEXT.slice(0, 4)); })() };
+      },
+    } as unknown as ContentHandlerDeps['blobs'];
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: HISTORICAL, blobs })();
+    expect(response.status).toBe(200);
+    await expect(drain(response.stream!)).rejects.toThrow(/shorter than/);
+  });
+});
