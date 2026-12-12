@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDroplets, dropletIndices, type Droplet } from '../src/droplets.js';
+import { DEFAULT_EXPANSION, buildDroplets, dropletIndices, type Droplet } from '../src/droplets.js';
 import { Xoshiro128 } from '../src/prng.js';
 import { LtDecoder, type LtDroplet } from '../src/decoder.js';
 import {
@@ -104,6 +104,29 @@ describe('LT decoder', () => {
     expect(hexOf(sha256(recovered))).toBe(hexOf(sha256(original)));
     expect(() => verifySha256(recovered, sha256(original))).not.toThrow();
     expect(decoder.consumedFrames).toBeLessThanOrEqual(Math.ceil(blockCount * 1.25));
+  });
+
+  it('recovers from a 30% drop on the default expansion alone', () => {
+    const {
+      droplets: defaultDroplets,
+      blockCount: count,
+      blockSize: size,
+    } = buildDroplets({ data: original, blockSize: BLOCK_SIZE, seed: 0x7a1 });
+    const prng = new Xoshiro128(0x5eed);
+    const survivors = defaultDroplets.filter(() => prng.nextFloat() >= 0.3);
+    expect(defaultDroplets).toHaveLength(Math.ceil(count * DEFAULT_EXPANSION));
+    expect(survivors.length).toBeGreaterThan(count);
+    const decoder = new LtDecoder({ blockCount: count, blockSize: size });
+    let solvedAt = -1;
+    for (const [position, droplet] of survivors.entries()) {
+      if (decoder.addDroplet(droplet)) {
+        solvedAt = position + 1;
+        break;
+      }
+    }
+    expect(solvedAt).toBeGreaterThan(0);
+    expect(decoder.solve()).toEqual(original);
+    expect(decoder.consumedFrames).toBeLessThanOrEqual(Math.ceil(count * 1.25));
   });
 
   it('fails closed when the droplet stream cannot determine every block', () => {
