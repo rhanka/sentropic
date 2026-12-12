@@ -7,7 +7,11 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { writeVaultContainerFile } from '../../src/vault/container.js';
+import {
+  encodeVaultBase64, parseVaultContainer, serializeVaultContainer, VAULT_KEK_SALT_BYTES, writeVaultContainerFile,
+  type VaultContainerDocument,
+} from '../../src/vault/container.js';
+import { sealVaultBytes, VAULT_KEK_CHECK_PLAINTEXT, VAULT_KEY_BYTES } from '../../src/vault/seal.js';
 
 let directory = '';
 beforeEach(() => {
@@ -67,5 +71,53 @@ describe('V1a container atomic write', () => {
     expect(readFileSync(containerPath(), 'utf8')).toBe(NEXT);
     expect(statSync(containerPath()).mode & 0o777).toBe(0o600);
     expect(temporaryFiles()).toEqual([]);
+  });
+});
+
+describe('V1a container envelope widths', () => {
+  const key = new Uint8Array(VAULT_KEY_BYTES).fill(0x2a);
+  const sealedEnvelope = (plaintext: Uint8Array, aad: string): string =>
+    encodeVaultBase64(sealVaultBytes(key, plaintext, aad));
+  /** Every envelope here wraps one fixed-width plaintext, like the real ones. */
+  const document = (): VaultContainerDocument => ({
+    vaultId: 'vault-synthetic-22',
+    hostGeneration: 1,
+    salt: encodeVaultBase64(new Uint8Array(VAULT_KEK_SALT_BYTES).fill(0x11)),
+    kekCheck: sealedEnvelope(Buffer.from(VAULT_KEK_CHECK_PLAINTEXT, 'utf8'), 'verifier'),
+    wallets: [{ walletId: 'wallet-a', wrappedWek: sealedEnvelope(new Uint8Array(VAULT_KEY_BYTES).fill(0x22), 'wek') }],
+    versions: [],
+  });
+  const parses = (text: string): boolean => parseVaultContainer(text) !== undefined;
+
+  it('pins the fixed verifier plaintext width the closed format assumes', () => {
+    expect(Buffer.byteLength(VAULT_KEK_CHECK_PLAINTEXT, 'utf8')).toBe(21);
+  });
+
+  it('accepts a container whose envelopes are all the fixed sealed width', () => {
+    expect(parses(serializeVaultContainer(document()))).toBe(true);
+  });
+
+  it('refuses a verifier or a wrapped wallet key of any other envelope width', () => {
+    const base = document();
+    // 40 bytes fits the old nonce..key window but cannot hold a fixed-width
+    // plaintext, so no writer of this format can ever produce it.
+    const impossible = encodeVaultBase64(new Uint8Array(40).fill(0x33));
+    expect(parses(serializeVaultContainer({ ...base, kekCheck: impossible }))).toBe(false);
+    expect(parses(serializeVaultContainer({
+      ...base, wallets: [{ walletId: 'wallet-a', wrappedWek: impossible }],
+    }))).toBe(false);
+  });
+
+  it('refuses a version key envelope of any other width', () => {
+    const base = document();
+    const version = {
+      walletId: 'wallet-a', secretId: 'secret-a', version: 1, bucketBytes: 1024,
+      wrappedDek: sealedEnvelope(new Uint8Array(VAULT_KEY_BYTES).fill(0x44), 'dek'),
+      ciphertext: encodeVaultBase64(new Uint8Array(1024 + 28).fill(0x55)),
+    };
+    expect(parses(serializeVaultContainer({ ...base, versions: [version] }))).toBe(true);
+    expect(parses(serializeVaultContainer({
+      ...base, versions: [{ ...version, wrappedDek: encodeVaultBase64(new Uint8Array(44).fill(0x66)) }],
+    }))).toBe(false);
   });
 });
