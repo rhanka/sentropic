@@ -526,7 +526,7 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(termLane.pull()?.s).toBe(1);
   });
 
-  it('stamps s from the shared link sequencer when one is supplied', () => {
+  it('stamps s from the shared link sequencer and fails closed when generations disagree', () => {
     const gate = openGate();
     const seq = createTrunkLinkSequencer(1);
     expect(seq.next()).toBe(0); // hello already took s 0 on this direction
@@ -542,14 +542,20 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     const pulled = lane.pull();
     if (!pulled) throw new Error('expected send');
     expect(pulled.s).toBe(1);
-    // §7.1/§7.5: a lane transitions its own bookkeeping and never rewinds
-    // the shared `s` nor closes the link gate — that is the link owner's act.
+    // §7.5/§8: moving one lane's generation is the link owner's act, so a lane
+    // whose link generation ran ahead of the shared sequencer refuses to pull
+    // instead of stamping an `s` from a foreign generation's sequence space.
     lane.reconnect(2);
     expect(seq.peek()).toBe(2);
     expect(seq.generation()).toBe(1);
     expect(gate.assertOpen()).toEqual({ ok: true });
     lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-01'] });
-    expect(lane.pull()?.s).toBe(2);
+    expect(() => lane.pull()).toThrow(RangeError);
+    expect(seq.peek()).toBe(2);
+    // The owner's coherent transition — one sequencer reset for the generation
+    // plus the rearmed gate — lets the lane restart at the new first slot.
+    seq.reset(2);
+    expect(lane.pull()?.s).toBe(0);
   });
 
   it('requires the trunk activation gate and holds the queue untouched while the link is closed', () => {
