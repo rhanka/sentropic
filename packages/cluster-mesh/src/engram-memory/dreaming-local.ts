@@ -766,17 +766,29 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     return assertReceipt(key, found.bytes, entry);
   };
   /**
-   * The adapter is an input like any other, so its capability declarations are
-   * validated before any effect: a missing or free-form idempotency domain
-   * cannot be compared against an interrupted reservation, so it never binds.
+   * R4-B2/B1: one immutable adapter binding, captured synchronously at entry.
+   * The domain, the capability and the synthesise function identity are
+   * snapshotted and frozen, and that binding — never the caller's mutable
+   * object — is what the reservation persists and what synthesis invokes
+   * after every asynchronous boundary. A replacement installed on the
+   * caller's object during reservation cannot redirect either. Stable
+   * domain-level deduplication is required before any effect: a missing or
+   * free-form idempotency domain cannot be compared against an interrupted
+   * reservation, so it never binds.
    */
-  const assertSynthesisAdapter = (adapter: DreamingSynthesisAdapterV1): void => {
-    if (typeof adapter.idempotencyDomain !== 'string' || !EFFECT_DOMAIN_RE.test(adapter.idempotencyDomain)) {
+  const bindSynthesisAdapter = (adapter: DreamingSynthesisAdapterV1): DreamingSynthesisAdapterV1 => {
+    if (typeof adapter?.idempotencyDomain !== 'string' || !EFFECT_DOMAIN_RE.test(adapter.idempotencyDomain)) {
       throw new StorageInvalidCommandError('dreaming synthesis adapter requires a stable idempotency domain');
     }
     if (typeof adapter.idempotentOnRecovery !== 'boolean') {
       throw new StorageInvalidCommandError('dreaming synthesis adapter requires an idempotentOnRecovery capability');
     }
+    if (typeof adapter.synthesise !== 'function') {
+      throw new StorageInvalidCommandError('dreaming synthesis adapter requires a synthesise function');
+    }
+    const { idempotencyDomain, idempotentOnRecovery, synthesise } = adapter;
+    return Object.freeze({ idempotencyDomain, idempotentOnRecovery,
+      synthesise: (input: DreamingExecutionInputV1) => synthesise.call(adapter, input) });
   };
   /**
    * Durable pre-synthesis reservation (B1): ownership is claimed and
@@ -983,7 +995,6 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const passIdempotencyKey = dreamingPassIdempotencyKey(tuple);
     const existing = await findPassReceipt(passIdempotencyKey);
     if (existing) return settledOutcome(existing, false);
-    if (adapter !== undefined) assertSynthesisAdapter(adapter);
     const synthesises = options.llm?.modelSynthesisAvailable === true && adapter !== undefined;
     // B3/N5: the deterministic stage is a typed port and it runs before any
     // model call. A degraded pass with no port has no execution path at all, so
@@ -1019,11 +1030,14 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     // change the identity or admission this pass reserves and settles.
     const tuple = projectPassTuple(input);
     const admitted = projectAdmission(admission);
+    // R4-B2/B1: the adapter binding is captured here too, so the declarations
+    // the reservation persists are the ones bound before any asynchronous work.
+    const boundAdapter = adapter === undefined ? undefined : bindSynthesisAdapter(adapter);
     const key = dreamingPassIdempotencyKey(tuple);
     const previous: Promise<DreamingPassResultV1 | undefined> = passChains.get(key) ?? Promise.resolve(undefined);
     const current: Promise<DreamingPassResultV1> = previous.then(
-      () => runPassOnce(tuple, admitted, adapter),
-      () => runPassOnce(tuple, admitted, adapter),
+      () => runPassOnce(tuple, admitted, boundAdapter),
+      () => runPassOnce(tuple, admitted, boundAdapter),
     );
     passChains.set(key, current);
     const cleanup = (): void => { if (passChains.get(key) === current) passChains.delete(key); };

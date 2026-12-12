@@ -618,6 +618,46 @@ describe('dreaming local store on SqliteKernel', () => {
     }
   });
 
+  it('invokes the adapter bound at entry, not a replacement installed during reservation', async () => {
+    // R4-B2: the persisted domain/capability must describe the implementation
+    // actually invoked. Replacing the synthesise function, the domain and the
+    // capability on the caller's adapter object while the deterministic stage
+    // is parked (before reservation) must not redirect either.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    let openGate: (() => void) | undefined;
+    try {
+      let parked!: () => void;
+      const parkedInStage = new Promise<void>((resolve) => { parked = resolve; });
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: { process: async () => { parked(); await gate; return { throughCursor: '7' }; } } });
+      let honestCalls = 0;
+      let replacementCalls = 0;
+      const adapter: DreamingSynthesisAdapterV1 = adapterDouble(async () => {
+        honestCalls += 1; return { batchDigest: DIGEST };
+      }, { idempotentOnRecovery: true });
+      const running = store.runPass(passTuple, admission, adapter);
+      await parkedInStage;
+      const mutable = adapter as unknown as { idempotentOnRecovery: boolean; idempotencyDomain: string;
+        synthesise: DreamingSynthesisAdapterV1['synthesise'] };
+      mutable.idempotencyDomain = 'llm-mesh:synthesis-v2';
+      mutable.idempotentOnRecovery = false;
+      mutable.synthesise = async () => { replacementCalls += 1; return { batchDigest: DIGEST }; };
+      openGate?.();
+      const settled = await running;
+      expect(settled.kind).toBe('receipt');
+      if (settled.kind !== 'receipt') throw new Error('expected a settled receipt');
+      expect(settled.synthesised).toBe(true);
+      expect(honestCalls).toBe(1);
+      expect(replacementCalls).toBe(0);
+      expect(settled.batchDigest).toBe(DIGEST);
+    } finally {
+      openGate?.();
+      kernel.close(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('replays a receipt that settles inside the same pass window', async () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
