@@ -199,10 +199,25 @@ export function createMemoryBlobStore(): PublicationBlobStore {
   return store;
 }
 
+/**
+ * M4 wiring — one already-staged verified version: private staging key, its
+ * immutable version, the full-content digest and the byte length. Internal
+ * only: it is produced by the host's staged-content service, never accepted
+ * from public caller-supplied parameters.
+ */
+export interface StagedPublicationRef {
+  key: string;
+  versionId: string;
+  sha256: string;
+  byteLength: number;
+}
+
 export interface PublicationFileInput {
   path: string;
   mimeType: string;
-  bytes: Uint8Array;
+  /** Inline bytes, or exactly one staged reference instead (never both). */
+  bytes?: Uint8Array;
+  staged?: StagedPublicationRef;
 }
 
 export interface PublishInput {
@@ -229,7 +244,9 @@ function shaHex(bytes: Uint8Array): string {
 interface StagedBlob {
   entry: { path: string; digest: string; size: number; mimeType: string };
   key: string;
-  bytes: Uint8Array;
+  /** Inline bytes; absent for a staged file, whose bytes stay in staging. */
+  bytes?: Uint8Array;
+  staged?: StagedPublicationRef;
 }
 
 /** Minimal shape needed for a read-back verification batch (uploads commit reuses this). */
@@ -247,9 +264,18 @@ interface PreparedPublication {
 /** Validate-free preparation shared by the split and finalized paths. */
 function preparePublication(input: PublishInput, pinned = false): PreparedPublication {
   const entries = input.files.map((file) => {
-    const hex = shaHex(file.bytes);
+    if (file.staged !== undefined) {
+      // The staged reference already carries the verified digest and length;
+      // the destination key is that digest, exactly as for inline bytes.
+      return {
+        entry: { path: file.path, digest: file.staged.sha256, size: file.staged.byteLength, mimeType: file.mimeType },
+        key: `artifacts/${input.storageScopeId}/blobs/sha256/${file.staged.sha256.slice('sha256:'.length)}`,
+        staged: file.staged,
+      };
+    }
+    const hex = shaHex(file.bytes!);
     return {
-      entry: { path: file.path, digest: `sha256:${hex}`, size: file.bytes.length, mimeType: file.mimeType },
+      entry: { path: file.path, digest: `sha256:${hex}`, size: file.bytes!.length, mimeType: file.mimeType },
       key: `artifacts/${input.storageScopeId}/blobs/sha256/${hex}`,
       bytes: file.bytes,
     };
@@ -394,11 +420,19 @@ export function createPublicationService(deps: {
 
   /** One staged PUT: pinned through the versioned writer when configured. */
   async function putStaged(pins: Map<string, VersionedReferenceEntry> | undefined, staged: StagedBlob): Promise<void> {
-    if (deps.versions === undefined || pins === undefined) {
-      await deps.blobs.putBlob(staged.key, staged.bytes);
+    if (staged.staged !== undefined) {
+      if (deps.versions?.putVerifiedStagedBlob === undefined || pins === undefined) {
+        throw new Error('staged publication requires a versioned blob store');
+      }
+      const ref = await deps.versions.putVerifiedStagedBlob(staged.key, staged.staged);
+      pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
       return;
     }
-    const ref = await deps.versions.putVerifiedBlob(staged.key, staged.bytes);
+    if (deps.versions === undefined || pins === undefined) {
+      await deps.blobs.putBlob(staged.key, staged.bytes!);
+      return;
+    }
+    const ref = await deps.versions.putVerifiedBlob(staged.key, staged.bytes!);
     pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
   }
 
@@ -438,7 +472,9 @@ export function createPublicationService(deps: {
     }
     // The versioned writer verified each destination version by one streaming
     // pass; the byte-array read-back only runs on the legacy store.
-    if (deps.versions === undefined) await verifyStagedBlobs(deps.blobs, entries, { concurrency: blobConcurrency });
+    // Legacy read-back only: a staged entry already threw in putStaged above.
+    if (deps.versions === undefined) await verifyStagedBlobs(deps.blobs,
+      entries as VerifyStagedBlobEntry[], { concurrency: blobConcurrency });
     await writeReferences(releaseId, pins);
     await deps.state.putRelease({
       releaseId,
@@ -465,7 +501,8 @@ export function createPublicationService(deps: {
       validatePublicationFiles(input.files, limits);
       const source = input.source === undefined ? undefined : parseSourceRef(input.source);
       if (source !== undefined && sources === undefined) throw new Error('invalid publication: missing source store');
-      input = { ...input, source, files: input.files.map((file) => ({ ...file, bytes: new Uint8Array(file.bytes) })) };
+      input = { ...input, source, files: input.files.map((file) => file.staged !== undefined
+        ? file : { ...file, bytes: new Uint8Array(file.bytes!) }) };
       const prepared = preparePublication(input, deps.versions !== undefined);
       const requestHash = createHash('sha256').update(JSON.stringify([prepared.digest, source ?? null])).digest('hex');
       if (input.idempotencyKey !== undefined && deps.idempotency !== undefined) {
@@ -701,11 +738,19 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
 
   /** One staged PUT: pinned through the versioned writer when configured. */
   async function putStaged(pins: Map<string, VersionedReferenceEntry> | undefined, staged: StagedBlob): Promise<void> {
-    if (deps.versions === undefined || pins === undefined) {
-      await deps.blobs.putBlob(staged.key, staged.bytes);
+    if (staged.staged !== undefined) {
+      if (deps.versions?.putVerifiedStagedBlob === undefined || pins === undefined) {
+        throw new Error('staged publication requires a versioned blob store');
+      }
+      const ref = await deps.versions.putVerifiedStagedBlob(staged.key, staged.staged);
+      pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
       return;
     }
-    const ref = await deps.versions.putVerifiedBlob(staged.key, staged.bytes);
+    if (deps.versions === undefined || pins === undefined) {
+      await deps.blobs.putBlob(staged.key, staged.bytes!);
+      return;
+    }
+    const ref = await deps.versions.putVerifiedBlob(staged.key, staged.bytes!);
     pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
   }
 
@@ -821,7 +866,7 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
       // The versioned writer already verified each exact destination version by
       // one streaming pass; the byte-array read-back stays on the legacy store.
       if (deps.versions === undefined) {
-        await verifyStagedBlobs(deps.blobs, prepared.entries, {
+        await verifyStagedBlobs(deps.blobs, prepared.entries as VerifyStagedBlobEntry[], {
           concurrency: blobConcurrency,
           ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
@@ -845,7 +890,7 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
         artifactId: input.artifactId,
         bindingName: null,
         policyRevision: input.policyRevision,
-        quotaBytes: prepared.entries.reduce((total, entry) => total + entry.bytes.byteLength, 0),
+        quotaBytes: prepared.entries.reduce((total, entry) => total + entry.entry.size, 0),
         locks: { ...deps.locks, 'artifact-lifecycle': [
           async (client) => { finalizationClient = client;
             current = await deps.createUnitWriter(client).lockCurrent(input.artifactId); },
