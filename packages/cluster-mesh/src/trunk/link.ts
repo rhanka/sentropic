@@ -1119,47 +1119,58 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     binding: (ch) => (assertOpen().ok ? table.binding(ch) : null),
     bindingForSid: (sid) => (assertOpen().ok ? table.bindingForSid(sid) : null),
     openTerminal(capability, handle, input) {
-      // §7.2: term.opened is node→app; the app role never emits it.
-      if (role !== 'node' || capability?.direction !== directions.outbound) {
-        return { ok: false, code: 'terminal-unauthorized' };
-      }
-      const bound = requireBinding(capability, handle, input, 'node-to-app');
-      if (!bound.ok) return bound;
-      // §3.3/§4.1: the prospective record is validated first, so a refused
-      // confirmation consumes neither `s` nor the binding's state.
-      const built = buildTrunkTermOpened(
-        {
+      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      enterCommand();
+      try {
+        // §7.2: term.opened is node→app; the app role never emits it.
+        if (role !== 'node') return { ok: false, code: 'terminal-unauthorized' };
+        const bound = requireBinding(capability, handle, input, 'node-to-app');
+        if (!bound.ok) return bound;
+        // §3.3/§4.1: the prospective record is validated first, so a refused
+        // confirmation consumes neither `s` nor the binding's state. The
+        // capability only peeks — admission allocates (F8).
+        const built = buildTrunkTermOpened(
+          {
+            sid: bound.channel.sid,
+            generation: input.generation,
+            incarnation: input.incarnation,
+            status: input.status,
+            latestSeq: input.latestSeq,
+            gap: input.gap,
+            modePrefix: input.modePrefix,
+            controllerEpoch: input.controllerEpoch,
+            holderKind: input.holderKind,
+            size: input.size,
+          },
+          capability.peek(),
+          { assertOpen },
+          bound.channel.ch,
+        );
+        if (!built.ok) return built;
+        // §7.2: term.opened confirms the pending allocation — it never allocates.
+        const confirmed = table.confirm({
+          ch: bound.channel.ch,
           sid: bound.channel.sid,
-          generation: input.generation,
+          nodeId: bound.channel.nodeId,
+          hostGeneration: input.generation,
           incarnation: input.incarnation,
-          status: input.status,
-          latestSeq: input.latestSeq,
-          gap: input.gap,
-          modePrefix: input.modePrefix,
-          controllerEpoch: input.controllerEpoch,
-          holderKind: input.holderKind,
-          size: input.size,
-        },
-        capability.peek(),
-        { assertOpen },
-        bound.channel.ch,
-      );
-      if (!built.ok) return built;
-      // §7.2: term.opened confirms the pending allocation — it never allocates.
-      const confirmed = table.confirm({
-        ch: bound.channel.ch,
-        sid: bound.channel.sid,
-        nodeId: bound.channel.nodeId,
-        hostGeneration: input.generation,
-        incarnation: input.incarnation,
-      });
-      if (!confirmed.ok) {
-        return {
-          ok: false,
-          code: confirmed.reason === 'unallocated' ? 'terminal-unauthorized' : 'terminal-channel-mismatch',
-        };
+        });
+        if (!confirmed.ok) {
+          return {
+            ok: false,
+            code: confirmed.reason === 'unallocated' ? 'terminal-unauthorized' : 'terminal-channel-mismatch',
+          };
+        }
+        const admitted = admitOutbound(stripSequence(built.record));
+        if (!admitted.ok) {
+          // Confirmation is irrevocable local state; fail closed (§3.3).
+          terminateNow('sync-state-invalid');
+          return { ok: false, code: 'sync-state-invalid' };
+        }
+        return { ok: true, record: admitted.record, channel: confirmed.binding };
+      } finally {
+        exitCommand();
       }
-      return { ok: true, record: { ...built.record, s: capability.next() }, channel: confirmed.binding };
     },
     reopenTerminal(capability, handle, input) {
       // §7.2/§7.5: the trunk re-open travels app→node, so the node role never
