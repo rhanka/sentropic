@@ -583,10 +583,11 @@ describe('trunk catalogue refusal ownership against the trunk link', () => {
   it('observes the slot of a received catalogue record before closing the link on refusal', () => {
     const link = openReceiver();
     // §7.2 app side: the receiver is operational once its own activation
-    // completed, so `ready` already occupies node→app s = 0.
+    // completed, so `ready` (s = 0) and the `state.applied` acknowledgement
+    // (s = 1) already occupy node→app slots.
     activateTrunkApp(link, LINK_ATTACHMENT);
     const staging = createTrunkCatalogueStagingRaw({ attachment: LINK_ATTACHMENT, link });
-    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 1 });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 2 });
     if (!built.ok) throw new Error('expected build');
     expect(staging.stage(built.records[0]!).ok).toBe(true);
     const broken = { ...built.records[1]!, catSeq: 9 };
@@ -594,7 +595,7 @@ describe('trunk catalogue refusal ownership against the trunk link', () => {
       ok: false, code: 'catalogue-cat-seq', closesLink: true, preAdmission: false,
     });
     // The received records consumed their own link-wide slots (§7.1) …
-    expect(link.snapshot().sequences['node-to-app']).toBe(3);
+    expect(link.snapshot().sequences['node-to-app']).toBe(4);
     // … the divergence still discards staging (§7.3 rule 4) …
     expect(staging.slice('node-1')).toBeNull();
     // … and it terminates the link, so no further record is judged on it.
