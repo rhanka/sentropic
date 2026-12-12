@@ -63,12 +63,13 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
 
 export type Published = { page: PageMetadata; files: readonly StagedReleaseFile[] };
 
-export function legacyRouter(staging: StagingPort) {
+export function legacyRouter(staging: StagingPort, seen: { session?: (request: Request) => void } = {}) {
   const published: Published[] = [];
   const trip = async () => { throw new Error('not probed'); };
   const router = createSiteRouter({
     shell: createShell(site, rawBase, 'v0'),
-    auth: { session: async () => actor, artifactsActor: async () => actor,
+    auth: { session: async (request: Request) => { seen.session?.(request); return actor; },
+      artifactsActor: async () => actor,
       login: trip, callback: trip, logout: trip, logoutDone: trip },
     staging, stagingKeyPrefix: 'preprod/pages-staging',
     ready: async () => undefined,

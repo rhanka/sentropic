@@ -134,12 +134,13 @@ const sameOrigin = ({ req, origin }: Route) =>
 
 const mutation = (method: string | undefined) => method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
 
-function webRequest({ req, origin, target }: Route, method = req.method) {
+function webRequest(route: Route, method = route.req.method) {
+  const { req, origin, target } = route;
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (typeof value === 'string') headers.set(name, value);
   }
-  return new Request(origin + target, { method, headers });
+  return new Request(origin + target, { method, headers, ...(route.signal === undefined ? {} : { signal: route.signal }) });
 }
 
 function checkLength(req: IncomingMessage, limit: number) {
@@ -618,15 +619,18 @@ export function createSiteRouter(options: SiteOptions) {
     const format = route.req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
     if (format !== 'text/html' && format !== 'application/zip') return errorResponse(415, 'unsupported_media_type');
     // M4 wiring — stream into staging; the body is never read whole and the
-    // store receives verified staged references, not byte arrays.
+    // store receives verified staged references, not byte arrays. The attempt
+    // runs under the signal of its own route (M6): an upload the client
+    // abandoned stops staging instead of writing content nobody will read.
     const staged = requireStagedPublication();
     const releaseId = randomUUID();
     const id = existingId ?? randomUUID();
+    const signal = route.signal === undefined ? {} : { signal: route.signal };
     let files: StagedReleaseFile[];
     try {
       files = format === 'application/zip'
-        ? await staged.stageZip({ bytes: requestBytes(route.req), attemptId: releaseId })
-        : await staged.stageHtml({ bytes: requestBytes(route.req), attemptId: releaseId });
+        ? await staged.stageZip({ bytes: requestBytes(route.req), attemptId: releaseId, ...signal })
+        : await staged.stageHtml({ bytes: requestBytes(route.req), attemptId: releaseId, ...signal });
     } catch (failure) {
       if (failure instanceof StagingLimitError) throw new RequestError(413, 'body_too_large');
       return errorResponse(400, 'invalid_bundle');
@@ -682,11 +686,12 @@ export function createSiteRouter(options: SiteOptions) {
     // buffers here before, under the same invalid_bundle contract).
     const staged = requireStagedPublication();
     const attemptId = randomUUID();
+    const signal = route.signal === undefined ? {} : { signal: route.signal };
     let files: StagedReleaseFile[];
     try {
       files = format === 'application/zip'
-        ? await staged.stageZip({ bytes: requestBytes(route.req), attemptId, validateMime: true })
-        : await staged.stageHtml({ bytes: requestBytes(route.req), attemptId, validateMime: true });
+        ? await staged.stageZip({ bytes: requestBytes(route.req), attemptId, validateMime: true, ...signal })
+        : await staged.stageHtml({ bytes: requestBytes(route.req), attemptId, validateMime: true, ...signal });
       if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
         await staged.discard(files.map((file) => file.staged));
         return errorResponse(400, 'invalid_bundle');
