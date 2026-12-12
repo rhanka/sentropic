@@ -45,7 +45,8 @@ export interface SessionTurnPilotDeps {
   }): Promise<SessionWorkspaceBinding>;
   /** Version-bumping renewal of `updatedAt`, the anchor of the derived lease. */
   renew(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
-  generation(): { generationId: string; status: string } | undefined;
+  /** The generation this host serves, with the instant it started serving it. */
+  generation(): { generationId: string; status: string; createdAt: string } | undefined;
   /**
    * One record per lease or list decision, accepted or refused. Required: a host that serves the
    * pilot surface cannot answer without an audit sink. It never carries the token or a payload byte.
@@ -176,15 +177,31 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       }
     }
 
-    record('accepted', { ...authority, generationId: generation.generationId, sessionId: bound.sessionId,
-      tenantId: bound.tenantId, workspaceId: bound.workspaceId });
+    // The generation is read again once the binding writes have landed, together with the binding:
+    // a renewal that races a cutover must never answer authority the new generation cannot serve.
+    const served = deps.generation();
+    if (!served || served.status !== 'active') {
+      record('refused', refusal('generation_stale', authority));
+      return c.json({ error: 'session_turn_unavailable' }, 503);
+    }
+    const confirmed = await deps.binding(sessionId);
+    const renewedAt = confirmed ? Date.parse(confirmed.updatedAt) : Number.NaN;
+    if (!confirmed || confirmed.status !== 'attached' || confirmed.version !== bound.version
+      || confirmed.updatedAt !== bound.updatedAt || !Number.isFinite(renewedAt)
+      || renewedAt < Date.parse(served.createdAt)) {
+      record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
+      return c.json({ error: 'session_turn_conflict' }, 409);
+    }
+
+    record('accepted', { ...authority, generationId: served.generationId, sessionId: confirmed.sessionId,
+      tenantId: confirmed.tenantId, workspaceId: confirmed.workspaceId });
     return c.json({
-      bindingVersion: bound.version,
-      generationId: generation.generationId,
-      lease: { expiresAt: new Date(Date.parse(bound.updatedAt) + leaseSeconds * 1000).toISOString(), ttlSeconds: leaseSeconds },
-      sessionId: bound.sessionId,
-      tenantId: bound.tenantId,
-      workspaceId: bound.workspaceId,
+      bindingVersion: confirmed.version,
+      generationId: served.generationId,
+      lease: { expiresAt: new Date(renewedAt + leaseSeconds * 1000).toISOString(), ttlSeconds: leaseSeconds },
+      sessionId: confirmed.sessionId,
+      tenantId: confirmed.tenantId,
+      workspaceId: confirmed.workspaceId,
     }, 200);
   };
 

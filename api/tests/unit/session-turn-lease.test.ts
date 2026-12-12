@@ -31,19 +31,30 @@ const harness = (options: {
   scopes?: string[];
   existing?: SessionWorkspaceBinding | null;
   generationStatus?: string;
+  /** The generation the host serves; a sequence lets a cutover land between two reads. */
+  generation?: () => { generationId: string; status: string; createdAt: string };
   casWins?: boolean;
   attaches?: boolean;
   /** `false` models an approved tenant member with no role on this workspace. */
   workspaceAccess?: boolean;
 } = {}) => {
-  const attach = vi.fn(async () => binding({ version: 1, updatedAt: new Date(NOW).toISOString() }));
-  const renew = vi.fn(async () => options.casWins ?? true);
+  let current = options.existing === undefined ? null : options.existing;
+  const attach = vi.fn(async (input: { sessionId: string; workspaceId: string; tenantId: string; principalId: string }) => {
+    current = binding({ ...input, updatedAt: new Date(NOW).toISOString(), version: 1 });
+    return current;
+  });
+  const renew = vi.fn(async (_from: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
+    if (!(options.casWins ?? true)) return false;
+    current = next;
+    return true;
+  });
   const records: AuditRecord[] = [];
   const routes = createSessionTurnPilotRoutes({
     attach,
     audit: record => records.push(record as AuditRecord),
-    binding: vi.fn(async () => (options.existing === undefined ? null : options.existing)),
-    generation: () => ({ generationId: GENERATION_ID, status: options.generationStatus ?? 'active' }),
+    binding: vi.fn(async () => current),
+    generation: options.generation ?? (() => ({ createdAt: new Date(NOW - 120_000).toISOString(),
+      generationId: GENERATION_ID, status: options.generationStatus ?? 'active' })),
     leaseSeconds: 1800,
     membership: vi.fn(async () => ({ tenantId: 'tenant-1' })),
     now: () => NOW,
@@ -184,6 +195,38 @@ describe('session turn lease endpoint', () => {
 
     const lost = harness({ casWins: false, existing: binding(), scopes: ['session:turn:submit'] });
     const response = await lost.lease();
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+  });
+
+  it('answers the served generation read after the binding writes, never the one read before them', async () => {
+    // The host cuts over between the request read and the renewal: the lease must name the generation
+    // that actually serves it, so the client cannot keep stale authority.
+    let reads = 0;
+    const { lease } = harness({
+      existing: binding(), scopes: ['session:turn:submit'],
+      generation: () => {
+        reads += 1;
+        return reads === 1
+          ? { createdAt: new Date(NOW - 120_000).toISOString(), generationId: 'gen-before', status: 'active' }
+          : { createdAt: new Date(NOW - 1_000).toISOString(), generationId: GENERATION_ID, status: 'active' };
+      },
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ generationId: GENERATION_ID });
+  });
+
+  it('refuses a renewal that raced a generation cutover instead of returning stale authority', async () => {
+    // The serving generation started after the renewal was written: that renewal is already stale.
+    const { lease } = harness({
+      existing: binding(), scopes: ['session:turn:submit'],
+      generation: () => ({ createdAt: new Date(NOW + 1_000).toISOString(),
+        generationId: GENERATION_ID, status: 'active' }),
+    });
+    const response = await lease();
+
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
   });
