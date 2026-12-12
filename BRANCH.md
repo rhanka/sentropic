@@ -125,11 +125,11 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] R1 MAJOR short `writeSync` results: GREEN.
   - [ ] R2 MAJOR single-writer ownership in and across processes: RED.
   - [ ] R2 MAJOR single-writer ownership in and across processes: GREEN.
-  - [ ] R3 MAJOR enrollment no-overwrite is atomic: RED.
+  - [x] R3 MAJOR enrollment no-overwrite is atomic: RED.
   - [ ] R3 MAJOR enrollment no-overwrite is atomic: GREEN.
   - [ ] R4 MAJOR closed-format wallet refusal is discriminating: RED.
   - [ ] R4 MAJOR closed-format wallet refusal is discriminating: GREEN.
-  - [ ] R5 MAJOR size and bounded read through one descriptor: RED.
+  - [x] R5 MAJOR size and bounded read through one descriptor: RED.
   - [ ] R5 MAJOR size and bounded read through one descriptor: GREEN.
   - [ ] R6 MINOR exact envelope widths: RED.
   - [ ] R6 MINOR exact envelope widths: GREEN.
