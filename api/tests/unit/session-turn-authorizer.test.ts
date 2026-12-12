@@ -1,0 +1,146 @@
+import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
+import { generateKeyPair, SignJWT } from 'jose';
+import { beforeEach, expect, it } from 'vitest';
+import { createSessionTurnAuthorizer, SESSION_TURN_SCOPES } from '../../src/services/chat/session-turn-authorizer';
+
+const ISSUER = 'https://auth.sent-tech.ca';
+const RESOURCE = 'https://sentropic.sent-tech.ca/api/v1/auth/session/turn/v1';
+const PAGES_RESOURCE = 'https://pages.sent-tech.ca/api/v1/mcp/apps/pages';
+const generationId = 'generation-1';
+const [sessionId, workspaceId, tenantId, principalId] = ['session-1', 'workspace-1', 'tenant-1', 'actor-1'];
+const NOW = Date.parse('2026-12-12T12:00:00.000Z');
+const leaseSeconds = 1800;
+
+const keyPair = await generateKeyPair('Ed25519');
+const keySource = { resolveKey: async () => keyPair.publicKey };
+
+const binding = (overrides: Partial<SessionWorkspaceBinding> = {}): SessionWorkspaceBinding => ({
+  bindingId: 'binding-1', sessionId, workspaceId, tenantId, principalId, status: 'attached', version: 1,
+  createdAt: new Date(NOW - 60_000).toISOString(), updatedAt: new Date(NOW - 60_000).toISOString(), ...overrides,
+});
+
+const mint = (claims: Record<string, unknown>, audience = RESOURCE) => new SignJWT(claims)
+  .setProtectedHeader({ alg: 'EdDSA', kid: 'key-1' })
+  .setIssuer(ISSUER).setAudience(audience)
+  .setSubject(String(claims.sub)).setJti(`jti-${String(claims.sub)}`)
+  .setIssuedAt(Math.floor(NOW / 1000)).setExpirationTime(Math.floor(NOW / 1000) + 900)
+  .sign(keyPair.privateKey);
+
+interface AuditRecord {
+  event: string; outcome: 'accepted' | 'refused'; reasonCode?: string; requestId?: string; operation: string;
+  principalId?: string; tenantId?: string; workspaceId?: string; sessionId?: string; generationId?: string;
+  turnId?: string; tokenJti?: string; latencyMs: number;
+}
+
+const turn = (operation = 'submit', overrides: Record<string, unknown> = {}) => ({
+  operation, path: `/api/v1/auth/session/turn/v1/${operation}`, turnId: 'turn-1', ...overrides,
+});
+
+const authorizeWith = async (options: {
+  token: string; operation?: string; turnGenerationId?: string; activeGenerationId?: string;
+  membership?: { tenantId: string } | null; session?: SessionWorkspaceBinding | null;
+}) => {
+  const records: AuditRecord[] = [];
+  const authorizer = createSessionTurnAuthorizer({
+    issuer: ISSUER, resource: RESOURCE, keySource,
+    membership: async () => options.membership === undefined ? { tenantId } : options.membership,
+    binding: async () => options.session === undefined ? binding() : options.session,
+    generation: () => ({ generationId: options.activeGenerationId ?? generationId, status: 'active' as const }),
+    leaseSeconds, now: () => NOW, audit: record => records.push(record as AuditRecord),
+  });
+  const request = new Request(`https://sentropic.sent-tech.ca${turn(options.operation ?? 'submit').path}`, {
+    method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'x-request-id': 'request-1' },
+  });
+  const authority = await authorizer.authorize(request, {
+    sessionId, workspaceId, turnId: 'turn-1', generationId: options.turnGenerationId ?? generationId,
+  });
+  return { authority, records };
+};
+
+let submitToken: string;
+let readToken: string;
+beforeEach(async () => {
+  submitToken ??= await mint({ sub: principalId, scope: SESSION_TURN_SCOPES.submit, tid: tenantId });
+  readToken ??= await mint({ sub: principalId, scope: SESSION_TURN_SCOPES.read, tid: tenantId });
+});
+
+it('accepts a submit-scoped turn token and derives the authority from trusted sources', async () => {
+  const { authority, records } = await authorizeWith({ token: submitToken });
+  expect(authority).toMatchObject({
+    tenantId,
+    context: { generationId, principal: { principalId }, workspace: { workspaceId } },
+    binding: { sessionId, workspaceId, tenantId, principalId, status: 'attached' },
+    generation: { generationId, status: 'active' },
+    lease: { sessionRef: { sessionId }, generationId, expiresAt: NOW - 60_000 + leaseSeconds * 1000 },
+  });
+  expect(records).toEqual([{
+    event: 'session.turn.authorize', outcome: 'accepted', operation: 'submit', requestId: 'request-1',
+    principalId, tenantId, workspaceId, sessionId, generationId, turnId: 'turn-1',
+    tokenJti: `jti-${principalId}`, latencyMs: 0,
+  }]);
+});
+
+it('refuses a token minted for another resource, whatever scope it carries', async () => {
+  const pagesToken = await mint({ sub: principalId, scope: SESSION_TURN_SCOPES.submit }, PAGES_RESOURCE);
+  const { authority, records } = await authorizeWith({ token: pagesToken });
+  expect(authority).toBeNull();
+  expect(records).toEqual([expect.objectContaining({
+    outcome: 'refused', reasonCode: 'token_refused', operation: 'submit', sessionId, turnId: 'turn-1',
+  })]);
+});
+
+it('keeps the read scope read-only: submit and cancel refuse it, stream accepts it', async () => {
+  for (const operation of ['submit', 'cancel']) {
+    const { authority, records } = await authorizeWith({ token: readToken, operation });
+    expect(authority).toBeNull();
+    expect(records[0]).toMatchObject({ outcome: 'refused', reasonCode: 'scope_refused', operation });
+  }
+  const read = await authorizeWith({ token: readToken, operation: 'stream' });
+  expect(read.authority).not.toBeNull();
+  expect(read.records[0]).toMatchObject({ outcome: 'accepted', operation: 'stream' });
+});
+
+it('lets the submit scope stop its own turn', async () => {
+  const { authority, records } = await authorizeWith({ token: submitToken, operation: 'cancel' });
+  expect(authority?.binding.sessionId).toBe(sessionId);
+  expect(records[0]).toMatchObject({ outcome: 'accepted', operation: 'cancel' });
+});
+
+it('refuses a stale generation, an expired lease, a non-member and a foreign binding', async () => {
+  const cases = [
+    [{ token: submitToken, turnGenerationId: 'generation-0' }, 'generation_stale'],
+    [{ token: submitToken, activeGenerationId: 'generation-2' }, 'generation_stale'],
+    [{ token: submitToken, session: binding({ updatedAt: new Date(NOW - leaseSeconds * 1000).toISOString() }) }, 'lease_expired'],
+    [{ token: submitToken, membership: null }, 'non_member'],
+    [{ token: submitToken, session: binding({ principalId: 'actor-2' }) }, 'binding_refused'],
+    [{ token: submitToken, session: binding({ status: 'detached' }) }, 'binding_refused'],
+    [{ token: submitToken, session: binding({ tenantId: 'tenant-2' }) }, 'binding_refused'],
+    [{ token: submitToken, session: null }, 'binding_refused'],
+  ] as const;
+  for (const [options, reasonCode] of cases) {
+    const { authority, records } = await authorizeWith({ ...options });
+    expect(authority).toBeNull();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ outcome: 'refused', reasonCode });
+  }
+});
+
+it('records audit entries that carry no token and no task plaintext', async () => {
+  const task = 'Read the secret deployment notes';
+  const records: AuditRecord[] = [];
+  const authorizer = createSessionTurnAuthorizer({
+    issuer: ISSUER, resource: RESOURCE, keySource, leaseSeconds, now: () => NOW,
+    membership: async () => ({ tenantId }), binding: async () => binding(),
+    generation: () => ({ generationId, status: 'active' }),
+    audit: record => records.push(record as AuditRecord),
+  });
+  const request = new Request(`https://sentropic.sent-tech.ca/api/v1/auth/session/turn/v1/submit`, {
+    method: 'POST', headers: { authorization: `Bearer ${submitToken}` },
+    body: JSON.stringify({ sessionId, workspaceId, generationId, turnId: 'turn-1', task }),
+  });
+  expect(await authorizer.authorize(request, { sessionId, workspaceId, turnId: 'turn-1', generationId })).not.toBeNull();
+  const serialized = JSON.stringify(records);
+  expect(serialized).not.toContain(submitToken);
+  expect(serialized).not.toContain(task);
+  expect(serialized).not.toContain('Bearer');
+});
