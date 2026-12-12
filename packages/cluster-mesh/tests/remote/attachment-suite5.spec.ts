@@ -175,8 +175,8 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
     const b = createTrunkLinkOwner({ attachment: TENANT_B, authorizedNodes: ['node-1'], role: 'node' });
     activateTrunkLink(a, TENANT_A);
     activateTrunkLink(b, TENANT_B);
-    const openA = a.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
-    const openB = b.bindTerminal({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' });
+    const openA = a.bindTerminal(a.issueCapability({ purpose: 'terminal', direction: a.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    const openB = b.bindTerminal(b.issueCapability({ purpose: 'terminal', direction: b.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' });
     if (!openA.ok || !openB.ok) throw new Error('expected bind');
     expect(a.attachment().tenantId).not.toBe(b.attachment().tenantId);
     expect(openA.channel).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
@@ -186,7 +186,7 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
     // §7.2: the attachment tuple keys the table, so the same sid in another
     // tenant is a separate binding with a handle of its own.
     expect(openA.handle).not.toBe(openB.handle);
-    b.beginGeneration(2);
+    b.beginGeneration(2, b.lifecycleToken());
     expect(b.bindingForSid('s-1')).toBeNull();
     expect(openB.handle.isCurrent()).toBe(false);
     expect(a.bindingForSid('s-1')).not.toBeNull();
@@ -196,9 +196,9 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
   it('refuses terminal open and resume for a foreign attachment scope', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-cross-attachment' });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_B, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: 4, receivedSegBytes: 0,
     })).toEqual({ ok: false, code: 'terminal-cross-attachment' });
     expect(link.bindingForSid('s-1')).toBeNull();
@@ -207,9 +207,9 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
   it('refuses terminal open and resume for a node outside the authorized attachment', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-9', mode: 'resume', afterSeq: 0, receivedSegBytes: 0,
     })).toEqual({ ok: false, code: 'terminal-node-mismatch' });
     expect(link.bindingForSid('s-1')).toBeNull();
@@ -218,25 +218,25 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
   it('refuses to rebind an open sid to another node', () => {
     const link = openLink(['node-1', 'node-2']);
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-2' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-2' }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
     expect(link.bindingForSid('s-1')?.nodeId).toBe('node-1');
   });
 
   it('keeps every terminal channel closed until the activation gate opens', () => {
     const link = openLink();
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: 2, receivedSegBytes: 12,
     })).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.bindingForSid('s-1')).toBeNull();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     // §7.5: the generation transition closes the gate and moves the link on.
-    link.beginGeneration(2);
-    expect(link.bindTerminal({
+    link.beginGeneration(2, link.lifecycleToken());
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: 2, receivedSegBytes: 12,
     })).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.bindingForSid('s-1')).toBeNull();
@@ -250,25 +250,25 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
     expect(() => createTrunkTerminalTable(Number.NaN)).toThrow(RangeError);
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    const opened = link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    const opened = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
     if (!opened.ok) throw new Error('expected bind');
     expect(opened.channel).toMatchObject({
       sid: 's-1', nodeId: 'node-1', ch: 2, mode: 'open', afterSeq: 0, receivedSegBytes: 0,
     });
-    const resumed = link.bindTerminal({
+    const resumed = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: 7, receivedSegBytes: 32,
     });
     if (!resumed.ok) throw new Error('expected resume');
     expect(resumed.channel).toMatchObject({ mode: 'resume', afterSeq: 7, receivedSegBytes: 32 });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: -1, receivedSegBytes: 0,
     })).toEqual({ ok: false, code: 'terminal-channel-invalid' });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: 0, receivedSegBytes: 20000,
     })).toEqual({ ok: false, code: 'terminal-channel-invalid' });
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: '', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: '', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-channel-invalid' });
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.bindingForSid('s-1')).toBeNull();
   });
 
@@ -278,39 +278,39 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
   it('never lets two terminals acquire the same channel', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
     expect(link.bindingForSid('s-2')).toBeNull();
-    const free = link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1', ch: 3 });
+    const free = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-2', nodeId: 'node-1', ch: 3 });
     if (!free.ok) throw new Error('expected bind');
     expect(free.channel.ch).toBe(3);
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-3', nodeId: 'node-1', ch: 2, mode: 'resume', afterSeq: 0, receivedSegBytes: 0,
     })).toEqual({ ok: false, code: 'terminal-channel-mismatch' });
     // The generation transition frees every channel for the next generation.
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-3', nodeId: 'node-1' }).ok).toBe(true);
   });
 
   // N2: a binding belongs to one link generation, never to a gate boundary.
   it('binds terminal channels to one link generation and drops them on transition', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     expect(link.bindingForSid('s-1')?.ch).toBe(2);
     // §7.5: the generation transition closes the gate and moves the link on;
     // the gate reopens without any refused bind in between.
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     activateTrunkLink(link, TENANT_A);
     expect(link.binding(2)).toBeNull();
     expect(link.bindingForSid('s-1')).toBeNull();
-    const rebound = link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' });
+    const rebound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' });
     if (!rebound.ok) throw new Error('expected bind');
     expect(rebound.channel.ch).toBe(2);
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: TENANT_A, sid: 's-1', nodeId: 'node-1', ch: 2, mode: 'resume', afterSeq: 0, receivedSegBytes: 0,
     })).toEqual({ ok: false, code: 'terminal-channel-mismatch' });
   });
@@ -318,8 +318,8 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
   it('refuses terminal channel lookups while the link is not active', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    link.beginGeneration(2);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.binding(2)).toBeNull();
     expect(link.bindingForSid('s-1')).toBeNull();
   });
@@ -334,9 +334,9 @@ describe('RM-C Suite 5 terminal attachment isolation', () => {
     } as never)).toThrow(TypeError);
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1' })).toMatchObject({ ok: true, channel: { nodeId: 'node-1' } });
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1' })).toMatchObject({ ok: true, channel: { nodeId: 'node-1' } });
   });
 });
 
@@ -385,7 +385,7 @@ describe('RM-C trunk link owner', () => {
       'node-to-app': allocated + 1,
       'app-to-node': 5,
     });
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     // One transition, one reset: the predicate closes and both spaces restart.
     expect(link.generation()).toBe(2);
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
@@ -393,18 +393,18 @@ describe('RM-C trunk link owner', () => {
     // I1: the previous generation's capabilities are refusals, not handles.
     expect(() => toApp.next()).toThrow(RangeError);
     expect(toNode.observe(0)).toBe(false);
-    expect(() => link.beginGeneration(2)).toThrow(RangeError);
-    expect(() => link.beginGeneration(1)).toThrow(RangeError);
+    expect(() => link.beginGeneration(2, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(1, link.lifecycleToken())).toThrow(RangeError);
   });
 
   it('terminates the whole link on a protocol violation, for one generation only', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
     expect(link.assertActive()).toEqual({ ok: true });
-    link.terminate('catalogue-cat-seq');
+    link.terminate('catalogue-cat-seq', { lifecycleToken: link.lifecycleToken() });
     expect(link.termination()).toEqual({ code: 'catalogue-cat-seq', preAdmission: false });
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.termination()).toBeNull();
   });
 
@@ -415,23 +415,23 @@ describe('RM-C trunk link owner', () => {
     // §2.1: the endpoint role decides the direction of every capability.
     expect(() => createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: ['node-1'] } as never)).toThrow(TypeError);
     const link = createTrunkLinkOwner({ attachment: TENANT_A, authorizedNodes: ['node-1'], role: 'node' });
-    expect(() => link.beginGeneration(0)).toThrow(RangeError);
-    expect(() => link.beginGeneration(1)).toThrow(RangeError);
+    expect(() => link.beginGeneration(0, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(1, link.lifecycleToken())).toThrow(RangeError);
   });
 
   it('hands out one terminal binding table per generation and drops its bindings on transition', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.binding('s-1')).toBeNull();
     activateTrunkLink(link, TENANT_A);
     // I13: the previous generation's binding never comes back.
     expect(link.binding('s-1')).toBeNull();
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }).ok).toBe(true);
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-3', nodeId: 'node-9' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-2', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-3', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
   });
 });
@@ -479,9 +479,9 @@ describe('RM-C terminal dispatch authorization', () => {
     expect((link as unknown as Record<string, unknown>).resumeTerminal).toBeUndefined();
     // A foreign attachment and an unauthorized node never bind, so neither
     // can reach dispatch.
-    expect(link.bindTerminal({ attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_B, sid: 's-1', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-cross-attachment' });
-    expect(link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
     expect(link.openTerminal(toApp, forgedHandle(), openedInput)).toEqual({ ok: false, code: 'terminal-unauthorized' });
   });
@@ -489,7 +489,7 @@ describe('RM-C terminal dispatch authorization', () => {
   it('dispatches only the bound channel and stamps the link sequence', () => {
     const link = openLink(['node-1', 'node-2']);
     activateTrunkLink(link, TENANT_A);
-    const bound = link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error('expected bind');
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     const opened = link.openTerminal(toApp, bound.handle, openedInput);
@@ -509,10 +509,10 @@ describe('RM-C terminal dispatch authorization', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
-    const bound = link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error('expected bind');
     // I1/I2: a fresh generation closes the predicate and drops the binding.
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.binding(2)).toBeNull();
     expect(link.bindingForSid('s-1')).toBeNull();
@@ -522,9 +522,9 @@ describe('RM-C terminal dispatch authorization', () => {
       .toEqual({ ok: false, code: 'sync-state-invalid' });
     // §2.2: a terminated generation dispatches nothing either.
     activateTrunkLink(link, TENANT_A);
-    const rebound = link.bindTerminal({ attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
+    const rebound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TENANT_A, sid: 's-1', nodeId: 'node-1' });
     if (!rebound.ok) throw new Error('expected bind');
-    link.terminate('catalogue-cat-seq');
+    link.terminate('catalogue-cat-seq', { lifecycleToken: link.lifecycleToken() });
     expect(link.openTerminal(link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }), rebound.handle, openedInput))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.reopenTerminal(
