@@ -231,4 +231,31 @@ describe('createS3VersionedReferences', () => {
     expect(await createS3VersionedReferences({ client: missing as never, bucket: 'b', scopeId: SCOPE }).read('r1'))
       .toBeUndefined();
   });
+
+  it('bounds the cutover marker read to one capped range', async () => {
+    // N12 — the marker is bucket-trusted control metadata of about 40 bytes,
+    // never user content. Asking for one explicit byte range keeps an
+    // accidentally oversized object from being pulled into memory whole.
+    const sent: Array<{ input: { Key: string; Range?: string } }> = [];
+    const client = { async send(command: unknown) {
+      sent.push(command as never);
+      return { ContentLength: 40, Body: { transformToString: async () => '{"cutoverAt":"2026-06-01T00:00:00.000Z"}' } };
+    } };
+    await createS3VersionedReferences({ client: client as never, bucket: 'b', scopeId: SCOPE }).readCutover();
+    expect(sent[0].input.Key).toBe(`artifacts/${SCOPE}/pin-cutover.json`);
+    const range = /^bytes=0-(\d+)$/.exec(sent[0].input.Range ?? '');
+    expect(range, `cutover read range ${String(sent[0].input.Range)}`).not.toBeNull();
+    expect(Number(range![1])).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it('refuses an oversized cutover marker without materializing its body', async () => {
+    const materialized: number[] = [];
+    const oversized = { async send() { return {
+      ContentLength: 8 * 1024 * 1024,
+      Body: { transformToString: async () => { materialized.push(1); return 'x'.repeat(8 * 1024 * 1024); } },
+    }; } };
+    await expect(createS3VersionedReferences({ client: oversized as never, bucket: 'b', scopeId: SCOPE }).readCutover())
+      .rejects.toThrow(/size cap/);
+    expect(materialized).toEqual([]);
+  });
 });
