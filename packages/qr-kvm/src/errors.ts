@@ -6,7 +6,6 @@ export type QrKvmErrorCode =
   | 'bad-psk-length'
   | 'bad-kdf-id'
   | 'bad-secret-length'
-  | 'bad-passphrase'
   | 'bad-magic'
   | 'bad-frame-type'
   | 'bad-transfer-id'
