@@ -3,7 +3,7 @@
 // restart (new pool + guard), rollback, database outage, ambiguous commit.
 
 import { createRequire } from 'node:module';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   ReplayGuardConfigError,
   ReplayGuardUnavailableError,
@@ -79,21 +79,13 @@ const interceptCommitPool = (
         onRelease?.(error);
         client.release(error);
       },
-      query: async (text: string, values?: readonly unknown[]) =>
+      query: async (text, values) =>
         text === 'COMMIT' ? onCommit(client) : client.query(text, values),
     };
   },
 });
 
 describe('RG2 replay-guard on PostgreSQL', () => {
-  // Pay the shared-schema DDL once, outside any test budget: a cold schema
-  // costs more than a whole test, and a test that times out keeps its
-  // connections, starving the shared pool for every test after it.
-  beforeAll(async () => {
-    const env = await makeReplayEnv();
-    await env.teardown();
-  });
-
   it('admits exactly one of many concurrent consumptions across two replicas', async () => {
     const env = await makeReplayEnv();
     const replica = await env.replica();
@@ -386,6 +378,9 @@ describe('RG2 replay-guard on PostgreSQL', () => {
         await expect(tx.run('BEGIN')).rejects.toBeInstanceOf(ReplayGuardConfigError);
         await expect(tx.run('SELECT 1; COMMIT')).rejects.toBeInstanceOf(ReplayGuardConfigError);
         await expect(tx.run('  -- comment\n  commit')).rejects.toBeInstanceOf(ReplayGuardConfigError);
+        await expect(tx.run('SELECT 1; SELECT 2')).rejects.toBeInstanceOf(ReplayGuardConfigError);
+        await expect(tx.all("/* outer /* inner */ comment */ SELECT 'literal; -- ?' AS value;"))
+          .resolves.toEqual([{ value: 'literal; -- ?' }]);
         await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['still-open']);
         // The rejected statements left the transaction owned by the guard, so
         // transactional consumption still works and commits with the write.
@@ -418,6 +413,7 @@ describe('RG2 replay-guard on PostgreSQL', () => {
       const competitor = await beginUncommittedInsert(env, proof, iso(T0 + 330_000));
       let swallowed: unknown;
       const pending = env.guard.withTransaction(async (tx) => {
+        await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['before-failure']);
         try {
           await env.guard.consumeInTransaction(tx, proof);
         } catch (error) {
@@ -425,7 +421,6 @@ describe('RG2 replay-guard on PostgreSQL', () => {
           // PostgreSQL transaction failure, so the guard must still refuse.
           swallowed = error;
         }
-        await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['after-failure']);
       });
       pending.catch(() => undefined);
       try {
@@ -443,6 +438,7 @@ describe('RG2 replay-guard on PostgreSQL', () => {
       expect(await effectIds(env)).toEqual([]);
       const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
       expect(Number(rows[0]?.c)).toBe(0);
+      expect((await env.guard.snapshot()).decisions).toEqual({ 'r22-status:unavailable': 1 });
     } finally {
       await env.teardown();
     }
@@ -519,7 +515,7 @@ describe('RG2 replay-guard on PostgreSQL', () => {
               releases.push(error);
               client.release(error);
             },
-            query: async (text: string, values?: readonly unknown[]) =>
+            query: async (text, values) =>
               text === 'ROLLBACK' ? Promise.reject(new Error('rollback lost')) : client.query(text, values),
           };
         },
@@ -535,6 +531,87 @@ describe('RG2 replay-guard on PostgreSQL', () => {
       expect(releases[0]).toBeInstanceOf(Error);
     } finally {
       await realPool.end().catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it('seals the session before asking the client to confirm commit', async () => {
+    const env = await makeReplayEnv();
+    const realPool = newPgPool();
+    let captured: ReplaySqlSession;
+    const pool = interceptCommitPool(realPool, async (client) => {
+      await expect(captured.all('SELECT 1')).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      return client.query('COMMIT');
+    });
+    try {
+      const guard = createPostgresReplayGuard({ pool, schema: env.schema });
+      await guard.withTransaction(async (tx) => { captured = tx; });
+    } finally {
+      await realPool.end();
+      await env.teardown();
+    }
+  });
+
+  it('rolls back when the callback returns with unsettled work', async () => {
+    const env = await makeReplayEnv();
+    const realPool = newPgPool();
+    let complete: (() => void) | undefined;
+    let pending: Promise<unknown> | undefined;
+    const pool: ReplayPgPool = {
+      query: (text, values) => realPool.query(text, values),
+      end: () => realPool.end(),
+      connect: async () => {
+        const client = await realPool.connect();
+        return {
+          release: (error) => client.release(error),
+          query: async (text, values) => {
+            if ((typeof text === 'string' ? text : text.text) === 'SELECT 1') {
+              await new Promise<void>((resolve) => { complete = resolve; });
+            }
+            return client.query(text, values);
+          },
+        };
+      },
+    };
+    try {
+      const guard = createPostgresReplayGuard({ pool, schema: env.schema });
+      await expect(guard.withTransaction(async (tx) => {
+        pending = tx.all('SELECT 1').catch(() => undefined);
+        queueMicrotask(() => complete?.());
+      })).rejects.toThrow(/unsettled/);
+    } finally {
+      complete?.();
+      await pending;
+      await realPool.end();
+      await env.teardown();
+    }
+  });
+
+  it.each(['transaction', 'readiness'] as const)('discards a %s connection with a missing ROLLBACK tag', async (path) => {
+    const env = await makeReplayEnv();
+    const realPool = newPgPool();
+    const releases: unknown[] = [];
+    const pool: ReplayPgPool = {
+      query: (text, values) => realPool.query(text, values),
+      end: () => realPool.end(),
+      connect: async () => {
+        const client = await realPool.connect();
+        return {
+          release: (error) => { releases.push(error); client.release(error); },
+          query: async (text, values) => {
+            const result = await client.query(text, values);
+            return text === 'ROLLBACK' ? { ...result, command: undefined } : result;
+          },
+        };
+      },
+    };
+    try {
+      const guard = createPostgresReplayGuard({ pool, schema: env.schema });
+      if (path === 'readiness') await expect(guard.assertReady()).rejects.toThrow(/rollback/i);
+      else await expect(guard.withTransaction(async () => { throw new Error('callback failed'); })).rejects.toThrow('callback failed');
+      expect(releases).toEqual([expect.any(Error)]);
+    } finally {
+      await realPool.end();
       await env.teardown();
     }
   });
