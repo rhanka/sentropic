@@ -204,18 +204,29 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
     const inbound = new LinkSequence();
     const earlyMessages: BrowserRecord[] = [];
     let connection: BrowserConnection | undefined;
-    let peerClosed = false;
+    let terminal = false;
 
-    function failProtocol(): void {
-      options.audit.record('protocol-error');
+    // One terminal outcome for the peer, whichever arrives first: a protocol
+    // failure, a close, or a failed admission. It drops the records buffered
+    // while admission was in flight, so a late admission can never replay them.
+    function terminate(code: number): void {
+      if (terminal) return;
+      terminal = true;
+      earlyMessages.length = 0;
       const active = connection;
       connection = undefined;
       active?.disconnect();
-      closeSocket(peer, 1008);
+      closeSocket(peer, code);
+    }
+
+    function failProtocol(): void {
+      if (terminal) return;
+      options.audit.record('protocol-error');
+      terminate(1008);
     }
 
     peer.on('message', (data, isBinary) => {
-      if (peerClosed) return;
+      if (terminal) return;
       if (isBinary) return failProtocol();
       const bytes = rawToBytes(data);
       if (bytes.byteLength < 1 || bytes.byteLength > TRUNK_RECORD_MAX_BYTES) return failProtocol();
@@ -236,32 +247,25 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
       }
     });
 
-    peer.on('close', () => {
-      peerClosed = true;
-      const active = connection;
-      connection = undefined;
-      active?.disconnect();
-    });
+    peer.on('close', () => { terminate(1000); });
 
     const previousId = new URL(request.url).searchParams.get('previousConnectionId') ?? undefined;
     void upgrade(request, channel, previousId).then((admitted) => {
       if (!admitted) {
-        closeSocket(peer, 1008);
+        terminate(1008);
         return;
       }
-      if (peerClosed || !accepting) {
+      if (terminal || !accepting) {
         admitted.disconnect();
         closeSocket(peer, 1000);
         return;
       }
       connection = admitted;
       for (const record of earlyMessages.splice(0)) {
-        if (peerClosed || !connection) break;
+        if (terminal || !connection) break;
         connection.receive(record);
       }
-    }, () => {
-      closeSocket(peer, 1011);
-    });
+    }, () => { terminate(1011); });
   }
 
   return {
