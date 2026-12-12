@@ -195,32 +195,6 @@ test('refuses an entry larger than the per-file cap before inflating it', async 
   await assert.rejects(() => extract(body), /4 MiB/i);
 });
 
-/** Builds a one-entry archive that carries a data descriptor (flag 0x08). */
-function buildZipWithDescriptor(data: Uint8Array): { body: Uint8Array; descriptorAt: number } {
-  const name = Buffer.from('index.html', 'utf8');
-  const body = deflateRawSync(data);
-  const crc = crc32(data);
-  const local = Buffer.alloc(30 + name.length + body.length);
-  const lv = new DataView(local.buffer, local.byteOffset, local.byteLength);
-  u32(lv, 0, 0x04034b50); u16(lv, 4, 20); u16(lv, 6, 0x808); u16(lv, 8, 8); u16(lv, 26, name.length);
-  name.copy(local, 30);
-  Buffer.from(body).copy(local, 30 + name.length);
-  const descriptorAt = 30 + name.length + body.length;
-  const descriptor = Buffer.alloc(16);
-  const dv = new DataView(descriptor.buffer, descriptor.byteOffset, descriptor.byteLength);
-  u32(dv, 0, 0x08074b50); u32(dv, 4, crc); u32(dv, 8, body.length); u32(dv, 12, data.length);
-  const central = Buffer.alloc(46 + name.length);
-  const cv = new DataView(central.buffer, central.byteOffset, central.byteLength);
-  u32(cv, 0, 0x02014b50); u16(cv, 4, 0x031e); u16(cv, 6, 20); u16(cv, 8, 0x808); u16(cv, 10, 8);
-  u32(cv, 16, crc); u32(cv, 20, body.length); u32(cv, 24, data.length); u16(cv, 28, name.length);
-  u32(cv, 38, 0o100644 * 0x10000); u32(cv, 42, 0);
-  name.copy(central, 46);
-  const end = Buffer.alloc(22);
-  const ev = new DataView(end.buffer, end.byteOffset, end.byteLength);
-  u32(ev, 0, 0x06054b50); u16(ev, 8, 1); u16(ev, 10, 1);
-  u32(ev, 12, central.length); u32(ev, 16, descriptorAt + 16);
-  return { body: new Uint8Array(Buffer.concat([local, descriptor, central, end])), descriptorAt };
-}
 
 /** Builds a one-entry archive that carries a data descriptor (flag 0x08). */
 function buildZipWithDescriptor(data: Uint8Array): { body: Uint8Array; descriptorAt: number } {
