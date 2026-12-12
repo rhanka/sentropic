@@ -1333,6 +1333,71 @@ describe('concurrent registration (N1)', () => {
     expect(listExistingArchives(stateDir).map((row) => row.objectKey)).toEqual([PREFIX + KEYS[0]!]);
   });
 
+  it('refuses a format that changes inside the open confirmation without committing the nonce (N12-1)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const nonce = headerField(stateDir, 'user_version');
+    const before = nonce();
+    let injected = false;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      // The format changes after every read this open performs outside the
+      // confirmation: only the confirmation transaction itself can still
+      // refuse it before the nonce is committed.
+      if (sql === 'BEGIN IMMEDIATE' && !injected) {
+        injected = true;
+        ledgerExec(stateDir, 'PRAGMA main.application_id = 9001');
+      }
+      return originalExec.call(this, sql);
+    });
+    try {
+      expect(() => openSessionArchiveLedger(stateDir, { lockOnOpen: true })).toThrow(/not a session archive ledger/iu);
+    } finally { vi.restoreAllMocks(); }
+    expect(injected).toBe(true);
+    // The refused confirmation wrote nothing: the foreign format stayed and
+    // the nonce was never committed (N12-1).
+    expect(nonce()).toBe(before);
+    expect(headerField(stateDir, 'application_id')()).toBe(9001);
+    expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
+  });
+
+  it('refuses a format that changes inside a write confirmation without committing another nonce (N12-1)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const manifest = manifestOf([entry(KEYS[1]!)]);
+    const batch = issue(manifest, stateDir, [{
+      upsert: upsertOf(manifest, manifest.entries[0]!), observed: [], observation: absentLocalEvidence(),
+    }]);
+    // Opened and confirmed against the format this module wrote: the
+    // confirmation of the write below is the one a later format change must
+    // reach before its nonce commits.
+    const ledger = openSessionArchiveLedger(stateDir);
+    const nonce = headerField(stateDir, 'user_version');
+    const before = nonce();
+    let injected = false;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql === 'BEGIN IMMEDIATE' && !injected) {
+        injected = true;
+        ledgerExec(stateDir, 'PRAGMA main.application_id = 9001');
+      }
+      return originalExec.call(this, sql);
+    });
+    try {
+      expect(() => ledger.applyArchives(batch, new Date().toISOString())).toThrow(/not a session archive ledger/iu);
+    } finally {
+      vi.restoreAllMocks();
+      ledger.close();
+    }
+    expect(injected).toBe(true);
+    // The write confirmation never committed: the refusal precedes the nonce
+    // write, so neither header field moved and the batch wrote nothing
+    // (N12-1).
+    expect(nonce()).toBe(before);
+    expect(headerField(stateDir, 'application_id')()).toBe(9001);
+    expect(ledgerProbe(stateDir).map((row) => row.object_key)).toEqual([PREFIX + KEYS[0]!]);
+  });
+
   it('re-reads schema and format inside the write transaction before initializing (N12-2)', async () => {
     const stateDir = await freshStateDir();
     const manifest = manifestOf([entry(KEYS[0]!)]);
