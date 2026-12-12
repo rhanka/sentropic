@@ -238,6 +238,8 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(delayed.observe(1)).toBe(false);
     expect(delayed.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
     // I13: a retained binding of the old generation can never become valid again.
+    // The verdict itself is asserted (review F15): the stale capability is
+    // refused before the binding is read, and no `s` is consumed.
     expect(link.openTerminal(held, retained, {
       sid: retained.sid,
       nodeId: retained.nodeId,
@@ -250,7 +252,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
       controllerEpoch: 0,
       holderKind: 'none',
       size: { cols: 80, rows: 24 },
-    })).not.toMatchObject({ ok: true });
+    })).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 0, 'app-to-node': 1 });
     expect(retained.isCurrent()).toBe(false);
     expect(retained.channel()).toBeNull();

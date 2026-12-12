@@ -65,11 +65,6 @@ const activeRecord = (built: ReturnType<typeof image>, s: number) => {
   };
 };
 
-const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
-  const { s: _ignored, ...rest } = record;
-  return rest;
-};
-
 describe('trunk lifecycle matrix (Lot B)', () => {
   it('admits only the role-appropriate handshake record while handshaking', () => {
     // §7.2: hello is app→node, ready is node→app.
