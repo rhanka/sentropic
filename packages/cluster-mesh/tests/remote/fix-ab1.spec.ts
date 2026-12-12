@@ -4,6 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { createTrunkLinkOwner, type TrunkLinkOwner } from '../../src/trunk/link.js';
 import { buildTrunkAuthorityImage } from '../../src/trunk/state-sync.js';
+import { buildTrunkCatalogueSnapshot, createTrunkCatalogueStaging } from '../../src/trunk/catalogue.js';
+import { createTrunkCreditLane } from '../../src/trunk/credit.js';
 import {
   TRUNK_TEST_ATTACHMENT,
   activateTrunkApp,
@@ -490,5 +492,147 @@ describe('review F12 — the clock is sampled before mutation behind a command b
     expect(link.generation()).toBe(1);
     expect(link.phase()).toBe('INITIAL_SYNC');
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 1 });
+  });
+});
+
+const outboundCap = (link: TrunkLinkOwner) => link.issueCapability({
+  purpose: 'test',
+  direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node',
+});
+
+describe('review F2 — exact transport tokens and generation credentials', () => {
+  it('binds transport currentness to the exact opaque token object', () => {
+    const link = openNode();
+    const transport = link.transport();
+    expect(link.transport()).toBe(transport);
+    expect(openNode().transport().id).not.toBe(transport.id);
+    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
+    expect(link.dispatchInbound({ ...transport }, { v: 1, t: 'ping', ch: 0, s: 1 }))
+      .toMatchObject({ ok: false, code: 'stale-transport', observed: false, terminated: false });
+    expect(link.snapshot().sequences['app-to-node']).toBe(1);
+  });
+
+  it('requires the current lifecycle token for generation transitions', () => {
+    const link = openNode();
+    expect(() => link.beginGeneration(2)).toThrow(RangeError);
+    expect(() => link.beginGeneration(2, { generation: 1 } as never)).toThrow(RangeError);
+    expect(link.generation()).toBe(1);
+    link.beginGeneration(2, link.lifecycleToken());
+    expect(link.generation()).toBe(2);
+    expect(() => link.beginGeneration(3, { generation: 2 } as never)).toThrow(RangeError);
+    expect(link.generation()).toBe(2);
+  });
+
+  it('requires the current lifecycle token to terminate', () => {
+    const link = openNode();
+    expect(() => link.terminate('boot-failed')).toThrow(RangeError);
+    expect(link.termination()).toBeNull();
+    link.terminate('boot-failed', { lifecycleToken: link.lifecycleToken() });
+    expect(link.termination()).toEqual({ code: 'boot-failed', preAdmission: false });
+  });
+
+  it('requires a current outbound capability for dispatcher submission', () => {
+    const link = openApp();
+    const hello = withoutS(trunkTestHello(0));
+    expect(link.dispatchOutbound(undefined as never, hello)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    const wrong = link.issueCapability({ purpose: 'test', direction: 'node-to-app' });
+    expect(link.dispatchOutbound(wrong, hello)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    const cap = outboundCap(link);
+    expect(link.dispatchOutbound(cap, hello).ok).toBe(true);
+    link.beginGeneration(2, link.lifecycleToken());
+    expect(link.dispatchOutbound(cap, withoutS(trunkTestHello(0)))).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.snapshot().sequences['app-to-node']).toBe(0);
+  });
+
+  it('requires a current outbound capability to bind a terminal', () => {
+    const link = openNode();
+    activateTrunkLink(link);
+    const request = { attachment: TRUNK_TEST_ATTACHMENT, sid: 's-1', nodeId: 'node-1' };
+    expect(link.bindTerminal(undefined as never, request)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    const bound = link.bindTerminal(outboundCap(link), request);
+    if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
+    expect(link.bindingForSid('s-1')?.ch).toBe(2);
+  });
+});
+
+describe('review F1 — capabilities carry no sequence mutation', () => {
+  it('exposes neither next() nor observe() on an issued capability', () => {
+    const link = openNode();
+    const cap = link.issueCapability({ purpose: 'test', direction: 'node-to-app' });
+    const surface = cap as unknown as Record<string, unknown>;
+    expect(surface.next).toBeUndefined();
+    expect(surface.observe).toBeUndefined();
+    expect(cap.peek()).toBe(0);
+  });
+});
+
+describe('review F11 — adapters are fenced by generation-bound capabilities', () => {
+  it('keeps a previous-generation catalogue staging from touching the new link', () => {
+    const link = openApp();
+    activateTrunkApp(link);
+    const staging = createTrunkCatalogueStaging({ attachment: TRUNK_TEST_ATTACHMENT, link });
+    link.beginGeneration(2, link.lifecycleToken());
+    const built = buildTrunkCatalogueSnapshot({
+      nodeId: 'node-1',
+      snapId: 'snap-1',
+      rows: [{
+        sid: 's-1', name: 'one', workspaceLabel: 'ws', cliHost: 'cli-1',
+        workStatus: '_working', terminalHost: 'node-1', startedAt: '2026-12-11T00:00:00.000Z',
+      }],
+      catSeq: 1,
+      s: 0,
+    });
+    if (!built.ok) throw new Error(`expected snapshot: ${built.code}`);
+    expect(staging.stage(built.records[0]!))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', closesLink: false });
+    expect(link.termination()).toBeNull();
+    expect(link.generation()).toBe(2);
+    expect(link.snapshot().sequences['node-to-app']).toBe(0);
+  });
+
+  it('routes link-bound credit lane pulls through dispatcher admission', () => {
+    const link = openNode();
+    activateTrunkLink(link);
+    const lane = createTrunkCreditLane({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, attachmentKey: 'test-attachment', link,
+    });
+    lane.push('node-1', {
+      v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-00'],
+    });
+    const pulled = lane.pull();
+    if (pulled === null) throw new Error('expected a pulled record');
+    expect(pulled.s).toBe(2);
+    expect(Object.isFrozen(pulled.record)).toBe(true);
+    expect(link.admittedOutbound().at(-1)).toMatchObject({ t: 'cat.delta', s: 2, catSeq: 1 });
+  });
+});
+
+describe('review F8 — terminal wrappers admit through the dispatcher', () => {
+  it('admits term.opened into the ordered outbound log', () => {
+    const link = openNode();
+    activateTrunkLink(link);
+    const cap = outboundCap(link);
+    const bound = link.bindTerminal(cap, { attachment: TRUNK_TEST_ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
+    const opened = link.openTerminal(cap, bound.handle, {
+      sid: 's-1', nodeId: 'node-1', generation: 2, incarnation: 1, status: 'open',
+      latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 },
+    });
+    if (!opened.ok) throw new Error(`expected term.opened: ${opened.code}`);
+    expect(opened.record).toMatchObject({ t: 'term.opened', s: 2 });
+    expect(link.admittedOutbound().at(-1)).toMatchObject({ t: 'term.opened', s: 2 });
+  });
+
+  it('admits resume translation records into the ordered outbound log', () => {
+    const link = openApp();
+    activateTrunkApp(link);
+    const resumed = link.translateResume(outboundCap(link), {
+      sid: 's-1', nodeId: 'node-1', ch: 2, mode: 'observe', afterSeq: 0, receivedSegBytes: 0,
+      cols: 80, rows: 24, epoch: 1, lastAckedInSeq: 0, generation: 9, incarnation: 3,
+    });
+    if (!resumed.ok) throw new Error(`expected resume translation: ${resumed.code}`);
+    expect(resumed.records.map((record) => record.t)).toEqual(['term.open', 'term.in.sync']);
+    expect(link.admittedOutbound().slice(-2).map((record) => record.t)).toEqual(['term.open', 'term.in.sync']);
   });
 });
