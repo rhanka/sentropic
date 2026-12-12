@@ -10,11 +10,11 @@
 // gate, sequencer or registry: every capability use rechecks currentness, so
 // an old transport, an old capability or a delayed completion of a previous
 // generation can never mutate the replacement link (§1.2, I1–I8).
+import { randomBytes } from 'node:crypto';
 import type { TrunkAttachmentScope } from './catalogue.js';
 import {
   createTrunkLinkSequencer,
   type TrunkSequenceSnapshot,
-  type TrunkSequencePort,
 } from './seq.js';
 import {
   createTrunkAuthorityStaging,
@@ -63,6 +63,16 @@ export interface TrunkTransport {
   readonly generation: number;
 }
 
+/**
+ * §1.2: the lifecycle-controller credential of one generation. It is a
+ * separate authority from operational capabilities: only its holder may
+ * replace or terminate the generation, and only the exact owner-issued
+ * object counts — a structurally equal copy is a forgery.
+ */
+export interface TrunkLifecycleToken {
+  readonly generation: number;
+}
+
 export interface TrunkLinkOwnerOptions {
   /** §7.2: the link's authenticated attachment; defensively copied at admission. */
   readonly attachment: TrunkAttachmentScope;
@@ -94,12 +104,16 @@ export interface TrunkLinkSnapshot {
  * §1.2: an opaque, owner-issued capability. It binds the owner identity, the
  * generation, the authenticated attachment and the local role, and every use
  * rechecks currentness: possessing a credential from a previous generation is
- * insufficient. It allocates only the outbound direction and observes only
- * the inbound one — a capability never acts for the peer's sequence space.
+ * insufficient. A capability carries no sequence mutation (review F1): it
+ * reads prospective state (`peek`) and authorizes dispatcher submissions —
+ * allocation and observation happen only inside the owner's commands.
  */
-export interface TrunkLinkCapability extends TrunkSequencePort {
+export interface TrunkLinkCapability {
   readonly purpose: string;
   readonly direction: TrunkLinkDirection;
+  /** Prospective next outbound `s` of this direction; mutates nothing. */
+  peek(): number;
+  generation(): number;
   assertOpen(): TrunkOpenVerdict;
   assertActive(): TrunkOpenVerdict;
   attachment(): TrunkAttachmentScope;
@@ -246,15 +260,20 @@ export interface TrunkLinkOwner {
   snapshot(): TrunkLinkSnapshot;
   /** The current transport instance; a record from any other one is never observed. */
   transport(): TrunkTransport;
-  /** §2.2/§7.5: install a fresh generation. Repeated, decreasing or invalid ones are refused. */
-  beginGeneration(nextGeneration: number): TrunkTransport;
+  /** §1.2: the lifecycle-controller credential of the current generation. */
+  lifecycleToken(): TrunkLifecycleToken;
+  /** §2.2/§7.5: install a fresh generation, only with the current lifecycle token. */
+  beginGeneration(nextGeneration: number, lifecycleToken: TrunkLifecycleToken): TrunkTransport;
   issueCapability(input: {
     readonly purpose: string;
     readonly direction: TrunkLinkDirection;
     readonly transport?: TrunkTransport;
   }): TrunkLinkCapability;
   /** §4.1/§7.2: the only terminal allocation entry of this generation. */
-  bindTerminal(input: TrunkLinkTerminalBindRequest): TrunkLinkTerminalBind;
+  bindTerminal(
+    capability: TrunkLinkCapability,
+    input: TrunkLinkTerminalBindRequest,
+  ): TrunkLinkTerminalBind;
   /** The binding of a channel identity, or null when the gate exposes none. */
   binding(ch: number): TrunkTerminalChannel | null;
   /** The binding of a session inside this generation; never authorizes by itself. */
@@ -283,7 +302,7 @@ export interface TrunkLinkOwner {
   /** §3.1: the one inbound entry of this connection. */
   dispatchInbound(transport: TrunkTransport, record: unknown): TrunkInboundResult;
   /** §3.3: the one outbound entry; a refused candidate consumes no `s`. */
-  dispatchOutbound(candidate: unknown): TrunkOutboundResult;
+  dispatchOutbound(capability: TrunkLinkCapability, candidate: unknown): TrunkOutboundResult;
   /**
    * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
    * exact generation and synchronization-attempt tokens may expire the
@@ -299,7 +318,10 @@ export interface TrunkLinkOwner {
    * exact wire sequence. Records are deep-frozen detached copies.
    */
   admittedOutbound(): readonly Record<string, unknown>[];
-  terminate(code: string, options?: { readonly preAdmission?: boolean }): void;
+  terminate(code: string, options: {
+    readonly preAdmission?: boolean;
+    readonly lifecycleToken: TrunkLifecycleToken;
+  }): void;
   termination(): TrunkLinkTermination | null;
 }
 
@@ -392,7 +414,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   const authorized = new Set(nodes);
 
   let generation = 1;
-  let transportId = `transport-${generation}`;
+  // §1.2/F2: transport and lifecycle identities are exact owner-issued
+  // objects with opaque ids — currentness is reference equality, never a
+  // predictable string or a bare generation number.
+  let transportToken: TrunkTransport = Object.freeze({
+    id: randomBytes(16).toString('base64url'),
+    generation,
+  });
+  let lifecycleTokenCurrent: TrunkLifecycleToken = Object.freeze({ generation });
   let phase: TrunkLinkPhase = 'HANDSHAKING';
   let deadlineAt: number | null = null;
   let syncGeneration: number | null = null;
@@ -533,12 +562,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   };
 
   const isCurrentTransport = (transport: TrunkTransport | undefined): boolean =>
-    transport !== undefined
-    && transport.generation === generation
-    && transport.id === transportId;
+    transport === transportToken;
 
-  const currentTransport = (): TrunkTransport =>
-    Object.freeze({ id: transportId, generation });
+  const currentTransport = (): TrunkTransport => transportToken;
 
   const terminateNow = (code: string, preAdmission = false): void => {
     if (terminated === null) terminated = Object.freeze({ code, preAdmission });
@@ -591,18 +617,6 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       purpose,
       direction,
       generation: () => issuedAt,
-      next: () => {
-        requireCapability(capability);
-        if (direction !== directions.outbound) {
-          throw new RangeError('trunk capability may not allocate the inbound direction (§7.1)');
-        }
-        return sequences[direction].next();
-      },
-      observe: (s: number) => {
-        if (typeof s !== 'number' || !capabilityCurrent(capability)) return false;
-        if (direction !== directions.inbound) return false;
-        return sequences[direction].observe(s);
-      },
       peek: () => {
         requireCapability(capability);
         return sequences[direction].peek();
@@ -699,8 +713,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     return { ok: true, handle: handleFor(allocated.binding), channel: allocated.binding };
   };
 
-  const bindTerminalEntry: TrunkLinkOwner['bindTerminal'] = (request) => {
+  const bindTerminalEntry: TrunkLinkOwner['bindTerminal'] = (capability, request) => {
     if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+    if (
+      !capabilityCurrent(capability)
+      || capabilityTokens.get(capability)?.direction !== directions.outbound
+    ) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
     enterCommand();
     try {
       return bindTerminalInner(request);
@@ -1003,8 +1023,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     return { ok: true, record, s };
   };
 
-  const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (candidate) => {
+  const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (capability, candidate) => {
     if (inCommand) return { ok: false, code: 'reentrant-command' };
+    if (
+      !capabilityCurrent(capability)
+      || capabilityTokens.get(capability)?.direction !== directions.outbound
+    ) {
+      return { ok: false, code: 'sync-state-invalid' };
+    }
     enterCommand();
     try {
       return admitOutbound(candidate);
@@ -1024,15 +1050,23 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     deadlineAt: () => deadlineAt,
     snapshot,
     transport: currentTransport,
-    beginGeneration(nextGeneration) {
+    lifecycleToken: () => lifecycleTokenCurrent,
+    beginGeneration(nextGeneration, lifecycleToken) {
       if (inCommand) throw new RangeError('trunk link command in progress (§3.1)');
+      if (lifecycleToken !== lifecycleTokenCurrent) {
+        throw new RangeError('trunk lifecycle token is stale (§1.2)');
+      }
       if (!Number.isSafeInteger(nextGeneration) || nextGeneration <= generation) {
         throw new RangeError('trunk link generation only ever moves forward (§7.5)');
       }
       // §7.5 / I2 / I5: one transition replaces every connection-local
       // component exactly once, before any surface can observe a mix.
       generation = nextGeneration;
-      transportId = `transport-${generation}`;
+      transportToken = Object.freeze({
+        id: randomBytes(16).toString('base64url'),
+        generation,
+      });
+      lifecycleTokenCurrent = Object.freeze({ generation });
       phase = 'HANDSHAKING';
       deadlineAt = null;
       syncGeneration = null;
@@ -1214,6 +1248,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     },
     terminate(code, terminateOptions) {
       if (inCommand) throw new RangeError('trunk link command in progress (§3.1)');
+      if (terminateOptions?.lifecycleToken !== lifecycleTokenCurrent) {
+        throw new RangeError('trunk lifecycle token is stale (§1.2)');
+      }
       if (terminated === null) {
         terminateNow(code, terminateOptions?.preAdmission === true);
       }
