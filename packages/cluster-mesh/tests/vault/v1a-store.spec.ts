@@ -255,3 +255,139 @@ describe('V1a vault storage unlock', () => {
     if (reopened.ok) reopened.store.close();
   });
 });
+
+describe('V1a sealed secret versions', () => {
+  /** Synthetic marker only: it proves the plaintext never reaches the file and
+   * is not a secret. */
+  const SYNTHETIC_MARKER = 'SYNTHETIC-VAULT-PLAINTEXT-MARKER';
+  const syntheticValue = (length: number): Uint8Array => {
+    const bytes = new Uint8Array(length).fill(0x61);
+    bytes.set(Buffer.from(SYNTHETIC_MARKER, 'utf8'), 0);
+    return bytes;
+  };
+
+  const unlockedStore = () => {
+    const created = createContainer('vault-synthetic-9');
+    if (!created.ok) throw new Error('container creation failed');
+    created.store.close();
+    const opened = openVaultStore({ filePath: containerPath() });
+    if (!opened.ok) throw new Error('container open failed');
+    expect(opened.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+    return opened.store;
+  };
+
+  it('refuses to write or read while the store is locked', () => {
+    const created = createContainer('vault-synthetic-10');
+    if (!created.ok) throw new Error('container creation failed');
+    const record = { walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(32) };
+    expect(created.store.writeSecretVersion(record)).toMatchObject({ ok: false, code: 'STORE_LOCKED' });
+    expect(created.store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1 }))
+      .toMatchObject({ ok: false, code: 'STORE_LOCKED' });
+    created.store.close();
+  });
+
+  it('seals a padded frame, stores no plaintext and unseals the exact value', () => {
+    const store = unlockedStore();
+    const value = syntheticValue(1021);
+    const written = store.writeSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1, value });
+    expect(written).toMatchObject({ ok: true });
+    if (!written.ok) return;
+    // The bucket, never the exact plaintext length, is the stored metadata.
+    expect(written.metadata.versions).toEqual([
+      { walletId: 'wallet-a', secretId: 'secret-a', version: 1, bucketBytes: 4096 },
+    ]);
+    expect(written.metadata.walletIds).toEqual(['wallet-a']);
+    const bytes = readContainer();
+    expect(bytes).not.toContain(SYNTHETIC_MARKER);
+    expect(bytes).not.toContain(Buffer.from(value).toString('base64url'));
+    expect(bytes).not.toContain(Buffer.from(value).toString('hex'));
+    const unsealed = store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1 });
+    expect(unsealed).toMatchObject({ ok: true, bucketBytes: 4096 });
+    if (!unsealed.ok) return;
+    expect(Buffer.from(unsealed.value).equals(Buffer.from(value))).toBe(true);
+    store.close();
+  });
+
+  it('keeps a sealed version across a restart and relock', () => {
+    const store = unlockedStore();
+    const value = syntheticValue(64);
+    expect(store.writeSecretVersion({ walletId: 'wallet-a', secretId: 'secret-b', version: 2, value }))
+      .toMatchObject({ ok: true });
+    store.close();
+    const reopened = openVaultStore({ filePath: containerPath(), startup: { keyringPresent: true } });
+    expect(reopened).toMatchObject({ ok: true, locked: true });
+    if (!reopened.ok) return;
+    expect(reopened.store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-b', version: 2 }))
+      .toMatchObject({ ok: false, code: 'STORE_LOCKED' });
+    expect(reopened.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+    const unsealed = reopened.store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-b', version: 2 });
+    if (!unsealed.ok) throw new Error('unseal failed');
+    expect(Buffer.from(unsealed.value).equals(Buffer.from(value))).toBe(true);
+    reopened.store.close();
+  });
+
+  it('refuses a reused version slot instead of overwriting history', () => {
+    const store = unlockedStore();
+    expect(store.writeSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(32) }))
+      .toMatchObject({ ok: true });
+    const before = readContainer();
+    expect(store.writeSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(48) }))
+      .toMatchObject({ ok: false, code: 'VERSION_IMMUTABLE' });
+    expect(readContainer()).toBe(before);
+    store.close();
+  });
+
+  it('refuses a moved, edited or unknown sealed record', () => {
+    const store = unlockedStore();
+    expect(store.writeSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(32) }))
+      .toMatchObject({ ok: true });
+    expect(store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 2 }))
+      .toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    expect(store.unsealSecretVersion({ walletId: 'wallet-b', secretId: 'secret-a', version: 1 }))
+      .toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    store.close();
+
+    // The record identity is authenticated: renaming the secret keeps the
+    // container well formed but the AEAD no longer opens.
+    const original = readContainer();
+    for (const tamper of [
+      (document: Record<string, unknown>) => {
+        const versions = document.versions as Record<string, unknown>[];
+        versions[0].secretId = 'secret-renamed';
+      },
+      (document: Record<string, unknown>) => {
+        const versions = document.versions as Record<string, unknown>[];
+        const bytes = Buffer.from(String(versions[0].ciphertext), 'base64url');
+        bytes[bytes.length - 1] ^= 0x01;
+        versions[0].ciphertext = bytes.toString('base64url');
+      },
+    ]) {
+      writeFileSync(containerPath(), original);
+      editContainer(tamper);
+      const opened = openVaultStore({ filePath: containerPath() });
+      if (!opened.ok) throw new Error('tampered container did not open');
+      expect(opened.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+      const slot = (JSON.parse(readContainer()) as { versions: { secretId: string }[] }).versions[0].secretId;
+      expect(opened.store.unsealSecretVersion({ walletId: 'wallet-a', secretId: slot, version: 1 }))
+        .toMatchObject({ ok: false, code: 'DECRYPT_FAILED' });
+      opened.store.close();
+    }
+    writeFileSync(containerPath(), original);
+  });
+
+  it('refuses a malformed record instead of sealing it', () => {
+    const store = unlockedStore();
+    for (const record of [
+      { walletId: '', secretId: 'secret-a', version: 1, value: syntheticValue(8) },
+      { walletId: 'wallet-a', secretId: 'secret a', version: 1, value: syntheticValue(8) },
+      { walletId: 'wallet-a', secretId: 'secret-a', version: 0, value: syntheticValue(8) },
+      { walletId: 'wallet-a', secretId: 'secret-a', version: 1.5, value: syntheticValue(8) },
+      { walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: 'not-bytes' },
+      { walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(8), extra: true },
+    ]) {
+      expect(store.writeSecretVersion(record as never)).toMatchObject({ ok: false, code: 'RECORD_INVALID' });
+    }
+    expect(store.metadata().versions).toEqual([]);
+    store.close();
+  });
+});
