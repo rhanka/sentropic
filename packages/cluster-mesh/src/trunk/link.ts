@@ -1074,55 +1074,102 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
   };
 
-  const admitOutbound = (candidate: unknown): TrunkOutboundResult => {
+  type PreparedOutbound = { ok: true; record: Record<string, unknown>; bytes: number } | { ok: false; code: string };
+
+  const checkActivation = (fields: Record<string, unknown>): string | null => {
+    const applied = authority.activeImage();
+    if (applied === null || peerAck === null || !matchesTuple(fields, applied) || !matchesTuple(fields, peerAck)) {
+      return 'sync-state-invalid';
+    }
+    try {
+      return currentAuthorityRevision?.() === applied.stateRevision ? null : 'authority-revision-changed';
+    } catch {
+      return 'authority-revision-unavailable';
+    }
+  };
+
+  const prepareOutbound = (
+    candidate: unknown,
+    s = sequences[directions.outbound].peek(),
+    precedingBytes = 0,
+    purpose?: string,
+  ): PreparedOutbound => {
     if (terminated !== null) return { ok: false, code: 'link-terminated' };
-    // §2.2/I4: outbound expiration is enforced on every entry, from the
-    // command sample, never from a timer that may not have run.
     if (expiredAt(sampleNow())) {
       terminateNow('sync-state-invalid');
       return { ok: false, code: 'sync-state-invalid' };
     }
-    const type = (candidate as Record<string, unknown> | undefined)?.t;
-    if (typeof type !== 'string' || type.length === 0) {
-      return { ok: false, code: 'sync-state-invalid' };
-    }
-    // §3.3: currentness, lifecycle and authorization come first, so a refused
-    // local request never consumes a sequence number.
-    if (!trunkOutboundVerdict(type, role, phase).ok) {
-      return { ok: false, code: 'sync-state-invalid' };
-    }
-    // Validate the candidate against its prospective `s`, then commit the
-    // allocation and the ordered admission together.
-    const prospective: Record<string, unknown> = {
-      ...(candidate as Record<string, unknown>),
-      s: sequences[directions.outbound].peek(),
-    };
-    const schema = validateTrunkRecord(prospective);
-    if (!schema.ok) return { ok: false, code: schema.code };
-    // Operational families (catalogue, terminal, credit, …) are admitted
-    // outbound through the same validation, direction and deadline checks
-    // as lifecycle records (F8/F11); the matrix above already refused any
-    // record travelling the wrong way on this hop.
-    if (type === 'ready') {
-      // F4: readiness only after the completed handshake, for this generation.
-      if (!helloSeen || prospective.linkGeneration !== generation) {
+    try {
+      const prospective: Record<string, unknown> = { ...(candidate as Record<string, unknown>), s };
+      if (typeof prospective.t !== 'string' || !trunkOutboundVerdict(prospective.t, role, phase).ok) {
         return { ok: false, code: 'sync-state-invalid' };
       }
+      if (prospective.t === 'state.active') {
+        if (purpose !== 'lifecycle') return { ok: false, code: 'sync-state-invalid' };
+        const refusal = checkActivation(prospective);
+        if (refusal !== null) return { ok: false, code: refusal };
+      }
+      const initialSchema = validateTrunkRecord(prospective);
+      if (!initialSchema.ok) return { ok: false, code: initialSchema.code };
+      const fields = freezeAdmittedRecord(prospective);
+      const type = fields.t;
+      if (
+        typeof type !== 'string' || type !== prospective.t || fields.s !== s
+        || !trunkOutboundVerdict(type, role, phase).ok
+      ) return { ok: false, code: 'sync-state-invalid' };
+      const schema = validateTrunkRecord(fields);
+      if (!schema.ok) return { ok: false, code: schema.code };
+      const bytes = trunkRecordJcsBytes(fields).byteLength;
+      if (admittedBytes + precedingBytes + bytes > MAX_OUTBOUND_BYTES || (type === 'state.part' && statePageQueued)) {
+        return { ok: false, code: 'outbound-queue-full' };
+      }
+      return { ok: true, record: fields, bytes };
+    } catch {
+      return { ok: false, code: 'trunk_payload_invalid' };
     }
-    if (type === 'state.begin') {
-      // F7: admission validates before any phase, deadline or staging reset.
-      const admitted = admitBegin(prospective);
-      if (!admitted.ok) return { ok: false, code: 'sync-state-invalid' };
-      if (admitted.enteringRefresh) {
-        phase = 'REFRESHING';
-        if (deadlineAt === null) deadlineAt = sampleNow() + deadlineMs;
-      }
-    } else if (type === 'state.part' || type === 'state.end') {
-      if (!syncInFlight || prospective.syncGeneration !== lastBeginGeneration) {
-        return { ok: false, code: 'sync-state-invalid' };
-      }
-      if (!authority.stage(prospective).ok) {
-        syncInFlight = false;
+  };
+
+  const commitOutbound = (
+    { record, bytes }: Extract<PreparedOutbound, { ok: true }>,
+  ): Extract<TrunkOutboundResult, { ok: true }> => {
+    const s = sequences[directions.outbound].next();
+    admitted.push(record);
+    admittedBytes += bytes;
+    if (record.t === 'state.part') statePageQueued = true;
+    return { ok: true, record, s };
+  };
+
+  const creditAuthorizes = (record: Record<string, unknown>, channel: number | undefined): boolean => {
+    if (record.ch !== channel) return false;
+    if (isCatalogueRecord(record.t)) return authorized.has(record.nodeId as string);
+    if (record.t !== 'term.out' || channel === undefined) return false;
+    const binding = table.binding(channel);
+    return binding?.state === 'OPEN' && binding.sid === record.sid && binding.incarnation === record.incarnation;
+  };
+
+  // Only the owner can generate state.applied. External capabilities authorize
+  // either link lifecycle records or data on a single credit channel.
+  const admitOutbound = (
+    candidate: unknown,
+    token?: { readonly purpose: string; readonly channel?: number },
+  ): TrunkOutboundResult => {
+    const prepared = prepareOutbound(candidate, undefined, 0, token?.purpose);
+    if (!prepared.ok) return prepared;
+    const fields = prepared.record;
+    const type = fields.t as string;
+    if (token !== undefined && !(
+      (token.purpose === 'lifecycle' && isTrunkLifecycleRecord(type) && type !== 'state.applied')
+      || (token.purpose === 'credit-lane' && creditAuthorizes(fields, token.channel))
+    )) return { ok: false, code: 'sync-state-invalid' };
+
+    if (type === 'hello') {
+      if (!isHello(fields)) return { ok: false, code: 'sync-state-invalid' };
+      challenge = fields;
+    } else if (type === 'auth') {
+      if (!matchesChallenge(fields)) return { ok: false, code: 'sync-state-invalid' };
+      authenticated = true;
+    } else if (type === 'ready') {
+      if (!authenticated || fields.linkGeneration !== generation || fields.bindNonce !== bindNonce) {
         return { ok: false, code: 'sync-state-invalid' };
       }
       if (type === 'state.end') {
