@@ -26,12 +26,19 @@ export interface BlobRange {
   readonly endInclusive: number;
 }
 
+/** An opened response that can be released before any of its bytes are read. */
+export interface OpenVersionBody {
+  readonly stream: AsyncIterable<Uint8Array>;
+  cancel(): Promise<void>;
+}
+
 /**
  * Version-pinned, single-pass reader. Never materializes a whole object.
  * `statVersion` answers an existence/length question without opening a body.
  */
 export interface VersionedBlobReader {
   openVersionStream(ref: VerifiedBlobRef, range?: BlobRange): AsyncIterable<Uint8Array>;
+  openVersionBody?(ref: VerifiedBlobRef, range?: BlobRange): Promise<OpenVersionBody>;
   statVersion?(ref: VerifiedBlobRef): Promise<{ readonly byteLength: number }>;
 }
 
