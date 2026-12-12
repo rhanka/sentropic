@@ -124,8 +124,13 @@ const confirmHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: s
       ? header.readInt32BE()
       : undefined;
   let nonce: number;
-  // A nonce that repeats the value it replaces would not prove the commit.
-  do { nonce = randomBytes(4).readInt32BE(); } while (nonce === headerField(db, 'user_version'));
+  // A nonce that repeats the value it replaces would not prove the commit:
+  // it must differ from zero and from both previous values — the one this
+  // connection reads and the one the held descriptor reads, which can
+  // differ while a WAL frame is still pending (N12-5).
+  const heldValue = heldNonce();
+  const connectionValue = headerField(db, 'user_version');
+  do { nonce = randomBytes(4).readInt32BE(); } while (nonce === 0 || nonce === connectionValue || nonce === heldValue);
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(`PRAGMA main.user_version = ${nonce}`);
