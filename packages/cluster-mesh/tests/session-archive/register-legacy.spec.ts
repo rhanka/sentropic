@@ -894,6 +894,36 @@ describe('read-only preparation (R3-3)', () => {
     expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(true);
     expect(ledgerProbe(stateDir)).toHaveLength(1);
   });
+
+  it('leaves no state behind when a preparation against an absent ledger is abandoned (R3-3)', async () => {
+    const root = await makeTemp('sa-l1-abandoned-');
+    const retainedRoot = join(root, 'retained');
+    await mkdir(retainedRoot);
+    const localPath = join(retainedRoot, 'archive.tar.zst');
+    await writeFile(localPath, 'synthetic-zstd-bytes');
+    const manifest = manifestOf([entry(KEYS[0]!, { local: { path: localPath } })]);
+    const stateDir = join(root, 'absent-state');
+    const hashing = vi.spyOn(localHash, 'observeLocalFile')
+      .mockRejectedValueOnce(new Error('simulated hashing failure'));
+    await expect(registerLegacyArchives({ manifest, retainedRoot, stateDir }))
+      .rejects.toThrow(/simulated hashing failure/u);
+    hashing.mockRestore();
+    // Abandoned before any commit: no directory, key, database or lock.
+    expect(existsSync(stateDir)).toBe(false);
+    const emptyDir = join(root, 'empty-state');
+    await mkdir(emptyDir);
+    const hashingAgain = vi.spyOn(localHash, 'observeLocalFile')
+      .mockRejectedValueOnce(new Error('simulated hashing failure'));
+    await expect(registerLegacyArchives({ manifest, retainedRoot, stateDir: emptyDir }))
+      .rejects.toThrow(/simulated hashing failure/u);
+    hashingAgain.mockRestore();
+    expect(readdirSync(emptyDir)).toEqual([]);
+    // The abandoned attempts poisoned nothing: a genuine registration from
+    // the absent location still commits.
+    await expect(registerLegacyArchives({ manifest, retainedRoot, stateDir }))
+      .resolves.toMatchObject({ persisted: true });
+    expect(ledgerProbe(stateDir)).toHaveLength(1);
+  });
 });
 
 describe('CLI exit codes (MINOR 20)', () => {
