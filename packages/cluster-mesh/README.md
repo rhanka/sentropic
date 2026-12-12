@@ -426,6 +426,46 @@ Asynchronous failover that can lose acknowledged consumption records
 does not qualify. This gate is operational: it is documented here and
 in the delivery report, and is not faked by unit or integration tests.
 
+### Changing a namespace policy
+
+The database row is authoritative: the first registration of a domain
+inserts its policy (`ON CONFLICT DO NOTHING`), later re-registrations
+only read it, and a replica whose registered policy differs from the
+stored row refuses every protected call with
+`ReplayGuardUnavailableError`. A policy edit is therefore a deployment
+of its own, never a rolling restart:
+
+1. Take the domain out of protected paths and stop writers. Do not
+   update the row while old replicas still serve it — they fail closed
+   on every call, which turns a configuration change into an outage.
+2. Wait until every live ledger entry has passed its maximum validity
+   horizon (`signed_at + window + safety_margin`), or invalidate those
+   entries. A proof must never be judged under two different windows.
+3. Widen before you retain: raise `windowSec`/`safetyMarginSec` and let
+   replicas apply it before any purge runs with the wider setting. A
+   purge driven by the old, shorter horizon deletes evidence the new
+   horizon still needs, opening a replay hole.
+4. Deploy replicas carrying the new policy, then update the stored row.
+   A replica deployed out of step fails closed rather than admitting
+   proofs under a mixed rule.
+5. `assertReady()` on every replica after cutover. A stored/registered
+   mismatch surfaces there as a startup failure, not as silent traffic.
+
+### Metrics and purge accounting
+
+`snapshot()` reports consumption and purge separately so a slow purge
+can never be mistaken for slow protected calls:
+`durationBucketsMs` covers public `consume`/`consumeInTransaction` only;
+`purgeDurationBucketsMs`, `purgeRuns` and `purgeFailures` cover
+`purgeExpired`/`startPeriodicPurge` only, and `purgeFailures` counts
+runs that ended in error since start-up. `startPeriodicPurge` accepts
+`intervalMs` in 100 ms .. 24 h, keeps at most one purge in flight, and
+records failures instead of throwing them out of the timer.
+`ready` reflects reachability, schema shape, namespace policies and
+clock state; it does not prove writability — only `assertReady()` runs
+the rolled-back write probe, so readiness must not be gated on
+`snapshot()` alone.
+
 ## Publication
 
 Manual publication is forbidden. For the first release, merge the validated package,
