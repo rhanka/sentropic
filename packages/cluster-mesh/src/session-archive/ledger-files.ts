@@ -376,8 +376,8 @@ export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): H
   };
   const acquired = attempt();
   if (acquired !== null) return acquired;
-  let holderIdentity: string;
-  let holderPid: number;
+  let holderIdentity = '';
+  let holderPid = 0;
   try {
     const info = lstatSync(path, { bigint: true });
     if (!info.isFile()) busy();
