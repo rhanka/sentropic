@@ -171,4 +171,32 @@ describe('RM-C Lot D credit ownership: closure and reconnect', () => {
     next.push('node-2', termOut());
     expect(next.pull()).toMatchObject({ catSeq: 1, cumulativeBytes: 1 });
   });
+
+  it('refuses a stale lane credit revision across allocations and generations', () => {
+    const link = activeNodeLink();
+    const { handle } = openChannel(link, 2);
+    const lane = laneOn(link, 2);
+    expect(lane.creditRevision()).toBe(1);
+    expect(lane.applyCredit({
+      hopId: 'trunk:er-1', direction: 'node-to-app', ch: 2, linkGeneration: 1,
+      creditRevision: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131072,
+    })).toBe('allow');
+    expect(lane.creditRevision()).toBe(2);
+    // §4.2/I14: observation is fenced like mutation — the lane of the closed
+    // allocation never reads the replacement ledger of the same channel id.
+    const terminal = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    expect(link.closeTerminal(terminal, handle)).toEqual({ ok: true, ch: 2, sid: 'sess-1' });
+    openChannel(link, 2);
+    expect(() => lane.creditRevision()).toThrow(RangeError);
+    const replacement = laneOn(link, 2);
+    expect(replacement.creditRevision()).toBe(1);
+    // Nor does a previous-generation lane observe the new generation's ledger.
+    link.beginGeneration(2, link.lifecycleToken());
+    expect(() => replacement.creditRevision()).toThrow(RangeError);
+    activateTrunkLink(link);
+    expect(() => replacement.creditRevision()).toThrow(RangeError);
+    openChannel(link, 2);
+    expect(laneOn(link, 2).creditRevision()).toBe(1);
+  });
 });
