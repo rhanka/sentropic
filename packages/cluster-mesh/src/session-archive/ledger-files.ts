@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
 import { SessionArchiveLedgerError } from './errors.js';
 
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
@@ -328,16 +328,33 @@ export interface HeldLock {
   released?: boolean;
 }
 
-/** The record an entry carries: who created it and when. */
-const readLockRecord = (path: string): string[] | null => {
+/** The record an entry carries: who created it and when. The diagnostic is
+ * descriptor-based and bounded: it opens the entry inside the held directory
+ * without following a symlink and without blocking on a non-regular entry,
+ * reads at most one small record, and refuses anything that is not a regular
+ * file. Every failure returns null, so an unreadable record still yields the
+ * busy refusal (N12-3). */
+const readLockRecord = (directory: HeldDirectory): string[] | null => {
+  let handle: number;
   try {
-    const lines = readFileSync(path, 'utf8').split('\n').map((line) => line.trim());
+    handle = openSync(anchoredName(directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE), fileFlags);
+  } catch {
+    return null;
+  }
+  try {
+    if (!fstatSync(handle, { bigint: true }).isFile()) return null;
+    const record = Buffer.alloc(512);
+    const bytes = readSync(handle, record, 0, record.length, 0);
+    if (bytes === 0) return null;
+    const lines = record.subarray(0, bytes).toString('utf8').split('\n').map((line) => line.trim());
     const pid = Number(lines[0]);
     const createdAt = lines[1] ?? '';
     if (!Number.isInteger(pid) || pid <= 0 || createdAt === '') return null;
     return [String(pid), createdAt];
   } catch {
     return null;
+  } finally {
+    try { closeSync(handle); } catch { /* the busy refusal is the outcome */ }
   }
 };
 
@@ -364,7 +381,7 @@ export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): H
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
       throw new SessionArchiveLedgerError(`cannot acquire the session archive ledger lock at ${stateDir}: ${String(error)}`);
     }
-    const record = readLockRecord(anchored);
+    const record = readLockRecord(directory);
     return busy(record === null
       ? `${path} exists and its holder record cannot be read; remove it only when no registration is running`
       : `${path} is held by pid ${record[0]} since ${record[1]}; remove it only when no registration is running`);
