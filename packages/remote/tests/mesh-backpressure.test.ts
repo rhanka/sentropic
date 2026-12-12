@@ -123,16 +123,22 @@ test('trunk frames written while the peer is stalled arrive in order after it dr
   const { server, port } = await listen(t, featurePlugin());
   attach(server, upgrade);
   t.after(() => { void upgrade.close(); });
+  // Every frame carries its own sequence number as a big-endian prefix, so a
+  // reordered, duplicated or dropped frame is visible in the received order.
   const frames: number[] = [];
   const peer = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`);
   t.after(() => peer.terminate());
-  peer.on('message', (data) => { frames.push(Buffer.from(data as Buffer).byteLength); });
+  peer.on('message', (data) => { frames.push(Buffer.from(data as Buffer).readUInt32BE(0)); });
   await until(() => seen.transport !== undefined, 'trunk dial');
   pauseReader(peer);
-  const payload = new Uint8Array(chunkBytes).fill(7);
+  const frameFor = (sequence: number): Uint8Array => {
+    const frame = new Uint8Array(chunkBytes).fill(7);
+    new DataView(frame.buffer).setUint32(0, sequence, false);
+    return frame;
+  };
   let accepted = 0;
   while (!(upgrade.bufferedBytes() >= highWaterMark) && accepted < chunkCount) {
-    assert.equal(seen.transport!.write(payload), true, `frame ${accepted + 1} is accepted under the bound`);
+    assert.equal(seen.transport!.write(frameFor(accepted)), true, `frame ${accepted} is accepted under the bound`);
     accepted += 1;
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
@@ -140,7 +146,7 @@ test('trunk frames written while the peer is stalled arrive in order after it dr
   assert.ok(upgrade.bufferedBytes() >= highWaterMark, 'the stalled peer shows real pressure');
   resumeReader(peer);
   await until(() => frames.length >= accepted, 'in-order delivery after drain');
-  assert.deepEqual(frames.slice(0, accepted), Array.from({ length: accepted }, () => chunkBytes));
+  assert.deepEqual(frames.slice(0, accepted), Array.from({ length: accepted }, (_unused, index) => index));
 });
 
 test('an http response body stops pulling while the client is stalled and completes after resume', async (t) => {
