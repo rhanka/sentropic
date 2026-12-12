@@ -1173,28 +1173,34 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       }
     },
     reopenTerminal(capability, handle, input) {
-      // §7.2/§7.5: the trunk re-open travels app→node, so the node role never
-      // emits it; `resume` stays browser→app and is never emitted here.
-      if (role !== 'app' || capability?.direction !== directions.outbound) {
-        return { ok: false, code: 'terminal-unauthorized' };
+      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      enterCommand();
+      try {
+        // §7.2/§7.5: the trunk re-open travels app→node, so the node role never
+        // emits it; `resume` stays browser→app and is never emitted here.
+        if (role !== 'app') return { ok: false, code: 'terminal-unauthorized' };
+        const bound = requireBinding(capability, handle, input, 'app-to-node');
+        if (!bound.ok) return bound;
+        const built = buildTrunkTermOpen(
+          {
+            sid: bound.channel.sid,
+            mode: input.mode,
+            afterSeq: input.afterSeq,
+            receivedSegBytes: input.receivedSegBytes,
+            cols: input.cols,
+            rows: input.rows,
+          },
+          capability.peek(),
+          { assertOpen },
+          bound.channel.ch,
+        );
+        if (!built.ok) return built;
+        const admitted = admitOutbound(stripSequence(built.record));
+        if (!admitted.ok) return { ok: false, code: 'sync-state-invalid' };
+        return { ok: true, record: admitted.record, channel: bound.channel };
+      } finally {
+        exitCommand();
       }
-      const bound = requireBinding(capability, handle, input, 'app-to-node');
-      if (!bound.ok) return bound;
-      const built = buildTrunkTermOpen(
-        {
-          sid: bound.channel.sid,
-          mode: input.mode,
-          afterSeq: input.afterSeq,
-          receivedSegBytes: input.receivedSegBytes,
-          cols: input.cols,
-          rows: input.rows,
-        },
-        capability.peek(),
-        { assertOpen },
-        bound.channel.ch,
-      );
-      if (!built.ok) return built;
-      return { ok: true, record: { ...built.record, s: capability.next() }, channel: bound.channel };
     },
     translateResume(capability, input) {
       // §7.2: `resume` is browser→app, so only the app translates it, app→node.
