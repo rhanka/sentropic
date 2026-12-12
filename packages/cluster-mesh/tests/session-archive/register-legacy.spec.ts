@@ -990,6 +990,49 @@ describe('prepared-write boundary (R3-2)', () => {
     expect(listExistingArchives(stateDir)).toEqual([]);
   });
 
+  it('refuses a SQLite handle opened during a substitution even when the pathname is restored (R4-4)', async () => {
+    const stateDir = await freshStateDir();
+    openSessionArchiveLedger(stateDir).close();
+    const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    const verified = `${dbPath}.verified`;
+    const substitute = `${dbPath}.substitute`;
+    await writeFileSync(substitute, '');
+    const verifiedBinding = captureLedgerBinding(stateDir);
+    const snapshot = ledgerFiles.connectionDescriptors;
+    const bind = ledgerFiles.bindConnectionDescriptor;
+    vi.spyOn(ledgerFiles, 'connectionDescriptors').mockImplementationOnce(() => {
+      const before = snapshot();
+      // Substituted after the pre-open snapshot, before SQLite opens: the
+      // connection is established while the pathname names the substitute.
+      renameSync(dbPath, verified);
+      renameSync(substitute, dbPath);
+      return before;
+    });
+    vi.spyOn(ledgerFiles, 'bindConnectionDescriptor').mockImplementationOnce((...args: Parameters<typeof bind>) => {
+      renameSync(dbPath, substitute);
+      renameSync(verified, dbPath);
+      // The pathname is restored before connection verification completes:
+      // entry and binding checks alone would now pass, so only attributing
+      // the connection itself can still refuse this open.
+      expect(captureLedgerBinding(stateDir)).toEqual(verifiedBinding);
+      return bind(...args);
+    });
+    try {
+      expect(() => openSessionArchiveLedger(stateDir)).toThrow(/stale snapshot/iu);
+      expect(statSync(substitute).size).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      if (!existsSync(dbPath) && existsSync(verified)) {
+        renameSync(verified, dbPath);
+      }
+      if (existsSync(verified)) {
+        renameSync(dbPath, substitute);
+        renameSync(verified, dbPath);
+      }
+    }
+    expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
   it('refuses a database created concurrently instead of adopting it (exclusive creation)', async () => {
     const stateDir = await freshStateDir();
     const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });

@@ -1,5 +1,5 @@
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { SessionArchiveLedgerError } from './errors.js';
 
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
@@ -254,10 +254,54 @@ const canonicalName = (path: string, refuse: () => never): string => {
   try { return realpathSync(path); } catch { return refuse(); }
 };
 
+/** Snapshot live regular-file descriptors: fd number to device:inode. */
+export const connectionDescriptors = (): Map<number, string> => {
+  const entries = inspect(fdDir, () => readdirSync(fdDir));
+  if (entries === null) {
+    throw new SessionArchiveLedgerError(`ledger connection verification requires procfs at ${fdDir}`);
+  }
+  const open = new Map<number, string>();
+  for (const entry of entries) {
+    const fd = Number(entry);
+    if (!Number.isInteger(fd)) continue;
+    const info = inspect(entry, () => statSync(join(fdDir, entry), { bigint: true }));
+    if (info?.isFile()) open.set(fd, fileIdentity(info));
+  }
+  return open;
+};
+
 /**
- * The connection reports the database it opened, and that report must name the
- * object these descriptors hold. Descriptor-set diffing could only infer which
- * handle belonged to SQLite; the connection answers for itself (R4-4).
+ * Bind the opened connection to the held database descriptor. SQLite is
+ * handed only `descriptorName(database)`, and its constructor is synchronous:
+ * the one descriptor that appears during that construction, on the held
+ * inode, is the connection's own. No pathname and no later directory entry
+ * participates, so restoring the pathname afterwards cannot reattribute the
+ * connection (R4-4). Node exposes no VFS hook returning SQLite's descriptor,
+ * so this synchronous-window binding is the connection-specific evidence
+ * available; the retained number is re-verified at every write.
+ */
+export const bindConnectionDescriptor = (before: ReadonlyMap<number, string>, database: HeldFile, stateDir: string): number => {
+  const added = [...connectionDescriptors()].filter(([fd, identity]) => before.get(fd) !== identity && identity === database.identity);
+  if (added.length !== 1) {
+    throw new SessionArchiveLedgerError(`stale snapshot: cannot bind the opened SQLite connection to ${stateDir}`);
+  }
+  return added[0]![0];
+};
+
+/** The bound connection descriptor must still report the held inode. */
+export const assertConnectionDescriptor = (fd: number, database: HeldFile, stateDir: string): void => {
+  const stale = (): never => {
+    throw new SessionArchiveLedgerError(`stale snapshot: the opened SQLite connection is not bound to ${stateDir}`);
+  };
+  const info = inspect(`${fdDir}/${fd}`, () => statSync(`${fdDir}/${fd}`, { bigint: true }));
+  if (info === null || !info.isFile() || fileIdentity(info) !== database.identity) stale();
+};
+
+/**
+ * The connection reports the database it opened, and that report must name
+ * the object these descriptors hold — the stored filename SQLite canonicalized
+ * at open time, which a substitution during opening leaves pointing at the
+ * substitute's former name even after the pathname is restored (R4-4).
  */
 export const assertConnectionDatabase = (reported: string, handles: LedgerHandles, database: HeldFile): void => {
   const stale = (): never => {
