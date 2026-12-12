@@ -129,9 +129,10 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
     if (journalMode !== 'wal') return;
     // Complete backfill is required, not merely busy === 0: frames the
     // checkpoint did not copy into the main file would leave the marker
-    // (or its restore) invisible to the held-descriptor read (N10-3).
+    // invisible to the held-descriptor read. The condition is exact — only
+    // `log === -1` (no WAL log to copy) or `checkpointed === log` proves it.
     const row = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number; log: number; checkpointed: number };
-    if (row.busy !== 0 || (row.log !== -1 && row.checkpointed < row.log)) {
+    if (row.busy !== 0 || (row.log !== -1 && row.checkpointed !== row.log)) {
       throw new Error('the WAL checkpoint was busy');
     }
   };
