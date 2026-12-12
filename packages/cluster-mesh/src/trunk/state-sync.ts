@@ -195,6 +195,8 @@ export interface TrunkAuthorityStagingOptions {
    * bounded algorithm never owns an activation flag of its own (§2.1).
    */
   readonly activationGate: TrunkActivationPredicate;
+  /** Outbound refusal leaves the last admitted attempt available for retry. */
+  readonly preservePendingOnRefusal?: boolean;
 }
 
 interface PendingImage {
@@ -227,7 +229,7 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
   let floorHash: string | null = null;
 
   const invalid = (): TrunkAuthorityStageResult => {
-    pending = null; // fail closed: discard incomplete staging on failure
+    if (!options.preservePendingOnRefusal) pending = null;
     return { ok: false, code: 'sync-state-invalid' };
   };
 
@@ -325,7 +327,7 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
     if (image.revocations.length !== image.revocationCount || image.grants.length !== image.grantCount) {
       return invalid();
     }
-    const imageSha256 = image.hash.digest('hex');
+    const imageSha256 = image.hash.copy().digest('hex');
     if (record.imageSha256 !== imageSha256) return invalid();
     if (revisionFloor !== null && image.stateRevision < revisionFloor) return invalid();
     if (
