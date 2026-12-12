@@ -399,6 +399,16 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       ) {
         throw new RangeError('trunk capability belongs to a previous generation (§1.2)');
       }
+      // §7.5/§8: a standalone lane whose own generation ran ahead of the shared
+      // sequencer would stamp an `s` out of a foreign generation's sequence
+      // space, so it fails closed until the link owner performs the transition.
+      if (
+        bound === null
+        && standaloneSequencer.generation() !== linkGeneration
+        && queue.length > 0
+      ) {
+        throw new RangeError('trunk credit lane generation disagrees with the shared sequencer (§7.5)');
+      }
       // §7.2: until state.active only sync and connection maintenance may
       // cross. The lane pauses without consuming the head record, stamping
       // a catSeq or taking an s, so activation alone releases the queue.
