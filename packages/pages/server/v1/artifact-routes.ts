@@ -53,18 +53,28 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   // M4 wiring — streaming publication seam (design r2 §4.6). Publication
   // tools/call and HTTP publish routes are walked as they arrive: inline
   // file contents stage incrementally and reach the host as staged
-  // references; the pre-parsed body reader never runs for them. Requests the
-  // seam cannot serve purely inline (assets, edits, keep-unmodified) fall
-  // back to the existing invocation with contents restored from staging, so
-  // every existing contract keeps its exact outcome shape.
+  // references; the pre-parsed body reader never runs for them. Every
+  // publication resolves through the one publication service. A variant that
+  // cannot be expressed as staged references is refused, never re-inlined.
   const PUBLISH_TOOLS = new Set(['artifacts_publish', 'artifacts_publish_bundle', 'artifacts_publish_bundle_v2']);
   const CONTENT_FIELDS: readonly ContentFieldSpec[] = [
     { name: 'text', encoding: 'utf8' }, { name: 'bytes', encoding: 'byteArray' },
   ];
+  /**
+   * Wire budget of one publication body: the release itself, plus room for the
+   * JSON escapes and the metadata around it. The retained object graph is
+   * bounded separately — metadata characters, tokens, array items, staged
+   * fields and the staged bytes themselves each carry their own limit, so a
+   * small body cannot still ask for an unbounded allocation.
+   */
   const SEAM_BODY_LIMIT = 4 * maxReleaseBytes + 1024 * 1024;
+  const SEAM_METADATA_CHARS = 1024 * 1024;
+  const SEAM_MAX_TOKENS = 200_000;
+  const SEAM_MAX_ARRAY_ITEMS = 4096;
+  const SEAM_MAX_STAGED_FIELDS = 256;
   const seamActive = staged !== undefined && host.publishStaged !== undefined;
   type SeamOutcome = { kind: 'published'; result: Awaited<ReturnType<ArtifactApp['execute']>> }
-    | { kind: 'failure'; cause: unknown } | { kind: 'fallback' };
+    | { kind: 'failure'; cause: unknown };
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   const isJsonFailure = (failure: unknown): boolean => failure instanceof Error &&
@@ -80,6 +90,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const attemptId = randomUUID();
     const done: StagedContent[] = [];
     let total = 0;
+    let stagedBytes = 0;
     const counted = async function* () {
       for await (const chunk of bytes) {
         total += chunk.byteLength;
@@ -90,10 +101,16 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     try {
       const result = await ingestJsonStream<StagedContent>({ bytes: counted(), contentFields: CONTENT_FIELDS,
         placeholders: true,
-        limits: { maxDepth: 32, maxKeyChars: 1024, maxMetadataChars: SEAM_BODY_LIMIT,
-          maxContentBytes: maxReleaseBytes },
+        limits: { maxDepth: 32, maxKeyChars: 1024, maxMetadataChars: SEAM_METADATA_CHARS,
+          maxContentBytes: maxFileBytes, maxTokens: SEAM_MAX_TOKENS,
+          maxArrayItems: SEAM_MAX_ARRAY_ITEMS, maxStagedFields: SEAM_MAX_STAGED_FIELDS,
+          maxNumberChars: 64 },
         sink: async (field, chunks) => {
           const content = await publication.stageField({ field, bytes: chunks, attemptId, index: done.length });
+          // The staged bytes are what the publication will reference, so their
+          // aggregate — not the wire size — is the retained budget.
+          stagedBytes += content.byteLength;
+          if (stagedBytes > maxReleaseBytes) throw new Error('publication content exceeds its size bound');
           done.push(content);
           return content;
         } });
@@ -133,41 +150,41 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     return files;
   }
 
-  /** Restores inline contents from staging for the resolution fallback. */
-  async function restoreArgs(args: Record<string, unknown>, stagedList: readonly StagedContent[]) {
-    const publication = staged!.publication;
-    const files: unknown[] = [];
-    for (const entry of Array.isArray(args.files) ? args.files : []) {
-      if (!isRecord(entry)) { files.push(entry); continue; }
-      const copy: Record<string, unknown> = { ...entry };
-      for (const key of ['text', 'bytes'] as const) {
-        const index = stagedIndexOf(entry[key]);
-        if (index === undefined) continue;
-        const bytes = await publication.readStaged(stagedList[index]);
-        copy[key] = key === 'text' ? new TextDecoder().decode(bytes) : Array.from(bytes);
-      }
-      files.push(copy);
-    }
-    return { ...args, files };
+  /**
+   * A publication variant the staged seam cannot serve from staged references
+   * alone. It is refused rather than re-inlined: reconstructing the payload
+   * (`TextDecoder.decode()`, `Array.from()`, a concatenated buffer) would put
+   * the whole release back into this process, which the 192 MiB rule forbids
+   * and which the record of the staging service cannot express.
+   */
+  function refuseVariant(tool: ArtifactsToolName, detail: string): SeamOutcome {
+    return { kind: 'failure', cause: Object.assign(
+      new Error(`${tool} cannot be published from staged references: ${detail}`),
+      { code: 'unsupported_publication_variant' },
+    ) };
   }
 
   /**
-   * Serves one pure-inline publication from staged references. Ordinary
-   * arguments go through the compiled profile validation (with an empty
-   * stand-in text per file, whose decoded-size budget staging already
-   * enforced); anything the seam cannot serve exactly falls back.
+   * Serves one publication from staged references. The profile still sees the
+   * submitted structure — every file's path and declared type, one content
+   * representation each — and the decoded-size budget is the one staging
+   * enforced on each field, so no variant is re-inlined to be validated.
    */
   async function seamPublish(tool: ArtifactsToolName, args: Record<string, unknown>,
     stagedList: readonly StagedContent[], actor: Actor): Promise<SeamOutcome> {
     if (args.edits !== undefined || (Array.isArray(args.assets) && args.assets.length > 0) ||
-      args.keepUnmodifiedPaths === true) return { kind: 'fallback' };
+      args.keepUnmodifiedPaths === true) {
+      return refuseVariant(tool, 'its edits, assets or retained paths need content that staging no longer holds inline');
+    }
     const files = stagedFilesFromArgs(args, stagedList);
-    if (files === undefined) return { kind: 'fallback' };
+    if (files === undefined) {
+      return refuseVariant(tool, 'its file entries do not map one-to-one onto the staged content of the request');
+    }
     try {
       host.profile.validate(tool, { ...args, files: files.map((file) => ({ path: file.path, mimeType: file.mime, text: '' })) },
         typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined);
-    } catch {
-      return { kind: 'fallback' };
+    } catch (cause) {
+      return { kind: 'failure', cause };
     }
     if (tool === 'artifacts_publish') {
       try {
@@ -254,22 +271,18 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         }
         if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
         if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
-        if (preStaged !== undefined && PUBLISH_TOOLS.has(name) && isRecord(args.arguments ?? {})) {
-          const seamArgs = args.arguments as Record<string, unknown>;
-          const outcome = await seamPublish(name, seamArgs, preStaged, actor);
-          if (outcome.kind !== 'fallback') {
-            const projected = outcome.kind === 'published'
-              ? projectArtifactHttpOutcome(outcome.result, true).body : seamFailure(name, outcome.cause).body;
-            return reply({ isError: outcome.kind === 'failure' ? true : !outcome.result.ok, structuredContent: projected,
-              content: [{ type: 'text', text: JSON.stringify(projected) }] });
-          }
-          const restored = await restoreArgs(seamArgs, preStaged);
-          const restoredResult = await host.invoke(name, restored, actor);
-          const restoredProjected = projectArtifactHttpOutcome(restoredResult, true).body;
-          return reply({ isError: !restoredResult.ok, structuredContent: restoredProjected,
-            content: [{ type: 'text', text: JSON.stringify(restoredProjected) }] });
+        // One normalization: the walker, the profile and the invocation all see
+        // this exact value, so a missing or null `arguments` can never reach a
+        // later step as `undefined`.
+        const callArgs: Record<string, unknown> = isRecord(args.arguments) ? args.arguments : {};
+        if (preStaged !== undefined && PUBLISH_TOOLS.has(name)) {
+          const outcome = await seamPublish(name, callArgs, preStaged, actor);
+          const projected = outcome.kind === 'published'
+            ? projectArtifactHttpOutcome(outcome.result, true).body : seamFailure(name, outcome.cause).body;
+          return reply({ isError: outcome.kind === 'failure' ? true : !outcome.result.ok, structuredContent: projected,
+            content: [{ type: 'text', text: JSON.stringify(projected) }] });
         }
-        const result = await host.invoke(name, args.arguments ?? {}, actor);
+        const result = await host.invoke(name, callArgs, actor);
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
           content: [{ type: 'text', text: JSON.stringify(projected) }] });
@@ -440,17 +453,12 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       }
       try {
         const outcome = await seamPublish(name, args, walked.staged, actor);
-        if (outcome.kind === 'published') {
-          const projected = projectArtifactHttpOutcome(outcome.result, true);
-          return Response.json(projected.body, { status: projected.status });
-        }
         if (outcome.kind === 'failure') {
           const projected = seamFailure(name, outcome.cause);
           return Response.json(projected.body, { status: projected.status });
         }
-        const restored = await restoreArgs(args, walked.staged);
-        const result = projectArtifactHttpOutcome(await host.invoke(name, restored, actor), true);
-        return Response.json(result.body, { status: result.status });
+        const projected = projectArtifactHttpOutcome(outcome.result, true);
+        return Response.json(projected.body, { status: projected.status });
       } finally {
         await staged!.publication.discard(walked.staged);
       }
