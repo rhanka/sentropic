@@ -1066,6 +1066,35 @@ describe('concurrent registration (N1)', () => {
     expect(readFileSync(lockPath, 'utf8')).toBe('4242\n2026-01-02T03:04:05.000Z\n0123456789abcdef\n');
   });
 
+  it('refuses a symlinked lock entry without following it (N12-3)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const record = '4242\n2026-01-02T03:04:05.000Z\n0123456789abcdef\n';
+    const target = join(stateDir, 'lock-target.txt');
+    writeFileSync(target, record, { mode: 0o600 });
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    symlinkSync(target, lockPath);
+    const refusal = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })
+      .then(() => undefined, (error: unknown) => String(error));
+    // The diagnostic never follows the link: the target's pid is not named,
+    // and the entry is still busy rather than read or reclaimed.
+    expect(refusal).toMatch(/busy/u);
+    expect(refusal).toMatch(/cannot be read/u);
+    expect(refusal).not.toContain('4242');
+    expect(readlinkSync(lockPath)).toBe(target);
+    expect(readFileSync(target, 'utf8')).toBe(record);
+  });
+
+  it('refuses a non-regular lock entry as busy without reading it (N12-3)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    mkdirSync(lockPath);
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+      .rejects.toThrow(/busy.*cannot be read/iu);
+    expect(statSync(lockPath).isDirectory()).toBe(true);
+  });
+
   it('never reclaims a lock left by a dead pid and recovers offline only (item 2)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
