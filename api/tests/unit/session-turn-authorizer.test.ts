@@ -23,7 +23,8 @@ const mint = (claims: Record<string, unknown>, audience = RESOURCE) => new SignJ
   .setProtectedHeader({ alg: 'EdDSA', kid: 'key-1' })
   .setIssuer(ISSUER).setAudience(audience)
   .setSubject(String(claims.sub)).setJti(`jti-${String(claims.sub)}`)
-  .setIssuedAt(Math.floor(NOW / 1000)).setExpirationTime(Math.floor(NOW / 1000) + 900)
+  // The token lifetime is the IdP's clock, never the lease clock injected below.
+  .setIssuedAt().setExpirationTime('15m')
   .sign(keyPair.privateKey);
 
 interface AuditRecord {

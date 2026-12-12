@@ -73,7 +73,7 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
 
 - [ ] **Lot S2 — JWT resource and scope turn authorizer with audit**
   - [ ] RED `api/tests/unit/session-turn-authorizer.test.ts`: Pages `aud` refusal, `read` token refused on `submit`/`cancel`, `submit` token allowed on `cancel`, stale generation, expired lease, non-member, unowned binding, and a token-free audit record.
-  - [ ] Implement `api/src/services/chat/session-turn-authorizer.ts` on the existing `@sentropic/mcp-auth` verification.
+  - [x] Implement `api/src/services/chat/session-turn-authorizer.ts` on the existing `@sentropic/mcp-auth` verification.
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-authorizer.test.ts ENV=test-stp-auth`.
 
 - [ ] **Lot S3 — IdP turn resource and the two scopes for the `stp` client**

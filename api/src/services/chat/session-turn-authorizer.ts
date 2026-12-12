@@ -1,0 +1,158 @@
+import {
+  sessionTurnPaths,
+  type SessionTurnAuthority,
+  type SessionTurnRoutePorts,
+  type SessionWorkspaceBinding,
+} from '@sentropic/cluster-mesh';
+import { createMcpAuth, type McpAuth } from '@sentropic/mcp-auth';
+import type { TokenKeySource } from '@sentropic/oauth-verify';
+
+/**
+ * The pilot credential: a short-lived Bearer access token minted by the existing IdP, scoped to the
+ * turn resource and to one of two scopes. `submit` also stops its own turn (`cancel`); `read` only
+ * follows a turn and lists sessions. DPoP arrives in a later hardening lot.
+ */
+export const SESSION_TURN_RESOURCE_PATH = '/api/v1/auth/session/turn/v1';
+export const SESSION_TURN_SCOPES = { submit: 'session:turn:submit', read: 'session:turn:read' } as const;
+
+const trimTrailingSlash = (value: string): string => value.replace(/\/+$/u, '');
+
+/**
+ * The audience a `stp` token must name. An explicit deployment value wins (the product origin is not
+ * always the issuer origin); otherwise the origin that serves the turn routes, so a request can never
+ * borrow another host's audience.
+ */
+export const sessionTurnResource = (origin?: string): string => {
+  const configured = process.env.SESSION_TURN_RESOURCE_URI;
+  if (configured) return trimTrailingSlash(configured);
+  const base = origin ?? process.env.OAUTH_ISSUER_URL ?? process.env.API_BASE_URL
+    ?? `http://localhost:${process.env.PORT ?? process.env.API_PORT ?? 8787}`;
+  return trimTrailingSlash(base) + SESSION_TURN_RESOURCE_PATH;
+};
+
+export type SessionTurnRefusalCode = 'path_refused' | 'token_refused' | 'scope_refused' | 'non_member'
+  | 'binding_refused' | 'generation_stale' | 'lease_expired';
+
+/** One record per authorization decision. It never carries the token, the task or any payload byte. */
+export interface SessionTurnAuthorizeRecord {
+  readonly event: 'session.turn.authorize';
+  readonly outcome: 'accepted' | 'refused';
+  readonly reasonCode?: SessionTurnRefusalCode;
+  readonly requestId?: string;
+  readonly operation?: string;
+  readonly principalId?: string;
+  readonly tenantId?: string;
+  readonly workspaceId?: string;
+  readonly sessionId?: string;
+  readonly generationId?: string;
+  readonly turnId?: string;
+  readonly tokenJti?: string;
+  readonly latencyMs: number;
+}
+
+export interface SessionTurnAuthorizerInput {
+  /** The IdP issuer the tokens are minted by. */
+  readonly issuer: string;
+  /** The turn resource, or a resolver for hosts that serve more than one origin. */
+  readonly resource?: string | ((request: Request) => string);
+  /** The existing verification key source (`fromJwksPort(createJwksAdapter())` in production). */
+  readonly keySource: TokenKeySource;
+  /** Active workspace membership; the returned tenant is authoritative, never a request field. */
+  readonly membership: (principalId: string, workspaceId: string) => Promise<{ tenantId: string } | null>;
+  readonly binding: (sessionId: string) => Promise<SessionWorkspaceBinding | null>;
+  /** The generation this host currently serves. */
+  readonly generation: () => { generationId: string; status: 'active' };
+  /** Lease lifetime anchored on the binding write, in seconds. */
+  readonly leaseSeconds?: number;
+  readonly now?: () => number;
+  readonly audit?: (record: SessionTurnAuthorizeRecord) => void;
+}
+
+type TurnAddress = Parameters<SessionTurnRoutePorts['cancel']>[0];
+
+const operationOf = (pathname: string): keyof typeof sessionTurnPaths | undefined => {
+  if (pathname.split('/').some(segment => segment === '.' || segment === '..')) return undefined;
+  return (Object.keys(sessionTurnPaths) as (keyof typeof sessionTurnPaths)[])
+    .find(operation => pathname.endsWith(sessionTurnPaths[operation]));
+};
+
+const requiredScope = (operation: keyof typeof sessionTurnPaths): string =>
+  operation === 'stream' ? SESSION_TURN_SCOPES.read : SESSION_TURN_SCOPES.submit;
+
+export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): { authorize: SessionTurnRoutePorts['authorize'] } {
+  const now = input.now ?? Date.now;
+  const leaseSeconds = input.leaseSeconds ?? 1800;
+  // One verifier per resource: construction does no IO, the key source stays lazy.
+  const verifiers = new Map<string, McpAuth>();
+  const verifierFor = (resource: string): McpAuth => {
+    let verifier = verifiers.get(resource);
+    if (!verifier) {
+      verifier = createMcpAuth({
+        resource,
+        authorizationServers: [input.issuer],
+        keySource: input.keySource,
+        scopesSupported: [SESSION_TURN_SCOPES.submit, SESSION_TURN_SCOPES.read],
+        // The tenant comes from membership; a token claim never selects it.
+        requireTid: false,
+      });
+      verifiers.set(resource, verifier);
+    }
+    return verifier;
+  };
+
+  const authorize: SessionTurnRoutePorts['authorize'] = async (request, turn: TurnAddress) => {
+    const startedAt = now();
+    const requestId = request.headers.get('x-request-id') ?? undefined;
+    const operation = operationOf(new URL(request.url).pathname);
+    const refuse = (reasonCode: SessionTurnRefusalCode, detail: Partial<SessionTurnAuthorizeRecord> = {}): null => {
+      input.audit?.({ event: 'session.turn.authorize', outcome: 'refused', reasonCode, requestId, operation,
+        sessionId: turn.sessionId, turnId: turn.turnId, ...detail, latencyMs: now() - startedAt });
+      return null;
+    };
+
+    if (!operation) return refuse('path_refused');
+    let verified;
+    try {
+      const resource = typeof input.resource === 'function'
+        ? input.resource(request)
+        : input.resource ?? sessionTurnResource(new URL(request.url).origin);
+      verified = await verifierFor(resource).verify(request);
+    } catch {
+      // A missing, expired, forged or wrong-audience token is one refusal: no oracle for the caller.
+      return refuse('token_refused');
+    }
+    const principal = {
+      principalId: verified.sub,
+      tokenJti: typeof verified.claims.jti === 'string' ? verified.claims.jti : undefined,
+    };
+    if (!verified.scopes.includes(requiredScope(operation))) return refuse('scope_refused', principal);
+    const membership = await input.membership(verified.sub, turn.workspaceId);
+    if (!membership) return refuse('non_member', principal);
+    const tenant = { ...principal, tenantId: membership.tenantId, workspaceId: turn.workspaceId };
+    const session = await input.binding(turn.sessionId);
+    if (!session || session.status !== 'attached' || session.sessionId !== turn.sessionId
+      || session.workspaceId !== turn.workspaceId || session.tenantId !== membership.tenantId
+      || session.principalId !== verified.sub) return refuse('binding_refused', tenant);
+    const generation = input.generation();
+    const expiresAt = Date.parse(session.updatedAt) + leaseSeconds * 1000;
+    const detail = { ...tenant, generationId: turn.generationId };
+    if (generation.status !== 'active' || generation.generationId !== turn.generationId) {
+      return refuse('generation_stale', detail);
+    }
+    if (!Number.isFinite(expiresAt) || expiresAt <= now()) return refuse('lease_expired', detail);
+    input.audit?.({ event: 'session.turn.authorize', outcome: 'accepted', requestId, operation, ...detail,
+      sessionId: turn.sessionId, turnId: turn.turnId, latencyMs: now() - startedAt });
+    return {
+      tenantId: membership.tenantId,
+      context: {
+        generationId: turn.generationId,
+        principal: { principalId: verified.sub },
+        workspace: { workspaceId: turn.workspaceId },
+      },
+      binding: session,
+      generation: { generationId: generation.generationId, status: 'active' },
+      lease: { sessionRef: { sessionId: turn.sessionId }, generationId: turn.generationId, expiresAt },
+    };
+  };
+  return { authorize };
+}
