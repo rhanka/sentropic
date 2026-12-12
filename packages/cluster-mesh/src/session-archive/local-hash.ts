@@ -2,7 +2,9 @@
 // The operator names a retained-archive root; only regular files under that
 // root can be evidence, never a dotfile, a symlink or the ledger state itself.
 // Every name is resolved relative to a pinned directory descriptor, so a
-// substituted pathname cannot redirect the read (MAJOR 12).
+// substituted pathname cannot redirect the read (MAJOR 12). Descriptor-relative
+// resolution goes through /proc/self/fd, so this module requires Linux with
+// procfs mounted and refuses where it is unavailable (R5-2).
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
@@ -21,6 +23,18 @@ export interface LocalHashOptions {
    * the pathname deterministically. Never set outside tests (MAJOR 12).
    */
   readonly afterPin?: (path: string) => void;
+  /**
+   * Fault-injection seam: called after each hashed chunk, so a test can
+   * unlink the name mid-stream deterministically. Never set outside tests
+   * (MAJOR 11).
+   */
+  readonly afterChunk?: (path: string) => void;
+  /**
+   * Directory holding one entry per open descriptor. Descriptor-relative
+   * traversal refuses when it is unavailable, instead of reporting missing
+   * evidence for files that exist (R5-2). Linux procfs only.
+   */
+  readonly fdDir?: string;
 }
 
 /**
@@ -152,7 +166,7 @@ const closeConfined = async (confined: ConfinedPath): Promise<void> => {
  * that once led to it, so a swapped ancestor cannot redirect the read (MAJOR
  * 12).
  */
-const pinnedChild = (parent: FileHandle, name: string): string => `/proc/self/fd/${parent.fd}/${name}`;
+const pinnedChild = (parent: FileHandle, name: string, fdDir: string): string => `${fdDir}/${parent.fd}/${name}`;
 
 /** Pin one directory and record the inode the descriptor keeps open. */
 const pin = async (handle: FileHandle, path: string): Promise<HeldComponent> => {
@@ -201,6 +215,7 @@ interface ConfinedPath {
 const openRootChain = async (
   root: string,
   options: LocalHashOptions,
+  fdDir: string,
   owned: FileHandle[],
   ancestors: HeldComponent[],
 ): Promise<FileHandle> => {
@@ -212,7 +227,7 @@ const openRootChain = async (
   let current = sep;
   for (const component of root.split(sep).filter((name) => name !== '')) {
     current = join(current, component);
-    const handle = await open(pinnedChild(parent, component), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    const handle = await open(pinnedChild(parent, component, fdDir), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
       .catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return refuse(`retained archive root does not exist: ${options.root}`);
         // `realpath` resolved the root already, so a symlink met here was
@@ -238,6 +253,15 @@ const openRootChain = async (
 const confine = async (path: string, options: LocalHashOptions): Promise<ConfinedPath> => {
   const nameProblem = declaredNameProblem(path);
   if (nameProblem !== null) refuse(nameProblem);
+  const fdDir = options.fdDir ?? '/proc/self/fd';
+  // Descriptor-relative traversal is the confinement mechanism itself: when
+  // procfs is unavailable its lookups fail as ENOENT and existing archives
+  // would read as missing evidence. Fail closed on the environment instead
+  // (R5-2).
+  const fdInfo = await lstat(fdDir).catch(() => null);
+  if (fdInfo === null || !fdInfo.isDirectory()) {
+    refuse(`descriptor-relative traversal requires procfs at ${fdDir}: unsupported filesystem environment`);
+  }
   const root = await realpath(options.root).catch(() => refuse(`retained archive root does not exist: ${options.root}`));
   const declaredParent = dirname(path);
   // Containment and the state-directory refusal are checked lexically first, so
@@ -253,20 +277,25 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
   const owned: FileHandle[] = [];
   let transferred = false;
   try {
-    const rootHandle = await openRootChain(root, options, owned, ancestors);
+    const rootHandle = await openRootChain(root, options, fdDir, owned, ancestors);
     let parent = rootHandle;
     let current = root;
     let vanished = false;
     const relativeParent = relative(root, declaredParent);
     for (const component of relativeParent === '' ? [] : relativeParent.split(sep)) {
       current = join(current, component);
-      const name = pinnedChild(parent, component);
+      const name = pinnedChild(parent, component, fdDir);
       const handle = await open(name, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
         // Linux reports ENOTDIR, not ELOOP, when O_NOFOLLOW meets a symlink
         // combined with O_DIRECTORY, so the pinned name is inspected to name
-        // the real reason.
+        // the real reason. Only ENOENT/ENOTDIR mean the component vanished:
+        // every other failure (permission, I/O, name too long) is an
+        // inspection refusal, never missing evidence (MAJOR 11).
         .catch(async () => {
-          const info = await lstat(name).catch(() => null);
+          const info = await lstat(name).catch((inspect: NodeJS.ErrnoException) => {
+            if (inspect.code === 'ENOENT' || inspect.code === 'ENOTDIR') return null;
+            return refuse(`local archive directory cannot be inspected: ${current}`);
+          });
           if (info === null) return null;
           if (info.isSymbolicLink()) return refuse(`local archive path must not traverse a symlinked directory: ${current}`);
           if (!info.isDirectory()) return refuse(`local archive path component is not a directory: ${current}`);
@@ -284,7 +313,7 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
       transferred = true;
       return { ancestors, leaf: null };
     }
-    const leaf = await open(pinnedChild(parent, basename(path)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const leaf = await open(pinnedChild(parent, basename(path), fdDir), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       .catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ELOOP') return refuse(`local archive must not be a symlink: ${path}`);
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
@@ -326,26 +355,28 @@ export const observeLocalFile = async (path: string, observedAt: string, options
     for await (const chunk of handle.createReadStream({ autoClose: false })) {
       hash.update(chunk as Buffer);
       bytes += BigInt((chunk as Buffer).length);
+      options.afterChunk?.(path);
     }
     const after = await handle.stat({ bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
-        before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || bytes !== after.size) {
-      refuse(`local archive changed while hashing: ${path}`);
-    }
     // The descriptor we hashed must still be the file this name resolves to,
     // and no directory component may have been replaced meanwhile. The name is
     // resolved inside the pinned parent, never through the original pathname,
-    // so the check itself cannot be redirected (MAJOR 12).
+    // so the check itself cannot be redirected (MAJOR 12). Disappearance is
+    // established before the metadata comparison: unlinking during the read
+    // changes the inode ctime, and a metadata-first refusal would keep the
+    // previous evidence alive instead of recording the vanished file (MAJOR 11).
     const parent = confined.ancestors[confined.ancestors.length - 1]!.handle;
-    const stillNamed = await lstat(pinnedChild(parent, basename(path)), { bigint: true })
+    const stillNamed = await lstat(pinnedChild(parent, basename(path), options.fdDir ?? '/proc/self/fd'), { bigint: true })
       .catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         return refuse(`local archive changed while hashing: ${path}`);
       });
-    // The name stopped resolving: the file vanished mid-read, so the evidence is
-    // missing rather than stale (MAJOR 11).
     if (stillNamed === null) return missingObservation(path, observedAt);
     if (stillNamed.isSymbolicLink() || !stillNamed.isFile() || stillNamed.dev !== after.dev || stillNamed.ino !== after.ino) {
+      refuse(`local archive changed while hashing: ${path}`);
+    }
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+        before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || bytes !== after.size) {
       refuse(`local archive changed while hashing: ${path}`);
     }
     if (!(await verifyAncestors(confined.ancestors))) return missingObservation(path, observedAt);
