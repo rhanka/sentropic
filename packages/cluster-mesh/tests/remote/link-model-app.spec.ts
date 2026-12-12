@@ -11,8 +11,10 @@ import {
 import {
   TRACE_CHANNELS, assertTraceInvariants, createTraceModel, expectTraceInbound,
   mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal,
-  queueTraceEmission, reconnectTraceGeneration, settleTraceHead, termInSyncRecord, termOpenRecord,
-  terminateTraceEvent, tracePropagationDecision, terminateTraceModel, type TraceAllocation, type TraceModel, type TraceSlice,
+  queueTraceEmission, reconnectTraceGeneration, runTraceInterleaved, settleTraceHead,
+  termInSyncRecord, termOpenRecord, terminateTraceEvent, tracePropagationDecision,
+  terminateTraceModel, type TraceAllocation, type TraceInterlude, type TraceModel, type TraceSlice,
+  type TraceSteps,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -252,38 +254,33 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
      * every live phase (maintenance family), and settlement only ever removes
      * the queue head.
      */
-    const inboundInterludes = (): (() => void)[] => {
-      const events: (() => void)[] = [];
+    const inboundInterludes = (): TraceInterlude[] => {
+      const events: TraceInterlude[] = [];
       if (model.phase !== 'HANDSHAKING') {
-        events.push(() => {
-          expectTraceInbound(model, { v: 1, t: 'ping', ch: 0, s: model.inboundObserved }, { ok: true, observed: true });
-          model.coverage.add('ping');
+        events.push({
+          operational: true,
+          run: () => {
+            expectTraceInbound(model, { v: 1, t: 'ping', ch: 0, s: model.inboundObserved }, { ok: true, observed: true });
+            model.coverage.add('ping');
+          },
         });
       }
       if (model.emitted > model.settled) {
-        events.push(() => { lastSettled = settleTraceHead(model); });
+        events.push({ operational: false, run: () => { lastSettled = settleTraceHead(model); } });
       }
-      events.push(foreignExpiry);
+      events.push({ operational: false, run: foreignExpiry });
       return events;
     };
 
     /**
-     * §6/N2-5: lifecycle and refresh are generated interleavings, not one
-     * scripted block — after each synchronization record the trace draws one
-     * inbound-space event. The image's own `s` chain stays consecutive
-     * because nothing drawn here allocates from the outbound space.
+     * §6/N2-5/N3-3: lifecycle and refresh are generated interleavings, one
+     * checked record per step — after each synchronization record the trace
+     * draws one inbound-space event, and while the image is incomplete it must
+     * draw one that actually lands. The image's own `s` chain stays
+     * consecutive because nothing drawn here allocates from the outbound space.
      */
-    const runInterleaved = (steps: (() => void)[]): void => {
-      for (const fn of steps) {
-        step(fn);
-        const events = inboundInterludes();
-        const chosen = events[Math.floor(random() * events.length)] as () => void;
-        if (model.phase === 'REFRESHING' && chosen !== foreignExpiry) {
-          model.coverage.add('interleaved-refresh');
-        }
-        step(chosen);
-      }
-      model.coverage.add('interleaved-sync');
+    const runInterleaved = (steps: TraceSteps): void => {
+      runTraceInterleaved(model, random, steps, step, inboundInterludes);
     };
 
     const filler = (count: number): void => {

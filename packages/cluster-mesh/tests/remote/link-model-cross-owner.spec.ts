@@ -10,7 +10,8 @@ import {
 import {
   assertTraceInvariants, appHandshakeSteps, createTraceModel, expectTraceInbound,
   expectTraceOutbound, installTraceCredit, nodeHandshakeSteps, queueTraceEmission,
-  termInSyncRecord, termOpenRecord, termOpenedRecord, type TraceAllocation, type TraceCredit, type TraceModel,
+  runTraceSteps, termInSyncRecord, termOpenRecord, termOpenedRecord,
+  type TraceAllocation, type TraceCredit, type TraceModel, type TraceSteps,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -24,13 +25,13 @@ const hop = (role: 'node' | 'app', clock: { t: number }, authority?: { revision:
   return createTraceModel(link, role);
 };
 
-const runSteps = (model: TraceModel, clock: { t: number }, steps: (() => void)[]): void => {
-  for (const fn of steps) {
+const runSteps = (model: TraceModel, clock: { t: number }, steps: TraceSteps): void => {
+  runTraceSteps(model, steps, (fn) => {
     model.clock = clock.t;
     fn();
     assertTraceInvariants(model);
     clock.t += 20;
-  }
+  });
 };
 
 describe('RM-C Lot F both hops through the receiving owner (§7.1, §7.5)', () => {

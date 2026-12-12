@@ -9,7 +9,7 @@ import type { TrunkLinkOwner } from '../../src/trunk/link.js';
 import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink, terminalCapFor } from './link-testkit.js';
 import {
   appHandshakeSteps, assertTraceInvariants, createTraceModel, queueTraceEmission,
-  reconnectTraceGeneration, termOpenRecord, type TraceModel,
+  reconnectTraceGeneration, runTraceSteps, termOpenRecord, type TraceModel,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -32,7 +32,7 @@ const activatedApp = (since: number) => {
     assertTraceInvariants(model);
     clock.t += 20;
   };
-  for (const step of appHandshakeSteps(model, authority)) run(step);
+  runTraceSteps(model, appHandshakeSteps(model, authority), run);
   return { model, authority, run, link };
 };
 
@@ -108,7 +108,7 @@ describe('RM-C Lot F app-side terminal mapping (I12–I14)', () => {
     expect(again.handle.isCurrent()).toBe(false);
     expect(again.handle.channel()).toBeNull();
     expect(first.handle.isCurrent()).toBe(false);
-    for (const step of appHandshakeSteps(model, authority)) run(step);
+    runTraceSteps(model, appHandshakeSteps(model, authority), run);
     expect(link.binding(2)).toBeNull();
     expect(link.bindingForSid('sess-2')).toBeNull();
     // The replaced generation's capability can never translate again.

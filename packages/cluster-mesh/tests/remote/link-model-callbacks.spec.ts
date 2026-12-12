@@ -7,7 +7,7 @@ import type { TrunkCatalogueSourceRow } from '../../src/trunk/catalogue.js';
 import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink } from './link-testkit.js';
 import {
   assertTraceInvariants, appHandshakeSteps, createTraceModel, expectTraceInbound,
-  reconnectTraceGeneration, terminateTraceModel, type TraceModel,
+  reconnectTraceGeneration, runTraceSteps, terminateTraceModel, type TraceModel, type TraceSteps,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -25,13 +25,13 @@ const appModel = (clock: { t: number }): { model: TraceModel; authority: { revis
   return { model: createTraceModel(link, 'app'), authority };
 };
 
-const runSteps = (model: TraceModel, clock: { t: number }, steps: (() => void)[]): void => {
-  for (const fn of steps) {
+const runSteps = (model: TraceModel, clock: { t: number }, steps: TraceSteps): void => {
+  runTraceSteps(model, steps, (fn) => {
     model.clock = clock.t;
     fn();
     assertTraceInvariants(model);
     clock.t += 20;
-  }
+  });
 };
 
 const activatedApp = (clock: { t: number }): { model: TraceModel; authority: { revision: number } } => {
