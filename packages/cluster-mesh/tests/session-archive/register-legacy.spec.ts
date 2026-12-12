@@ -895,6 +895,61 @@ describe('prepared-write boundary (R3-2)', () => {
   });
 });
 
+describe('defensive copying (R5-1, N5)', () => {
+  const genuine = async (): Promise<{ stateDir: string; manifest: LegacyAdoptionManifest; write: ArchiveWrite }> => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
+    return { stateDir, manifest, write: prepared.batch.writes[0]! };
+  };
+
+  it('refuses accessor-backed data even when it carries a capability marker', async () => {
+    const { stateDir, manifest, write } = await genuine();
+    // A marker a caller can write is not a capability: only the private
+    // minting registry is. Bypassing the copy would leave an accessor in the
+    // "issued" batch, returning data issuance never saw (R5-1).
+    const injected = 'the copy';
+    const metadata = Object.defineProperty({ ...write.upsert.metadata }, 'missingFields', {
+      enumerable: true, get: () => [injected],
+    });
+    Object.defineProperty(metadata, OBSERVATION_PROVENANCE, { value: 'hashed' });
+    const marked = { ...write.upsert, metadata } as unknown as ArchiveUpsert;
+    expect(() => issueArchiveBatch({ manifest, stateDir, writes: [{ ...write, upsert: marked }] }))
+      .toThrow(/accessor/iu);
+  });
+
+  it('copies a forged capability marker instead of trusting it', async () => {
+    const { stateDir, manifest, write } = await genuine();
+    const metadata = { ...write.upsert.metadata } as Record<string, unknown>;
+    Object.defineProperty(metadata, OBSERVATION_PROVENANCE, { value: 'hashed' });
+    const batch = issueArchiveBatch({
+      manifest, stateDir,
+      writes: [{ ...write, upsert: { ...write.upsert, metadata } as unknown as ArchiveUpsert }],
+    });
+    metadata.missingFields = ['injected'];
+    // The issued batch is detached from the caller's object, marker or not.
+    expect(batch.writes[0]!.upsert.metadata.missingFields).toEqual(write.upsert.metadata.missingFields);
+    expect(batch.writes[0]!.upsert.metadata.missingFields).not.toEqual(['injected']);
+  });
+
+  it('copies into prototype-safe structures and keeps null prototypes', async () => {
+    const { stateDir, manifest, write } = await genuine();
+    const poisoned = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
+    // A caller can hold its own data as a null-prototype dictionary (strict
+    // parsing produces exactly that shape): the copy keeps it prototype-free.
+    const dictionary = Object.assign(Object.create(null) as Record<string, unknown>, write.upsert.metadata, poisoned);
+    const batch = issueArchiveBatch({
+      manifest, stateDir,
+      writes: [{ ...write, upsert: { ...write.upsert, metadata: dictionary } as unknown as ArchiveUpsert }],
+    });
+    // An own `__proto__` key stays data: assigning it on `{}` replaces the
+    // copy's prototype, which the caller would then control (N5, R5-1).
+    expect(Object.getPrototypeOf(batch.writes[0]!.upsert.metadata)).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(batch.writes[0]!.upsert.metadata, '__proto__')).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+
 describe('adoption eligibility (N2)', () => {
   it('refuses a ledger write that would make an adoption-pending archive eligible', async () => {
     const stateDir = await freshStateDir();
