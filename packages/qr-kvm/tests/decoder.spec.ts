@@ -85,11 +85,16 @@ describe('LT decoder', () => {
       survivors[index] = survivors[swapWith] as Droplet;
       survivors[swapWith] = held;
     }
-    const duplicated = [...survivors];
+    const interleaved = [...survivors];
     for (let count = 0; count < Math.floor(survivors.length / 10); count++) {
-      duplicated.push(survivors[prng.nextBelow(survivors.length)] as Droplet);
+      const copy = interleaved[prng.nextBelow(interleaved.length)] as Droplet;
+      interleaved.splice(prng.nextBelow(interleaved.length), 0, copy);
     }
-    return { stream: duplicated, dropped: droplets.length - survivors.length, total: droplets.length };
+    return {
+      stream: interleaved,
+      dropped: droplets.length - survivors.length,
+      total: droplets.length,
+    };
   }
 
   it('recovers a 256 KB buffer after dropping 30%, shuffling and duplicating frames', () => {
