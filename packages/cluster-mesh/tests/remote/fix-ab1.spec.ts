@@ -186,3 +186,122 @@ describe('review F3 — acknowledgement and activation substates', () => {
   });
 });
 
+describe('review F4 — ready correlation and closure transitions', () => {
+  it('refuses outbound ready before the inbound hello completes the handshake', () => {
+    const link = openNode();
+    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, 1))))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.snapshot().sequences['node-to-app']).toBe(0);
+    expect(link.phase()).toBe('HANDSHAKING');
+  });
+
+  it('terminates on inbound ready before the outbound hello', () => {
+    const link = openApp();
+    expect(link.dispatchInbound(link.transport(), trunkTestReady(0)))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+    expect(link.phase()).toBe('TERMINATED');
+  });
+
+  it('refuses ready records whose linkGeneration is not the current generation', () => {
+    const app = openApp();
+    expect(app.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(app.dispatchInbound(app.transport(), trunkTestReady(0, 99)))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+
+    const node = openNode();
+    expect(node.dispatchInbound(node.transport(), trunkTestHello(0)).ok).toBe(true);
+    expect(node.dispatchOutbound(withoutS(trunkTestReady(0, 99))))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(node.snapshot().sequences['node-to-app']).toBe(0);
+  });
+
+  it('terminates the generation on each inbound closure record', () => {
+    const closures: Array<{ t: string; extra: Record<string, unknown> }> = [
+      { t: 'revoked', extra: { reason: 'revoked' } },
+      { t: 'superseded', extra: {} },
+      { t: 'kill', extra: {} },
+      { t: 'bye', extra: {} },
+    ];
+    for (const closure of closures) {
+      const link = openNode();
+      activateTrunkLink(link);
+      const s = link.snapshot().sequences['app-to-node'];
+      expect(link.dispatchInbound(link.transport(), { v: 1, t: closure.t, ch: 0, s, ...closure.extra }))
+        .toMatchObject({ ok: false, code: closure.t, observed: true, terminated: true });
+      expect(link.phase()).toBe('TERMINATED');
+      expect(link.termination()).toEqual({ code: closure.t, preAdmission: false });
+    }
+  });
+
+  it('terminates on hard-expired but keeps the link open on expiry-warning', () => {
+    const warned = openApp();
+    activateTrunkApp(warned);
+    const warnS = warned.snapshot().sequences['node-to-app'];
+    expect(warned.dispatchInbound(warned.transport(), {
+      v: 1, t: 'enrol.lifecycle', ch: 0, s: warnS,
+      kind: 'expiry-warning', hardExpiresAt: '2027-03-11T00:00:00.000Z', daysRemaining: 14,
+    })).toMatchObject({ ok: true });
+    expect(warned.phase()).toBe('ACTIVE');
+
+    const expiredLink = openApp();
+    activateTrunkApp(expiredLink);
+    const expiredS = expiredLink.snapshot().sequences['node-to-app'];
+    expect(expiredLink.dispatchInbound(expiredLink.transport(), {
+      v: 1, t: 'enrol.lifecycle', ch: 0, s: expiredS,
+      kind: 'hard-expired', hardExpiresAt: '2026-12-11T00:00:00.000Z',
+    })).toMatchObject({ ok: false, code: 'hard-expired', observed: true, terminated: true });
+    expect(expiredLink.termination()).toEqual({ code: 'hard-expired', preAdmission: false });
+  });
+});
+
+describe('review F6/F7 — monotonic syncGeneration and atomic begin', () => {
+  it('refuses a duplicate outbound begin without discarding the staged attempt', () => {
+    const link = openApp();
+    const built = image(1);
+    const transport = link.transport();
+    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
+    const begin = built.records[0] as Record<string, unknown>;
+    expect(link.dispatchOutbound(withoutS(begin)).ok).toBe(true);
+    expect(link.dispatchOutbound(withoutS(begin))).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.syncGeneration()).toBe(1);
+    // The admitted attempt is still staged: its end completes admission.
+    expect(link.dispatchOutbound(withoutS(built.records[1] as Record<string, unknown>)).ok).toBe(true);
+  });
+
+  it('terminates on a duplicate inbound begin instead of restaging it', () => {
+    const link = openNode();
+    const transport = link.transport();
+    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
+    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, 1))).ok).toBe(true);
+    const begin = image(1).records[0] as Record<string, unknown>;
+    expect(link.dispatchInbound(transport, begin).ok).toBe(true);
+    expect(link.dispatchInbound(transport, { ...begin, s: 2 }))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+  });
+
+  it('terminates on a lower-generation inbound restart', () => {
+    const link = openNode();
+    const transport = link.transport();
+    expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
+    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, 1))).ok).toBe(true);
+    expect(link.dispatchInbound(transport, image(1, 2).records[0] as Record<string, unknown>).ok).toBe(true);
+    expect(link.dispatchInbound(transport, image(2, 1).records[0] as Record<string, unknown>))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+  });
+
+  it('leaves an ACTIVE link untouched when an outbound begin is refused', () => {
+    const link = openApp();
+    activateTrunkApp(link);
+    const before = link.snapshot();
+    const badBegin: Record<string, unknown> = {
+      ...(image(4, 2).records[0] as Record<string, unknown>),
+      partCount: 5,
+    };
+    expect(link.dispatchOutbound(withoutS(badBegin))).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.phase()).toBe('ACTIVE');
+    expect(link.deadlineAt()).toBeNull();
+    expect(link.syncGeneration()).toBe(1);
+    expect(link.snapshot().sequences).toEqual(before.sequences);
+  });
+});
