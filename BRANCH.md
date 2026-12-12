@@ -97,11 +97,11 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: GREEN.
   - [x] Lot gate: `make typecheck-cluster-mesh`, scoped vault tests, `make check-no-python` (`ENV=test-vault-v1a`).
 
-- [ ] **Lot S2a — Encrypted vault storage locked at startup**
+- [x] **Lot S2a — Encrypted vault storage locked at startup**
   - [x] RED: `tests/vault/v1a-store.spec.ts` (container format, open always locked, desktop keyring never unlocks, authorized unattended mode reported but unsealed only by key release, closed-format refusals).
-  - [ ] GREEN: container format, open/create and metadata in `src/vault/store.ts`, exported from the package index.
-  - [ ] RED/GREEN: unlock with the enrolled key only, uniform refusal for another key, tamper refused where the key is available.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+  - [x] GREEN: container format, open/create and metadata in `src/vault/container.ts` and `src/vault/store.ts`, exported from the package index.
+  - [x] RED/GREEN: unlock with the enrolled key only, uniform refusal for another key, tamper refused where the key is available.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
 
 - [ ] **Lot S2b — Encrypted stored secret versions**
   - [ ] RED: padded frame sealed per version, no plaintext in the container, identity-bound AEAD, unseal round-trip, immutable version slots.

@@ -11,23 +11,36 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import {
   decodeVaultBase64, encodeVaultBase64, isVaultHostGeneration, isVaultIdentifier, parseVaultContainer,
   serializeVaultContainer, vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES,
+  VAULT_SEALED_MAX_BYTES, VAULT_SEALED_MIN_BYTES,
   type VaultContainerDocument, type VaultStoreMetadata,
 } from './container.js';
 import { isVaultPlainRecord, resolveVaultStartupState, VAULT_MAX_SNAPSHOT_BYTES } from './core.js';
-import { deriveVaultKek, sealVaultBytes, VAULT_KEK_CHECK_PLAINTEXT, VAULT_KEY_BYTES, vaultKekCheckAad } from './seal.js';
+import {
+  deriveVaultKek, openVaultBytes, sealVaultBytes, VAULT_KEK_CHECK_PLAINTEXT, VAULT_KEY_BYTES, vaultKekCheckAad,
+} from './seal.js';
 
 export type VaultStoreOpenRefusalCode =
   | 'OPEN_INVALID' | 'CONTAINER_NOT_FOUND' | 'CONTAINER_EXISTS' | 'CONTAINER_INVALID'
   | 'STARTUP_INVALID' | 'STARTUP_AUTHORIZATION_REQUIRED' | 'STORE_UNAVAILABLE' | 'STORE_CLOSED';
 
-/** One open container handle. It is born locked and only an explicit key
- * release unlocks it; closing it drops every derived key. */
+/** One open container handle. It is born locked and only an explicit release of
+ * already-unlocked key material unlocks it; closing it drops every derived key. */
 export interface VaultStore {
   readonly filePath: string;
   readonly locked: boolean;
   metadata(): VaultStoreMetadata;
+  unlock(input: unknown): VaultUnlockResult;
+  lock(): void;
   close(): void;
 }
+
+export type VaultUnlockResult =
+  | { readonly ok: true; readonly locked: false }
+  | {
+    readonly ok: false;
+    readonly code: 'UNLOCK_INVALID' | 'UNLOCK_REFUSED' | 'STORE_CLOSED';
+    readonly reason: string;
+  };
 
 export type VaultStoreOpenResult =
   | {
@@ -47,6 +60,7 @@ export interface VaultStoreOpenInput {
 
 const OPEN_KEYS = new Set(['filePath', 'create', 'startup']);
 const CREATE_KEYS = new Set(['vaultId', 'hostGeneration', 'vmk']);
+const UNLOCK_KEYS = new Set(['vmk']);
 
 const refuseOpen = (code: VaultStoreOpenRefusalCode, reason: string): VaultStoreOpenResult =>
   ({ ok: false, code, reason });
@@ -129,12 +143,48 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
     }
   }
 
-  const state = { closed: false };
+  const state: { closed: boolean; kek: Uint8Array | undefined } = { closed: false, kek: undefined };
+  /** Drop the derived key: best effort overwrite, then forget the reference. */
+  const releaseKey = (): void => {
+    if (state.kek !== undefined) state.kek.fill(0);
+    state.kek = undefined;
+  };
   const store: VaultStore = {
     filePath,
-    locked: true,
+    get locked() {
+      return state.kek === undefined;
+    },
     metadata: () => vaultContainerMetadata(document, snapshotBytes),
+    // The release path that produces this key material is V1c; here an
+    // already-released VMK is accepted and never stored.
+    unlock: (input: unknown): VaultUnlockResult => {
+      if (state.closed) return { ok: false, code: 'STORE_CLOSED', reason: 'store is closed' };
+      if (!isVaultPlainRecord(input) || !Object.keys(input).every((key) => UNLOCK_KEYS.has(key)) ||
+        !(input.vmk instanceof Uint8Array) || input.vmk.byteLength !== VAULT_KEY_BYTES) {
+        return { ok: false, code: 'UNLOCK_INVALID', reason: 'unlock input must carry exactly one vault master key' };
+      }
+      const salt = decodeVaultBase64(document.salt, VAULT_KEK_SALT_BYTES, VAULT_KEK_SALT_BYTES);
+      const verifier = decodeVaultBase64(document.kekCheck, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
+      if (salt === undefined || verifier === undefined) {
+        return { ok: false, code: 'UNLOCK_REFUSED', reason: 'container verifier is unusable' };
+      }
+      const kek = deriveVaultKek(input.vmk, salt);
+      const opened = openVaultBytes(kek, verifier, vaultKekCheckAad(document.vaultId, document.hostGeneration));
+      // One uniform outcome: a wrong key, an edited identity and an edited
+      // verifier are indistinguishable here, and the store stays locked.
+      if (opened === undefined || Buffer.from(opened).toString('utf8') !== VAULT_KEK_CHECK_PLAINTEXT) {
+        kek.fill(0);
+        return { ok: false, code: 'UNLOCK_REFUSED', reason: 'vault master key does not release this container' };
+      }
+      releaseKey();
+      state.kek = kek;
+      return { ok: true, locked: false };
+    },
+    lock: () => {
+      releaseKey();
+    },
     close: () => {
+      releaseKey();
       state.closed = true;
     },
   };
