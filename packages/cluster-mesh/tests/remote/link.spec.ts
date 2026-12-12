@@ -179,7 +179,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     const capability = link.issueCapability({ purpose: 'catalogue-staging', direction: 'node-to-app' });
     capability.next();
     expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    expect(link.binding('s-1')).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
+    expect(link.bindingForSid('s-1')).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
     link.terminate('terminal-protocol');
     expect(link.termination()).toEqual({ code: 'terminal-protocol', preAdmission: false });
 
@@ -194,7 +194,8 @@ describe('RM-C link owner aggregate (Lot A)', () => {
       termination: null,
       sequences: { 'node-to-app': 0, 'app-to-node': 0 },
     });
-    expect(link.binding('s-1')).toBeNull();
+    expect(link.binding(2)).toBeNull();
+    expect(link.bindingForSid('s-1')).toBeNull();
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.dispatchInbound(fresh, hello(0)).ok).toBe(true);
     // A stale transport is never observed against the replacement connection.
@@ -223,9 +224,10 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     const delayed = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' });
     // Activation emitted ready (0) and state.applied (1) on this direction.
     expect(held.next()).toBe(2);
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
-    const retainedBinding = link.binding('s-1');
-    if (retainedBinding === null) throw new Error('expected a binding');
+    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    if (!bound.ok) throw new Error('expected a binding');
+    // I13: the handle the owner issued for that binding, retained across the transition.
+    const retained = bound.handle;
 
     link.beginGeneration(2);
     const fresh = link.transport();
@@ -236,9 +238,9 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(delayed.observe(1)).toBe(false);
     expect(delayed.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
     // I13: a retained binding of the old generation can never become valid again.
-    expect(() => link.openTerminal(held, {
-      sid: retainedBinding.sid,
-      nodeId: retainedBinding.nodeId,
+    expect(link.openTerminal(held, retained, {
+      sid: retained.sid,
+      nodeId: retained.nodeId,
       generation: 2,
       incarnation: 1,
       status: 'open',
@@ -250,7 +252,10 @@ describe('RM-C link owner aggregate (Lot A)', () => {
       size: { cols: 80, rows: 24 },
     })).not.toMatchObject({ ok: true });
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 0, 'app-to-node': 1 });
-    expect(link.binding(retainedBinding.sid)).toBeNull();
+    expect(retained.isCurrent()).toBe(false);
+    expect(retained.channel()).toBeNull();
+    expect(link.binding(retained.ch)).toBeNull();
+    expect(link.bindingForSid(retained.sid)).toBeNull();
   });
 
   it('terminates one generation and never lets it become operational again', () => {
