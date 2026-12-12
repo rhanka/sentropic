@@ -99,15 +99,26 @@ describe('trunk lifecycle matrix (Lot B)', () => {
 
   it('keeps operational families closed until the link is operational', () => {
     const operational = ['cat.delta', 'cat.snapshot.begin', 'term.out', 'term.opened', 'credit.update', 'instance.bind'];
+    // §7.2 per-family direction (F8): node→app families inbound to the node
+    // role are role refusals in every live phase, never class admissions.
+    const nodeOriginated = new Set(['cat.delta', 'term.out', 'term.opened', 'instance.bind']);
     for (const type of operational) {
-      expect(trunkInboundVerdict(type, 'node', 'HANDSHAKING')).toEqual({ ok: false, reason: 'phase' });
-      expect(trunkInboundVerdict(type, 'node', 'INITIAL_SYNC')).toEqual({ ok: false, reason: 'phase' });
+      const nodeInbound = (phase: 'HANDSHAKING' | 'INITIAL_SYNC' | 'ACTIVE' | 'REFRESHING') =>
+        (nodeOriginated.has(type)
+          ? { ok: false, reason: 'role' }
+          : (phase === 'ACTIVE' || phase === 'REFRESHING' ? { ok: true } : { ok: false, reason: 'phase' }));
+      expect(trunkInboundVerdict(type, 'node', 'HANDSHAKING')).toEqual(nodeInbound('HANDSHAKING'));
+      expect(trunkInboundVerdict(type, 'node', 'INITIAL_SYNC')).toEqual(nodeInbound('INITIAL_SYNC'));
       expect(trunkInboundVerdict(type, 'app', 'INITIAL_SYNC')).toEqual({ ok: false, reason: 'phase' });
       // §2.1: refresh fences propagation but not established operational traffic.
-      expect(trunkInboundVerdict(type, 'node', 'ACTIVE')).toEqual({ ok: true });
-      expect(trunkInboundVerdict(type, 'node', 'REFRESHING')).toEqual({ ok: true });
+      expect(trunkInboundVerdict(type, 'node', 'ACTIVE')).toEqual(nodeInbound('ACTIVE'));
+      expect(trunkInboundVerdict(type, 'node', 'REFRESHING')).toEqual(nodeInbound('REFRESHING'));
       expect(trunkInboundVerdict(type, 'node', 'TERMINATED')).toEqual({ ok: false, reason: 'phase' });
     }
+    // Directionally correct operational traffic still flows once operational.
+    expect(trunkInboundVerdict('cat.delta', 'app', 'ACTIVE')).toEqual({ ok: true });
+    expect(trunkInboundVerdict('term.open', 'node', 'ACTIVE')).toEqual({ ok: true });
+    expect(trunkInboundVerdict('term.open', 'app', 'ACTIVE')).toEqual({ ok: false, reason: 'role' });
   });
 
   it('permits maintenance and closure in every live phase and none after termination', () => {
@@ -129,11 +140,13 @@ describe('trunk lifecycle matrix (Lot B)', () => {
     expect(trunkOutboundVerdict('state.active', 'node', 'INITIAL_SYNC')).toEqual({ ok: false, reason: 'role' });
     expect(trunkOutboundVerdict('state.active', 'app', 'INITIAL_SYNC')).toEqual({ ok: true });
     expect(trunkOutboundVerdict('state.active', 'app', 'HANDSHAKING')).toEqual({ ok: false, reason: 'phase' });
-    expect(trunkOutboundVerdict('cat.delta', 'app', 'INITIAL_SYNC')).toEqual({ ok: false, reason: 'phase' });
-    expect(trunkOutboundVerdict('cat.delta', 'app', 'ACTIVE')).toEqual({ ok: true });
-    // Operational families are admitted as a class; the per-family direction
-    // and binding rules belong to the catalogue/terminal/credit owners.
+    expect(trunkOutboundVerdict('cat.delta', 'app', 'INITIAL_SYNC')).toEqual({ ok: false, reason: 'role' });
+    expect(trunkOutboundVerdict('cat.delta', 'app', 'ACTIVE')).toEqual({ ok: false, reason: 'role' });
+    // §7.2 (F8): per-family direction lives in the matrix; binding and
+    // domain rules stay with the catalogue/terminal/credit owners.
     expect(trunkOutboundVerdict('cat.delta', 'node', 'ACTIVE')).toEqual({ ok: true });
+    expect(trunkOutboundVerdict('term.open', 'app', 'ACTIVE')).toEqual({ ok: true });
+    expect(trunkOutboundVerdict('term.open', 'node', 'ACTIVE')).toEqual({ ok: false, reason: 'role' });
   });
 });
 
@@ -143,7 +156,7 @@ describe('trunk activation deadline (Lot B)', () => {
   const startNode = (link: TrunkLinkOwner) => {
     const transport = link.transport();
     expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, link.generation()))).ok).toBe(true);
+    expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(trunkTestReady(0, link.generation()))).ok).toBe(true);
     return transport;
   };
 
@@ -202,7 +215,7 @@ describe('trunk dispatcher observation (Lot B)', () => {
     const link = openLink();
     const transport = link.transport();
     expect(link.dispatchInbound(transport, trunkTestHello(0)).ok).toBe(true);
-    expect(link.dispatchOutbound(withoutS(trunkTestReady(0, 1))).ok).toBe(true);
+    expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(trunkTestReady(0, 1))).ok).toBe(true);
     const delta = { v: 1, t: 'cat.delta', ch: 1, catSeq: 1, nodeId: 'node-1', upserts: [], removes: [] };
     expect(link.dispatchInbound(transport, { ...delta, s: 1 }))
       .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
@@ -212,7 +225,7 @@ describe('trunk dispatcher observation (Lot B)', () => {
   it('ignores a stale transport without observing its sequence', () => {
     const link = openLink();
     const stale = link.transport();
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     const current = link.transport();
     expect(link.dispatchInbound(current, trunkTestHello(0)).ok).toBe(true);
     expect(link.dispatchInbound(stale, { ...trunkTestHello(0), s: 5 }))
@@ -236,7 +249,7 @@ describe('trunk dispatcher observation (Lot B)', () => {
     const link = openLink();
     activateTrunkLink(link);
     expect(link.assertActive()).toEqual({ ok: true });
-    link.terminate('link-sequence');
+    link.terminate('link-sequence', { lifecycleToken: link.lifecycleToken() });
     expect(link.termination()).toEqual({ code: 'link-sequence', preAdmission: false });
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.dispatchInbound(link.transport(), trunkTestHello(9)))
@@ -250,7 +263,7 @@ describe('trunk authority refresh (Lot B)', () => {
     const link = openLink('node', clocked.now);
     const transport = link.transport();
     activateTrunkLink(link);
-    expect(link.bindTerminal({ attachment: TRUNK_TEST_ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: TRUNK_TEST_ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     const before = link.snapshot().sequences;
     expect(before).toEqual({ 'node-to-app': 2, 'app-to-node': 4 });
 
@@ -295,22 +308,22 @@ describe('trunk app-role activation (Lot B)', () => {
     const link = openLink('app');
     const transport = link.transport();
     // §7.2 app side: hello is emitted, ready is received.
-    const hello = link.dispatchOutbound(withoutS(trunkTestHello(0)));
+    const hello = link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(trunkTestHello(0)));
     if (!hello.ok) throw new Error(`expected hello: ${hello.code}`);
     expect(hello.record.s).toBe(0);
     expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
     expect(link.phase()).toBe('INITIAL_SYNC');
     // §3.3: a refused local candidate consumes no sequence number.
-    expect(link.dispatchOutbound({ v: 1, t: 'cat.delta', catSeq: 1, nodeId: 'node-1', upserts: [], removes: [] }))
+    expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { v: 1, t: 'cat.delta', catSeq: 1, nodeId: 'node-1', upserts: [], removes: [] }))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.snapshot().sequences['app-to-node']).toBe(1);
 
     const built = image(1);
-    const begin = link.dispatchOutbound(withoutS(built.records[0] as Record<string, unknown>));
+    const begin = link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(built.records[0] as Record<string, unknown>));
     if (!begin.ok) throw new Error(`expected begin: ${begin.code}`);
     expect(begin.record.s).toBe(1);
     for (const record of built.records.slice(1)) {
-      expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
+      expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(record)).ok).toBe(true);
     }
     // §7.2: the node's acknowledgement of the exact staged image arms
     // activation; it does not activate by itself.
@@ -325,7 +338,7 @@ describe('trunk app-role activation (Lot B)', () => {
       imageSha256: built.imageSha256,
     }).ok).toBe(true);
     expect(link.phase()).toBe('INITIAL_SYNC');
-    const active = link.dispatchOutbound(withoutS(activeRecord(built, 0)));
+    const active = link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(activeRecord(built, 0)));
     if (!active.ok) throw new Error(`expected state.active: ${active.code}`);
     expect(active.record.s).toBe(3);
     expect(link.phase()).toBe('ACTIVE');
@@ -338,9 +351,9 @@ describe('trunk app-role activation (Lot B)', () => {
     const link = openLink('app');
     // §7.2: ready is correlated with the completed handshake — the app
     // emits hello before any inbound ready can be admitted.
-    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(trunkTestHello(0))).ok).toBe(true);
     expect(link.dispatchInbound(link.transport(), trunkTestReady(0)).ok).toBe(true);
-    expect(link.dispatchOutbound({ v: 1, t: 'ready', linkGeneration: 1, serverTime: TRUNK_TEST_SERVER_TIME }))
+    expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { v: 1, t: 'ready', linkGeneration: 1, serverTime: TRUNK_TEST_SERVER_TIME }))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
     // Only the handshake hello consumed an app→node slot; the refused
     // peer-direction candidate allocated nothing.
