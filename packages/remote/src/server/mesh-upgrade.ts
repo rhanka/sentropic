@@ -119,6 +119,10 @@ function closeSocket(peer: WebSocket, code: number): void {
   peer.close(code);
 }
 
+function closeServer(server: WebSocketServer): Promise<void> {
+  return new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+}
+
 function rejectUpgrade(socket: Duplex, status: string): void {
   if (socket.destroyed) return;
   socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
@@ -135,6 +139,7 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
   let browserUpgrade: BrowserUpgrade | undefined;
   let accepting = true;
   let preAuth = 0;
+  let closing: Promise<void> | undefined;
 
   function track(peer: WebSocket, isBrowser = false): void {
     peers.add(peer);
@@ -308,13 +313,23 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
     },
 
     close(code = 1001) {
-      accepting = false;
-      for (const peer of [...peers]) closeSocket(peer, code);
-      peers.clear();
-      browserPeers.clear();
-      browserServer.close();
-      trunkServer.close();
-      return Promise.resolve();
+      // Closure is only reported once the transports and the broker connections
+      // are actually down: the accounting below stays valid until then.
+      closing ??= (async () => {
+        accepting = false;
+        await Promise.all([...peers].map((peer) => new Promise<void>((resolve) => {
+          if (peer.readyState === peer.CLOSED) {
+            resolve();
+            return;
+          }
+          peer.once('close', () => resolve());
+          closeSocket(peer, code);
+        })));
+        await Promise.all([closeServer(browserServer), closeServer(trunkServer)]);
+        peers.clear();
+        browserPeers.clear();
+      })();
+      return closing;
     },
   };
 }
