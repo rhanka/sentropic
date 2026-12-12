@@ -60,7 +60,10 @@ describe('review F13 — termination discards incomplete authority staging', () 
 
     finishTrunkHandshake(link);
     expect(link.dispatchInbound(transport, image(2).records[0] as Record<string, unknown>).ok).toBe(true);
+    // authorityPending reports the staging's internal pending image (the
+    // staged begin, end not yet sent), not the link's syncInFlight flag.
     expect(link.snapshot().authorityPending).toBe(true);
+    expect(link.snapshot().authorityActive).toBe(false);
     link.terminate('link-sequence', { lifecycleToken: link.lifecycleToken() });
     expect(link.snapshot().authorityActive).toBe(false);
     expect(link.snapshot().authorityPending).toBe(false);

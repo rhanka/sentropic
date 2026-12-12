@@ -807,6 +807,34 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
     expect(staging.instanceActAllowed('inst-9999')).toBe(false);
   });
 
+  it('reports the internal pending image across begin, refusal, end and reset', () => {
+    const staging = createTrunkAuthorityStaging();
+    expect(staging.hasPending()).toBe(false);
+    const image = buildTrunkAuthorityImage({ syncGeneration: 1, stateRevision: 1, revocations: [revocation(0)], grants: [] });
+    if (!image.ok) throw new Error('expected build');
+    expect(staging.stage(image.records[0]).ok).toBe(true);
+    expect(staging.hasPending()).toBe(true);
+    // A refused part discards the pending image without the preserve flag.
+    expect(staging.stage({ ...image.records[1], part: 7 }).ok).toBe(false);
+    expect(staging.hasPending()).toBe(false);
+    const retry = buildTrunkAuthorityImage({ syncGeneration: 2, stateRevision: 1, revocations: [revocation(0)], grants: [] });
+    if (!retry.ok) throw new Error('expected build');
+    for (const record of retry.records) expect(staging.stage(record).ok).toBe(true);
+    expect(staging.hasPending()).toBe(false);
+    expect(staging.activeImage()).not.toBeNull();
+    staging.reset();
+    expect(staging.hasPending()).toBe(false);
+
+    const preserved = createTrunkAuthorityStaging({ preservePendingOnRefusal: true });
+    const held = buildTrunkAuthorityImage({ syncGeneration: 1, stateRevision: 2, revocations: [revocation(0)], grants: [] });
+    if (!held.ok) throw new Error('expected build');
+    expect(preserved.stage(held.records[0]).ok).toBe(true);
+    expect(preserved.stage({ ...held.records[1], part: 7 }).ok).toBe(false);
+    expect(preserved.hasPending()).toBe(true);
+    preserved.reset();
+    expect(preserved.hasPending()).toBe(false);
+  });
+
   it('allocates s link-wide from one sequencer across ready, image and state records', () => {
     const seq = createTrunkLinkSequencer(1);
     const ready = buildTrunkReady({
