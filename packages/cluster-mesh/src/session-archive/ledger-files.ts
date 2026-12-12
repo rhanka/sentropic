@@ -70,12 +70,16 @@ export interface HeldDirectory {
   readonly stateDir: string;
   readonly handle: number;
   readonly identity: string;
+  /** Set once this descriptor has been relinquished; release is idempotent. */
+  released?: boolean;
 }
 
 /** One ledger file, held open, with the identity its descriptor reports. */
 export interface HeldFile {
   readonly handle: number;
   readonly identity: string;
+  /** Set once this descriptor has been relinquished; release is idempotent. */
+  released?: boolean;
 }
 
 /**
@@ -128,7 +132,7 @@ export const holdDirectory = (stateDir: string, create: boolean): HeldDirectory 
   try {
     const info = fstatSync(handle, { bigint: true });
     if (!info.isDirectory()) throw new SessionArchiveLedgerError(`cannot hold session archive ledger directory ${canonical}: not a directory`);
-    return { stateDir: canonical, handle, identity: fileIdentity(info) };
+    return { stateDir: canonical, handle, identity: fileIdentity(info), released: false };
   } catch (error) {
     closeSync(handle);
     throw error;
@@ -139,7 +143,7 @@ const finishHeldFile = (directory: HeldDirectory, name: string, handle: number):
   try {
     const info = fstatSync(handle, { bigint: true });
     if (!info.isFile()) throw new SessionArchiveLedgerError(`session archive ledger ${name} is not a regular file: ${directory.stateDir}`);
-    return { handle, identity: fileIdentity(info) };
+    return { handle, identity: fileIdentity(info), released: false };
   } catch (error) {
     closeSync(handle);
     throw error;
@@ -202,18 +206,26 @@ export const holdLedgerHandles = (stateDir: string, create: boolean): LedgerHand
   try {
     return { directory, database: holdExistingFile(directory, SESSION_ARCHIVE_LEDGER_FILE) };
   } catch (error) {
+    directory.released = true;
     closeSync(directory.handle);
     throw error;
   }
 };
 
+/**
+ * Relinquish each descriptor exactly once. The released flag is set before
+ * the close, so a repeated release — including after a close that threw —
+ * can never close a descriptor number another open has since reused.
+ */
 export const releaseLedgerHandles = (handles: LedgerHandles | null): void => {
   if (handles === null) return;
-  const database = handles.database;
-  if (database !== null) {
-    try { closeSync(database.handle); } catch { /* release the remaining descriptor */ }
-  }
-  try { closeSync(handles.directory.handle); } catch { /* already released */ }
+  const release = (held: HeldDirectory | HeldFile | null): void => {
+    if (held === null || held.released === true) return;
+    held.released = true;
+    try { closeSync(held.handle); } catch { /* release the remaining descriptor */ }
+  };
+  release(handles.database);
+  release(handles.directory);
 };
 
 /** The identity the held descriptors report, never a pathname lookup. */
