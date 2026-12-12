@@ -18,17 +18,28 @@ export type S3StagingPortOptions = { client: Pick<S3Client, 'send'>; bucket: str
 
 const CHUNK_BYTES = 64 * 1024;
 
+/**
+ * Re-slices one answered body into bounded chunks. When a length is expected,
+ * a body that carries *more* than that is an inconsistent range answer and is
+ * refused instead of being silently truncated: truncation would hide an
+ * oversized response behind a range that happens to start where asked.
+ */
 function sliced(body: AsyncIterable<Uint8Array>, limit?: number): AsyncIterable<Uint8Array> {
   return (async function* () {
     let served = 0;
     for await (const chunk of body) {
       if (!(chunk instanceof Uint8Array)) throw new Error('staged object yielded a non-byte chunk');
-      const room = limit === undefined ? chunk.byteLength : Math.min(chunk.byteLength, limit - served);
-      for (let offset = 0; offset < room; offset += CHUNK_BYTES) {
-        yield chunk.subarray(offset, Math.min(offset + CHUNK_BYTES, room));
+      if (limit === undefined) {
+        for (let offset = 0; offset < chunk.byteLength; offset += CHUNK_BYTES) {
+          yield chunk.subarray(offset, Math.min(offset + CHUNK_BYTES, chunk.byteLength));
+        }
+        continue;
       }
-      served += room;
-      if (limit !== undefined && served >= limit) return;
+      if (served + chunk.byteLength > limit) {
+        throw new Error(`staged range answered more than its ${limit} bytes`);
+      }
+      served += chunk.byteLength;
+      yield chunk;
     }
     if (limit !== undefined && served !== limit) throw new Error(`staged range answered ${served} of ${limit} bytes`);
   })();
@@ -50,25 +61,69 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
       ...(range === undefined ? {} : { Range: `bytes=${range.start}-${range.endInclusive}` }) }));
     if (out.Body === undefined) throw new Error(`staged object ${key}@${versionId} has no body`);
     const expected = range === undefined ? undefined : range.endInclusive - range.start + 1;
-    if (expected !== undefined && out.ContentLength !== undefined && out.ContentLength !== expected) {
-      throw new Error(`staged range answered ${out.ContentLength} bytes instead of ${expected}`);
+    if (range !== undefined && expected !== undefined) {
+      // A range answer must be self-describing and partial. A full-object
+      // answer (200) or a content range naming other offsets is inconsistent
+      // with what was asked, so it is refused rather than re-sliced.
+      const status = out.$metadata?.httpStatusCode;
+      if (status !== undefined && status !== 206) {
+        throw new Error(`staged range ${key}@${versionId} answered status ${status} instead of a partial response`);
+      }
+      if (out.ContentRange !== undefined) {
+        const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(out.ContentRange);
+        if (!match || Number(match[1]) !== range.start || Number(match[2]) !== range.endInclusive) {
+          throw new Error(`staged range ${key}@${versionId} answered content range ${out.ContentRange}`);
+        }
+      }
+      if (out.ContentLength === undefined) {
+        throw new Error(`staged range ${key}@${versionId} answered no content length`);
+      }
+      if (out.ContentLength !== expected) {
+        throw new Error(`staged range answered ${out.ContentLength} bytes instead of ${expected}`);
+      }
     }
     const body = out.Body as AsyncIterable<Uint8Array> | ReadableStream<Uint8Array>;
     if (body instanceof ReadableStream) {
       const reader = body.getReader();
-      const stream = sliced((async function* () {
-        for (;;) {
-          const step = await reader.read();
-          if (step.done) return;
-          yield step.value;
+      let drained = false;
+      let released = false;
+      const release = (): void => { if (!released) { released = true; reader.releaseLock(); } };
+      const pump = (async function* () {
+        try {
+          for (;;) {
+            const step = await reader.read();
+            if (step.done) { drained = true; return; }
+            yield step.value;
+          }
+        } finally {
+          // Every exit finalizes the reader: a consumer that stops early (a
+          // failed digest, a refused range) must not leak the lock or the
+          // socket, and a drained body needs no cancel.
+          if (!drained) await reader.cancel().catch(() => undefined);
+          release();
         }
-      })(), expected);
-      return { stream, cancel: async () => { await reader.cancel().catch(() => undefined); reader.releaseLock(); } };
+      })();
+      return { stream: sliced(pump, expected), cancel: async () => {
+        if (!drained) await reader.cancel().catch(() => undefined);
+        release();
+      } };
     }
     const iterator = body[Symbol.asyncIterator]();
+    let drained = false;
+    const pump = (async function* () {
+      try {
+        for (;;) {
+          const step = await iterator.next();
+          if (step.done === true) { drained = true; return; }
+          yield step.value;
+        }
+      } finally {
+        if (!drained) await iterator.return?.().catch(() => undefined);
+      }
+    })();
     return {
-      stream: sliced({ [Symbol.asyncIterator]: () => iterator }, expected),
-      cancel: async () => { await iterator.return?.().catch(() => undefined); },
+      stream: sliced(pump, expected),
+      cancel: async () => { if (!drained) await iterator.return?.().catch(() => undefined); },
     };
   };
 
