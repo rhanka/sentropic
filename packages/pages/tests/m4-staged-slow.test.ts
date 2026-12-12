@@ -29,7 +29,7 @@ test('slow ingestion stages incrementally while a pinned reader is served', asyn
   const chunks: Uint8Array[] = [];
   for (let at = 0; at < archive.byteLength; at += chunkBytes) chunks.push(archive.subarray(at, at + chunkBytes));
   let yielded = 0;
-  let releaseGate = () => undefined;
+  let releaseGate: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
   async function* drip() {
     for (const [index, chunk] of chunks.entries()) {
