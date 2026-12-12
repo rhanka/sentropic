@@ -758,6 +758,50 @@ describe('concurrent registration (N1)', () => {
     // The enrichment survived: the stale write never overwrote it.
     expect(storedEntry(stateDir, PREFIX + KEYS[0]!)?.remoteReceipt.etag).toBe('"abc"');
   });
+
+  it('refuses a stale contradictory receipt prepared against the same empty snapshot (R4-5)', async () => {
+    const stateDir = await freshStateDir();
+    const receipt = (etag: string) => manifestOf([entry(KEYS[0]!, {
+      remoteReceipt: {
+        versionId: 'v-1', etag, ciphertextSizeBytes: 100, ciphertextSha256: null,
+        ciphertextSha256Excerpt: null, retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10',
+      },
+    })]);
+    // Both preparations read the same empty ledger; the second carries a
+    // receipt that contradicts the first. Committing it after the first must
+    // refuse the stale contradictory observation, not overwrite the receipt.
+    const first = await prepareLegacyRegistration({ manifest: receipt('"abc"'), stateDir });
+    const contradictory = await prepareLegacyRegistration({ manifest: receipt('"def"'), stateDir });
+    commitPreparedRegistration({ stateDir, prepared: first });
+    expect(() => commitPreparedRegistration({ stateDir, prepared: contradictory })).toThrow(/stale snapshot/iu);
+    expect(storedEntry(stateDir, PREFIX + KEYS[0]!)?.remoteReceipt.etag).toBe('"abc"');
+  });
+
+  it('refuses registration against an already inconsistent ledger (R4-5)', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[2]!)]);
+    await registerLegacyArchives({ manifest, stateDir });
+    const namespaceId = manifest.namespace.namespaceId;
+    const objectKey = PREFIX + KEYS[2]!;
+    const existing = listExistingArchives(stateDir).find((row) => row.objectKey === objectKey)!;
+    // A ledger already holding two active identities for one object key,
+    // written behind the invariants: registration must refuse the ambiguous
+    // ledger instead of resolving it by row order.
+    const rivalId = legacyArchiveId({ namespaceId, objectKey, versionId: 'v-9' });
+    const key = loadOrCreateKey(stateDir, false);
+    const blob = encryptBlob(key, { archiveId: rivalId, namespaceId, objectKey }, {
+      ...existing.metadata,
+      entry: { ...existing.metadata.entry, remoteReceipt: { ...existing.metadata.entry.remoteReceipt, versionId: 'v-9' } },
+    });
+    ledgerExec(stateDir, `INSERT INTO archives(archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      rivalId, namespaceId, objectKey, 'v-9', 'ADOPTION_PENDING', 'UNKNOWN', existing.kid, 100, blob,
+      '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    ledgerExec(stateDir, 'INSERT INTO holds(archive_id, kind, deletion_eligible, created_at) VALUES (?, ?, 0, ?)',
+      rivalId, 'ADOPTION_HOLD', '2026-01-01T00:00:00.000Z');
+    await expect(registerLegacyArchives({ manifest, stateDir })).rejects.toThrow(/holds 2 active identities/iu);
+    expect(ledgerProbe(stateDir)).toHaveLength(2);
+  });
 });
 
 describe('prepared-write boundary (R3-2)', () => {
