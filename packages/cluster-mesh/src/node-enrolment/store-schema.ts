@@ -8,7 +8,7 @@ export interface EnrolmentMigration {
   readonly sql: string;
 }
 
-export const ENROLMENT_SCHEMA_VERSION = 4;
+export const ENROLMENT_SCHEMA_VERSION = 5;
 
 export const ENROLMENT_TABLE_PREFIX = 'cme_';
 
@@ -239,9 +239,19 @@ CREATE INDEX IF NOT EXISTS cme_wrong_attempts_idx
   ON cme_ceremony_wrong_attempts (user_id, attempted_at);
 `;
 
+// V5 binds a minted proof to the RP client and the tenant of the verified ID
+// token, so the canonical `client`/`tenantId` fields are compared, never
+// inferred. Both columns default to the empty string for rows minted before
+// this migration; such rows fail the equality check and cannot authorize an act.
+const V5_SQL = `
+ALTER TABLE cme_minted_step_up_proofs ADD COLUMN client TEXT NOT NULL DEFAULT '';
+ALTER TABLE cme_minted_step_up_proofs ADD COLUMN tenant_id TEXT NOT NULL DEFAULT '';
+`;
+
 export const ENROLMENT_MIGRATIONS: readonly EnrolmentMigration[] = [
   { version: 1, sql: V1_SQL },
   { version: 2, sql: V2_SQL },
   { version: 3, sql: V3_SQL },
   { version: 4, sql: V4_SQL },
+  { version: 5, sql: V5_SQL },
 ];
