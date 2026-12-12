@@ -83,6 +83,11 @@ const SCOPE_UNLOCK_KEYS = new Set([
 const SCOPE_DOMAINS = new Set(['scope', 'per-scope', 'scope-specific']);
 const ESCALATION_MODES = new Set(['single-operation', 'bounded-lease', 'operation-set']);
 const UNLOCK_CONFIG_KEYS = new Set(['unlockDomain', 'scopeEscalation']);
+/** Closed key set of one scope escalation. Bounded-lease parameters are
+ * deferred, so any other key refuses instead of riding along unvalidated. */
+const ESCALATION_KEYS = new Set(['scope', 'mode']);
+/** Escalation keys that would smuggle a per-scope unlock back in. */
+const ESCALATION_UNLOCK_KEYS = new Set([...SCOPE_UNLOCK_KEYS, 'unlock', 'startupMode', 'unlockDomain']);
 
 /** Validate unlock-domain configuration. V1 has exactly one cryptographic
  * unlock domain per vault instance, protected by one VMK (erratum r4
@@ -113,7 +118,16 @@ export function validateVaultUnlockConfiguration(input?: unknown): VaultUnlockCo
   }
   if (input.scopeEscalation !== undefined) {
     const escalation = input.scopeEscalation;
-    if (!isRecord(escalation) || typeof escalation.scope !== 'string' || escalation.scope.length === 0 ||
+    if (!isRecord(escalation) || !Object.keys(escalation).every((key) => ESCALATION_KEYS.has(key))) {
+      if (isRecord(escalation) && Object.keys(escalation).some((key) => ESCALATION_UNLOCK_KEYS.has(key))) {
+        return {
+          ok: false, code: 'SCOPE_UNLOCK_REFUSED',
+          reason: 'scope escalation carries a per-scope unlock parameter; V1 has one instance unlock domain',
+        };
+      }
+      return { ok: false, code: 'UNLOCK_CONFIG_INVALID', reason: 'scope escalation is not a closed record' };
+    }
+    if (typeof escalation.scope !== 'string' || escalation.scope.length === 0 ||
       typeof escalation.mode !== 'string' || !ESCALATION_MODES.has(escalation.mode)) {
       return { ok: false, code: 'UNLOCK_CONFIG_INVALID', reason: 'scope escalation must name a scope and a known mode' };
     }
