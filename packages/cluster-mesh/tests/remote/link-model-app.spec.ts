@@ -11,7 +11,7 @@ import {
 import {
   TRACE_CHANNELS, assertTraceInvariants, createTraceModel, expectTraceInbound,
   mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal, reconnectTraceGeneration, settleTraceHead,
-  terminateTraceEvent, terminateTraceModel, type TraceAllocation, type TraceModel,
+  terminateTraceEvent, terminateTraceModel, type TraceAllocation, type TraceModel, type TraceSlice,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -131,7 +131,7 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
 
     const deltaIn = (): void => {
       if (model.surface === null) throw new Error('no surface');
-      const slice = model.slices.get(NODE) as NonNullable<TraceModel['slices'] extends Map<string, infer T> ? T : never>;
+      const slice = model.slices.get(NODE) as TraceSlice;
       const added = catRow('s-03');
       const record = {
         v: 1, t: 'cat.delta', ch: 1, s: model.inboundObserved, catSeq: model.catSeqNext,
