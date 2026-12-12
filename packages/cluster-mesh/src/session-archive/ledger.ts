@@ -2,13 +2,13 @@
 // archives, receipts, holds and known keys. WAL, synchronous FULL,
 // foreign keys, bounded busy timeout, private 0700/0600 files.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, constants, fchmodSync, fsyncSync, openSync, readFileSync, readSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, fchmodSync, readSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertBatchInvariants, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { assertRetainedKey, decryptBlob, encryptBlob, loadOrCreateKey, type LedgerKey } from './ledger-crypto.js';
-import { anchoredName, acquireLedgerLock, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, assertConnectionDescriptor, bindConnectionDescriptor, captureLedgerBinding, connectionDescriptors, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, releaseLedgerLock, SESSION_ARCHIVE_LEDGER_FILE, SESSION_ARCHIVE_LEDGER_MARKER_FILE, type HeldDirectory, type HeldFile, type HeldLock, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
+import { anchoredName, acquireLedgerLock, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, assertConnectionDescriptor, bindConnectionDescriptor, captureLedgerBinding, connectionDescriptors, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, releaseLedgerLock, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type HeldLock, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
 import type { ArchiveRow } from './ledger-types.js';
 import { assertValidLegacyAdoptionManifest } from './manifest.js';
 import { assertArchivePreparation } from './register.js';
@@ -69,19 +69,15 @@ const emptyLedger = (stateDir: string): SessionArchiveLedger => ({
 const APPLICATION_ID_OFFSET = 68; // Signed, big-endian 32-bit field in SQLite page 1.
 
 /**
- * Prove this connection writes the held file by stamping a random marker
- * into page 1 `application_id` and reading it back through the held
- * descriptor, then restoring the original value. Crash recovery (ruling
- * item 4): before the marker commits, the original value is recorded in
- * the `ledger.sqlite3.application-id` sidecar inside the held directory
- * and fsynced; the sidecar is removed only after the restore commits and
- * checkpoints. A crash between marker write and restore therefore leaves
- * both the marker and the sidecar, and the next confirmation under the
- * ledger lock rewrites the recorded original and clears the sidecar
- * before the value is used again. A crash before the marker commit
- * leaves the original in place, which the same rewrite preserves.
+ * Prove this connection writes the held file by stamping a random value into
+ * page 1 `application_id` and reading it back through the held descriptor.
+ * Nothing is restored: the stamped value simply is the last confirmation, so a
+ * crash leaves a stale value instead of a record some recovery protocol has to
+ * replay. That deletes the crash-recovery protocol of ruling 11.1 by
+ * construction (N11-3, N11-4), and leaves no value to lose before the ledger
+ * lock is released (N11-5).
  */
-const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string, directory: HeldDirectory): void => {
+const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string): void => {
   const header = Buffer.alloc(4);
   const heldApplicationId = (): number | undefined =>
     readSync(database.handle, header, 0, header.length, APPLICATION_ID_OFFSET) === header.length
@@ -101,30 +97,6 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
       throw error;
     }
   };
-  const sidecarPath = anchoredName(directory, SESSION_ARCHIVE_LEDGER_MARKER_FILE);
-  const clearSidecar = (): void => {
-    try {
-      unlinkSync(sidecarPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-  };
-  const recordSidecar = (original: number): void => {
-    const handle = openSync(sidecarPath, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
-    try {
-      fchmodSync(handle, 0o600);
-      writeSync(handle, `${original}\n`);
-      fsyncSync(handle);
-    } finally {
-      closeSync(handle);
-    }
-    fsyncSync(directory.handle);
-  };
-  let previous = 0;
-  let token = 0;
-  const restore = (): void => updateHeader(() => {
-    if (readApplicationId() === token) writeApplicationId(previous);
-  });
   const checkpoint = (): void => {
     if (journalMode !== 'wal') return;
     // Complete backfill is required, not merely busy === 0: frames the
@@ -136,49 +108,17 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
       throw new Error('the WAL checkpoint was busy');
     }
   };
-  const recoverMarker = (): void => {
-    let raw: string;
-    try {
-      raw = readFileSync(sidecarPath, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw error;
-    }
-    const original = Number(raw.trim());
-    if (!Number.isInteger(original) || original < -2147483648 || original > 2147483647) {
-      throw new Error('the application_id recovery sidecar is corrupt');
-    }
-    updateHeader(() => writeApplicationId(original));
-    checkpoint();
-    clearSidecar();
-  };
-  recoverMarker();
-  ({ previous, token } = updateHeader(() => {
+  let token = 0;
+  ({ token } = updateHeader(() => {
     const before = readApplicationId();
     const heldBefore = heldApplicationId();
     let marker: number;
     do { marker = randomBytes(4).readInt32BE(); } while (marker === before || marker === heldBefore);
-    recordSidecar(before);
     writeApplicationId(marker);
-    return { previous: before, token: marker };
+    return { token: marker };
   }));
-  try {
-    checkpoint();
-    if (heldApplicationId() !== token) throw new Error('the held database header did not contain the marker');
-  } catch (error) {
-    try {
-      restore();
-      // A detached database cannot rely on close to checkpoint the restoration.
-      checkpoint();
-      clearSidecar();
-    } catch (cleanupError) {
-      throw new Error(`${String(error)}. Restoring the header failed: ${String(cleanupError)}`);
-    }
-    throw error;
-  }
-  restore();
   checkpoint();
-  clearSidecar();
+  if (heldApplicationId() !== token) throw new Error('the held database header did not contain the marker');
 };
 
 /**
@@ -187,10 +127,10 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
  * checkpoint could not complete — before anything is read or written
  * through the connection (N10-2).
  */
-const verifyWriteConnection = (db: DatabaseSync, database: HeldFile, stateDir: string, directory: HeldDirectory): void => {
+const verifyWriteConnection = (db: DatabaseSync, database: HeldFile, stateDir: string): void => {
   const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
   try {
-    verifyHeaderWrite(db, database, mode, directory);
+    verifyHeaderWrite(db, database, mode);
   } catch (error) {
     throw String(error).includes('checkpoint was busy')
       ? new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: ${String(error)}`)
@@ -345,7 +285,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       const temporary = lock === undefined;
       if (temporary) lock = acquireLedgerLock(directory, stateDir);
       try {
-        verifyWriteConnection(db, database, stateDir, directory);
+        verifyWriteConnection(db, database, stateDir);
       } finally {
         if (temporary) releaseLock();
       }
@@ -395,7 +335,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       assertValidLegacyAdoptionManifest(issued.manifest);
       const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
       try {
-        verifyWriteConnection(db, database, stateDir, directory);
+        verifyWriteConnection(db, database, stateDir);
       } catch (error) {
         try { close(); } catch { /* report the verification failure */ }
         throw error;
@@ -494,9 +434,9 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     applyArchives: (batch, now) => {
       // The whole confirmation-through-commit sequence runs under the
       // exclusive ledger lock (N10-1): held since open for a registration,
-      // taken here for a direct write, released after the original
-      // application_id has been restored. A concurrent writer waits on
-      // SQLite's busy timeout or fails busy — never a false identity error.
+      // taken here for a direct write, released once the commit is durable.
+      // A concurrent writer waits on SQLite's busy timeout or fails busy —
+      // never a false identity error.
       const heldHere = lock === undefined;
       if (heldHere) lock = acquireLedgerLock(directory, stateDir);
       try {
