@@ -12,8 +12,10 @@ const harness = (options: {
   scopes?: string[]; rows?: ReturnType<typeof summary>[]; workspaceAccess?: boolean;
 } = {}) => {
   const list = vi.fn(async () => options.rows ?? []);
+  const records: Record<string, unknown>[] = [];
   const routes = createSessionTurnPilotRoutes({
     attach: vi.fn(),
+    audit: record => records.push(record as Record<string, unknown>),
     binding: vi.fn(async () => null),
     generation: () => ({ generationId: 'gen-active', status: 'active' }),
     list,
@@ -27,7 +29,7 @@ const harness = (options: {
   });
   const app = new Hono();
   app.get(SESSION_TURN_PILOT_PATHS.sessions, routes.sessions);
-  return { app, list };
+  return { app, list, records };
 };
 
 const get = (app: Hono, query = '?workspaceId=workspace-1') =>
@@ -65,7 +67,7 @@ describe('session turn workspace session list', () => {
     const { app } = harness({ scopes: ['session:turn:read'] });
     const { createSessionTurnPilotRoutes: create } = await import('../../src/routes/namespaces/session-turn-lease');
     const routes = create({
-      attach: vi.fn(), binding: vi.fn(async () => null),
+      attach: vi.fn(), audit: vi.fn(), binding: vi.fn(async () => null),
       generation: () => ({ generationId: 'gen-active', status: 'active' }), list: vi.fn(),
       membership: vi.fn(async () => null), renew: vi.fn(), verify: vi.fn(async () => (
         { principalId: 'principal-1', scopes: ['session:turn:read'] }
@@ -84,6 +86,22 @@ describe('session turn workspace session list', () => {
 
     expect((await get(app)).status).toBe(403);
     expect(list).not.toHaveBeenCalled();
+  });
+
+  it('audits the list decision, accepted and refused, without a credential', async () => {
+    const granted = harness({ scopes: ['session:turn:read'] });
+    await get(granted.app);
+    expect(granted.records).toEqual([{
+      event: 'session.turn.authorize', outcome: 'accepted', operation: 'sessions', principalId: 'principal-1',
+      tenantId: 'tenant-1', workspaceId: 'workspace-1', latencyMs: 0,
+    }]);
+
+    const anonymous = harness();
+    await get(anonymous.app);
+    expect(anonymous.records).toEqual([expect.objectContaining({
+      event: 'session.turn.authorize', outcome: 'refused', reasonCode: 'token_refused', operation: 'sessions',
+    })]);
+    expect(JSON.stringify([...granted.records, ...anonymous.records])).not.toContain('Bearer');
   });
 
   it('validates the workspace and clamps the limit', async () => {

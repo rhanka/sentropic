@@ -70,7 +70,8 @@ export interface SessionTurnAuthorizerInput {
   /** Lease lifetime anchored on the binding write, in seconds. */
   readonly leaseSeconds?: number;
   readonly now?: () => number;
-  readonly audit?: (record: SessionTurnAuthorizeRecord) => void;
+  /** One record per decision. Required: an authorizer that cannot audit cannot authorize. */
+  readonly audit: (record: SessionTurnAuthorizeRecord) => void;
 }
 
 type TurnAddress = Parameters<SessionTurnRoutePorts['cancel']>[0];
@@ -136,7 +137,7 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
     const requestId = request.headers.get('x-request-id') ?? undefined;
     const operation = operationOf(new URL(request.url).pathname);
     const refuse = (reasonCode: SessionTurnRefusalCode, detail: Partial<SessionTurnAuthorizeRecord> = {}): null => {
-      input.audit?.({ event: 'session.turn.authorize', outcome: 'refused', reasonCode, requestId, operation,
+      input.audit({ event: 'session.turn.authorize', outcome: 'refused', reasonCode, requestId, operation,
         sessionId: turn.sessionId, turnId: turn.turnId, ...detail, latencyMs: now() - startedAt });
       return null;
     };
@@ -167,7 +168,7 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
       return refuse('generation_stale', detail);
     }
     if (!Number.isFinite(expiresAt) || expiresAt <= now()) return refuse('lease_expired', detail);
-    input.audit?.({ event: 'session.turn.authorize', outcome: 'accepted', requestId, operation, ...detail,
+    input.audit({ event: 'session.turn.authorize', outcome: 'accepted', requestId, operation, ...detail,
       sessionId: turn.sessionId, turnId: turn.turnId, latencyMs: now() - startedAt });
     return {
       tenantId: membership.tenantId,

@@ -6,6 +6,7 @@ import { fromJwksPort } from '@sentropic/oauth-verify';
 
 import { db } from '../../db/client';
 import { sessionWorkspaceBindings } from '../../db/control-schema';
+import { logger } from '../../logger';
 import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS,
   type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
 import { createJwksAdapter } from '../auth/jwks-adapter';
@@ -14,10 +15,20 @@ import { createDrizzleBindingStore, sessionWorkspaceService } from '../cluster-m
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { pgTextArray } from '../llm-metering/budget-admission';
 import { getWorkspaceRole } from '../workspace-access';
-import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier } from './session-turn-authorizer';
+import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
+  type SessionTurnAuthorizeRecord } from './session-turn-authorizer';
 
 /** Default turn allowance in micro-USD; a deployment overrides it with `SESSION_TURN_BUDGET_MICROS`. */
 export const DEFAULT_SESSION_TURN_BUDGET_MICROS = 2_000_000;
+
+/**
+ * The production audit sink for the turn surface: one structured record per decision, accepted at
+ * `info` and refused at `warn`. The record type has no field for the token or a payload byte.
+ */
+export const sessionTurnAudit = (record: SessionTurnAuthorizeRecord): void => {
+  if (record.outcome === 'accepted') logger.info(record, record.event);
+  else logger.warn(record, record.event);
+};
 
 /** The host resolves the allowance once per process, never per request: a client cannot raise its own cap. */
 export const sessionTurnBudgetMicros = (): number => {
@@ -114,6 +125,7 @@ export const sessionTurnPortsFor = (
   const tokens = createSessionTurnTokenVerifier(verifier);
   const { authorize } = createSessionTurnAuthorizer({
     ...verifier,
+    audit: sessionTurnAudit,
     binding: sessionId => store.findBySession(sessionId),
     generation,
     membership: membershipOf,
@@ -134,6 +146,7 @@ export const sessionTurnPortsFor = (
     renew: (current, next) => store.compareAndSet(current, next),
     verify: request => tokens.verify(request),
     workspaceAccess: workspaceAccessOf,
+    audit: sessionTurnAudit,
   });
   return { authorize, lease: pilot.lease, sessions: pilot.sessions };
 };
