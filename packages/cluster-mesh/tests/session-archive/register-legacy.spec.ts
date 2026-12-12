@@ -1086,6 +1086,34 @@ describe('concurrent registration (N1)', () => {
     }
   });
 
+  it('confirms the write connection before it reads a registration decision (item 4)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const prepared: string[] = [];
+    const originalPrepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      prepared.push(sql);
+      return originalPrepare.call(this, sql);
+    });
+    let ledger: ReturnType<typeof openSessionArchiveLedger> | undefined;
+    try {
+      ledger = openSessionArchiveLedger(stateDir, { lockOnOpen: true });
+      // The format gate and the schema read both feed a registration decision,
+      // so neither may be read on an unconfirmed connection: the header write
+      // confirmation is issued first (N10-2).
+      const confirmed = prepared.findIndex((sql) => sql.includes('wal_checkpoint(FULL)'));
+      expect(confirmed).toBeGreaterThanOrEqual(0);
+      const decisions = prepared
+        .map((sql, index) => ({ sql, index }))
+        .filter(({ sql }) => sql.includes('sqlite_master') || sql.includes('PRAGMA main.application_id'));
+      expect(decisions.length).toBeGreaterThan(0);
+      for (const decision of decisions) expect(decision.index).toBeGreaterThan(confirmed);
+    } finally { ledger?.close(); }
+    // The open still reads the ledger it confirmed: the ordering did not
+    // replace the schema decision with a constant.
+    expect(listExistingArchives(stateDir).map((row) => row.objectKey)).toEqual([PREFIX + KEYS[0]!]);
+  });
+
   it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
