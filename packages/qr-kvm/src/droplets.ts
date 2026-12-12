@@ -2,8 +2,11 @@ import { QrKvmError } from './errors.js';
 import { Xoshiro128, mixSeed } from './prng.js';
 import { cumulativeWeights, robustSolitonDistribution, sampleDegree } from './soliton.js';
 
-/** Default recorded-file expansion: `1.35K` droplets tolerate ~22% frame loss. */
-export const DEFAULT_EXPANSION = 1.35;
+/**
+ * Default recorded-file expansion: `2.25K` droplets leave `1.575K` frames after 30% loss, the
+ * smallest ratio measured to recover every deterministic 30% drop of the decoder fixtures.
+ */
+export const DEFAULT_EXPANSION = 2.25;
 /** Default repair seed (`QRK1`), overridable per export. */
 export const DEFAULT_LT_SEED = 0x51524b31;
 

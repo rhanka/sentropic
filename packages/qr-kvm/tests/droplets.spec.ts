@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Xoshiro128 } from '../src/prng.js';
 import { cumulativeWeights, robustSolitonDistribution, sampleDegree } from '../src/soliton.js';
-import { buildDroplets, dropletDegree, dropletIndices } from '../src/droplets.js';
+import {
+  DEFAULT_EXPANSION,
+  buildDroplets,
+  dropletDegree,
+  dropletIndices,
+} from '../src/droplets.js';
 
 const BLOCK_SIZE = 512;
 const SOURCE_BYTES = 50 * 1024;
@@ -125,7 +130,7 @@ describe('systematic LT droplet generator', () => {
   it('emits the systematic 1..K prefix in block order', () => {
     const data = bufferOf(SOURCE_BYTES);
     const { droplets } = buildDroplets({ data, blockSize: BLOCK_SIZE });
-    expect(droplets).toHaveLength(Math.ceil(blockCount * 1.35));
+    expect(droplets).toHaveLength(Math.ceil(blockCount * DEFAULT_EXPANSION));
     const prefix = droplets.slice(0, blockCount);
     expect(prefix.map((droplet) => droplet.frameSeq)).toEqual(
       Array.from({ length: blockCount }, (_, index) => index + 1),
@@ -173,6 +178,11 @@ describe('systematic LT droplet generator', () => {
     const data = bufferOf(SOURCE_BYTES);
     const { droplets } = buildDroplets({ data, blockSize: BLOCK_SIZE, expansion: 2 });
     expect(droplets).toHaveLength(blockCount * 2);
+  });
+
+  it('ships a default expansion that survives 30% frame loss', () => {
+    // 30% loss leaves `0.7 x DEFAULT_EXPANSION x K` frames for a decoder ceiling of 1.25K.
+    expect(DEFAULT_EXPANSION * 0.7).toBeGreaterThanOrEqual(1.25);
   });
 
   it('rejects a buffer that is not a whole number of blocks', () => {
