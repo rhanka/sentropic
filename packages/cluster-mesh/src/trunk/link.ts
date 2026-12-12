@@ -793,12 +793,23 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     statePageQueued = false;
   };
 
+  // §4.3/I17: receiver configuration is generation-scoped — the node filter,
+  // byte ceiling and audit callback installed by attachCatalogue retire
+  // together with their receiver, at generation replacement and termination.
+  const retireCatalogueReceiver = (): void => {
+    catalogueConfiguration.nodeId = undefined;
+    catalogueConfiguration.snapshotMaxJcsBytes = undefined;
+    catalogueConfiguration.onTruncatedRows = undefined;
+    catalogueAttached = false;
+  };
+
   const terminateNow = (code: string, preAdmission = false, flush = false): void => {
     if (terminated === null) terminated = Object.freeze({ code, preAdmission });
     phase = 'TERMINATED';
     clearDeadline();
     if (!flush) clearOutbound();
     catalogue.discardPending();
+    retireCatalogueReceiver();
     syncInFlight = false;
     peerAck = null;
     appliedEmitted = null;
@@ -1785,7 +1796,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // stale history. The receiver surface of the previous generation is
       // gone (its transport is stale), so a new one may attach.
       catalogue.retire();
-      catalogueAttached = false;
+      retireCatalogueReceiver();
       watching = false;
       instanceNonce = null;
       instanceStatus.clear();
