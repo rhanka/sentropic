@@ -1,32 +1,44 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { QrKvmError } from './errors.js';
 
-/** Plaintext is padded inside the encryption to whole 64 KiB buckets, hiding its exact length. */
-export const PAD_BUCKET_BYTES = 64 * 1024;
-
-/** Padded length: at least one bucket, rounded up to the next bucket. */
-export function paddedLength(fileSize: number, bucket: number = PAD_BUCKET_BYTES): number {
+/**
+ * Final-block alignment only: the plaintext is zero-filled up to the last whole fountain block,
+ * and the exact file size stays public in the authenticated manifest, so no fixed bucket padding
+ * inflates every transfer.
+ */
+export function paddedLength(fileSize: number, blockSize: number): number {
+  assertBlockSize(blockSize);
   if (!Number.isInteger(fileSize) || fileSize < 0) {
     throw new QrKvmError('bad-padding', 'a plaintext size must be a non-negative integer');
   }
-  return Math.max(1, Math.ceil(fileSize / bucket)) * bucket;
+  return Math.max(1, Math.ceil(fileSize / blockSize)) * blockSize;
 }
 
-/** Zero-fill a plaintext up to its bucket length. */
-export function padToBuckets(data: Uint8Array, bucket: number = PAD_BUCKET_BYTES): Uint8Array {
-  const padded = new Uint8Array(paddedLength(data.length, bucket));
+function assertBlockSize(blockSize: number): void {
+  if (!Number.isInteger(blockSize) || blockSize < 1) {
+    throw new QrKvmError('bad-padding', 'a block size must be a positive integer');
+  }
+}
+
+/** Zero-fill a plaintext up to its final block. */
+export function padToBlocks(data: Uint8Array, blockSize: number): Uint8Array {
+  const padded = new Uint8Array(paddedLength(data.length, blockSize));
   padded.set(data, 0);
   return padded;
 }
 
-/** Strip the bucket padding back to the exact plaintext length. */
+/** Strip the final-block padding back to the exact plaintext length. */
 export function stripPadding(
   padded: Uint8Array,
   fileSize: number,
-  bucket: number = PAD_BUCKET_BYTES,
+  blockSize: number,
 ): Uint8Array {
-  if (padded.length === 0 || padded.length % bucket !== 0) {
-    throw new QrKvmError('bad-padding', `a padded plaintext must be a whole number of ${bucket} buckets`);
+  assertBlockSize(blockSize);
+  if (padded.length === 0 || padded.length % blockSize !== 0) {
+    throw new QrKvmError(
+      'bad-padding',
+      `a padded plaintext must be a whole number of ${blockSize}-byte blocks`,
+    );
   }
   if (!Number.isInteger(fileSize) || fileSize < 0 || fileSize > padded.length) {
     throw new QrKvmError('bad-padding', 'the plaintext size must fit the padded buffer');

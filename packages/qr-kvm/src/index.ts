@@ -58,8 +58,7 @@ export type { BuildDropletsInput, BuiltDroplets, Droplet } from './droplets.js';
 export { LtDecoder } from './decoder.js';
 export type { LtDecoderOptions, LtDroplet } from './decoder.js';
 export {
-  PAD_BUCKET_BYTES,
-  padToBuckets,
+  padToBlocks,
   paddedLength,
   sha256,
   stripPadding,
