@@ -158,10 +158,19 @@ test('keeps the existing entry policy: root index, uniqueness, paths, encryption
 });
 
 test('enforces the existing unpacked budgets', async () => {
-  const chunk = new Uint8Array(3 * MiB);
-  await assert.rejects(() => extract(buildZip([
-    { path: 'index.html', data: PAGE }, { path: 'a.css', data: chunk }, { path: 'b.css', data: chunk },
-  ])), /16 MiB/i);
+  // Five 3.5 MiB entries: each is inside the per-file cap, the release is not
+  // inside its 16 MiB budget.
+  const part = new Uint8Array(3.5 * MiB);
+  const entries = Array.from({ length: 5 }, (_, index) => ({ path: `part-${index}.bin`, data: part }));
+  await assert.rejects(() => extract(buildZip([{ path: 'index.html', data: PAGE }, ...entries])), /16 MiB/i);
+});
+
+test('refuses an entry larger than the per-file cap before inflating it', async () => {
+  const body = buildZip([
+    { path: 'index.html', data: PAGE },
+    { path: 'huge.bin', data: new Uint8Array(5 * MiB), method: 0 },
+  ]);
+  await assert.rejects(() => extract(body), /4 MiB/i);
 });
 
 test('visits entries sequentially in central-directory order', async () => {
