@@ -183,6 +183,22 @@ const assertInvariants = (model: TraceModel): void => {
   // I11 — nothing reaches the queue outside the one dispatcher's schema.
   for (const record of admitted) expect(validateTrunkRecord(record).ok).toBe(true);
 
+  // I18 — no record stages, publishes or retains data for an unauthorized node.
+  expect(model.authorized).not.toContain('node-9');
+  expect(link.catalogueSlice('node-9')).toBeNull();
+  expect(link.catalogueSliceFor(TRUNK_TEST_ATTACHMENT, 'node-9')).toBeNull();
+  if (link.role() === 'node' && (snapshot.phase === 'ACTIVE' || snapshot.phase === 'REFRESHING')) {
+    // §7.2/§7.5: the lane owns the node filter, so a local publish refusal
+    // spends no `s`, queues nothing and leaves the link live.
+    const lane = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app', channel: 1 });
+    expect(link.dispatchOutbound(lane, {
+      v: 1, t: 'cat.delta', ch: 1, nodeId: 'node-9', upserts: [], removes: [],
+    })).toEqual({ ok: false, code: 'credit-node-mismatch' });
+    expect(link.snapshot().sequences[direction]).toBe(model.emitted);
+    expect(link.admittedOutbound()).toHaveLength(model.emitted - model.settled);
+    expect(link.termination()).toBe(terminated);
+  }
+
   // I16 — an active generation never holds a half-applied image.
   if (snapshot.phase === 'ACTIVE') expect(snapshot.authorityPending).toBe(false);
 
