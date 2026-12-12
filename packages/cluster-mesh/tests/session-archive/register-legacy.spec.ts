@@ -1123,7 +1123,7 @@ describe('concurrent registration (N1)', () => {
     // lock held for the whole confirmation must serialize.
     let writerBError: unknown;
     let triggered = false;
-    let aDb: DatabaseSync | undefined;
+    const writerAConnections = new WeakSet<DatabaseSync>();
     let beginsOnB = 0;
     const originalPrepare = DatabaseSync.prototype.prepare;
     const originalExec = DatabaseSync.prototype.exec;
@@ -1131,13 +1131,13 @@ describe('concurrent registration (N1)', () => {
       const statement = originalPrepare.call(this, sql);
       if (!triggered && sql.includes('wal_checkpoint(FULL)')) {
         triggered = true;
-        aDb = this;
+        writerAConnections.add(this);
         try { ledgerB.applyArchives(batchB, new Date().toISOString()); } catch (error) { writerBError = error; }
       }
       return statement;
     });
     vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
-      if (triggered && aDb !== undefined && this !== aDb && sql === 'BEGIN IMMEDIATE') {
+      if (triggered && !writerAConnections.has(this) && sql === 'BEGIN IMMEDIATE') {
         beginsOnB += 1;
         if (beginsOnB === 2) throw new Error('writer B paused after its marker');
       }
