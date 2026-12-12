@@ -1,6 +1,6 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +25,26 @@ import { assertArchivePreparation, planLegacyRegistration, registerLegacyArchive
 import * as registrationModule from '../../src/session-archive/register.js';
 import { installNetworkDeny, networkSpecifiersIn, sessionArchiveGraph, sessionArchiveSources } from './offline-guard.js';
 import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
+
+let beforeSqliteWriteOpen: ((path: string) => () => void) | undefined;
+vi.mock('node:sqlite', async (load) => {
+  const sqlite = await load<typeof import('node:sqlite')>();
+  return {
+    ...sqlite,
+    DatabaseSync: class extends sqlite.DatabaseSync {
+      constructor(path: ConstructorParameters<typeof DatabaseSync>[0], options: ConstructorParameters<typeof DatabaseSync>[1] = {}) {
+        if (beforeSqliteWriteOpen === undefined || options.readOnly) {
+          super(path, options);
+        } else {
+          // Separate SQLite's pathname resolution from its subsequent file open.
+          const resolved = realpathSync(path);
+          const restore = beforeSqliteWriteOpen(resolved);
+          try { super(resolved, options); } finally { restore(); }
+        }
+      }
+    },
+  };
+});
 
 const PREFIX = RUNBOOK_PREFIX;
 const KEYS = RUNBOOK_UPLOADS.map((upload) => upload.key);
@@ -1046,6 +1066,44 @@ describe('prepared-write boundary (R3-2)', () => {
       }
     }
     expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
+  it('refuses registration on a substitute inode even when SQLite reports the verified pathname (R4-4)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
+    const path = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    const verified = `${path}.verified`;
+    const substitute = `${path}.substitute`;
+    copyFileSync(path, substitute);
+    const binding = captureLedgerBinding(stateDir);
+    const original = ledgerProbe(stateDir);
+    let unrelated: number | undefined;
+    beforeSqliteWriteOpen = (reportedPath) => {
+      expect(reportedPath).toBe(path);
+      // Model an unrelated descriptor acquired during SQLite construction.
+      unrelated = openSync(path, 'r');
+      renameSync(path, verified);
+      renameSync(substitute, path);
+      return () => {
+        renameSync(path, substitute);
+        renameSync(verified, path);
+        expect(captureLedgerBinding(stateDir)).toEqual(binding);
+      };
+    };
+    try {
+      await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+        .rejects.toThrow(/stale snapshot: could not verify SQLite header write.*held database header did not contain the marker/iu);
+    } finally {
+      beforeSqliteWriteOpen = undefined;
+      if (unrelated !== undefined) closeSync(unrelated);
+    }
+    expect(ledgerProbe(stateDir)).toEqual(original);
+    const replacement = new DatabaseSync(substitute, { readOnly: true });
+    try {
+      expect(replacement.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
+      expect(replacement.prepare('SELECT count(*) AS count FROM archives').get()).toEqual({ count: original.length });
+    } finally { replacement.close(); }
   });
 
   it('refuses a database created concurrently instead of adopting it (exclusive creation)', async () => {
