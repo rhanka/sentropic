@@ -214,14 +214,16 @@ export interface VaultContainerWriteFaults {
 /** Write every byte. `writeSync` may accept fewer bytes than it was given, and
  * a container written up to a short count is a prefix, not a container: the
  * remainder is written from the accepted offset. A write that accepts nothing
- * can never finish, so it fails instead of spinning forever. */
+ * can never finish, and a write that claims more than it was handed would end
+ * the loop before the bytes exist, so both fail instead of publishing. */
 const writeVaultBytesFully = (
   handle: number, bytes: Buffer, write: NonNullable<VaultContainerWriteFaults['write']>,
 ): void => {
   let written = 0;
   while (written < bytes.length) {
-    const accepted = write(handle, bytes, written, bytes.length - written);
-    if (!Number.isInteger(accepted) || accepted <= 0) {
+    const remaining = bytes.length - written;
+    const accepted = write(handle, bytes, written, remaining);
+    if (!Number.isInteger(accepted) || accepted <= 0 || accepted > remaining) {
       throw new Error('vault container write did not accept every byte');
     }
     written += accepted;
