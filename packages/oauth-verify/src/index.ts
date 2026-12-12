@@ -5,6 +5,7 @@
 // EXPORTED signatures stable; coordinate any change. Architect verdict §10:
 // verify-only — NO issuer/signing/PRM logic, NO MCP scope grammar (that lives in mcp-auth).
 
+import type { KeyObject } from 'node:crypto';
 import {
   calculateJwkThumbprint,
   createRemoteJWKSet,
@@ -13,7 +14,6 @@ import {
   jwtVerify,
   type JWK,
   type JWTPayload,
-  type KeyLike,
 } from 'jose';
 
 // ---------------------------------------------------------------------------
@@ -57,9 +57,27 @@ export interface TokenKeyHeader {
   alg?: string;
 }
 
+/**
+ * The key shape jose 5 published as `KeyLike = { type: string }` (node's
+ * `KeyObject` and the WebCrypto `CryptoKey` both expose `type`). It stays in
+ * the public port so a 0.1.x key source that returns jose's own key type — for
+ * example straight from `importJWK`, which jose 5 types `KeyLike | Uint8Array`
+ * — keeps compiling against this package.
+ */
+export interface StructuralKey {
+  type: string;
+}
+
+/**
+ * Verification key material accepted by the port: the concrete shapes jose 6
+ * verifies (it removed `KeyLike` in favour of `KeyInput`) plus the structural
+ * jose 5 shape above, which every concrete key satisfies.
+ */
+export type TokenKey = CryptoKey | KeyObject | StructuralKey;
+
 export interface TokenKeySource {
   /** Resolve the verification key for a token's protected header. */
-  resolveKey(header: TokenKeyHeader): Promise<KeyLike | Uint8Array>;
+  resolveKey(header: TokenKeyHeader): Promise<TokenKey | Uint8Array>;
 }
 
 /**
@@ -91,7 +109,9 @@ export function fromRemoteJwks(
   return {
     async resolveKey(header) {
       try {
-        return await remoteSet({ alg: header.alg, kid: header.kid });
+        // jose 5 types the remote JWKS key as structural KeyLike; the runtime
+        // key is a CryptoKey on both majors.
+        return (await remoteSet({ alg: header.alg, kid: header.kid })) as unknown as TokenKey;
       } catch (error) {
         throw new TokenVerifyError(
           `Unable to resolve signing key from remote JWKS: ${(error as Error).message}`,

@@ -1943,22 +1943,27 @@ publish-auth-client-token: build-auth-client ## Publish @sentropic/auth-client u
 		-w /workspace/packages/auth-client \
 		$(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; token="$$(cat /run/npm-token)"; printf "//registry.npmjs.org/:_authToken=%s\n" "$$token" > /tmp/.npmrc; export NPM_CONFIG_USERCONFIG=/tmp/.npmrc; npm whoami --registry=https://registry.npmjs.org; $(call manifest_guard_publish,auth-client,--access public --provenance=false)'
 
+# Pages M1c review fix (1): jose version used by the oauth-verify/mcp-auth gates
+# below. Default stays 5.10.0; pass JOSE_VERSION=6.2.18 (before ENV) to prove
+# the widened peer range against jose 6.
+JOSE_VERSION ?= 5.10.0
+
 .PHONY: typecheck-oauth-verify
-typecheck-oauth-verify: ## Run @sentropic/oauth-verify type checks
+typecheck-oauth-verify: ## Run @sentropic/oauth-verify type checks (sources + the published key-source contract)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node jose@5.10.0 >/dev/null; mkdir -p node_modules/@types; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules" EXIT; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules/@types; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.tests.json'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: build-oauth-verify
 build-oauth-verify: ## Build @sentropic/oauth-verify dist package
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf dist node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node jose@5.10.0 >/dev/null; mkdir -p node_modules/@types; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.json'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules" EXIT; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules/@types; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.json'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: test-oauth-verify
 test-oauth-verify: ## Run @sentropic/oauth-verify tests
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/oauth-verify/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node jose@5.10.0 >/dev/null; mkdir -p node_modules; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; trap "rm -rf node_modules" EXIT; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules" EXIT; scope="$(SCOPE)"; scope="$${scope#packages/oauth-verify/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: pack-oauth-verify
@@ -2005,19 +2010,19 @@ publish-oauth-verify-token: build-oauth-verify ## Publish @sentropic/oauth-verif
 .PHONY: typecheck-mcp-auth
 typecheck-mcp-auth: build-oauth-verify ## Run @sentropic/mcp-auth type checks
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node hono@4.13.17 jose@5.10.0 >/dev/null; mkdir -p node_modules/@types node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules ../oauth-verify/node_modules" EXIT; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node hono@4.13.17 jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules/@types node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; mkdir -p ../oauth-verify/node_modules; ln -sfn "$$tool_dir/node_modules/jose" ../oauth-verify/node_modules/jose; node /workspace/packages/mcp-auth/scripts/resolved-installation.mjs jose "$(JOSE_VERSION)" /workspace/packages/mcp-auth /workspace/packages/oauth-verify; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: build-mcp-auth
 build-mcp-auth: build-oauth-verify ## Build @sentropic/mcp-auth dist package
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf dist node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node hono@4.13.17 jose@5.10.0 >/dev/null; mkdir -p node_modules/@types node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.json'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules ../oauth-verify/node_modules" EXIT; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node hono@4.13.17 jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules/@types node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; mkdir -p ../oauth-verify/node_modules; ln -sfn "$$tool_dir/node_modules/jose" ../oauth-verify/node_modules/jose; node /workspace/packages/mcp-auth/scripts/resolved-installation.mjs jose "$(JOSE_VERSION)" /workspace/packages/mcp-auth /workspace/packages/oauth-verify; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.json'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: test-mcp-auth
 test-mcp-auth: build-oauth-verify ## Run @sentropic/mcp-auth tests
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/mcp-auth/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node hono@4.13.17 jose@5.10.0 >/dev/null; mkdir -p node_modules @types node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; trap "rm -rf node_modules" EXIT; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules ../oauth-verify/node_modules" EXIT; scope="$(SCOPE)"; scope="$${scope#packages/mcp-auth/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node hono@4.13.17 jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules @types node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn /workspace/packages/oauth-verify node_modules/@sentropic/oauth-verify; mkdir -p ../oauth-verify/node_modules; ln -sfn "$$tool_dir/node_modules/jose" ../oauth-verify/node_modules/jose; node /workspace/packages/mcp-auth/scripts/resolved-installation.mjs jose "$(JOSE_VERSION)" /workspace/packages/mcp-auth /workspace/packages/oauth-verify; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/mcp-auth $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: pack-mcp-auth
@@ -2123,7 +2128,11 @@ lint-artifacts: ## Lint @sentropic/artifacts sources and tests (same generated c
 		"$$tool_dir/node_modules/.bin/eslint" --config "$$tool_dir/eslint.config.mjs" src tests'
 
 PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00
-PAGES_PLAYWRIGHT_MOUNT = $(if $(wildcard $(HOME)/.cache/ms-playwright),-v "$(HOME)/.cache/ms-playwright:/ms-playwright:ro" -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright)
+# Browser availability (review fix 2): no gate mounts a host browser cache, so a
+# gate result never depends on the developer's machine. Chromium comes from the
+# test image's own Alpine packages, extracted once per gate by
+# scripts/run-pages-tests.mjs; PAGES_TEST_CHROMIUM only injects a path the
+# caller has already made visible inside the container.
 PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
 
 # Keep the sibling layout used by the production image. npm ci installs the
@@ -2132,7 +2141,7 @@ PAGES_ARTIFACTS_MOUNT = -v "$(CURDIR)/packages/artifacts:/workspace-artifacts:ro
 PAGES_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp -a /workspace-artifacts /tmp/ws/packages/artifacts; rm -rf /tmp/ws/packages/pages/dist /tmp/ws/packages/artifacts/node_modules; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
 
 .PHONY: build-pages
-build-pages: build-artifacts ## Build @sentropic/pages shell bundle (standalone lock, workspace artifacts)
+build-pages: build-artifacts ## Build @sentropic/pages shell bundle (standalone lock, workspace artifacts; ENV inert, no compose stack)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
 
 .PHONY: build-pages-image
@@ -2140,12 +2149,69 @@ build-pages-image: ## Build the Pages runtime image from the monorepo
 	docker build --file packages/pages/Dockerfile --tag sentropic-pages:$(ENV) .
 
 .PHONY: typecheck-pages
-typecheck-pages: build-artifacts ## Run @sentropic/pages svelte-check type checks (standalone lock, workspace artifacts)
+typecheck-pages: build-artifacts ## Run @sentropic/pages svelte-check type checks (standalone lock, workspace artifacts; ENV inert, no compose stack)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run typecheck'
 
+# Review fix 6: the package had no lint member. The linter it ships is
+# svelte-check; this gate keeps the compiler diagnostics but promotes every
+# warning to an error, so a warning cannot accumulate silently the way the
+# plain typecheck allows.
+.PHONY: lint-pages
+lint-pages: build-artifacts ## Lint @sentropic/pages with warnings as errors (standalone lock, workspace artifacts; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings'
+
 .PHONY: test-pages
-test-pages: build-artifacts ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; node --disable-warning=ExperimentalWarning --test $(or $(SCOPE),tests/*.test.ts)'
+test-pages: build-artifacts ## Run @sentropic/pages node --test suites (standalone lock, workspace artifacts; DB suites self-skip without DATABASE_URL, use test-pages-db; SCOPE=<test files> narrows; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
+
+.PHONY: lock-pages
+lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/pages --no-workspaces'
+
+# Workspace topology (review fix 3): the shipped root install hoists jose
+# 5.10.0 and nests pages jose 6.2.18; run the token suites there, with sibling
+# dists built in the scratch copy, instead of the standalone image lock. Uses
+# the lock-root Node 24 image: npm 10 in the pages image crashes reading the
+# root graph (edgesOut), npm 11 authors and installs it.
+#
+# Review N4: the install never touches the host tree. The repository is mounted
+# read-only and `packages/pages/scripts/workspace-scratch.sh` materializes the
+# working copy inside the container, so `npm ci` writes only there and nothing
+# removes a host dependency directory — a pre-existing node_modules (or its
+# absence) cannot be affected by running this gate.
+.PHONY: test-pages-workspace
+test-pages-workspace: ## Run @sentropic/pages token suites against a scratch workspace install (hoisted jose 5 + nested pages jose 6; read-only source mount, ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e PAGES_WORKSPACE_TOPOLOGY=1 -v "$(CURDIR):/src:ro" -w /tmp node:24-alpine sh -lc 'set -eu; exec sh /src/packages/pages/scripts/workspace-scratch.sh /src /tmp sh -ec '\''set -eu; rm -rf packages/pages/dist packages/oauth-verify/dist packages/mcp-auth/dist; npm ci --no-audit --no-fund --ignore-scripts; npm run build --workspace @sentropic/oauth-verify; npm run build --workspace @sentropic/mcp-auth; npm run build --workspace @sentropic/artifacts; cd packages/pages; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test tests/mcp-token-verification.test.ts tests/oidc-token-verification.test.ts tests/jose-boundary.test.ts; fi'\'''
+
+# Database suites (review fix 6): disposable compose Postgres for ENV, reached
+# over the compose network. Runs as container root so the mounted docker
+# socket is usable by the db-runner fixture (migration-ledger); the container
+# writes only its /tmp scratch copy. The stack stays up after the run. Test
+# files run serially: parallel files exhaust the single Postgres connection
+# budget (observed connection timeouts and comments_unavailable 503s). The
+# volume is recreated per run: fixtures create fixed-name databases
+# (pages_browser_upload, pages_pa1) without dropping them.
+#
+# Review N3: this is the only gate that deletes volumes, so it addresses a
+# namespace of its own — `$(ENV)-pages-db`, never the shared project of that
+# ENV. The guard checks the resolved standalone configuration and ownership
+# before stopping the stack or removing its named data volume.
+PAGES_DB_PROJECT ?= $(ENV)-pages-db
+PAGES_DB_COMPOSE = "$${DOCKER:-docker}" compose -p "$(PAGES_DB_PROJECT)" -f docker-compose.pages-test.yml
+
+.PHONY: test-pages-db
+test-pages-db: build-artifacts ## Run @sentropic/pages suites against a disposable compose Postgres namespace (DB suites run instead of skipping)
+	@sh packages/pages/scripts/pages-db-namespace-guard.sh "$(PAGES_DB_PROJECT)" "$(ENV)"
+	@$(PAGES_DB_COMPOSE) up -d --wait --wait-timeout=180 postgres
+	@set -eu; \
+	db_user="$(POSTGRES_USER)"; db_pass="$(POSTGRES_PASSWORD)"; db_name="$(POSTGRES_DB)"; [ -n "$$db_user" ] || db_user=app; [ -n "$$db_pass" ] || db_pass=app; [ -n "$$db_name" ] || db_name=app; \
+	"$${DOCKER:-docker}" run --rm -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache --network "$(PAGES_DB_PROJECT)_default" -e DATABASE_URL="postgres://$$db_user:$$db_pass@postgres:5432/$$db_name" -e ENV="$(ENV)" $(PAGES_CHROMIUM_ENV) -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; apk add --no-cache docker-cli >/dev/null; rm -rf /tmp/ws; $(PAGES_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope" --concurrency 1; else node scripts/run-pages-tests.mjs --concurrency 1; fi'
+	@echo "test-pages-db leaves the postgres stack up; tear down with: make down-pages-db ENV=$(ENV)"
+
+.PHONY: down-pages-db
+down-pages-db: ## Remove the disposable Pages database namespace of ENV (same guard as test-pages-db; refuses non-test envs)
+	@sh packages/pages/scripts/pages-db-namespace-guard.sh "$(PAGES_DB_PROJECT)" "$(ENV)"
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
