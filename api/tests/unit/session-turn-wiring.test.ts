@@ -1,0 +1,87 @@
+import { Hono } from 'hono';
+import { describe, expect, it, vi } from 'vitest';
+
+import { createClusterMeshRuntime, createSessionNamespaceModule } from '@sentropic/cluster-mesh';
+
+import {
+  createSessionTurnCapacity, sessionTurnBudgetMicros, sessionTurnPortsFor,
+} from '../../src/services/chat/session-turn-wiring';
+
+const generationId = 'generation-1';
+
+const mount = (turns: object | null | undefined) => {
+  const unused = vi.fn();
+  const runtime = createClusterMeshRuntime({
+    generationId, config: { capacity: { poolSize: 1 } }, context: { verify: unused },
+    registration: { authorize: unused }, receipts: { append: unused },
+  });
+  const module = createSessionNamespaceModule({
+    handlers: { current: unused, refresh: unused, extensionToken: unused, logout: unused, logoutAll: unused, list: unused },
+    devices: { issue: unused, poll: unused, approve: unused },
+    projection: { session: '/session', device: '/device', control: '/session/control' },
+    control: { runtime, store: { enqueueCommand: unused, updateCommand: unused, markRegistrationLost: unused },
+      targets: { inspect: unused }, instructions: { resolve: unused }, author: { ensureAuthor: async () => ({ ok: true }) } },
+    turns: turns as never,
+  });
+  return new Hono().route('/api/v1/auth', module.createRouter({ context: runtime.context, receipts: runtime.receiptPort }));
+};
+
+describe('product session-turn wiring', () => {
+  it('serves the pilot endpoints on product and keeps them absent on auth-idp', () => {
+    expect(sessionTurnPortsFor('product')).toMatchObject({
+      authorize: expect.any(Function), lease: expect.any(Function), sessions: expect.any(Function),
+    });
+    // `auth-idp` never mounts the turn routes at all: the path stays a plain 404.
+    expect(sessionTurnPortsFor('auth-idp')).toBeUndefined();
+  });
+
+  it('verifies the Bearer token before it serves a lease', async () => {
+    const app = mount(sessionTurnPortsFor('product'));
+    const response = await app.request('/api/v1/auth/session/turn/v1/lease', {
+      body: JSON.stringify({ sessionId: 'session-1', workspaceId: 'workspace-1' }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    });
+
+    // The real authorizer runs (no key IO without a token) instead of the unwired `503`.
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
+  });
+
+  it('answers the frozen unavailable refusal on an operation the host does not serve', async () => {
+    const app = mount(sessionTurnPortsFor('product'));
+    const response = await app.request('/api/v1/auth/session/turn/v1/submit', {
+      body: JSON.stringify({ sessionId: 'session-1', workspaceId: 'workspace-1', generationId, turnId: 'turn-1',
+        task: 'report', payloadDigest: 'a'.repeat(64) }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+  });
+
+  it('maps the cluster-mesh capacity reservation to the turn quota port', () => {
+    const admission = {
+      maxConcurrent: 1, poolSize: 1, reserved: 0,
+      reserveBeforeSpawn: vi.fn(() => ({ ok: false, reason: 'capacity_exhausted' as const })),
+      release: vi.fn(() => true),
+    };
+    const capacity = createSessionTurnCapacity(admission);
+
+    expect(capacity.reserveBeforeSpawn({ reservationId: 'turn-1', subjectRef: 'session-1' })).toEqual({ ok: false });
+    expect(admission.reserveBeforeSpawn).toHaveBeenCalledWith({ reservationId: 'turn-1', subjectRef: 'session-1' });
+    expect(capacity.release('turn-1')).toBe(true);
+    expect(admission.release).toHaveBeenCalledWith('turn-1');
+  });
+
+  it('reads the turn budget allowance from the deployment, never from a request', () => {
+    expect(sessionTurnBudgetMicros()).toBe(2_000_000);
+    vi.stubEnv('SESSION_TURN_BUDGET_MICROS', '250000');
+    try {
+      expect(sessionTurnBudgetMicros()).toBe(250_000);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
