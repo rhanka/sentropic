@@ -318,32 +318,36 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     for (let i = 0; i < 5; i += 1) {
       if (!lane.pull()) throw new Error('expected send');
     }
-    lane.reconnect(2);
+    // §7.5/§8: a lane never moves its own generation. The owner of the
+    // sequencers resets both directions once, then installs a fresh lane.
+    expect(() => lane.reconnect(2)).toThrow(TypeError);
+    senderS.reset(2);
+    receiverS.reset(2);
     expect(gate.activate()).toBe(true);
-    expect(lane.pendingCount()).toBe(0);
-    expect(lane.linkGeneration()).toBe(2);
+    const laneNext = createTrunkCreditLane({
+      hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 2,
+      sSequencer: senderS, activationGate: gate,
+    });
+    expect(laneNext.pendingCount()).toBe(0);
+    expect(laneNext.linkGeneration()).toBe(2);
 
     const fresh = buildTrunkCatalogueSnapshot({ nodeId: 'node-A', snapId: 'snap-a2', rows: creditRows(200, 'a-'), catSeq: 1, s: 0 });
     if (!fresh.ok) throw new Error('expected build');
-    for (const record of fresh.records) lane.push('node-A', record);
-    // §7.5: the new generation restarts both per-direction `s` spaces — the
-    // link teardown does it, never the lane and never one channel's staging.
-    senderS.reset(2);
-    receiverS.reset(2);
+    for (const record of fresh.records) laneNext.push('node-A', record);
     const staging = createTrunkCatalogueStaging({ sSequencer: receiverS });
     let cumulativeBytes = 0;
     for (let i = 0; i < 8; i += 1) {
-      const pulled = lane.pull();
+      const pulled = laneNext.pull();
       if (!pulled) throw new Error('expected send');
       expect(pulled.catSeq).toBe(i + 1);
       expect(pulled.record.part).toBe(i);
       expect(staging.stage(pulled.record).ok).toBe(true);
       cumulativeBytes = pulled.cumulativeBytes;
     }
-    expect(lane.pull()).toBeNull();
-    expect(lane.applyCredit({ ...grantFor(lane, 8, cumulativeBytes), linkGeneration: 2 })).toBe('allow');
+    expect(laneNext.pull()).toBeNull();
+    expect(laneNext.applyCredit({ ...grantFor(laneNext, 8, cumulativeBytes), linkGeneration: 2 })).toBe('allow');
     for (let i = 0; i < 6; i += 1) {
-      const pulled = lane.pull();
+      const pulled = laneNext.pull();
       if (!pulled) throw new Error('expected send');
       expect(staging.stage(pulled.record).ok).toBe(true);
     }
