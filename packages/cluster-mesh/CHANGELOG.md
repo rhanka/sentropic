@@ -13,8 +13,16 @@
   refuses instead of opening. A write whose prospective container would cross
   a V1 ceiling is refused whole and the file is replaced by temp file plus
   atomic rename, so a refused write leaves the container byte-identical; the
-  complete state stays capped at 16 MiB of container bytes. No fsync is
-  issued and no durability is claimed: durable, witnessed commits are V1b.
+  complete state stays capped at 16 MiB of container bytes. Every write
+  accepts every byte and flushes the data before the rename publishes it, so
+  an incomplete container is never visible; durability of the directory entry
+  itself is left to the witnessed commit protocol (V1b). One handle owns a
+  container at a time: a second handle in the process, or another process
+  holding the sidecar lock, is refused with `CONTAINER_IN_USE`, and enrollment
+  publishes through an atomic no-replace link, so an occupied path is never
+  overwritten. Envelopes admit exactly one width, the container is measured
+  and read through a single opened descriptor that must be a regular file, and
+  temporary plaintext frames are cleared on every exit.
 
 ## 0.32.0
 
