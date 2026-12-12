@@ -644,3 +644,89 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(nextCatalogue.pull()?.s).toBe(2);
   });
 });
+
+// RM-C abc3 (F11/N2/I11): credit is accounted to the authoritative identity
+// — the catalogue record's nodeId, or the terminal binding's node — never
+// to the queued head's self-declared node, and a refusal spends neither the
+// credit ordinal nor the link sequence.
+describe('RM-C abc3 credit attribution', () => {
+  const deltaFor = (nodeId: string, sid: string) => ({
+    v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId, upserts: [], removes: [sid],
+  });
+  const activeNodeLink = (authorizedNodes: string[]) => {
+    const link = createTrunkTestLink({
+      attachment: { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-1' },
+      authorizedNodes,
+      role: 'node',
+    });
+    activateTrunkLink(link);
+    return link;
+  };
+
+  it('refuses catalogue credit under a queued node that disagrees with the record node', () => {
+    const link = activeNodeLink(['node-1', 'node-2']);
+    const lane = createTrunkCreditLaneRaw({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 1, attachmentKey: 'scope', link,
+    });
+    const before = link.snapshot().sequences['node-to-app'];
+    const admittedBefore = link.admittedOutbound().length;
+    lane.push('node-2', deltaFor('node-1', 'a-00'));
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'invalid_node_id' });
+    expect(lane.pendingCount()).toBe(0);
+    expect(link.snapshot().sequences['node-to-app']).toBe(before);
+    expect(link.admittedOutbound()).toHaveLength(admittedBefore);
+    // The previewed ordinal commits exactly once for the matching node.
+    lane.push('node-1', deltaFor('node-1', 'a-01'));
+    const pulled = lane.pull();
+    if (!pulled) throw new Error('expected send');
+    expect(pulled).toMatchObject({ catSeq: 1, s: before });
+    expect(pulled.record.nodeId).toBe('node-1');
+  });
+
+  it('accounts terminal credit to the binding node, not the queued node', () => {
+    const link = activeNodeLink(['node-1', 'node-2']);
+    const terminal = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const bound = link.bindTerminal(terminal, { attachment: link.attachment(), sid: 'sess-1', nodeId: 'node-2' });
+    if (!bound.ok) throw new Error(`expected allocation: ${bound.code}`);
+    expect(link.openTerminal(terminal, bound.handle, {
+      generation: 1, incarnation: 1, status: 'open', latestSeq: 0,
+      gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+    })).toMatchObject({ ok: true });
+    const lane = createTrunkCreditLaneRaw({
+      hopId: 'trunk-1', direction: 'node-to-app', ch: 2, attachmentKey: 'scope', link,
+    });
+    const termOut = {
+      v: 1, t: 'term.out', ch: 2, s: 0, sid: 'sess-1', incarnation: 1,
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'QQ==',
+    };
+    const before = link.snapshot().sequences['node-to-app'];
+    lane.push('node-1', termOut);
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'invalid_node_id' });
+    expect(link.snapshot().sequences['node-to-app']).toBe(before);
+    lane.push('node-2', termOut);
+    expect(lane.pull()).toMatchObject({ s: before, catSeq: 1, cumulativeBytes: 1 });
+  });
+
+  it('spends no credit or sequence on a standalone schema-invalid record', () => {
+    const lane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1 });
+    lane.push('node-1', { v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 10, toSeq: 10 });
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'invalid_record' });
+    lane.push('node-1', {
+      v: 1, t: 'term.out', ch: 2, s: 0, sid: 'sess-1', incarnation: 1,
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'QQ==',
+    });
+    expect(lane.pull()).toMatchObject({ s: 0, catSeq: 1, cumulativeBytes: 1 });
+  });
+
+  it('refuses standalone catalogue credit when the queued node disagrees with the record node', () => {
+    const lane = createTrunkCreditLane({ hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 1 });
+    lane.push('node-A', deltaFor('node-B', 'a-00'));
+    expect(lane.pull()).toBeNull();
+    expect(lane.pullRefusal()).toEqual({ code: 'invalid_node_id' });
+    lane.push('node-A', deltaFor('node-A', 'a-01'));
+    expect(lane.pull()).toMatchObject({ catSeq: 1, s: 0 });
+  });
+});
