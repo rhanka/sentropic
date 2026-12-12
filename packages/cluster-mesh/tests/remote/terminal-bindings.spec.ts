@@ -38,7 +38,7 @@ const openedPayload = {
 describe('RM-C terminal channel uniqueness (I12)', () => {
   it('refuses a second binding on one channel across independently obtained handles', () => {
     const link = openLink('node');
-    const first = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const first = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!first.ok) throw new Error(`expected a binding: ${first.code}`);
     // §4.1: the requester allocates and the binding stays PENDING until
     // term.opened confirms that same channel.
@@ -49,9 +49,9 @@ describe('RM-C terminal channel uniqueness (I12)', () => {
     expect(first.handle.isCurrent()).toBe(true);
 
     // A second session never lands on the channel another one holds.
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
-    const second = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1', ch: 3 });
+    const second = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1', ch: 3 });
     if (!second.ok) throw new Error(`expected a binding: ${second.code}`);
     expect(second.handle).not.toBe(first.handle);
 
@@ -64,7 +64,7 @@ describe('RM-C terminal channel uniqueness (I12)', () => {
 
     // Re-allocating the same session and channel continues that binding
     // instead of minting a second one.
-    const again = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 2 });
+    const again = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 2 });
     if (!again.ok) throw new Error(`expected the same binding: ${again.code}`);
     expect(again.handle).toBe(first.handle);
     expect(link.binding(2)?.sid).toBe('s-1');
@@ -73,38 +73,38 @@ describe('RM-C terminal channel uniqueness (I12)', () => {
 
   it('refuses a binding whose attachment, node, session, mode or channel does not match', () => {
     const link = openLink('node');
-    expect(link.bindTerminal({ attachment: FOREIGN, sid: 's-1', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: FOREIGN, sid: 's-1', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-cross-attachment' });
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-9' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-9' }))
       .toEqual({ ok: false, code: 'terminal-node-mismatch' });
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: '', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: '', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'terminal-channel-invalid' });
     // §7.1: channels 0 and 1 are fixed and pre-allocated; only ch >= 2 names
     // a terminal channel.
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 0 }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 0 }))
       .toEqual({ ok: false, code: 'terminal-channel-invalid' });
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 1 }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 1 }))
       .toEqual({ ok: false, code: 'terminal-channel-invalid' });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', mode: asMode('observe'),
     })).toEqual({ ok: false, code: 'terminal-channel-invalid' });
     // §7.5: the recovery pair is bounded — never negative, never a segment
     // prefix beyond one chunk.
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', mode: 'resume', afterSeq: -1,
     })).toEqual({ ok: false, code: 'terminal-channel-invalid' });
-    expect(link.bindTerminal({
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), {
       attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', mode: 'resume', receivedSegBytes: 20000,
     })).toEqual({ ok: false, code: 'terminal-channel-invalid' });
     expect(link.binding(2)).toBeNull();
 
     // One sid keeps one binding: another node or channel is a mismatch,
     // never a silent rebind.
-    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-2' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-2' }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 5 }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1', ch: 5 }))
       .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
     expect(link.binding(2)).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
     expect(link.binding(5)).toBeNull();
@@ -114,7 +114,7 @@ describe('RM-C terminal channel uniqueness (I12)', () => {
 describe('RM-C terminal confirmation (term.opened)', () => {
   it('confirms a pending allocation and never allocates a channel of its own', () => {
     const link = openLink('node');
-    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     expect(link.binding(2)?.state).toBe('PENDING');
