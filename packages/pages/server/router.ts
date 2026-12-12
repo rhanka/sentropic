@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
-import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import type { PageAccessChange } from '../core/src/ports/pages.ts';
 import { assetMime, bundleError, maxReleaseBytes } from '../core/src/ports/profile.ts';
 import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
@@ -11,8 +10,10 @@ import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reade
 import {
   LOGOUT_DONE_PATH, OAUTH_CALLBACK_PATH, type OidcSessionPort, type PageAccessPort,
   type PageMetadata, type PageStorePort, type PinnedReleaseReaderPort, type ReaderTicketIssuerPort,
-  type ReleaseFile, type ReleaseFileStream, type ReleaseReaderPort, type SiteActor, type ZipReaderPort,
+  type ReleaseFileStream, type ReleaseReaderPort, type SiteActor, type StagedReleaseFile,
 } from './ports.ts';
+import { createStagedPublication, StagingLimitError, type StagedPublication } from './adapters/staged-publication.ts';
+import type { StagingPort } from './adapters/staging.ts';
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { injectReaderAgent, injectReaderAgentStream } from './reader-agent.ts';
 import { webStreamFrom } from './stream-bridge.ts';
@@ -156,6 +157,11 @@ async function body(req: IncomingMessage, limit: number) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, length);
+}
+
+/** Streams a request body chunk by chunk; publication never reads it whole. */
+async function* requestBytes(req: IncomingMessage): AsyncIterable<Uint8Array> {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) yield chunk;
 }
 
 async function json(req: IncomingMessage, limit = jsonLimit): Promise<Record<string, unknown>> {
@@ -434,7 +440,9 @@ type ArtifactSite = {
 type SiteOptions = {
   shell: ReturnType<typeof createShell>;
   auth: OidcSessionPort;
-  zip: ZipReaderPort;
+  /** M4 wiring — staged-content service for every publication mechanism. */
+  staging?: StagingPort;
+  stagingKeyPrefix?: string;
   ready: () => Promise<unknown>;
   comments: PagesComments<SiteActor>;
   /** Structured log sink; reader-route refusals are logged here as one JSON line each. */
@@ -481,7 +489,13 @@ function hourlyBudget(attemptsPerHour: number) {
 }
 
 export function createSiteRouter(options: SiteOptions) {
-  const { shell, auth, zip, ready, comments, log } = options;
+  const { shell, auth, ready, comments, log } = options;
+  const stagedPublication: StagedPublication | undefined = options.staging === undefined ? undefined :
+    createStagedPublication({ staging: options.staging, keyPrefix: options.stagingKeyPrefix ?? 'pages-staging' });
+  const requireStagedPublication = (): StagedPublication => {
+    if (stagedPublication === undefined) throw new Error('Pages staging is not configured.');
+    return stagedPublication;
+  };
   const v1 = 'v1' in options ? options.v1 : undefined;
   const legacy = 'legacy' in options ? options.legacy : undefined;
   const mode = v1 ? 'v1' : 'legacy';
@@ -499,7 +513,8 @@ export function createSiteRouter(options: SiteOptions) {
   const readOnly = v1?.readOnly ?? legacy!.readOnly;
   const countLegacyUpload = hourlyBudget(legacy?.uploadAttemptsPerHour ?? 0);
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
-  const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null);
+  const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null,
+    stagedPublication === undefined ? undefined : { publication: stagedPublication });
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   async function loadPage(id: string) {
@@ -602,37 +617,46 @@ export function createSiteRouter(options: SiteOptions) {
     if ((!title && existingId === null) || title.length > 200) return errorResponse(400, 'invalid_title');
     const format = route.req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
     if (format !== 'text/html' && format !== 'application/zip') return errorResponse(415, 'unsupported_media_type');
-    const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes);
-    let files: ReleaseFile[];
+    // M4 wiring — stream into staging; the body is never read whole and the
+    // store receives verified staged references, not byte arrays.
+    const staged = requireStagedPublication();
+    const releaseId = randomUUID();
+    const id = existingId ?? randomUUID();
+    let files: StagedReleaseFile[];
     try {
       files = format === 'application/zip'
-        ? await zip.read(bytes)
-        : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
-    } catch {
+        ? await staged.stageZip({ bytes: requestBytes(route.req), attemptId: releaseId })
+        : await staged.stageHtml({ bytes: requestBytes(route.req), attemptId: releaseId });
+    } catch (failure) {
+      if (failure instanceof StagingLimitError) throw new RequestError(413, 'body_too_large');
       return errorResponse(400, 'invalid_bundle');
     }
     if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
+      await staged.discard(files.map((file) => file.staged));
       return errorResponse(400, 'invalid_bundle');
     }
     const release = {
-      releaseId: randomUUID(),
+      releaseId,
       files: files.map(({ path, size, mime }) => ({ path, size, mime })),
     };
-    const published = (id: string) => Response.json({ artifactId: id, url: `${route.origin}/p/${id}` }, { status: 201 });
-    // TEMPORARY (owner 30/11): interim page versioning, to be removed when Pages migrates to the cluster-mesh artifacts brick — see sentropic .tmp/cm-capitalize/OWNER-VERBATIM.md
-    if (existingId !== null) {
-      return writePage(store, existingId, async (id) => {
-        const page = await requirePageOwner(id, actor);
-        await pages.publishPage({ ...page, ...release, title: title || page.title }, files);
-        return published(id);
-      });
+    const published = (pageId: string) => Response.json({ artifactId: pageId, url: `${route.origin}/p/${pageId}` }, { status: 201 });
+    try {
+      // TEMPORARY (owner 30/11): interim page versioning, to be removed when Pages migrates to the cluster-mesh artifacts brick — see sentropic .tmp/cm-capitalize/OWNER-VERBATIM.md
+      if (existingId !== null) {
+        return await writePage(store, existingId, async (pageId) => {
+          const page = await requirePageOwner(pageId, actor);
+          await pages.publishPage({ ...page, ...release, title: title || page.title }, files);
+          return published(pageId);
+        });
+      }
+      await pages.publishPage({
+        ...release, id, title, createdAt: new Date().toISOString(),
+        ownerIss: actor.iss, ownerSub: actor.sub, ownerEmail: actor.email, ownerName: actor.name,
+      }, files);
+      return published(id);
+    } finally {
+      await staged.discard(files.map((file) => file.staged));
     }
-    const id = randomUUID();
-    await pages.publishPage({
-      ...release, id, title, createdAt: new Date().toISOString(),
-      ownerIss: actor.iss, ownerSub: actor.sub, ownerEmail: actor.email, ownerName: actor.name,
-    }, files);
-    return published(id);
   }
 
   async function upload(route: Route, host: ArtifactSite) {
@@ -652,35 +676,45 @@ export function createSiteRouter(options: SiteOptions) {
     const key = route.req.headers['idempotency-key'] ?? randomUUID();
     if (typeof key !== 'string' || !pageIdPattern.test(key)) return errorResponse(400, 'invalid_request');
     await host.countUpload(actor);
-    const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes);
-    let files: ReleaseFile[];
+    checkLength(route.req, ZIP_LIMITS.maxRequestBytes);
+    // M4 wiring — same staged stream as the legacy route, with the v1 MIME
+    // byte validation applied incrementally while staging (it ran on whole
+    // buffers here before, under the same invalid_bundle contract).
+    const staged = requireStagedPublication();
+    const attemptId = randomUUID();
+    let files: StagedReleaseFile[];
     try {
       files = format === 'application/zip'
-        ? await zip.read(bytes)
-        : [{ path: 'index.html', mime: 'text/html', size: bytes.length, bytes }];
+        ? await staged.stageZip({ bytes: requestBytes(route.req), attemptId, validateMime: true })
+        : await staged.stageHtml({ bytes: requestBytes(route.req), attemptId, validateMime: true });
       if (bundleError(files, true) || files.some(({ path }) => !releaseMime(path.split('/')))) {
+        await staged.discard(files.map((file) => file.staged));
         return errorResponse(400, 'invalid_bundle');
       }
-      for (const file of files) validateFileBytes(file.mime, file.bytes);
-    } catch {
+    } catch (failure) {
+      if (failure instanceof StagingLimitError) throw new RequestError(413, 'body_too_large');
       return errorResponse(400, 'invalid_bundle');
     }
-    let artifactId = existingId;
-    if (artifactId === null) {
-      const ensured = await host.artifacts.invoke('artifacts_ensure', { bindingName: key, idempotencyKey: key, title }, actor);
-      if (!ensured.ok) {
-        const result = projectArtifactHttpOutcome(ensured, true);
+    try {
+      let artifactId = existingId;
+      if (artifactId === null) {
+        const ensured = await host.artifacts.invoke('artifacts_ensure', { bindingName: key, idempotencyKey: key, title }, actor);
+        if (!ensured.ok) {
+          const result = projectArtifactHttpOutcome(ensured, true);
+          return Response.json(result.body, { status: result.status });
+        }
+        artifactId = (ensured.result.body as { artifactId: string }).artifactId;
+      }
+      const published = await host.publishUploadedFiles(artifactId, key, files, actor, existingId ? head : null,
+        existingId && title ? title : undefined);
+      if (!published.ok) {
+        const result = projectArtifactHttpOutcome(published, true);
         return Response.json(result.body, { status: result.status });
       }
-      artifactId = (ensured.result.body as { artifactId: string }).artifactId;
+      return Response.json({ artifactId, url: route.origin + '/p/' + artifactId }, { status: 201 });
+    } finally {
+      await staged.discard(files.map((file) => file.staged));
     }
-    const published = await host.publishUploadedFiles(artifactId, key, files, actor, existingId ? head : null,
-      existingId && title ? title : undefined);
-    if (!published.ok) {
-      const result = projectArtifactHttpOutcome(published, true);
-      return Response.json(result.body, { status: result.status });
-    }
-    return Response.json({ artifactId, url: route.origin + '/p/' + artifactId }, { status: 201 });
   }
 
   async function readerGate(route: Route, actor: SiteActor, { hasConsent }: LegacySite, note: ReaderNote) {
@@ -914,7 +948,8 @@ export function createSiteRouter(options: SiteOptions) {
     }
     if (artifactsRoute) {
       const canPublish = path === pagesMcpPath || /^\/api\/artifacts_publish(?:_bundle(?:_v2)?)?$/.test(path);
-      const result = await artifactsRoute(webRequest(route), () => json(route.req, canPublish ? publicationJsonLimit : jsonLimit));
+      const result = await artifactsRoute(webRequest(route), () => json(route.req, canPublish ? publicationJsonLimit : jsonLimit),
+        () => requestBytes(route.req));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();
