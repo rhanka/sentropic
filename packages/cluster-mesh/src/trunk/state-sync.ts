@@ -180,6 +180,8 @@ export interface TrunkAuthorityStaging {
    * resets staging or commits any lifecycle transition (review F6/F7).
    */
   peekBegin(record: unknown): TrunkAuthorityStageResult;
+  /** True while an incomplete image is staged inside this staging. */
+  hasPending(): boolean;
   appliedRevision(): number | null;
   activeGeneration(): number | null;
   activeImage(): TrunkAppliedAuthority | null;
@@ -360,6 +362,9 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
       if (type === 'state.part') return stagePart(record as Record<string, unknown>);
       if (type === 'state.end') return stageEnd(record as Record<string, unknown>);
       return invalid();
+    },
+    hasPending(): boolean {
+      return pending !== null;
     },
     appliedRevision(): number | null {
       return revisionFloor;
