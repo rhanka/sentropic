@@ -9,7 +9,8 @@ import {
 } from './link-testkit.js';
 import {
   assertTraceInvariants, appHandshakeSteps, createTraceModel, expectTraceInbound,
-  expectTraceOutbound, installTraceCredit, nodeHandshakeSteps, type TraceAllocation, type TraceCredit, type TraceModel,
+  expectTraceOutbound, installTraceCredit, nodeHandshakeSteps, termInSyncRecord,
+  termOpenRecord, termOpenedRecord, type TraceAllocation, type TraceCredit, type TraceModel,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -88,15 +89,20 @@ describe('RM-C Lot F both hops through the receiving owner (§7.1, §7.5)', () =
     // observes each record once and refuses it without terminating (§3.1).
     let translated: readonly Record<string, unknown>[] = [];
     appStep(() => {
-      const result = app.link.translateResume(terminalCapFor(app.link), {
-        sid: 'sess-2', nodeId: NODE, ch: 2, mode: 'observe', afterSeq: 0,
+      const input = {
+        sid: 'sess-2', nodeId: NODE, ch: 2, mode: 'observe' as const, afterSeq: 0,
         receivedSegBytes: 0, cols: 80, rows: 24, epoch: 1, lastAckedInSeq: 0,
         generation: 1, incarnation: 1,
-      });
+      };
+      const result = app.link.translateResume(terminalCapFor(app.link), input);
       if (!result.ok) throw new Error(`expected translation: ${result.code}`);
       translated = result.records;
-      expect(translated.map((record) => record.s)).toEqual([app.emitted, app.emitted + 1]);
-      app.emitted += translated.length;
+      const expected = [
+        termOpenRecord(2, app.emitted, input.sid, input),
+        termInSyncRecord(2, app.emitted + 1, input),
+      ];
+      expect(translated).toEqual(expected);
+      app.emitted += expected.length;
       app.allocations.set(2, {
         ch: 2, sid: 'sess-2', nodeId: NODE, state: 'PENDING', handle: result.handle,
       });
@@ -121,14 +127,15 @@ describe('RM-C Lot F both hops through the receiving owner (§7.1, §7.5)', () =
     });
     let openedRecord: Record<string, unknown> = {};
     nodeStep(() => {
+      const payload = {
+        generation: 1, incarnation: 1, status: 'open', latestSeq: 0, gap: false,
+        modePrefix: '', controllerEpoch: 0, holderKind: 'none' as const, size: { cols: 80, rows: 24 },
+      };
       const opened = node.link.openTerminal(terminalCapFor(node.link),
-        (node.allocations.get(3) as TraceAllocation).handle, {
-          generation: 1, incarnation: 1, status: 'open', latestSeq: 0, gap: false,
-          modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
-        });
+        (node.allocations.get(3) as TraceAllocation).handle, payload);
       if (!opened.ok) throw new Error(`expected term.opened: ${opened.code}`);
       openedRecord = opened.record;
-      expect(opened.record.s).toBe(node.emitted);
+      expect(opened.record).toEqual(termOpenedRecord(3, node.emitted, 'sess-3', payload));
       node.emitted += 1;
       (node.allocations.get(3) as { state: string }).state = 'OPEN';
     });

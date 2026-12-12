@@ -10,7 +10,8 @@ import {
 } from './link-testkit.js';
 import {
   TRACE_CHANNELS, assertTraceInvariants, createTraceModel, expectTraceInbound,
-  mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal, reconnectTraceGeneration, settleTraceHead,
+  mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal,
+  reconnectTraceGeneration, settleTraceHead, termInSyncRecord, termOpenRecord,
   terminateTraceEvent, terminateTraceModel, type TraceAllocation, type TraceModel, type TraceSlice,
 } from './link-trace-model.js';
 
@@ -59,15 +60,14 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       const ch = TRACE_CHANNELS.find((candidate) => !model.allocations.has(candidate)) as number;
       resumeCount += 1;
       const epoch = resumeCount % 2 === 1 ? 1 : null;
-      const translated = link.translateResume(terminalCapFor(link), resumeInput(ch, epoch));
+      const input = resumeInput(ch, epoch);
+      const translated = link.translateResume(terminalCapFor(link), input);
       if (!translated.ok) throw new Error(`expected resume translation: ${translated.code}`);
-      expect(translated.records.map((record) => record.t)).toEqual(
-        epoch === null ? ['term.open'] : ['term.open', 'term.in.sync'],
-      );
-      expect(translated.records.map((record) => record.s)).toEqual(
-        epoch === null ? [model.emitted] : [model.emitted, model.emitted + 1],
-      );
-      model.emitted += translated.records.length;
+      // §7.2: the app translates the browser resume into the prescribed pair.
+      const expected = [termOpenRecord(ch, model.emitted, input.sid, input)];
+      if (epoch !== null) expected.push(termInSyncRecord(ch, model.emitted + 1, input));
+      expect(translated.records).toEqual(expected);
+      model.emitted += expected.length;
       model.allocations.set(ch, {
         ch, sid: `sess-${ch}`, nodeId: NODE, state: 'PENDING', handle: translated.handle,
       });
@@ -80,7 +80,10 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
         mode: 'observe', afterSeq: 40, receivedSegBytes: 12, cols: 120, rows: 40,
       });
       if (!reopened.ok) throw new Error(`expected reopen: ${reopened.code}`);
-      expect(reopened.record).toMatchObject({ t: 'term.open', ch: allocation.ch, s: model.emitted });
+      const expected = termOpenRecord(allocation.ch, model.emitted, allocation.sid, {
+        mode: 'observe', afterSeq: 40, receivedSegBytes: 12, cols: 120, rows: 40,
+      });
+      expect(reopened.record).toEqual(expected);
       model.emitted += 1;
       model.coverage.add('reopen');
     };

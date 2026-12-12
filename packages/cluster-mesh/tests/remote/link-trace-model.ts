@@ -511,6 +511,36 @@ export const expectTraceOutboundRefusal = (
   expect(model.link.dispatchOutbound(capability, candidate)).toEqual({ ok: false, code });
 };
 
+type TermOpenInput = Parameters<TrunkLinkOwner['reopenTerminal']>[2];
+type TermResumeInput = Parameters<TrunkLinkOwner['translateResume']>[1];
+
+/** §7.2/§7.5: the exact `term.open` an app translation or reopen must emit. */
+export const termOpenRecord = (
+  ch: number,
+  s: number,
+  sid: string,
+  input: TermOpenInput,
+): Record<string, unknown> => ({
+  v: 1, t: 'term.open', ch, s, sid,
+  mode: input.mode, afterSeq: input.afterSeq, receivedSegBytes: input.receivedSegBytes,
+  cols: input.cols, rows: input.rows,
+});
+
+/** §7.2: the recovery record the app pairs with `term.open` when it has an epoch. */
+export const termInSyncRecord = (ch: number, s: number, input: TermResumeInput): Record<string, unknown> => ({
+  v: 1, t: 'term.in.sync', ch, s, sid: input.sid, generation: input.generation,
+  incarnation: input.incarnation, epoch: input.epoch, lastAckedInSeq: input.lastAckedInSeq,
+});
+
+/** §7.2: the node's confirmation of a pending allocation, payload for payload. */
+export const termOpenedRecord = (
+  ch: number,
+  s: number,
+  sid: string,
+  payload: Parameters<TrunkLinkOwner['openTerminal']>[2],
+): Record<string, unknown> => ({ v: 1, t: 'term.opened', ch, s, sid, ...payload });
+
+
 /** Settle the queue head: the model's own settled count advances by one. */
 export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
   const head = model.link.admittedOutbound()[0] as Record<string, unknown>;
