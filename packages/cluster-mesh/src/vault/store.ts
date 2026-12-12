@@ -42,6 +42,27 @@ export type VaultUnlockResult =
     readonly reason: string;
   };
 
+export type VaultStoreRefusalCode =
+  | 'STORE_LOCKED' | 'STORE_CLOSED' | 'STORE_UNAVAILABLE' | 'RECORD_INVALID' | 'VERSION_IMMUTABLE'
+  | 'NOT_FOUND' | 'DECRYPT_FAILED' | 'PADDING_INVALID'
+  | 'SECRET_VALUE_TOO_LARGE' | 'WALLET_LIMIT_EXCEEDED' | 'VERSION_LIMIT_EXCEEDED' | 'SNAPSHOT_TOO_LARGE'
+  | 'MUTATION_INVALID';
+
+export interface VaultSecretVersionRecord {
+  readonly walletId: string;
+  readonly secretId: string;
+  readonly version: number;
+  readonly value: Uint8Array;
+}
+
+export type VaultWriteResult =
+  | { readonly ok: true; readonly metadata: VaultStoreMetadata }
+  | { readonly ok: false; readonly code: VaultStoreRefusalCode; readonly reason: string };
+
+export type VaultUnsealResult =
+  | { readonly ok: true; readonly value: Uint8Array; readonly bucketBytes: number }
+  | { readonly ok: false; readonly code: VaultStoreRefusalCode; readonly reason: string };
+
 export type VaultStoreOpenResult =
   | {
     readonly ok: true;
