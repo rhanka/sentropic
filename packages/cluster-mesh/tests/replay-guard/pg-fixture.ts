@@ -1,8 +1,6 @@
-// Shared real-PostgreSQL fixture for the replay-guard lots. One schema
-// and pool per test file (worker), ledger truncated at each environment
-// creation — sequential workers keep tests isolated without paying
-// CREATE/DROP SCHEMA and full DDL apply per test. Replicas are
-// independent pools over the same schema, like separate pods.
+// Each test environment owns its schema and pool, so late queries or cleanup
+// from a timed-out test cannot touch another test's ledger or clock.
+// Replicas use independent pools over their environment's schema.
 // Without CM_PG_URL the PG specs fail loudly in setup instead of skipping.
 
 import { createRequire } from 'node:module';
@@ -10,24 +8,20 @@ import { randomBytes } from 'node:crypto';
 import { afterAll } from 'vitest';
 import {
   createPostgresReplayGuard,
+  type PgReplayClient,
   type ReplayGuard,
   type VerifiedReplayProof,
 } from '../../src/replay-guard/index.js';
 import type { ReplayGuardClockReading } from '../../src/replay-guard/postgres.js';
 import { createPostgresReplayGuardForTest } from '../../src/replay-guard/postgres-test.js';
+import { REPLAY_LEDGER_DDL } from '../../src/replay-guard/schema.js';
 
 export interface ReplayPgPool {
   query(
     text: string,
     values?: readonly unknown[],
   ): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null; command?: string }>;
-  connect(): Promise<{
-    query(
-      text: string,
-      values?: readonly unknown[],
-    ): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null; command?: string }>;
-    release(error?: unknown): void;
-  }>;
+  connect(): Promise<PgReplayClient>;
   end(): Promise<void>;
 }
 
@@ -58,71 +52,42 @@ export interface ReplayTestEnv {
   teardown(): Promise<void>;
 }
 
-interface SharedSchema {
-  readonly pool: ReplayPgPool;
-  readonly schema: string;
-}
-
-let shared: Promise<SharedSchema> | undefined;
-let fixtureCleaned = false;
-
-const cleanupReplayFixture = async (): Promise<void> => {
-  if (fixtureCleaned || !shared) return;
-  fixtureCleaned = true;
-  let pool: ReplayPgPool;
-  let schema: string;
-  try {
-    const resolved = await shared;
-    pool = resolved.pool;
-    schema = resolved.schema;
-  } catch {
-    // Schema creation failed: there is nothing to drop and no pool to close.
-    return;
-  }
-  try {
-    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-  } catch {
-    // Best-effort schema cleanup; a failed drop must not mask test results.
-  }
-  // Always close the pool, even when the drop failed, or the worker hangs.
-  await pool.end().catch(() => undefined);
-};
-
-afterAll(cleanupReplayFixture);
-
-const ensureShared = (): Promise<SharedSchema> => {
-  shared ??= (async () => {
-    const pool = newPgPool();
-    const schema = `rg_${randomBytes(6).toString('hex')}`;
-    await pool.query(`CREATE SCHEMA "${schema}"`);
-    await createPostgresReplayGuard({ pool, schema }).applySchema();
-    return { pool, schema };
-  })();
-  return shared;
-};
+const openEnvironments = new Set<() => Promise<void>>();
+afterAll(async () => {
+  await Promise.allSettled([...openEnvironments].map((teardown) => teardown()));
+});
 
 export const makeReplayEnv = async (
   options: { readonly dbNowMs?: number } = {},
 ): Promise<ReplayTestEnv> => {
-  const { pool, schema } = await ensureShared();
   const controlled = options.dbNowMs !== undefined;
   let now = options.dbNowMs ?? Date.now();
-  let monotonic = 0;
-  // The seam advances the monotonic counter in lockstep with the clock, so a
-  // deliberate clock move is not a discontinuity; only `setClockOnly` is.
-  const testClock = (): ReplayGuardClockReading => ({ nowMs: now, monotonicMs: monotonic });
-  const resetTables = async (): Promise<void> => {
-    await pool.query(`DELETE FROM "${schema}".cm_replay_ledger`);
-    await pool.query(`DELETE FROM "${schema}".cm_replay_policy`);
-    // Upsert, never DELETE+INSERT: a test that timed out keeps running its
-    // teardown, and a racing insert would fail on the singleton primary key.
+  let referenceNowMs = now;
+  const testClock = (): ReplayGuardClockReading => ({ nowMs: now, referenceNowMs });
+  const schema = `rg_${randomBytes(6).toString('hex')}`;
+  const pool = newPgPool();
+  try {
+    const seed = controlled ? `'${new Date(now).toISOString()}'` : "date_trunc('milliseconds', clock_timestamp())";
+    // One transaction keeps schema and clock provisioning atomic in the fixture.
     await pool.query(
-      `INSERT INTO "${schema}".cm_replay_clock_state (id, high_water_at) VALUES (1, $1)
-       ON CONFLICT (id) DO UPDATE SET high_water_at = EXCLUDED.high_water_at`,
-      [new Date(now).toISOString()],
+      `CREATE SCHEMA "${schema}"; SET LOCAL search_path = "${schema}";
+       ${REPLAY_LEDGER_DDL}
+       INSERT INTO cm_replay_clock_state (id, high_water_at) VALUES (1, ${seed});`,
     );
-  };
-  await resetTables();
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+  let cleanup: Promise<void> | undefined;
+  const teardown = (): Promise<void> => cleanup ??= (async () => {
+    try {
+      await pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    } finally {
+      openEnvironments.delete(teardown);
+      await pool.end();
+    }
+  })();
+  openEnvironments.add(teardown);
   const guard = controlled
     ? createPostgresReplayGuardForTest({ pool, schema, testClock })
     : createPostgresReplayGuard({ pool, schema });
@@ -132,10 +97,10 @@ export const makeReplayEnv = async (
     guard,
     dbNowMs: () => (controlled ? now : Date.now()),
     setDbNow: (ms) => {
-      monotonic += ms - now;
+      referenceNowMs = ms;
       now = ms;
     },
-    /** Move the clock without advancing the monotonic counter: a discontinuity. */
+    /** Move the database clock without advancing the independent reference. */
     setClockOnly: (ms) => {
       now = ms;
     },
@@ -155,9 +120,7 @@ export const makeReplayEnv = async (
         : createPostgresReplayGuard({ pool: replicaPool, schema });
       return { pool: replicaPool, guard: replicaGuard, close: () => replicaPool.end() };
     },
-    teardown: async () => {
-      await resetTables();
-    },
+    teardown,
   };
   return env;
 };
