@@ -23,6 +23,7 @@ import {
   type TrunkAuthorityStaging,
 } from './state-sync.js';
 import {
+  buildTrunkTermInSync,
   buildTrunkTermOpen,
   buildTrunkTermOpened,
   createTrunkTerminalTable,
@@ -179,6 +180,33 @@ export type TrunkLinkTerminalDispatch =
   | { ok: true; record: Record<string, unknown>; channel: TrunkTerminalChannel }
   | { ok: false; code: string };
 
+/** §7.2: a browser `resume` plus the app-side trunk mapping it resolves to. */
+export interface TrunkLinkTerminalResume {
+  readonly sid: string;
+  /** §7.2: required on browser→app; resolved inside the authenticated attachment. */
+  readonly nodeId: string;
+  readonly ch?: number;
+  readonly mode: 'observe' | 'control';
+  readonly afterSeq: number | null;
+  readonly receivedSegBytes: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly epoch: number | null;
+  readonly lastAckedInSeq: number;
+  /** §7.5: the host generation and incarnation the browser resumed from. */
+  readonly generation: number;
+  readonly incarnation: number;
+}
+
+export type TrunkLinkTerminalTranslation =
+  | {
+    ok: true;
+    handle: TrunkTerminalHandle;
+    channel: TrunkTerminalChannel;
+    records: readonly Record<string, unknown>[];
+  }
+  | { ok: false; code: string };
+
 /** §3.1: the single inbound verdict. Observation is reported, never inferred. */
 export interface TrunkInboundAcceptance {
   readonly ok: true;
@@ -240,6 +268,15 @@ export interface TrunkLinkOwner {
     handle: TrunkTerminalHandle,
     input: TrunkLinkTerminalReopen,
   ): TrunkLinkTerminalDispatch;
+  /**
+   * §7.2/§7.5: translate a browser `resume` into the prescribed trunk records —
+   * `term.open` always, `term.in.sync` when the resume carries an epoch — on a
+   * fresh connection-local binding. Never emits `resume` on the trunk.
+   */
+  translateResume(
+    capability: TrunkLinkCapability,
+    input: TrunkLinkTerminalResume,
+  ): TrunkLinkTerminalTranslation;
   /** The single activation predicate every operational entry consults (§2.1). */
   assertActive(): TrunkOpenVerdict;
   /** §3.1: the one inbound entry of this connection. */
@@ -848,6 +885,81 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       );
       if (!built.ok) return built;
       return { ok: true, record: { ...built.record, s: capability.next() }, channel: bound.channel };
+    },
+    translateResume(capability, input) {
+      // §7.2: `resume` is browser→app, so only the app translates it, app→node.
+      if (role !== 'app' || capability?.direction !== directions.outbound) {
+        return { ok: false, code: 'terminal-unauthorized' };
+      }
+      if (!capabilityCurrent(capability) || terminated !== null || !assertOpen().ok) {
+        return { ok: false, code: 'sync-state-invalid' };
+      }
+      if (!isIdentifier(input?.sid) || !isIdentifier(input.nodeId)) {
+        return { ok: false, code: 'terminal-channel-invalid' };
+      }
+      if (!authorized.has(input.nodeId)) return { ok: false, code: 'terminal-node-mismatch' };
+      const ch = input.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
+      if (!isTrunkTerminalChannelNumber(ch)) return { ok: false, code: 'terminal-channel-invalid' };
+      // §7.2: `lastAckedInSeq` is 0 whenever `epoch` is null.
+      if (input.epoch === null && input.lastAckedInSeq !== 0) {
+        return { ok: false, code: 'trunk_schema_bad_field' };
+      }
+      const existing = table.bindingForSid(input.sid);
+      if (existing !== null && (existing.nodeId !== input.nodeId || existing.ch !== ch)) {
+        return { ok: false, code: 'terminal-channel-mismatch' };
+      }
+      // §3.3: both prospective records are validated before any `s` is consumed.
+      const prospective = capability.peek();
+      const open = buildTrunkTermOpen(
+        {
+          sid: input.sid,
+          mode: input.mode,
+          afterSeq: input.afterSeq,
+          receivedSegBytes: input.receivedSegBytes,
+          cols: input.cols,
+          rows: input.rows,
+        },
+        prospective,
+        { assertOpen },
+        ch,
+      );
+      if (!open.ok) return open;
+      const sync = input.epoch === null
+        ? null
+        : buildTrunkTermInSync(
+          {
+            sid: input.sid,
+            generation: input.generation,
+            incarnation: input.incarnation,
+            epoch: input.epoch,
+            lastAckedInSeq: input.lastAckedInSeq,
+          },
+          prospective + 1,
+          { assertOpen },
+          ch,
+        );
+      if (sync !== null && !sync.ok) return sync;
+      // §4.1: the resume creates a new connection-local binding from the
+      // authorized recovery pair — it never resurrects the previous one.
+      const allocated = table.allocate({
+        sid: input.sid,
+        nodeId: input.nodeId,
+        ch,
+        mode: 'resume',
+        afterSeq: input.afterSeq ?? 0,
+        receivedSegBytes: input.receivedSegBytes,
+      });
+      if (!allocated.ok) return { ok: false, code: 'terminal-channel-mismatch' };
+      const records: Record<string, unknown>[] = [
+        Object.freeze({ ...open.record, s: capability.next() }),
+      ];
+      if (sync !== null) records.push(Object.freeze({ ...sync.record, s: capability.next() }));
+      return {
+        ok: true,
+        handle: handleFor(allocated.binding),
+        channel: allocated.binding,
+        records: Object.freeze(records),
+      };
     },
     assertActive,
     dispatchInbound,
