@@ -10,7 +10,7 @@ import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveM
 import { archiveRowSnapshot, assertPreparedWrites, effectiveEntry, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from './archive-writes.js';
 import { bindingOf, canonicalLedgerLocation, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
-import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
+import { legacyArchiveId, openSessionArchiveLedger, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
 
@@ -141,6 +141,8 @@ export const planLegacyRegistration = async (input: SessionArchiveRegistrationIn
 interface PreparedRegistration {
   readonly batch: ArchiveBatch;
   readonly retained: LedgerHandles | null;
+  /** The one verified write connection preparation read through (N10-2). */
+  readonly ledger: SessionArchiveLedger;
 }
 
 /**
@@ -181,13 +183,19 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
     throw error;
   }
   const digest = manifestDigestOf(manifest);
-  // Preparation is genuinely read-only: it hashes the retained files and reads
-  // the ledger, so a refused or abandoned preparation leaves no state directory,
-  // key or database behind (R3-3). The objects it verified stay held until
-  // persistence, so identity is never re-derived from a pathname (R4-4).
+  // Every ledger read that feeds a registration decision goes through the
+  // one write connection opened here, whose identity the header write check
+  // confirms at open — never through a separate read-only connection
+  // (N10-2). The same connection is handed to persistence, which re-confirms
+  // it inside the write transaction and re-reads every row there. The
+  // objects verified stay held until persistence, so identity is never
+  // re-derived from a pathname (R4-4).
   let ledger: SessionArchiveLedger;
   try {
-    ledger = openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding, retained ?? undefined);
+    ledger = openSessionArchiveLedger(ledgerBinding.stateDir, {
+      expectedBinding: ledgerBinding,
+      handles: retained ?? undefined,
+    });
   } catch (error) {
     releaseLedgerHandles(retained);
     throw error;
@@ -249,24 +257,23 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
     assertPreparedWrites(preparedWrites, authority);
     const batch = Object.freeze({ stateDir: ledgerBinding.stateDir, manifest, writes: preparedWrites });
     ISSUED_BATCHES.set(batch, authority);
-    return { batch, retained };
+    return { batch, retained, ledger };
   } catch (error) {
+    try { ledger.close(); } catch { /* report the preparation failure */ }
     releaseLedgerHandles(retained);
     throw error;
-  } finally {
-    ledger.close();
   }
 };
 
-/** Persist a prepared registration in one write transaction. */
+/**
+ * Persist a prepared registration in one write transaction, through the
+ * same verified write connection preparation read through (N10-2): no
+ * second connection is opened, and the transaction re-confirms the
+ * connection and re-reads every row it writes from.
+ */
 const commitPreparedRegistration = (prepared: PreparedRegistration, now: string): RegisterReport => {
-  const { ledger: binding } = assertArchivePreparation(prepared.batch);
-  const ledger: SessionArchiveLedger = openSessionArchiveLedger(binding.stateDir, {
-    expectedBinding: binding,
-    // The verified objects are re-checked through the descriptors preparation
-    // held, not through the pathname that may now name something else (R4-4).
-    handles: prepared.retained ?? undefined,
-  });
+  assertArchivePreparation(prepared.batch);
+  const ledger: SessionArchiveLedger = prepared.ledger;
   try {
     ledger.applyArchives(prepared.batch, now);
     // Reports are read back from the ledger: status and deletion eligibility
