@@ -106,6 +106,11 @@ const ledgerProbe = (stateDir: string): LedgerProbeRow[] => {
       FROM archives a LEFT JOIN holds h ON h.archive_id = a.archive_id ORDER BY a.object_key, a.status`).all() as unknown as LedgerProbeRow[];
   } finally { db.close(); }
 };
+/** One page-1 header field, read through a read-only connection. */
+const headerField = (stateDir: string, field: 'application_id' | 'user_version'): () => number => () => {
+  const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+  try { return Number((db.prepare(`PRAGMA ${field}`).get() as Record<string, number>)[field]); } finally { db.close(); }
+};
 const ledgerExec = (stateDir: string, sql: string, ...params: Array<string | number | null>): void => {
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
   try { db.prepare(sql).run(...params); } finally { db.close(); }
@@ -478,15 +483,34 @@ describe('ledger privacy and schema (MAJOR 9)', () => {
     expect(statSync(join(stateDir, 'ledger.key')).mode & 0o777).toBe(0o600);
   });
 
-  it('stamps the schema version and refuses an unknown one', async () => {
+  it('writes the ledger format magic at creation and keeps it on every open (item 1)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const applicationId = headerField(stateDir, 'application_id');
+    // The module owns page 1: the magic is the ledger format, written once at
+    // creation and confirmed on every open, never a per-writer marker.
+    expect(applicationId()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir });
+    expect(applicationId()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
+  });
+
+  it('refuses a foreign application id and never rewrites it (item 1)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const rows = ledgerProbe(stateDir);
+    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+      .rejects.toThrow(/not a session archive ledger|format/iu);
+    // A ledger this module did not format is refused, never adopted or repaired.
+    expect(headerField(stateDir, 'application_id')()).toBe(9001);
+    expect(ledgerProbe(stateDir)).toEqual(rows);
+  });
+
+  it('refuses a database that carries tables but no ledger format magic (item 1)', async () => {
+    const stateDir = await freshStateDir();
     const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
-    try {
-      expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
-      db.exec('PRAGMA user_version = 99');
-    } finally { db.close(); }
-    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/schema version/u);
+    try { db.exec('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY)'); } finally { db.close(); }
+    expect(() => openSessionArchiveLedger(stateDir)).toThrow(/format magic/iu);
   });
 });
 
@@ -920,7 +944,6 @@ describe('concurrent registration (N1)', () => {
   it('serializes overlapping header confirmations so no writer leaks its marker (N10-1)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
-    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
     const batchOf = (manifest: LegacyAdoptionManifest): ArchiveBatch => {
       const ledger = openSessionArchiveLedger(stateDir);
       try {
@@ -934,8 +957,8 @@ describe('concurrent registration (N1)', () => {
     const ledgerA = openSessionArchiveLedger(stateDir);
     const ledgerB = openSessionArchiveLedger(stateDir);
     // Writer B starts while A is inside its header confirmation and pauses
-    // after writing its marker, before restoring: the interleaving a
-    // ledger-level lock held for the whole confirmation must serialize.
+    // after committing its confirmation value: the interleaving a ledger-level
+    // lock held for the whole confirmation must serialize.
     let writerBError: unknown;
     let triggered = false;
     let aDb: DatabaseSync | undefined;
@@ -965,10 +988,9 @@ describe('concurrent registration (N1)', () => {
       ledgerA.close();
     }
     expect(String(writerBError)).toMatch(/busy/iu);
-    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
-    try {
-      expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
-    } finally { probe.close(); }
+    // The ledger format magic is the module's, not any writer's: no writer
+    // leaves a value of its own in page 1.
+    expect(headerField(stateDir, 'application_id')()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
     expect(ledgerProbe(stateDir).map((row) => row.object_key).sort()).toEqual([PREFIX + KEYS[0]!, PREFIX + KEYS[1]!].sort());
     expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
   });
@@ -976,7 +998,6 @@ describe('concurrent registration (N1)', () => {
   it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
-    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
     const originalPrepare = DatabaseSync.prototype.prepare;
     vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
       const statement = originalPrepare.call(this, sql);
@@ -987,10 +1008,8 @@ describe('concurrent registration (N1)', () => {
       return statement;
     });
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/busy/iu);
-    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
-    try {
-      expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
-    } finally { probe.close(); }
+    // A busy checkpoint never touches page 1, so the format magic survives.
+    expect(headerField(stateDir, 'application_id')()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
   });
 
   it.each([
@@ -1011,28 +1030,29 @@ describe('concurrent registration (N1)', () => {
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/busy/iu);
   });
 
-  it('restores the original application_id after a crash between marker write and restore (N10-1 item 4)', async () => {
+  it('keeps the last confirmation nonce and restores nothing (item 1)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
-    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
-    // Simulate process death right after the marker commit: the restore
-    // never runs, so the marker stays in the header.
-    let markerWritten = false;
+    const nonce = headerField(stateDir, 'user_version');
+    const before = nonce();
+    expect(before).not.toBe(0);
+    // The module owns user_version: the confirmation value is a nonce that is
+    // never restored, so a crash right after its commit leaves only that nonce
+    // and nothing to recover.
     const originalExec = DatabaseSync.prototype.exec;
     vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
       const result = originalExec.call(this, sql);
-      if (/^PRAGMA main\.application_id = -?\d+$/u.test(sql) && !sql.endsWith('= 9001')) markerWritten = true;
-      else if (markerWritten && sql === 'COMMIT') throw new Error('simulated crash after the marker commit');
+      if (/^PRAGMA main\.user_version = -?\d+$/u.test(sql)) throw new Error('simulated crash after the confirmation commit');
       return result;
     });
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/simulated crash|stale snapshot/iu);
     vi.restoreAllMocks();
-    // The next registration recovers the original value before use.
+    // No sidecar, no recovery record, no restore path: the next registration
+    // simply confirms again, with a nonce that cannot repeat the one it
+    // replaces.
+    expect(existsSync(join(stateDir, 'ledger.sqlite3.application-id'))).toBe(false);
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).resolves.toMatchObject({ persisted: true });
-    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
-    try {
-      expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
-    } finally { probe.close(); }
+    expect(nonce()).not.toBe(before);
     expect(existsSync(join(stateDir, 'ledger.sqlite3.application-id'))).toBe(false);
   });
 });
@@ -1216,7 +1236,6 @@ describe('prepared-write boundary (R3-2)', () => {
   it('refuses registration on a substitute inode even when SQLite reports the verified pathname (R4-4)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
-    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
     const path = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
     const verified = `${path}.verified`;
     const substitute = `${path}.substitute`;
@@ -1238,15 +1257,17 @@ describe('prepared-write boundary (R3-2)', () => {
     };
     try {
       await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
-        .rejects.toThrow(/stale snapshot: could not verify SQLite header write.*held database header did not contain the marker/iu);
+        .rejects.toThrow(/stale snapshot: could not verify SQLite header write.*held database header did not contain the confirmation value/iu);
     } finally {
       beforeSqliteWriteOpen = undefined;
       if (unrelated !== undefined) closeSync(unrelated);
     }
+    // The held file's committed content is untouched: the connection's write
+    // landed on the substitute instead, which is exactly why it was refused.
     expect(ledgerProbe(stateDir)).toEqual(original);
     const replacement = new DatabaseSync(substitute, { readOnly: true });
     try {
-      expect(replacement.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
+      expect(replacement.prepare('PRAGMA application_id').get()).toEqual({ application_id: ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID });
       expect(replacement.prepare('SELECT count(*) AS count FROM archives').get()).toEqual({ count: original.length });
     } finally { replacement.close(); }
   });
@@ -2152,13 +2173,6 @@ describe('ledger durability and schema (MINOR 17, N7)', () => {
     // Two triples a delimiter-joined AAD would collapse into the same bytes.
     const blob = encryptBlob(key, { archiveId: 'a|b', namespaceId: 'c', objectKey: 'd' }, metadata);
     expect(() => decryptBlob(key, { archiveId: 'a', namespaceId: 'b|c', objectKey: 'd' }, blob)).toThrow();
-  });
-
-  it('refuses an unversioned database that already carries tables', async () => {
-    const stateDir = await freshStateDir();
-    const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
-    try { db.exec('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY)'); } finally { db.close(); }
-    expect(() => openSessionArchiveLedger(stateDir)).toThrow(/unversioned/iu);
   });
 
   it('reports a post-commit failure as committed instead of rolling back', async () => {
