@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  installNetworkDeny, nonLiteralImports, nonLiteralImportsIn, sessionArchiveGraph,
+  installNetworkDeny, moduleGraphFrom, nonLiteralImports, nonLiteralImportsIn, sessionArchiveGraph,
   sessionArchiveSourceFiles, unauditedBareSpecifiers, withNetworkDeny,
 } from './offline-guard.js';
 
@@ -65,16 +65,40 @@ describe('offline guarantee (MAJOR 4)', () => {
     expect(nonLiteralImports()).toEqual([]);
   });
 
-  it('scans nested directories, not a single directory listing', async () => {
-    const work = await mkdtemp(join(tempBase, 'sa-l1-nested-'));
+  it('reads module edges from the syntax, never from text', async () => {
+    const work = await mkdtemp(join(tempBase, 'sa-l1-syntax-'));
     tempDirs.push(work);
-    const nested = join(work, 'nested', 'deep');
-    await mkdir(nested, { recursive: true });
-    const dynamic = join(nested, 'loader.ts');
-    const literal = join(nested, 'plain.ts');
-    await writeFile(dynamic, 'export const load = (name: string) => import(name);\n');
-    await writeFile(literal, "export { readFileSync } from 'node:fs';\n");
-    // A shallow listing of the root would return neither file.
-    expect(nonLiteralImportsIn([dynamic, literal])).toEqual([dynamic]);
+    const noise = join(work, 'noise.ts');
+    // Both forms appear only inside a comment and a string literal: a text
+    // scanner reports them, a syntax scanner cannot (MAJOR 4).
+    await writeFile(noise, '// import(name) is not an import\nexport const text = "require(name)";\n');
+    expect(nonLiteralImportsIn([noise])).toEqual([]);
+    const computed = join(work, 'computed.ts');
+    await writeFile(computed, 'export const load = (name: string) => import(name);\n');
+    expect(nonLiteralImportsIn([computed])).toEqual([computed]);
+    const literal = join(work, 'literal.ts');
+    await writeFile(literal, "export const fs = await import('node:fs');\n");
+    expect(nonLiteralImportsIn([literal])).toEqual([]);
+  });
+
+  it('discovers a nested graph recursively from its entry point', async () => {
+    const work = await mkdtemp(join(tempBase, 'sa-l1-graph-'));
+    tempDirs.push(work);
+    const deep = join(work, 'nested', 'deep');
+    await mkdir(deep, { recursive: true });
+    const entry = join(work, 'entry.ts');
+    const middle = join(work, 'nested', 'middle.ts');
+    const loader = join(deep, 'loader.ts');
+    const leaf = join(deep, 'leaf.ts');
+    await writeFile(entry, "export * from './nested/middle.js';\n");
+    await writeFile(middle, "export * from './deep/loader.js';\n");
+    await writeFile(loader, "import { leaf } from './leaf.js';\nexport const load = (name: string) => import(name);\n");
+    await writeFile(leaf, 'export const leaf = 1;\n');
+    const graph = moduleGraphFrom(entry);
+    // Discovery follows relative specifiers through every directory level: a
+    // single listing of the entry's directory sees neither nested file.
+    expect(graph.files).toEqual([entry, middle, loader, leaf].sort());
+    expect(graph.nonLiteral).toEqual([loader]);
+    expect(graph.bare).toEqual([]);
   });
 });

@@ -12,6 +12,11 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  createSourceFile, forEachChild, isCallExpression, isExportDeclaration, isIdentifier, isImportDeclaration,
+  isImportEqualsDeclaration, isExternalModuleReference, isStringLiteralLike, ScriptKind, ScriptTarget, SyntaxKind,
+  type Node,
+} from 'typescript';
 
 export interface NetworkDeny {
   /** Every attempted egress, in order. Must stay empty. */
@@ -85,9 +90,41 @@ const NETWORK_SPECIFIERS: readonly RegExp[] = [
   /^@sentropic\/llm-(mesh|gateway)$/,
 ];
 
-const SPECIFIER = /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)['"]([^'"]+)['"]/gu;
+/**
+ * Module edges of one file, read from its syntax tree rather than its text: a
+ * comment or a string literal that happens to spell `import(name)` is not an
+ * edge, and a run-time `import(name)` is (MAJOR 4).
+ */
+interface ModuleEdges {
+  readonly specifiers: readonly string[];
+  readonly nonLiteral: boolean;
+}
 
-const importsOf = (file: string): string[] => [...readFileSync(file, 'utf8').matchAll(SPECIFIER)].map((match) => match[1]!);
+const edgesOf = (file: string): ModuleEdges => {
+  const source = createSourceFile(file, readFileSync(file, 'utf8'), ScriptTarget.Latest, true, ScriptKind.TS);
+  const specifiers: string[] = [];
+  let nonLiteral = false;
+  const recordSpecifier = (node: Node | undefined): void => {
+    if (node === undefined) return;
+    if (isStringLiteralLike(node)) specifiers.push(node.text);
+    else nonLiteral = true;
+  };
+  const visit = (node: Node): void => {
+    if (isImportDeclaration(node) || isExportDeclaration(node)) recordSpecifier(node.moduleSpecifier);
+    if (isImportEqualsDeclaration(node) && isExternalModuleReference(node.moduleReference)) {
+      recordSpecifier(node.moduleReference.expression);
+    }
+    if (isCallExpression(node)) {
+      const callee = node.expression;
+      const dynamicImport = callee.kind === SyntaxKind.ImportKeyword;
+      const requireCall = isIdentifier(callee) && callee.text === 'require';
+      if ((dynamicImport || requireCall) && node.arguments.length > 0) recordSpecifier(node.arguments[0]);
+    }
+    forEachChild(node, visit);
+  };
+  forEachChild(source, visit);
+  return { specifiers, nonLiteral };
+};
 
 const sessionArchiveRoot = (): string => fileURLToPath(new URL('../../src/session-archive/', import.meta.url));
 
@@ -102,23 +139,44 @@ const walkSources = (dir: string): string[] => readdirSync(dir, { withFileTypes:
 /** Every source file of the package, nested directories included. */
 export const sessionArchiveSourceFiles = (): string[] => walkSources(sessionArchiveRoot());
 
-/** Every specifier and bare package the session-archive entry can reach. */
-export const sessionArchiveGraph = (): { readonly files: string[]; readonly bare: string[] } => {
-  const root = sessionArchiveRoot();
-  const queue = [join(root, 'index.ts'), join(root, 'bin.ts')];
+/** Every specifier and bare package one entry point can reach, grown from the
+ * entry file through every directory level it imports from. */
+export interface ModuleGraph {
+  readonly files: string[];
+  readonly bare: string[];
+  /** Files holding a run-time import whose specifier is not a literal. */
+  readonly nonLiteral: string[];
+}
+
+export const moduleGraphFrom = (entry: string): ModuleGraph => {
+  const pending = [entry];
   const seen = new Set<string>();
   const bare = new Set<string>();
-  while (queue.length > 0) {
-    const file = queue.pop()!;
+  const nonLiteral: string[] = [];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
     if (seen.has(file)) continue;
     seen.add(file);
-    for (const specifier of importsOf(file)) {
+    const edges = edgesOf(file);
+    if (edges.nonLiteral) nonLiteral.push(file);
+    for (const specifier of edges.specifiers) {
       if (!specifier.startsWith('.')) { bare.add(specifier); continue; }
-      const target = resolve(dirname(file), specifier.replace(/\.js$/u, '.ts'));
-      queue.push(target);
+      pending.push(resolve(dirname(file), specifier.replace(/\.js$/u, '.ts')));
     }
   }
-  return { files: [...seen].sort(), bare: [...bare].sort() };
+  return { files: [...seen].sort(), bare: [...bare].sort(), nonLiteral: nonLiteral.sort() };
+};
+
+const mergeGraphs = (graphs: readonly ModuleGraph[]): ModuleGraph => ({
+  files: [...new Set(graphs.flatMap((graph) => graph.files))].sort(),
+  bare: [...new Set(graphs.flatMap((graph) => graph.bare))].sort(),
+  nonLiteral: [...new Set(graphs.flatMap((graph) => graph.nonLiteral))].sort(),
+});
+
+/** Every specifier and bare package the session-archive entries can reach. */
+export const sessionArchiveGraph = (): ModuleGraph => {
+  const root = sessionArchiveRoot();
+  return mergeGraphs([join(root, 'index.ts'), join(root, 'bin.ts')].map((entry) => moduleGraphFrom(entry)));
 };
 
 export const sessionArchiveSources = (): string =>
@@ -140,14 +198,12 @@ export const ALLOWED_BARE_SPECIFIERS: readonly string[] = [
 export const unauditedBareSpecifiers = (bare: readonly string[]): string[] =>
   bare.filter((specifier) => !ALLOWED_BARE_SPECIFIERS.includes(specifier));
 
-const NON_LITERAL_IMPORT = /(?:\bimport\s*\(|\brequire\s*\()\s*(?!["'])/u;
-
 /**
  * Files among `files` that import a specifier only known at run time. Such an
  * edge cannot be resolved statically, so it must not exist at all (MAJOR 4).
  */
 export const nonLiteralImportsIn = (files: readonly string[]): string[] =>
-  files.filter((file) => NON_LITERAL_IMPORT.test(readFileSync(file, 'utf8'))).sort();
+  files.filter((file) => edgesOf(file).nonLiteral).sort();
 
 /**
  * The scan is driven by the whole source tree, not by one directory listing: a
