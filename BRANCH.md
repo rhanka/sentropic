@@ -138,10 +138,10 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] Documented policy cutover for already-purged proofs and the production qualification gate for RG4.
   - [x] Typecheck, scoped PostgreSQL suite (64/64) and zero-Python gate (13/13) passed.
 
-- [ ] **Lot RELEASE — Review r5 release gate**
+- [x] **Lot RELEASE — Review r5 release gate**
   - [x] N4: tracked replica teardown regression in rg3 (replica closed by env teardown, close idempotent).
   - [x] N4: fixture tracks replica pools and closes them idempotently at teardown.
   - [x] §4: post-exception session refusal regression in rg2.
   - [x] §4: quoted-comment, dollar-quoting and escape-string cases for `postgres-statement.ts`.
   - [x] Full PostgreSQL suite (`SCOPE=tests/replay-guard`) three runs recorded; no timeout raised, no assertion weakened.
-  - [ ] Merge `origin/main` keeping 0.32.0; typecheck and lazy package qualification gates.
+  - [x] Merge `origin/main` keeping 0.32.0; typecheck and lazy package qualification gates.
