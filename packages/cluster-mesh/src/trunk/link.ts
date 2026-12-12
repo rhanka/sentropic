@@ -11,6 +11,7 @@
 // an old transport, an old capability or a delayed completion of a previous
 // generation can never mutate the replacement link (§1.2, I1–I8).
 import { randomBytes } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import {
   createTrunkCatalogueReducer,
   type TrunkAttachmentScope,
@@ -271,7 +272,13 @@ export type TrunkInboundResult = TrunkInboundAcceptance | TrunkInboundRefusal;
 
 /** §3.3: a locally originated record, emitted only once every check passed. */
 export type TrunkOutboundResult =
-  | { readonly ok: true; readonly record: Record<string, unknown>; readonly s: number }
+  | {
+    readonly ok: true;
+    readonly record: Record<string, unknown>;
+    readonly s: number;
+    /** §7.4: the ledger commit of a credit-lane record — ordinal and cumulative bytes. */
+    readonly credit?: { readonly ch: number; readonly ordinal: number; readonly cumulativeBytes: number };
+  }
   | { readonly ok: false; readonly code: string };
 
 /**
@@ -834,6 +841,19 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (transport !== undefined && !isCurrentTransport(transport)) {
       throw new RangeError('trunk capability requires the current transport (§1.2)');
     }
+    // §4.2: a terminal ledger cannot exist without a current allocation, and
+    // ch 0 carries no credit at all (§7.4). The credential is issued only for a
+    // ledger this generation already holds.
+    if (purpose === 'credit-lane' && channel !== undefined) {
+      if (creditDirection() === null) {
+        throw new RangeError('the app hop grants trunk credit and holds no sender ledger (§7.4)');
+      }
+      if (channel === 1) {
+        installLedger(channel);
+      } else if (!isTrunkTerminalChannelNumber(channel) || ledgerFor(channel) === null) {
+        throw new RangeError('trunk credit requires channel 1 or a currently allocated terminal channel (§4.2)');
+      }
+    }
     const issuedAt = generation;
     const capability: TrunkLinkCapability = Object.freeze({
       purpose,
@@ -1264,28 +1284,87 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     return { ok: true, record, s };
   };
 
-  const creditAuthorizes = (record: Record<string, unknown>, channel: number | undefined): boolean => {
-    if (record.ch !== channel) return false;
-    if (isCatalogueRecord(record.t)) return authorized.has(record.nodeId as string);
-    if (record.t !== 'term.out' || channel === undefined) return false;
-    const binding = table.binding(channel);
-    return binding?.state === 'OPEN' && binding.sid === record.sid && binding.incarnation === record.incarnation;
+  // §3.3/§4.2: the credit ledger belongs to the owner. A credit-lane
+  // submission is authorized against the channel's ledger, stamped with that
+  // ledger's own ordinal, previewed against its window and then committed
+  // together with the `s` allocation and the queue admission — so the ledger
+  // charges exactly the records that crossed and nothing on a refusal.
+  const admitCreditOutbound = (
+    token: { readonly purpose: string; readonly channel?: number },
+    candidate: unknown,
+  ): TrunkOutboundResult => {
+    const ch = token.channel;
+    if (ch === undefined) return { ok: false, code: 'credit-unallocated' };
+    const ledger = ledgerFor(ch);
+    if (ledger === null) return { ok: false, code: 'credit-unallocated' };
+    let candidateRecord: Record<string, unknown>;
+    try {
+      candidateRecord = { ...(candidate as Record<string, unknown>) };
+    } catch {
+      return { ok: false, code: 'trunk_payload_invalid' };
+    }
+    // The ledger owns both sequence units: a caller never names its own.
+    delete candidateRecord.s;
+    delete candidateRecord.catSeq;
+    if (candidateRecord.ch !== ch) return { ok: false, code: 'credit-channel-mismatch' };
+    if (ch === 1) {
+      if (!isCatalogueRecord(candidateRecord.t)) return { ok: false, code: 'credit-channel-mismatch' };
+      // §7.2: catSeq starts at 1 and advances by exactly one per record.
+      candidateRecord.catSeq = ledger.window.nextSequence();
+      if (!authorized.has(candidateRecord.nodeId as string)) {
+        return { ok: false, code: 'credit-node-mismatch' };
+      }
+    } else {
+      // §7.4 rule 2(a): the credited terminal channel carries output only, on
+      // the binding this generation allocated and confirmed.
+      if (candidateRecord.t !== 'term.out') return { ok: false, code: 'credit-channel-mismatch' };
+      const binding = table.binding(ch);
+      if (
+        binding === null || binding.state !== 'OPEN'
+        || binding.sid !== candidateRecord.sid || binding.incarnation !== candidateRecord.incarnation
+      ) return { ok: false, code: 'terminal-unauthorized' };
+    }
+    const prepared = prepareOutbound(candidateRecord);
+    if (!prepared.ok) return prepared;
+    // §7.4: the accounting identity is the record's node on ch = 1 and the
+    // binding's node on ch >= 2 — never the caller's claim.
+    const accountingNodeId = ch === 1
+      ? (prepared.record.nodeId as string)
+      : (table.binding(ch)?.nodeId as string);
+    const bytes = ch >= 2 && typeof prepared.record.dataB64 === 'string'
+      ? Buffer.from(prepared.record.dataB64 as string, 'base64').byteLength
+      : prepared.bytes;
+    const quoted = ledger.window.previewSend(accountingNodeId, bytes);
+    if (!quoted.ok) {
+      if (quoted.reason === 'credit_exhausted') return { ok: false, code: 'credit-exhausted' };
+      return {
+        ok: false,
+        code: quoted.reason === 'record_oversize' ? 'credit-record-oversize' : 'credit-node-mismatch',
+      };
+    }
+    const committed = commitOutbound(prepared);
+    const sent = ledger.window.send(accountingNodeId, bytes);
+    if (!sent.ok || sent.seq !== quoted.seq || sent.cumulativeBytes !== quoted.cumulativeBytes) {
+      throw new RangeError('trunk credit commit diverged from its preview (§7.4)');
+    }
+    return { ...committed, credit: { ch, ordinal: sent.seq, cumulativeBytes: sent.cumulativeBytes } };
   };
 
   // Only the owner can generate state.applied. External capabilities authorize
-  // either link lifecycle records or data on a single credit channel.
+  // either link lifecycle records or data on one ledger-backed credit channel.
   const admitOutbound = (
     candidate: unknown,
     token?: { readonly purpose: string; readonly channel?: number },
   ): TrunkOutboundResult => {
+    if (token?.purpose === 'credit-lane') return admitCreditOutbound(token, candidate);
     const prepared = prepareOutbound(candidate, undefined, 0, token?.purpose);
     if (!prepared.ok) return prepared;
     const fields = prepared.record;
     const type = fields.t as string;
-    if (token !== undefined && !(
-      (token.purpose === 'lifecycle' && isTrunkLifecycleRecord(type) && type !== 'state.applied')
-      || (token.purpose === 'credit-lane' && creditAuthorizes(fields, token.channel))
-    )) return { ok: false, code: 'sync-state-invalid' };
+    if (
+      token !== undefined
+      && !(token.purpose === 'lifecycle' && isTrunkLifecycleRecord(type) && type !== 'state.applied')
+    ) return { ok: false, code: 'sync-state-invalid' };
 
     if (type === 'hello') {
       if (!isHello(fields)) return { ok: false, code: 'sync-state-invalid' };
