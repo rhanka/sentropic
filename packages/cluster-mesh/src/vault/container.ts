@@ -3,6 +3,9 @@
 // identity, the KEK verifier and the sealed version records. The complete
 // encrypted state ceiling is measured on these exact bytes, so the key order is
 // fixed here. No secret value enters this module.
+import { randomBytes } from 'node:crypto';
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { isVaultPlainRecord, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES } from './core.js';
 
 export const VAULT_CONTAINER_FORMAT = 'cm-vault-container/v1';
@@ -142,3 +145,65 @@ export function parseVaultContainer(text: string): VaultContainerDocument | unde
   }
   return parsed as unknown as VaultContainerDocument;
 }
+
+/** One stored version as public metadata: identifiers and the coarse bucket
+ * only, never the sealed value and never its exact plaintext length. */
+export interface VaultStoredVersionView {
+  readonly walletId: string;
+  readonly secretId: string;
+  readonly version: number;
+  readonly bucketBytes: number;
+}
+
+export interface VaultStoreMetadata {
+  readonly vaultId: string;
+  readonly hostGeneration: number;
+  readonly snapshotBytes: number;
+  readonly walletIds: readonly string[];
+  readonly versions: readonly VaultStoredVersionView[];
+}
+
+export const vaultContainerMetadata = (document: VaultContainerDocument, bytes: number): VaultStoreMetadata =>
+  Object.freeze({
+    vaultId: document.vaultId,
+    hostGeneration: document.hostGeneration,
+    snapshotBytes: bytes,
+    walletIds: Object.freeze(document.wallets.map((wallet) => wallet.walletId)),
+    versions: Object.freeze(document.versions.map((version) => Object.freeze({
+      walletId: version.walletId, secretId: version.secretId,
+      version: version.version, bucketBytes: version.bucketBytes,
+    }))),
+  });
+
+/** Replace the container atomically: the target is either the complete
+ * previous container or the complete new one, never a prefix. The temporary
+ * file is owner-only and the rename is flushed through its directory, so an
+ * interrupted write cannot leave a half-written vault behind. */
+export const writeVaultContainerFile = (filePath: string, text: string): void => {
+  const directory = dirname(filePath);
+  const temporary = join(directory, `.${basename(filePath)}.${randomBytes(6).toString('hex')}.tmp`);
+  const bytes = Buffer.from(text, 'utf8');
+  const handle = openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      writeSync(handle, bytes, 0, bytes.length, 0);
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+    renameSync(temporary, filePath);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      /* the temporary file never existed or already moved into place */
+    }
+    throw error;
+  }
+  const directoryHandle = openSync(directory, 'r');
+  try {
+    fsyncSync(directoryHandle);
+  } finally {
+    closeSync(directoryHandle);
+  }
+};
