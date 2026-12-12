@@ -12,12 +12,13 @@ import {
   createPostgresReplayGuard,
 } from '../../src/replay-guard/index.js';
 import { makeReplayEnv, newPgPool, type ReplayPgPool } from './pg-fixture.js';
+import { pgEnabled } from '../storage/pg-driver.js';
 
 const POLICY = { domain: 'r22-status' } as const;
 const T0 = Date.parse('2026-12-11T12:00:00.000Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-describe('RG1 replay-guard contract', () => {
+describe.skipIf(!pgEnabled)('RG1 replay-guard contract', () => {
   it('refuses startup without a guard and protected access without a policy', async () => {
     expect(() => assertReplayGuardConfigured(undefined)).toThrow(ReplayGuardConfigError);
     expect(() => assertReplayGuardConfigured(null)).toThrow(ReplayGuardConfigError);

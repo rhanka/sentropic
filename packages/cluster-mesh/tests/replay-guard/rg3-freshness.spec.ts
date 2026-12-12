@@ -6,11 +6,12 @@
 import { describe, expect, it } from 'vitest';
 import { ReplayGuardConfigError, createPostgresReplayGuard, evaluateReplayFreshness } from '../../src/replay-guard/index.js';
 import { makeReplayEnv, type ReplayPgPool } from './pg-fixture.js';
+import { pgEnabled } from '../storage/pg-driver.js';
 
 const T0 = Date.parse('2026-12-11T12:00:00.000Z');
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-describe('RG3 replay-guard freshness and purge', () => {
+describe('RG3 replay-guard freshness boundary', () => {
   it('pins the ±window freshness boundary', () => {
     const windowMs = 300_000;
     expect(evaluateReplayFreshness({ signedAtMs: T0, nowMs: T0 + windowMs, windowMs })).toBe('fresh');
@@ -18,7 +19,9 @@ describe('RG3 replay-guard freshness and purge', () => {
     expect(evaluateReplayFreshness({ signedAtMs: T0, nowMs: T0 - windowMs, windowMs })).toBe('fresh');
     expect(evaluateReplayFreshness({ signedAtMs: T0, nowMs: T0 - windowMs - 1, windowMs })).toBe('future');
   });
+});
 
+describe.skipIf(!pgEnabled)('RG3 replay-guard freshness and purge', () => {
   it('retains a future-dated proof until its signed deadline plus margin', async () => {
     const env = await makeReplayEnv({ dbNowMs: T0 });
     try {

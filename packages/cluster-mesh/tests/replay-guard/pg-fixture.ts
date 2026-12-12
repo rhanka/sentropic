@@ -1,7 +1,8 @@
 // Each test environment owns its schema and pool, so late queries or cleanup
 // from a timed-out test cannot touch another test's ledger or clock.
 // Replicas use independent pools over their environment's schema.
-// Without CM_PG_URL the PG specs fail loudly in setup instead of skipping.
+// Without CM_PG_URL the PG specs self-skip (`describe.skipIf(!pgEnabled)`,
+// like the other PostgreSQL suites); this factory still refuses loudly.
 
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
