@@ -50,6 +50,17 @@ function limit(name: string, value: string | undefined, fallback: number) {
   return number;
 }
 
+/**
+ * M6 — the storage deadline composes with the signal of the work it serves
+ * instead of replacing it. A caller that aborts (a cancelled request, an
+ * abandoned attempt) cancels its storage operation at once; work nobody
+ * cancelled still stops at the deadline.
+ */
+export const storageSignal = (signal: AbortSignal | null | undefined, deadlineMs = 5000): AbortSignal =>
+  signal === undefined || signal === null
+    ? AbortSignal.timeout(deadlineMs)
+    : AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
+
 export interface PagesHandlerBundle {
   handle: PagesRequestHandler;
   close(): Promise<void>;
@@ -117,8 +128,11 @@ export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = c
         };
       }
 
+      // M6 — the storage deadline composes with the caller's signal instead of
+      // replacing it: a cancelled request cancels its storage work at once, and
+      // an attempt that outlives the deadline still stops on its own.
       const timedFetch: FetchFn = (input, init) =>
-        s3Fetch(input, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) });
+        s3Fetch(input, { ...init, redirect: 'error', signal: storageSignal(init?.signal) });
       const { writer, reader, prefix } = createS3ClientsFromEnv({ ...env }, timedFetch);
       const staging = createS3StagingPortFromEnv({ ...env }, timedFetch);
       const readOnly = mode === 'off';
