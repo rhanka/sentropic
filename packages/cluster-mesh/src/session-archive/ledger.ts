@@ -145,7 +145,16 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   const stampVersion = (): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
   const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get() as { tables: number }).tables);
   let schemaReady = false;
-  let closed = false;
+  let sqliteClosed = false;
+  const close = (): void => {
+    if (sqliteClosed) return;
+    try {
+      db.close();
+      sqliteClosed = true;
+    } finally {
+      if (owns) releaseLedgerHandles(handles);
+    }
+  };
   const mainDatabaseName = (): string => {
     const rows = db.prepare('PRAGMA database_list').all() as Array<{ name: string; file: string }>;
     const main = rows.find((row) => row.name === 'main');
@@ -319,14 +328,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
         throw new SessionArchiveLedgerError(`archives were committed but the ledger files could not be protected: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
-    close: () => {
-      // Idempotent: only the first close touches the database or the held
-      // descriptors, so a repeated close can never close a reused number —
-      // including when the first database close threw.
-      if (closed) return;
-      closed = true;
-      try { db.close(); } finally { if (owns) releaseLedgerHandles(handles); }
-    },
+    close,
   };
 };
 
