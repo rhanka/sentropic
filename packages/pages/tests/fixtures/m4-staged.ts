@@ -20,6 +20,7 @@ export const actor = { iss: 'https://auth.sent-tech.ca', sub: 'user-1', exp: 4_1
 export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
   const objects = new Map<string, { contentType: string; parts: Uint8Array[]; versionId: string }>();
   const discarded: string[] = [];
+  const signals: AbortSignal[] = [];
   let versions = 0;
   let largestAppend = 0;
   let appends = 0;
@@ -32,7 +33,8 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
     for (let at = 0; at < bytes.length; at += 64 * 1024) yield bytes.subarray(at, at + 64 * 1024);
   };
   const port: StagingPort = {
-    async open({ key, contentType }) {
+    async open({ key, contentType, signal }) {
+      if (signal !== undefined) signals.push(signal);
       const parts: Uint8Array[] = [];
       return {
         async append(chunk) {
@@ -56,7 +58,7 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
     },
     async discard({ key }) { discarded.push(key); objects.delete(key); },
   };
-  return { port, objects, discarded, appends: () => appends, largestAppend: () => largestAppend };
+  return { port, objects, discarded, signals, appends: () => appends, largestAppend: () => largestAppend };
 }
 
 export type Published = { page: PageMetadata; files: readonly StagedReleaseFile[] };

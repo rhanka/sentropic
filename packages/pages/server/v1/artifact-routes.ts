@@ -169,7 +169,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   };
 
   async function ingestStaged(bytes: AsyncIterable<Uint8Array>, identity: SeamIdentity,
-    seal: (tool: string) => SeamVerdict) {
+    seal: (tool: string) => SeamVerdict, signal?: AbortSignal) {
     const publication = staged!.publication;
     const attemptId = randomUUID();
     const done: StagedContent[] = [];
@@ -220,7 +220,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
           maxArrayItems: SEAM_MAX_ARRAY_ITEMS, maxStagedFields: SEAM_MAX_STAGED_FIELDS,
           maxNumberChars: 64 },
         sink: async (field, chunks) => {
-          const content = await publication.stageField({ field, bytes: chunks, attemptId, index: done.length });
+          const content = await publication.stageField({ field, bytes: chunks, attemptId, index: done.length,
+            ...(signal === undefined ? {} : { signal }) });
           // The sealed version is registered before anything can refuse the
           // attempt: a reference the cleanup list does not hold is a version no
           // failure path can withdraw (N4).
@@ -292,7 +293,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
    * enforced on each field, so no variant is re-inlined to be validated.
    */
   async function seamPublish(tool: ArtifactsToolName, args: Record<string, unknown>,
-    stagedList: readonly StagedContent[], actor: Actor): Promise<SeamOutcome> {
+    stagedList: readonly StagedContent[], actor: Actor, signal?: AbortSignal): Promise<SeamOutcome> {
     if (args.edits !== undefined || (Array.isArray(args.assets) && args.assets.length > 0) ||
       args.keepUnmodifiedPaths === true) {
       return refuseVariant(tool, 'its edits, assets or retained paths need content that staging no longer holds inline');
@@ -309,7 +310,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
     if (tool === 'artifacts_publish') {
       try {
-        for (const file of files) await staged!.publication.validateStagedMime(file);
+        for (const file of files) await staged!.publication.validateStagedMime(file, signal);
       } catch (cause) {
         return { kind: 'failure', cause };
       }
@@ -341,7 +342,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const identity: SeamIdentity = {};
     let walked: Awaited<ReturnType<typeof ingestStaged>>;
     try {
-      walked = await ingestStaged(stream(), identity, (tool) => verdictFor(tool, actor));
+      walked = await ingestStaged(stream(), identity, (tool) => verdictFor(tool, actor), request.signal);
     } catch (failure) {
       // The name decided the call, so the walk stopped before its content: a
       // refused call answers its own refusal, having staged nothing (M3).
@@ -411,7 +412,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
             content: [{ type: 'text', text: JSON.stringify(projected) }] });
         }
         if (preStaged !== undefined && PUBLISH_TOOLS.has(name)) {
-          const outcome = await seamPublish(name, callArgs, preStaged, actor);
+          const outcome = await seamPublish(name, callArgs, preStaged, actor, request.signal);
           // The failure arm is projected explicitly: a refused variant answers
           // an error envelope, never a dereference of a result it does not
           // carry (N5).
@@ -585,7 +586,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       try {
         // The tool is fixed by the path here, and already authorized above:
         // the walk has nothing left to decide, only content to stage.
-        walked = await ingestStaged(stream(), identity, () => ({ kind: 'stream' }));
+        walked = await ingestStaged(stream(), identity, () => ({ kind: 'stream' }), request.signal);
       } catch (failure) {
         const rejected = seamRejection(failure);
         if (rejected !== undefined) return rejected;
@@ -598,7 +599,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         return error(403, 'forbidden');
       }
       try {
-        const outcome = await seamPublish(name, args, walked.staged, actor);
+        const outcome = await seamPublish(name, args, walked.staged, actor, request.signal);
         if (outcome.kind === 'failure') {
           const projected = seamFailure(name, outcome.cause);
           return Response.json(projected.body, { status: projected.status });
