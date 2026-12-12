@@ -167,7 +167,7 @@ export type VaultMutationApplication =
 
 const MUTATION_KEYS = new Set(['addWallet', 'addRetainedVersions', 'addSnapshotBytes', 'secretValueBytes']);
 const isCount = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /** A prior state is trusted only inside every V1 ceiling: a corrupt state
  * read back from unvalidated storage refuses as malformed instead of being
@@ -300,8 +300,15 @@ export function unpadVaultPlaintext(padded: Uint8Array): VaultUnpaddedPlaintext 
   if (!classified.ok || classified.bucketBytes !== padded.length) {
     return refuse('padded input is not the canonical smallest bucket for its payload');
   }
-  const padding = padded.subarray(VAULT_INTERNAL_LENGTH_BYTES + payloadBytes);
-  if (padding.some((byte) => byte !== 0)) {
+  // Constant-time padding proof: every byte of the bucket is inspected, so
+  // execution time depends on the public bucket size only and never on the
+  // payload length or on where a non-zero byte sits.
+  let nonZeroPadding = 0;
+  for (let index = 0; index < padded.length; index += 1) {
+    const paddingMask = index >= VAULT_INTERNAL_LENGTH_BYTES + payloadBytes ? 0xff : 0x00;
+    nonZeroPadding |= padded[index] & paddingMask;
+  }
+  if (nonZeroPadding !== 0) {
     return refuse('padding bytes are not all zero');
   }
   return { ok: true, payload: padded.slice(VAULT_INTERNAL_LENGTH_BYTES, VAULT_INTERNAL_LENGTH_BYTES + payloadBytes) };
