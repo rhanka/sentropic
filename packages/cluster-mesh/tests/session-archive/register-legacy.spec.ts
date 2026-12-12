@@ -586,6 +586,28 @@ describe('ledger privacy and schema (MAJOR 9)', () => {
     expect(headerField(stateDir, 'user_version')()).toBe(424242);
   });
 
+  it('counts a user table whose name only looks like an internal one (N13-1)', async () => {
+    const stateDir = await freshStateDir();
+    const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
+    try {
+      // Only the literal prefix `sqlite_` marks a table as internal. A LIKE
+      // pattern reads the underscore as a wildcard, so this user table would be
+      // hidden from the count and its database adopted as unformatted.
+      db.exec('CREATE TABLE sqliteData (id TEXT PRIMARY KEY)');
+      db.exec('PRAGMA main.user_version = 424242');
+    } finally { db.close(); }
+    expect(() => openSessionArchiveLedger(stateDir)).toThrow(/format magic/iu);
+    // The refusal precedes every write: both header fields stay the database's
+    // own and the table that made it ineligible is intact (N13-1).
+    expect(headerField(stateDir, 'application_id')()).toBe(0);
+    expect(headerField(stateDir, 'user_version')()).toBe(424242);
+    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    try {
+      const names = (probe.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
+      expect(names).toEqual(['sqliteData']);
+    } finally { probe.close(); }
+  });
+
   it('refuses a foreign format still pending in the WAL without writing either header field (N12-1)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
