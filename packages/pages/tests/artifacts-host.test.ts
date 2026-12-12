@@ -17,6 +17,9 @@ test('the standalone Pages installation pins artifacts to the sibling workspace'
   assert.equal(read('../package.json').dependencies[dependency], 'file:../artifacts');
   const locked = read('../package-lock.json').packages[`node_modules/${dependency}`];
   assert.equal(locked.resolved, 'file:../artifacts');
+  // N5: the lock must resolve the workspace version that carries the pinned
+  // streaming contract; agreement alone would also bless an older install.
+  assert.equal(locked.version, '0.2.31');
   assert.equal(locked.version, read('../node_modules/@sentropic/artifacts/package.json').version);
 });
 
@@ -123,10 +126,14 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
   assert.match(output.releaseId, /^[a-f0-9-]{36}$/);
   assert.equal(output.stableUrl, `https://${artifactId}.preprod.pages.sent-tech.ca/`);
   assert.equal(output.versionUrl, `https://${output.releaseId}.preprod.pages.sent-tech.ca/`);
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
   assert.match(writes[0], /^\/pages\/artifacts\/pages-preprod\/blobs\/sha256\/[a-f0-9]{64}$/);
-  assert.equal(writes[1], `/pages/artifacts/pages-preprod/releases/${output.releaseId}/versions.json`);
-  assert.deepEqual(JSON.parse(objects.get(writes[1])!.toString()), { releaseId: output.releaseId, refs: {
+  // N4: pinned publication records its cutover marker before the first sidecar,
+  // so a release published later is never mistaken for a historical one.
+  assert.equal(writes[1], '/pages/artifacts/pages-preprod/pin-cutover.json');
+  assert.match(JSON.parse(objects.get(writes[1])!.toString()).cutoverAt, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/);
+  assert.equal(writes[2], `/pages/artifacts/pages-preprod/releases/${output.releaseId}/versions.json`);
+  assert.deepEqual(JSON.parse(objects.get(writes[2])!.toString()), { releaseId: output.releaseId, refs: {
     'index.html': { versionId: 'v1', sha256: `sha256:${writes[0].split('/').at(-1)}`,
       byteLength: objects.get(writes[0])!.length },
   } });
@@ -146,7 +153,7 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
   assert.equal(replay.status, 201, JSON.stringify(replay.body));
   assert.deepEqual(replay.body, { ...published.body as object, replayed: true,
     invocationId: (replay.body as { invocationId: string }).invocationId });
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
   beforeWrite = () => db.query('UPDATE pages_app.artifact_principals SET approved = false WHERE actor_id = $1',
     [userKeyFor(actor.iss, actor.sub)]);
   const revokedDuringWrite = await restarted.handle({ ...publish, body: {
