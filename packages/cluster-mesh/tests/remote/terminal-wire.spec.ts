@@ -537,14 +537,28 @@ describe('RM-C terminal re-sync, resume and input window (§7.4 rules 4 and 5, �
   it('requires an explicit firstS: multi-record terminal builders never default s to 0', () => {
     // The gate is valid on both calls, so the only TypeError left to fire is
     // the sequencing guard itself — the missing gate cannot mask it.
-    expect(() => buildTrunkTermOutRecords(
+    const thrown = (build: () => unknown): unknown => {
+      try {
+        build();
+      } catch (error) {
+        return error;
+      }
+      throw new Error('expected the builder to refuse');
+    };
+    // REVIEW-r5 §3: the guard is enforced by type and by message — an error
+    // that merely reads the same would not pass.
+    const out = thrown(() => buildTrunkTermOutRecords(
       { sid: SID, incarnation: 3, ch: 2, activationGate: GATE } as never,
       [{ seq: 1, raw: asBytes('x'), atMs: 0 }],
-    )).toThrow(/explicit firstS/);
-    expect(() => buildTrunkTermAckRecords(
+    ));
+    expect(out).toBeInstanceOf(TypeError);
+    expect((out as Error).message).toMatch(/explicit firstS/);
+    const ack = thrown(() => buildTrunkTermAckRecords(
       [{ inSeq: 1, result: 'applied', reason: 'ok' }],
       { ch: 2, activationGate: GATE } as never,
-    )).toThrow(/explicit firstS/);
+    ));
+    expect(ack).toBeInstanceOf(TypeError);
+    expect((ack as Error).message).toMatch(/explicit firstS/);
   });
 
   it('keeps every terminal surface closed until the activation gate opens', () => {

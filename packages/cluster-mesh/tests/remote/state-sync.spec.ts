@@ -867,9 +867,17 @@ describe('RM-C authority sync: bounded state images (Suites 1 and 6)', () => {
   });
 
   it('requires an explicit s source: no builder or verifier silently defaults to 0', () => {
-    expect(() => buildTrunkAuthorityImageRaw({
-      syncGeneration: 1, stateRevision: 0, revocations: [], grants: [],
-    } as never)).toThrow(TypeError);
+    // REVIEW-r5 §3: the missing-firstS guard is pinned by type and by message.
+    let imageError: unknown;
+    try {
+      buildTrunkAuthorityImageRaw({
+        syncGeneration: 1, stateRevision: 0, revocations: [], grants: [],
+      } as never);
+    } catch (error) {
+      imageError = error;
+    }
+    expect(imageError).toBeInstanceOf(TypeError);
+    expect((imageError as Error).message).toMatch(/explicit firstS/);
     const node = keypair();
     expect(() => createTrunkLinkVerifierRaw({ publicKey: node.publicKey } as never)).toThrow(TypeError);
   });
