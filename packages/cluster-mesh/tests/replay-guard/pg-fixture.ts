@@ -78,9 +78,13 @@ export const makeReplayEnv = async (
     await pool.end();
     throw error;
   }
+  // Every replica pool opened through this environment is tracked here, so
+  // teardown closes replicas a timed-out or failed test never closed itself.
+  const replicaCloses = new Set<() => Promise<void>>();
   let cleanup: Promise<void> | undefined;
   const teardown = (): Promise<void> => cleanup ??= (async () => {
     try {
+      await Promise.allSettled([...replicaCloses].map((close) => close()));
       await pool.query(`DROP SCHEMA "${schema}" CASCADE`);
     } finally {
       openEnvironments.delete(teardown);
@@ -118,7 +122,19 @@ export const makeReplayEnv = async (
       const replicaGuard = controlled
         ? createPostgresReplayGuardForTest({ pool: replicaPool, schema, testClock })
         : createPostgresReplayGuard({ pool: replicaPool, schema });
-      return { pool: replicaPool, guard: replicaGuard, close: () => replicaPool.end() };
+      let closePromise: Promise<void> | undefined;
+      const close = (): Promise<void> => closePromise ??= (async () => {
+        replicaCloses.delete(close);
+        try {
+          await replicaPool.end();
+        } catch {
+          // Already ended (directly by a test, or by an earlier cleanup
+          // path): repeated closes stay harmless instead of surfacing
+          // pg's double-end error during teardown.
+        }
+      })();
+      replicaCloses.add(close);
+      return { pool: replicaPool, guard: replicaGuard, close };
     },
     teardown,
   };
