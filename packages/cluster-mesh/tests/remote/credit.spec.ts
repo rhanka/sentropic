@@ -614,7 +614,7 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     expect(() => createTrunkCreditLaneRaw({
       hopId: 'browser-sock-1', direction: 'app-to-browser', attachmentKey: 'test-attachment', link, ch: 1,
     } as never)).toThrow(TypeError);
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' }).peek()).toBe(0);
     // §7.5 / I8: no lane is called back during the transition — the sibling
