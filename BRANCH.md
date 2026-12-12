@@ -115,6 +115,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] GREEN-6: conformance helper requires cross-replica, reconstructed-guard and adapter-issued proofs.
   - [x] GREEN-7: gate fixes — schema-apply refusal tolerated, single-roundtrip contention wait, periodic purge observed via deletion + purgeRuns.
   - [x] GREEN-8: contention tests moved after schema warm-up; JS waiter polling restored (server-side loop too slow under host load).
+  - [x] GREEN-9: fewer roundtrips (clock read under lock, read-only rechecks), per-schema apply lock, DELETE-based fixture reset in guard lock order.
   - [x] GREEN: persisted DB-clock high-water mark, test-only clock seam, DB-stored policies, serialized quotas, COMMIT-tag verification, transaction branding.
   - [x] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
   - [x] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.

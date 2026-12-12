@@ -91,8 +91,12 @@ export const makeReplayEnv = async (
   options: { readonly dbNowMs?: number } = {},
 ): Promise<ReplayTestEnv> => {
   const { pool, schema } = await ensureShared();
-  const resetTables = `"${schema}".cm_replay_ledger, "${schema}".cm_replay_policy, "${schema}".cm_replay_clock_state`;
-  await pool.query(`TRUNCATE ${resetTables}`);
+  const resetTables = async (): Promise<void> => {
+    await pool.query(`DELETE FROM "${schema}".cm_replay_clock_state`);
+    await pool.query(`DELETE FROM "${schema}".cm_replay_policy`);
+    await pool.query(`DELETE FROM "${schema}".cm_replay_ledger`);
+  };
+  await resetTables();
   const controlled = options.dbNowMs !== undefined;
   let now = options.dbNowMs ?? Date.now();
   const testNowMs = controlled ? () => now : undefined;
@@ -124,7 +128,7 @@ export const makeReplayEnv = async (
       return { pool: replicaPool, guard: replicaGuard, close: () => replicaPool.end() };
     },
     teardown: async () => {
-      await pool.query(`TRUNCATE ${resetTables}`);
+      await resetTables();
     },
   };
   return env;
