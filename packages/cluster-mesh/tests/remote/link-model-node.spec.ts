@@ -47,6 +47,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     };
     let lastSettled: Record<string, unknown> | null = null;
     let pubCount = 0;
+    let ackCount = 0;
     let pendingPub: { records: Record<string, unknown>[]; index: number } | null = null;
 
     const step = (fn: () => void): void => {
@@ -178,6 +179,29 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       }
     };
 
+    // §7.2: the app binds an instance of this attachment and then answers one
+    // push; both are connection-local, so each generation binds its own id.
+    const bindInstance = (): void => {
+      const instanceId = `inst-${model.generation}`;
+      expectTraceInbound(model, {
+        v: 1, t: 'instance.bound', ch: 0, s: model.inboundObserved,
+        instanceId, status: 'live', reason: '', bindNonce: NONCE_B,
+      }, { ok: true, observed: true });
+      model.instanceNonce = NONCE_B;
+      model.instanceStatus.set(instanceId, 'live');
+      model.coverage.add('instance-bound');
+    };
+    const ackPush = (): void => {
+      const xferId = `xack-${ackCount}`;
+      ackCount += 1;
+      expectTraceInbound(model, {
+        v: 1, t: 'prop.ack', ch: 0, s: model.inboundObserved,
+        xferId, status: 'accepted', reason: '',
+      }, { ok: true, observed: true });
+      model.propAcks.set(xferId, { status: 'accepted', reason: '' });
+      model.coverage.add('prop-ack');
+    };
+
     const eligible = (): (() => void)[] => {
       const events: (() => void)[] = [];
       const live = model.phase === 'ACTIVE' || model.phase === 'REFRESHING';
@@ -197,15 +221,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
           model.watching = !model.watching;
           model.coverage.add('watch');
         });
-        events.push(() => {
-          expectTraceInbound(model, {
-            v: 1, t: 'instance.bound', ch: 0, s: model.inboundObserved,
-            instanceId: 'inst-1', status: 'live', reason: '', bindNonce: NONCE_B,
-          }, { ok: true, observed: true });
-          model.instanceNonce = NONCE_B;
-          model.instanceStatus.set('inst-1', 'live');
-          model.coverage.add('instance-bound');
-        });
+        events.push(bindInstance, ackPush);
         events.push(() => {
           const revision = model.nextRevision - 1;
           expectTraceInbound(model, {
@@ -271,6 +287,18 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     runSteps(nodeHandshakeSteps(model));
     filler(12);
 
+    // Mandatory outcomes the seeded draw must never decide on its own: the
+    // instance binding of this generation, the app's answer to one push, and
+    // a duplicate settlement of an already settled record.
+    step(bindInstance);
+    step(ackPush);
+    if (model.emitted === model.settled) step(delta);
+    step(() => { lastSettled = settleTraceHead(model); });
+    step(() => {
+      expect(link.settleOutbound(link.transport(), lastSettled as Record<string, unknown>, true)).toBe(false);
+      model.coverage.add('duplicate-settle');
+    });
+
     // Scheduled milestones: terminal grant, snapshot, refresh, fence+refresh.
     if (![...model.allocations.values()].some((a) => a.state === 'OPEN')) {
       step(allocate);
@@ -314,7 +342,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     const mandatory = [
       'hello', 'auth', 'ready', 'state-begin', 'state-part', 'state-end', 'activation',
       'cat-delta', 'allocate', 'term-opened', 'term-out', 'grant-catalogue', 'grant-terminal',
-      'close', 'snapshot-begin', 'snapshot-complete', 'refresh-begin', 'refresh-part',
+      'close', 'snapshot-begin', 'snapshot-complete', 'refresh-begin', 'refresh-part', 'prop-ack',
       'refresh-complete', 'watch', 'instance-bound', 'prop-grant', 'settle',
       'duplicate-settle', 'foreign-expiry', 'unauthorized-publish', 'ping', 'termination',
       'reconnect', 'duplicate-inbound',
