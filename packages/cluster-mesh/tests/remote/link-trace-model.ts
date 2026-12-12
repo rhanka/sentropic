@@ -57,6 +57,38 @@ export interface TracePropAck {
   readonly reason: string;
 }
 
+/** §7.2: what one authority image carries, as the trace's own events define it. */
+export interface TraceAuthorityGrant {
+  readonly fromMeshId: string;
+  readonly fromTenantId: string;
+  readonly resourceKinds: string[];
+}
+
+export interface TraceAuthoritySpec {
+  readonly revocations: { instanceId: string; revokedAt: string; revokedBy: string }[];
+  readonly grants: TraceAuthorityGrant[];
+}
+
+const TRACE_REVOKED_AT = '2026-12-11T00:00:00.000Z';
+
+/** §7.2: successive images carry different revocations, never just a counter. */
+export const traceAuthoritySpec = (attempt: number): TraceAuthoritySpec => {
+  const scope = TRUNK_TEST_ATTACHMENT;
+  const revoke = (instanceId: string) => ({ instanceId, revokedAt: TRACE_REVOKED_AT, revokedBy: 'user' });
+  const session: TraceAuthorityGrant = {
+    fromMeshId: scope.meshId, fromTenantId: scope.tenantId, resourceKinds: ['session'],
+  };
+  const artifact: TraceAuthorityGrant = {
+    fromMeshId: scope.meshId, fromTenantId: `${scope.tenantId}-b`, resourceKinds: ['artifact'],
+  };
+  switch (attempt % 4) {
+    case 1: return { revocations: [revoke('inst-1')], grants: [session] };
+    case 2: return { revocations: [], grants: [session] };
+    case 3: return { revocations: [revoke('inst-x')], grants: [session] };
+    default: return { revocations: [], grants: [session] };
+  }
+};
+
 export type TracePhase = 'HANDSHAKING' | 'INITIAL_SYNC' | 'ACTIVE' | 'REFRESHING' | 'TERMINATED';
 
 export interface TraceModel {
@@ -77,6 +109,12 @@ export interface TraceModel {
   nextRevision: number;
   authorityActive: boolean;
   authorityPending: boolean;
+  /** §7.2: how many authority images this connection has staged. */
+  syncAttempt: number;
+  /** §7.2: the contents of the image currently staging, if any. */
+  pendingAuthority: TraceAuthoritySpec | null;
+  /** §7.2: the contents of the image the receiver last applied, if any. */
+  committedAuthority: { spec: TraceAuthoritySpec; revision: number; syncGeneration: number } | null;
   deadlineAt: number | null;
   emitted: number;
   settled: number;
@@ -122,6 +160,9 @@ export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): Tr
   nextRevision: 1,
   authorityActive: false,
   authorityPending: false,
+  syncAttempt: 0,
+  pendingAuthority: null,
+  committedAuthority: null,
   deadlineAt: null,
   emitted: 0,
   settled: 0,
@@ -182,6 +223,8 @@ export const resetTraceGeneration = (model: TraceModel, generation: number): voi
   // monotonic across reconnects while sync generations restart at 1.
   model.authorityActive = false;
   model.authorityPending = false;
+  model.pendingAuthority = null;
+  model.committedAuthority = null;
   model.deadlineAt = null;
   model.emitted = 0;
   model.settled = 0;
@@ -210,6 +253,8 @@ export const terminateTraceModel = (
   model.deadlineAt = null;
   model.authorityActive = false;
   model.authorityPending = false;
+  model.pendingAuthority = null;
+  model.committedAuthority = null;
   model.openStaging = null;
   model.queue.length = 0;
   // §2.2: termination retires the receiver surface exactly as a replacement
@@ -476,16 +521,24 @@ export const assertTraceInvariants = (model: TraceModel): void => {
   expect(link.watching()).toBe(model.watching);
   expect(link.instanceNonce()).toBe(model.instanceNonce);
   expect(link.propagationFence()).toBe(model.propagationFence);
-  for (const [instanceId, status] of model.instanceStatus) {
-    expect(link.instanceStatus(instanceId)).toBe(status);
+  // §7.2/I4 — the applied image alone decides who is revoked, and it outranks
+  // every connection-local outcome the model recorded for that identity.
+  const revokedByImage = new Set(
+    model.committedAuthority?.spec.revocations.map((entry) => entry.instanceId) ?? [],
+  );
+  const effectiveStatus = (instanceId: string): string | null => (
+    revokedByImage.has(instanceId) ? 'revoked' : model.instanceStatus.get(instanceId) ?? null
+  );
+  for (const instanceId of new Set([
+    ...model.instanceStatus.keys(), ...model.retiredInstanceIds,
+    'inst-1', 'inst-2', 'inst-3', 'inst-x', 'inst-9',
+  ])) {
+    expect(link.instanceStatus(instanceId)).toBe(effectiveStatus(instanceId));
   }
   for (const [xferId, ack] of model.propAcks) expect(link.propagationAck(xferId)).toEqual(ack);
   expect(link.propagationAck('xfer-never-seen')).toBeNull();
-  // I5 — every identity a replacement or a termination cleared stays absent:
-  // "replaced exactly once" is only observable as the cleared entries' absence.
-  for (const instanceId of model.retiredInstanceIds) {
-    expect(link.instanceStatus(instanceId)).toBeNull();
-  }
+  // I5 — every identity a replacement or a termination cleared stays absent,
+  // unless the image this connection currently applies revokes it.
   for (const xferId of model.retiredXferIds) expect(link.propagationAck(xferId)).toBeNull();
 
   // Receiver surfaces: the current one mirrors committed slices, retired
@@ -584,6 +637,32 @@ export const termOpenedRecord = (
 ): Record<string, unknown> => ({ v: 1, t: 'term.opened', ch, s, sid, ...payload });
 
 
+/**
+ * §7.2: the app's answer to one push, derived from the image the model holds:
+ * an unapplied image validates nothing, a revoked instance is refused ahead of
+ * the grants, and a grant must name the sender pair and the resource kind.
+ */
+export const tracePropagationDecision = (
+  model: TraceModel,
+  fields: {
+    readonly instanceId?: string;
+    readonly fromMeshId: string;
+    readonly fromTenantId: string;
+    readonly resourceKind: string;
+  },
+): TracePropAck => {
+  const committed = model.committedAuthority;
+  if (committed === null) return { status: 'refused', reason: 'propagation-unvalidated' };
+  const revoked = new Set(committed.spec.revocations.map((entry) => entry.instanceId));
+  if (fields.instanceId !== undefined && revoked.has(fields.instanceId)) {
+    return { status: 'refused', reason: 'instance-revoked' };
+  }
+  const allowed = committed.spec.grants.some((grant) => grant.fromMeshId === fields.fromMeshId
+    && grant.fromTenantId === fields.fromTenantId
+    && grant.resourceKinds.includes(fields.resourceKind));
+  return allowed ? { status: 'accepted', reason: '' } : { status: 'refused', reason: 'propagation-not-allowed' };
+};
+
 /** Settle the queue head: the model's own expectation of the queue advances. */
 export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
   const expected = model.queue[0];
@@ -595,6 +674,11 @@ export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
   model.settled += 1;
   model.coverage.add('settle');
   return head;
+};
+
+/** §3.3: the transport delivers everything queued, in order. */
+export const drainTraceQueue = (model: TraceModel): void => {
+  while (model.emitted > model.settled) settleTraceHead(model);
 };
 
 /**
@@ -648,16 +732,45 @@ export const reconnectTraceGeneration = (model: TraceModel): TrunkTransport => {
   return stale;
 };
 
-const emptyImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
+/** §7.2: each attempt stages its own contents, remembered until state.end. */
+const buildImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
+  const spec = traceAuthoritySpec(model.syncAttempt);
+  model.syncAttempt += 1;
+  // §7.2: entering a sync attempt resets the applied authority, so nothing
+  // is granted until this image's end lands.
+  model.committedAuthority = null;
   const image = buildTrunkAuthorityImage({
     syncGeneration: model.nextSyncGeneration,
     stateRevision: model.nextRevision,
-    revocations: [],
-    grants: [{ fromMeshId: TRUNK_TEST_ATTACHMENT.meshId, fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId, resourceKinds: ['session'] }],
+    revocations: spec.revocations,
+    grants: spec.grants,
     firstS,
   });
   if (!image.ok) throw new Error(`expected authority image: ${image.code}`);
+  expect(image.records[0]).toMatchObject({
+    t: 'state.begin',
+    revocationCount: spec.revocations.length,
+    grantCount: spec.grants.length,
+    partCount: image.partCount,
+  });
+  image.records.slice(1, -1).forEach((record, index) => {
+    expect(record).toMatchObject({ t: 'state.part', part: index });
+  });
+  model.pendingAuthority = spec;
   return image;
+};
+
+/** §7.2: the image's end commits exactly the contents the model was staging. */
+const commitAuthority = (model: TraceModel, image: TrunkAuthorityImage): void => {
+  const head = image.records[0] as Record<string, unknown>;
+  const spec = model.pendingAuthority;
+  if (spec === null) throw new Error('no authority image was staging');
+  model.committedAuthority = {
+    spec,
+    revision: head.stateRevision as number,
+    syncGeneration: head.syncGeneration as number,
+  };
+  model.pendingAuthority = null;
 };
 
 const activeRecord = (model: TraceModel, image: TrunkAuthorityImage): Record<string, unknown> => {
@@ -700,7 +813,7 @@ export const nodeHandshakeSteps = (model: TraceModel): (() => void)[] => {
       model.coverage.add('ready');
     },
     () => {
-      image = emptyImage(model, model.inboundObserved);
+      image = buildImage(model, model.inboundObserved);
       expectTraceInbound(model, image.records[0] as Record<string, unknown>, { ok: true, observed: true });
       model.authorityPending = true;
       model.coverage.add('state-begin');
@@ -719,6 +832,7 @@ export const nodeHandshakeSteps = (model: TraceModel): (() => void)[] => {
       const applied = expectTraceStateApplied(model, image as TrunkAuthorityImage);
       expect(result.emitted).toEqual([applied]);
       queueTraceEmission(model, applied);
+      commitAuthority(model, image as TrunkAuthorityImage);
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('state-end');
@@ -758,7 +872,7 @@ export const appHandshakeSteps = (
       model.coverage.add('ready');
     },
     () => {
-      image = emptyImage(model, model.emitted);
+      image = buildImage(model, model.emitted);
       expectTraceOutbound(model, outboundCapFor(link), withoutS(image.records[0] as Record<string, unknown>));
       model.authorityPending = true;
       model.coverage.add('state-begin');
@@ -767,12 +881,15 @@ export const appHandshakeSteps = (
       const records = (image as TrunkAuthorityImage).records;
       for (const record of records.slice(1, -1)) {
         expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
+        // One state.part at a time: deliver each page before emitting the next.
+        drainTraceQueue(model);
         model.coverage.add('state-part');
       }
     },
     () => {
       const records = (image as TrunkAuthorityImage).records;
       expectTraceOutbound(model, outboundCapFor(link), withoutS(records[records.length - 1] as Record<string, unknown>));
+      commitAuthority(model, image as TrunkAuthorityImage);
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('state-end');
@@ -801,7 +918,7 @@ export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
   const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
   return [
     () => {
-      image = emptyImage(model, model.inboundObserved);
+      image = buildImage(model, model.inboundObserved);
       expectTraceInbound(model, image.records[0] as Record<string, unknown>, { ok: true, observed: true });
       model.phase = 'REFRESHING';
       model.syncGeneration = model.nextSyncGeneration;
@@ -823,6 +940,7 @@ export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
       const applied = expectTraceStateApplied(model, arts());
       expect(result.emitted).toEqual([applied]);
       queueTraceEmission(model, applied);
+      commitAuthority(model, arts());
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('refresh-end');
@@ -854,7 +972,7 @@ export const appRefreshSteps = (
   const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
   const steps: (() => void)[] = [
     () => {
-      image = emptyImage(model, model.emitted);
+      image = buildImage(model, model.emitted);
       expectTraceOutbound(model, outboundCapFor(link), withoutS(image.records[0] as Record<string, unknown>));
       model.phase = 'REFRESHING';
       model.syncGeneration = model.nextSyncGeneration;
@@ -866,12 +984,14 @@ export const appRefreshSteps = (
     () => {
       for (const record of arts().records.slice(1, -1)) {
         expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
+        drainTraceQueue(model);
         model.coverage.add('refresh-part');
       }
     },
     () => {
       const records = arts().records;
       expectTraceOutbound(model, outboundCapFor(link), withoutS(records[records.length - 1] as Record<string, unknown>));
+      commitAuthority(model, arts());
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('refresh-end');
