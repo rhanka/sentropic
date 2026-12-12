@@ -4,7 +4,8 @@
 // lookup, and a sid alone never authorizes an operation.
 import { describe, expect, it } from 'vitest';
 import type { TrunkAttachmentScope } from '../../src/trunk/catalogue.js';
-import { createTrunkLinkOwner, type TrunkLinkOwner, type TrunkLinkRole } from '../../src/trunk/link.js';
+import { type TrunkLinkOwner, type TrunkLinkRole } from '../../src/trunk/link.js';
+import { createTrunkTestLink } from './link-testkit.js';
 import { activateTrunkApp, activateTrunkLink, TRUNK_TEST_ATTACHMENT } from './link-testkit.js';
 
 const ATTACHMENT = TRUNK_TEST_ATTACHMENT;
@@ -16,7 +17,7 @@ const openLink = (
   role: TrunkLinkRole,
   nodes: readonly string[] = ['node-1', 'node-2'],
 ): TrunkLinkOwner => {
-  const link = createTrunkLinkOwner({ attachment: ATTACHMENT, authorizedNodes: [...nodes], role });
+  const link = createTrunkTestLink({ attachment: ATTACHMENT, authorizedNodes: [...nodes], role });
   if (role === 'node') activateTrunkLink(link);
   else activateTrunkApp(link);
   return link;

@@ -3,10 +3,11 @@
 // through the single inbound dispatcher, so specs exercise the lifecycle
 // instead of hand-rolling records. Not a spec file: vitest collects
 // `*.spec.ts` only.
+import { generateKeyPairSync } from 'node:crypto';
 import { expect } from 'vitest';
 import type { TrunkAttachmentScope } from '../../src/trunk/catalogue.js';
-import type { TrunkLinkOwner } from '../../src/trunk/link.js';
-import { buildTrunkReady } from '../../src/trunk/handshake.js';
+import { createTrunkLinkOwner, type TrunkLinkOwner, type TrunkLinkOwnerOptions } from '../../src/trunk/link.js';
+import { buildTrunkReady, signTrunkAuth, verifyTrunkAuthSignature, type TrunkAuthCore } from '../../src/trunk/handshake.js';
 import { buildTrunkAuthorityImage } from '../../src/trunk/state-sync.js';
 
 export const TRUNK_TEST_NONCE = 'AAAAAAAAAAAAAAAAAAAAAA';
@@ -15,6 +16,19 @@ export const TRUNK_TEST_ATTACHMENT: TrunkAttachmentScope = Object.freeze({
   meshId: 'remote-prod',
   tenantId: 'sentropic',
   enrolmentRef: 'er-1',
+});
+
+const keys = generateKeyPairSync('ed25519');
+
+export const createTrunkTestLink = (options: TrunkLinkOwnerOptions): TrunkLinkOwner => createTrunkLinkOwner({
+  verifyAuth(record) {
+    const { v, t, ch, s, sig, ...core } = record;
+    return typeof sig === 'string' && verifyTrunkAuthSignature(keys.publicKey, core as unknown as TrunkAuthCore, sig)
+      ? { ok: true, protocolVersion: 'trunk/1', bindNonce: TRUNK_TEST_NONCE }
+      : { ok: false, code: 'auth-bad-signature' };
+  },
+  currentAuthorityRevision: () => 1,
+  ...options,
 });
 
 export const trunkTestHello = (
@@ -32,6 +46,16 @@ export const trunkTestHello = (
   serverTime: TRUNK_TEST_SERVER_TIME,
   protocolVersions: ['trunk/1'],
 });
+
+export const trunkTestAuth = (attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT): Record<string, unknown> => {
+  const core: TrunkAuthCore = {
+    ...attachment, nonce: TRUNK_TEST_NONCE, endpoint: 'wss://remote.example/trunk/v1',
+    serverTime: TRUNK_TEST_SERVER_TIME, clientTime: TRUNK_TEST_SERVER_TIME,
+    nodeId: 'node-1', protocolVersions: ['trunk/1'],
+    clientMeta: { clientVersion: '1.0.0', platform: 'linux', arch: 'x64' },
+  };
+  return { v: 1, t: 'auth', ch: 0, s: 0, ...core, sig: signTrunkAuth(keys.privateKey, core) };
+};
 
 export const trunkTestReady = (s: number, linkGeneration = 1): Record<string, unknown> => {
   const built = buildTrunkReady({
@@ -79,7 +103,12 @@ export const trunkTestActive = (
 
 /** A current outbound capability of this hop, for dispatcher submission. */
 export const outboundCapFor = (link: TrunkLinkOwner) => link.issueCapability({
-  purpose: 'test',
+  purpose: 'lifecycle',
+  direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node',
+});
+
+export const terminalCapFor = (link: TrunkLinkOwner) => link.issueCapability({
+  purpose: 'terminal',
   direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node',
 });
 
@@ -89,9 +118,36 @@ export const withoutS = (record: Record<string, unknown>): Record<string, unknow
   return rest;
 };
 
+/** Complete auth and ready after the test has admitted hello. */
+export const finishTrunkHandshake = (link: TrunkLinkOwner): void => {
+  const cap = outboundCapFor(link);
+  const transport = link.transport();
+  const auth = trunkTestAuth(link.attachment());
+  const ready = trunkTestReady(1, link.generation());
+  if (link.role() === 'app') {
+    expect(link.dispatchInbound(transport, auth).ok).toBe(true);
+    expect(link.dispatchOutbound(cap, withoutS(ready)).ok).toBe(true);
+  } else {
+    expect(link.dispatchOutbound(cap, withoutS(auth)).ok).toBe(true);
+    expect(link.dispatchInbound(transport, ready).ok).toBe(true);
+  }
+};
+
+export const startTrunkSync = (link: TrunkLinkOwner, attachment = link.attachment()) => {
+  const transport = link.transport();
+  const hello = trunkTestHello(0, attachment);
+  if (link.role() === 'app') {
+    expect(link.dispatchOutbound(outboundCapFor(link), withoutS(hello)).ok).toBe(true);
+  } else {
+    expect(link.dispatchInbound(transport, hello).ok).toBe(true);
+  }
+  finishTrunkHandshake(link);
+  return transport;
+};
+
 /**
- * §7.5 app-side activation: hello app→node (outbound), ready node→app
- * (inbound), the app's own authority image outbound, the node's
+ * §7.5 app-side activation: hello, auth and ready, then
+ * the app's own authority image outbound and the node's
  * state.applied acknowledgement inbound, then state.active outbound (§7.2:
  * the app confirms only after checking current authority post-ack).
  */
@@ -100,12 +156,10 @@ export const activateTrunkApp = (
   attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT,
 ): void => {
   expect(link.role()).toBe('app');
-  const transport = link.transport();
+  const transport = startTrunkSync(link, attachment);
   const cap = outboundCapFor(link);
-  expect(link.dispatchOutbound(cap, withoutS(trunkTestHello(0, attachment))).ok).toBe(true);
-  expect(link.dispatchInbound(transport, trunkTestReady(0, link.generation())).ok).toBe(true);
   expect(link.phase()).toBe('INITIAL_SYNC');
-  const image = trunkTestEmptyImage(1);
+  const image = trunkTestEmptyImage(2);
   for (const record of image.records) {
     expect(link.dispatchOutbound(cap, withoutS(record)).ok).toBe(true);
   }
@@ -125,7 +179,7 @@ export const activateTrunkApp = (
 };
 
 /**
- * §7.2 node-side activation: hello app→node, ready node→app, the authority
+ * §7.2 node-side activation: hello, auth and ready, then the authority
  * image app→node and state.active app→node. The node acknowledges the applied
  * image on its own outbound space.
  */
@@ -134,15 +188,12 @@ export const activateTrunkLink = (
   attachment: TrunkAttachmentScope = TRUNK_TEST_ATTACHMENT,
 ): void => {
   expect(link.role()).toBe('node');
-  const transport = link.transport();
-  expect(link.dispatchInbound(transport, trunkTestHello(0, attachment)).ok).toBe(true);
-  const ready = link.dispatchOutbound(outboundCapFor(link), withoutS(trunkTestReady(0, link.generation())));
-  expect(ready.ok).toBe(true);
+  const transport = startTrunkSync(link, attachment);
   expect(link.phase()).toBe('INITIAL_SYNC');
-  const image = trunkTestEmptyImage(1);
+  const image = trunkTestEmptyImage(2);
   for (const record of image.records) {
     expect(link.dispatchInbound(transport, record).ok).toBe(true);
   }
-  expect(link.dispatchInbound(transport, trunkTestActive(image, 3)).ok).toBe(true);
+  expect(link.dispatchInbound(transport, trunkTestActive(image, 4)).ok).toBe(true);
   expect(link.phase()).toBe('ACTIVE');
 };
