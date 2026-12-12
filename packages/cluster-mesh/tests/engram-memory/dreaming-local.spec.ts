@@ -659,10 +659,11 @@ describe('dreaming local store on SqliteKernel', () => {
     // R4-B2: the persisted domain/capability must describe the implementation
     // actually invoked. Replacing the synthesise function, the domain and the
     // capability on the caller's adapter object while the deterministic stage
-    // is parked (before reservation) must not redirect either.
+    // is parked after reservation must not redirect the external effect.
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     let openGate: (() => void) | undefined;
+    let running: Promise<DreamingPassResultV1> | undefined;
     try {
       let parked!: () => void;
       const parkedInStage = new Promise<void>((resolve) => { parked = resolve; });
@@ -672,16 +673,20 @@ describe('dreaming local store on SqliteKernel', () => {
         admissionAuthority: authorityDouble() });
       let honestCalls = 0;
       let replacementCalls = 0;
-      const adapter: DreamingSynthesisAdapterV1 = adapterDouble(async () => {
-        honestCalls += 1; return { batchDigest: DIGEST };
-      }, { idempotentOnRecovery: true });
-      const running = store.runPass(passTuple, admission, adapter);
+      const routing: [string, boolean, boolean][] = [];
+      const mutable = {
+        idempotencyDomain: 'llm-mesh:synthesis-v1', idempotentOnRecovery: true,
+        synthesise: (async function (this: Pick<DreamingSynthesisAdapterV1, 'idempotencyDomain' | 'idempotentOnRecovery'>) {
+          honestCalls += 1;
+          routing.push([this.idempotencyDomain, this.idempotentOnRecovery, Object.isFrozen(this)]);
+          return this.idempotencyDomain === 'llm-mesh:synthesis-v1' ? SYNTH_BATCH : OTHER_BATCH;
+        }) satisfies DreamingSynthesisAdapterV1['synthesise'],
+      };
+      running = store.runPass(passTuple, admission, mutable);
       await parkedInStage;
-      const mutable = adapter as unknown as { idempotentOnRecovery: boolean; idempotencyDomain: string;
-        synthesise: DreamingSynthesisAdapterV1['synthesise'] };
       mutable.idempotencyDomain = 'llm-mesh:synthesis-v2';
       mutable.idempotentOnRecovery = false;
-      mutable.synthesise = async () => { replacementCalls += 1; return { batchDigest: DIGEST }; };
+      mutable.synthesise = async () => { replacementCalls += 1; return OTHER_BATCH; };
       openGate?.();
       const settled = await running;
       expect(settled.kind).toBe('receipt');
@@ -690,10 +695,31 @@ describe('dreaming local store on SqliteKernel', () => {
       expect(honestCalls).toBe(1);
       expect(replacementCalls).toBe(0);
       expect(settled.batchDigest).toBe(SYNTH_DIGEST);
+      expect(routing).toEqual([['llm-mesh:synthesis-v1', true, true]]);
     } finally {
       openGate?.();
+      await running?.catch(() => undefined);
       kernel.close(); rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reads each synthesis declaration once before validating and invoking it', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
+      let domainReads = 0;
+      let recoveryReads = 0;
+      let functionReads = 0;
+      const result = await store.runPass(passTuple, admission, {
+        get idempotencyDomain() { return ++domainReads === 1 ? 'llm-mesh:synthesis-v1' : 'invalid domain'; },
+        get idempotentOnRecovery() { return ++recoveryReads === 1; },
+        get synthesise() { functionReads += 1; return async () => SYNTH_BATCH; },
+      });
+      expect(result).toMatchObject({ kind: 'receipt', synthesised: true, batchDigest: SYNTH_DIGEST });
+      expect([domainReads, recoveryReads, functionReads]).toEqual([1, 1, 1]);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('owns the pass before deterministic work and replays it without repeating effects', async () => {
@@ -1237,12 +1263,15 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const units: AtomicUnit[] = [];
+      const store = createDreamingLocalStore({ kernel: observeAppliedUnits(kernel, (unit) => units.push(unit)),
+        grant: grant(), llm: llmDouble(true), admissionAuthority: authorityDouble() });
       let calls = 0;
       await expect(store.runPass(passTuple, admission, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; })))
-        .rejects.toMatchObject({ name: 'StorageUnavailableError' });
+        async () => { calls += 1; return SYNTH_BATCH; })))
+        .rejects.toMatchObject({ name: 'StorageUnavailableError', message: 'dreaming pass requires a deterministic execution port' });
       expect(calls).toBe(0);
+      expect(units).toHaveLength(0);
       expect(await store.readWatermark(scope, 'nightly')).toBeNull();
       expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -1252,15 +1281,18 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(false) });
+      const units: AtomicUnit[] = [];
+      const store = createDreamingLocalStore({ kernel: observeAppliedUnits(kernel, (unit) => units.push(unit)),
+        grant: grant(), llm: llmDouble(false), admissionAuthority: authorityDouble() });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       // Without a stage and without synthesis there is no execution path, so the
       // pass is refused instead of reporting deterministic work it never did.
       await expect(store.runPass(passTuple, admission, adapter()))
-        .rejects.toMatchObject({ name: 'StorageUnavailableError' });
+        .rejects.toMatchObject({ name: 'StorageUnavailableError', message: 'dreaming pass requires a deterministic execution port' });
       expect(calls).toBe(0);
+      expect(units).toHaveLength(0);
       expect(await store.readWatermark(scope, 'nightly')).toBeNull();
       expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -1458,18 +1490,20 @@ describe('dreaming local store on SqliteKernel', () => {
       batch_digest: SYNTH_DIGEST }));
     const receipt = { ...passTuple, passIdempotencyKey: key, batchDigest: SYNTH_DIGEST,
       outboxSegmentKey: segmentKey, receiptDigest: honestDigest };
-    const segmentFor = (batch: unknown, pretty = false): { key: string;
-      bytes: { format: string; data: string }; contentHash: string } => {
+    const segmentFor = (batch: unknown, pretty = false): AtomicUnit['records'][number] => {
       const decoded = { segment_key: segmentKey, through_cursor: '7', batch_digest: SYNTH_DIGEST, batch };
       const data = pretty ? JSON.stringify(decoded, null, 2) : canonicalizeMemoryJcs(decoded);
       return { key: segmentKey, bytes: { format: 'utf8', data },
         contentHash: sha256(data).slice('sha256:'.length) };
     };
-    const rounds: readonly { name: string; segment: ReturnType<typeof segmentFor> | null }[] = [
-      { name: 'missing segment', segment: null },
-      { name: 'payload does not derive the batch digest', segment: segmentFor({ tampered: 'batch' }) },
-      { name: 'envelope bytes are not canonical', segment: segmentFor(
-        JSON.parse(SYNTH_BATCH_BYTES) as unknown, true) },
+    const rounds: readonly { name: string; message: string; segment: ReturnType<typeof segmentFor> | null }[] = [
+      { name: 'missing segment', message: 'dreaming pass receipt references a missing outbox segment', segment: null },
+      { name: 'payload does not derive the batch digest',
+        message: 'dreaming pass receipt outbox segment payload does not derive the batch digest',
+        segment: segmentFor({ tampered: 'batch' }) },
+      { name: 'envelope bytes are not canonical',
+        message: 'dreaming pass receipt outbox segment is not byte-identical to the closed canonical segment envelope',
+        segment: segmentFor(JSON.parse(SYNTH_BATCH_BYTES) as unknown, true) },
     ];
     for (const [index, round] of rounds.entries()) {
       const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
@@ -1487,15 +1521,21 @@ describe('dreaming local store on SqliteKernel', () => {
           ], appends: [], updates: [], relationships: [], barriers: [], purgeIntents: [],
           indexWrites: [{ key, digest: SYNTH_DIGEST, resultIds: [recordKey], resultHash: honestDigest }] });
         });
-        const store = createDreamingLocalStore({ kernel, grant: grant({ token: `token-seg-reader-${index}` }),
-          llm: llmDouble(true) });
-        await expect(store.findPassReceipt(key), round.name).rejects
-          .toMatchObject({ name: 'StorageUnavailableError' });
+        let stages = 0;
         let calls = 0;
+        const units: AtomicUnit[] = [];
+        const store = createDreamingLocalStore({ kernel: observeAppliedUnits(kernel, (unit) => units.push(unit)),
+          grant: grant({ token: `token-seg-reader-${index}` }), llm: llmDouble(true),
+          deterministic: deterministicDouble(() => { stages++; return '7'; }), admissionAuthority: authorityDouble() });
+        const refusal = { name: 'StorageUnavailableError', message: round.message };
+        await expect(store.findPassReceipt(key), round.name).rejects
+          .toMatchObject(refusal);
         await expect(store.runPass(passTuple, admission, adapterDouble(
           async () => { calls += 1; return SYNTH_BATCH; })), round.name)
-          .rejects.toMatchObject({ name: 'StorageUnavailableError' });
+          .rejects.toMatchObject(refusal);
+        expect(stages, round.name).toBe(0);
         expect(calls, round.name).toBe(0);
+        expect(units, round.name).toHaveLength(0);
       } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
     }
   });
