@@ -300,6 +300,8 @@ export interface TrunkLinkCreditLedger {
   readonly ch: number;
   readonly direction: TrunkLinkDirection;
   readonly generation: number;
+  /** §4.2/I14: the immutable allocation this ledger entry belongs to. */
+  readonly allocationId: number;
   readonly creditRevision: number;
   readonly nextOrdinal: number;
   readonly cumulativeRecords: number;
@@ -594,6 +596,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     readonly direction: TrunkLinkDirection;
     readonly purpose: string;
     readonly channel?: number;
+    readonly allocationId?: number;
   }>();
 
   // §7.2: activation is a derived predicate over the phase, never an
@@ -670,8 +673,13 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     readonly ch: number;
     readonly hopId: string;
     readonly direction: TrunkLinkDirection;
+    // §4.2/I14: capabilities are bound to this allocation, never to the
+    // channel id alone, so closing the allocation invalidates every
+    // capability handed out for it even when the channel is reallocated.
+    readonly allocationId: number;
     readonly window: ReturnType<typeof createRemoteChannelCreditWindow>;
   }
+  let nextAllocationId = 0;
   const ledgers = new Map<string, CreditLedgerEntry>();
   const ledgerFor = (ch: number): CreditLedgerEntry | null => {
     const direction = creditDirection();
@@ -687,10 +695,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const key = ledgerKey(ch, direction);
     if (ledgers.has(key)) return;
     const hopId = `trunk:${attachment.enrolmentRef}`;
+    nextAllocationId += 1;
     ledgers.set(key, {
       ch,
       hopId,
       direction,
+      allocationId: nextAllocationId,
       window: createRemoteChannelCreditWindow({
         hopId,
         direction: 'node-to-app',
@@ -711,11 +721,15 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const cached = handles.get(binding.ch);
     if (cached !== undefined) return cached;
     const issuedGeneration = generation;
+    // §4.1/I13: the handle is bound to its allocation registration, so a
+    // reallocated channel never revives a retained handle of the old binding.
+    let handle: TrunkTerminalHandle;
     const current = (): boolean =>
       issuedGeneration === generation
       && terminated === null
+      && handles.get(binding.ch) === handle
       && table.binding(binding.ch) !== null;
-    const handle: TrunkTerminalHandle = Object.freeze({
+    handle = Object.freeze({
       ch: binding.ch,
       sid: binding.sid,
       nodeId: binding.nodeId,
@@ -922,7 +936,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return snapshot();
       },
     });
-    capabilityTokens.set(capability, { transport: transportToken, direction, purpose, ...(channel === undefined ? {} : { channel }) });
+    const allocationId = channel === undefined ? undefined : ledgerFor(channel)?.allocationId;
+    capabilityTokens.set(capability, {
+      transport: transportToken,
+      direction,
+      purpose,
+      ...(channel === undefined ? {} : { channel }),
+      ...(allocationId === undefined ? {} : { allocationId }),
+    });
     return capability;
   };
 
@@ -945,6 +966,11 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return { ok: false, code: 'terminal-unauthorized' };
     }
     if (!issuedHandles.has(handle) || handle.generation !== generation) {
+      return { ok: false, code: 'terminal-unauthorized' };
+    }
+    // §4.1/I13: the handle must still be the registration of its allocation;
+    // a reallocated channel holds a different handle object.
+    if (handles.get(handle.ch) !== handle) {
       return { ok: false, code: 'terminal-unauthorized' };
     }
     const channel = table.binding(handle.ch);
@@ -1468,13 +1494,17 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // together with the `s` allocation and the queue admission — so the ledger
   // charges exactly the records that crossed and nothing on a refusal.
   const admitCreditOutbound = (
-    token: { readonly purpose: string; readonly channel?: number },
+    token: { readonly purpose: string; readonly channel?: number; readonly allocationId?: number },
     candidate: unknown,
   ): TrunkOutboundResult => {
     const ch = token.channel;
     if (ch === undefined) return { ok: false, code: 'credit-unallocated' };
     const ledger = ledgerFor(ch);
-    if (ledger === null) return { ok: false, code: 'credit-unallocated' };
+    // §4.2/I14: the capability belongs to one allocation of this channel; a
+    // capability of a closed allocation is refused against its replacement.
+    if (ledger === null || token.allocationId === undefined || token.allocationId !== ledger.allocationId) {
+      return { ok: false, code: 'credit-unallocated' };
+    }
     let candidateRecord: Record<string, unknown>;
     try {
       candidateRecord = { ...(candidate as Record<string, unknown>) };
@@ -1532,7 +1562,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // either link lifecycle records or data on one ledger-backed credit channel.
   const admitOutbound = (
     candidate: unknown,
-    token?: { readonly purpose: string; readonly channel?: number },
+    token?: { readonly purpose: string; readonly channel?: number; readonly allocationId?: number },
   ): TrunkOutboundResult => {
     if (token?.purpose === 'credit-lane') return admitCreditOutbound(token, candidate);
     if (token?.purpose === 'propagation') {
@@ -1877,6 +1907,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         ch: ledger.ch,
         direction: ledger.direction,
         generation,
+        allocationId: ledger.allocationId,
         nextOrdinal: ledger.window.nextSequence(),
         cumulativeRecords: ledger.window.cumulativeRecords(),
         cumulativeBytes: ledger.window.cumulativeBytes(),
@@ -1890,7 +1921,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return 'relay_frame_conflict';
       }
       const ledger = ledgerFor(token.channel);
-      if (ledger === null || !assertOpen().ok) return 'relay_frame_conflict';
+      // §4.2/I14: a grant admitted through a capability of a closed allocation
+      // never reaches the replacement ledger of the same channel id.
+      if (
+        ledger === null
+        || token.allocationId === undefined
+        || token.allocationId !== ledger.allocationId
+        || !assertOpen().ok
+      ) return 'relay_frame_conflict';
       // §7.4/I14: the grant belongs to exactly this ledger — its channel, its
       // credited data direction and this connection generation.
       if (
