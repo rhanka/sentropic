@@ -34,7 +34,7 @@ const openedPayload = {
 describe('RM-C terminal invalidation on termination (I3, I13)', () => {
   it('closes every lookup, allocation, confirmation and resume of the terminated table', () => {
     const link = openLink('node');
-    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     if (!link.openTerminal(toApp, bound.handle, openedPayload).ok) {
@@ -42,12 +42,12 @@ describe('RM-C terminal invalidation on termination (I3, I13)', () => {
     }
     expect(link.binding(2)?.state).toBe('OPEN');
 
-    link.terminate('terminal-protocol');
+    link.terminate('terminal-protocol', { lifecycleToken: link.lifecycleToken() });
 
     // §4.1: a terminated generation exposes no channel state at all.
     expect(link.binding(2)).toBeNull();
     expect(link.bindingForSid('s-1')).toBeNull();
-    expect(link.bindTerminal({ attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1' }))
+    expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1' }))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.openTerminal(toApp, bound.handle, openedPayload))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
@@ -61,7 +61,7 @@ describe('RM-C terminal invalidation on termination (I3, I13)', () => {
 
   it('never lets a retained handle of an obsolete generation become valid again', () => {
     const link = openLink('node');
-    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     if (!link.openTerminal(toApp, bound.handle, openedPayload).ok) {
@@ -69,7 +69,7 @@ describe('RM-C terminal invalidation on termination (I3, I13)', () => {
     }
 
     // §7.5: a reconnect installs a fresh generation and a fresh table.
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     activateTrunkLink(link);
     expect(link.binding(2)).toBeNull();
     expect(bound.handle.isCurrent()).toBe(false);
@@ -77,7 +77,7 @@ describe('RM-C terminal invalidation on termination (I3, I13)', () => {
     expect(bound.handle.channel()).toBeNull();
 
     // The same session opening again is a new binding, never the old one.
-    const again = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const again = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!again.ok) throw new Error(`expected a fresh binding: ${again.code}`);
     expect(again.handle).not.toBe(bound.handle);
     expect(again.handle.generation).toBe(2);
@@ -97,7 +97,7 @@ describe('RM-C terminal invalidation on termination (I3, I13)', () => {
 describe('RM-C terminal role directions (§7.2)', () => {
   it('emits term.opened only from the node role and term.open only from the app role', () => {
     const node = openLink('node');
-    const nodeBound = node.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const nodeBound = node.bindTerminal(node.issueCapability({ purpose: 'terminal', direction: node.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!nodeBound.ok) throw new Error(`expected a binding: ${nodeBound.code}`);
     // §7.2: the re-open travels app→node, so a node never emits it, bound or not.
     const nodeToApp = node.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
@@ -106,7 +106,7 @@ describe('RM-C terminal role directions (§7.2)', () => {
     })).toEqual({ ok: false, code: 'terminal-unauthorized' });
 
     const app = openLink('app');
-    const appBound = app.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const appBound = app.bindTerminal(app.issueCapability({ purpose: 'terminal', direction: app.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!appBound.ok) throw new Error(`expected a binding: ${appBound.code}`);
     // §7.2: term.opened is node→app, so an app role never emits it either.
     const appToNode = app.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
