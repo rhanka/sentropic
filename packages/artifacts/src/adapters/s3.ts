@@ -193,18 +193,25 @@ export function createS3BlobStore(options: S3BlobStoreOptions): S3BlobStore {
         throw error;
       }
       // A missing body and an unknown length are both unusable: never guess.
+      // N7: cancellation is established the instant the body arrives, before
+      // any validation can reject the response, so a rejected body is always
+      // destroyed without being pulled.
       if (out.Body === undefined) throw new Error(`blob ${key} has no body`);
-      const byteLength = objectLength(out);
       const body = streamBody(out.Body, range === undefined ? undefined : range.endInclusive - range.start + 1);
-      const expected = range === undefined ? undefined : `bytes ${range.start}-${range.endInclusive}/${byteLength}`;
-      if (out.$metadata.httpStatusCode !== (range === undefined ? 200 : 206) ||
-        (range !== undefined && out.ContentRange !== expected) ||
-        (out.ContentLength !== undefined && range !== undefined &&
-          out.ContentLength !== range.endInclusive - range.start + 1)) {
+      try {
+        const byteLength = objectLength(out);
+        const expected = range === undefined ? undefined : `bytes ${range.start}-${range.endInclusive}/${byteLength}`;
+        if (out.$metadata.httpStatusCode !== (range === undefined ? 200 : 206) ||
+          (range !== undefined && out.ContentRange !== expected) ||
+          (out.ContentLength !== undefined && range !== undefined &&
+            out.ContentLength !== range.endInclusive - range.start + 1)) {
+          throw new Error(`blob ${key} did not answer the requested range`);
+        }
+        return { byteLength, stream: body.stream, cancel: body.cancel };
+      } catch (error) {
         await body.cancel();
-        throw new Error(`blob ${key} did not answer the requested range`);
+        throw error;
       }
-      return { byteLength, stream: body.stream, cancel: body.cancel };
     },
     async listKeys(prefix: string): Promise<string[]> {
       assertBlobPrefix(prefix);
