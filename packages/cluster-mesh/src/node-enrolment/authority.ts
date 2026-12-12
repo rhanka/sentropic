@@ -49,87 +49,79 @@ import {
   type HabitProfile,
 } from './types.js';
 import { ENROLMENT_USAGES } from './types.js';
+import {
+  createProcessLocalReplayGuard,
+  type ReplayGuardPort,
+} from './replay-guard.js';
+import {
+  ANOMALY_STEP_UP_PURPOSE,
+  anomalyStepUpTargetId,
+  ceremonyOpenPayload as wireCeremonyOpenPayload,
+  ceremonyPollPayload as wireCeremonyPollPayload,
+  ENROL_APPROVE_PURPOSE,
+  ENROL_DENY_PURPOSE,
+  ENROL_REVOKE_PURPOSE,
+  enrolApproveTargetId,
+  enrolDenyTargetId,
+  enrolRevokeInstanceTargetId,
+  enrolRevokeTargetId,
+  enrolmentStatusPayload as wireEnrolmentStatusPayload,
+  instanceBindPayload as wireInstanceBindPayload,
+  OWNER_STEP_UP_ACR,
+  OWNER_STEP_UP_AMR,
+  OWNER_STEP_UP_PURPOSES,
+  parseEnrolmentStatusRequest,
+  parseStepUpProof,
+  refreshPayload as wireRefreshPayload,
+  type CeremonyOpenInput,
+  type EnrolmentStatusInput,
+  type EnrolmentStatusOutcome,
+  type RefreshInput,
+  type RefreshOutcome,
+  type StepUpAssurance,
+  type StepUpProof,
+} from './wire.js';
 
 export interface EnrolmentBinding {
   readonly meshId: string;
   readonly endpoint: string;
 }
 
+/**
+ * Authenticated site session identity, and nothing else. Human status is
+ * never a caller-supplied classification: an owner act is authorized only by
+ * a fresh single-use step-up proof that the trusted site-login adapter minted
+ * from a verified ID token, with the assurance (`acr`/`amr`) re-checked here.
+ * A service principal, a bearer session or an ambiguous identity therefore
+ * cannot present an acceptable proof, and none of them is inferred from `sub`.
+ */
 export interface SiteSessionContext {
   readonly userId: string;
   readonly siteSessionId: string;
+  /**
+   * The assurance the trusted adapter verified from the ID token when it
+   * resolved this session. Read paths require it; a self-declared `human`
+   * flag is never accepted in its place.
+   */
+  readonly assurance?: StepUpAssurance;
 }
-
-export interface StepUpProof {
-  readonly jti: string;
-  readonly purpose: string;
-  readonly targetId: string;
-  readonly siteSessionId: string;
-  readonly userId: string;
-  readonly acr: string;
-  readonly amr: readonly string[];
-  readonly authTime: string;
-  readonly stepUpIssuedAt: string;
-}
-
-const STEP_UP_PROOF_FIELDS = [
-  'jti', 'purpose', 'targetId', 'siteSessionId', 'userId',
-  'acr', 'amr', 'authTime', 'stepUpIssuedAt',
-] as const;
 
 /**
- * Strict shape gate for a clause 12 step-up proof (review BLOCKER):
- * exactly the nine typed fields, every scalar a non-empty string and
- * `amr` an array of non-empty strings. Anything else — a string `amr`
- * that would satisfy `includes`, a missing `jti`, an injected field —
- * is rejected before any field is trusted.
+ * The canonical wire proof for a persisted mint row. Timestamps cross the
+ * boundary as the epoch integers site-login mints, so a caller and this
+ * authority compare the same values.
  */
-export function parseStepUpProof(value: unknown): StepUpProof | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (keys.length !== STEP_UP_PROOF_FIELDS.length
-    || !STEP_UP_PROOF_FIELDS.every((field) => field in record)) {
-    return null;
-  }
-  for (const field of STEP_UP_PROOF_FIELDS) {
-    if (field === 'amr') {
-      continue;
-    }
-    const fieldValue = record[field];
-    if (typeof fieldValue !== 'string' || fieldValue.length === 0 || fieldValue.length > 512) {
-      return null;
-    }
-  }
-  if (!Array.isArray(record.amr)
-    || !record.amr.every((entry) => typeof entry === 'string' && entry.length > 0)) {
-    return null;
-  }
-  return value as StepUpProof;
-}
-
-export interface CeremonyInstanceRequest {
-  readonly instanceId: string;
-  readonly instancePublicKey: string;
-  readonly sig: string;
-}
-
-export interface CeremonyOpenInput {
-  readonly meshId: string;
-  readonly endpoint: string;
-  readonly tenantId: string;
-  readonly userId: string;
-  readonly nodeId: string;
-  readonly publicKey: string;
-  readonly deviceName: string;
-  readonly clientMeta: ClientMetaTuple;
-  readonly usages: readonly EnrolmentUsage[];
-  readonly workspaceScope: string;
-  readonly instances?: readonly CeremonyInstanceRequest[];
-  readonly sig: string;
-}
+const canonicalProofFromMinted = (minted: MintedStepUpProof): StepUpProof => ({
+  jti: minted.jti,
+  purpose: minted.purpose,
+  targetId: minted.targetId,
+  siteSessionId: minted.siteSessionId,
+  userId: minted.userId,
+  client: minted.client,
+  tenantId: minted.tenantId,
+  authTime: Math.floor(Date.parse(minted.authTime) / 1000),
+  expiresAt: Date.parse(minted.expiresAt),
+});
 
 export type AuthorityResult<T> =
   | { readonly ok: true; readonly value: T }
@@ -140,6 +132,12 @@ export interface EnrolmentAuthorityOptions {
   readonly binding: EnrolmentBinding;
   readonly config?: EnrolmentSecurityConfig | Record<string, unknown>;
   readonly siteClient: 'remote' | 'pages';
+  /**
+   * The RP client every owner step-up proof must be issued for (the verified
+   * ID token's `client_id`). Required: without it the authority can only
+   * compare a proof against its own persisted copy, which authorizes nothing.
+   */
+  readonly ownerClientId: string;
   readonly audit?: EnrolmentAuditPort;
   readonly now?: () => Date;
   readonly refreshNonceKey?: Uint8Array;
@@ -147,6 +145,12 @@ export interface EnrolmentAuthorityOptions {
   readonly requiredAmr?: readonly string[];
   readonly networkLookup?: import('./anomaly.js').NetworkLookupPort | null;
   readonly trustedProxyCidrs?: readonly string[];
+  /**
+   * Nonce replay protection for signed single-use requests. Defaults to the
+   * bounded process-local guard; the cluster-mesh transverse `replay-guard`
+   * capability replaces it for mesh-wide, restart-surviving coverage.
+   */
+  readonly replayGuard?: ReplayGuardPort;
   /** Test/preprod only: permits seeding the isolation-fixture tenant. */
   readonly allowIsolationFixtureTenant?: boolean;
   // Clause 1 tenant inventory for first-login bootstrap (default:
@@ -222,6 +226,7 @@ export class EnrolmentAuthority {
   readonly binding: EnrolmentBinding;
   readonly config: EnrolmentSecurityConfig;
   readonly siteClient: 'remote' | 'pages';
+  private readonly ownerClientId: string;
   private readonly auditPort: EnrolmentAuditPort | null;
   private readonly clock: () => Date;
   private readonly refreshNonceKey: Uint8Array | null;
@@ -247,8 +252,11 @@ export class EnrolmentAuthority {
   private readonly sweepIntervalMs: number;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
+  private startPromise: Promise<void> | null = null;
   private readonly signatureRejections = new Map<string, { windowStartMs: number; count: number }>();
   private refreshInFlight = 0;
+  private statusInFlight = 0;
+  private readonly replayGuard: ReplayGuardPort;
   private preAuthInFlight = 0;
   private refreshChallengeInFlight = 0;
 
@@ -259,16 +267,18 @@ export class EnrolmentAuthority {
       ? DEFAULT_ENROLMENT_SECURITY_CONFIG
       : parseEnrolmentSecurityConfig(options.config);
     this.siteClient = options.siteClient;
+    this.ownerClientId = options.ownerClientId;
     this.auditPort = options.audit ?? null;
     this.clock = options.now ?? (() => new Date());
     this.refreshNonceKey = options.refreshNonceKey ?? null;
-    this.requiredAcr = options.requiredAcr ?? 'passkey-fresh';
-    this.requiredAmr = options.requiredAmr ?? ['hwk', 'user', 'mfa'];
+    this.requiredAcr = options.requiredAcr ?? OWNER_STEP_UP_ACR;
+    this.requiredAmr = options.requiredAmr ?? OWNER_STEP_UP_AMR;
     this.onLinkClose = options.onLinkClose;
     this.onLinkRefresh = options.onLinkRefresh;
     this.onLifecycle = options.onLifecycle;
     this.networkLookup = options.networkLookup ?? null;
     this.trustedProxyCidrs = options.trustedProxyCidrs ?? [];
+    this.replayGuard = options.replayGuard ?? createProcessLocalReplayGuard();
     this.allowIsolationFixtureTenant = options.allowIsolationFixtureTenant ?? false;
     this.bootstrapTenantIds = options.bootstrapTenantIds ?? ['sentropic'];
     this.onInstanceRevoked = options.onInstanceRevoked;
@@ -351,6 +361,10 @@ export class EnrolmentAuthority {
 
   // -- step-up proof validation (clause 12) ------------------------------------
 
+  /**
+   * Canonical proof shape, exact binding and freshness. Assurance is never read
+   * from client fields: it is verified against the server-side mint.
+   */
   validateStepUpProof(input: {
     readonly proof: StepUpProof | null | undefined;
     readonly expectedPurpose: string;
@@ -373,38 +387,129 @@ export class EnrolmentAuthority {
     ) {
       return { ok: false, code: 'step-up-target-mismatch' };
     }
-    if (proof.acr !== this.requiredAcr || !this.requiredAmr.every((amr) => proof.amr.includes(amr))) {
-      return { ok: false, code: 'step-up-assurance-refused' };
+    // The proof must authorize THIS application: a proof minted for another RP
+    // client is refused even when the signature and every other field match.
+    if (proof.client !== this.ownerClientId) {
+      return { ok: false, code: 'step-up-client-mismatch' };
     }
-    const authMs = Date.parse(proof.authTime);
-    const issuedMs = Date.parse(proof.stepUpIssuedAt);
-    if (Number.isNaN(authMs) || Number.isNaN(issuedMs)) {
-      return { ok: false, code: 'step-up-auth-time-invalid' };
-    }
-    const authSec = Math.floor(authMs / 1000);
-    const issuedSec_floor = Math.floor(issuedMs / 1000);
     const nowSec = Math.floor(this.nowMs() / 1000);
-    // 5 s inter-pod NTP skew leeway on both bounds (clause 12).
-    if (authSec < issuedSec_floor - 5 || authSec > nowSec + 5) {
+    // 5 s inter-pod NTP skew leeway (clause 12).
+    if (proof.authTime > nowSec + 5) {
       return { ok: false, code: 'step-up-auth-time-invalid' };
     }
-    if (nowSec - authSec > this.config.maxStepUpProofAgeSec) {
+    if (nowSec - proof.authTime > this.config.maxStepUpProofAgeSec) {
+      return { ok: false, code: 'step-up-proof-expired' };
+    }
+    if (proof.expiresAt <= this.nowMs()) {
       return { ok: false, code: 'step-up-proof-expired' };
     }
     return { ok: true, value: proof };
   }
 
-  // Records a proof minted server-side by site-login (RM-L); approval
-  // refuses any proof without an identical minted row (clause 12).
-  async registerMintedStepUpProof(proof: StepUpProof): Promise<AuthorityResult<{ registered: true }>> {
-    const parsed = parseStepUpProof(proof);
+  /**
+   * The exact passkey-fresh ACR and the required AMR superset, as verified
+   * server-side from the ID token. A bearer session (`...loa:bearer`, `pwd`), a
+   * client-credentials token (no `acr`/`amr`/`auth_time` at all) and any
+   * ambiguous principal are refused here.
+   */
+  private assuranceRefusal(assurance: StepUpAssurance): string | null {
+    if (assurance.acr !== this.requiredAcr) {
+      return 'step-up-assurance-refused';
+    }
+    if (!this.requiredAmr.every((amr) => assurance.amr.includes(amr))) {
+      return 'step-up-assurance-refused';
+    }
+    return null;
+  }
+
+  /**
+   * Authoritative human-session gate (review MAJOR), independent of any
+   * action-specific proof: the host resolved a site session whose ID token the
+   * trusted adapter verified with the passkey-fresh ACR and the required AMR.
+   * A service principal, a bearer or password session and an unclassified
+   * legacy session are refused instead of inherited as trusted.
+   */
+  humanSessionRefusal(session: SiteSessionContext | null | undefined): string | null {
+    if (
+      !session
+      || typeof session.userId !== 'string' || session.userId.length === 0
+      || typeof session.siteSessionId !== 'string' || session.siteSessionId.length === 0
+    ) {
+      return 'owner-human-session-required';
+    }
+    const assurance = session.assurance;
+    if (!assurance || typeof assurance.acr !== 'string' || !Array.isArray(assurance.amr)) {
+      return 'owner-human-session-required';
+    }
+    return this.assuranceRefusal(assurance) === null ? null : 'owner-passkey-session-required';
+  }
+
+  /**
+   * Records the proof the trusted site-login adapter minted after verifying the
+   * fresh ID token, together with the assurance it verified there and the
+   * instant it verified them (`issuedAt`). The browser never supplies assurance
+   * or issuance metadata: a service or bearer principal cannot reach this call
+   * with the passkey-fresh assurance, so no owner act can be unlocked.
+   */
+  async registerMintedStepUpProof(input: {
+    readonly proof: StepUpProof;
+    readonly assurance: StepUpAssurance;
+    /** The trusted adapter's verified issuance instant (ISO-8601 UTC). */
+    readonly issuedAt: string;
+  }): Promise<AuthorityResult<{ registered: true }>> {
+    const parsed = parseStepUpProof(input.proof);
     if (!parsed) {
       return { ok: false, code: 'step-up-proof-invalid' };
     }
+    if (!OWNER_STEP_UP_PURPOSES.includes(parsed.purpose)) {
+      return { ok: false, code: 'step-up-purpose-invalid' };
+    }
+    const refusedAssurance = this.assuranceRefusal(input.assurance);
+    if (refusedAssurance) {
+      return { ok: false, code: refusedAssurance };
+    }
+    const issuedMs = Date.parse(input.issuedAt);
+    const nowMs = this.nowMs();
+    if (
+      typeof input.issuedAt !== 'string'
+      || Number.isNaN(issuedMs)
+      || new Date(issuedMs).toISOString() !== input.issuedAt
+    ) {
+      return { ok: false, code: 'step-up-issued-at-invalid' };
+    }
+    // Issuance metadata is authoritative only if it is itself current: a mint
+    // claimed in the future (beyond the inter-pod skew) or older than the
+    // accepted proof age vouches for nothing.
+    if (issuedMs > nowMs + 5_000) {
+      return { ok: false, code: 'step-up-issued-at-invalid' };
+    }
+    if (nowMs - issuedMs > this.config.maxStepUpProofAgeSec * 1_000) {
+      return { ok: false, code: 'step-up-proof-expired' };
+    }
+    const checked = this.validateStepUpProof({
+      proof: parsed,
+      expectedPurpose: parsed.purpose,
+      expectedTargetId: parsed.targetId,
+      session: { userId: parsed.userId, siteSessionId: parsed.siteSessionId },
+    });
+    if (!checked.ok) {
+      return checked;
+    }
+    const freshness = this.mintedFreshnessRefusal({
+      stepUpIssuedAt: input.issuedAt,
+      authTime: new Date(parsed.authTime * 1_000).toISOString(),
+      expiresAt: new Date(parsed.expiresAt).toISOString(),
+    }, nowMs);
+    if (freshness) {
+      return { ok: false, code: freshness };
+    }
     const registered = await this.store.registerMintedStepUpProof({
       ...parsed,
-      amr: [...parsed.amr],
-      expiresAt: isoAddMs(parsed.authTime, this.config.maxStepUpProofAgeSec * 1000 + 600_000),
+      acr: input.assurance.acr,
+      amr: [...input.assurance.amr],
+      authTime: new Date(parsed.authTime * 1_000).toISOString(),
+      stepUpIssuedAt: input.issuedAt,
+      expiresAt: new Date(parsed.expiresAt).toISOString(),
     });
     if (!registered.ok) {
       return registered;
@@ -412,47 +517,121 @@ export class EnrolmentAuthority {
     return { ok: true, value: { registered: true } };
   }
 
-  /** The server-minted proof for a `jti`, or null; never client data. */
-  async mintedStepUpProof(jti: string): Promise<StepUpProof | null> {
+  /**
+   * Clause 12 freshness invariants over a persisted mint, evaluated against one
+   * authoritative clock instant: the authorization must still be inside its
+   * proof age, its expiry and the 5 s inter-pod skew, and the authentication it
+   * carries can never precede the issuance that vouches for it.
+   */
+  private mintedFreshnessRefusal(
+    minted: Pick<MintedStepUpProof, 'stepUpIssuedAt' | 'authTime' | 'expiresAt'>,
+    nowMs: number,
+  ): string | null {
+    const issuedMs = Date.parse(minted.stepUpIssuedAt);
+    const authMs = Date.parse(minted.authTime);
+    const expiresMs = Date.parse(minted.expiresAt);
+    if (Number.isNaN(issuedMs) || Number.isNaN(authMs) || Number.isNaN(expiresMs)) {
+      return 'step-up-proof-invalid';
+    }
+    if (nowMs >= expiresMs) {
+      return 'step-up-proof-expired';
+    }
+    if (issuedMs > nowMs + 5_000) {
+      return 'step-up-issued-at-invalid';
+    }
+    if (nowMs - issuedMs > this.config.maxStepUpProofAgeSec * 1_000) {
+      return 'step-up-proof-expired';
+    }
+    // Retained skew bound: authentication more than 5 s before the issuance
+    // that vouches for it is not the step-up this authority authorized.
+    if (authMs < issuedMs - 5_000) {
+      return 'step-up-auth-time-invalid';
+    }
+    if (nowMs - authMs > this.config.maxStepUpProofAgeSec * 1_000) {
+      return 'step-up-proof-expired';
+    }
+    return null;
+  }
+
+  /**
+   * Revalidates a verified mint inside the authorizing transaction: whatever
+   * expires between verification and commit refuses the act, so a slow
+   * transaction can never commit on an authorization that is no longer fresh.
+   */
+  private revalidateMintedStepUpProof(
+    minted: MintedStepUpProof,
+  ): { readonly ok: true } | { readonly ok: false; readonly code: string } {
+    const refusal = this.mintedFreshnessRefusal(minted, this.nowMs());
+    return refusal === null ? { ok: true } : { ok: false, code: refusal };
+  }
+
+  /** The server-minted record for a `jti`, or null; never client data. */
+  private async loadMintedStepUpProof(jti: string): Promise<MintedStepUpProof | null> {
     if (typeof jti !== 'string' || jti.length === 0) {
       return null;
     }
     const minted: MintedStepUpProof | null = await this.store.findMintedStepUpProof(jti);
-    if (!minted || Date.parse(this.nowIso()) >= Date.parse(minted.expiresAt)) {
+    if (!minted) {
       return null;
     }
-    const { expiresAt: _expiresAt, ...proof } = minted;
-    return parseStepUpProof(proof);
+    return this.mintedFreshnessRefusal(minted, this.nowMs()) === null ? minted : null;
   }
 
-  /** Shape + semantics + server-minted record, in that order. */
+  /** The canonical proof for a `jti`, or null; the browser only names a `jti`. */
+  async mintedStepUpProof(jti: string): Promise<StepUpProof | null> {
+    const minted = await this.loadMintedStepUpProof(jti);
+    return minted ? canonicalProofFromMinted(minted) : null;
+  }
+
+  /**
+   * Canonical shape + exact binding + freshness, then an identical server-minted
+   * row, its tenant and the assurance the mint verified. Owner acts consume the
+   * `jti` in the same transaction as the act they authorize.
+   */
   async verifyMintedStepUpProof(input: {
     readonly proof: StepUpProof | null | undefined;
     readonly expectedPurpose: string;
     readonly expectedTargetId: string;
+    readonly expectedTenantId: string;
     readonly session: SiteSessionContext;
-  }): Promise<AuthorityResult<StepUpProof>> {
+  }): Promise<AuthorityResult<{ proof: StepUpProof; minted: MintedStepUpProof }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const checked = this.validateStepUpProof(input);
     if (!checked.ok) {
       return checked;
     }
     const proof = checked.value;
-    const minted = await this.mintedStepUpProof(proof.jti);
-    if (minted !== null
-      && (minted.purpose !== proof.purpose || minted.targetId !== proof.targetId
-        || minted.siteSessionId !== proof.siteSessionId || minted.userId !== proof.userId)) {
-      // A real jti presented for another request is a target mismatch.
+    const minted = await this.loadMintedStepUpProof(proof.jti);
+    if (!minted) {
+      return { ok: false, code: 'step-up-proof-unregistered' };
+    }
+    const canonical = canonicalProofFromMinted(minted);
+    const bound = canonical.purpose === proof.purpose
+      && canonical.targetId === proof.targetId
+      && canonical.siteSessionId === proof.siteSessionId
+      && canonical.userId === proof.userId;
+    if (!bound) {
+      // A real jti presented for another purpose, target or session.
       return { ok: false, code: 'step-up-target-mismatch' };
     }
-    const identical = minted !== null
-      && minted.acr === proof.acr && minted.authTime === proof.authTime
-      && minted.stepUpIssuedAt === proof.stepUpIssuedAt
-      && minted.amr.length === proof.amr.length
-      && minted.amr.every((entry, index) => entry === proof.amr[index]);
+    const identical = canonical.client === proof.client
+      && canonical.tenantId === proof.tenantId
+      && canonical.authTime === proof.authTime
+      && canonical.expiresAt === proof.expiresAt;
     if (!identical) {
       return { ok: false, code: 'step-up-proof-unregistered' };
     }
-    return checked;
+    if (minted.tenantId !== input.expectedTenantId) {
+      return { ok: false, code: 'step-up-target-mismatch' };
+    }
+    const refusedAssurance = this.assuranceRefusal({ acr: minted.acr, amr: minted.amr });
+    if (refusedAssurance) {
+      return { ok: false, code: refusedAssurance };
+    }
+    return { ok: true, value: { proof: canonical, minted } };
   }
 
   // -- tenant bootstrap (clause 1, §5.2) ----------------------------------------
@@ -491,24 +670,7 @@ export class EnrolmentAuthority {
   // -- ceremony (clauses 9-12, 23) ----------------------------------------------
 
   ceremonyOpenPayload(input: Omit<CeremonyOpenInput, 'sig'>): Record<string, unknown> {
-    return {
-      action: 'enrol.ceremony-open',
-      meshId: input.meshId,
-      endpoint: input.endpoint,
-      tenantId: input.tenantId,
-      userId: input.userId,
-      nodeId: input.nodeId,
-      publicKey: input.publicKey,
-      deviceName: input.deviceName,
-      clientMeta: input.clientMeta,
-      usages: [...input.usages],
-      workspaceScope: input.workspaceScope,
-      instances: (input.instances ?? []).map((entry) => ({
-        instanceId: entry.instanceId,
-        instancePublicKey: entry.instancePublicKey,
-        sig: entry.sig,
-      })),
-    };
+    return wireCeremonyOpenPayload(input);
   }
 
   instanceBindPayload(input: {
@@ -519,7 +681,7 @@ export class EnrolmentAuthority {
     readonly instanceId: string;
     readonly instancePublicKey: string;
   }): Record<string, unknown> {
-    return { action: 'instance.bind', ...input };
+    return wireInstanceBindPayload(input);
   }
 
   async openCeremony(
@@ -683,7 +845,7 @@ export class EnrolmentAuthority {
   async ceremonyApprovalView(input: {
     readonly ceremonyRef: string;
     readonly code: string;
-    readonly sessionUserId: string;
+    readonly session: SiteSessionContext;
   }): Promise<AuthorityResult<{
     readonly ceremonyRef: string;
     readonly nodeRef: string;
@@ -697,11 +859,15 @@ export class EnrolmentAuthority {
     readonly workspaceScope: string;
     readonly maxEnrolmentAgeDays: number;
   }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const loaded = await this.loadPendingCeremony(input.ceremonyRef);
     if (!loaded.ok) {
       return { ok: false, code: loaded.code };
     }
-    if (loaded.ceremony.userId !== input.sessionUserId) {
+    if (loaded.ceremony.userId !== input.session.userId) {
       return { ok: false, code: 'ceremony-user-mismatch' };
     }
     return this.store.transaction(async (tx) => {
@@ -732,34 +898,77 @@ export class EnrolmentAuthority {
     });
   }
 
+  /**
+   * Denying an enrolment is as consequential as approving it: it demands the
+   * same fresh single-use proof, bound to `enrol-deny`, this exact ceremony, the
+   * owner and the site session, and it consumes the `jti` inside the same
+   * transaction that marks the ceremony denied.
+   */
   async denyCeremony(input: {
     readonly ceremonyRef: string;
     readonly code: string;
     readonly session: SiteSessionContext;
+    readonly proof: StepUpProof | null;
   }): Promise<AuthorityResult<{ denied: true }>> {
     const loaded = await this.loadPendingCeremony(input.ceremonyRef);
     if (!loaded.ok) {
       return { ok: false, code: loaded.code };
     }
-    if (loaded.ceremony.userId !== input.session.userId) {
+    const ceremony = loaded.ceremony;
+    if (ceremony.userId !== input.session.userId) {
       return { ok: false, code: 'ceremony-user-mismatch' };
     }
-    return this.store.transaction(async (tx) => {
-      const ceremony = await tx.findCeremony(input.ceremonyRef);
-      if (!ceremony || ceremony.status !== 'pending') {
-        return { ok: false as const, code: 'ceremony-not-found' };
-      }
-      const checked = await this.checkCeremonyCode(tx, ceremony, input.code);
-      if (!checked.ok) {
-        return checked;
-      }
-      await tx.markCeremonyDenied(ceremony.ceremonyRef);
-      await this.audit({
-        kind: 'enrolment.denied', meshId: ceremony.meshId, tenantId: ceremony.tenantId,
-        nodeId: ceremony.nodeId, fingerprint: ceremony.fingerprint, actor: 'user',
-      });
-      return { ok: true as const, value: { denied: true as const } };
+    const proofCheck = await this.verifyMintedStepUpProof({
+      proof: input.proof,
+      expectedPurpose: ENROL_DENY_PURPOSE,
+      expectedTargetId: enrolDenyTargetId(input.ceremonyRef),
+      expectedTenantId: ceremony.tenantId,
+      session: input.session,
     });
+    if (!proofCheck.ok) {
+      return proofCheck;
+    }
+    const proof = proofCheck.value.minted;
+    const nowIso = this.nowIso();
+    try {
+      return await this.store.transaction(async (tx) => {
+        const current = await tx.findCeremony(input.ceremonyRef);
+        if (!current || current.status !== 'pending') {
+          return { ok: false as const, code: 'ceremony-not-found' };
+        }
+        const checked = await this.checkCeremonyCode(tx, current, input.code);
+        if (!checked.ok) {
+          return checked;
+        }
+        const revalidated = this.revalidateMintedStepUpProof(proof);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
+        const consumed = await tx.consumeStepUpJti({
+          jti: proof.jti,
+          purpose: proof.purpose,
+          targetId: proof.targetId,
+          siteSessionId: proof.siteSessionId,
+          userId: proof.userId,
+          consumedAt: nowIso,
+          expiresAt: proof.expiresAt,
+        });
+        if (!consumed.ok) {
+          return consumed;
+        }
+        await tx.markCeremonyDenied(current.ceremonyRef);
+        await this.audit({
+          kind: 'enrolment.denied', meshId: current.meshId, tenantId: current.tenantId,
+          nodeId: current.nodeId, fingerprint: current.fingerprint, actor: 'user',
+        });
+        return { ok: true as const, value: { denied: true as const } };
+      });
+    } catch (error) {
+      if (error instanceof EnrolmentAuditError) {
+        return { ok: false, code: 'audit-unavailable' };
+      }
+      throw error;
+    }
   }
 
   async pollCeremony(input: {
@@ -777,11 +986,10 @@ export class EnrolmentAuthority {
     if (!ceremony) {
       return { status: 'unknown' };
     }
-    const payload = {
-      action: 'enrol.ceremony-poll',
+    const payload = wireCeremonyPollPayload({
       ceremonyRef: input.ceremonyRef,
       pollNonce: input.pollNonce,
-    };
+    });
     if (!verifyEnrolmentPayload(ceremony.publicKey, payload, input.sig)) {
       return { status: 'unknown' };
     }
@@ -810,6 +1018,107 @@ export class EnrolmentAuthority {
     return { status: 'pending', pollNonce: nextPollNonce };
   }
 
+  statusPayload(input: Omit<EnrolmentStatusInput, 'sig'>): Record<string, unknown> {
+    return wireEnrolmentStatusPayload(input);
+  }
+
+  noteStatusEnter(): boolean {
+    if (this.statusInFlight >= 64) {
+      return false;
+    }
+    this.statusInFlight += 1;
+    return true;
+  }
+
+  noteStatusExit(): void {
+    this.statusInFlight = Math.max(0, this.statusInFlight - 1);
+  }
+
+  /**
+   * Replay protection for signed status requests (review BLOCKER/MAJOR): a
+   * nonce is retained until the instant its OWN signed `clientTime` can no
+   * longer pass the ±300 s window, plus the 5 s inter-pod skew — never from the
+   * receipt instant, so a future-dated request cannot outlive its entry. The
+   * guard is a port: the process-local default refuses a same-process replay
+   * only, and the cluster-mesh `replay-guard` capability replaces it. It writes
+   * no store row, so a status probe still performs zero store and audit writes.
+   */
+  private async consumeStatusNonce(nonce: string, clientMs: number): Promise<boolean> {
+    const decision = await this.replayGuard.consume({
+      namespace: `enrolment-status/${this.binding.meshId}/${this.binding.endpoint}`,
+      nonce,
+      acceptUntilMs: clientMs + 305_000,
+      nowMs: this.nowMs(),
+    });
+    return decision === 'accepted';
+  }
+
+  /**
+   * R22 read-only authoritative status: node-key signature over the JCS
+   * payload with a fresh, never-replayed nonce (clientTime within 300 s) and
+   * exact tuple binding. Zero store writes and zero audit on every path, so a
+   * status probe can neither mutate nor be used as an unauthenticated oracle;
+   * any shape, binding, freshness, signature or replay failure answers
+   * `unknown`.
+   */
+  async enrolmentStatus(value: unknown): Promise<EnrolmentStatusOutcome> {
+    const serverTime = this.nowIso();
+    const unknown: EnrolmentStatusOutcome = { status: 'unknown', serverTime };
+    const input = parseEnrolmentStatusRequest(value);
+    if (!input) {
+      return unknown;
+    }
+    if (input.meshId !== this.binding.meshId || input.endpoint !== this.binding.endpoint) {
+      return unknown;
+    }
+    if (input.nonce.length < 16) {
+      return unknown;
+    }
+    const clientMs = Date.parse(input.clientTime);
+    if (Number.isNaN(clientMs) || Math.abs(this.nowMs() - clientMs) > 300_000) {
+      return unknown;
+    }
+    const record = await this.store.findEnrolment(input.enrolmentRef);
+    if (!record || record.meshId !== input.meshId
+      || record.tenantId !== input.tenantId || record.nodeId !== input.nodeId) {
+      return unknown;
+    }
+    if (!verifyEnrolmentPayload(record.publicKey, this.statusPayload(input), input.sig)) {
+      return unknown;
+    }
+    if (!(await this.consumeStatusNonce(input.nonce, clientMs))) {
+      return unknown;
+    }
+    if (record.status === 'revoked') {
+      return {
+        status: 'revoked',
+        serverTime,
+        enrolmentRef: record.enrolmentRef,
+        revokedAt: record.revokedAt,
+        reason: record.revokedBy ?? 'revoked',
+        revokedBy: record.revokedBy,
+      };
+    }
+    const hardExpiresAt = this.effectiveHard(record);
+    if (record.status === 'hard-expired' || this.nowMs() >= Date.parse(hardExpiresAt)) {
+      return {
+        status: 'hard-expired',
+        serverTime,
+        enrolmentRef: record.enrolmentRef,
+        hardExpiresAt,
+        refreshExpiresAt: record.refreshExpiresAt,
+      };
+    }
+    return {
+      status: 'active',
+      serverTime,
+      enrolmentRef: record.enrolmentRef,
+      stepUpRequired: record.stepUpRequired,
+      hardExpiresAt,
+      refreshExpiresAt: record.refreshExpiresAt,
+    };
+  }
+
   async approveCeremony(input: {
     readonly ceremonyRef: string;
     readonly code: string;
@@ -826,14 +1135,15 @@ export class EnrolmentAuthority {
     }
     const proofCheck = await this.verifyMintedStepUpProof({
       proof: input.proof,
-      expectedPurpose: 'enrol-approve',
-      expectedTargetId: input.ceremonyRef,
+      expectedPurpose: ENROL_APPROVE_PURPOSE,
+      expectedTargetId: enrolApproveTargetId(input.ceremonyRef),
+      expectedTenantId: ceremony.tenantId,
       session: input.session,
     });
     if (!proofCheck.ok) {
       return proofCheck;
     }
-    const proof = proofCheck.value;
+    const { proof, minted } = proofCheck.value;
     for (const usage of ceremony.requestedUsages) {
       if (USAGE_OWNER_CLIENT[usage as EnrolmentUsage] !== this.siteClient) {
         await this.auditBestEffort({
@@ -878,6 +1188,10 @@ export class EnrolmentAuthority {
             }
           }
         }
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
         const consumed = await tx.consumeStepUpJti({
           jti: proof.jti,
           purpose: proof.purpose,
@@ -885,7 +1199,7 @@ export class EnrolmentAuthority {
           siteSessionId: proof.siteSessionId,
           userId: proof.userId,
           consumedAt: nowIso,
-          expiresAt: isoAddMs(proof.authTime, this.config.maxStepUpProofAgeSec * 1000 + 600_000),
+          expiresAt: minted.expiresAt,
         });
         if (!consumed.ok) {
           return consumed;
@@ -927,9 +1241,9 @@ export class EnrolmentAuthority {
           workspaceScope: current.workspaceScope,
           approval: {
             client: this.siteClient,
-            acr: proof.acr,
-            amr: [...proof.amr],
-            authTime: proof.authTime,
+            acr: minted.acr,
+            amr: [...minted.amr],
+            authTime: minted.authTime,
             jti: proof.jti,
           },
           approvedAt: nowIso,
@@ -1151,17 +1465,7 @@ export class EnrolmentAuthority {
   }
 
   refreshCore(input: RefreshInput): Record<string, unknown> {
-    return {
-      action: 'enrol.refresh',
-      meshId: input.meshId,
-      endpoint: input.endpoint,
-      tenantId: input.tenantId,
-      enrolmentRef: input.enrolmentRef,
-      nodeId: input.nodeId,
-      refreshNonce: input.refreshNonce,
-      clientMeta: input.clientMeta,
-      clientTime: input.clientTime,
-    };
+    return wireRefreshPayload(input);
   }
 
   /** Coarse network for one verified event; raw IP never escapes. */
@@ -1772,7 +2076,21 @@ export class EnrolmentAuthority {
 
   // Wired startup (clause 26): rewrite stored expiries before serving,
   // run one sweep pass, then schedule the periodic sweeps.
-  async start(): Promise<void> {
+  //
+  // The pass is latched, so a host lifecycle and the assembled router share
+  // exactly one initialization and any later caller awaits its completion
+  // instead of returning early while the rewrite and sweeps are still running.
+  // A failed pass unlatches: startup is retried, never silently skipped.
+  start(): Promise<void> {
+    this.startPromise ??= this.startOnce().catch((error: unknown) => {
+      this.startPromise = null;
+      this.started = false;
+      throw error;
+    });
+    return this.startPromise;
+  }
+
+  private async startOnce(): Promise<void> {
     if (this.started) {
       return;
     }
@@ -1793,6 +2111,7 @@ export class EnrolmentAuthority {
       this.sweepTimer = null;
     }
     this.started = false;
+    this.startPromise = null;
   }
 
   // -- anomaly application (clause 27; confirmation in increment 4) -----------------
@@ -1898,6 +2217,10 @@ export class EnrolmentAuthority {
     readonly stepUpSetAt: string;
     readonly snapshot: import('./types.js').StepUpSnapshot;
   }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
@@ -1953,15 +2276,16 @@ export class EnrolmentAuthority {
     }
     const proofCheck = await this.verifyMintedStepUpProof({
       proof: input.proof,
-      expectedPurpose: 'anomaly-step-up',
-      expectedTargetId: `${input.enrolmentRef}:${record.stepUpChallengeId}`,
+      expectedPurpose: ANOMALY_STEP_UP_PURPOSE,
+      expectedTargetId: anomalyStepUpTargetId(input.enrolmentRef, record.stepUpChallengeId),
+      expectedTenantId: record.tenantId,
       session: input.session,
     });
     if (!proofCheck.ok) {
       return proofCheck;
     }
-    const proof = proofCheck.value;
-    if (!record.stepUpSetAt || Date.parse(proof.stepUpIssuedAt) <= Date.parse(record.stepUpSetAt)) {
+    const { proof, minted } = proofCheck.value;
+    if (!record.stepUpSetAt || Date.parse(minted.stepUpIssuedAt) <= Date.parse(record.stepUpSetAt)) {
       return { ok: false, code: 'step-up-proof-stale' };
     }
     const nowIso = this.nowIso();
@@ -1999,6 +2323,10 @@ export class EnrolmentAuthority {
             return { ok: false as const, code: 'habit-capacity-exceeded' };
           }
         }
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
         const consumed = await tx.consumeStepUpJti({
           jti: proof.jti,
           purpose: proof.purpose,
@@ -2006,7 +2334,7 @@ export class EnrolmentAuthority {
           siteSessionId: proof.siteSessionId,
           userId: proof.userId,
           consumedAt: nowIso,
-          expiresAt: isoAddMs(proof.authTime, this.config.maxStepUpProofAgeSec * 1000 + 600_000),
+          expiresAt: minted.expiresAt,
         });
         if (!consumed.ok) {
           return consumed;
@@ -2102,6 +2430,10 @@ export class EnrolmentAuthority {
     readonly enrolmentRef: string;
     readonly session: SiteSessionContext;
   }): Promise<AuthorityResult<{ reset: true }>> {
+    const human = this.humanSessionRefusal(input.session);
+    if (human) {
+      return { ok: false, code: human };
+    }
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
@@ -2147,6 +2479,15 @@ export class EnrolmentAuthority {
 
   // -- policy, admission and revocation (clauses 13-19) ----------------------------
 
+  /**
+   * Clause 16 revocation authority, day 1: the record's own user, a
+   * tenant-administrator verified through the membership store, and the
+   * verified owner of the record's workspace. Organisation and multi-user
+   * workspace levels are schema-only on day 1, so no organisation revoke
+   * exists and a workspace administrator is only ever the personal-workspace
+   * owner. A membership is never read as a claim: an actor who does not ask for
+   * a role gets the owner path alone.
+   */
   private async authorizeRecordAct(input: {
     readonly record: EnrolmentRecord;
     readonly actorUserId: string;
@@ -2277,17 +2618,66 @@ export class EnrolmentAuthority {
     return { ok: true, value: { record } };
   }
 
+  /**
+   * Mandatory human context for a revocation: the authenticated site session,
+   * bound to the acting user, plus a fresh single-use proof for exactly the
+   * operation target. A claimed administrative role never replaces either.
+   */
+  private async ownerRevokeGate(input: {
+    readonly session: SiteSessionContext;
+    readonly proof: StepUpProof | null;
+    readonly actorUserId: string;
+    readonly expectedTargetId: string;
+    readonly expectedTenantId: string;
+  }): Promise<AuthorityResult<MintedStepUpProof>> {
+    if (!input.session || input.session.userId !== input.actorUserId) {
+      return { ok: false, code: 'owner-human-session-required' };
+    }
+    const proofCheck = await this.verifyMintedStepUpProof({
+      proof: input.proof,
+      expectedPurpose: ENROL_REVOKE_PURPOSE,
+      expectedTargetId: input.expectedTargetId,
+      expectedTenantId: input.expectedTenantId,
+      session: input.session,
+    });
+    if (!proofCheck.ok) {
+      return proofCheck;
+    }
+    return { ok: true, value: proofCheck.value.minted };
+  }
+
+  /**
+   * R23 record revocation: an authenticated human session and a fresh proof
+   * bound to `enrol-revoke` and this exact enrolment are always required, in
+   * every capacity. The capacity itself is resolved from the membership store
+   * afterwards; neither the proof nor a claimed role grants it. The only
+   * non-human path is the deliberate anomaly-engine revocation
+   * (`revokeProvenCustody`), which no HTTP route can reach.
+   */
   async revokeRecord(input: {
     readonly enrolmentRef: string;
     readonly actorUserId: string;
     readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
     readonly actorTenantId?: string;
     readonly actorWorkspaceId?: string;
+    readonly session: SiteSessionContext;
+    readonly proof: StepUpProof | null;
   }): Promise<AuthorityResult<{ record: EnrolmentRecord }>> {
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
     }
+    const gate = await this.ownerRevokeGate({
+      session: input.session,
+      proof: input.proof,
+      actorUserId: input.actorUserId,
+      expectedTargetId: enrolRevokeTargetId(input.enrolmentRef),
+      expectedTenantId: record.tenantId,
+    });
+    if (!gate.ok) {
+      return gate;
+    }
+    const minted = gate.value;
     const authorized = await this.authorizeRecordAct({ ...input, record });
     if (!authorized.ok) {
       return authorized;
@@ -2295,6 +2685,22 @@ export class EnrolmentAuthority {
     const nowIso = this.nowIso();
     try {
       const outcome = await this.store.transaction(async (tx) => {
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
+        const consumed = await tx.consumeStepUpJti({
+          jti: minted.jti,
+          purpose: minted.purpose,
+          targetId: minted.targetId,
+          siteSessionId: minted.siteSessionId,
+          userId: minted.userId,
+          consumedAt: nowIso,
+          expiresAt: minted.expiresAt,
+        });
+        if (!consumed.ok) {
+          return consumed;
+        }
         const revoked = await tx.revokeEnrolmentRecord(input.enrolmentRef, {
           revokedAt: nowIso, revokedBy: authorized.value.revokedBy, reason: 'revoked',
         });
@@ -2322,6 +2728,10 @@ export class EnrolmentAuthority {
     }
   }
 
+  /**
+   * R23 instance revocation: the same mandatory human gate, with the proof
+   * bound to this enrolment and this exact instance id.
+   */
   async revokeInstance(input: {
     readonly enrolmentRef: string;
     readonly instanceId: string;
@@ -2329,11 +2739,24 @@ export class EnrolmentAuthority {
     readonly actorRole?: 'tenant-admin' | 'org-admin' | 'workspace-admin';
     readonly actorTenantId?: string;
     readonly actorWorkspaceId?: string;
+    readonly session: SiteSessionContext;
+    readonly proof: StepUpProof | null;
   }): Promise<AuthorityResult<{ revoked: true }>> {
     const record = await this.store.findEnrolment(input.enrolmentRef);
     if (!record) {
       return { ok: false, code: 'unknown-enrolment' };
     }
+    const gate = await this.ownerRevokeGate({
+      session: input.session,
+      proof: input.proof,
+      actorUserId: input.actorUserId,
+      expectedTargetId: enrolRevokeInstanceTargetId(input.enrolmentRef, input.instanceId),
+      expectedTenantId: record.tenantId,
+    });
+    if (!gate.ok) {
+      return gate;
+    }
+    const minted = gate.value;
     const authorized = await this.authorizeRecordAct({ ...input, record });
     if (!authorized.ok) {
       return authorized;
@@ -2342,6 +2765,22 @@ export class EnrolmentAuthority {
     let outcome: AuthorityResult<{ revoked: true }>;
     try {
       outcome = await this.store.transaction(async (tx) => {
+        const revalidated = this.revalidateMintedStepUpProof(minted);
+        if (!revalidated.ok) {
+          return revalidated;
+        }
+        const consumed = await tx.consumeStepUpJti({
+          jti: minted.jti,
+          purpose: minted.purpose,
+          targetId: minted.targetId,
+          siteSessionId: minted.siteSessionId,
+          userId: minted.userId,
+          consumedAt: nowIso,
+          expiresAt: minted.expiresAt,
+        });
+        if (!consumed.ok) {
+          return consumed;
+        }
         const revoked = await tx.revokeInstance(
           input.enrolmentRef, input.instanceId, nowIso, authorized.value.revokedBy,
         );
@@ -2615,27 +3054,6 @@ export interface AuthoritySyncImage {
     readonly fromTenantId: string;
     readonly resourceKinds: readonly string[];
   }[];
-}
-
-export interface RefreshInput {
-  readonly meshId: string;
-  readonly endpoint: string;
-  readonly tenantId: string;
-  readonly enrolmentRef: string;
-  readonly nodeId: string;
-  readonly refreshNonce: string;
-  readonly clientMeta: ClientMetaTuple;
-  readonly clientTime: string;
-  readonly sig: string;
-}
-
-export interface RefreshOutcome {
-  readonly serverTime: string;
-  readonly lastRefreshedAt: string;
-  readonly linkAuthExpiresAt: string;
-  readonly refreshExpiresAt: string;
-  readonly hardExpiresAt: string;
-  readonly stepUpRequired: boolean;
 }
 
 export interface HandshakeOutcome {

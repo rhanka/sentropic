@@ -92,10 +92,11 @@ export interface StepUpJtiInput {
 }
 
 /**
- * A clause 12 proof as minted server-side by site-login (RM-L) after
- * verifying the fresh ID token. The browser never supplies these
- * fields; RM-E accepts a proof only when an identical minted row
- * exists under its `jti`.
+ * A clause 12 proof as minted server-side by site-login (RM-L) after verifying
+ * the fresh ID token, plus the assurance that verification produced. Carries
+ * exactly the canonical wire fields (`client`/`tenantId` bind the RP client and
+ * the tenant) and nothing the browser may assert. RM-E accepts a proof only when
+ * an identical minted row exists under its `jti`.
  */
 export interface MintedStepUpProof {
   readonly jti: string;
@@ -103,10 +104,15 @@ export interface MintedStepUpProof {
   readonly targetId: string;
   readonly siteSessionId: string;
   readonly userId: string;
+  readonly client: string;
+  readonly tenantId: string;
   readonly acr: string;
   readonly amr: readonly string[];
+  /** Authentication instant (`authTime` epoch seconds, rendered as ISO). */
   readonly authTime: string;
+  /** Instant this authority recorded the mint. */
   readonly stepUpIssuedAt: string;
+  /** Proof expiry (`expiresAt` epoch milliseconds, rendered as ISO). */
   readonly expiresAt: string;
 }
 

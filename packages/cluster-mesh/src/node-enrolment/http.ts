@@ -6,17 +6,35 @@
 // the app root as the single enabled `/apps` namespace module at `/`.
 import { Hono } from 'hono';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
-import type { CeremonyOpenInput, EnrolmentAuthority } from './authority.js';
+import type { EnrolmentAuthority } from './authority.js';
+import {
+  ENROLMENT_APPROVAL_PAGE_PATH,
+  ENROLMENT_WIRE_ROUTES,
+  buildEnrolmentApprovalUrl,
+  validateApprovalPagePath,
+  validatePublicOrigin,
+  type CeremonyOpenInput,
+} from './wire.js';
 
+/**
+ * The authenticated site session the host adapter resolved. Identity only:
+ * human status comes from the fresh step-up proof, never from a flag the host
+ * hands over, and a non-`site-login` session kind is refused outright.
+ */
 export interface EnrolmentSiteSession {
   readonly userId: string;
   readonly siteSessionId: string;
   readonly via: string;
+  /** Verified ID-token ACR; the authority refuses a session without it. */
+  readonly acr?: string;
+  /** Verified AMR list from the same ID token. */
+  readonly amr?: readonly string[];
 }
 
 export interface EnrolmentHttpOptions {
   readonly authority: EnrolmentAuthority;
   readonly publicOrigin: string;
+  readonly approvalPagePath?: string;
   readonly resolveSiteSession?: (
     request: Request,
   ) => EnrolmentSiteSession | null | Promise<EnrolmentSiteSession | null>;
@@ -29,6 +47,7 @@ export interface EnrolmentHttpOptions {
 export const ENROLMENT_HTTP_ROUTES = [
   'POST /enrolment/v1/ceremony/open',
   'POST /enrolment/v1/ceremony/poll',
+  'POST /enrolment/v1/status',
   'POST /enrolment/v1/ceremony/approve-view',
   'POST /enrolment/v1/ceremony/approve',
   'POST /enrolment/v1/ceremony/deny',
@@ -48,7 +67,7 @@ const statusForCode = (code: string): number => {
   if (code === 'ceremony_busy' || code === 'refresh-rate-limited' || code === 'refresh-busy' || code === 'node-quota-exceeded') return 429;
   if (code === 'ceremony-expired') return 410;
   if (code.endsWith('-not-found') || code === 'unknown-enrolment' || code === 'tenant-not-found') return 404;
-  if (code === 'step-up-target-mismatch') return 403;
+  if (code === 'step-up-target-mismatch' || code.startsWith('owner-')) return 403;
   if (code.includes('bad-signature') || code === 'refresh-nonce-invalid' || code.startsWith('step-up-')) return 401;
   if (code.startsWith('enrolment-') || code.includes('refused') || code.includes('mismatch') || code === 'binding-mismatch') return 403;
   return 400;
@@ -56,6 +75,10 @@ const statusForCode = (code: string): number => {
 
 export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
   const authority = options.authority;
+  const approvalPagePath = validateApprovalPagePath(
+    options.approvalPagePath ?? ENROLMENT_APPROVAL_PAGE_PATH,
+  );
+  validatePublicOrigin(options.publicOrigin);
   const router = new Hono();
 
   const jsonError = (status: number, code: string, extra: JsonRecord = {}): Response =>
@@ -155,13 +178,29 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (session.via !== 'site-login') {
       return { ok: false, status: 401, code: 'legacy-session-refused' };
     }
+    // The host resolved a session; its verified assurance is the human
+    // evidence. A session without it is refused here, before any read or act.
+    const refusal = authority.humanSessionRefusal(sessionContext(session));
+    if (refusal) {
+      return { ok: false, status: 403, code: refusal };
+    }
     return { ok: true, session };
   };
 
-  const sessionContext = (session: EnrolmentSiteSession) => ({
-    userId: session.userId,
-    siteSessionId: session.siteSessionId,
-  });
+  function sessionContext(session: EnrolmentSiteSession) {
+    return {
+      userId: session.userId,
+      siteSessionId: session.siteSessionId,
+      ...(typeof session.acr === 'string'
+        ? {
+          assurance: {
+            acr: session.acr,
+            amr: Array.isArray(session.amr) ? [...session.amr] : [],
+          },
+        }
+        : {}),
+    };
+  }
 
   const stringField = (body: JsonRecord, field: string): string => {
     const value = body[field];
@@ -175,20 +214,25 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     return proofJti === '' ? null : authority.mintedStepUpProof(proofJti);
   };
 
-  // Clause 26 wiring: this shipped composition starts the authority
-  // (startup LEAST rewrite, one sweep pass, periodic sweeps) and no
-  // route serves before that first pass completes. The memoized
-  // promise serializes concurrent first requests; stopping the
-  // cadence on shutdown stays the host's `authority.stop()` call.
-  let startPromise: Promise<void> | null = null;
-  const ensureStarted = (): Promise<void> => {
-    startPromise ??= authority.start();
-    return startPromise;
-  };
-  void ensureStarted().catch(() => undefined);
+  // Clause 26 wiring: starting the authority (startup LEAST rewrite, one
+  // sweep pass, periodic sweeps) is a mutating initialization, so it belongs to
+  // the host lifecycle and runs when this router is assembled — never as a side
+  // effect of a request. Mutating routes wait for that same pass and fail
+  // closed on 503 if it failed. The read-only status route is exempt: a status
+  // probe must not rewrite, sweep or audit even when it is the very first
+  // request the process serves.
+  // Observe a rejection here so it surfaces on the routes that depend on the
+  // pass (as 503) instead of as an unhandled rejection. The router never
+  // captures the assembly promise itself: each mutating route awaits the
+  // authority's current latch, so a failed pass is retried by the next
+  // request instead of poisoning this router forever (review N9).
+  authority.start().catch(() => undefined);
   router.use('*', async (c, next) => {
+    if (c.req.path === ENROLMENT_WIRE_ROUTES.status) {
+      return next();
+    }
     try {
-      await ensureStarted();
+      await authority.start();
     } catch {
       return jsonError(503, 'enrolment-not-ready');
     }
@@ -210,7 +254,12 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (!result.ok) {
       return jsonError(statusForCode(result.code), result.code, { retryable: result.retryable ?? false });
     }
-    return c.json(result.value, 200);
+    return c.json({
+      ...result.value,
+      approvalUrl: buildEnrolmentApprovalUrl(
+        options.publicOrigin, result.value.ceremonyRef, approvalPagePath,
+      ),
+    }, 200);
   });
 
   router.post('/enrolment/v1/ceremony/poll', async (c) => {
@@ -227,6 +276,23 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     return c.json(result, 200);
   });
 
+  router.post('/enrolment/v1/status', async (c) => {
+    if (nonBrowserViolation(c.req.raw)) {
+      return jsonError(400, 'non-browser-header-forbidden');
+    }
+    if (!authority.noteStatusEnter()) {
+      return jsonError(429, 'status-busy', { retryable: true, retryAfterSec: 1 });
+    }
+    try {
+      const read = await readBody(c.req.raw, 4096);
+      if (!read.ok) return read.response;
+      const result = await authority.enrolmentStatus(read.body);
+      return c.json(result, 200);
+    } finally {
+      authority.noteStatusExit();
+    }
+  });
+
   router.post('/enrolment/v1/ceremony/approve-view', async (c) => {
     const session = await resolveSession(c.req.raw);
     if (!session.ok) return jsonError(session.status, session.code);
@@ -235,7 +301,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     const result = await authority.ceremonyApprovalView({
       ceremonyRef: stringField(read.body, 'ceremonyRef'),
       code: stringField(read.body, 'code'),
-      sessionUserId: session.session.userId,
+      session: sessionContext(session.session),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
@@ -273,6 +339,7 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
       ceremonyRef: stringField(read.body, 'ceremonyRef'),
       code: stringField(read.body, 'code'),
       session: sessionContext(session.session),
+      proof: await mintedProofFor(read.body),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json(result.value, 200);
@@ -382,12 +449,16 @@ export const createEnrolmentRouter = (options: EnrolmentHttpOptions): Hono => {
     if (instanceId !== undefined) {
       const result = await authority.revokeInstance({
         enrolmentRef, instanceId, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
+        session: sessionContext(session.session),
+        proof: await mintedProofFor(read.body),
       });
       if (!result.ok) return jsonError(statusForCode(result.code), result.code);
       return c.json(result.value, 200);
     }
     const result = await authority.revokeRecord({
       enrolmentRef, actorUserId: session.session.userId, actorRole, actorWorkspaceId,
+      session: sessionContext(session.session),
+      proof: await mintedProofFor(read.body),
     });
     if (!result.ok) return jsonError(statusForCode(result.code), result.code);
     return c.json({ revoked: true, enrolmentRef }, 200);
