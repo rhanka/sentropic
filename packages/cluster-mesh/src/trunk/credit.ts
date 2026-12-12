@@ -175,13 +175,17 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   let window = createWindow(linkGeneration);
   // §7.5: the link owns the generation, the gate and the shared `s`; a lane
   // wired to it only ever resets its own window, revision and queue.
-  const sequencer: TrunkSequencePort = link === undefined
-    ? options.sSequencer as TrunkSequencePort
+  // F11: the link-bound lane is fenced by its own generation-bound
+  // capability; allocation happens only inside dispatcher admission.
+  const boundCapability = link === undefined
+    ? undefined
     : link.issueCapability({ purpose: 'credit-lane', direction: linkDirectionOf(options.direction) });
+  const boundGeneration = link === undefined ? undefined : link.generation();
+  const standaloneSequencer = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
-  const active = (): boolean => (link === undefined
+  const active = (): boolean => (link === undefined || boundCapability === undefined
     ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
-    : link.assertActive().ok);
+    : boundCapability.assertActive().ok);
   let refusal: TrunkCreditLaneRefusal | null = null;
   const queue: QueuedRecord[] = [];
   const resetLane = (nextGeneration: number): void => {
@@ -235,6 +239,16 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
     },
     pull(): TrunkCreditLanePull | null {
       refusal = null;
+      // F11: a previous-generation lane whose replacement link is active
+      // fails closed loudly instead of pulling onto the new generation.
+      if (
+        link !== undefined
+        && boundGeneration !== link.generation()
+        && queue.length > 0
+        && link.assertActive().ok
+      ) {
+        throw new RangeError('trunk capability belongs to a previous generation (§1.2)');
+      }
       // §7.2: until state.active only sync and connection maintenance may
       // cross. The lane pauses without consuming the head record, stamping
       // a catSeq or taking an s, so activation alone releases the queue.
@@ -258,7 +272,26 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       // schemas refuse it as an unknown field on every other record, so
       // a ch >= 2 lane stamps only the window ordinal into its result.
       if (ch === 1) head.record.catSeq = result.seq;
-      head.record.s = sequencer.next();
+      if (link !== undefined && boundCapability !== undefined) {
+        // F11: the dispatcher allocates `s`, validates the final wire form
+        // and admits the record to the ordered log in one commit.
+        const candidate = { ...head.record };
+        delete candidate.s;
+        const admitted = link.dispatchOutbound(boundCapability, candidate);
+        if (!admitted.ok) {
+          refusal = { code: 'invalid_record' };
+          queue.shift();
+          return null;
+        }
+        queue.shift();
+        return {
+          record: admitted.record,
+          catSeq: result.seq,
+          s: admitted.s,
+          cumulativeBytes: result.cumulativeBytes,
+        };
+      }
+      head.record.s = standaloneSequencer.next();
       // The final wire form is validated before it leaves the lane, so
       // a schema-invalid record is a typed refusal here, never a
       // receiver-side refusal after sending.
