@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import type { StoredLocalObservation } from './ledger.js';
 
@@ -35,6 +35,12 @@ export interface LocalHashOptions {
    * evidence for files that exist (R5-2). Linux procfs only.
    */
   readonly fdDir?: string;
+  /**
+   * The preparation this observation belongs to. Only preparation passes its
+   * own identity here: a token minted for another preparation, or for no
+   * preparation, cannot be issued or persisted by this one (R3-2, N6).
+   */
+  readonly preparation?: object;
 }
 
 /**
@@ -59,9 +65,45 @@ export interface ObservationProvenance {
   readonly path: string | null;
   readonly sha256: string | null;
   readonly sizeBytes: number | null;
+  readonly dev: string | null;
+  readonly ino: string | null;
+  readonly mode: number | null;
+  readonly mtimeNs: string | null;
+  readonly ctimeNs: string | null;
   readonly observedAt: string | null;
   readonly missing: boolean;
 }
+
+/** The confinement an observation was hashed under: resolved root and forbiddens. */
+export interface ObservationConfinement {
+  readonly root: string;
+  readonly forbid: readonly string[];
+}
+
+interface TokenContext extends ObservationConfinement {
+  readonly preparation: object | null;
+}
+
+const TOKEN_CONTEXT = new WeakMap<object, TokenContext>();
+
+/** The confinement a minted token was hashed under, or null when not minted here. */
+export const observationConfinement = (token: ObservationProvenance): ObservationConfinement | null => {
+  const context = TOKEN_CONTEXT.get(token);
+  return context === undefined ? null : { root: context.root, forbid: context.forbid };
+};
+
+/** The preparation a minted token belongs to, or null when it has none. */
+export const observationPreparation = (token: ObservationProvenance): object | null =>
+  TOKEN_CONTEXT.get(token)?.preparation ?? null;
+
+/** Canonical confinement of a root and forbidden directories, as hashing binds it. */
+export const confinementContext = async (
+  root: string | undefined,
+  forbid: readonly string[],
+): Promise<ObservationConfinement> => ({
+  root: root === undefined ? '' : await realpath(root).catch(() => resolve(root)),
+  forbid: await Promise.all(forbid.map(async (dir) => realpath(dir).catch(() => resolve(dir)))),
+});
 
 /** An observation plus the proof of what produced it. */
 export interface HashedObservation extends LocalObservationResult {
@@ -71,20 +113,29 @@ export interface HashedObservation extends LocalObservationResult {
 const MINTED = new WeakSet<object>();
 const mintProvenance = (input: {
   readonly kind: 'hashed' | 'absent'; readonly path: string | null; readonly sha256: string | null;
-  readonly sizeBytes: number | null; readonly observedAt: string | null; readonly missing: boolean;
-}): ObservationProvenance => {
+  readonly sizeBytes: number | null; readonly dev: string | null; readonly ino: string | null;
+  readonly mode: number | null; readonly mtimeNs: string | null; readonly ctimeNs: string | null;
+  readonly observedAt: string | null; readonly missing: boolean;
+}, context: TokenContext): ObservationProvenance => {
   const token: ObservationProvenance = Object.freeze({
     [OBSERVATION_PROVENANCE]: input.kind,
     path: input.path, sha256: input.sha256, sizeBytes: input.sizeBytes,
+    dev: input.dev, ino: input.ino, mode: input.mode, mtimeNs: input.mtimeNs, ctimeNs: input.ctimeNs,
     observedAt: input.observedAt, missing: input.missing,
   });
   MINTED.add(token);
+  TOKEN_CONTEXT.set(token, Object.freeze({ root: context.root, forbid: Object.freeze([...context.forbid]), preparation: context.preparation }));
   return token;
 };
 
+const ABSENT_CONTEXT: TokenContext = { root: '', forbid: [], preparation: null };
+
 /** Provenance for an entry that declares no retained archive: nothing was hashed. */
 export const absentLocalEvidence = (): ObservationProvenance =>
-  mintProvenance({ kind: 'absent', path: null, sha256: null, sizeBytes: null, observedAt: null, missing: false });
+  mintProvenance({
+    kind: 'absent', path: null, sha256: null, sizeBytes: null,
+    dev: null, ino: null, mode: null, mtimeNs: null, ctimeNs: null, observedAt: null, missing: false,
+  }, ABSENT_CONTEXT);
 
 /**
  * A capability is recognised by the private minting registry, never by a
@@ -95,10 +146,13 @@ export const isObservationProvenance = (value: unknown): boolean =>
   typeof value === 'object' && value !== null && MINTED.has(value);
 
 /** A path that genuinely disappeared: missing evidence, never a stale one. */
-const missingObservation = (path: string, observedAt: string): HashedObservation => ({
+const missingObservation = (path: string, observedAt: string, context: TokenContext): HashedObservation => ({
   observation: null,
   missing: true,
-  provenance: mintProvenance({ kind: 'hashed', path, sha256: null, sizeBytes: null, observedAt, missing: true }),
+  provenance: mintProvenance({
+    kind: 'hashed', path, sha256: null, sizeBytes: null,
+    dev: null, ino: null, mode: null, mtimeNs: null, ctimeNs: null, observedAt, missing: true,
+  }, context),
 });
 
 /**
@@ -120,8 +174,12 @@ export const assertObservationProvenance = (
     if (declared !== null) notThisObservation();
     return { observation: null, missing: token.missing };
   }
+  // The complete observation is bound: altering any recorded field, the
+  // filesystem identity and timestamps included, is not this observation.
   if (declared === null || declared.path !== token.path || declared.sha256 !== token.sha256
-    || declared.sizeBytes !== token.sizeBytes || declared.observedAt !== token.observedAt) {
+    || declared.sizeBytes !== token.sizeBytes || declared.dev !== token.dev || declared.ino !== token.ino
+    || declared.mode !== token.mode || declared.mtimeNs !== token.mtimeNs || declared.ctimeNs !== token.ctimeNs
+    || declared.observedAt !== token.observedAt) {
     notThisObservation();
   }
   return { observation: declared, missing: false };
@@ -202,6 +260,10 @@ interface ConfinedPath {
   readonly ancestors: HeldComponent[];
   /** The opened final component, or null when the file is not there. */
   readonly leaf: FileHandle | null;
+  /** The resolved retained root this confinement was acquired under. */
+  readonly root: string;
+  /** The resolved forbidden directories this confinement was acquired under. */
+  readonly forbid: readonly string[];
 }
 
 /**
@@ -267,9 +329,11 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
   // Containment and the state-directory refusal are checked lexically first, so
   // a parent that has disappeared can never become a way around the root.
   if (!isInside(root, declaredParent)) refuse(`local archive path is outside the retained archive root ${root}: ${path}`);
+  const resolvedForbid: string[] = [];
   for (const forbidden of options.forbid ?? []) {
-    const resolved = await realpath(forbidden).catch(() => null);
-    if (resolved !== null && (declaredParent === resolved || isInside(resolved, declaredParent))) {
+    const resolved = await realpath(forbidden).catch(() => resolve(forbidden));
+    resolvedForbid.push(resolved);
+    if (declaredParent === resolved || isInside(resolved, declaredParent)) {
       refuse(`local archive path is inside the session archive state directory: ${path}`);
     }
   }
@@ -311,7 +375,7 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
     }
     if (vanished) {
       transferred = true;
-      return { ancestors, leaf: null };
+      return { ancestors, leaf: null, root, forbid: resolvedForbid };
     }
     const leaf = await open(pinnedChild(parent, basename(path), fdDir), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       .catch((error: NodeJS.ErrnoException) => {
@@ -321,13 +385,13 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
       });
     if (leaf === null) {
       transferred = true;
-      return { ancestors, leaf: null };
+      return { ancestors, leaf: null, root, forbid: resolvedForbid };
     }
     owned.push(leaf);
     const info = await leaf.stat({ bigint: true });
     if (!info.isFile()) refuse(`local archive is not a regular file: ${path}`);
     transferred = true;
-    return { ancestors, leaf };
+    return { ancestors, leaf, root, forbid: resolvedForbid };
   } finally {
     if (!transferred) await closeHandles(owned);
   }
@@ -346,9 +410,14 @@ export const assertConfinedLocalPath = async (path: string, options: LocalHashOp
  */
 export const observeLocalFile = async (path: string, observedAt: string, options: LocalHashOptions): Promise<HashedObservation> => {
   const confined = await confine(path, options);
+  const context: TokenContext = {
+    root: confined.root,
+    forbid: confined.forbid,
+    preparation: options.preparation ?? null,
+  };
   try {
     const handle = confined.leaf;
-    if (handle === null) return missingObservation(path, observedAt);
+    if (handle === null) return missingObservation(path, observedAt, context);
     const before = await handle.stat({ bigint: true });
     const hash = createHash('sha256');
     let bytes = 0n;
@@ -371,7 +440,7 @@ export const observeLocalFile = async (path: string, observedAt: string, options
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         return refuse(`local archive changed while hashing: ${path}`);
       });
-    if (stillNamed === null) return missingObservation(path, observedAt);
+    if (stillNamed === null) return missingObservation(path, observedAt, context);
     if (stillNamed.isSymbolicLink() || !stillNamed.isFile() || stillNamed.dev !== after.dev || stillNamed.ino !== after.ino) {
       refuse(`local archive changed while hashing: ${path}`);
     }
@@ -379,7 +448,7 @@ export const observeLocalFile = async (path: string, observedAt: string, options
         before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || bytes !== after.size) {
       refuse(`local archive changed while hashing: ${path}`);
     }
-    if (!(await verifyAncestors(confined.ancestors))) return missingObservation(path, observedAt);
+    if (!(await verifyAncestors(confined.ancestors))) return missingObservation(path, observedAt, context);
     const sha256 = hash.digest('hex');
     return {
       observation: {
@@ -388,7 +457,11 @@ export const observeLocalFile = async (path: string, observedAt: string, options
         mtimeNs: String(after.mtimeNs), ctimeNs: String(after.ctimeNs), observedAt,
       },
       missing: false,
-      provenance: mintProvenance({ kind: 'hashed', path, sha256, sizeBytes: Number(after.size), observedAt, missing: false }),
+      provenance: mintProvenance({
+        kind: 'hashed', path, sha256, sizeBytes: Number(after.size),
+        dev: String(after.dev), ino: String(after.ino), mode: Number(after.mode & 0o7777n),
+        mtimeNs: String(after.mtimeNs), ctimeNs: String(after.ctimeNs), observedAt, missing: false,
+      }, context),
     };
   } finally {
     await closeConfined(confined);
