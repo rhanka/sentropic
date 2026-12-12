@@ -17,7 +17,6 @@ import {
   type TrunkSequencePort,
 } from './seq.js';
 import {
-  buildTrunkStateApplied,
   createTrunkAuthorityStaging,
   TRUNK_ACTIVATION_DEADLINE_MS,
   type TrunkAuthorityStaging,
@@ -294,6 +293,12 @@ export interface TrunkLinkOwner {
     readonly generation: number;
     readonly syncGeneration: number | null;
   }): boolean;
+  /**
+   * §3.3: every record admitted outbound in this generation, in order —
+   * allocation and queue admission commit together, so the log is the
+   * exact wire sequence. Records are deep-frozen detached copies.
+   */
+  admittedOutbound(): readonly Record<string, unknown>[];
   terminate(code: string, options?: { readonly preAdmission?: boolean }): void;
   termination(): TrunkLinkTermination | null;
 }
@@ -362,6 +367,18 @@ const matchesTuple = (fields: Record<string, unknown>, tuple: TrunkSyncTuple): b
   && fields.stateRevision === tuple.stateRevision
   && fields.imageSha256 === tuple.imageSha256;
 
+/** §3.3: an admitted record is detached from the candidate and deep-frozen. */
+const freezeAdmittedRecord = (record: Record<string, unknown>): Record<string, unknown> => {
+  const clone = JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
+  const freezeDeep = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null) return;
+    for (const child of Object.values(value)) freezeDeep(child);
+    Object.freeze(value);
+  };
+  freezeDeep(clone);
+  return clone;
+};
+
 export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkOwner {
   const attachment = copyScope(options?.attachment);
   const nodes = copyNodes(options.authorizedNodes);
@@ -394,6 +411,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // command reads that sample — the injected now() never runs mid-commit.
   let inCommand = false;
   let commandSampleAt: number | null = null;
+  // §3.3: the ordered outbound admission log of this generation.
+  const admitted: Record<string, unknown>[] = [];
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -826,8 +845,19 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         if (applied === null) return refusal('sync-state-invalid');
         syncGeneration = applied.syncGeneration;
         if (role === 'node') {
+          // §3.3: the generated acknowledgement is admitted outbound like
+          // every other record — never allocated around the dispatcher.
+          const ack = admitOutbound({
+            v: 1,
+            t: 'state.applied',
+            ch: 0,
+            syncGeneration: applied.syncGeneration,
+            stateRevision: applied.stateRevision,
+            imageSha256: applied.imageSha256,
+          });
+          if (!ack.ok) return refusal('sync-state-invalid');
           appliedEmitted = tupleOf(applied);
-          emitted.push(buildTrunkStateApplied(applied, sequences['node-to-app'].next()));
+          emitted.push(ack.record);
         }
       }
       return { ok: true, observed: true, emitted };
@@ -966,7 +996,11 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       peerAck = null;
       appliedEmitted = null;
     }
-    return { ok: true, record: Object.freeze(prospective), s };
+    // §3.3: allocation, phase commits and ordered queue admission are one
+    // synchronous commit; a refused candidate reaches none of them.
+    const record = freezeAdmittedRecord(prospective);
+    admitted.push(record);
+    return { ok: true, record, s };
   };
 
   const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (candidate) => {
@@ -1008,6 +1042,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       syncInFlight = false;
       peerAck = null;
       appliedEmitted = null;
+      admitted.length = 0;
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
@@ -1164,6 +1199,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     assertActive,
     dispatchInbound,
     dispatchOutbound,
+    admittedOutbound: () => Object.freeze([...admitted]),
     expireIfDue(expected) {
       if (inCommand) return false;
       if (expected.generation !== generation || expected.syncGeneration !== syncGeneration) return false;
