@@ -416,24 +416,46 @@ const STREAM_CHUNK_BYTES = 64 * 1024;
  * early exit. `limit` caps what a ranged read may ever yield, so an upstream
  * that streams past the requested span never reaches the caller.
  */
-async function* splitBody(body: ReadableStream<Uint8Array> | null, limit?: number): AsyncGenerator<Uint8Array> {
-  if (!body) return;
-  const reader = body.getReader();
-  let served = 0;
-  try {
-    for (;;) {
-      if (limit !== undefined && served >= limit) return;
-      const { done, value } = await reader.read();
-      if (done) return;
-      const room = limit === undefined ? value.byteLength : Math.min(value.byteLength, limit - served);
-      for (let offset = 0; offset < room; offset += STREAM_CHUNK_BYTES) {
-        yield value.subarray(offset, Math.min(offset + STREAM_CHUNK_BYTES, room));
-      }
-      served += room;
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
+function splitBody(body: ReadableStream<Uint8Array> | null, limit?: number): AsyncIterable<Uint8Array> {
+  const reader = body?.getReader();
+  let closed = false;
+  async function close() {
+    if (closed) return;
+    closed = true;
+    await reader?.cancel().catch(() => undefined);
+    reader?.releaseLock();
   }
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    let served = 0;
+    try {
+      while (!closed && (limit === undefined || served < limit)) {
+        const chunk = await reader?.read();
+        if (closed) return;
+        if (!chunk || chunk.done) {
+          if (limit !== undefined) {
+            throw codedError('pinned_range_incomplete', `S3 GET returned ${served} of ${limit} requested bytes.`);
+          }
+          return;
+        }
+        const { value } = chunk;
+        const room = limit === undefined ? value.byteLength : Math.min(value.byteLength, limit - served);
+        for (let offset = 0; offset < room; offset += STREAM_CHUNK_BYTES) {
+          yield value.subarray(offset, Math.min(offset + STREAM_CHUNK_BYTES, room));
+        }
+        served += room;
+      }
+    } finally {
+      await close();
+    }
+  }
+  const stream = chunks();
+  return { [Symbol.asyncIterator]: () => ({
+    next: () => stream.next(),
+    async return() {
+      await close();
+      return stream.return(undefined);
+    },
+  }) };
 }
 
 /** A header-declared byte length; absent, blank or non-numeric values declare none. */
@@ -471,9 +493,13 @@ async function verifiedLength(res: Response, key: string, range: BlobRange | und
   if (start !== range.start || end !== range.endInclusive) {
     return refuse(`Content-Range ${match[1]}-${match[2]} does not match bytes ${range.start}-${range.endInclusive}`);
   }
-  const declared = declaredLength(res.headers.get('content-length'));
-  if (declared !== undefined && declared !== end - start + 1) {
-    return refuse(`Content-Length ${declared} does not match the ${end - start + 1} bytes of the requested span`);
+  const lengthHeader = res.headers.get('content-length');
+  if (lengthHeader !== null) {
+    const declared = declaredLength(lengthHeader);
+    if (declared === undefined) return refuse('partial response carries an invalid Content-Length');
+    if (declared !== end - start + 1) {
+      return refuse(`Content-Length ${declared} does not match the ${end - start + 1} bytes of the requested span`);
+    }
   }
   return total > end ? total : refuse(`Content-Range total ${total} cannot contain the requested span`);
 }
