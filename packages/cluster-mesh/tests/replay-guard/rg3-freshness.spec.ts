@@ -522,6 +522,24 @@ describe('RG3 replay-guard freshness and purge', () => {
     }
   });
 
+  it('teardown closes tracked replicas that were never closed explicitly', async () => {
+    const env = await makeReplayEnv();
+    const replica = await env.replica();
+    try {
+      replica.guard.registerPolicy({ domain: 'r22-status' });
+      expect((await replica.guard.consume(env.signedProof())).outcome).toBe('accepted');
+      // No replica.close() here: env teardown must close the tracked pool.
+      await env.teardown();
+      expect((await replica.guard.consume(env.signedProof())).outcome).toBe('unavailable');
+      // Closing afterwards stays idempotent instead of surfacing pg's
+      // double-end error, however many times cleanup paths retry it.
+      await expect(replica.close()).resolves.toBeUndefined();
+      await expect(replica.close()).resolves.toBeUndefined();
+    } finally {
+      await env.teardown();
+    }
+  });
+
   it('isolates concurrent fixture environments and their teardown', async () => {
     const first = await makeReplayEnv({ dbNowMs: T0 });
     const second = await makeReplayEnv({ dbNowMs: T0 });
