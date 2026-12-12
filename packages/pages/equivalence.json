@@ -6,9 +6,11 @@
     "tests/jose-boundary.test.ts",
     "tests/mcp-token-verification.test.ts",
     "tests/oidc-token-verification.test.ts",
+    "tests/pages-db-namespace.test.ts",
     "tests/relocation-equivalence.test.ts",
     "tests/v1-boot-isolation.test.ts",
-    "tests/v1-legacy-unreachable.test.ts"
+    "tests/v1-legacy-unreachable.test.ts",
+    "tests/workspace-scratch.test.ts"
   ],
   "files": {
     "Dockerfile": "71ade9e75212de287583d93a9504f3e9ffd7c7ef0424255a0894a05426107db4",
