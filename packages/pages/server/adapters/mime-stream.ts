@@ -4,15 +4,131 @@
  * The streaming equivalent of the artifacts package `validateFileBytes` for
  * bytes that pass through staging: strict UTF-8 for text types, root and
  * forbidden-content scan for SVG, magic-byte prefix for binary types. The
- * wrapper yields the source unchanged while checking it and holds at most a
- * 12-byte head or a short SVG tail, never the file.
+ * wrapper yields the source unchanged while checking it and holds a constant
+ * amount of state, never the file.
+ *
+ * The SVG scan is not a sliding window over recent text. Every forbidden
+ * pattern has an unbounded repetition in it (`on[a-z]+`, `\s*=`, `href\s*=`,
+ * `xlink:href\s*=`), so any fixed overlap can be stretched past — a window is
+ * not equivalent to the whole-buffer validator. Instead each pattern keeps its
+ * own progress state, which is what "one character further along" costs, so the
+ * stream refuses exactly what `validateFileBytes` refuses and accepts exactly
+ * what it accepts.
  */
 import { TEXT_MIME_RE, validateFileBytes } from '@sentropic/artifacts/server/mime';
 
-// Mirrors SVG_FORBIDDEN_RE in @sentropic/artifacts/server/mime (not exported):
-// scripts, event handlers and external references are refused in SVG text.
-const SVG_FORBIDDEN_RE = /<script|\son[a-z]+\s*=|href\s*=\s*["'](?!#)|xlink:href\s*=\s*["'](?!#)/i;
-const SVG_TAIL_CHARS = 256;
+const SVG_HEAD_PREFIX_BYTES = 12;
+const WHITESPACE = /\s/;
+const MATCH = -1;
+
+/**
+ * Bounded lexical state for the SVG forbidden-content scan. Each field is the
+ * number of characters matched so far in its pattern; no text is retained.
+ */
+type SvgScan = {
+  root: number;
+  rootSeen: boolean;
+  script: number;
+  handler: number;
+  href: number;
+  xlink: number;
+};
+
+const newScan = (): SvgScan => ({ root: 0, rootSeen: false, script: 0, handler: 0, href: 0, xlink: 0 });
+
+const forbidden = (): Error => new Error('SVG contains a script, event handler or external reference');
+
+/** `/<svg[\s>]/` — the root element, recognised across chunk boundaries. */
+function stepRoot(state: number, letter: string): number {
+  switch (state) {
+    case 0: return letter === '<' ? 1 : 0;
+    case 1: return letter === 's' ? 2 : letter === '<' ? 1 : 0;
+    case 2: return letter === 'v' ? 3 : letter === '<' ? 1 : 0;
+    case 3: return letter === 'g' ? 4 : letter === '<' ? 1 : 0;
+    default: return WHITESPACE.test(letter) || letter === '>' ? MATCH : letter === '<' ? 1 : 0;
+  }
+}
+
+/** `<script`. */
+function stepScript(state: number, letter: string): number {
+  const pattern = '<script';
+  if (state < pattern.length && letter === pattern[state]) {
+    return state + 1 === pattern.length ? MATCH : state + 1;
+  }
+  return letter === '<' ? 1 : 0;
+}
+
+/**
+ * `\son[a-z]+\s*=` — whitespace, `on`, one or more letters, optional
+ * whitespace, `=`. The letter run and the whitespace run are unbounded, which
+ * is exactly why the state is kept rather than a text window.
+ */
+function stepHandler(state: number, letter: string): number {
+  const space = WHITESPACE.test(letter);
+  const word = letter >= 'a' && letter <= 'z';
+  switch (state) {
+    case 0: return space ? 1 : 0;
+    case 1: return letter === 'o' ? 2 : space ? 1 : 0;
+    case 2: return letter === 'n' ? 3 : space ? 1 : 0;
+    case 3: return word ? 4 : space ? 1 : 0;
+    default: return letter === '=' ? MATCH : space || word ? 4 : 0;
+  }
+}
+
+/** `href\s*=\s*["'](?!#)` — the quote matches unless `#` follows it. */
+function stepHref(state: number, letter: string): number {
+  const space = WHITESPACE.test(letter);
+  switch (state) {
+    case 0: return letter === 'h' ? 1 : 0;
+    case 1: return letter === 'r' ? 2 : letter === 'h' ? 1 : 0;
+    case 2: return letter === 'e' ? 3 : letter === 'h' ? 1 : 0;
+    case 3: return letter === 'f' ? 4 : letter === 'h' ? 1 : 0;
+    case 4: return letter === '=' ? 5 : space ? 4 : letter === 'h' ? 1 : 0;
+    case 5: return letter === '"' || letter === "'" ? 6 : space ? 5 : letter === 'h' ? 1 : 0;
+    default: return letter === '#' ? 0 : MATCH;
+  }
+}
+
+/** `xlink:href\s*=\s*["'](?!#)`. */
+function stepXlink(state: number, letter: string): number {
+  const space = WHITESPACE.test(letter);
+  const restart = (): number => (letter === 'x' ? 1 : 0);
+  switch (state) {
+    case 0: return letter === 'x' ? 1 : 0;
+    case 1: return letter === 'l' ? 2 : restart();
+    case 2: return letter === 'i' ? 3 : restart();
+    case 3: return letter === 'n' ? 4 : restart();
+    case 4: return letter === 'k' ? 5 : restart();
+    case 5: return letter === ':' ? 6 : restart();
+    case 6: return letter === 'h' ? 7 : restart();
+    case 7: return letter === 'r' ? 8 : letter === 'h' ? 7 : restart();
+    case 8: return letter === 'e' ? 9 : letter === 'h' ? 7 : restart();
+    case 9: return letter === 'f' ? 10 : letter === 'h' ? 7 : restart();
+    case 10: return letter === '=' ? 11 : space ? 10 : letter === 'h' ? 7 : restart();
+    case 11: return letter === '"' || letter === "'" ? 12 : space ? 11 : letter === 'h' ? 7 : restart();
+    default: return letter === '#' ? 0 : MATCH;
+  }
+}
+
+/**
+ * Scans one decoded character and throws when it completes a forbidden
+ * pattern. State is constant size; the character is never accumulated.
+ */
+function scanSvg(state: SvgScan, letter: string): void {
+  if (!state.rootSeen) {
+    state.root = stepRoot(state.root, letter);
+    if (state.root === MATCH) { state.rootSeen = true; state.root = 0; }
+  }
+  const lower = letter.toLowerCase();
+  state.script = stepScript(state.script, lower);
+  if (state.script === MATCH) throw forbidden();
+  state.handler = stepHandler(state.handler, lower);
+  if (state.handler === MATCH) throw forbidden();
+  state.href = stepHref(state.href, lower);
+  if (state.href === MATCH) throw forbidden();
+  state.xlink = stepXlink(state.xlink, lower);
+  if (state.xlink === MATCH) throw forbidden();
+}
 
 /** Tee-validation wrapper over one byte source, decided by declared MIME. */
 export async function* validatedChunks(
@@ -21,7 +137,7 @@ export async function* validatedChunks(
   if (!TEXT_MIME_RE.test(mime)) {
     // Binary types: the longest signature checked anywhere is the 12-byte
     // webp/mp4/avif prefix, so a 12-byte head carries every magic rule.
-    const head = new Uint8Array(12);
+    const head = new Uint8Array(SVG_HEAD_PREFIX_BYTES);
     let filled = 0;
     for await (const chunk of source) {
       if (filled < head.byteLength) {
@@ -35,24 +151,18 @@ export async function* validatedChunks(
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const svg = mime === 'image/svg+xml';
-  let tail = '';
-  let svgSeen = false;
-  const scan = (piece: string) => {
-    if (!svg) return;
-    const window = tail + piece;
-    if (/<svg[\s>]/i.test(window)) svgSeen = true;
-    if (SVG_FORBIDDEN_RE.test(window)) throw new Error('SVG contains a script, event handler or external reference');
-    tail = window.slice(-SVG_TAIL_CHARS);
-  };
+  const scan = newScan();
   try {
     for await (const chunk of source) {
-      scan(decoder.decode(chunk, { stream: true }));
+      const text = decoder.decode(chunk, { stream: true });
+      if (svg) for (const letter of text) scanSvg(scan, letter);
       yield chunk;
     }
-    scan(decoder.decode());
+    const tail = decoder.decode();
+    if (svg) for (const letter of tail) scanSvg(scan, letter);
   } catch (failure) {
-    if (failure instanceof Error && /SVG contains/.test(failure.message)) throw failure;
+    if (failure instanceof Error && /^SVG contains/.test(failure.message)) throw failure;
     throw new Error(`text type ${mime} is not strict UTF-8`);
   }
-  if (svg && !svgSeen) throw new Error('SVG has no root <svg> element');
+  if (svg && !scan.rootSeen) throw new Error('SVG has no root <svg> element');
 }
