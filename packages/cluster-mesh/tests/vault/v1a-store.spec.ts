@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  encodeVaultBase64, serializeVaultContainer, VAULT_CONTAINER_FORMAT, VAULT_CONTAINER_SCHEMA,
+  encodeVaultBase64, serializeVaultContainer, VAULT_CONTAINER_FORMAT, VAULT_CONTAINER_SCHEMA, vaultContainerLockPath,
   type VaultContainerDocument,
 } from '../../src/vault/container.js';
 import {
@@ -575,5 +575,68 @@ describe('V1a storage ceilings', () => {
     expect(digest(readContainer())).toBe(digest(built.text));
     expect(opened.store.metadata()).toEqual(before);
     opened.store.close();
+  });
+});
+
+describe('V1a single-writer ownership', () => {
+  /** Synthetic bytes only: the marker proves nothing secret reaches the file. */
+  const syntheticValue = (length: number): Uint8Array => new Uint8Array(length).fill(0x61);
+
+  it('refuses a second handle on the same container and releases it on close', () => {
+    const first = createContainer('vault-synthetic-18');
+    if (!first.ok) throw new Error('container creation failed');
+    expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_IN_USE' });
+    // The refused handle must not disturb the owner: its version still lands.
+    expect(first.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+    expect(first.store.writeSecretVersion({
+      walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(32),
+    })).toMatchObject({ ok: true });
+    first.store.close();
+    const reopened = openVaultStore({ filePath: containerPath() });
+    expect(reopened).toMatchObject({ ok: true, locked: true });
+    if (reopened.ok) reopened.store.close();
+  });
+
+  it('refuses a second handle reached through another spelling of the same path', () => {
+    const first = createContainer('vault-synthetic-19');
+    if (!first.ok) throw new Error('container creation failed');
+    // A `.` segment and a symlinked directory name the same file: ownership
+    // is per canonical container, not per spelling.
+    symlinkSync('.', join(directory, 'self'));
+    expect(openVaultStore({ filePath: join(directory, '.', 'vault.container') }))
+      .toMatchObject({ ok: false, code: 'CONTAINER_IN_USE' });
+    expect(openVaultStore({ filePath: join(directory, 'self', 'vault.container') }))
+      .toMatchObject({ ok: false, code: 'CONTAINER_IN_USE' });
+    first.store.close();
+  });
+
+  it('refuses a container another process holds and never takes its lock', () => {
+    const created = createContainer('vault-synthetic-20');
+    if (!created.ok) throw new Error('container creation failed');
+    created.store.close();
+    const lockPath = vaultContainerLockPath(containerPath());
+    writeFileSync(lockPath, '');
+    expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_IN_USE' });
+    expect(existsSync(lockPath)).toBe(true);
+    rmSync(lockPath);
+    const reopened = openVaultStore({ filePath: containerPath() });
+    expect(reopened).toMatchObject({ ok: true, locked: true });
+    if (!reopened.ok) return;
+    reopened.store.close();
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('a second close never releases the ownership of a newer handle', () => {
+    const first = createContainer('vault-synthetic-21');
+    if (!first.ok) throw new Error('container creation failed');
+    first.store.close();
+    const second = openVaultStore({ filePath: containerPath() });
+    if (!second.ok) throw new Error('reopen failed');
+    first.store.close();
+    expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_IN_USE' });
+    second.store.close();
+    const third = openVaultStore({ filePath: containerPath() });
+    expect(third).toMatchObject({ ok: true });
+    if (third.ok) third.store.close();
   });
 });

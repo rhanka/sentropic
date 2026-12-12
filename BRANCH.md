@@ -123,7 +123,7 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
 - [ ] **Lot R — Review s2 CHANGES-REQUIRED (fix1)**
   - [x] R1 MAJOR short `writeSync` results: RED.
   - [x] R1 MAJOR short `writeSync` results: GREEN.
-  - [ ] R2 MAJOR single-writer ownership in and across processes: RED.
+  - [x] R2 MAJOR single-writer ownership in and across processes: RED.
   - [ ] R2 MAJOR single-writer ownership in and across processes: GREEN.
   - [x] R3 MAJOR enrollment no-overwrite is atomic: RED.
   - [x] R3 MAJOR enrollment no-overwrite is atomic: GREEN.
