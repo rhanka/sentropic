@@ -128,3 +128,110 @@ export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): Tr
   coverage: new Set(),
 });
 
+/** I5: a replacement generation resets every connection-local expectation. */
+export const resetTraceGeneration = (model: TraceModel, generation: number): void => {
+  for (const allocation of model.allocations.values()) model.retiredAllocations.push(allocation);
+  model.allocations.clear();
+  model.credit.clear();
+  model.generation = generation;
+  model.phase = 'HANDSHAKING';
+  model.terminatedCode = null;
+  model.syncGeneration = null;
+  model.nextSyncGeneration = 1;
+  model.nextRevision = 1;
+  model.authorityActive = false;
+  model.authorityPending = false;
+  model.deadlineAt = null;
+  model.emitted = 0;
+  model.settled = 0;
+  model.inboundObserved = 0;
+  model.catSeqNext = 1;
+  model.openStaging = null;
+  model.watching = false;
+  model.instanceNonce = null;
+  model.instanceStatus.clear();
+  model.propagationFence = null;
+  if (model.surface !== null) model.retiredSurfaces.push(model.surface);
+  model.surface = null;
+  for (const [nodeId, slice] of model.slices) model.slices.set(nodeId, { ...slice, fresh: false });
+};
+
+/** I3: the model's own termination transition, applied by termination events. */
+export const terminateTraceModel = (model: TraceModel, code: string): void => {
+  for (const allocation of model.allocations.values()) model.retiredAllocations.push(allocation);
+  model.allocations.clear();
+  model.credit.clear();
+  model.phase = 'TERMINATED';
+  model.terminatedCode = code;
+  model.deadlineAt = null;
+  model.authorityActive = false;
+  model.authorityPending = false;
+  model.openStaging = null;
+  model.watching = false;
+  model.instanceNonce = null;
+  model.instanceStatus.clear();
+  model.propagationFence = null;
+  model.coverage.add('termination');
+};
+
+/** §7.4: a fresh ledger for one allocation of this generation (I14/I15). */
+export const installTraceCredit = (model: TraceModel, ch: number): TraceCredit => {
+  model.nextAllocationId += 1;
+  const credit: TraceCredit = {
+    allocationId: model.nextAllocationId,
+    nextOrdinal: 1,
+    cumulativeRecords: 0,
+    cumulativeBytes: 0,
+    creditRevision: 1,
+    receivedThroughSeq: 0,
+    receivedThroughBytes: 0,
+    sendLimitSeq: INITIAL_LIMIT_SEQ,
+    sendLimitBytes: INITIAL_LIMIT_BYTES,
+  };
+  model.credit.set(ch, credit);
+  return credit;
+};
+
+/** Absolute grant the model predicts (§7.4): ack everything sent, keep the
+ * current ceilings or raise them by a bounded window, next revision. */
+export const traceGrant = (model: TraceModel, ch: number) => {
+  const credit = model.credit.get(ch) as TraceCredit;
+  return {
+    hopId: `trunk:${TRUNK_TEST_ATTACHMENT.enrolmentRef}`,
+    direction: 'node-to-app' as const,
+    ch,
+    linkGeneration: model.generation,
+    creditRevision: credit.creditRevision + 1,
+    receivedThroughSeq: credit.cumulativeRecords,
+    receivedThroughBytes: credit.cumulativeBytes,
+    sendLimitSeq: Math.max(credit.sendLimitSeq, credit.cumulativeRecords + 2),
+    sendLimitBytes: Math.max(credit.sendLimitBytes, credit.cumulativeBytes + 4096),
+  };
+};
+
+export const applyTraceGrant = (model: TraceModel, ch: number): void => {
+  const credit = model.credit.get(ch) as TraceCredit;
+  const grant = traceGrant(model, ch);
+  credit.creditRevision = grant.creditRevision;
+  credit.receivedThroughSeq = grant.receivedThroughSeq;
+  credit.receivedThroughBytes = grant.receivedThroughBytes;
+  credit.sendLimitSeq = grant.sendLimitSeq;
+  credit.sendLimitBytes = grant.sendLimitBytes;
+};
+
+/** Deterministic seeded replay: the same seed always yields the same trace. */
+export const mulberry32 = (seed: number): (() => number) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+export const jcsBytesOf = (record: unknown): number =>
+  new TextEncoder().encode(jcsCanonicalize(record)).length;
+
+export { outboundCapFor, validateTrunkRecord };
