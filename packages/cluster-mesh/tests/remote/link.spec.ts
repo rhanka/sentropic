@@ -5,14 +5,13 @@
 // spaces and the terminal bindings. Surfaces receive owner-issued
 // capabilities, never a mutable gate, sequencer or registry, and a
 // capability of an old generation can never touch the replacement link.
-import { describe, expect, it } from 'vitest';
+import { activateTrunkLink, createTrunkTestLink, outboundCapFor, trunkTestEmptyImage } from './link-testkit.js';
+import { describe, expect, it, vi } from 'vitest';
+import * as trunkSequences from '../../src/trunk/seq.js';
 import {
-  createTrunkLinkOwner,
   type TrunkLinkOwner,
   type TrunkLinkRole,
 } from '../../src/trunk/link.js';
-import { buildTrunkReady } from '../../src/trunk/handshake.js';
-import { buildTrunkAuthorityImage } from '../../src/trunk/state-sync.js';
 
 const ATTACHMENT = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-1' } as const;
 const NONCE = 'AAAAAAAAAAAAAAAAAAAAAA';
@@ -20,7 +19,7 @@ const T0 = '2026-12-11T00:00:00.000Z';
 
 const openOwner = (
   overrides: Partial<{ role: TrunkLinkRole; now: () => number }> = {},
-): TrunkLinkOwner => createTrunkLinkOwner({
+): TrunkLinkOwner => createTrunkTestLink({
   attachment: ATTACHMENT,
   authorizedNodes: ['node-1', 'node-2'],
   role: 'node',
@@ -40,68 +39,13 @@ const hello = (s: number): Record<string, unknown> => ({
   protocolVersions: ['trunk/1'],
 });
 
-const ready = (s: number): Record<string, unknown> => {
-  const built = buildTrunkReady({
-    linkGeneration: 1,
-    serverTime: T0,
-    bindNonce: NONCE,
-    syncGeneration: 1,
-    linkAuthExpiresAt: '2026-12-11T01:00:00.000Z',
-    refreshExpiresAt: '2026-12-12T00:00:00.000Z',
-    hardExpiresAt: '2027-03-11T00:00:00.000Z',
-    stepUpRequired: false,
-  }, s);
-  if (!built.ok) throw new Error('expected ready to build');
-  return built.record;
-};
-
-const emptyImage = (firstS: number) => {
-  const image = buildTrunkAuthorityImage({
-    syncGeneration: 1,
-    stateRevision: 1,
-    revocations: [],
-    grants: [],
-    firstS,
-  });
-  if (!image.ok) throw new Error('expected image to build');
-  return image;
-};
-
-const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
-  const { s: _ignored, ...rest } = record;
-  return rest;
-};
-
-/**
- * Drive the node side of one clean handshake and activation inside the
- * deadline: hello app→node, ready node→app (outbound, so the node allocates
- * its own first slot), the image app→node and state.active app→node.
- */
-const activate = (link: TrunkLinkOwner): void => {
-  const transport = link.transport();
-  expect(link.dispatchInbound(transport, hello(0)).ok).toBe(true);
-  expect(link.dispatchOutbound(link.issueCapability({ purpose: 'test', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), withoutS(ready(0))).ok).toBe(true);
-  expect(link.phase()).toBe('INITIAL_SYNC');
-  const image = emptyImage(1);
-  for (const record of image.records) expect(link.dispatchInbound(transport, record).ok).toBe(true);
-  const active = {
-    v: 1,
-    t: 'state.active',
-    ch: 0,
-    s: 3,
-    syncGeneration: image.records[0]?.syncGeneration,
-    stateRevision: image.records[0]?.stateRevision,
-    imageSha256: image.imageSha256,
-  };
-  expect(link.dispatchInbound(transport, active).ok).toBe(true);
-  expect(link.phase()).toBe('ACTIVE');
-};
+const activate = activateTrunkLink;
 
 describe('RM-C link owner aggregate (Lot A)', () => {
   it('copies the authenticated identity so constructor inputs and returned snapshots cannot alter authorization', () => {
     const attachment = { ...ATTACHMENT };
     const nodes = ['node-1'];
-    const link = createTrunkLinkOwner({ attachment, authorizedNodes: nodes, role: 'node' });
+    const link = createTrunkTestLink({ attachment, authorizedNodes: nodes, role: 'node' });
 
     // §7.2 / I7: the authenticated tuple is a defensive copy, never the caller's object.
     attachment.tenantId = 'attacker-tenant';
@@ -141,7 +85,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
 
     // A node-role owner allocates node→app and observes app→node: one
     // capability per bound direction, and neither can act for the other.
-    const outbound = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' });
+    const outbound = outboundCapFor(link);
     const inbound = link.issueCapability({ purpose: 'catalogue-staging', direction: 'app-to-node' });
     expect(Object.isFrozen(outbound)).toBe(true);
     expect((outbound as unknown as Record<string, unknown>).reset).toBeUndefined();
@@ -151,7 +95,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     // Nothing has been emitted yet on this handshaking link. Allocation is
     // dispatcher submission only — capabilities carry no next()/observe() (F1).
     const transport = link.transport();
-    const sibling = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    const sibling = outboundCapFor(link);
     const ping = { v: 1, t: 'ping', ch: 0 };
     expect(outbound.peek()).toBe(0);
     expect(link.dispatchOutbound(outbound, ping)).toMatchObject({ ok: true, s: 0 });
@@ -160,6 +104,8 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(inbound.peek()).toBe(0);
     expect(link.dispatchOutbound(inbound, ping)).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.dispatchInbound(transport, { v: 1, t: 'ping', ch: 0, s: 0 }).ok).toBe(true);
+    expect(link.dispatchInbound(transport, { v: 1, t: 'pong', ch: 0, s: 1 }).ok).toBe(true);
+    expect(inbound.peek()).toBe(2);
     expect(outbound.peek()).toBe(3);
 
     // I1: a capability outlives its generation only as a refusal.
@@ -177,7 +123,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     const link = openOwner();
     activate(link);
     const transport = link.transport();
-    const capability = link.issueCapability({ purpose: 'catalogue-staging', direction: 'node-to-app' });
+    const capability = outboundCapFor(link);
     expect(link.dispatchOutbound(capability, { v: 1, t: 'ping', ch: 0 }).ok).toBe(true);
     expect(link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' }).ok).toBe(true);
     expect(link.bindingForSid('s-1')).toMatchObject({ sid: 's-1', nodeId: 'node-1', ch: 2 });
@@ -224,7 +170,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     const held = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
     const delayed = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app' });
     // Activation emitted ready (0) and state.applied (1) on this direction.
-    expect(link.dispatchOutbound(held, { v: 1, t: 'ping', ch: 0 })).toMatchObject({ ok: true, s: 2 });
+    expect(link.dispatchOutbound(outboundCapFor(link), { v: 1, t: 'ping', ch: 0 })).toMatchObject({ ok: true, s: 2 });
     const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error('expected a binding');
     // I13: the handle the owner issued for that binding, retained across the transition.
@@ -264,6 +210,27 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(link.bindingForSid(retained.sid)).toBeNull();
   });
 
+  it('resets each directional sequencer exactly once on generation replacement', () => {
+    const create = trunkSequences.createTrunkLinkSequencer;
+    type Reset = ReturnType<typeof create>['reset'];
+    const resets: Array<ReturnType<typeof vi.fn<Reset>>> = [];
+    const spy = vi.spyOn(trunkSequences, 'createTrunkLinkSequencer').mockImplementation((generation) => {
+      const sequence = create(generation);
+      const reset = vi.fn(sequence.reset);
+      resets.push(reset);
+      return { ...sequence, reset };
+    });
+    try {
+      const link = openOwner();
+      const token = link.lifecycleToken();
+      link.beginGeneration(2, token);
+      expect(() => link.beginGeneration(3, token)).toThrow(RangeError);
+      expect(resets.map((reset) => reset.mock.calls)).toEqual([[[2]], [[2]]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('terminates one generation and never lets it become operational again', () => {
     const link = openOwner();
     activate(link);
@@ -273,7 +240,7 @@ describe('RM-C link owner aggregate (Lot A)', () => {
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
 
     // I3: a closed generation stays closed even for a well-formed activation.
-    const image = emptyImage(0);
+    const image = trunkTestEmptyImage(0);
     const reopened = link.dispatchInbound(transport, {
       v: 1,
       t: 'state.active',
