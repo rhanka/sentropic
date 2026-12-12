@@ -6,7 +6,8 @@
 // transaction, so correctness never depends on a caller-supplied callback.
 // Issuance stays internal: the public subpath (`index.ts`) does not export it.
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { canonicalStringify } from './json.js';
 import { legacyArchiveId, type ArchiveRow, type ArchiveUpsert } from './ledger-types.js';
@@ -53,13 +54,48 @@ export type ArchivePreparation = object;
 
 export interface ArchivePreparationContext {
   readonly confinement: ObservationConfinement;
+  readonly ledger: LedgerBinding;
 }
 
 /** What issuance bound a batch to; persistence re-checks every write against it. */
 export interface IssuedPreparation {
   readonly preparation: ArchivePreparation;
   readonly confinement: ObservationConfinement;
+  readonly ledger: LedgerBinding;
 }
+
+/**
+ * A state directory captured before asynchronous preparation: its canonical
+ * absolute location plus the directory and ledger-file identities (`dev:ino`)
+ * observed then, null when absent. Textual path comparison cannot tell two
+ * empty ledgers, a moved working directory, or a replaced directory apart
+ * (R4-4).
+ */
+export interface LedgerBinding {
+  readonly stateDir: string;
+  readonly directoryId: string | null;
+  readonly ledgerId: string | null;
+}
+
+export const captureLedgerBinding = (stateDir: string): LedgerBinding => {
+  const absolute = resolve(stateDir);
+  let canonical = absolute;
+  try { canonical = realpathSync(absolute); } catch { /* absent: lexical absolute */ }
+  const identityOf = (path: string): string | null => {
+    try {
+      const info = statSync(path, { bigint: true });
+      return `${info.dev}:${info.ino}`;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    stateDir: canonical,
+    directoryId: identityOf(canonical),
+    // The ledger file name is SESSION_ARCHIVE_LEDGER_FILE in ledger.ts.
+    ledgerId: identityOf(join(canonical, 'ledger.sqlite3')),
+  };
+};
 
 const PREPARATIONS = new WeakMap<object, ArchivePreparationContext>();
 const BATCH_PREPARATION = new WeakMap<object, IssuedPreparation>();
@@ -212,7 +248,7 @@ export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
   if (context === undefined) {
     throw new SessionArchiveLedgerError('archive writes can only be issued by a genuine preparation');
   }
-  const issued: IssuedPreparation = { preparation: input.preparation, confinement: context.confinement };
+  const issued: IssuedPreparation = { preparation: input.preparation, confinement: context.confinement, ledger: context.ledger };
   const manifest = assertValidLegacyAdoptionManifest(input.manifest);
   const writes = input.writes.map((write) => copyOf(write));
   for (const write of writes) {
@@ -227,7 +263,7 @@ export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
     }
     assertProvenanceBinding(write, issued);
   }
-  const batch: ArchiveBatch = { stateDir: input.stateDir, manifest: copyOf(manifest), writes };
+  const batch: ArchiveBatch = { stateDir: context.ledger.stateDir, manifest: copyOf(manifest), writes };
   freezeAll(batch);
   ISSUED.add(batch);
   BATCH_PREPARATION.set(batch, issued);

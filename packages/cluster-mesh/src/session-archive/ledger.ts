@@ -4,7 +4,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { assertBatchInvariants, assertIssuedBatch, assertWriteInvariants, archiveRowSnapshot, preparationOf, type ArchiveBatch } from './archive-writes.js';
+import { assertBatchInvariants, assertIssuedBatch, assertWriteInvariants, archiveRowSnapshot, captureLedgerBinding, preparationOf, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
 import type { ArchiveRow } from './ledger-types.js';
@@ -50,6 +50,9 @@ export interface SessionArchiveLedger {
 }
 
 const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger => {
+  // Captured before this open creates anything: the identity a batch must
+  // have been issued for, even when this open is what creates the ledger (R4-4).
+  const openedBinding = captureLedgerBinding(stateDir);
   const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
   if (create) mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const key = loadOrCreateKey(stateDir, create);
@@ -122,12 +125,22 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
       // hand-built batch is refused, and so is a batch prepared for another
       // state directory (R3-2).
       const batch = assertIssuedBatch(candidate);
-      if (batch.stateDir !== stateDir) {
-        throw new SessionArchiveLedgerError(`this preparation was issued for ${batch.stateDir}, not ${stateDir}`);
-      }
       const issued = preparationOf(batch);
       if (issued === undefined) {
         throw new SessionArchiveLedgerError('an archive write batch must be issued by preparation, never constructed by hand');
+      }
+      // Stable ledger identity (R4-4): the batch must have been issued for
+      // the absolute location and directory this handle opened, and a ledger
+      // file must not have appeared since preparation. A ledger file this
+      // very open created (issuance captured after the open) is the file
+      // this handle holds, so that direction is not a replacement.
+      const binding = issued.ledger;
+      const ledgerChanged = binding.stateDir !== openedBinding.stateDir
+        || binding.directoryId !== openedBinding.directoryId
+        || (binding.ledgerId !== null && openedBinding.ledgerId !== null && binding.ledgerId !== openedBinding.ledgerId)
+        || (binding.ledgerId === null && openedBinding.ledgerId !== null);
+      if (ledgerChanged) {
+        throw new SessionArchiveLedgerError(`this preparation was issued for ${binding.stateDir}, not ${stateDir}`);
       }
       assertBatchInvariants(batch);
       // Complete phase-A manifest validation is repeated at persistence, so the
