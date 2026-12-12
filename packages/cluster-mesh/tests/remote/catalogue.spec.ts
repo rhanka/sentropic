@@ -451,6 +451,42 @@ describe('trunk catalogue staging', () => {
     expect(audits).toHaveLength(1);
   });
 
+  it('contains a throwing truncation audit callback without losing the admitted snapshot', () => {
+    const staging = createTrunkCatalogueStaging({
+      onTruncatedRows: () => { throw new Error('audit sink unavailable'); },
+    });
+    const first = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(513), catSeq: 1, s: 0 });
+    if (!first.ok) throw new Error('expected build');
+    for (const record of first.records) expect(stage(staging, record)).toEqual({ ok: true });
+    expect(staging.slice('node-1')?.truncatedRows).toBe(1);
+    expect(staging.slice('node-1')?.rows).toHaveLength(512);
+    // catSeq advanced exactly once per record despite the audit failure:
+    // the next snapshot continues at 34 instead of replaying the end.
+    const again = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-2', rows: rows(513), catSeq: 34, s: 33 });
+    if (!again.ok) throw new Error('expected build');
+    for (const record of again.records) expect(stage(staging, record).ok).toBe(true);
+  });
+
+  it('keeps dispatcher admission defined when the link catalogue audit callback throws', () => {
+    const scope = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' };
+    const link = createTrunkTestLink({ attachment: scope, authorizedNodes: ['node-1'], role: 'app' });
+    activateTrunkApp(link, scope);
+    const receiver = createTrunkCatalogueStagingRaw({
+      attachment: scope,
+      link,
+      onTruncatedRows: () => { throw new Error('audit sink unavailable'); },
+    });
+    const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(513), catSeq: 1, s: 2 });
+    if (!built.ok) throw new Error('expected build');
+    for (const record of built.records) expect(receiver.stage(record)).toEqual({ ok: true });
+    expect(receiver.slice('node-1')?.truncatedRows).toBe(1);
+    expect(link.phase()).toBe('ACTIVE');
+    expect(link.termination()).toBeNull();
+    const delta = { v: 1, t: 'cat.delta', ch: 1, s: 35, catSeq: 34, nodeId: 'node-1', upserts: [], removes: ['s-000'] };
+    expect(receiver.stage(delta)).toEqual({ ok: true });
+    expect(receiver.slice('node-1')?.rows).toHaveLength(511);
+  });
+
   it('skips an empty change set instead of emitting an empty delta', () => {
     expect(buildTrunkCatalogueDeltas({ nodeId: 'node-1', upserts: [], removes: [], catSeq: 1, s: 0 }).records).toEqual([]);
   });
