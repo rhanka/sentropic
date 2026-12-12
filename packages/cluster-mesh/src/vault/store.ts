@@ -106,11 +106,14 @@ type VaultContainerRead =
     readonly reason: string;
   };
 
-/** One descriptor, read-only. `O_NOFOLLOW` is the POSIX flag that makes
- * opening a symlinked final component fail instead of following it; a platform
- * without it falls back to the checked open below. */
-const VAULT_CONTAINER_OPEN_FLAGS =
-  constants.O_RDONLY | ((constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0);
+/** One descriptor, read-only, never waiting for a peer and never following a
+ * symlinked final component. `O_NONBLOCK` is what keeps a FIFO from blocking
+ * the open before the descriptor can be validated; `O_NOFOLLOW` makes opening
+ * a symlinked final component fail instead of following it; a platform without
+ * the flags falls back to the checked open below. */
+const VAULT_CONTAINER_OPEN_FLAGS = constants.O_RDONLY
+  | ((constants as { O_NONBLOCK?: number }).O_NONBLOCK ?? 0)
+  | ((constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0);
 
 /** Read one container through a single descriptor: the regular-file check, the
  * size gate and the bytes all come from the opened file, and the read is
