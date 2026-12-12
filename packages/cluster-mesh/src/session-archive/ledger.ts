@@ -17,8 +17,10 @@ export { SESSION_ARCHIVE_LEDGER_KEY_FILE, SESSION_ARCHIVE_SCHEMA } from './ledge
 export * from './ledger-types.js';
 export type { ArchiveBatch, ArchiveWrite } from './archive-writes.js';
 export { SESSION_ARCHIVE_LEDGER_FILE } from './ledger-files.js';
-/** Schema stamp; a ledger written by a later version is refused, not guessed.
- * Version 2 binds the metadata AAD without delimiter ambiguity (MINOR 17). */
+/** Ledger format version. It is encoded in the format magic written to page 1
+ * `application_id`, so a ledger written by a later version is refused, not
+ * guessed. Version 2 binds the metadata AAD without delimiter ambiguity
+ * (MINOR 17). */
 export const SESSION_ARCHIVE_LEDGER_VERSION = 2;
 
 const SCHEMA = `
@@ -67,70 +69,69 @@ const emptyLedger = (stateDir: string): SessionArchiveLedger => ({
 });
 
 const APPLICATION_ID_OFFSET = 68; // Signed, big-endian 32-bit field in SQLite page 1.
+const USER_VERSION_OFFSET = 60; // The field the confirmation nonce is committed to.
+
+/** Ledger format magic: "SAL" plus the ledger format version, written to page 1
+ * `application_id` when the ledger is created and checked on every open. */
+export const SESSION_ARCHIVE_LEDGER_APPLICATION_ID = 0x53414c00 | SESSION_ARCHIVE_LEDGER_VERSION;
+
+const headerField = (db: DatabaseSync, field: 'application_id' | 'user_version'): number =>
+  Number((db.prepare(`PRAGMA main.${field}`).get() as Record<string, number>)[field]);
 
 /**
- * Prove this connection writes the held file by stamping a random value into
- * page 1 `application_id` and reading it back through the held descriptor.
- * Nothing is restored: the stamped value simply is the last confirmation, so a
- * crash leaves a stale value instead of a record some recovery protocol has to
- * replay. That deletes the crash-recovery protocol of ruling 11.1 by
- * construction (N11-3, N11-4), and leaves no value to lose before the ledger
- * lock is released (N11-5).
+ * Require every frame the WAL still holds to have reached the main file: the
+ * held-descriptor read below only sees page 1 once a FULL checkpoint has
+ * backfilled it. The condition is exact — `busy === 0` and either no WAL log
+ * to copy (`log === -1`) or `checkpointed === log`.
  */
-const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string): void => {
+const checkpoint = (db: DatabaseSync, journalMode: string): void => {
+  if (journalMode !== 'wal') return;
+  const row = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number; log: number; checkpointed: number };
+  if (Number(row.busy) !== 0 || (Number(row.log) !== -1 && Number(row.checkpointed) !== Number(row.log))) {
+    throw new Error('the WAL checkpoint was busy');
+  }
+};
+
+/**
+ * Prove this connection writes the held file by committing a random nonce into
+ * page 1 `user_version` — a header field this module owns — and reading it
+ * back through the held descriptor. Nothing is restored: the nonce simply is
+ * the last confirmation, so a crash leaves a stale nonce instead of a value
+ * some recovery protocol has to put back (ruling 11.1, N11-3, N11-4).
+ * `application_id` is never written here: it is the fixed ledger format magic,
+ * so a file another module formatted is refused rather than rewritten.
+ */
+const confirmHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string): void => {
   const header = Buffer.alloc(4);
-  const heldApplicationId = (): number | undefined =>
-    readSync(database.handle, header, 0, header.length, APPLICATION_ID_OFFSET) === header.length
+  const heldNonce = (): number | undefined =>
+    readSync(database.handle, header, 0, header.length, USER_VERSION_OFFSET) === header.length
       ? header.readInt32BE()
       : undefined;
-  const readApplicationId = (): number =>
-    (db.prepare('PRAGMA main.application_id').get() as { application_id: number }).application_id;
-  const writeApplicationId = (id: number): void => db.exec(`PRAGMA main.application_id = ${id}`);
-  const updateHeader = <T>(update: () => T): T => {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = update();
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* preserve the header update error */ }
-      throw error;
-    }
-  };
-  const checkpoint = (): void => {
-    if (journalMode !== 'wal') return;
-    // Complete backfill is required, not merely busy === 0: frames the
-    // checkpoint did not copy into the main file would leave the marker
-    // invisible to the held-descriptor read. The condition is exact — only
-    // `log === -1` (no WAL log to copy) or `checkpointed === log` proves it.
-    const row = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number; log: number; checkpointed: number };
-    if (row.busy !== 0 || (row.log !== -1 && row.checkpointed !== row.log)) {
-      throw new Error('the WAL checkpoint was busy');
-    }
-  };
-  let token = 0;
-  ({ token } = updateHeader(() => {
-    const before = readApplicationId();
-    const heldBefore = heldApplicationId();
-    let marker: number;
-    do { marker = randomBytes(4).readInt32BE(); } while (marker === before || marker === heldBefore);
-    writeApplicationId(marker);
-    return { token: marker };
-  }));
-  checkpoint();
-  if (heldApplicationId() !== token) throw new Error('the held database header did not contain the marker');
+  let nonce: number;
+  // A nonce that repeats the value it replaces would not prove the commit.
+  do { nonce = randomBytes(4).readInt32BE(); } while (nonce === headerField(db, 'user_version'));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`PRAGMA main.user_version = ${nonce}`);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* preserve the confirmation failure */ }
+    throw error;
+  }
+  checkpoint(db, journalMode);
+  if (heldNonce() !== nonce) throw new Error('the held database header did not contain the confirmation value');
 };
 
 /**
  * Confirm a write connection writes the held database file, failing closed
- * with a stale-snapshot error — or a distinct busy error when a WAL
- * checkpoint could not complete — before anything is read or written
- * through the connection (N10-2).
+ * with a stale-snapshot error — or a distinct busy error when the confirmation
+ * could not complete — before anything is read or written through the
+ * connection (N10-2).
  */
 const verifyWriteConnection = (db: DatabaseSync, database: HeldFile, stateDir: string): void => {
   const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
   try {
-    verifyHeaderWrite(db, database, mode);
+    confirmHeaderWrite(db, database, mode);
   } catch (error) {
     throw String(error).includes('checkpoint was busy')
       ? new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: ${String(error)}`)
@@ -220,7 +221,6 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       }
     }
   };
-  const stampVersion = (): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
   const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get() as { tables: number }).tables);
   let schemaReady = false;
   let sqliteClosed = false;
@@ -260,17 +260,20 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     // measured container fsync latency is seconds per sync).
     db.exec('PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     restrict();
-    const version = stampVersion();
-    if (version !== 0 && version !== SESSION_ARCHIVE_LEDGER_VERSION) {
-      throw new SessionArchiveLedgerError(`unsupported ledger schema version ${version}`);
+    // Page 1 belongs to this module: an application id that is neither the
+    // ledger format magic nor an unformatted zero names a ledger this build
+    // did not create. It is refused here and never rewritten (ruling 11.1).
+    const applicationId = headerField(db, 'application_id');
+    if (applicationId !== 0 && applicationId !== SESSION_ARCHIVE_LEDGER_APPLICATION_ID) {
+      throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is not a session archive ledger: application id ${applicationId}, expected ${SESSION_ARCHIVE_LEDGER_APPLICATION_ID}; a foreign ledger is never rewritten`);
     }
-    // Version zero is only acceptable for a database this build has not
-    // written yet: an unversioned database with tables is refused instead of
-    // being adopted silently (MINOR 17).
-    if (version === 0 && tableCount() > 0) {
-      throw new SessionArchiveLedgerError('ledger database carries an unversioned schema');
+    // Zero is only acceptable for a database this build has not formatted yet:
+    // a database carrying tables but no format magic is refused instead of
+    // being adopted silently.
+    schemaReady = tableCount() > 0;
+    if (applicationId === 0 && schemaReady) {
+      throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} carries tables but no ledger format magic`);
     }
-    schemaReady = version === SESSION_ARCHIVE_LEDGER_VERSION;
     // A write connection is confirmed before the caller may read through it:
     // every registration decision is then made on the connection whose
     // header write landed on the held file, and the write transaction
@@ -281,7 +284,8 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     if (create && schemaReady) {
       // The confirmation sequence itself is serialized: held for the whole
       // registration when lockOnOpen took the lock, otherwise under a
-      // temporary lock released as soon as the marker is restored (N10-1).
+      // temporary lock released as soon as the confirmation value is
+      // committed (N10-1).
       const temporary = lock === undefined;
       if (temporary) lock = acquireLedgerLock(directory, stateDir);
       try {
@@ -351,7 +355,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       try {
         if (!schemaReady) {
           db.exec(SCHEMA);
-          db.exec(`PRAGMA user_version = ${SESSION_ARCHIVE_LEDGER_VERSION}`);
+          // The ledger format magic is written once, at creation, inside the
+          // transaction that creates the schema. It is never rewritten: every
+          // later open checks it, and a foreign value is refused (ruling 11.1).
+          db.exec(`PRAGMA main.application_id = ${SESSION_ARCHIVE_LEDGER_APPLICATION_ID}`);
         }
         for (const write of batch.writes) {
           const item = write.upsert;
