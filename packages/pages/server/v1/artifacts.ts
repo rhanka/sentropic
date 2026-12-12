@@ -20,13 +20,15 @@ import { createArtifactCommitCoordinator, type AuthorizeCommit, type FinalizeReq
 import { createPostgresClaimGuardedRefs, createUploadSweeper } from '@sentropic/artifacts/server/gc';
 import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
-import type { PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
+import { UNKNOWN_USER_REF, type PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
+import { canonicalManifest, manifestDigest, parseManifest } from '@sentropic/artifacts/codecs';
 import { createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService } from '@sentropic/artifacts/server/publication';
 import pg from 'pg';
 import { normalizeEmail } from '../../core/src/email.ts';
 import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegments } from '../../core/src/ports/profile.ts';
 import { userKeyFor } from '../adapters/s3.ts';
-import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
+import { createS3StagingPort } from '../adapters/staging-s3.ts';
+import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type SiteSession, type StagedReleaseFile } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
@@ -36,6 +38,21 @@ import { createPagesManagementUnit, finalizeClient, principalOf, transaction } f
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
   recordSignIn(session: SiteSession): Promise<void>;
+};
+
+/**
+ * M4 wiring — internal staged publication input for the MCP seam. Produced
+ * only by the streaming seam from a walked request; never accepted from
+ * caller-supplied parameters (a caller cannot name a staging reference).
+ */
+export type StagedPublishInput = {
+  tool: 'artifacts_publish' | 'artifacts_publish_bundle' | 'artifacts_publish_bundle_v2';
+  artifactId: string;
+  idempotencyKey: string;
+  expectedCurrentReleaseId: string | null;
+  profile?: Record<string, unknown>;
+  metadata?: { title?: string; description?: string; icon?: string | null };
+  files: readonly StagedReleaseFile[];
 };
 
 const baseProfile = compileArtifactsProfile({
@@ -135,6 +152,9 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   const writeReferences = createS3VersionedReferences({ client: writer, bucket, scopeId: storageScopeId });
   const readReferences = createS3VersionedReferences({ client: reader, bucket, scopeId: storageScopeId });
   const staging = createS3StagingStore({ client: writer, bucket });
+  // M4 wiring — the Pages staged-content port for browser and MCP-seam
+  // publication, over the same writer client and bucket.
+  const stagingPort = createS3StagingPort({ client: writer, bucket });
   const signer = createS3UploadSigner({ client: writer, bucket });
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 2000 });
   pool.on('error', () => log('Pages Artifacts database connection failed'));
@@ -237,6 +257,9 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   };
   const filePublication = createGuardedPublicationService({ ...publicationPorts, coordinator,
     limits: { maxFiles, maxFileBytes, maxTotalBytes: maxReleaseBytes } });
+  const publicationUrls = (artifactId: string, releaseId: string) => ({
+    stableUrl: `https://${artifactId}.${rawBase}/`, versionUrl: `https://${releaseId}.${rawBase}/`,
+  });
   const { app, executor: tools, profile, confirmation, upload } = createPagesArtifactApplication({
     profile: baseProfile, coordinator,
     derivation: { algorithm: 'radar-derive-idempotency-v1', derive(input) {
@@ -267,9 +290,7 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     },
     uploads: { sessions, staging, signer, idempotency: store },
     publication: publicationPorts,
-    publicationUrls: (artifactId, releaseId) => ({
-      stableUrl: `https://${artifactId}.${rawBase}/`, versionUrl: `https://${releaseId}.${rawBase}/`,
-    }),
+    publicationUrls,
   }, {
     scope: storageScopeId, site, uploadPages, cookieSecret, s3Origin: new URL(endpoint).origin,
     db,
@@ -408,33 +429,87 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
       (ctx) => tools.execute({ tool, args, invocation: ctx }));
   }
 
-  function publishUploadedFiles(artifactId: string, key: string, files: ReleaseFile[], actor: ArtifactActor,
+  function publishUploadedFiles(artifactId: string, key: string, files: readonly StagedReleaseFile[], actor: ArtifactActor,
     expectedCurrentReleaseId: string | null, title?: string) {
-    // The first-party form already has the bytes. Use the same package commit
-    // service without expanding a 16 MiB archive into JSON number arrays.
+    // M4 wiring — the browser form arrives staged and verified; the commit
+    // service copies each exact staged version to its CAS key. The identity
+    // derivation is unchanged (entries carry the same content digests), so
+    // an idempotency key replayed across this change still replays.
     return dispatch('artifacts_publish_bundle_v2', { artifactId }, actor, async (ctx) => {
       const acl = await store.getArtifactAcl(artifactId);
       if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== storageScopeId) {
         throw new RequestError(403, 'forbidden');
       }
       const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-      const entries = files.map(({ path, mime, bytes }) =>
-        [path, mime, createHash('sha256').update(bytes).digest('hex')]).sort(([a], [b]) => a.localeCompare(b));
+      const entries = files.map(({ path, mime, staged }) =>
+        [path, mime, staged.sha256.slice('sha256:'.length)]).sort(([a], [b]) => a.localeCompare(b));
       const internalKey = hash(['pages-file-upload/v1', storageScopeId, ctx.actorId, artifactId, key]) as FinalizeRequest['internalKey'];
       const result = await filePublication.publishFinalized({
         ...ctx, ownerId: ctx.actorId, artifactId, expectedCurrentReleaseId, policyRevision,
         ...(title && { metadata: { title } }),
         identity: { internalKey, commandHash: hash([expectedCurrentReleaseId, title ?? null, entries]), codecVersion: 'artifacts-command/v1' },
         profile: {}, source: { kind: 'inline-original' },
-        files: files.map(({ path, mime, bytes }) => ({ path, mimeType: mime, bytes })),
+        files: files.map(({ path, mime, staged }) => ({ path, mimeType: mime, staged: { ...staged } })),
       });
       if (!result.ok) return { ok: false, failure: { ...result.failure, kind: 'operational' } };
       return { ...result, result: { status: 201, body: { artifactId } } };
     });
   }
 
+  /**
+   * M4 wiring — publishes seam-staged inline files through the same guarded
+   * commit service and DB transaction as every other mechanism, with the
+   * receipt body the artifacts http publish path returns (manifest projected
+   * to the caller's userRef, digest, stable/version URLs, metadata).
+   */
+  function publishStaged(input: StagedPublishInput, actor: ArtifactActor) {
+    return dispatch(input.tool, { artifactId: input.artifactId }, actor, async (ctx) => {
+      const acl = await store.getArtifactAcl(input.artifactId);
+      if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== storageScopeId) {
+        throw new RequestError(403, 'forbidden');
+      }
+      const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+      const entries = input.files.map(({ path, mime, staged }) =>
+        [path, mime, staged.sha256, staged.byteLength]).sort(([a], [b]) => a.localeCompare(b));
+      const internalKey = hash(['pages-staged-publish/v1', storageScopeId, ctx.actorId, input.tool,
+        input.artifactId, input.idempotencyKey]) as FinalizeRequest['internalKey'];
+      const result = await filePublication.publishFinalized({
+        ...ctx, ownerId: ctx.actorId, artifactId: input.artifactId,
+        expectedCurrentReleaseId: input.expectedCurrentReleaseId, policyRevision,
+        ...(input.metadata && { metadata: input.metadata }),
+        identity: { internalKey,
+          commandHash: hash([input.expectedCurrentReleaseId, input.profile ?? {}, input.metadata ?? null, entries]),
+          codecVersion: 'artifacts-command/v1' },
+        profile: (input.profile ?? {}) as never, source: { kind: 'inline-original' },
+        files: input.files.map(({ path, mime, staged }) => ({ path, mimeType: mime, staged: { ...staged } })),
+      });
+      if (!result.ok) return { ok: false, failure: { ...result.failure, kind: 'operational' } };
+      const receipt = (result.result as { receipt: {
+        releaseId: string; manifest: string; previousReleaseId?: string | null;
+        updatedAt?: string | null; revertedFromReleaseId?: string | null;
+        metadata?: Record<string, unknown>;
+      } }).receipt;
+      let manifest = receipt.manifest;
+      const parsed = parseManifest(manifest);
+      const projected = (await directory.describePrincipal(storageScopeId, parsed.ownerId))?.userRef ?? UNKNOWN_USER_REF;
+      if (projected !== parsed.ownerId) {
+        const { digest: _drop, ...body } = parsed;
+        manifest = canonicalManifest({ ...body, ownerId: projected,
+          digest: manifestDigest({ ...body, ownerId: projected }) });
+      }
+      return { ...result, result: { status: 201, body: {
+        artifactId: input.artifactId, releaseId: receipt.releaseId, manifest,
+        previousReleaseId: receipt.previousReleaseId ?? null, updatedAt: receipt.updatedAt ?? null,
+        ...(receipt.revertedFromReleaseId ? { revertedFromReleaseId: receipt.revertedFromReleaseId } : {}),
+        digest: parseManifest(manifest).digest,
+        ...publicationUrls(input.artifactId, receipt.releaseId), ...(receipt.metadata ?? {}),
+      } } };
+    });
+  }
+
   return {
-    ready, storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages, publishUploadedFiles, browserUpload,
+    ready, storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages,
+    publishUploadedFiles, publishStaged, stagingPort, browserUpload,
     async countUpload(actor: SiteSession) {
       const principal = principalOf(actor);
       if (!await readerHost.approved(principal)) throw new RequestError(403, 'forbidden');
