@@ -15,7 +15,7 @@ import {
   type VaultContainerDocument, type VaultStoreMetadata,
 } from './container.js';
 import {
-  isVaultPlainRecord, padVaultPlaintext, resolveVaultStartupState, VAULT_MAX_SNAPSHOT_BYTES,
+  isVaultPlainRecord, padVaultPlaintext, resolveVaultStartupState, unpadVaultPlaintext, VAULT_MAX_SNAPSHOT_BYTES,
 } from './core.js';
 import {
   deriveVaultKek, openVaultBytes, sealVaultBytes, VAULT_KEK_CHECK_PLAINTEXT, VAULT_KEY_BYTES, vaultKekCheckAad,
@@ -35,6 +35,9 @@ export interface VaultStore {
   unlock(input: unknown): VaultUnlockResult;
   /** Seal one immutable secret version and commit it atomically. */
   writeSecretVersion(input: unknown): VaultWriteResult;
+  /** Open one stored version. Delivery and reveal authorization are later
+   * lots; this is the daemon-side storage primitive. */
+  unsealSecretVersion(input: unknown): VaultUnsealResult;
   lock(): void;
   close(): void;
 }
@@ -88,6 +91,7 @@ const OPEN_KEYS = new Set(['filePath', 'create', 'startup']);
 const CREATE_KEYS = new Set(['vaultId', 'hostGeneration', 'vmk']);
 const UNLOCK_KEYS = new Set(['vmk']);
 const RECORD_KEYS = new Set(['walletId', 'secretId', 'version', 'value']);
+const REFERENCE_KEYS = new Set(['walletId', 'secretId', 'version']);
 
 const refuseOpen = (code: VaultStoreOpenRefusalCode, reason: string): VaultStoreOpenResult =>
   ({ ok: false, code, reason });
@@ -278,6 +282,54 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
           document = next;
           text = serialized;
           return { ok: true, metadata: vaultContainerMetadata(next, Buffer.byteLength(serialized, 'utf8')) };
+        } finally {
+          dek.fill(0);
+        }
+      } finally {
+        wek.fill(0);
+      }
+    },
+    unsealSecretVersion: (input: unknown): VaultUnsealResult => {
+      if (state.closed) return { ok: false, code: 'STORE_CLOSED', reason: 'store is closed' };
+      if (state.kek === undefined) {
+        return { ok: false, code: 'STORE_LOCKED', reason: 'store is locked: no released key material' };
+      }
+      if (!isVaultPlainRecord(input) || !Object.keys(input).every((key) => REFERENCE_KEYS.has(key))) {
+        return { ok: false, code: 'RECORD_INVALID', reason: 'reference is not a closed identifier shape' };
+      }
+      const walletId = input.walletId;
+      const secretId = input.secretId;
+      const version = input.version;
+      if (!isVaultIdentifier(walletId) || !isVaultIdentifier(secretId) || !isVaultVersionNumber(version)) {
+        return { ok: false, code: 'RECORD_INVALID', reason: 'reference is not a closed identifier shape' };
+      }
+      const record = document.versions.find((stored) => stored.walletId === walletId &&
+        stored.secretId === secretId && stored.version === version);
+      const wallet = document.wallets.find((stored) => stored.walletId === walletId);
+      if (record === undefined || wallet === undefined) {
+        return { ok: false, code: 'NOT_FOUND', reason: 'no sealed version at this slot' };
+      }
+      const wrapped = decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
+      const wek = wrapped === undefined
+        ? undefined
+        : openVaultBytes(state.kek, wrapped, vaultWalletWekAad(document.vaultId, walletId));
+      if (wek === undefined) return { ok: false, code: 'DECRYPT_FAILED', reason: 'wallet key envelope does not open' };
+      try {
+        const wrappedDek = decodeVaultBase64(record.wrappedDek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES);
+        const dek = wrappedDek === undefined
+          ? undefined
+          : openVaultBytes(wek, wrappedDek, vaultVersionDekAad(document.vaultId, walletId, secretId, version));
+        if (dek === undefined) return { ok: false, code: 'DECRYPT_FAILED', reason: 'version key envelope does not open' };
+        try {
+          const ciphertext = decodeVaultBase64(record.ciphertext,
+            record.bucketBytes + VAULT_SEALED_MIN_BYTES, record.bucketBytes + VAULT_SEALED_MIN_BYTES);
+          const frame = ciphertext === undefined
+            ? undefined
+            : openVaultBytes(dek, ciphertext, vaultSecretRecordAad(document.vaultId, walletId, secretId, version));
+          if (frame === undefined) return { ok: false, code: 'DECRYPT_FAILED', reason: 'sealed value does not open' };
+          const unpadded = unpadVaultPlaintext(frame);
+          if (!unpadded.ok) return { ok: false, code: 'PADDING_INVALID', reason: unpadded.reason };
+          return { ok: true, value: unpadded.payload, bucketBytes: record.bucketBytes };
         } finally {
           dek.fill(0);
         }
