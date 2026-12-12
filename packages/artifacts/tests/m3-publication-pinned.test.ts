@@ -62,7 +62,7 @@ describe('pinned publication', () => {
     const created: unknown[] = [];
     const references: ReleaseReferencesStore = {
       async create(document) { order.push('references'); created.push(document); return true; },
-      async recordCutover() { order.push('cutover'); },
+      async ensureCutover(cutoverAt) { order.push('cutover'); return cutoverAt; },
     };
     const { published, state } = service({ versions, references });
     const result = await published.publish(input);
@@ -79,27 +79,61 @@ describe('pinned publication', () => {
   it('publishes no release when the references cannot be stored', async () => {
     const { published, state } = service({ versions: versionedWriter(), references: {
       async create() { throw new Error('sidecar unavailable'); },
-      async recordCutover() { /* marker already recorded */ },
+      async ensureCutover(cutoverAt) { return cutoverAt; },
     } });
     await expect(published.publish(input)).rejects.toThrow(/sidecar/);
     expect(await state.getCurrentReleaseId(ARTIFACT)).toBeUndefined();
   });
 
-  it('records the cutover marker once, before the first sidecar', async () => {
+  it('establishes the cutover before any pinned blob, once per process', async () => {
     const order: string[] = [];
     const markers: string[] = [];
     const references: ReleaseReferencesStore = {
       async create() { order.push('references'); return true; },
-      async recordCutover(cutoverAt) { markers.push(cutoverAt); order.push('cutover'); },
+      async ensureCutover(cutoverAt) { markers.push(cutoverAt); order.push('cutover'); return cutoverAt; },
     };
     const { published } = service({ versions: versionedWriter(order), references });
     await published.publish(input);
     await published.publish({ ...input, idempotencyKey: 'second-release' });
     expect(markers).toHaveLength(1);
     expect(Number.isFinite(Date.parse(markers[0]))).toBe(true);
-    expect(order.slice(0, 4)).toEqual([`put:${keyFor(FILES[0].bytes)}`, `put:${keyFor(FILES[1].bytes)}`,
-      'cutover', 'references']);
+    expect(order.slice(0, 4)).toEqual(['cutover', `put:${keyFor(FILES[0].bytes)}`, `put:${keyFor(FILES[1].bytes)}`,
+      'references']);
     expect(order.slice(4)).toEqual([`put:${keyFor(FILES[0].bytes)}`, `put:${keyFor(FILES[1].bytes)}`, 'references']);
+  });
+
+  it('clamps a skewed publication to the authoritative cutover and seals pinned evidence in the manifest', async () => {
+    // Another process recorded a boundary ahead of this host clock first:
+    // the returned instant is authoritative, never this release's own time.
+    const authoritative = '2027-06-01T00:00:00.000Z';
+    const references: ReleaseReferencesStore = {
+      async create() { return true; },
+      async ensureCutover() { return authoritative; },
+    };
+    const { published, state } = service({ versions: versionedWriter(), references });
+    const result = await published.publish(input);
+    const release = await state.getRelease(result.releaseId);
+    expect(release?.createdAt).toBe(authoritative);
+    expect(JSON.parse(release!.manifest).publicationMode).toBe('pinned');
+  });
+
+  it('keeps concurrent first publications at or after the recorded cutover', async () => {
+    // Two processes race their first pinned publication: the loser receives
+    // the winner's boundary and must publish at or after it, so neither
+    // release can ever be classified historical.
+    let recorded: string | undefined;
+    const references: ReleaseReferencesStore = {
+      async create() { return true; },
+      async ensureCutover(cutoverAt) { recorded ??= '2027-01-01T00:00:00.000Z'; return recorded; },
+    };
+    const first = service({ versions: versionedWriter(), references });
+    const second = service({ versions: versionedWriter(), references });
+    const [a, b] = [await first.published.publish(input),
+      await second.published.publish({ ...input, idempotencyKey: 'concurrent-second' })];
+    for (const [svc, result] of [[first, a], [second, b]] as const) {
+      const release = await svc.state.getRelease(result.releaseId);
+      expect(Date.parse(release!.createdAt)).toBeGreaterThanOrEqual(Date.parse(recorded!));
+    }
   });
 
   it('refuses a configuration with only half of the pinned stores', () => {
@@ -129,14 +163,20 @@ describe('createS3VersionedReferences', () => {
     const sent: Array<{ input: { Key: string; IfNoneMatch?: string; Body?: Uint8Array } }> = [];
     const client = { async send(command: unknown) { sent.push(command as never); return {}; } };
     const store = createS3VersionedReferences({ client: client as never, bucket: 'b', scopeId: SCOPE });
-    await store.recordCutover('2026-06-01T00:00:00.000Z');
+    await expect(store.ensureCutover('2026-06-01T00:00:00.000Z')).resolves.toBe('2026-06-01T00:00:00.000Z');
     expect(sent[0].input.Key).toBe(`artifacts/${SCOPE}/pin-cutover.json`);
     expect(sent[0].input.IfNoneMatch).toBe('*');
     expect(JSON.parse(new TextDecoder().decode(sent[0].input.Body))).toEqual({ cutoverAt: '2026-06-01T00:00:00.000Z' });
-    // The first marker wins: a later publish never moves the boundary.
-    const existing = { async send() { throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' }); } };
+    // The first marker wins and is returned authoritative: a later publish
+    // observes the recorded boundary instead of its own clock.
+    const existing = { async send(command: { constructor: { name: string } }) {
+      if (command.constructor.name === 'PutObjectCommand') {
+        throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' });
+      }
+      return { Body: { transformToString: async () => '{"cutoverAt":"2026-06-01T00:00:00.000Z"}' } };
+    } };
     await expect(createS3VersionedReferences({ client: existing as never, bucket: 'b', scopeId: SCOPE })
-      .recordCutover('2027-01-01T00:00:00.000Z')).resolves.toBeUndefined();
+      .ensureCutover('2027-01-01T00:00:00.000Z')).resolves.toBe('2026-06-01T00:00:00.000Z');
   });
 
   it('reads the recorded cutover marker and answers undefined only when it is absent', async () => {
