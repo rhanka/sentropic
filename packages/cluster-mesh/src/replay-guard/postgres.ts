@@ -94,10 +94,26 @@ interface TxMeta {
    */
   rollbackOnly?: Error;
 }
+type ReplayLedgerKey = readonly [
+  tenantId: string, meshId: string, domain: string, principalDigest: string, nonceDigest: string,
+];
 const trackOperation = <T>(meta: TxMeta, operation: Promise<T>): Promise<T> => {
   const tracked = operation.finally(() => meta.inFlight.delete(tracked));
   meta.inFlight.add(tracked);
   return tracked;
+};
+
+const beginTransaction = async (pool: PgReplayPool): Promise<PgReplayClient> => {
+  const client = await pool.connect();
+  try {
+    const result = await client.query('BEGIN');
+    if (result.command !== 'BEGIN') throw new Error(`unexpected BEGIN tag ${String(result.command)}`);
+    return client;
+  } catch (cause) {
+    const error = new ReplayGuardUnavailableError('transaction begin not confirmed', { cause });
+    client.release(error);
+    throw error;
+  }
 };
 
 const confirmRollback = async (client: PgReplayClient): Promise<void> => {
@@ -181,6 +197,13 @@ export const createPostgresReplayGuardCore = (
     txMetas.set(session, meta);
     return { session, meta };
   };
+  const insertLedgerEntry = (
+    session: ReplaySqlSession, key: ReplayLedgerKey, consumedAtIso: string, expiresAtIso: string,
+  ) => session.run(
+    `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, consumed_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    [...key, consumedAtIso, expiresAtIso],
+  );
   const record = (domain: string, outcome: ReplayDecision['outcome']): void => {
     const bucket = policies.has(domain) ? domain : 'unregistered';
     const key = `${bucket}:${outcome}`;
@@ -272,12 +295,11 @@ export const createPostgresReplayGuardCore = (
     operation: (tx: ReplaySqlSession) => Promise<T>,
     accountAbortedDecisions = true,
   ): Promise<T> => {
-    const client = await pool.connect();
+    const client = await beginTransaction(pool);
     let meta: TxMeta | undefined;
     let commitAttempted = false;
     let discard = false;
     try {
-      await client.query('BEGIN');
       const owned = clientSession(client);
       meta = owned.meta;
       const session = owned.session;
@@ -404,10 +426,9 @@ export const createPostgresReplayGuardCore = (
       if (afterLock === 'future') return finish(session, { outcome: 'invalid', domain });
     }
     const expiresAtIso = new Date(replayExpiresAtMs(signedAtMs, policy)).toISOString();
-    const inserted = await session.run(
-      `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, consumed_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-      [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, new Date(nowMs).toISOString(), expiresAtIso],
+    const inserted = await insertLedgerEntry(
+      session, [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest],
+      new Date(nowMs).toISOString(), expiresAtIso,
     );
     if (inserted.changes === 1) {
       const recheckNowMs = await ensureClockQualified(session);
@@ -541,19 +562,23 @@ export const createPostgresReplayGuardCore = (
    * ledger or stall startup.
    */
   const probeLedgerWrites = async (): Promise<void> => {
-    const client = await pool.connect();
+    const client = await beginTransaction(pool);
     let discard = false;
     let probeSucceeded = false;
     try {
-      await client.query('BEGIN');
       await client.query("SET LOCAL lock_timeout = '2s'");
-      await client.query(
-        `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at)
-         VALUES ('__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', clock_timestamp())
-         ON CONFLICT DO NOTHING`,
+      const { session } = clientSession(client);
+      const probe = '__replay_probe__';
+      const key = [probe, probe, probe, probe, probe] as const;
+      const timestamp = new Date(await dbNow(session)).toISOString();
+      const inserted = await insertLedgerEntry(session, key, timestamp, timestamp);
+      if (inserted.changes !== 1) throw new ReplayGuardUnavailableError('readiness probe did not insert one ledger row');
+      const deleted = await session.run(
+        `DELETE FROM ${table} WHERE tenant_id = ? AND mesh_id = ?
+         AND replay_domain = ? AND principal_digest = ? AND nonce_digest = ?`,
+        key,
       );
-      await client.query(`DELETE FROM ${table} WHERE tenant_id = '__replay_probe__' AND mesh_id = '__replay_probe__'
-        AND replay_domain = '__replay_probe__' AND principal_digest = '__replay_probe__' AND nonce_digest = '__replay_probe__'`);
+      if (deleted.changes !== 1) throw new ReplayGuardUnavailableError('readiness probe did not delete one ledger row');
       await client.query(`UPDATE ${clockTable} SET high_water_at = high_water_at WHERE id = 1`);
       await client.query(
         `INSERT INTO ${policyTable} (domain, window_ms, safety_margin_ms, max_live_per_principal, max_live_global, max_identifier_length)
@@ -624,10 +649,9 @@ export const createPostgresReplayGuardCore = (
     },
     hasPolicy: (domain) => policies.has(domain),
     async applySchema() {
-      const client = await pool.connect();
+      const client = await beginTransaction(pool);
       let discard = false;
       try {
-        await client.query('BEGIN');
         await client.query('SELECT pg_advisory_xact_lock(721409, hashtext($1))', [schema]);
         await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
         const existing = await client.query(
