@@ -1,58 +1,93 @@
-# Feature: Pages M1 atomic mechanical relocation + M2 cluster-mesh integration
+# Feature: Remote control mutualized with Pages — RC0 baseline and RC1 atomic import
 
 ## Objective
-- Lot M1 (design r2 section 6): relocate active Pages code from sentropic-apps `apps/pages` at `176512a` into `@sentropic/pages` byte-identically, wire build/typecheck/test, port tests green. No functional change, no M6 build (seam only, descoped).
-- Lot M2 (design r2 sections 3 and 6): register Pages as a cluster-mesh feature (`/pages` namespace contract, mesh plugin assembly, Pages feature module) without loading it when disabled; integrate the existing router behind an explicit Node stream bridge with backpressure and cancellation; keep identity, comments and MCP adapters working. No M6 build (emitter delivery after cutover; workspace shown via shell metadata only).
-- Lot M1c (review lane, integrated by this merge): close the M1 relocation residuals — hermetic jose 6 auth gates, workspace topology gate, disposable database gate, relocation-equivalence proof and CI enforcement.
+Pin the `sentropic-apps` remote-control source (RC0) and relocate its server, broker, catalogue, terminal UI and audit code byte-identically into `@sentropic/remote` (RC1), behind an executable equivalence guard, with build, typecheck and tests wired through package-local make targets and no functional change.
 
 ## Scope / Guardrails
-- Scope limited to the paths below, including the exceptions documented in the Feedback Loop.
-- Make-only workflow, no direct Docker commands; `ENV=<env>` always the last make argument; tests use `ENV=test-pages-*`, never `dev`.
-- Pure-move commits may exceed 150 lines when the source is byte-identical and equivalence-verified (owner ruling 2026-12-10, design section 6.1); functional changes keep the 150-line limit.
-- All new text in English. `BRANCH.md` is committed with the merge that integrates the M1c branch contract.
+- Scope limited to lots RC0 (read-only baseline on `sentropic-apps`) and RC1 (atomic import) of the remote-control lane; RC2 (feature registration and mesh bridge), RC3 (live UI #57 reland) and RC4 (migrations, audit roles, config) are out of scope.
+- `sentropic-apps` is read-only: nothing is written, committed or pushed there.
+- One migration max in `api/drizzle/*.sql` — not used by this branch.
+- Make-only workflow, no direct Docker commands in the committed wiring; `ENV=<env>` is the last argument of every make command.
+- Test environments only (`ENV=test-rc-mesh`); `ENV=dev` is never used.
+- Branch development happens in the isolated worktree `tmp/rc-mesh` on `feat/remote-control-mesh`.
+- No push from this branch; the conductor owns integration.
+- Atomic commits (~150 changed lines) except verified, unchanged source moves (owner ratification: a large commit is allowed only for a verified, unchanged relocation).
+- All new text in English; no secret values anywhere.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `probes/pages-m0/**`
-  - `packages/pages/**`
-  - `packages/contracts/**` (M2: `/pages` namespace registration only)
-  - `packages/cluster-mesh/**` (M2: pages compose module, disabled union, exports, tests only)
-  - `packages/artifacts/**` (M3: verified blob references, versioned S3 adapter, content handler streaming, tests only)
-  - `packages/**` (BR01-EX1)
-  - `Makefile` (BR01-EX1)
-  - `docker-compose.pages-test.yml` (BR01-EX4 exception to the forbidden Compose glob)
   - `BRANCH.md`
+  - `packages/remote/**`
 - **Forbidden Paths (must not change in this branch)**:
-  - `docker-compose*.yml` (except `docker-compose.pages-test.yml`, BR01-EX4)
+  - `Makefile`
+  - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
-  - `api/**`
-  - `apps/**`
-  - `sentropic-apps` (read-only source clone; never modified)
+  - `packages/pages/**`
+  - `sentropic-apps` (external frozen repository: read-only source, never written)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql` (max 1 file)
-  - `.github/workflows/ci.yml` (BR01-EX2)
-  - `package-lock.json` (BR01-EX2, BR01-EX5)
-  - `scripts/ci/tool-locks.json` (BR01-EX5)
+  - `package.json` (root workspaces entry — not expected: the existing `packages/*` glob already covers `packages/remote`)
+  - `package-lock.json` (root workspace lock entry, regenerated through `make lock-root`, never hand-edited without a recorded deviation)
+  - `api/drizzle/*.sql` — not used
+  - `.github/workflows/**` — not used
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop`.
 
 ## Feedback Loop
-- [x] M0 probes and report only; no push.
-- [x] BR01-EX1 (M1/M2/M3 lane) `Makefile` exception: add `build-pages`, `typecheck-pages`, `test-pages` targets for the new package, copying the established package target pattern (container scratch install from the package lock, pinned source image). Reason: M1 acceptance requires sentropic-native build/typecheck/test gates. Impact: additive targets only, no existing target changed. Rollback: revert the wiring commit; the relocation commit stays inert without targets.
-- [x] BR01-EX2 (M1/M2/M3 lane) `package-lock.json` exception (conditional): update the root workspace lock only if adding the `packages/pages` workspace breaks `install-internal-packages`. Reason: npm ci lock/manifest consistency. Impact: mechanical lock entry for the new workspace. Rollback: revert the lock update with the wiring commit.
-- [x] BR01-EX3 (M1/M2/M3 lane) pure-move exception: the relocation commit exceeds 150 lines by design (125 files). Condition: every moved file byte-identical to `176512a` (sha256 equivalence evidence), labelled as mechanical relocation, no functional change hidden inside.
-- [x] M1 relocation, wiring and gates; no push.
-- [x] BR01-EX4 (M1/M2/M3 lane, M1b) `packages/mcp-auth` + `packages/oauth-verify` exception: widen `jose` peer `^5.10.0` → `^5.10.0 || ^6.0.0` so `@sentropic/pages` keeps source `jose 6.2.18`. Reason: close M1 downgrade residual risk (preferred fix). Impact: peer metadata only. Rollback: revert peer commit + pages pin commit.
-- [x] BR02-EX1 (M2) `packages/contracts/**` + `packages/cluster-mesh/**` exception: register the `/pages` namespace, add the host-injected pages compose module, extend the disabled-module union and the `./compose/pages` export. Reason: design section 3.1 feature registration through the existing namespace registry and `createClusterMeshPlugin`. Impact: additive namespace key and compose module; no existing namespace changes. Rollback: revert the namespace and compose commits; Pages keeps its standalone server.
-- [x] BR02-EX2 (M2) `package-lock.json` exception (conditional, root lock): align the `@sentropic/pages` workspace entry only if the new `hono` / `@hono/node-server` / `@sentropic/cluster-mesh` dependencies require it. Reason: npm ci lock/manifest consistency. Impact: mechanical lock entry. Rollback: revert with the pages dependency commit.
-- [x] M2 registry, feature module, dedicated assembly, stream bridge and gates; no push.
-- [x] BR03-EX1 (M3) `packages/artifacts/**` exception: add verified blob references (storage key, S3 VersionId, SHA-256, byte length), a versioned S3 adapter and single-pass content-handler serving. Reason: design section 4.1/4.3 requires publication-time verification and version-pinned single-pass serving, and the M3 file list names the artifacts S3 adapters, content contracts and handlers. Impact: additive modules and an optional `versions` dependency on the content handler; existing byte-array APIs and every existing call site stay unchanged. Rollback: revert the M3 artifacts commits; the published handler keeps serving through the legacy byte path.
-- [x] M3 verified references, historical verification tooling, single-pass serving and gates; no push.
-- [x] **BR01-EX1 (M1c lane, forbidden `Makefile` + `packages/**`)** `acknowledge` — **GRANTED** by the M1c review lane brief ("Makefile and compose edits only within the BRANCH.md exceptions already declared (BR01-EX1 and any other listed)"). Reason: the Pages payload is `packages/pages/**` and its gates are root Make targets. Impact: `build/typecheck/lint/test-pages`, `test-pages-workspace`, `test-pages-db`, plus the hermetic jose matrix inside the oauth-verify/mcp-auth gates. Rollback: revert the commit series; no shipped runtime path reads these targets.
-- [x] **BR01-EX2 (M1c lane, `.github/workflows/ci.yml`) — ratified by the owner on 2026-12-11.** Rationale: review fix 6 requires CI to enforce the Pages checks, including DB integration and cleanup. Impact: the `pages` change filter selects `validate-pages`, which runs static checks, the workspace gate and the DB suites. The `ci-gate` job depends on and evaluates `validate-pages`. Rollback: remove the Pages filter and output, the validation job and its `ci-gate` wiring together.
-- [x] **BR01-EX3 (M1c lane, `scripts/ci/**` classification) — withdrawn.** Rationale: the jose installation assertion lives at `packages/mcp-auth/scripts/resolved-installation.mjs` under EX1. Impact: no broad scope grant for `scripts/ci/**`. EX5 covers the single catalog file. Rollback: no classification change to revert. Restoring the removed helper at `scripts/ci/resolved-tool-version.mjs` would require a new exception.
-- [x] **BR01-EX4 (M1c lane, `docker-compose.pages-test.yml`) — ratified by the owner on 2026-12-11.** Rationale: use a standalone topology so the DB gate can verify its full cleanup target without loading the shared stack. Preserve the test-only durability settings introduced in `a580fc632b` to avoid checkpoint stalls in the comments suites. Impact: one internal Postgres service with a project-owned data volume and network under `<test-env>-pages-db`. Rollback: revert the Compose file and its Pages Make and guard wiring together. Disable the two DB gate entry points if the standalone topology must be removed before a verified replacement is available.
-- [x] **BR01-EX5 (M1c lane, `package-lock.json`, `scripts/ci/tool-locks.json`) — ratified by the owner on 2026-12-11.** Rationale: the root lock models hoisted jose 5 and Pages-local jose 6 (`e8af0689c1`, `15c2cc5dd2`). The locked-tools catalog supplies the jose 6.2.18 auth test matrix profile (`f329458673`). Impact: the root install resolves the topology exercised by the workspace gate, and auth tooling can install the pinned jose 6 profile. Rollback: restore the previous jose constraints and regenerate the root lock and affected tool profile through the lock-authoring targets. Verify that the root dependency graph and auth gates agree with the restored pins.
-- [x] Owner ratifies EX2, EX4 and EX5 and commits the branch contract. EX3 grants no paths.
-- [x] Both lanes numbered `BR01-EXn` independently; the M1/M2/M3 items keep their original ids with an explicit lane tag and the M1c items keep theirs, so no exception text or id is lost by the merge.
-- [x] M1c integrated into this branch: `Makefile`, both lockfiles and this file merged as a union; no push.
-- [x] BR01-EX3 stays true of the relocation commit; 14 relocated files later changed under approved M3 commits, so the M1c equivalence baseline is re-authored to the merged tree (14 digests updated, 18 post-relocation additions named). No new exception; no push.
+- `BR1-EX1` — root `package-lock.json` (workspace lock entry for `@sentropic/remote`).
+  - Reason: root `workspaces` glob `packages/*` makes `packages/remote` a workspace member the moment the directory exists; `npm ci` at the root fails closed with `Missing: @sentropic/remote@0.0.0 from lock file` (reproduced on a minimal fixture), which would break `make install-internal-packages`, `make prepare-node-workspace` and every api/ui gate.
+  - Impact: one lock entry for a `private` package plus any nested resolutions its pins require; no source file, no publication, no version bump (the package is `private` until cutover).
+  - Rollback: `git checkout -- package-lock.json` and delete `packages/remote`; no consumer depends on the entry.
+- `attention`: the root `Makefile` is forbidden in this branch and exposes no generic per-package build/typecheck/test target, so the RC1 gates are package-local (`make -f packages/remote/Makefile <target> ENV=test-rc-mesh`), mirroring the `packages/cluster-mesh/packaging.mk` and `packages/live-speech/verify.mk` precedents. No root `Makefile` target was added.
+
+## AI Flaky tests
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Non-systematic means at least one success on the same commit and same command.
+  - Never amend tests with additive timeouts.
+  - If flaky, analyze impact vs `main`: if unrelated, accept and record command + failing test file + signature in `BRANCH.md`; if related, treat as blocking.
+  - Capture explicit user sign-off before merge.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: one builder, one isolated package, serial lot dependency (RC0 then RC1); the conductor integrates the lane.
+
+## UAT Management (in orchestration context)
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- This lane has no user-facing surface (no UI, no deployment): UAT starts at RC2/RC3.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, the framing `CADRAGE-r2.md` (§2, §3) and `OWNER-DECISIONS.md`.
+  - [x] Read the Pages M1 precedent (`packages/pages/equivalence.json`, `packages/pages/tests/relocation-equivalence.test.ts`, M1 `REPORT.md`).
+  - [x] Confirm the isolated worktree `tmp/rc-mesh` and branch `feat/remote-control-mesh`; no prior-lane leftovers (no bundles, patches or `tmp/*-git` copies).
+  - [x] Capture the Makefile targets available for the gates.
+  - [x] Define the environment mapping: gates on `ENV=test-rc-mesh` only.
+  - [x] Confirm command style: `make ... ENV=test-rc-mesh` with `ENV` last.
+  - [x] Validate scope boundaries (`Allowed`/`Forbidden`/`Conditional`) and declare `BR1-EX1`.
+
+- [x] **Lot RC0 — Baseline (read-only on `sentropic-apps`)**
+  - [x] Pin the `sentropic-apps` `origin/main` SHA (`b0a2fcc534a182ca622a661878f7ec73e8800fbb`, read via `git ls-remote`, no fetch).
+  - [x] List the remote-control server modules under `apps/remote` (126 files: 37 `src`, 34 tests + fixtures, 16 `deploy`, 5 root files).
+  - [x] Record the v1 import graph from `src/main.ts` and the module reachability.
+  - [x] Capture the closed live-UI PR #57 diff (`gh pr diff 57 --repo rhanka/sentropic-apps`, 7 893 lines, 31 files) into `.tmp/remote-cadrage/pr57.diff`.
+  - [x] Record the source green test count and typecheck result (`316 tests: 277 pass, 0 fail, 39 skipped`; `tsc --noEmit` exit 0).
+  - [x] Write `.tmp/remote-cadrage/RC0.md`.
+
+- [x] **Lot RC1 — Atomic import into `packages/remote`**
+  - [x] Copy the v1-reachable server code, terminal UI, audit sinks and their tests byte-identically from the pinned SHA.
+  - [x] Author `packages/remote/equivalence.json` (sha256 per relocated file against the pinned SHA).
+  - [x] Author `packages/remote/tests/relocation-equivalence.test.ts` (executable drift guard).
+  - [x] Wire `packages/remote/package.json` (`@sentropic/remote`, `private`) and the standalone lock.
+  - [x] Wire build, typecheck and tests through package-local make targets; no root `Makefile` change.
+  - [x] Record the root workspace lock entry (`BR1-EX1`).
+  - [x] Lot gate:
+    - [x] **Package gates**
+      - [x] `make -f packages/remote/Makefile build-remote ENV=test-rc-mesh`
+      - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-rc-mesh`
+      - [x] `make -f packages/remote/Makefile test-remote ENV=test-rc-mesh`
+      - [x] `make check-no-python ENV=test-rc-mesh`
+    - [x] Scope gate: `make scope-check ENV=test-rc-mesh`
