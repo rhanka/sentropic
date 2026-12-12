@@ -219,3 +219,24 @@ test('refuses a content field the sink did not consume whole', async () => {
   await assert.rejects(() => ingestJsonStream({ bytes: slices(document), contentFields: FIELDS,
     sink: async () => ({ staged: 'ignored' }) }), /consumed|abandoned|whole/i);
 });
+
+test('counts streamed byte arrays as content, never as metadata tokens', async () => {
+  // N1: a byte array is content. Charging its tokens to the metadata budget
+  // would refuse roughly 65 KiB of a 4 MiB allowance, so the two accountings
+  // are kept apart: the array is bounded by the content budget, the document
+  // around it by the metadata one.
+  const payload = Uint8Array.from({ length: 300_000 }, (_, index) => index % 256);
+  const fields: readonly ContentFieldSpec[] = [...FIELDS, { name: 'blob', encoding: 'byteArray' }];
+  const document = JSON.stringify({ params: { blob: Array.from(payload), name: 'big' } });
+  const { calls, sink } = recorder();
+  const result = await ingestJsonStream({ bytes: slices(document, 64 * 1024), contentFields: fields, sink });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].bytes.byteLength, payload.byteLength);
+  assert.equal(sha(calls[0].bytes), sha(payload));
+  assert.deepEqual(result.document, { params: { name: 'big' } });
+  // The metadata budget keeps applying around the array: a streamed content
+  // field never buys the rest of the document an exemption.
+  const wide = JSON.stringify({ params: { blob: [7, 7, 7], note: 'x'.repeat(200_000) } });
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(wide, 64 * 1024), contentFields: fields,
+    sink, limits: { maxMetadataChars: 1000 } }), /metadata|bound/i);
+});

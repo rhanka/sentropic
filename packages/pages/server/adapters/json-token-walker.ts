@@ -216,10 +216,13 @@ export async function walkJson<T>(input: {
     }
   };
 
-  const readNumber = async (chargeMeta = true): Promise<number> => {
+  const readNumber = async (meta = true): Promise<number> => {
     let text = '';
     for (;;) {
-      countToken();
+      // A streamed content number is processed, not retained: its tokens are
+      // content work and are bounded by the sink's content budget, never by
+      // the metadata complexity bound (N1).
+      if (meta) countToken();
       const token = await pull();
       if (token.name === 'numberChunk') {
         const piece = String(token.value ?? '');
@@ -231,7 +234,7 @@ export async function walkJson<T>(input: {
         }
         // Streamed byte-array numbers are content: they are bounded by the
         // aggregate content budget, not by the metadata one.
-        if (chargeMeta) charge(piece.length);
+        if (meta) charge(piece.length);
         text += piece;
         continue;
       }
@@ -282,17 +285,18 @@ export async function walkJson<T>(input: {
       if (arrayStreamer) {
         const state = { whole: false };
         const index = checkStagedFields();
+        // A declared byte array is content: it streams to its sink one number
+        // at a time and never enters the metadata accounting. The sink bounds
+        // the bytes; the metadata budget keeps bounding the document itself.
         const numbers = async function* numbers() {
           for (;;) {
             const next = await peek();
             if (next === undefined) throw new Error('JSON request ended before the document was complete');
             if (next.name === 'endArray') {
-              countToken();
               await pull();
               state.whole = true;
               return;
             }
-            countToken();
             const head = await pull();
             if (head.name !== 'startNumber') throw new Error(`unexpected ${head.name} inside a streamed byte array`);
             const value = await readNumber(false);
