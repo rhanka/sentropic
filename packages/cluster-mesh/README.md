@@ -573,12 +573,21 @@ read, and re-confirmed inside the write transaction, which re-reads every
 row it writes from. The read-only connection behind `status` /
 `listExistingArchives` is non-authoritative reporting only: it never feeds
 a registration decision (conflict, idempotency, existing-row comparison).
+
+The module owns page 1 of its own database. `application_id` carries a fixed
+ledger format magic, written when the ledger is created and checked on every
+open: a ledger this module did not format is refused and never rewritten.
+`user_version` carries the confirmation nonce — the value a write connection
+commits to prove that the file it writes is the file the module holds open —
+and it is never restored, so it simply stays at the last confirmation. There
+is no sidecar, no recovery record and no restore path: a crash during a
+confirmation leaves a stale nonce that the next registration replaces.
+
 Registrations hold an exclusive create-exclusive lock file
 (`ledger.sqlite3.lock`) in the ledger directory for the whole confirmation
-sequence, so a concurrent registration fails busy instead of interleaving
-header markers; a lock left by a provably dead pid is recovered, as
-documented at the lock acquisition site. A crash between a header marker
-write and its restore is recovered on the next confirmation under the
-lock: the original `application_id` recorded in the
-`ledger.sqlite3.application-id` sidecar is rewritten and the marker
-cleared before the ledger is used again.
+and registration sequence, recording the holder's pid and its creation time.
+A present lock always fails busy, naming that path, the recorded pid and the
+creation time; the module never reclaims one by itself, because no liveness
+probe is authoritative across pid namespaces. Offline recovery is an
+operator action: confirm that no registration is running, then remove
+`ledger.sqlite3.lock`; the next registration proceeds normally.
