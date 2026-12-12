@@ -324,6 +324,9 @@ export const assertConnectionDatabase = (reported: string, handles: LedgerHandle
 export interface HeldLock {
   readonly directory: HeldDirectory;
   readonly handle: number;
+  /** Device and inode of the entry this acquisition created, retained so a
+   * release or cleanup can refuse to unlink a replacement entry (N12-4). */
+  readonly identity: string;
   /** Set once released; release is idempotent and happens exactly once. */
   released?: boolean;
 }
@@ -386,16 +389,25 @@ export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): H
       ? `${path} exists and its holder record cannot be read; remove it only when no registration is running`
       : `${path} is held by pid ${record[0]} since ${record[1]}; remove it only when no registration is running`);
   }
+  // The acquired inode identity is retained before anything can fail, so
+  // cleanup below can prove the entry at the lock path is still this lock's
+  // own entry before it unlinks anything (N12-4).
+  let identity: string | undefined;
   try {
+    identity = fileIdentity(fstatSync(handle, { bigint: true }));
     fchmodSync(handle, 0o600);
     writeSync(handle, `${process.pid}\n${new Date().toISOString()}\n${randomBytes(8).toString('hex')}\n`);
     fsyncSync(handle);
-    return { directory, handle, released: false };
+    return { directory, handle, identity, released: false };
   } catch (error) {
     // A failed initialization removes the entry it created — before closing
     // its descriptor — so it can never block a later registration (N11-2).
+    // An entry that no longer carries the acquired identity is a
+    // replacement, never this lock's to remove (N12-4).
     try {
-      unlinkSync(anchored);
+      if (identity !== undefined && entryIdentity(directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE) === identity) {
+        unlinkSync(anchored);
+      }
     } catch (cleanupError) {
       closeSync(handle);
       throw new SessionArchiveLedgerError(`cannot remove the session archive ledger lock ${path} after a failed initialization: ${String(cleanupError)}`);
@@ -407,8 +419,10 @@ export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): H
 
 /**
  * Release the ledger lock exactly once: unlink the entry this lock created,
- * then close its descriptor, which stays a single closure. An unlink failure
- * is surfaced, never swallowed: an entry outliving its holder blocks every
+ * then close its descriptor, which stays a single closure. The entry's
+ * identity is checked against the acquired inode before any unlink, so a
+ * replacement entry is refused, never deleted (N12-4). An unlink failure is
+ * surfaced, never swallowed: an entry outliving its holder blocks every
  * later registration (N11-2). Must run while the held directory descriptor is
  * still open.
  */
@@ -417,6 +431,9 @@ export const releaseLedgerLock = (lock: HeldLock | undefined): void => {
   lock.released = true;
   let failure: unknown;
   try {
+    if (entryIdentity(lock.directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE) !== lock.identity) {
+      throw new Error('the lock entry changed identity since it was acquired; refusing to remove a replacement entry');
+    }
     unlinkSync(anchoredName(lock.directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE));
   } catch (error) {
     failure = error;
