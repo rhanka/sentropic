@@ -7,7 +7,7 @@ Private package: the core codec only (design lots 1-3). The QR renderer, the vid
 ## Guarantees
 
 - **Zero runtime dependency**: Node built-ins only (`node:crypto`, `node:zlib`); no npm package, no native addon, no Python.
-- **Zero key material in band**: keys, passphrases and key hints never appear in a frame, a manifest or a log line.
+- **Zero key material in band**: keys and key hints never appear in a frame, a manifest or a log line.
 - **Per-frame authentication before decoding**: every frame is an AES-256-GCM record whose clear header is the AAD, so a blurred, torn or forged frame is rejected before it can poison the fountain decoder.
 - **Deterministic fountain code**: `xoshiro128**` PRNG seeded per droplet, robust soliton degrees, systematic `1..K` prefix, neighbour lists derived from `ltSeed` and never sent on the wire.
 - **Bounded, verifiable recovery**: degree-1 peeling plus `GF(2)` elimination on the residual system, then a SHA-256 check against the authenticated manifest.
@@ -23,7 +23,7 @@ The droplet nonce is `nonceBase XOR (0x0000000000000000 || frameSeq)`. The manif
 
 ## Entrypoints
 
-- `@sentropic/qr-kvm` — key derivation (`generatePsk`, `createTransferKeys`, `deriveTransferKey`, `derivePassphraseKey`), transfer secrets, manifest/droplet seal and open, Base45, PRNG, robust soliton sampler, systematic droplet generator, hybrid decoder (`LtDecoder`) and padding helpers (`paddedLength`, `padToBuckets`, `stripPadding`, `sha256`, `verifySha256`).
+- `@sentropic/qr-kvm` — key derivation (`generatePsk`, `createTransferKeys`, `deriveTransferKey`, pre-shared key only), transfer secrets, manifest/droplet seal and open, Base45, PRNG, robust soliton sampler, systematic droplet generator, hybrid decoder (`LtDecoder`) and padding helpers (`paddedLength`, `padToBuckets`, `stripPadding`, `sha256`, `verifySha256`).
 
 ## Tests
 

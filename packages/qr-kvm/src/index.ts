@@ -2,16 +2,13 @@ export { QrKvmError, type QrKvmErrorCode } from './errors.js';
 export { BASE45_ALPHABET, Base45Error, decodeBase45, encodeBase45 } from './base45.js';
 export {
   HKDF_INFO,
-  KDF_PASSPHRASE,
   KDF_PSK,
   KEY_BYTES,
   NONCE_BASE_BYTES,
   PSK_BYTES,
   SALT_BYTES,
-  SCRYPT_PARAMS,
   TRANSFER_ID_BYTES,
   createTransferKeys,
-  derivePassphraseKey,
   deriveTransferKey,
   generatePsk,
   generateTransferSecrets,
