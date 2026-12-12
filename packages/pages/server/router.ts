@@ -16,7 +16,7 @@ import {
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { injectReaderAgent, injectReaderAgentStream } from './reader-agent.ts';
 import { webStreamFrom } from './stream-bridge.ts';
-import { publishedIcon } from './favicon.ts';
+import { pinnedIconReader, publishedIcon } from './favicon.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
@@ -402,7 +402,7 @@ type LegacySite = {
   uploadAttemptsPerHour: number;
   lookupAttemptsPerHour: number;
   pages: PageStorePort;
-  reader: ReleaseReaderPort;
+  reader: PinnedReleaseReaderPort;
   tickets: ReaderTicketIssuerPort;
   hasConsent(page: PageMetadata, actor: SiteActor): Promise<boolean>;
   access: PageAccessPort;
@@ -690,7 +690,7 @@ export function createSiteRouter(options: SiteOptions) {
 
   async function favicon(route: Route, actor: SiteActor, { hasConsent, reader }: LegacySite) {
     const { page } = await requireReadablePage(query(route).get('pageId'), actor);
-    const icon = await hasConsent(page, actor) && await publishedIcon(reader, page, shell.rawOrigin(page.id));
+    const icon = await hasConsent(page, actor) && await publishedIcon(pinnedIconReader(reader, page), shell.rawOrigin(page.id));
     if (!icon) return await shell.render('/favicon.ico') ?? notFound();
     return new Response(icon.bytes, { headers: {
       'Content-Type': icon.type,
