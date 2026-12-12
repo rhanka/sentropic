@@ -191,16 +191,21 @@ describe('V1a padding boundaries', () => {
       [0, 1024], [1020, 1024], [1021, 4096], [4092, 4096],
       [4093, 16384], [16380, 16384], [16381, 32768], [16384, 32768],
     ] as const) {
-      expect(classifyVaultPadding(payload)).toEqual({
-        ok: true, bucketBytes: bucket,
-        framedBytes: payload + VAULT_INTERNAL_LENGTH_BYTES,
-        paddingBytes: bucket - payload - VAULT_INTERNAL_LENGTH_BYTES,
-      });
+      expect(classifyVaultPadding(payload)).toEqual({ ok: true, bucketBytes: bucket });
     }
     expect(classifyVaultPadding(16384 + 1)).toMatchObject({ ok: false, code: 'PADDED_SIZE_EXCEEDED' });
     for (const bad of [-1, 1.5, Number.NaN, '1024', undefined]) {
       expect(classifyVaultPadding(bad)).toMatchObject({ ok: false, code: 'PADDING_LENGTH_INVALID' });
     }
+  });
+
+  it('exposes only the coarse bucket size, never the exact framed or padding length', () => {
+    // Review s1 MAJOR: classification metadata is reveal-envelope metadata,
+    // so `framedBytes` and `paddingBytes` must never leave the module: either
+    // one hands back the exact plaintext length.
+    const classified = classifyVaultPadding(10);
+    expect(classified).toEqual({ ok: true, bucketBytes: 1024 });
+    expect(Object.keys(classified).sort()).toEqual(['bucketBytes', 'ok']);
   });
 
   it('pads synthetic bytes to the bucket and round-trips through the length field', () => {
