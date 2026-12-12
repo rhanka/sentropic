@@ -4,7 +4,7 @@
 // encrypted state ceiling is measured on these exact bytes, so the key order is
 // fixed here. No secret value enters this module.
 import { randomBytes } from 'node:crypto';
-import { closeSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isVaultPlainRecord, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES } from './core.js';
 
@@ -175,26 +175,59 @@ export const vaultContainerMetadata = (document: VaultContainerDocument, bytes: 
     }))),
   });
 
+/** Fault-injection seam of the atomic write. Production callers pass nothing
+ * and get the real primitives; a fault-injection test uses it to prove that a
+ * short, stalled or unflushed write never replaces a valid container. */
+export interface VaultContainerWriteFaults {
+  readonly write?: (handle: number, buffer: Buffer, offset: number, length: number) => number;
+  readonly fsync?: (handle: number) => void;
+}
+
+/** Write every byte. `writeSync` may accept fewer bytes than it was given, and
+ * a container written up to a short count is a prefix, not a container: the
+ * remainder is written from the accepted offset. A write that accepts nothing
+ * can never finish, so it fails instead of spinning forever. */
+const writeVaultBytesFully = (
+  handle: number, bytes: Buffer, write: NonNullable<VaultContainerWriteFaults['write']>,
+): void => {
+  let written = 0;
+  while (written < bytes.length) {
+    const accepted = write(handle, bytes, written, bytes.length - written);
+    if (!Number.isInteger(accepted) || accepted <= 0) {
+      throw new Error('vault container write did not accept every byte');
+    }
+    written += accepted;
+  }
+};
+
 /** Replace the container atomically: the target is either the complete
  * previous container or the complete new one, never a prefix, so an
- * interrupted write cannot leave a half-written vault behind. The temporary
- * file is owner-only and is created in the target directory so the rename
- * stays atomic. Durability of the commit is not claimed here: the witnessed
- * durable commit protocol is V1b, and a forced fsync on this lane's overlay
- * filesystem costs seconds per write (measured 3.3 s file, 2.0 s directory). */
-export const writeVaultContainerFile = (filePath: string, text: string): void => {
+ * interrupted write cannot leave a half-written vault behind. Every byte is
+ * written, the descriptor is flushed, and only then does the rename publish
+ * the temporary file (owner-only, created in the target directory so the
+ * rename stays atomic). A refused write removes the temporary file, so the
+ * previous container stays in place. Durability of the directory entry itself
+ * is not claimed here: the witnessed durable commit protocol is V1b. */
+export const writeVaultContainerFile = (filePath: string, text: string, faults?: VaultContainerWriteFaults): void => {
   const directory = dirname(filePath);
   const temporary = join(directory, `.${basename(filePath)}.${randomBytes(6).toString('hex')}.tmp`);
   const bytes = Buffer.from(text, 'utf8');
   const handle = openSync(temporary, 'wx', 0o600);
+  let open = true;
   try {
-    try {
-      writeSync(handle, bytes, 0, bytes.length, 0);
-    } finally {
-      closeSync(handle);
-    }
+    writeVaultBytesFully(handle, bytes, faults?.write ?? writeSync);
+    (faults?.fsync ?? fsyncSync)(handle);
+    closeSync(handle);
+    open = false;
     renameSync(temporary, filePath);
   } catch (error) {
+    if (open) {
+      try {
+        closeSync(handle);
+      } catch {
+        /* the descriptor was already closed */
+      }
+    }
     try {
       unlinkSync(temporary);
     } catch {
