@@ -46,10 +46,20 @@ const grant = (overrides: Partial<ScopeGrant<unknown>> = {}): ScopeGrant<unknown
 });
 const llmDouble = (available: boolean): DreamingLlmPortV1 => ({ modelSynthesisAvailable: available });
 // Every adapter double declares the two capabilities the store compares before
-// it may recover an interrupted pass (B1/N1).
-const adapterDouble = (synthesise: DreamingSynthesisAdapterV1['synthesise'],
+// it may recover an interrupted pass (B1/N1). A double that only names a
+// digest is completed with the canonical synthesis batch whose sha256 is
+// SYNTH_DIGEST (R4-M1); a double returning explicit bytes is passed through.
+type SynthesisDouble = (input: DreamingExecutionInputV1) => Promise<{ readonly batchDigest: string;
+  readonly canonicalBatchBytes?: string }>;
+const adapterDouble = (synthesise: SynthesisDouble,
   overrides: Partial<DreamingSynthesisAdapterV1> = {}): DreamingSynthesisAdapterV1 =>
-  ({ idempotentOnRecovery: false, idempotencyDomain: 'llm-mesh:synthesis-v1', synthesise, ...overrides });
+  ({ idempotentOnRecovery: false, idempotencyDomain: 'llm-mesh:synthesis-v1',
+    synthesise: async (input) => {
+      const returned = await synthesise(input);
+      return returned.canonicalBatchBytes === undefined
+        ? { batchDigest: SYNTH_DIGEST, canonicalBatchBytes: SYNTH_BATCH_BYTES }
+        : { batchDigest: returned.batchDigest, canonicalBatchBytes: returned.canonicalBatchBytes };
+    }, ...overrides });
 const deterministicDouble = (report: (input: DreamingExecutionInputV1) => string): DreamingDeterministicPortV1 =>
   ({ process: async (input) => ({ throughCursor: report(input) }) });
 const DIGEST = `sha256:${'a'.repeat(64)}`;
@@ -69,6 +79,10 @@ const passTuple = {
 const PASS_KEY_VECTOR = 'idem:dream:v1:' + sha256('{"canonical_window_id":"window-1","from_journal_cursor":"0",'
   + `"module_id":"engram-memory","policy_digest":${JSON.stringify(DIGEST)},"tenant_id":"tenant-dream",`
   + '"through_journal_cursor":"7","trigger_kind":"nightly","workspace_id":"workspace-dream"}').slice('sha256:'.length);
+// The canonical synthesis batch every digest-only double publishes (R4-M1):
+// keys already in JCS order, digest computed independently with node:crypto.
+const SYNTH_BATCH_BYTES = '{"entries":["window-1"],"schema":"dreaming-synthesis-batch-v1"}';
+const SYNTH_DIGEST = sha256(SYNTH_BATCH_BYTES);
 // Admitted local pass: local plane, quiescent scope (>= 900_000 ms idle).
 const admission = { plane: 'local' as const, nowMs: 1_000_000, lastActivityMs: 0 };
 const boostRow = (boostRowId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -522,7 +536,7 @@ describe('dreaming local store on SqliteKernel', () => {
       expect(calls).toBe(1);
       // Durability: a later binding reads the same receipt through its index.
       const reader = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-reader' }), llm: llmDouble(true) });
-      expect((await reader.findPassReceipt(dreamingPassIdempotencyKey(passTuple)))?.batchDigest).toBe(DIGEST);
+      expect((await reader.findPassReceipt(dreamingPassIdempotencyKey(passTuple)))?.batchDigest).toBe(SYNTH_DIGEST);
     } finally {
       openGate?.();
       await running?.catch(() => undefined);
@@ -651,7 +665,7 @@ describe('dreaming local store on SqliteKernel', () => {
       expect(settled.synthesised).toBe(true);
       expect(honestCalls).toBe(1);
       expect(replacementCalls).toBe(0);
-      expect(settled.batchDigest).toBe(DIGEST);
+      expect(settled.batchDigest).toBe(SYNTH_DIGEST);
     } finally {
       openGate?.();
       kernel.close(); rmSync(dir, { recursive: true, force: true });
@@ -1017,7 +1031,8 @@ describe('dreaming local store on SqliteKernel', () => {
     try {
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
       let calls = 0;
-      const synthesise = async (): Promise<{ batchDigest: string }> => { calls += 1; return { batchDigest: DIGEST }; };
+      const synthesise = async (): Promise<{ batchDigest: string; canonicalBatchBytes: string }> =>
+        { calls += 1; return { batchDigest: SYNTH_DIGEST, canonicalBatchBytes: SYNTH_BATCH_BYTES }; };
       // B1: the domain is compared against a persisted reservation, so an empty,
       // free-form or unbounded one cannot bind at all.
       for (const idempotencyDomain of ['', 'LLM Mesh', 'llm-mesh synthesis', 'a'.repeat(129), '../escape']) {
@@ -1225,14 +1240,36 @@ describe('dreaming local store on SqliteKernel', () => {
       expect(decoded['segment_key']).toBe(result.outboxSegmentKey);
       expect(decoded['through_cursor']).toBe(result.throughJournalCursor);
       expect(decoded['batch_digest']).toBe(result.batchDigest);
-      // M2/N4: the segment carries the batch it publishes, not only its key:
-      // the descriptor names the cursor and the synthesis digest it addresses.
-      expect(decoded['batch']).toEqual({ through_journal_cursor: result.throughJournalCursor,
-        synthesis_digest: result.batchDigest });
+      // R4-M1/M2/N4: the segment carries the actual synthesis batch the
+      // adapter returned, and its digest is that batch's sha256.
+      expect(decoded['batch']).toEqual(JSON.parse(SYNTH_BATCH_BYTES) as unknown);
+      expect(result.batchDigest).toBe(SYNTH_DIGEST);
       expect(`sha256:${segment!.contentHash}`).toBe(sha256(segment!.bytes.data));
       const reopened = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-reopened' }), llm: llmDouble(true) });
       expect(await reopened.findPassReceipt(dreamingPassIdempotencyKey(passTuple)))
         .toMatchObject({ outboxSegmentKey: result.outboxSegmentKey, batchDigest: result.batchDigest });
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses a synthesis batch whose bytes do not derive its digest', async () => {
+    // R4-M1: the adapter returns the actual canonical batch bytes and the
+    // store verifies their sha256 is the reported batchDigest before
+    // publishing them with the receipt. A digest-only answer, a payload
+    // naming another digest, or non-canonical bytes never settle a pass.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const lying = (batchDigest: string, canonicalBatchBytes: string): DreamingSynthesisAdapterV1 =>
+        adapterDouble(async () => ({ batchDigest, canonicalBatchBytes }));
+      await expect(store.runPass(passTuple, admission,
+        lying(DIGEST, canonicalizeMemoryJcs({ tampered: 'batch' }))))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      const pretty = '{ "entries": [], "schema": "dreaming-synthesis-batch-v1" }';
+      await expect(store.runPass(passTuple, admission,
+        lying(sha256(canonicalizeMemoryJcs({ entries: [], schema: 'dreaming-synthesis-batch-v1' })), pretty)))
+        .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 

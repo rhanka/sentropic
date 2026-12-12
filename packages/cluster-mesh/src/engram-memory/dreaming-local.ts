@@ -149,7 +149,15 @@ export interface DreamingDeterministicPortV1 {
 export interface DreamingSynthesisAdapterV1 {
   readonly idempotentOnRecovery: boolean;
   readonly idempotencyDomain: string;
-  synthesise(input: DreamingExecutionInputV1): Promise<{ readonly batchDigest: string }>;
+  /**
+   * R4-M1: returns the actual synthesis batch as canonical JCS bytes plus
+   * their sha256 digest. The store verifies sha256(canonicalBatchBytes)
+   * equals batchDigest before publishing, so the durable outbox segment
+   * carries reconstructable synthesis output, never a descriptor restating
+   * the segment identity.
+   */
+  synthesise(input: DreamingExecutionInputV1): Promise<{ readonly batchDigest: string;
+    readonly canonicalBatchBytes: string }>;
 }
 export const DREAMING_LOCAL_QUIESCENCE_MS = 900_000 as const;
 /** Bounded attempt budget for one dreaming transaction: five attempts in all,
@@ -837,25 +845,46 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     });
   };
   /**
-   * The batch descriptor a settled pass publishes. It is a function of the
-   * frozen segment identity — the through cursor and the synthesis digest the
-   * adapter reported — because that identity is what the receipt cites and what
-   * the outbox addresses: a pass-specific payload would make two passes that
-   * produce the same batch under the same cursor collide on one immutable
-   * segment, while a redelivery of the same batch must stay byte-identical.
+   * R4-M1: the publication batch is the adapter's actual synthesis output.
+   * Its bytes must be canonical JCS within the encoded record budget, and
+   * their sha256 must be the reported batchDigest: the digest is then a
+   * verifiable name for the payload the segment carries, and a redelivery
+   * of the same batch stays byte-identical because the digest fixes the
+   * bytes. Anything else is refused before a segment can be published.
    */
-  const passBatchPayload = (tuple: DreamingPassTupleV1, batchDigest: string): Record<string, unknown> =>
-    ({ through_journal_cursor: tuple.throughJournalCursor, synthesis_digest: batchDigest });
+  const synthesisBatch = (tuple: DreamingPassTupleV1,
+    synthesis: { readonly batchDigest: string; readonly canonicalBatchBytes: string }): DreamingOutboxBatchV1 => {
+    if (typeof synthesis?.batchDigest !== 'string' || !DIGEST_RE.test(synthesis.batchDigest)) {
+      throw new StorageInvalidCommandError('dreaming synthesis adapter requires a sha256 batch digest');
+    }
+    const bytes = synthesis.canonicalBatchBytes;
+    if (typeof bytes !== 'string' || bytes.length === 0
+      || Buffer.byteLength(bytes, 'utf8') > MEMORY_STORAGE_LIMITS.maxEncodedBytes) {
+      throw new StorageInvalidCommandError('dreaming synthesis adapter requires bounded canonical batch bytes');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bytes) as unknown;
+    } catch {
+      throw new StorageInvalidCommandError('dreaming synthesis batch bytes are not JSON');
+    }
+    if (canonicalizeMemoryJcs(parsed) !== bytes) {
+      throw new StorageInvalidCommandError('dreaming synthesis batch bytes are not canonical JCS');
+    }
+    if (`sha256:${sha256Hex(bytes)}` !== synthesis.batchDigest) {
+      throw new StorageInvalidCommandError('dreaming synthesis batch digest does not derive from its bytes');
+    }
+    return outboxBatch(tuple.throughJournalCursor, synthesis.batchDigest, parsed);
+  };
   type DreamingSettleOutcomeV1 =
     | { readonly kind: 'settled'; readonly receipt: DreamingPassReceiptV1 }
     | { readonly kind: 'raced'; readonly receipt: DreamingPassReceiptV1 };
   const settlePass = async (tuple: DreamingPassTupleV1, passIdempotencyKey: string, token: string,
-    batchDigest: string): Promise<DreamingSettleOutcomeV1> => {
+    batch: DreamingOutboxBatchV1): Promise<DreamingSettleOutcomeV1> => {
+    const batchDigest = batch.batchDigest;
     const receipt: DreamingPassReceiptV1 = { ...tuple, passIdempotencyKey, batchDigest,
       outboxSegmentKey: outbox.segmentKey(tuple.throughJournalCursor, batchDigest),
       receiptDigest: `sha256:${sha256Hex(canonicalizeMemoryJcs({ pass_idempotency_key: passIdempotencyKey, batch_digest: batchDigest }))}` };
-    const batch = outboxBatch(tuple.throughJournalCursor, batchDigest,
-      passBatchPayload(tuple, batchDigest));
     return transactWithRetry(async (tx) => {
       const prior = await readReceiptIn(tx, passIdempotencyKey);
       // Another writer settled this pass while this one was synthesising: the
@@ -1013,9 +1042,11 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     if (adapter === undefined) throw new StorageUnavailableError('dreaming synthesising pass requires a synthesis adapter');
     const reservation = await reservePass(passIdempotencyKey, admitted, adapter);
     if (reservation.kind === 'replay') return settledOutcome(reservation.receipt, false);
-    const { batchDigest } = await adapter.synthesise(Object.freeze({ passIdempotencyKey, tuple }));
-    if (!DIGEST_RE.test(batchDigest)) throw new StorageInvalidCommandError('dreaming pass requires a sha256 batch digest');
-    const settled = await settlePass(tuple, passIdempotencyKey, reservation.token, batchDigest);
+    const synthesis = await adapter.synthesise(Object.freeze({ passIdempotencyKey, tuple }));
+    // R4-M1: the actual batch bytes are verified against their digest and
+    // published atomically with the receipt in settlePass.
+    const batch = synthesisBatch(tuple, synthesis);
+    const settled = await settlePass(tuple, passIdempotencyKey, reservation.token, batch);
     return settled.kind === 'raced' ? settledOutcome(settled.receipt, false) : settledOutcome(settled.receipt, true);
   };
   // Overlapping wakeups in this process (drumbeatTick + SessionStart) queue
