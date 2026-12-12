@@ -1,6 +1,6 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
 import { archiveRowSnapshot, assertPreparedWrites, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from '../../src/session-archive/archive-writes.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
+import * as ledgerCrypto from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import * as ledgerModule from '../../src/session-archive/ledger.js';
-import { captureLedgerBinding } from '../../src/session-archive/ledger-files.js';
+import { anchoredName, captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles } from '../../src/session-archive/ledger-files.js';
 import * as ledgerFiles from '../../src/session-archive/ledger-files.js';
 import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { absentLocalEvidence, assertConfinedLocalPath, confinementContext, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
@@ -86,10 +87,16 @@ const ledgerExec = (stateDir: string, sql: string, ...params: Array<string | num
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
   try { db.prepare(sql).run(...params); } finally { db.close(); }
 };
+/** The ledger key as it sits beside the database, read through its directory. */
+const storedKey = (stateDir: string): Buffer => {
+  const handles = holdLedgerHandles(stateDir, false);
+  if (handles === null) throw new Error(`no ledger directory at ${stateDir}`);
+  try { return loadOrCreateKey(handles.directory, false).material; } finally { releaseLedgerHandles(handles); }
+};
 /** The stored metadata entry, decrypted, as the ledger holds it. A retired
  * provisional row is never what "the stored entry" means (R3-1). */
 const storedEntry = (stateDir: string, objectKey: string): LegacyAdoptionEntry | undefined => {
-  const key = loadOrCreateKey(stateDir, false);
+  const key = storedKey(stateDir);
   const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
   try {
     const row = db.prepare(`SELECT archive_id, namespace_id, object_key, metadata_blob FROM archives
@@ -848,7 +855,7 @@ describe('concurrent registration (N1)', () => {
     // written behind the invariants: registration must refuse the ambiguous
     // ledger instead of resolving it by row order.
     const rivalId = legacyArchiveId({ namespaceId, objectKey, versionId: 'v-9' });
-    const key = loadOrCreateKey(stateDir, false);
+    const key = storedKey(stateDir);
     const blob = encryptBlob(key, { archiveId: rivalId, namespaceId, objectKey }, {
       ...existing.metadata,
       entry: { ...existing.metadata.entry, remoteReceipt: { ...existing.metadata.entry.remoteReceipt, versionId: 'v-9' } },
@@ -952,28 +959,33 @@ describe('prepared-write boundary (R3-2)', () => {
     } finally { replacement.close(); }
   });
 
-  it('refuses a SQLite handle opened during a substitution even when the pathname is restored', async () => {
+  it('refuses a database substituted between verification and opening (R4-4)', async () => {
     const stateDir = await freshStateDir();
     openSessionArchiveLedger(stateDir).close();
     const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
-    const original = `${dbPath}.original`;
-    const replacement = `${dbPath}.replacement`;
-    await writeFile(replacement, '');
-    const snapshot = ledgerFiles.databaseDescriptors;
-    const bind = ledgerFiles.openedDatabaseDescriptor;
-    vi.spyOn(ledgerFiles, 'databaseDescriptors').mockImplementationOnce(() => {
-      const before = snapshot();
-      renameSync(dbPath, original);
-      renameSync(replacement, dbPath);
-      return before;
+    const verified = `${dbPath}.verified`;
+    const substitute = `${dbPath}.substitute`;
+    await writeFile(substitute, '');
+    const acquire = ledgerCrypto.loadOrCreateKey;
+    const substitution = vi.spyOn(ledgerCrypto, 'loadOrCreateKey').mockImplementationOnce((...args) => {
+      const key = acquire(...args);
+      // The database is swapped after it was verified and held, and before
+      // SQLite opens it: the connection is refused by its own database report,
+      // never attributed by which descriptors appeared (R4-4).
+      renameSync(dbPath, verified);
+      renameSync(substitute, dbPath);
+      return key;
     });
-    vi.spyOn(ledgerFiles, 'openedDatabaseDescriptor').mockImplementationOnce((before, binding) => {
-      renameSync(dbPath, replacement);
-      renameSync(original, dbPath);
-      expect(captureLedgerBinding(stateDir)).toEqual(binding);
-      return bind(before, binding);
-    });
-    expect(() => openSessionArchiveLedger(stateDir)).toThrow(/cannot bind the opened SQLite handle/iu);
+    try {
+      expect(() => openSessionArchiveLedger(stateDir)).toThrow(/stale snapshot/iu);
+      // Neither file received a write: the substitute was never opened.
+      expect(statSync(dbPath).size).toBe(0);
+      expect(statSync(verified).size).toBe(0);
+    } finally {
+      substitution.mockRestore();
+      renameSync(dbPath, substitute);
+      renameSync(verified, dbPath);
+    }
     expect(listExistingArchives(stateDir)).toEqual([]);
   });
 
@@ -1198,6 +1210,62 @@ describe('prepared-write boundary (R3-2)', () => {
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
   });
+});
+
+describe('ledger identity anchors (R4-4, R7-1)', () => {
+  /** Point the ledger pathname at a directory holding another ledger's key,
+   * run `use`, then put the verified directory back where it was. */
+  const duringSubstitution = <T>(stateDir: string, foreignKey: Buffer, use: () => T): T => {
+    const held = `${stateDir}-held`;
+    renameSync(stateDir, held);
+    mkdirSync(stateDir);
+    writeFileSync(join(stateDir, 'ledger.key'), foreignKey, { mode: 0o600 });
+    try { return use(); } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+      renameSync(held, stateDir);
+    }
+  };
+
+  it('acquires the ledger key through the verified directory, never its pathname (R7-1)', async () => {
+    const stateDir = await freshStateDir();
+    const foreign = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: foreign });
+    const foreignKey = readFileSync(join(foreign, 'ledger.key'));
+    const acquire = ledgerCrypto.loadOrCreateKey;
+    const substitution = vi.spyOn(ledgerCrypto, 'loadOrCreateKey').mockImplementation((...args) =>
+      duringSubstitution(stateDir, foreignKey, () => acquire(...args)));
+    try {
+      await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir }))
+        .resolves.toMatchObject({ persisted: true });
+    } finally { substitution.mockRestore(); }
+    // Reopening decrypts the metadata, so the key beside the database is the
+    // key that encrypted it: the substitution never supplied the ledger key.
+    expect(listExistingArchives(stateDir)).toHaveLength(1);
+    expect(readFileSync(join(stateDir, 'ledger.key'))).not.toEqual(foreignKey);
+  });
+
+  it('acquires the key and the database through one held directory (R7-1)', async () => {
+    const stateDir = await freshStateDir();
+    const foreign = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: foreign });
+    const foreignKey = readFileSync(join(foreign, 'ledger.key'));
+    const handles = holdLedgerHandles(stateDir, false);
+    expect(handles).not.toBeNull();
+    try {
+      let replacementKey: Buffer | undefined;
+      const key = duringSubstitution(stateDir, foreignKey, () => {
+        const created = loadOrCreateKey(handles!.directory, true);
+        replacementKey = readFileSync(join(stateDir, 'ledger.key'));
+        return created;
+      });
+      // The key was created inside the directory the descriptor holds; the
+      // replacement's foreign key was neither read nor rewritten.
+      expect(replacementKey).toEqual(foreignKey);
+      expect(key.material).not.toEqual(Buffer.from(foreignKey.toString('utf8').trim(), 'base64'));
+      expect(readFileSync(anchoredName(handles!.directory, 'ledger.key'), 'utf8')).toBe(`${key.material.toString('base64')}\n`);
+    } finally { releaseLedgerHandles(handles); }
+  });
+
 });
 
 describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
@@ -1815,7 +1883,7 @@ describe('truncated operator digest (N4)', () => {
     expect(bad?.status).toBe('ADOPTION_PENDING');
     // The excerpt stays an excerpt: the stored entry keeps a null full digest,
     // and no verified evidence is derived from it (N4).
-    const key = loadOrCreateKey(stateDir, false);
+    const key = storedKey(stateDir);
     const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
     try {
       const rows = db.prepare('SELECT archive_id, namespace_id, object_key, metadata_blob FROM archives ORDER BY object_key')
