@@ -13,6 +13,9 @@ export type QrKvmErrorCode =
   | 'bad-frame-seq'
   | 'bad-manifest'
   | 'bad-droplet'
+  | 'bad-padding'
+  | 'incomplete'
+  | 'integrity'
   | 'auth-failed';
 
 /** Base class of every codec rejection: a frame is never partially accepted. */
