@@ -904,31 +904,88 @@ describe('prepared-write boundary (R3-2)', () => {
     }
   });
 
+  it('pins the state directory before the first asynchronous preparation step', async () => {
+    const original = await makeTemp('sa-l1-preparation-cwd-');
+    const redirected = await makeTemp('sa-l1-changed-cwd-');
+    const previous = process.cwd();
+    try {
+      process.chdir(original);
+      const registration = registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: 'ledger' });
+      process.chdir(redirected);
+      expect((await registration).persisted).toBe(true);
+      expect(listExistingArchives(join(original, 'ledger'))).toHaveLength(1);
+      expect(existsSync(join(redirected, 'ledger'))).toBe(false);
+    } finally { process.chdir(previous); }
+  });
+
   it('refuses a state directory replaced after preparation (R4-4)', async () => {
     const stateDir = await freshStateDir();
-    const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     renameSync(stateDir, `${stateDir}-moved`);
     await mkdir(stateDir);
     // Same address, different directory: textual binding would commit into
     // the replacement; stable identity refuses it as a stale snapshot.
-    expect(() => commitPreparedRegistration({ stateDir, prepared })).toThrow(/stale snapshot/iu);
+    expect(() => applyCapturedRegistration({ stateDir, prepared })).toThrow(/stale snapshot/iu);
   });
 
   it('refuses when a ledger appears at an initially absent location (R4-4)', async () => {
     const stateDir = await freshStateDir();
-    const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     const ledger = openSessionArchiveLedger(stateDir);
     ledger.close();
     // Preparation observed no ledger file; one appearing before commit —
     // even an empty one with an identical empty snapshot — is not the
     // location preparation captured.
-    expect(() => commitPreparedRegistration({ stateDir, prepared })).toThrow(/stale snapshot/iu);
+    expect(() => applyCapturedRegistration({ stateDir, prepared })).toThrow(/stale snapshot/iu);
+  });
+
+  it('rejects a disappeared ledger at the direct write boundary even if the new ledger is empty', async () => {
+    const stateDir = await freshStateDir();
+    openSessionArchiveLedger(stateDir).close();
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const path = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    renameSync(path, `${path}.previous`);
+    const replacement = openSessionArchiveLedger(stateDir);
+    try {
+      expect(() => replacement.applyArchives(prepared.batch, new Date().toISOString())).toThrow(/stale snapshot/iu);
+      expect(replacement.listArchives()).toEqual([]);
+    } finally { replacement.close(); }
+  });
+
+  it('refuses a SQLite handle opened during a substitution even when the pathname is restored', async () => {
+    const stateDir = await freshStateDir();
+    openSessionArchiveLedger(stateDir).close();
+    const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    const original = `${dbPath}.original`;
+    const replacement = `${dbPath}.replacement`;
+    await writeFile(replacement, '');
+    const snapshot = ledgerFiles.databaseDescriptors;
+    const bind = ledgerFiles.openedDatabaseDescriptor;
+    vi.spyOn(ledgerFiles, 'databaseDescriptors').mockImplementationOnce(() => {
+      const before = snapshot();
+      renameSync(dbPath, original);
+      renameSync(replacement, dbPath);
+      return before;
+    });
+    vi.spyOn(ledgerFiles, 'openedDatabaseDescriptor').mockImplementationOnce((before, binding) => {
+      renameSync(dbPath, replacement);
+      renameSync(original, dbPath);
+      expect(captureLedgerBinding(stateDir)).toEqual(binding);
+      return bind(before, binding);
+    });
+    expect(() => openSessionArchiveLedger(stateDir)).toThrow(/cannot bind the opened SQLite handle/iu);
+    expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
+  it('distinguishes ledger inspection errors from genuine absence', async () => {
+    const root = await makeTemp('sa-l1-inspect-ledger-');
+    expect(() => captureLedgerBinding(join(root, 'x'.repeat(300)))).toThrow(/cannot inspect.*ledger/iu);
   });
 
   it('refuses a batch that repeats an object key or an identity', async () => {
     const stateDir = await freshStateDir();
     const manifest = manifestOf([entry(KEYS[0]!)]);
-    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
+    const prepared = await captureRegistration({ manifest, stateDir });
     const write = prepared.batch.writes[0]!;
     const ledger = openSessionArchiveLedger(stateDir);
     try {
@@ -968,7 +1025,7 @@ describe('prepared-write boundary (R3-2)', () => {
     // Only hashing mints evidence, so the contradicting observation is a real
     // one: the file hashes to its own digest, the receipt claims b…, and the
     // write records no discrepancy (R3-2).
-    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
+    const preparation = fixtureAuthority({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
     const hashed = await observeLocalFile(path, new Date().toISOString(), { root, preparation });
     const localObserved = hashed.observation;
     expect(localObserved).not.toBeNull();
@@ -1178,7 +1235,7 @@ describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
     const manifest = manifestOf([entry(KEYS[0]!)]);
     const declared = declaredFor(manifest.entries[0]!, path, null);
     const write = writeFor(manifest, declared, null, absentLocalEvidence());
-    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
+    const preparation = fixtureAuthority({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
     // The absent token proves nothing was hashed, yet the entry requires a
     // retained archive: only this preparation's hashing can satisfy it.
     expect(() => issue(manifestOf([declared]), stateDir, [write], preparation))
@@ -1190,14 +1247,14 @@ describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
     const root = await makeTemp('sa-l1-replay-');
     const path = join(root, 'archive.tar.zst');
     await writeFile(path, 'first-content');
-    const first = beginArchivePreparation({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
+    const first = fixtureAuthority({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
     const hashed = await observeLocalFile(path, new Date().toISOString(), { root, preparation: first });
     expect(hashed.observation).not.toBeNull();
     await writeFile(path, 'second-content-with-another-length');
     const manifest = manifestOf([entry(KEYS[0]!)]);
     const declared = declaredFor(manifest.entries[0]!, path, hashed.observation);
     const write = writeFor(manifest, declared, hashed.observation, hashed.provenance);
-    const second = beginArchivePreparation({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
+    const second = fixtureAuthority({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
     expect(() => issue(manifestOf([declared]), stateDir, [write], second))
       .toThrow(/no hashed observation from this preparation/iu);
   });
@@ -1208,7 +1265,7 @@ describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
     const otherRoot = await makeTemp('sa-l1-policy-other-');
     const path = join(otherRoot, 'archive.tar.zst');
     await writeFile(path, 'an archive');
-    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
+    const preparation = fixtureAuthority({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
     // Hashed under the other root, where this preparation's forbidden set
     // does not apply: the token is genuine but not this confinement's.
     const hashed = await observeLocalFile(path, new Date().toISOString(), { root: otherRoot, preparation });
@@ -1224,7 +1281,7 @@ describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
     const root = await makeTemp('sa-l1-stale-file-');
     const path = join(root, 'archive.tar.zst');
     await writeFile(path, 'first-content');
-    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
+    const preparation = fixtureAuthority({ confinement: await confinementContext(root, []), ledger: captureLedgerBinding(stateDir) });
     const hashed = await observeLocalFile(path, new Date().toISOString(), { root, preparation });
     const manifest = manifestOf([entry(KEYS[0]!)]);
     const declared = declaredFor(manifest.entries[0]!, path, hashed.observation);
@@ -1238,16 +1295,36 @@ describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
   });
+
+  it.each(['appeared', 'symlinked ancestor'] as const)('refuses stale retained archive evidence after %s', async (change) => {
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-stale-path-');
+    const parent = join(root, 'retained');
+    await mkdir(parent);
+    const path = join(parent, 'archive.tar.zst');
+    if (change === 'symlinked ancestor') await writeFile(path, 'unchanged archive content');
+    const manifest = manifestOf([entry(KEYS[0]!, { local: { path } })]);
+    const prepared = await captureRegistration({ manifest, stateDir, retainedRoot: root });
+    if (change === 'appeared') {
+      await writeFile(path, 'appeared after preparation');
+    } else {
+      const moved = `${parent}-moved`;
+      renameSync(parent, moved);
+      symlinkSync(moved, parent);
+    }
+    expect(() => applyCapturedRegistration({ prepared, stateDir })).toThrow(/retained archive changed after preparation/iu);
+    expect(listExistingArchives(stateDir)).toEqual([]);
+  });
 });
 
 describe('defensive copying (R5-1, N5)', () => {
-  const preparation = (stateDir: string): ArchivePreparation => beginArchivePreparation({
+  const preparation = (stateDir: string): FixtureAuthority => fixtureAuthority({
     confinement: { root: '', forbid: [] }, ledger: captureLedgerBinding(stateDir),
   });
   const genuine = async (): Promise<{ stateDir: string; manifest: LegacyAdoptionManifest; write: ArchiveWrite }> => {
     const stateDir = await freshStateDir();
     const manifest = manifestOf([entry(KEYS[0]!)]);
-    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
+    const prepared = await captureRegistration({ manifest, stateDir });
     return { stateDir, manifest, write: prepared.batch.writes[0]! };
   };
 
@@ -1262,7 +1339,7 @@ describe('defensive copying (R5-1, N5)', () => {
     });
     Object.defineProperty(metadata, OBSERVATION_PROVENANCE, { value: 'hashed' });
     const marked = { ...write.upsert, metadata } as unknown as ArchiveUpsert;
-    expect(() => issueArchiveBatch({ manifest, stateDir, writes: [{ ...write, upsert: marked }], preparation: preparation(stateDir) }))
+    expect(() => fixtureBatch({ manifest, writes: [{ ...write, upsert: marked }], preparation: preparation(stateDir) }))
       .toThrow(/accessor/iu);
   });
 
@@ -1270,7 +1347,7 @@ describe('defensive copying (R5-1, N5)', () => {
     const { stateDir, manifest, write } = await genuine();
     const metadata = { ...write.upsert.metadata } as Record<string, unknown>;
     Object.defineProperty(metadata, OBSERVATION_PROVENANCE, { value: 'hashed' });
-    const batch = issueArchiveBatch({
+    const batch = fixtureBatch({
       manifest, stateDir, preparation: preparation(stateDir),
       writes: [{ ...write, upsert: { ...write.upsert, metadata } as unknown as ArchiveUpsert }],
     });
@@ -1286,7 +1363,7 @@ describe('defensive copying (R5-1, N5)', () => {
     // A caller can hold its own data as a null-prototype dictionary (strict
     // parsing produces exactly that shape): the copy keeps it prototype-free.
     const dictionary = Object.assign(Object.create(null) as Record<string, unknown>, write.upsert.metadata, poisoned);
-    const batch = issueArchiveBatch({
+    const batch = fixtureBatch({
       manifest, stateDir, preparation: preparation(stateDir),
       writes: [{ ...write, upsert: { ...write.upsert, metadata: dictionary } as unknown as ArchiveUpsert }],
     });
@@ -1295,6 +1372,18 @@ describe('defensive copying (R5-1, N5)', () => {
     expect(Object.getPrototypeOf(batch.writes[0]!.upsert.metadata)).toBeNull();
     expect(Object.prototype.hasOwnProperty.call(batch.writes[0]!.upsert.metadata, '__proto__')).toBe(true);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('rejects accessors, custom prototypes and extra properties in nested arrays', async () => {
+    const { stateDir, manifest, write } = await genuine();
+    const accessor = Object.defineProperty(['original'], '0', {
+      get: () => { throw new Error('the accessor must not be invoked'); },
+    });
+    class CustomArray extends Array<string> {}
+    for (const missingFields of [accessor, new CustomArray('original'), Object.assign(['original'], { extra: true })]) {
+      const upsert = { ...write.upsert, metadata: { ...write.upsert.metadata, missingFields } };
+      expect(() => issue(manifest, stateDir, [{ ...write, upsert }])).toThrow(/plain data/iu);
+    }
   });
 });
 
@@ -1598,7 +1687,7 @@ describe('ledger durability and schema (MINOR 17, N7)', () => {
   it('reports a post-commit failure as committed instead of rolling back', async () => {
     const stateDir = await freshStateDir();
     const manifest = manifestOf([entry(KEYS[0]!)]);
-    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
+    const prepared = await captureRegistration({ manifest, stateDir });
     const ledger = openSessionArchiveLedger(stateDir, { afterCommit: () => { throw new Error('permission repair failed'); } });
     try {
       expect(() => ledger.applyArchives(prepared.batch, new Date().toISOString())).toThrow(/committed/iu);
@@ -1680,10 +1769,10 @@ describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
     };
     // A structurally built batch is refused before the ledger opens: it carries
     // every field a prepared batch has, so only issuance itself can be missing.
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, manifest, writes: [write] } } }))
+    expect(() => applyCapturedRegistration({ stateDir, prepared: { batch: { stateDir, manifest, writes: [write] } } }))
       .toThrow(/issued by preparation/iu);
     // ... and even an issued write cannot persist phase-B evidence (N6, R3-2).
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: issue(manifest, stateDir, [write]) } }))
+    expect(() => applyCapturedRegistration({ stateDir, prepared: { batch: issue(manifest, stateDir, [write]) } }))
       .toThrow(/REMOTE_VERIFIED/iu);
     // Refused before anything is persisted.
     expect(listExistingArchives(stateDir)).toEqual([]);
