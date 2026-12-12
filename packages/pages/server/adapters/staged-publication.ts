@@ -126,6 +126,23 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
     for await (const _chunk of validatedChunks(file.mime, sealed)) { /* drain through the validator */ }
   }
 
+  /**
+   * Reads one staged object back into memory, bounded by its staged length
+   * (itself capped at staging time). Only the MCP seam's asset/edit fallback
+   * uses this, to restore inline contents for the existing resolution path.
+   */
+  async function readStaged(staged: StagedContent): Promise<Uint8Array> {
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    for await (const chunk of await staging.openSealed({ key: staged.key, versionId: staged.versionId })) {
+      total += chunk.byteLength;
+      if (total > staged.byteLength) throw new Error(`staged object ${staged.key} answered more than its ${staged.byteLength} bytes`);
+      parts.push(chunk);
+    }
+    if (total !== staged.byteLength) throw new Error(`staged object ${staged.key} answered ${total} of ${staged.byteLength} bytes`);
+    return new Uint8Array(Buffer.concat(parts, total));
+  }
+
   /** Best-effort removal of staged objects; lifecycle reclaim is the backstop. */
   async function discard(files: readonly StagedContent[]): Promise<void> {
     if (staging.discard === undefined) return;
@@ -134,5 +151,5 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
     }
   }
 
-  return { stageHtml, stageZip, stageField, validateStagedMime, discard };
+  return { stageHtml, stageZip, stageField, validateStagedMime, readStaged, discard };
 }
