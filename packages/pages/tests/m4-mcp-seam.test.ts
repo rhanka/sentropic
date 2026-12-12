@@ -33,6 +33,8 @@ function fixture() {
   const invoked: string[] = [];
   let reads = 0;
   const profile = compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE,
+    rules: { ...RADAR_ARTIFACTS_PROFILE.rules,
+      mimeTypes: [...RADAR_ARTIFACTS_PROFILE.rules.mimeTypes, 'image/png'] },
     profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2, requireExpectedCurrentReleaseId: true,
     selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities,
       'artifacts_publish'] as const)] });
@@ -49,7 +51,7 @@ function fixture() {
   const read = async () => { reads += 1; throw new Error('whole-body reader must not run for streamed publish'); };
   const call = (url: string, body: string) => route(new Request(url, { method: 'POST',
     headers: { 'content-type': 'application/json', origin: new URL(url).origin,
-      'sec-fetch-site': 'same-origin' } }), read,
+      'sec-fetch-site': 'same-origin', authorization: 'Bearer test-token' } }), read,
     () => slices(body));
   return { call, staging, stagedCalls, invoked, reads: () => reads };
 }
@@ -81,6 +83,7 @@ test('streams a maximum-size MCP publish into staged references without material
 test('streams a bytes-array file regardless of JSON field order', async () => {
   const f = fixture();
   const bytes = Array.from({ length: 5000 }, (_, i) => (i * 31 + 7) % 256);
+  bytes.splice(0, 8, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a); // PNG signature
   const body = JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: {
     name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
       expectedCurrentReleaseId: null, files: [{ bytes, mimeType: 'image/png', path: 'pixel.png' }] } } });
