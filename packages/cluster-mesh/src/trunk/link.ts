@@ -2017,6 +2017,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // §4.3/I17: observations through this surface are fenced by the
       // generation that attached it; historical reads stay on the owner API.
       const attachedGeneration = generation;
+      // §4.3/I3: termination retires the receiver, so the surface of a
+      // terminated generation observes nothing even at its own generation.
+      const surfaceLive = (): boolean => attachedGeneration === generation && terminated === null;
       return {
         stage(record) {
           if (!isCatalogueRecord(record.t)) {
@@ -2031,9 +2034,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
             preAdmission: result.preAdmission,
           };
         },
-        slice: (nodeId: string) => (attachedGeneration === generation ? catalogue.slice(nodeId) : null),
+        slice: (nodeId: string) => (surfaceLive() ? catalogue.slice(nodeId) : null),
         sliceFor: (scope: TrunkAttachmentScope, nodeId: string) =>
-          (attachedGeneration === generation ? catalogue.sliceFor(scope, nodeId) : null),
+          (surfaceLive() ? catalogue.sliceFor(scope, nodeId) : null),
         retire() {
           throw new TypeError('catalogue retirement belongs to the trunk link (§4.3)');
         },
