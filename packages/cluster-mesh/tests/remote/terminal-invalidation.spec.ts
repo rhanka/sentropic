@@ -4,7 +4,8 @@
 // the link terminates or installs a replacement generation, every retained
 // handle of that table is a refusal for good — never a renewable credential.
 import { describe, expect, it } from 'vitest';
-import { createTrunkLinkOwner, type TrunkLinkOwner, type TrunkLinkRole } from '../../src/trunk/link.js';
+import { type TrunkLinkOwner, type TrunkLinkRole } from '../../src/trunk/link.js';
+import { createTrunkTestLink } from './link-testkit.js';
 import { activateTrunkApp, activateTrunkLink, TRUNK_TEST_ATTACHMENT } from './link-testkit.js';
 
 const ATTACHMENT = TRUNK_TEST_ATTACHMENT;
@@ -13,7 +14,7 @@ const openLink = (
   role: TrunkLinkRole,
   nodes: readonly string[] = ['node-1', 'node-2'],
 ): TrunkLinkOwner => {
-  const link = createTrunkLinkOwner({ attachment: ATTACHMENT, authorizedNodes: [...nodes], role });
+  const link = createTrunkTestLink({ attachment: ATTACHMENT, authorizedNodes: [...nodes], role });
   if (role === 'node') activateTrunkLink(link);
   else activateTrunkApp(link);
   return link;
@@ -32,6 +33,25 @@ const openedPayload = {
 };
 
 describe('RM-C terminal invalidation on termination (I3, I13)', () => {
+  it('refuses app resume and re-open after termination without allocating or emitting', () => {
+    const link = openLink('app');
+    const cap = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    const binding = link.bindTerminal(cap, { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    if (!binding.ok) throw new Error(`expected a binding: ${binding.code}`);
+    link.terminate('terminal-protocol', { lifecycleToken: link.lifecycleToken() });
+    const before = link.snapshot();
+    const recovery = { mode: 'observe' as const, afterSeq: 7, receivedSegBytes: 0, cols: 80, rows: 24 };
+
+    expect(link.reopenTerminal(cap, binding.handle, recovery)).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.translateResume(cap, {
+      ...recovery, sid: 's-2', nodeId: 'node-1', ch: 3, generation: 1, incarnation: 1,
+      epoch: null, lastAckedInSeq: 0,
+    })).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.binding(3)).toBeNull();
+    expect(binding.handle.channel()).toBeNull();
+    expect(link.snapshot()).toEqual(before);
+  });
+
   it('closes every lookup, allocation, confirmation and resume of the terminated table', () => {
     const link = openLink('node');
     const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });

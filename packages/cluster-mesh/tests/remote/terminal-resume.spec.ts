@@ -4,17 +4,17 @@
 // carries an epoch) on a fresh connection-local binding, never a resurrected one.
 import { describe, expect, it } from 'vitest';
 import {
-  createTrunkLinkOwner,
   type TrunkLinkOwner,
   type TrunkLinkTerminalResume,
 } from '../../src/trunk/link.js';
+import { createTrunkTestLink } from './link-testkit.js';
 import { activateTrunkApp, TRUNK_TEST_ATTACHMENT } from './link-testkit.js';
 
 const ATTACHMENT = TRUNK_TEST_ATTACHMENT;
 
 /** An activated app-role link (§7.2): the requester side of the trunk hop. */
 const openAppLink = (): TrunkLinkOwner => {
-  const link = createTrunkLinkOwner({
+  const link = createTrunkTestLink({
     attachment: ATTACHMENT, authorizedNodes: ['node-1', 'node-2'], role: 'app',
   });
   activateTrunkApp(link);
@@ -63,6 +63,8 @@ describe('RM-C app-role term.open re-open (§7.5)', () => {
     expect(reopened.record.t).not.toBe('resume');
     expect(reopened.record.nodeId).toBeUndefined();
     expect(reopened.channel).toMatchObject({ ch: 2, sid: 's-1', state: 'PENDING' });
+    expect(reopened.channel).toMatchObject({ afterSeq: 40, receivedSegBytes: 12 });
+    expect(bound.handle.channel()).toEqual(reopened.channel);
     expect(link.snapshot().sequences['app-to-node']).toBe(before + 1);
     // The payload never selects a channel: the binding does.
     expect(link.reopenTerminal(toNode, bound.handle, { ...reopenPayload, ch: 3 }))
@@ -72,6 +74,31 @@ describe('RM-C app-role term.open re-open (§7.5)', () => {
 });
 
 describe('RM-C browser resume translation (§7.2, §7.5)', () => {
+  it('refuses to reuse an ordinary terminal binding for a browser resume', () => {
+    const link = openAppLink();
+    const cap = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    const bound = link.bindTerminal(cap, { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
+    const before = link.snapshot();
+
+    expect(link.translateResume(cap, resumeInput())).toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(bound.handle.channel()).toEqual(bound.channel);
+    expect(link.snapshot()).toEqual(before);
+  });
+
+  it.each([{ epoch: null, generation: 0 }, { epoch: 5, incarnation: 0 }])(
+    'refuses malformed recovery identity %o before binding or emitting',
+    (fields) => {
+      const link = openAppLink();
+      const cap = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+      const before = link.snapshot();
+
+      expect(link.translateResume(cap, resumeInput(fields))).toEqual({ ok: false, code: 'trunk_schema_bad_field' });
+      expect(link.binding(2)).toBeNull();
+      expect(link.snapshot()).toEqual(before);
+    },
+  );
+
   it('translates a resume into a fresh binding, a term.open and a term.in.sync', () => {
     const link = openAppLink();
     const first = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
@@ -111,6 +138,11 @@ describe('RM-C browser resume translation (§7.2, §7.5)', () => {
     });
     expect(translated.handle.generation).toBe(2);
     expect(translated.handle.isCurrent()).toBe(true);
+
+    const sibling = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
+    expect(link.translateResume(sibling, resumeInput({ epoch: 5 })))
+      .toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(link.snapshot().sequences['app-to-node']).toBe(before + 2);
 
     // Same generation, session and channel: the translation continues the
     // current binding instead of minting a second one.
