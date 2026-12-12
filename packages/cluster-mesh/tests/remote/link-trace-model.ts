@@ -138,7 +138,9 @@ export const resetTraceGeneration = (model: TraceModel, generation: number): voi
   model.terminatedCode = null;
   model.syncGeneration = null;
   model.nextSyncGeneration = 1;
-  model.nextRevision = 1;
+  // nextRevision is deliberately not reset: the durable authority revision
+  // floor survives generation replacement (§7.5), so image revisions stay
+  // monotonic across reconnects while sync generations restart at 1.
   model.authorityActive = false;
   model.authorityPending = false;
   model.deadlineAt = null;
@@ -399,7 +401,7 @@ export const expectTraceInbound = (
 ): ReturnType<TrunkLinkOwner['dispatchInbound']> => {
   if (expected.observed) model.inboundObserved += 1;
   const result = model.link.dispatchInbound(model.link.transport(), record);
-  expect(result.ok).toBe(expected.ok);
+  expect(result.ok, `inbound ${JSON.stringify(record)} -> ${JSON.stringify(result)}`).toBe(expected.ok);
   if (!result.ok) {
     expect(result.code).toBe(expected.code);
     expect(result.observed).toBe(expected.observed);
