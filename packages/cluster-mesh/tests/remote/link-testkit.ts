@@ -85,7 +85,9 @@ export const withoutS = (record: Record<string, unknown>): Record<string, unknow
 
 /**
  * §7.5 app-side activation: hello app→node (outbound), ready node→app
- * (inbound), then the app's own authority image and state.active outbound.
+ * (inbound), the app's own authority image outbound, the node's
+ * state.applied acknowledgement inbound, then state.active outbound (§7.2:
+ * the app confirms only after checking current authority post-ack).
  */
 export const activateTrunkApp = (
   link: TrunkLinkOwner,
@@ -100,6 +102,17 @@ export const activateTrunkApp = (
   for (const record of image.records) {
     expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
   }
+  const head = image.records[0] as Record<string, unknown>;
+  expect(link.dispatchInbound(transport, {
+    v: 1,
+    t: 'state.applied',
+    ch: 0,
+    s: 1,
+    syncGeneration: head.syncGeneration,
+    stateRevision: head.stateRevision,
+    imageSha256: image.imageSha256,
+  }).ok).toBe(true);
+  expect(link.phase()).toBe('INITIAL_SYNC');
   expect(link.dispatchOutbound(withoutS(trunkTestActive(image))).ok).toBe(true);
   expect(link.phase()).toBe('ACTIVE');
 };

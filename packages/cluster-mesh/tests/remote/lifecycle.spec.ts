@@ -312,20 +312,38 @@ describe('trunk app-role activation (Lot B)', () => {
     for (const record of built.records.slice(1)) {
       expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
     }
+    // §7.2: the node's acknowledgement of the exact staged image arms
+    // activation; it does not activate by itself.
+    const head = built.records[0] as Record<string, unknown>;
+    expect(link.dispatchInbound(transport, {
+      v: 1,
+      t: 'state.applied',
+      ch: 0,
+      s: 1,
+      syncGeneration: head.syncGeneration,
+      stateRevision: head.stateRevision,
+      imageSha256: built.imageSha256,
+    }).ok).toBe(true);
+    expect(link.phase()).toBe('INITIAL_SYNC');
     const active = link.dispatchOutbound(withoutS(activeRecord(built, 0)));
     if (!active.ok) throw new Error(`expected state.active: ${active.code}`);
     expect(active.record.s).toBe(3);
     expect(link.phase()).toBe('ACTIVE');
     expect(link.assertActive()).toEqual({ ok: true });
-    // App→node carried hello, begin, end and state.active; node→app carried ready.
-    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 1, 'app-to-node': 4 });
+    // App→node carried hello, begin, end and state.active; node→app carried ready and the ack.
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 2, 'app-to-node': 4 });
   });
 
   it('refuses an outbound candidate of the peer direction without allocating', () => {
     const link = openLink('app');
+    // §7.2: ready is correlated with the completed handshake — the app
+    // emits hello before any inbound ready can be admitted.
+    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
     expect(link.dispatchInbound(link.transport(), trunkTestReady(0)).ok).toBe(true);
     expect(link.dispatchOutbound({ v: 1, t: 'ready', linkGeneration: 1, serverTime: TRUNK_TEST_SERVER_TIME }))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.snapshot().sequences['app-to-node']).toBe(0);
+    // Only the handshake hello consumed an app→node slot; the refused
+    // peer-direction candidate allocated nothing.
+    expect(link.snapshot().sequences['app-to-node']).toBe(1);
   });
 });
