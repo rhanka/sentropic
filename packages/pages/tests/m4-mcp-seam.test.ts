@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { createStagedPublication } from '../server/adapters/staged-publication.ts';
 import { createPagesArtifactRoutes } from '../server/v1/artifact-routes.ts';
 import type { StagedReleaseFile } from '../server/ports.ts';
 import { MiB, actor, fakeStaging } from './fixtures/m4-staged.ts';
@@ -44,7 +45,7 @@ function fixture() {
       return { ok: true, result: { status: 201, body: { artifactId: ARTIFACT, releaseId: 'r-1' } } }; },
   } as never;
   const route = createPagesArtifactRoutes(host, false, false, null,
-    { staging: staging.port, stagingKeyPrefix: 'pages-staging/pages-preprod' } as never);
+    { publication: createStagedPublication({ staging: staging.port, keyPrefix: 'pages-staging/pages-preprod' }) });
   const read = async () => { reads += 1; throw new Error('whole-body reader must not run for streamed publish'); };
   const call = (url: string, body: string) => route(new Request(url, { method: 'POST',
     headers: { 'content-type': 'application/json', origin: new URL(url).origin,
@@ -62,10 +63,11 @@ test('streams a maximum-size MCP publish into staged references without material
   const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
   assert.ok(response);
   assert.equal(response.status, 200);
-  const payload = await response.json() as { id: number; result: { isError: boolean; structuredContent: { artifactId?: string } } };
+  const payload = await response.json() as { id: number;
+    result: { isError: boolean; structuredContent: { ok: boolean; output: { artifactId?: string } } } };
   assert.equal(payload.id, 7);
   assert.equal(payload.result.isError, false);
-  assert.equal(payload.result.structuredContent.artifactId, ARTIFACT);
+  assert.equal(payload.result.structuredContent.output.artifactId, ARTIFACT);
   assert.equal(f.reads(), 0, 'the whole-body reader ran');
   assert.equal(f.stagedCalls.length, 1);
   const [file] = f.stagedCalls[0].files;
@@ -116,7 +118,7 @@ test('streams the HTTP publish route through the same seam', async () => {
   const response = await f.call('https://site.test/api/artifacts_publish', body);
   assert.ok(response);
   assert.equal(response.status, 201, await response.clone().text());
-  assert.equal((await response.json() as { artifactId: string }).artifactId, ARTIFACT);
+  assert.equal((await response.json() as { ok: boolean; output: { artifactId: string } }).output.artifactId, ARTIFACT);
   assert.equal(f.reads(), 0);
   assert.equal(f.stagedCalls.length, 1);
 });
