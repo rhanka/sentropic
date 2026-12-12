@@ -889,7 +889,8 @@ describe('prepared-write boundary (R3-2)', () => {
     // A structurally identical token is not one of the minted ones: the
     // registry is module-private, so only hashing can authorise a write.
     const copied: ObservationProvenance = {
-      [OBSERVATION_PROVENANCE]: 'absent', path: null, sha256: null, sizeBytes: null, observedAt: null, missing: false,
+      [OBSERVATION_PROVENANCE]: 'absent', path: null, sha256: null, sizeBytes: null,
+      dev: null, ino: null, mode: null, mtimeNs: null, ctimeNs: null, observedAt: null, missing: false,
     };
     expect(copied).toEqual(genuine);
     const ledger = openSessionArchiveLedger(stateDir);
@@ -899,6 +900,34 @@ describe('prepared-write boundary (R3-2)', () => {
         .toThrow(/hashed/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
+  it('refuses an observation whose filesystem metadata was altered after hashing', async () => {
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-meta-');
+    const path = join(root, 'archive.tar.zst');
+    await writeFile(path, 'an archive');
+    const hashed = await observeLocalFile(path, new Date().toISOString(), { root });
+    expect(hashed.observation).not.toBeNull();
+    // Digest and size still agree, so every derived field is consistent:
+    // only a token bound to the complete observation can refuse the altered
+    // dev, ino, mode and timestamps (MAJOR 10).
+    const tampered: StoredLocalObservation = {
+      ...hashed.observation!, dev: '999999', ino: '888888', mode: 0o777, mtimeNs: '1', ctimeNs: '2',
+    };
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const declared: LegacyAdoptionEntry = {
+      ...manifest.entries[0]!,
+      plaintext: { compressedSizeBytes: tampered.sizeBytes, compressedSha256: tampered.sha256, compressedSha256Excerpt: null },
+      local: { path },
+      provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'LOCAL_OBSERVED'] },
+    };
+    const upsert = upsertOf(manifest, declared);
+    const write: ArchiveWrite = {
+      upsert: { ...upsert, metadata: { ...upsert.metadata, localObserved: tampered, discrepancies: [], missingFields: missingFieldsOf(declared, tampered) } },
+      observed: [], observation: hashed.provenance,
+    };
+    expect(() => issue(manifestOf([declared]), stateDir, [write])).toThrow(/not the one this registration hashed/iu);
   });
 
   it('refuses to issue a batch for a manifest phase A does not accept', async () => {
