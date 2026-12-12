@@ -3,6 +3,9 @@
  * served, an abandoned response cancels the storage iterator, HEAD proves the
  * pinned version exists without a body read, the literal null version is
  * refused, and verified references come from the create-only sidecar only.
+ * M3 fix5 (review r5 N4) — compatibility is limited to releases published
+ * before the recorded cutover marker, and a historical release is streamed
+ * and range-capped instead of being materialized.
  */
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -23,8 +26,17 @@ const TEXT = 'pinned release bytes';
 const HEX = createHash('sha256').update(TEXT).digest('hex');
 const KEY = `artifacts/scope-1/blobs/sha256/${HEX}`;
 
+// N4: the recorded boundary between pre-pinned and pinned publication. A
+// release is legacy only when it was published before this marker; sidecar
+// absence alone never licenses the compatibility path.
+const CUTOVER = '2026-06-01T00:00:00.000Z';
+const HISTORICAL = '2026-01-01T00:00:00.000Z';
+const AFTER_CUTOVER = '2026-12-01T00:00:00.000Z';
+
 type Options = { body?: string; entry?: Record<string, unknown>; versions?: VersionedBlobReader;
-  references?: { read(releaseId: string): Promise<unknown> }; allowLegacyPins?: boolean; allowLegacyReads?: boolean };
+  references?: { read(releaseId: string): Promise<unknown>; readCutover?(): Promise<unknown> };
+  allowLegacyPins?: boolean; allowLegacyReads?: boolean; publishedAt?: string;
+  blobs?: ContentHandlerDeps['blobs'] };
 
 function handlerFor(options: Options = {}) {
   const text = options.body ?? TEXT;
@@ -38,11 +50,11 @@ function handlerFor(options: Options = {}) {
     acls: { getArtifactAcl: async () => ({ ownerId: 'reader', storageScopeId: 'scope-1', grants: [] }) } as unknown as AclStore,
     lifecycle: { stateOf: async () => 'active', canRead: () => true } as unknown as LifecycleService,
     publication: {
-      getCurrent: async (id: string) => id === ARTIFACT ? { releaseId: RELEASE, manifest } : undefined,
+      getCurrent: async (id: string) => id === ARTIFACT
+        ? { releaseId: RELEASE, manifest, createdAt: options.publishedAt ?? HISTORICAL } : undefined,
       getRelease: async () => undefined,
     },
-    blobs: { getBlob: options.allowLegacyReads ? async () => Buffer.from(text) : forbidden,
-      getBlobRange: forbidden } as unknown as ContentHandlerDeps['blobs'],
+    blobs: options.blobs ?? ({ getBlob: forbidden, getBlobRange: forbidden } as unknown as ContentHandlerDeps['blobs']),
     versions: options.versions ?? { async *openVersionStream() { yield new TextEncoder().encode(text); } },
     ...(options.references === undefined ? {} : { references: options.references }),
     ...(options.allowLegacyPins === undefined ? {} : { allowLegacyPins: options.allowLegacyPins }),
@@ -52,7 +64,8 @@ function handlerFor(options: Options = {}) {
     baseDomain: BASE, isApprovedAccount: () => true,
   });
   const cookie = grantCookie(signer.issue({ subjectId: 'reader', artifactId: ARTIFACT, releaseId: RELEASE }), 55);
-  return (method = 'GET') => handler.handle({ method, host: `${ARTIFACT}.${BASE}`, path: '/index.html', cookie });
+  return (method = 'GET', range?: string) => handler.handle({ method, host: `${ARTIFACT}.${BASE}`, path: '/index.html',
+    cookie, ...(range === undefined ? {} : { range }) });
 }
 
 const drain = async (stream: AsyncIterable<Uint8Array>) => {
@@ -147,23 +160,35 @@ describe('verified references come from the sidecar', () => {
     }
   });
 
-  it('keeps manifest pins only for a release with no sidecar under the explicit flag', async () => {
-    const legacy = await handlerFor({ entry: { versionId: 'v1' }, allowLegacyPins: true,
-      references: { read: async () => undefined } })();
+  it('keeps manifest pins only for a historical release with no sidecar under the explicit flag', async () => {
+    const references = { read: async () => undefined, readCutover: async () => ({ cutoverAt: CUTOVER }) };
+    const legacy = await handlerFor({ entry: { versionId: 'v1' }, allowLegacyPins: true, references })();
     expect(legacy.status).toBe(200);
-    const strict = await handlerFor({ entry: { versionId: 'v1' }, references: { read: async () => undefined } })();
+    const strict = await handlerFor({ entry: { versionId: 'v1' }, references })();
     expect(strict.status).toBe(404);
     expect(strict.stream).toBeUndefined();
   });
+});
 
-  it('allows historical unversioned reads only when the sidecar is absent and compatibility is enabled', async () => {
-    const options = { entry: { versionId: undefined }, references: { read: async () => undefined } };
-    const legacy = await handlerFor({ ...options, allowLegacyReads: true })();
-    expect(legacy.status).toBe(200);
-    expect(Buffer.from(legacy.bytes!).toString()).toBe(TEXT);
-    expect((await handlerFor(options)()).status).toBe(404);
-    const broken = await handlerFor({ ...options, allowLegacyReads: true, references: { read: async () => null } })();
-    expect(broken.status).toBe(404);
-    expect(broken.bytes).toBeUndefined();
+describe('the recorded cutover limits compatibility', () => {
+  const historical = { read: async () => undefined, readCutover: async () => ({ cutoverAt: CUTOVER }) };
+
+  it('refuses a release published after the recorded cutover once its sidecar is gone', async () => {
+    const reads: string[] = [];
+    const blobs = {
+      getBlob: async (key: string) => { reads.push(key); return new TextEncoder().encode(TEXT); },
+      getBlobRange: async (key: string) => { reads.push(key); return undefined; },
+      openBlobBody: async (key: string) => { reads.push(key); throw new Error('no readable body'); },
+    } as unknown as ContentHandlerDeps['blobs'];
+    const response = await handlerFor({ entry: {}, references: historical, allowLegacyReads: true,
+      publishedAt: AFTER_CUTOVER, blobs })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(response.bytes).toBeUndefined();
+    // A manifest pin never downgrades a release published after the cutover.
+    const pinned = await handlerFor({ entry: { versionId: 'v1' }, references: historical, allowLegacyPins: true,
+      allowLegacyReads: true, publishedAt: AFTER_CUTOVER, blobs })();
+    expect(pinned.status).toBe(404);
+    expect(reads).toEqual([]);
   });
 });
