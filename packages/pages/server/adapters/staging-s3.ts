@@ -2,13 +2,13 @@
  * M4 wiring — remote staging over the AWS SDK writer client (design r2
  * §4.4/§4.5), for the v1 Pages host whose S3 access already runs on the SDK.
  * One multipart upload per staged object: parts are appended one at a time,
- * the sealed version is captured at completion (with a HEAD fallback for
- * stores that do not return it), and sealed versions stream back whole or by
- * pinned range. Nothing buffers a whole staged object.
+ * the sealed version is the one the completion answer names (never a HEAD of
+ * the key, which a concurrent write would misattribute), and sealed versions
+ * stream back whole or by pinned range. Nothing buffers a whole staged object.
  */
 import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
-  DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, UploadPartCommand,
+  DeleteObjectCommand, GetObjectCommand, PutObjectCommand, UploadPartCommand,
   type S3Client,
 } from '@aws-sdk/client-s3';
 import { ReadableStream } from 'node:stream/web';
@@ -48,41 +48,26 @@ function sliced(body: AsyncIterable<Uint8Array>, limit?: number): AsyncIterable<
 export function createS3StagingPort(options: S3StagingPortOptions): StagingPort {
   const { client, bucket } = options;
 
-  const headVersion = async (key: string): Promise<string> => {
-    const out = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    if (!out.VersionId || out.VersionId === 'null') {
-      throw new Error(`S3 staging ${key}: bucket versioning is required for staged publications.`);
+  /**
+   * The version a write captured, as the answer itself names it (M14). A HEAD
+   * follow-up would attribute whatever version the key carries *now* — a
+   * concurrent write, or a later one — to this attempt, which is exactly the
+   * identity the withdrawal of an exact version must not guess.
+   */
+  const requireVersion = (key: string, operation: string, versionId: string | undefined): string => {
+    if (!versionId || versionId === 'null') {
+      throw new Error(`S3 ${operation} ${key}: the answer names no version; ` +
+        'bucket versioning is required for staged publications.');
     }
-    return out.VersionId;
+    return versionId;
   };
 
-  const bodyOf = async (key: string, versionId: string, range?: { start: number; endInclusive: number }) => {
-    const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: versionId,
-      ...(range === undefined ? {} : { Range: `bytes=${range.start}-${range.endInclusive}` }) }));
-    if (out.Body === undefined) throw new Error(`staged object ${key}@${versionId} has no body`);
-    const expected = range === undefined ? undefined : range.endInclusive - range.start + 1;
-    if (range !== undefined && expected !== undefined) {
-      // A range answer must be self-describing and partial. A full-object
-      // answer (200) or a content range naming other offsets is inconsistent
-      // with what was asked, so it is refused rather than re-sliced.
-      const status = out.$metadata?.httpStatusCode;
-      if (status !== undefined && status !== 206) {
-        throw new Error(`staged range ${key}@${versionId} answered status ${status} instead of a partial response`);
-      }
-      if (out.ContentRange !== undefined) {
-        const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(out.ContentRange);
-        if (!match || Number(match[1]) !== range.start || Number(match[2]) !== range.endInclusive) {
-          throw new Error(`staged range ${key}@${versionId} answered content range ${out.ContentRange}`);
-        }
-      }
-      if (out.ContentLength === undefined) {
-        throw new Error(`staged range ${key}@${versionId} answered no content length`);
-      }
-      if (out.ContentLength !== expected) {
-        throw new Error(`staged range answered ${out.ContentLength} bytes instead of ${expected}`);
-      }
-    }
-    const body = out.Body as AsyncIterable<Uint8Array> | ReadableStream<Uint8Array>;
+  /**
+   * One open answer body, closable on every exit. The wrapper owns the reader
+   * (or iterator) lock: a consumer that stops early, a refused answer and a
+   * failed drain all finalize it exactly once, so no answer outlives its call.
+   */
+  const openBody = (body: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array>) => {
     if (body instanceof ReadableStream) {
       const reader = body.getReader();
       let drained = false;
@@ -96,14 +81,11 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
             yield step.value;
           }
         } finally {
-          // Every exit finalizes the reader: a consumer that stops early (a
-          // failed digest, a refused range) must not leak the lock or the
-          // socket, and a drained body needs no cancel.
           if (!drained) await reader.cancel().catch(() => undefined);
           release();
         }
       })();
-      return { stream: sliced(pump, expected), cancel: async () => {
+      return { stream: pump as AsyncIterable<Uint8Array>, cancel: async () => {
         if (!drained) await reader.cancel().catch(() => undefined);
         release();
       } };
@@ -121,10 +103,50 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
         if (!drained) await iterator.return?.().catch(() => undefined);
       }
     })();
-    return {
-      stream: sliced(pump, expected),
-      cancel: async () => { if (!drained) await iterator.return?.().catch(() => undefined); },
-    };
+    return { stream: pump as AsyncIterable<Uint8Array>,
+      cancel: async () => { if (!drained) await iterator.return?.().catch(() => undefined); } };
+  };
+
+  const bodyOf = async (key: string, versionId: string, range?: { start: number; endInclusive: number }) => {
+    const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: versionId,
+      ...(range === undefined ? {} : { Range: `bytes=${range.start}-${range.endInclusive}` }) }));
+    if (out.Body === undefined) throw new Error(`staged object ${key}@${versionId} has no body`);
+    // The body is opened before the answer is judged, so every rejection below
+    // can close it: a metadata-only refusal must not leave the socket or the
+    // reader lock behind.
+    const opened = openBody(out.Body as AsyncIterable<Uint8Array> | ReadableStream<Uint8Array>);
+    const expected = range === undefined ? undefined : range.endInclusive - range.start + 1;
+    try {
+      if (range !== undefined && expected !== undefined) {
+        // A range answer must be self-describing and partial. A full-object
+        // answer, an answer that declares no status at all, one that carries no
+        // content range, or one naming other offsets is inconsistent with what
+        // was asked, so it is refused rather than re-sliced.
+        const status = out.$metadata?.httpStatusCode;
+        if (status !== 206) {
+          throw new Error(`staged range ${key}@${versionId} answered ${
+            status === undefined ? 'no status' : `status ${status}`} instead of a partial response`);
+        }
+        const contentRange = out.ContentRange;
+        if (contentRange === undefined) {
+          throw new Error(`staged range ${key}@${versionId} answered no content range`);
+        }
+        const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(contentRange);
+        if (!match || Number(match[1]) !== range.start || Number(match[2]) !== range.endInclusive) {
+          throw new Error(`staged range ${key}@${versionId} answered content range ${contentRange}`);
+        }
+        if (out.ContentLength === undefined) {
+          throw new Error(`staged range ${key}@${versionId} answered no content length`);
+        }
+        if (out.ContentLength !== expected) {
+          throw new Error(`staged range answered ${out.ContentLength} bytes instead of ${expected}`);
+        }
+      }
+      return { stream: sliced(opened.stream, expected), cancel: opened.cancel };
+    } catch (failure) {
+      await opened.cancel().catch(() => undefined);
+      throw failure;
+    }
   };
 
   return {
@@ -155,14 +177,14 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
               Bucket: bucket, Key: key, Body: new Uint8Array(0), ContentType: contentType,
             }));
             settled = true;
-            return { versionId: out.VersionId && out.VersionId !== 'null' ? out.VersionId : await headVersion(key) };
+            return { versionId: requireVersion(key, 'PUT', out.VersionId) };
           }
           const id = await ensure();
           const out = await client.send(new CompleteMultipartUploadCommand({
             Bucket: bucket, Key: key, UploadId: id, MultipartUpload: { Parts: parts },
           }));
           settled = true;
-          return { versionId: out.VersionId && out.VersionId !== 'null' ? out.VersionId : await headVersion(key) };
+          return { versionId: requireVersion(key, 'multipart completion', out.VersionId) };
         },
         async abort() {
           if (settled || uploadId === undefined) return;
