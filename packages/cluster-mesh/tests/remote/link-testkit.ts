@@ -77,6 +77,12 @@ export const trunkTestActive = (
   };
 };
 
+/** A current outbound capability of this hop, for dispatcher submission. */
+export const outboundCapFor = (link: TrunkLinkOwner) => link.issueCapability({
+  purpose: 'test',
+  direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node',
+});
+
 /** A locally originated candidate: the owner allocates `s` itself (§3.3). */
 export const withoutS = (record: Record<string, unknown>): Record<string, unknown> => {
   const { s: _ignored, ...rest } = record;
@@ -95,12 +101,13 @@ export const activateTrunkApp = (
 ): void => {
   expect(link.role()).toBe('app');
   const transport = link.transport();
-  expect(link.dispatchOutbound(withoutS(trunkTestHello(0, attachment))).ok).toBe(true);
+  const cap = outboundCapFor(link);
+  expect(link.dispatchOutbound(cap, withoutS(trunkTestHello(0, attachment))).ok).toBe(true);
   expect(link.dispatchInbound(transport, trunkTestReady(0, link.generation())).ok).toBe(true);
   expect(link.phase()).toBe('INITIAL_SYNC');
   const image = trunkTestEmptyImage(1);
   for (const record of image.records) {
-    expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
+    expect(link.dispatchOutbound(cap, withoutS(record)).ok).toBe(true);
   }
   const head = image.records[0] as Record<string, unknown>;
   expect(link.dispatchInbound(transport, {
@@ -113,7 +120,7 @@ export const activateTrunkApp = (
     imageSha256: image.imageSha256,
   }).ok).toBe(true);
   expect(link.phase()).toBe('INITIAL_SYNC');
-  expect(link.dispatchOutbound(withoutS(trunkTestActive(image))).ok).toBe(true);
+  expect(link.dispatchOutbound(cap, withoutS(trunkTestActive(image))).ok).toBe(true);
   expect(link.phase()).toBe('ACTIVE');
 };
 
@@ -129,7 +136,7 @@ export const activateTrunkLink = (
   expect(link.role()).toBe('node');
   const transport = link.transport();
   expect(link.dispatchInbound(transport, trunkTestHello(0, attachment)).ok).toBe(true);
-  const ready = link.dispatchOutbound(withoutS(trunkTestReady(0, link.generation())));
+  const ready = link.dispatchOutbound(outboundCapFor(link), withoutS(trunkTestReady(0, link.generation())));
   expect(ready.ok).toBe(true);
   expect(link.phase()).toBe('INITIAL_SYNC');
   const image = trunkTestEmptyImage(1);
