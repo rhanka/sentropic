@@ -872,6 +872,12 @@ const reservingPort = (firstS: number | TrunkSequencePort, reserved: number): Tr
   };
 };
 
+/** §7.2/B1: a spec copy sharing no container with its source, at any depth. */
+const detachAuthoritySpec = (spec: TraceAuthoritySpec): TraceAuthoritySpec => ({
+  revocations: spec.revocations.map((entry) => ({ ...entry })),
+  grants: spec.grants.map((grant) => ({ ...grant, resourceKinds: [...grant.resourceKinds] })),
+});
+
 /**
  * §7.2: each sync attempt stages its own image contents. The begin counters
  * and the part chain are derived from that spec, and the model remembers the
@@ -887,25 +893,39 @@ const buildImage = (
   // §7.2: entering a sync attempt resets the applied authority, so nothing
   // is granted until this image's end lands.
   model.committedAuthority = null;
+  // §7.2/B1: the expectation is detached BEFORE the production builder runs,
+  // and the builder receives its own separate containers, so a builder that
+  // rewrites arrays or entries in place cannot reach the model's authority.
+  const expected = detachAuthoritySpec(spec);
+  const builderInput = detachAuthoritySpec(spec);
   const image = buildTrunkAuthorityImage({
     syncGeneration: model.nextSyncGeneration,
     stateRevision: model.nextRevision,
-    revocations: spec.revocations,
-    grants: spec.grants,
+    revocations: builderInput.revocations,
+    grants: builderInput.grants,
     firstS: reservedAfterBegin === 0 ? firstS : reservingPort(firstS, reservedAfterBegin),
   });
   if (!image.ok) throw new Error(`expected authority image: ${image.code}`);
   expect(image.records[0]).toMatchObject({
     t: 'state.begin',
-    revocationCount: spec.revocations.length,
-    grantCount: spec.grants.length,
+    revocationCount: expected.revocations.length,
+    grantCount: expected.grants.length,
     partCount: image.partCount,
   });
   expect(image.records).toHaveLength(2 + image.partCount);
   image.records.slice(1, -1).forEach((record, index) => {
     expect(record).toMatchObject({ t: 'state.part', part: index });
   });
-  model.pendingAuthority = spec;
+  // §7.2/B1: complete authority contents, entry for entry, against the
+  // detached expectation — counts alone cannot see a rewritten entry field.
+  const entriesJson = (entries: readonly unknown[]): string[] =>
+    entries.map((entry) => JSON.stringify(entry)).sort();
+  const partEntries = (kind: string): unknown[] => image.records.slice(1, -1)
+    .filter((record) => record.kind === kind)
+    .flatMap((record) => record.entries as unknown[]);
+  expect(entriesJson(partEntries('revocations'))).toEqual(entriesJson(expected.revocations));
+  expect(entriesJson(partEntries('grants'))).toEqual(entriesJson(expected.grants));
+  model.pendingAuthority = expected;
   // §6/N3-3: the image is recorded one record per step from here on.
   model.imagePartCount = image.partCount;
   model.imageCursor = 1;
