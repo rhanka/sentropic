@@ -137,6 +137,16 @@ export interface DreamingExecutionInputV1 {
  * D23/D17 deterministic execution port: the pass runs its deterministic work
  * through this typed seam and advances the cursor only to the point the port
  * reports, so a pass never claims work it did not perform.
+ *
+ * R4-M3 contract, declared here because the store relies on it: `process`
+ * MUST be idempotent for a given execution input (same pass key and tuple) —
+ * re-execution after an interruption or an incomplete report replays the
+ * same slice and must be safe to repeat; it MUST NOT perform model calls or
+ * other external effects (all durable effects of the stage commit through
+ * the store's own watermark transaction); and it reports the cumulative
+ * cursor it has processed within the pass window. The store snapshots the
+ * bound process at creation, owns the pass durably before invoking it, and
+ * releases ownership when the stage fails or stops short (resumption).
  */
 export interface DreamingDeterministicPortV1 {
   process(input: DreamingExecutionInputV1): Promise<{ readonly throughCursor: string }>;
@@ -176,6 +186,9 @@ const PASS_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
 const RESERVATION_DIGEST = 'dreaming-pass-reservation-v1';
 /** Persisted reservation entry: token, expiry, effect domain and capability. */
 const RESERVATION_HASH_RE = /^held:v1:(sha256:[0-9a-f]{64}):([0-9]{1,15}):(sha256:[0-9a-f]{64}):([01])$/;
+/** A released reservation (R4-M3): the owner gave the pass back before any
+ * model effect, naming the token it owned. */
+const RELEASED_HASH_RE = /^released:v1:(sha256:[0-9a-f]{64})$/;
 /** The reservation entry persists a 15-digit millisecond expiry: a wider one
  * could never be read back, so it is refused before the reservation exists. */
 const MAX_RESERVATION_EXPIRY_MS = 999_999_999_999_999;
@@ -259,6 +272,20 @@ const DREAMING_OUTBOX_PORT: DreamingScopeOutboxPortV1 = Object.freeze({
  * given, is refused here instead of publishing an unreachable batch. The probe
  * runs the same gate as every emission, so bind admits nothing weaker.
  */
+/**
+ * The deterministic port is snapshotted at bind (R4-M3), like the adapter at
+ * entry: replacing `process` on the caller's object after creation cannot
+ * redirect the stage that runs under a reservation.
+ */
+const bindDeterministicPort = (candidate: DreamingDeterministicPortV1 | undefined):
+  DreamingDeterministicPortV1 | undefined => {
+  if (candidate === undefined) return undefined;
+  if (typeof candidate.process !== 'function') {
+    throw new StorageInvalidCommandError('dreaming deterministic port requires a process function');
+  }
+  const { process } = candidate;
+  return Object.freeze({ process: (input: DreamingExecutionInputV1) => process.call(candidate, input) });
+};
 const assertDreamingOutboxPort = (candidate: DreamingScopeOutboxPortV1 | undefined): DreamingScopeOutboxPortV1 => {
   if (candidate === undefined) return DREAMING_OUTBOX_PORT;
   if (candidate.profile !== 'scope-outbox-v1') {
@@ -391,6 +418,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   const bound = asDreamingBoundRuntime(options.kernel.bindNew(grant));
   /** The outbox capability is admitted once, at bind, never per pass. */
   const outbox = assertDreamingOutboxPort(options?.outbox);
+  /** The deterministic port is admitted and snapshotted once, at bind. */
+  const deterministic = bindDeterministicPort(options?.deterministic);
   /** This store's reservation owner identity: two bindings never share one. */
   const ownerId = randomUUID();
   const assertScope = (candidate: DreamingScopeV1): void => {
@@ -752,6 +781,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     | { readonly kind: 'none' }
     | { readonly kind: 'held'; readonly token: string; readonly expiresAtMs: number;
       readonly domainDigest: string; readonly idempotent: boolean }
+    | { readonly kind: 'released'; readonly token: string }
     | { readonly kind: 'settled' };
   /**
    * A reservation entry carries four facts and all four are read back: the
@@ -762,6 +792,8 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   const parseReservation = (entry: { readonly resultIds: readonly string[]; readonly resultHash: string | null } | null): DreamingReservationV1 => {
     if (!entry) return { kind: 'none' };
     if (entry.resultIds.length === 1) return { kind: 'settled' };
+    const released = RELEASED_HASH_RE.exec(entry.resultHash ?? '');
+    if (entry.resultIds.length === 0 && released) return { kind: 'released', token: released[1]! };
     const match = RESERVATION_HASH_RE.exec(entry.resultHash ?? '');
     if (entry.resultIds.length !== 0 || !match) throw new StorageUnavailableError('dreaming pass reservation is inconsistent');
     return { kind: 'held', token: match[1]!, expiresAtMs: Number(match[2]),
@@ -845,6 +877,30 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       await tx.apply(unit);
       return { kind: 'owned' as const, token };
     });
+  };
+  /**
+   * R4-M3: give a pass back before any model effect. Used only when the
+   * deterministic stage fails or stops short under a held reservation:
+   * synthesis never ran, so the unknown-effect fence does not apply and the
+   * remaining slice resumes through the same tuple immediately instead of
+   * waiting out the lease. The release names the token it owned, so it can
+   * never drop another writer's ownership (a takeover or a settled receipt
+   * leaves this a no-op). Best-effort: if the release itself fails, the
+   * lease still fences the pass until expiry — fail-closed, never doubled.
+   */
+  const releasePass = async (passIdempotencyKey: string, token: string): Promise<void> => {
+    try {
+      await transactWithRetry(async (tx) => {
+        const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
+        if (state.kind !== 'held' || state.token !== token) throw new DreamingObservationSignal(undefined);
+        const unit = emptyUnit({ indexWrites: [{ key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
+          resultIds: [], resultHash: `released:v1:${token}` }] });
+        await validateMemoryEffects(unit);
+        await tx.apply(unit);
+      });
+    } catch {
+      // Lease expiry remains the fallback fence; see the doc comment above.
+    }
   };
   /**
    * R4-M1: the publication batch is the adapter's actual synthesis output.
@@ -1005,9 +1061,10 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
    * window, is refused: a pass never advances past work it did not do (B3/N5).
    */
   const runDeterministic = async (tuple: DreamingPassTupleV1, passIdempotencyKey: string): Promise<string> => {
-    const port = options.deterministic;
-    if (port === undefined) throw new StorageUnavailableError('dreaming pass requires a deterministic execution port');
-    const { throughCursor } = await port.process(Object.freeze({ passIdempotencyKey, tuple }));
+    if (deterministic === undefined) {
+      throw new StorageUnavailableError('dreaming pass requires a deterministic execution port');
+    }
+    const { throughCursor } = await deterministic.process(Object.freeze({ passIdempotencyKey, tuple }));
     if (!isCanonicalU64(throughCursor)) {
       throw new StorageInvalidCommandError('dreaming deterministic port reported a non-canonical u64 cursor');
     }
@@ -1032,12 +1089,38 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     // model-only execution without it never settles — and it runs before any
     // model call. Without a port there is no execution path at all, so the
     // pass is refused instead of reporting work it never performed.
-    if (options.deterministic === undefined) {
+    if (deterministic === undefined) {
       throw new StorageUnavailableError('dreaming pass requires a deterministic execution port');
     }
-    const throughCursor = await runDeterministic(tuple, passIdempotencyKey);
-    const row = await transactWithRetry((tx) => watermarkWriteIn(tx, tuple.triggerKind,
-      { deterministicThroughCursor: throughCursor }, synthesises));
+    // R4-M3 ordering: durable ownership is established BEFORE the
+    // deterministic stage on a synthesising pass. A concurrent binding is
+    // then refused (or replays a settled receipt) before performing any
+    // deterministic work of its own, and no caller can commit a watermark
+    // for a pass it does not own. A deterministic-only pass holds no
+    // reservation: its port is idempotent by contract and the watermark
+    // transaction is monotonic, so concurrent identical stages converge.
+    let token: string | undefined;
+    if (synthesises) {
+      if (adapter === undefined) {
+        throw new StorageUnavailableError('dreaming synthesising pass requires a synthesis adapter');
+      }
+      const reservation = await reservePass(passIdempotencyKey, admitted, adapter);
+      if (reservation.kind === 'replay') return settledOutcome(reservation.receipt, false);
+      token = reservation.token;
+    }
+    let throughCursor: string;
+    let row: DreamingWatermarkRowV1;
+    try {
+      throughCursor = await runDeterministic(tuple, passIdempotencyKey);
+      row = await transactWithRetry((tx) => watermarkWriteIn(tx, tuple.triggerKind,
+        { deterministicThroughCursor: throughCursor }, synthesises));
+    } catch (error) {
+      // Interrupted deterministic work: synthesis never ran, so ownership is
+      // released for immediate resumption instead of stranding the pass
+      // behind its lease (the port contract makes re-execution safe).
+      if (token !== undefined) await releasePass(passIdempotencyKey, token);
+      throw error;
+    }
     // R4-M2 stage completion: the deterministic stage is complete only when
     // it reports the tuple's through cursor (canonical u64, so string
     // equality is exact). Partial progress is committed above — the
@@ -1049,16 +1132,17 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     // later execution of the same tuple resumes the remaining slice.
     const complete = throughCursor === tuple.throughJournalCursor;
     if (!complete || !synthesises) {
+      if (token !== undefined) await releasePass(passIdempotencyKey, token);
       return deterministicOutcome(tuple.triggerKind, passIdempotencyKey, row, complete, !synthesises);
     }
-    if (adapter === undefined) throw new StorageUnavailableError('dreaming synthesising pass requires a synthesis adapter');
-    const reservation = await reservePass(passIdempotencyKey, admitted, adapter);
-    if (reservation.kind === 'replay') return settledOutcome(reservation.receipt, false);
+    if (adapter === undefined || token === undefined) {
+      throw new StorageUnavailableError('dreaming synthesising pass requires a synthesis adapter');
+    }
     const synthesis = await adapter.synthesise(Object.freeze({ passIdempotencyKey, tuple }));
     // R4-M1: the actual batch bytes are verified against their digest and
     // published atomically with the receipt in settlePass.
     const batch = synthesisBatch(tuple, synthesis);
-    const settled = await settlePass(tuple, passIdempotencyKey, reservation.token, batch);
+    const settled = await settlePass(tuple, passIdempotencyKey, token, batch);
     return settled.kind === 'raced' ? settledOutcome(settled.receipt, false) : settledOutcome(settled.receipt, true);
   };
   // Overlapping wakeups in this process (drumbeatTick + SessionStart) queue
