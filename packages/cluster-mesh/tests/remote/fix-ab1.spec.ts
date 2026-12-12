@@ -305,3 +305,48 @@ describe('review F6/F7 — monotonic syncGeneration and atomic begin', () => {
     expect(link.snapshot().sequences).toEqual(before.sequences);
   });
 });
+
+describe('review F10 — envelope admission precedes observation, domain validation follows', () => {
+  it('observes a domain-invalid record with a trustworthy envelope before refusing it', () => {
+    const link = openNode();
+    activateTrunkLink(link);
+    const s = link.snapshot().sequences['app-to-node'];
+    // cat.delta without nodeId: envelope { v, t, ch, s } is trustworthy,
+    // the domain payload is not (§3.2 observation semantics).
+    expect(link.dispatchInbound(link.transport(), {
+      v: 1, t: 'cat.delta', ch: 1, s, catSeq: 1, upserts: [], removes: [],
+    })).toMatchObject({
+      ok: false, code: 'trunk_schema_missing_field', observed: true, terminated: true, preAdmission: false,
+    });
+    expect(link.snapshot().sequences['app-to-node']).toBe(s + 1);
+  });
+
+  it('observes a bad-field maintenance record before terminating on it', () => {
+    const link = openNode();
+    expect(link.dispatchInbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 0, probeId: 'bad' }))
+      .toMatchObject({
+        ok: false, code: 'trunk_schema_bad_field', observed: true, terminated: true, preAdmission: false,
+      });
+    expect(link.snapshot().sequences['app-to-node']).toBe(1);
+  });
+
+  it('never observes wire data without a trustworthy envelope', () => {
+    const badVersion = openNode();
+    expect(badVersion.dispatchInbound(badVersion.transport(), { v: 2, t: 'ping', ch: 0, s: 0 }))
+      .toMatchObject({
+        ok: false, code: 'trunk_schema_bad_version', observed: false, terminated: true, preAdmission: true,
+      });
+    expect(badVersion.snapshot().sequences['app-to-node']).toBe(0);
+
+    const unknown = openNode();
+    expect(unknown.dispatchInbound(unknown.transport(), { v: 1, t: 'bogus', ch: 0, s: 0 }))
+      .toMatchObject({
+        ok: false, code: 'trunk_schema_unknown_type', observed: false, terminated: true, preAdmission: true,
+      });
+
+    const missingS = openNode();
+    expect(missingS.dispatchInbound(missingS.transport(), { v: 1, t: 'ping', ch: 0 }))
+      .toMatchObject({ ok: false, observed: false, terminated: true, preAdmission: true });
+    expect(missingS.snapshot().sequences['app-to-node']).toBe(0);
+  });
+});
