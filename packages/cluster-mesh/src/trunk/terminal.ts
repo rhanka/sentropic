@@ -647,7 +647,7 @@ export interface TrunkTerminalChannel {
   readonly nodeId: string;
   readonly ch: number;
   readonly mode: 'open' | 'resume';
-  readonly afterSeq: number;
+  readonly afterSeq: number | null;
   readonly receivedSegBytes: number;
   readonly state: 'PENDING' | 'OPEN';
   /** §7.5: the connection generation that owns this binding. */
@@ -663,7 +663,7 @@ export interface TrunkTerminalAllocation {
   readonly nodeId: string;
   readonly ch: number;
   readonly mode: 'open' | 'resume';
-  readonly afterSeq: number;
+  readonly afterSeq: number | null;
   readonly receivedSegBytes: number;
 }
 
@@ -690,6 +690,7 @@ export interface TrunkTerminalTable {
     readonly hostGeneration: number;
     readonly incarnation: number;
   }): TrunkTerminalConfirmation;
+  updateRecovery(ch: number, afterSeq: number | null, receivedSegBytes: number): TrunkTerminalChannel;
   binding(ch: number): TrunkTerminalChannel | null;
   bindingForSid(sid: string): TrunkTerminalChannel | null;
   bindings(): readonly TrunkTerminalChannel[];
@@ -752,6 +753,13 @@ export function createTrunkTerminalTable(generation: number): TrunkTerminalTable
       };
       channels.set(input.ch, binding);
       return { ok: true, binding: copy(binding) };
+    },
+    updateRecovery(ch, afterSeq, receivedSegBytes) {
+      const existing = channels.get(ch);
+      if (existing === undefined) throw new RangeError('terminal recovery requires an allocated channel');
+      const binding = { ...existing, afterSeq, receivedSegBytes };
+      channels.set(ch, binding);
+      return copy(binding);
     },
     binding(ch) {
       const existing = channels.get(ch);
