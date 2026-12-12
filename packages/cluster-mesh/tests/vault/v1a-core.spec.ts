@@ -215,6 +215,19 @@ describe('V1a padding boundaries', () => {
     expect(restored).toEqual({ ok: true, payload });
   });
 
+  it('refuses a non-canonical larger bucket for a smaller payload', () => {
+    // Review s1 MAJOR: a 10-byte payload classifies to the 1 KiB bucket, so
+    // the same frame inflated into any larger bucket must be refused instead
+    // of being accepted as a padded value.
+    const canonical = padVaultPlaintext(new Uint8Array(10).fill(0x64));
+    if (!canonical.ok) throw new Error('padding setup failed');
+    for (const inflatedBytes of [4096, 16384, 32768]) {
+      const inflated = new Uint8Array(inflatedBytes);
+      inflated.set(canonical.padded);
+      expect(unpadVaultPlaintext(inflated)).toMatchObject({ ok: false, code: 'PADDING_INVALID' });
+    }
+  });
+
   it('refuses tampered, truncated or malformed padded input', () => {
     const padded = padVaultPlaintext(new Uint8Array(10).fill(0x62));
     if (!padded.ok) throw new Error('padding setup failed');
