@@ -428,6 +428,15 @@ export const assertTraceInvariants = (model: TraceModel): void => {
       expect(() => { head.s = -1; }).toThrow(TypeError);
       expect(model.link.admittedOutbound()).toEqual(model.queue);
     }
+    if (admitted.length > 1) {
+      // §3.3/I9: settlement removes exactly the queue head by identity. A
+      // later record is never settleable, and the refusal settles nothing,
+      // advances nothing and rewrites no admission.
+      const behind = admitted[1] as Record<string, unknown>;
+      expect(model.link.settleOutbound(model.link.transport(), behind, true)).toBe(false);
+      expect(model.link.admittedOutbound()).toEqual(model.queue);
+      expect(model.link.snapshot().sequences[model.direction]).toBe(model.emitted);
+    }
   } else {
     expect(admitted).toHaveLength(0);
   }
