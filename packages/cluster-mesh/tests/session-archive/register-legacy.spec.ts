@@ -17,6 +17,7 @@ import { anchoredName, captureLedgerBinding, holdLedgerHandles, releaseLedgerHan
 import * as ledgerFiles from '../../src/session-archive/ledger-files.js';
 import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { absentLocalEvidence, assertConfinedLocalPath, confinementContext, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
+import * as localHash from '../../src/session-archive/local-hash.js';
 import { assertValidLegacyAdoptionManifest, parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
@@ -1371,6 +1372,40 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
     } finally {
       for (const fd of sentinels) { try { closeSync(fd); } catch { /* already closed */ } }
     }
+  });
+
+  it('derives the initial ledger binding from descriptors held before asynchronous preparation (R4-4)', async () => {
+    const stateDir = await freshStateDir();
+    openSessionArchiveLedger(stateDir).close();
+    const order: string[] = [];
+    const heldHandles: LedgerHandles[] = [];
+    const hold = ledgerFiles.holdLedgerHandles;
+    const holdSpy = vi.spyOn(ledgerFiles, 'holdLedgerHandles').mockImplementation((dir, create) => {
+      order.push('hold');
+      const handles = hold(dir, create);
+      if (handles !== null) heldHandles.push(handles);
+      return handles;
+    });
+    const confinement = localHash.confinementContext;
+    const confinementSpy = vi.spyOn(localHash, 'confinementContext').mockImplementation((...args: Parameters<typeof confinement>) => {
+      order.push('confinement');
+      return confinement(...args);
+    });
+    let prepared: { batch: ArchiveBatch };
+    try {
+      prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    } finally {
+      holdSpy.mockRestore();
+      confinementSpy.mockRestore();
+    }
+    // The descriptors are held before the first asynchronous step, so the
+    // inodes they name cannot be freed and reused during preparation: the
+    // binding is derived from them, never re-read from the pathname.
+    expect(order.indexOf('hold')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('hold')).toBeLessThan(order.indexOf('confinement'));
+    const { ledger } = assertArchivePreparation(prepared.batch);
+    expect(ledger.directoryId).toBe(heldHandles[0]!.directory.identity);
+    expect(ledger.ledgerId).toBe(heldHandles[0]!.database!.identity);
   });
 });
 
