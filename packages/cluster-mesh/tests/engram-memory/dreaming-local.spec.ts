@@ -361,7 +361,14 @@ describe('dreaming local store on SqliteKernel', () => {
     const boost = (createdAt: string): Record<string, unknown> => boostRow('b1', { created_at: createdAt });
     expect(() => assertDreamingRecordValue('dreaming-recall-boost', 'b1', boost('2026-01-01T00:00:00.000Z')))
       .not.toThrow();
-    for (const impossible of ['2026-02-30T00:00:00.000Z', '2026-13-01T00:00:00.000Z', '2026-01-01T25:00:00.000Z']) {
+    // R4-m1: four-digit years below 100 are real years, not 19xx: Date.UTC
+    // would map 0099 to 1999, so the round trip must set the full year.
+    expect(() => assertDreamingRecordValue('dreaming-recall-boost', 'b1', boost('0099-01-01T00:00:00.000Z')))
+      .not.toThrow();
+    expect(() => assertDreamingRecordValue('dreaming-recall-boost', 'b1', boost('0000-02-29T00:00:00.000Z')))
+      .not.toThrow();
+    for (const impossible of ['2026-02-30T00:00:00.000Z', '2026-13-01T00:00:00.000Z', '2026-01-01T25:00:00.000Z',
+      '0099-02-29T00:00:00.000Z']) {
       expect(() => assertDreamingRecordValue('dreaming-recall-boost', 'b1', boost(impossible)))
         .toThrow(/created_at/);
     }

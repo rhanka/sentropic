@@ -44,7 +44,9 @@ const u64 = (kind: string, value: Record<string, unknown>, field: string): strin
 
 /**
  * A real calendar instant, not only a regex match: the components must round
- * trip through UTC, so 2026-02-30 and 25:00 are refused.
+ * trip through UTC, so 2026-02-30 and 25:00 are refused. The full year is
+ * set explicitly (R4-m1): Date.UTC maps years 0-99 to 1900-1999, which
+ * wrongly rejected valid four-digit years such as 0099.
  */
 const isRealInstant = (candidate: string): boolean => {
   const match = INSTANT_PARTS_RE.exec(candidate);
@@ -56,8 +58,11 @@ const isRealInstant = (candidate: string): boolean => {
   const minute = Number(match[5]);
   const second = Number(match[6]);
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false;
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, 0);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    && date.getUTCHours() === hour && date.getUTCMinutes() === minute && date.getUTCSeconds() === second;
 };
 
 const instant = (kind: string, value: Record<string, unknown>, field: string): string => {
