@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { assertBatchInvariants, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { assertRetainedKey, decryptBlob, encryptBlob, loadOrCreateKey, type LedgerKey } from './ledger-crypto.js';
-import { anchoredName, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, assertConnectionDescriptor, bindConnectionDescriptor, captureLedgerBinding, connectionDescriptors, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
+import { anchoredName, acquireLedgerLock, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, assertConnectionDescriptor, bindConnectionDescriptor, captureLedgerBinding, connectionDescriptors, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, releaseLedgerLock, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type HeldLock, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
 import type { ArchiveRow } from './ledger-types.js';
 import { assertValidLegacyAdoptionManifest } from './manifest.js';
 import { assertArchivePreparation } from './register.js';
@@ -45,6 +45,8 @@ export interface SessionArchiveLedgerOptions {
   readonly expectedBinding?: LedgerBinding;
   /** Objects the caller verified and retained; the caller releases them (R4-4). */
   readonly handles?: LedgerHandles;
+  /** Hold the exclusive ledger lock from open to close (registration, N10-1). */
+  readonly lockOnOpen?: boolean;
 }
 
 export interface SessionArchiveLedger {
@@ -163,6 +165,8 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   let key!: LedgerKey;
   let connected!: LedgerBinding;
   let db!: DatabaseSync;
+  let lock: HeldLock | undefined;
+  const releaseLock = (): void => { releaseLedgerLock(lock); lock = undefined; };
   try {
     const retained = bindingOf(handles);
     if (options.expectedBinding !== undefined) {
@@ -189,6 +193,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       throw new SessionArchiveLedgerError(`session archive ledger is missing at ${stateDir}`);
     }
     if (create) fchmodSync(directory.handle, 0o700);
+    if (create && options.lockOnOpen === true) lock = acquireLedgerLock(directory, stateDir);
     // The key is acquired through the same held directory as the database
     // (R7-1): a substituted pathname can never supply a key that belongs to
     // another ledger.
@@ -200,6 +205,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     descriptorsBefore = connectionDescriptors();
     db = new DatabaseSync(descriptorName(database), { readOnly: !create });
   } catch (error) {
+    releaseLock();
     if (owns) releaseLedgerHandles(handles);
     throw error;
   }
@@ -224,6 +230,9 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       db.close();
       sqliteClosed = true;
     } finally {
+      // The lock is released through the still-open held directory, before
+      // the descriptors it names are relinquished (N10-1).
+      releaseLock();
       if (owns) releaseLedgerHandles(handles);
     }
   };
@@ -270,7 +279,16 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     // it at open would only write a header into a file nobody wrote yet;
     // the first write transaction confirms it there instead.
     if (create && schemaReady) {
-      verifyWriteConnection(db, database, stateDir);
+      // The confirmation sequence itself is serialized: held for the whole
+      // registration when lockOnOpen took the lock, otherwise under a
+      // temporary lock released as soon as the marker is restored (N10-1).
+      const temporary = lock === undefined;
+      if (temporary) lock = acquireLedgerLock(directory, stateDir);
+      try {
+        verifyWriteConnection(db, database, stateDir);
+      } finally {
+        if (temporary) releaseLock();
+      }
       assertConnected();
     }
   } catch (error) {
@@ -278,6 +296,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     // handles, releases them too: a caller never inherits a leak (R4-4). A
     // failing database close must not skip the release or mask the refusal.
     try { db.close(); } catch { /* the refusal above is the cause to report */ }
+    releaseLock();
     if (owns) releaseLedgerHandles(handles);
     throw error;
   }
@@ -296,13 +315,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   const rowsFor = (namespaceId: string, objectKey: string): ArchiveRow[] =>
     (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ?
     ORDER BY CASE a.status WHEN 'SUPERSEDED' THEN 1 ELSE 0 END, a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow);
-  return {
-    stateDir,
-    findArchives: (namespaceId, objectKey) => (schemaReady ? rowsFor(namespaceId, objectKey) : []),
-    listArchives: () => (schemaReady
-      ? (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow)
-      : []),
-    applyArchives: (batch, now) => {
+  const applyUnlocked = (batch: ArchiveBatch, now: string): void => {
       if (create === false) throw new SessionArchiveLedgerError('read-only session archive ledger cannot write');
       const issued = assertArchivePreparation(batch);
       // An absent ledger can only be fulfilled by this connection's own
@@ -410,6 +423,26 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
         restrict();
       } catch (error) {
         throw new SessionArchiveLedgerError(`archives were committed but the ledger files could not be protected: ${error instanceof Error ? error.message : String(error)}`);
+      }
+  };
+  return {
+    stateDir,
+    findArchives: (namespaceId, objectKey) => (schemaReady ? rowsFor(namespaceId, objectKey) : []),
+    listArchives: () => (schemaReady
+      ? (db.prepare(`${select} ORDER BY a.object_key, a.archive_id`).all() as Array<Record<string, unknown>>).map(toRow)
+      : []),
+    applyArchives: (batch, now) => {
+      // The whole confirmation-through-commit sequence runs under the
+      // exclusive ledger lock (N10-1): held since open for a registration,
+      // taken here for a direct write, released after the original
+      // application_id has been restored. A concurrent writer waits on
+      // SQLite's busy timeout or fails busy — never a false identity error.
+      const heldHere = lock === undefined;
+      if (heldHere) lock = acquireLedgerLock(directory, stateDir);
+      try {
+        applyUnlocked(batch, now);
+      } finally {
+        if (heldHere) releaseLock();
       }
     },
     close,

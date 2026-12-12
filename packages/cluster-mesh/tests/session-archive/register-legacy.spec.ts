@@ -969,7 +969,7 @@ describe('concurrent registration (N1)', () => {
     try {
       expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
     } finally { probe.close(); }
-    expect(ledgerProbe(stateDir).map((row) => row.object_key)).toEqual([PREFIX + KEYS[0]!, PREFIX + KEYS[1]!]);
+    expect(ledgerProbe(stateDir).map((row) => row.object_key).sort()).toEqual([PREFIX + KEYS[0]!, PREFIX + KEYS[1]!].sort());
     expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
   });
 });
