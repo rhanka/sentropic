@@ -70,12 +70,24 @@ const workspaceAccessOf = async (principalId: string, workspaceId: string): Prom
 
 /**
  * The caller's own attached workspace sessions, most recently active first, with any running turn.
+ *
+ * The activity invariant: a session's last activity is the later of its binding write (the lease
+ * anchor) and the dispatch of any of its turns, and the answer reports that same instant as
+ * `updatedAt`, so the client sorts on the activity it shows. Two sessions can share an instant, so
+ * the session id breaks the tie: the order is total and two calls never disagree.
+ *
  * The active turn is resolved in the database and only on the generation this host serves: one
  * dispatch of that generation, the newest one, and only its wire `turnId` — never the job id a
  * resume could not address, and never a turn the current generation cannot claim.
  */
-const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, active_turn.active_turn_id
+const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, active_turn.active_turn_id,
+    GREATEST(b.updated_at, COALESCE(activity.last_activity_at, b.updated_at)) AS last_activity_at
   FROM control.session_workspace_bindings b
+  LEFT JOIN LATERAL (
+    SELECT max(j.created_at) AS last_activity_at
+    FROM job_queue j
+    WHERE j.type = 'session_turn' AND j.data::jsonb->>'sessionId' = b.session_id
+  ) activity ON TRUE
   LEFT JOIN LATERAL (
     SELECT j.data::jsonb->>'turnId' AS active_turn_id
     FROM job_queue j
@@ -85,11 +97,12 @@ const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, act
     LIMIT 1
   ) active_turn ON TRUE
   WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.principal_id = $3 AND b.status = 'attached'
-  ORDER BY b.updated_at DESC
+  ORDER BY last_activity_at DESC, b.session_id
   LIMIT $4`;
 
 interface SessionListRow {
   active_turn_id: string | null;
+  last_activity_at: Date;
   session_id: string;
   updated_at: Date;
   workspace_id: string;
@@ -111,7 +124,7 @@ export const listWorkspaceSessions = async (
     activeTurnId: row.active_turn_id,
     leaseExpiresAt: new Date(row.updated_at.getTime() + SESSION_TURN_LEASE_SECONDS * 1000).toISOString(),
     sessionId: row.session_id,
-    updatedAt: row.updated_at.toISOString(),
+    updatedAt: row.last_activity_at.toISOString(),
     workspaceId: row.workspace_id,
   }));
 };
