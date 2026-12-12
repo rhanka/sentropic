@@ -136,6 +136,25 @@ describe('RM-C Lot E catalogue generation transitions', () => {
     expect(link.catalogueSlice('node-1')?.truncatedRows).toBe(1);
   });
 
+  it('fences a retained receiver surface at its generation', () => {
+    const link = appLink();
+    const surface = link.attachCatalogue({ nodeId: 'node-1' });
+    for (const record of snapshotOn(link, 'node-1', 'snap-1', rows(3), 1)) {
+      expect(dispatch(link, record).ok).toBe(true);
+    }
+    expect(surface.slice('node-1')).toMatchObject({ snapId: 'snap-1', fresh: true });
+    expect(surface.sliceFor(SCOPE, 'node-1')).toMatchObject({ snapId: 'snap-1', fresh: true });
+
+    link.beginGeneration(2, link.lifecycleToken());
+    // §4.3/I17: the retained surface belongs to the retired generation and
+    // observes nothing of its replacement …
+    expect(surface.slice('node-1')).toBeNull();
+    expect(surface.sliceFor(SCOPE, 'node-1')).toBeNull();
+    // … while cross-generation historical reads stay on the owner API.
+    expect(link.catalogueSlice('node-1')).toMatchObject({ snapId: 'snap-1', fresh: false });
+    expect(link.catalogueSliceFor(SCOPE, 'node-1')).toMatchObject({ snapId: 'snap-1', fresh: false });
+  });
+
   it('refuses a catalogue counter carried over from the previous generation', () => {
     const link = appLink();
     for (const record of snapshotOn(link, 'node-1', 'snap-1', rows(1), 1)) {

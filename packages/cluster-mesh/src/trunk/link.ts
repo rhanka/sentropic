@@ -2000,6 +2000,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // The surface stages through the current transport: after a generation
       // transition its submissions are stale and mutate nothing (F11).
       const transport = transportToken;
+      // §4.3/I17: observations through this surface are fenced by the
+      // generation that attached it; historical reads stay on the owner API.
+      const attachedGeneration = generation;
       return {
         stage(record) {
           if (!isCatalogueRecord(record.t)) {
@@ -2014,8 +2017,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
             preAdmission: result.preAdmission,
           };
         },
-        slice: (nodeId: string) => catalogue.slice(nodeId),
-        sliceFor: (scope: TrunkAttachmentScope, nodeId: string) => catalogue.sliceFor(scope, nodeId),
+        slice: (nodeId: string) => (attachedGeneration === generation ? catalogue.slice(nodeId) : null),
+        sliceFor: (scope: TrunkAttachmentScope, nodeId: string) =>
+          (attachedGeneration === generation ? catalogue.sliceFor(scope, nodeId) : null),
         retire() {
           throw new TypeError('catalogue retirement belongs to the trunk link (§4.3)');
         },
