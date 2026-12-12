@@ -35,17 +35,23 @@ export type Utf8Encoder = {
 
 const BASE64_GROUP = /^[A-Za-z0-9+/]{4}$/;
 const BASE64_TAIL = /^[A-Za-z0-9+/]{2}={2}$|^[A-Za-z0-9+/]{3}=$/;
+/**
+ * An unpadded final quantum. Padding stays optional, as it always was for the
+ * content contract (`Buffer.from(value, 'base64')` accepted both forms), but
+ * the characters are validated whether or not the padding is there.
+ */
+const BASE64_UNPADDED_TAIL = /^[A-Za-z0-9+/]{2,3}$/;
 const SURROGATE_HIGH = /^[\ud800-\udbff]$/;
-const SURROGATE_LOW = /^[\udc00-\udfff]$/;
 
 const invalid = (detail: string): never => {
   throw new Error(`content is not valid base64: ${detail}`);
 };
 
 /**
- * Incremental base64 (standard alphabet, padding required on a partial
- * quantum). Output is bounded by the input chunk: one full group decodes to
- * exactly three bytes.
+ * Incremental base64 (standard alphabet). Padding is optional on a partial
+ * final quantum, matching the content contract this decoder replaced, and the
+ * characters of that quantum are validated either way. Output is bounded by
+ * the input chunk: one full group decodes to exactly three bytes.
  */
 export function createBase64Decoder(): Base64Decoder {
   let pending = '';
@@ -89,10 +95,15 @@ export function createBase64Decoder(): Base64Decoder {
       }
       const head = body.length === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.from(body, 'base64'));
       if (tail.length === 0) return head;
+      // The tail is a quantum like any other: every character of it is
+      // validated, padded or not. `Buffer.from` would silently stop at the
+      // first stray character, which is how an unpadded bad tail used to pass.
       if (tail.includes('=')) {
         if (!BASE64_TAIL.test(tail)) invalid('malformed trailing padding');
       } else if (tail.length === 1) {
         invalid('truncated final quantum');
+      } else if (!BASE64_UNPADDED_TAIL.test(tail)) {
+        invalid('unexpected characters in the final quantum');
       }
       const rest = new Uint8Array(Buffer.from(tail.padEnd(Math.ceil(tail.length / 4) * 4, '='), 'base64'));
       const out = new Uint8Array(head.byteLength + rest.byteLength);
@@ -105,8 +116,11 @@ export function createBase64Decoder(): Base64Decoder {
 
 /**
  * Incremental UTF-8 encoder over JS string chunks. A high surrogate at the end
- * of a chunk is held until its low half arrives; anything else is encoded
- * immediately, so the encoder never holds more than one code unit.
+ * of a chunk is held until its low half arrives; everything else is encoded
+ * immediately, so the encoder never holds more than one code unit. Pairing is
+ * checked across the whole chunk, carried state included: `TextEncoder` would
+ * otherwise replace an internal unpaired surrogate with U+FFFD and publish
+ * bytes the caller never wrote.
  */
 export function createUtf8Encoder(): Utf8Encoder {
   const encoder = new TextEncoder();
@@ -119,14 +133,15 @@ export function createUtf8Encoder(): Utf8Encoder {
       const text = held + chunk;
       if (text.length === 0) { held = ''; return new Uint8Array(0); }
       const last = text.slice(-1);
+      // A trailing high surrogate has no pair yet: hold it, but check the rest.
       if (SURROGATE_HIGH.test(last)) {
         held = last;
-        return encoder.encode(text.slice(0, -1));
-      }
-      if (SURROGATE_LOW.test(text[0] ?? '') && held === '') {
-        throw new Error('content is not valid UTF-8: unpaired low surrogate');
+        const rest = text.slice(0, -1);
+        assertPaired(rest);
+        return encoder.encode(rest);
       }
       held = '';
+      assertPaired(text);
       return encoder.encode(text);
     },
     end(): Uint8Array {
@@ -139,4 +154,25 @@ export function createUtf8Encoder(): Utf8Encoder {
       return new Uint8Array(0);
     },
   };
+}
+
+/**
+ * Rejects a lone surrogate anywhere in `text`: a high surrogate not followed by
+ * a low one, or a low surrogate not preceded by a high one.
+ */
+function assertPaired(text: string): void {
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        throw new Error('content is not valid UTF-8: unpaired high surrogate');
+      }
+      index += 1;
+      continue;
+    }
+    if (unit >= 0xdc00 && unit <= 0xdfff) {
+      throw new Error('content is not valid UTF-8: unpaired low surrogate');
+    }
+  }
 }

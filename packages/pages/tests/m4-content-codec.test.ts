@@ -93,6 +93,41 @@ test('refuses to finish with an unpaired surrogate', () => {
   assert.throws(() => encoder.end(), /surrogate/i);
 });
 
+test('validates every character of the final quantum, padded or not', () => {
+  // The tail is not exempt from the alphabet: a stray character there is
+  // invalid base64 whether or not padding follows it.
+  for (const tail of ['AA*A', 'AAA*', '*AAA', 'A*==', 'AA*=', 'AA==A*']) {
+    const decoder = createBase64Decoder();
+    assert.throws(() => { decoder.write(tail); decoder.end(); }, /base64/i, `accepted invalid tail ${tail}`);
+  }
+  // And the last quantum is still decoded, not dropped.
+  const decoder = createBase64Decoder();
+  assert.deepEqual(decoder.write('QUJD'), new TextEncoder().encode('ABC'));
+  assert.deepEqual(decoder.end(), new Uint8Array(0));
+});
+
+test('rejects an unpaired surrogate anywhere in a chunk', () => {
+  // A high surrogate at the very end of a chunk is not an error: it may be
+  // paired by the next chunk, so it is carried (covered below and by `end()`).
+  const lone = [
+    ['a\ud83db', 'high surrogate followed by a normal code unit'],
+    ['\udc00', 'leading low surrogate'],
+    ['a\udc00b', 'low surrogate inside a chunk'],
+    ['\ud83d\ud83d\ude00', 'high surrogate before a valid pair'],
+  ] as const;
+  for (const [text, label] of lone) {
+    const encoder = createUtf8Encoder();
+    assert.throws(() => encoder.write(text), /surrogate/i, `accepted ${label}`);
+  }
+  // Carried state is validated with the chunk that completes it.
+  const carried = createUtf8Encoder();
+  carried.write('a\ud83d');
+  assert.throws(() => carried.write('x'), /surrogate/i, 'carried high surrogate was not validated');
+  // A properly paired surrogate anywhere is still accepted.
+  const paired = createUtf8Encoder();
+  assert.deepEqual(paired.write('a\ud83d\ude00b'), new TextEncoder().encode('a😀b'));
+});
+
 test('never accumulates the decoded payload in the decoder', () => {
   // 3 MiB of base64 written in 64 KiB slices: the decoder's own state stays at
   // one quantum while the caller receives bounded output per write.
