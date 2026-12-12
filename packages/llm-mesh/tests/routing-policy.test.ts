@@ -98,6 +98,69 @@ describe('route policy', () => {
     }).fallbackMode).toBe('retest-preferred');
   });
 
+  it('keeps account failover opt-in and absent from the default policy (T01)', () => {
+    expect(DEFAULT_ROUTE_POLICY.accountFailover).toBeUndefined();
+    expect(() => validateRoutePolicy(DEFAULT_ROUTE_POLICY)).not.toThrow();
+  });
+
+  it('accepts a priority failover policy with rotation and no stickiness', () => {
+    expect(() => validateRoutePolicy({
+      ...DEFAULT_ROUTE_POLICY,
+      accountFailover: 'priority',
+      rotateEquivalentAccounts: true,
+      stickyAccount: false,
+    })).not.toThrow();
+  });
+
+  it('rejects priority failover combined with sticky affinity (T09)', () => {
+    expect(() => validateRoutePolicy({
+      ...DEFAULT_ROUTE_POLICY,
+      accountFailover: 'priority',
+      rotateEquivalentAccounts: true,
+      stickyAccount: true,
+    })).toThrow(/stickyAccount/);
+  });
+
+  it('rejects priority failover without account rotation or with equivalents', () => {
+    expect(() => validateRoutePolicy({
+      ...DEFAULT_ROUTE_POLICY,
+      accountFailover: 'priority',
+      rotateEquivalentAccounts: false,
+      stickyAccount: false,
+    })).toThrow(/rotateEquivalentAccounts/);
+    expect(() => validateRoutePolicy({
+      ...DEFAULT_ROUTE_POLICY,
+      accountFailover: 'priority',
+      rotateEquivalentAccounts: true,
+      stickyAccount: false,
+      allowEquivalentModels: true,
+    })).toThrow(/allowEquivalentModels/);
+  });
+
+  it('rejects an unknown accountFailover value (T06 policy surface)', () => {
+    expect(() => validateRoutePolicy({
+      ...DEFAULT_ROUTE_POLICY,
+      accountFailover: 'round-robin' as never,
+    })).toThrow(/accountFailover/);
+  });
+
+  it('carries accountFailover through a matching rule fallback', () => {
+    const policy = resolveRoutePolicy({
+      ...DEFAULT_ROUTE_POLICY,
+      rules: [{
+        match: { requestedModel: 'muse-spark-1.3' },
+        fallback: {
+          accountFailover: 'priority',
+          rotateEquivalentAccounts: true,
+          stickyAccount: false,
+        },
+      }],
+    }, { requestedModel: 'muse-spark-1.3' });
+    expect(policy.accountFailover).toBe('priority');
+    expect(policy.rotateEquivalentAccounts).toBe(true);
+    expect(policy.stickyAccount).toBe(false);
+  });
+
   it('matches capability requirements reconstructed from JSON structurally', () => {
     const policy = {
       ...DEFAULT_ROUTE_POLICY,
