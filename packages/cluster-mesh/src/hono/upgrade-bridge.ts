@@ -1,17 +1,17 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type {
-  ClusterMeshNamespace,
   ClusterMeshNamespaceUpgrade,
   VerifiedInvocationContextPort,
 } from '@sentropic/contracts';
 import type { InvocationReceiptPort } from '@sentropic/events';
 import type { ClusterMeshHonoNamespaceModule, ClusterMeshUpgradeSocket } from './plugin.js';
+import { resolveNamespaceMount, type ClusterMeshMountMap } from './mounts.js';
 import { createNamespaceRegistry } from '../runtime/namespace-registry.js';
 
 export interface ClusterMeshUpgradeBridgeOptions {
   readonly namespaces: readonly ClusterMeshHonoNamespaceModule[];
-  readonly mounts?: Partial<Record<ClusterMeshNamespace, string>>;
+  readonly mounts?: ClusterMeshMountMap;
   /** The same account ports the HTTP routers receive: one instance, one context. */
   readonly context: VerifiedInvocationContextPort;
   readonly receipts: InvocationReceiptPort;
@@ -43,12 +43,8 @@ function refuse(socket: Duplex, status: keyof typeof statusLines): void {
   socket.end(`HTTP/1.1 ${statusLines[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
-// The plugin mount maps a namespace to its public prefix. Upgrade paths are
-// declared namespace-relative, so the same mount map resolves their public path.
-function publicPrefix(mount: string | undefined): string {
-  if (mount === undefined || mount === '/') return '';
-  return mount.endsWith('/') ? mount.slice(0, -1) : mount;
-}
+// Upgrade paths are declared namespace-relative, so the same mount resolution
+// the HTTP plugin applies to the router resolves their public path (B1).
 
 /**
  * Routes Node `upgrade` events to the enabled namespaces that declare an
@@ -63,7 +59,7 @@ export function createClusterMeshUpgradeBridge(options: ClusterMeshUpgradeBridge
   for (const module of registry.enabled()) {
     const upgrade = module.createUpgrade?.({ context: options.context, receipts: options.receipts });
     if (!upgrade) continue;
-    const prefix = publicPrefix(options.mounts?.[module.namespace]);
+    const prefix = resolveNamespaceMount(options.mounts, module.namespace);
     for (const declared of upgrade.paths) {
       const publicPath = `${prefix}${declared}`;
       if (routes.has(publicPath)) throw new Error(`Duplicate Cluster Mesh upgrade path: ${publicPath}`);
