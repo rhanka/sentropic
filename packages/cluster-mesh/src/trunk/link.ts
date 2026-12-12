@@ -21,6 +21,7 @@ import {
   type TrunkCatalogueTruncationAudit,
 } from './catalogue.js';
 import type { TrunkVerifyAuthResult } from './handshake.js';
+import { verifyTrunkInstanceBind } from './handshake.js';
 import {
   createTrunkLinkSequencer,
   type TrunkSequenceSnapshot,
@@ -103,6 +104,12 @@ export interface TrunkLinkOwnerOptions {
   readonly verifyAuth?: (record: Readonly<Record<string, unknown>>) => TrunkVerifyAuthResult;
   /** Synchronous read of durable authority, serialized with attachment updates. */
   readonly currentAuthorityRevision?: () => number;
+  /**
+   * §7.2 Clause 4: the enrolled Ed25519 key of an instance of this
+   * attachment, or null when the instance is unknown. The asserted key of an
+   * `instance.bind` never authorizes itself.
+   */
+  readonly instanceKeyOf?: (instanceId: string) => Uint8Array | null;
 }
 
 /** An immutable view of the whole aggregate (I2: no partially reset state is observable). */
@@ -303,6 +310,9 @@ export interface TrunkLinkCreditLedger {
   readonly sendLimitBytes: number;
 }
 
+/** §7.2: the binding outcome of an instance on this connection. */
+export type TrunkInstanceStatus = 'live' | 'refused' | 'revoked';
+
 export interface TrunkLinkOwner {
   /** Pass this view and a dedicated capability to operational surfaces. */
   operations(): TrunkLinkOperations;
@@ -377,6 +387,10 @@ export interface TrunkLinkOwner {
   catalogueSlice(nodeId: string): TrunkCatalogueSlice | null;
   /** §7.2: a slice is only ever readable inside the authenticated attachment. */
   catalogueSliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null;
+  /** §7.2: the subscription state of this connection, never a durable one. */
+  watching(): boolean;
+  /** §7.2: the last binding outcome of an instance on this connection, or null. */
+  instanceStatus(instanceId: string): TrunkInstanceStatus | null;
   /**
    * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
    * exact generation and synchronization-attempt tokens may expire the
@@ -498,6 +512,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   const verifyAuth = options.verifyAuth;
   const currentAuthorityRevision = options.currentAuthorityRevision;
   const deadlineMs = options.deadlineMs ?? TRUNK_ACTIVATION_DEADLINE_MS;
+  const instanceKeyOf = options.instanceKeyOf;
   const authorized = new Set(nodes);
 
   let generation = 1;
@@ -547,6 +562,11 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   } = { attachment };
   const catalogue = createTrunkCatalogueReducer(catalogueConfiguration);
   let catalogueAttached = false;
+  // §7.2: watch and instance binding are connection-local families of this
+  // generation — a reconnect clears both (§2.2/I5).
+  let watching = false;
+  let instanceNonce: string | null = null;
+  const instanceStatus = new Map<string, TrunkInstanceStatus>();
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -1015,6 +1035,43 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
   };
 
+  // §7.2 Clause 4: a bind is answered from the enrolled key alone. The
+  // asserted key never authorizes itself, the signed tuple is the link tuple
+  // authenticated at handshake (a bind that cannot name exactly one authorized
+  // node is unverifiable), and the challenge nonce is single-use per link:
+  // it is rotated on every outcome, accepted or refused.
+  const instanceBindOutcome = (
+    fields: Record<string, unknown>,
+  ): { readonly status: 'live' | 'refused'; readonly reason: string; readonly nonce: string } => {
+    const challengeNonce = instanceNonce;
+    // §7.2: rotated in every instance.bound, so a replayed bind nonce can
+    // never be current again.
+    const nonce = randomBytes(16).toString('base64url');
+    instanceNonce = nonce;
+    const instanceId = fields.instanceId as string;
+    const enrolled = nodes.length === 1 ? (instanceKeyOf?.(instanceId) ?? null) : null;
+    if (enrolled === null) return { status: 'refused', reason: 'unknown-instance', nonce };
+    if (instanceStatus.get(instanceId) === 'revoked') {
+      return { status: 'refused', reason: 'instance-revoked', nonce };
+    }
+    // Only the reason vocabulary of instance.bound exists: a bind that does
+    // not prove possession of the enrolled key for the current nonce is a
+    // signature failure, whether the key or the challenge is stale.
+    if (challengeNonce === null || fields.bindNonce !== challengeNonce) {
+      return { status: 'refused', reason: 'bad-signature', nonce };
+    }
+    const proven = verifyTrunkInstanceBind(fields, {
+      meshId: attachment.meshId,
+      endpoint: typeof challenge?.endpoint === 'string' ? challenge.endpoint : '',
+      tenantId: attachment.tenantId,
+      enrolmentRef: attachment.enrolmentRef,
+      nodeId: nodes[0] as string,
+    }, enrolled);
+    return proven
+      ? { status: 'live', reason: '', nonce }
+      : { status: 'refused', reason: 'bad-signature', nonce };
+  };
+
   const dispatchInboundInner = (transport: TrunkTransport, record: unknown): TrunkInboundResult => {
     // 1. Currentness: a stale transport callback is ignored and observes nothing.
     if (terminated !== null) {
@@ -1115,6 +1172,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (proof?.ok !== true) return refusal(proof?.code ?? 'auth-bad-signature');
       if (!matchesChallenge(fields)) return refusal('auth-bad-challenge');
       bindNonce = proof.bindNonce;
+      // §7.2: the bindNonce issued in ready opens the instance-binding
+      // challenge of this connection; every instance.bound rotates it.
+      instanceNonce = proof.bindNonce;
       authenticated = true;
       return { ok: true, observed: true, emitted: [] };
     }
@@ -1205,6 +1265,41 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return refusal('sync-state-invalid');
       }
       peerAck = tupleOf(applied);
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'watch.start' || type === 'watch.stop') {
+      // §7.2: the subscription is connection-local owner state — the record is
+      // the whole exchange, so there is no reply.
+      watching = type === 'watch.start';
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'instance.bind') {
+      // §7.2: the app answers every bind with exactly one instance.bound and
+      // rotates the nonce. A refused bind is an instance outcome, not a link
+      // teardown: the connection stays usable for the next instance.
+      const outcome = instanceBindOutcome(fields);
+      const bound = admitOutbound({
+        v: 1,
+        t: 'instance.bound',
+        ch: 0,
+        instanceId: fields.instanceId as string,
+        status: outcome.status,
+        reason: outcome.reason,
+        bindNonce: outcome.nonce,
+      });
+      if (!bound.ok) return refusal('sync-state-invalid');
+      instanceStatus.set(fields.instanceId as string, outcome.status);
+      return { ok: true, observed: true, emitted: [bound.record] };
+    }
+    if (type === 'instance.bound') {
+      // §7.2: the binding outcome of this connection, recorded node-side.
+      instanceStatus.set(fields.instanceId as string, fields.status === 'live' ? 'live' : 'refused');
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'instance.revoked') {
+      // §7.2: revocation is durable on the app side; the node records it and
+      // refuses that instance's next act instead of closing the link.
+      instanceStatus.set(fields.instanceId as string, 'revoked');
       return { ok: true, observed: true, emitted: [] };
     }
     if (isCatalogueRecord(type)) {
@@ -1566,6 +1661,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // gone (its transport is stale), so a new one may attach.
       catalogue.retire();
       catalogueAttached = false;
+      watching = false;
+      instanceNonce = null;
+      instanceStatus.clear();
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
@@ -1780,6 +1878,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     },
     catalogueSlice: (nodeId) => catalogue.slice(nodeId),
     catalogueSliceFor: (scope, nodeId) => catalogue.sliceFor(scope, nodeId),
+    watching: () => watching,
+    instanceStatus: (instanceId) => instanceStatus.get(instanceId) ?? null,
     admittedOutbound: () => Object.freeze([...admitted]),
     settleOutbound(transport, record, delivered) {
       if (inCommand || !isCurrentTransport(transport) || admitted[0] !== record) return false;
