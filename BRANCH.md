@@ -62,7 +62,7 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
 - [ ] **Lot 1b — Scope-specific unlock configuration refused**
-  - [ ] RED: scope-specific unlock configuration refused with a distinct code; instance domain and scope escalation remain accepted without claiming cryptographic isolation.
+  - [x] RED: scope-specific unlock configuration refused with a distinct code; instance domain and scope escalation remain accepted without claiming cryptographic isolation.
   - [ ] GREEN: unlock-configuration validation in `src/vault/core.ts` (one cryptographic unlock domain per vault instance, erratum section 3).
   - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
