@@ -285,6 +285,15 @@ export interface TrunkLinkOwner {
   dispatchInbound(transport: TrunkTransport, record: unknown): TrunkInboundResult;
   /** §3.3: the one outbound entry; a refused candidate consumes no `s`. */
   dispatchOutbound(candidate: unknown): TrunkOutboundResult;
+  /**
+   * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
+   * exact generation and synchronization-attempt tokens may expire the
+   * link; a stale timer is a no-op. Returns true when it terminated.
+   */
+  expireIfDue(expected: {
+    readonly generation: number;
+    readonly syncGeneration: number | null;
+  }): boolean;
   terminate(code: string, options?: { readonly preAdmission?: boolean }): void;
   termination(): TrunkLinkTermination | null;
 }
@@ -380,6 +389,11 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   let syncInFlight = false;
   let peerAck: TrunkSyncTuple | null = null;
   let appliedEmitted: TrunkSyncTuple | null = null;
+  // §3.1/I8: one serialized command boundary per entry. The clock is
+  // sampled once, before any mutation, and every predicate inside the
+  // command reads that sample — the injected now() never runs mid-commit.
+  let inCommand = false;
+  let commandSampleAt: number | null = null;
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -398,10 +412,32 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // §7.2: activation is a derived predicate over the phase, never an
   // independently writable flag, and the deadline is enforced at or beyond
   // it even when no timer callback has run (I4).
-  const expired = (): boolean =>
+  const sampleNow = (): number => commandSampleAt ?? now();
+  const expiredAt = (at: number): boolean =>
     (phase === 'INITIAL_SYNC' || phase === 'REFRESHING')
     && deadlineAt !== null
-    && now() >= deadlineAt;
+    && at >= deadlineAt;
+  const expired = (): boolean => expiredAt(sampleNow());
+  const enterCommand = (): void => {
+    inCommand = true;
+    const atEntry = generation;
+    try {
+      commandSampleAt = now();
+    } catch (error) {
+      inCommand = false;
+      commandSampleAt = null;
+      throw error;
+    }
+    if (generation !== atEntry) {
+      inCommand = false;
+      commandSampleAt = null;
+      throw new RangeError('trunk link generation changed during clock sample (§3.1)');
+    }
+  };
+  const exitCommand = (): void => {
+    inCommand = false;
+    commandSampleAt = null;
+  };
   const assertActive = (): TrunkOpenVerdict =>
     (terminated === null && phase === 'ACTIVE' ? { ok: true } : CLOSED());
   // §7.2: established operational traffic is permitted while the link is
@@ -598,7 +634,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
 
   // §4.1: the only allocation entry. The owner authorizes the request, the
   // table records it, and the handle revalidates on every later use.
-  const bindTerminalEntry: TrunkLinkOwner['bindTerminal'] = (request) => {
+  const bindTerminalInner = (request: TrunkLinkTerminalBindRequest): TrunkLinkTerminalBind => {
     if (terminated !== null || !assertOpen().ok) return { ok: false, code: 'sync-state-invalid' };
     if (!request?.attachment || !sameAttachment(request.attachment)) {
       return { ok: false, code: 'terminal-cross-attachment' };
@@ -644,7 +680,17 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     return { ok: true, handle: handleFor(allocated.binding), channel: allocated.binding };
   };
 
-  const dispatchInbound: TrunkLinkOwner['dispatchInbound'] = (transport, record) => {
+  const bindTerminalEntry: TrunkLinkOwner['bindTerminal'] = (request) => {
+    if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+    enterCommand();
+    try {
+      return bindTerminalInner(request);
+    } finally {
+      exitCommand();
+    }
+  };
+
+  const dispatchInboundInner = (transport: TrunkTransport, record: unknown): TrunkInboundResult => {
     // 1. Currentness: a stale transport callback is ignored and observes nothing.
     if (terminated !== null) {
       return {
@@ -737,7 +783,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       syncInFlight = false;
       peerAck = null;
       appliedEmitted = null;
-      deadlineAt = now() + deadlineMs;
+      deadlineAt = sampleNow() + deadlineMs;
       phase = 'INITIAL_SYNC';
       return { ok: true, observed: true, emitted: [] };
     }
@@ -760,7 +806,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (!admitted.ok) return refusal('sync-state-invalid');
       if (admitted.enteringRefresh) {
         phase = 'REFRESHING';
-        if (deadlineAt === null) deadlineAt = now() + deadlineMs;
+        if (deadlineAt === null) deadlineAt = sampleNow() + deadlineMs;
       }
       return { ok: true, observed: true, emitted: [] };
     }
@@ -823,8 +869,28 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     return { ok: true, observed: true, emitted: [] };
   };
 
-  const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (candidate) => {
+  const dispatchInbound: TrunkLinkOwner['dispatchInbound'] = (transport, record) => {
+    if (inCommand) {
+      return {
+        ok: false, code: 'reentrant-command', observed: false, terminated: false, preAdmission: false,
+      };
+    }
+    enterCommand();
+    try {
+      return dispatchInboundInner(transport, record);
+    } finally {
+      exitCommand();
+    }
+  };
+
+  const admitOutbound = (candidate: unknown): TrunkOutboundResult => {
     if (terminated !== null) return { ok: false, code: 'link-terminated' };
+    // §2.2/I4: outbound expiration is enforced on every entry, from the
+    // command sample, never from a timer that may not have run.
+    if (expiredAt(sampleNow())) {
+      terminateNow('sync-state-invalid');
+      return { ok: false, code: 'sync-state-invalid' };
+    }
     const type = (candidate as Record<string, unknown> | undefined)?.t;
     if (typeof type !== 'string' || type.length === 0) {
       return { ok: false, code: 'sync-state-invalid' };
@@ -857,7 +923,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (!admitted.ok) return { ok: false, code: 'sync-state-invalid' };
       if (admitted.enteringRefresh) {
         phase = 'REFRESHING';
-        if (deadlineAt === null) deadlineAt = now() + deadlineMs;
+        if (deadlineAt === null) deadlineAt = sampleNow() + deadlineMs;
       }
     } else if (type === 'state.part' || type === 'state.end') {
       if (!syncInFlight || prospective.syncGeneration !== lastBeginGeneration) {
@@ -891,7 +957,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       syncInFlight = false;
       peerAck = null;
       appliedEmitted = null;
-      deadlineAt = now() + deadlineMs;
+      deadlineAt = sampleNow() + deadlineMs;
       phase = 'INITIAL_SYNC';
     }
     if (type === 'state.active') {
@@ -901,6 +967,16 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       appliedEmitted = null;
     }
     return { ok: true, record: Object.freeze(prospective), s };
+  };
+
+  const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (candidate) => {
+    if (inCommand) return { ok: false, code: 'reentrant-command' };
+    enterCommand();
+    try {
+      return admitOutbound(candidate);
+    } finally {
+      exitCommand();
+    }
   };
 
   return {
@@ -915,6 +991,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     snapshot,
     transport: currentTransport,
     beginGeneration(nextGeneration) {
+      if (inCommand) throw new RangeError('trunk link command in progress (§3.1)');
       if (!Number.isSafeInteger(nextGeneration) || nextGeneration <= generation) {
         throw new RangeError('trunk link generation only ever moves forward (§7.5)');
       }
@@ -1087,7 +1164,20 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     assertActive,
     dispatchInbound,
     dispatchOutbound,
+    expireIfDue(expected) {
+      if (inCommand) return false;
+      if (expected.generation !== generation || expected.syncGeneration !== syncGeneration) return false;
+      enterCommand();
+      try {
+        if (!expiredAt(commandSampleAt as number)) return false;
+        terminateNow('sync-state-invalid');
+        return true;
+      } finally {
+        exitCommand();
+      }
+    },
     terminate(code, terminateOptions) {
+      if (inCommand) throw new RangeError('trunk link command in progress (§3.1)');
       if (terminated === null) {
         terminateNow(code, terminateOptions?.preAdmission === true);
       }
