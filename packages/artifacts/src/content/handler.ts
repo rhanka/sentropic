@@ -23,7 +23,7 @@ import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from 
 import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
 import {
-  parsePinCutoverMarker, parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
+  parseCanonicalInstant, parsePinCutoverMarker, parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
   type BlobRange, type VerifiedBlobRef, type VersionedBlobReader,
 } from './versioned-ref.js';
 
@@ -289,9 +289,12 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     if (publicationMode === 'pinned') return false;
     const cutover = await resolvedCutover();
     if (cutover === undefined) return false;
-    const published = createdAt instanceof Date ? createdAt.getTime()
-      : typeof createdAt === 'string' ? Date.parse(createdAt) : Number.NaN;
-    if (!Number.isFinite(published)) return false;
+    // N11 — symmetric with the marker: only the canonical instant publication
+    // emits can place a release before the boundary. A merely parseable string
+    // (timezone offset, reduced precision, stray whitespace) is external state
+    // and fails closed.
+    const published = createdAt instanceof Date ? createdAt.getTime() : parseCanonicalInstant(createdAt);
+    if (published === undefined || !Number.isFinite(published)) return false;
     return published < cutover;
   }
 
