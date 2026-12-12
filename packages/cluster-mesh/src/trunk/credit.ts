@@ -222,13 +222,6 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
   let refusal: TrunkCreditLaneRefusal | null = null;
   let admitting = false;
   const queue: QueuedRecord[] = [];
-  const resetLane = (nextGeneration: number): void => {
-    linkGeneration = nextGeneration;
-    creditRevision = 1;
-    window = createWindow(linkGeneration);
-    refusal = null;
-    queue.length = 0;
-  };
   // §7.5 / I8: a lane never subscribes to the link's generation change. The
   // owner installs a fresh lane per generation; a lane of a previous
   // generation keeps failing closed through its stale capability instead of
@@ -466,16 +459,13 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       return creditRevision;
     },
     reconnect(nextGeneration: number): void {
-      // §7.5: the generation transition is the link owner's act. Resetting
-      // the shared sequencer and gate from one lane would rewind `s` under
-      // its siblings and could close an already reactivated generation.
-      if (bound !== null) {
-        throw new TypeError('trunk credit lane generation transitions belong to the trunk link (§7.5)');
-      }
-      if (!Number.isSafeInteger(nextGeneration) || nextGeneration < 1) {
-        throw new RangeError('trunk credit lane generation is a positive safe integer (§7.5)');
-      }
-      resetLane(nextGeneration);
+      // §7.5/§8: a lane is installed for one generation and never moves it —
+      // bound or standalone. The generation transition belongs to whoever
+      // owns the shared sequencer and gate (the link owner in production);
+      // it installs a fresh lane instead of rewinding one lane under its
+      // siblings or past a still-open gate.
+      void nextGeneration;
+      throw new TypeError('trunk credit lane generation transitions belong to the trunk link (§7.5)');
     },
   };
 }
