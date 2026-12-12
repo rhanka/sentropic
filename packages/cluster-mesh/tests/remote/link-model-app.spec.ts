@@ -11,10 +11,11 @@ import {
 import {
   TRACE_CHANNELS, assertTraceInvariants, createTraceModel, expectTraceInbound,
   mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal,
-  queueTraceEmission, reconnectTraceGeneration, runTraceInterleaved, settleTraceHead,
-  termInSyncRecord, termOpenRecord, terminateTraceEvent, tracePropagationDecision,
-  terminateTraceModel, type TraceAllocation, type TraceInterlude, type TraceModel, type TraceSlice,
-  type TraceSteps,
+  expectTracePropagation, queueTraceEmission, reconnectTraceGeneration,
+  runTraceInterleaved, settleTraceHead, termInSyncRecord, termOpenRecord,
+  terminateTraceEvent, tracePropagationDecision,
+  terminateTraceModel, type TraceAllocation, type TraceInterlude, type TraceModel,
+  type TracePropAck, type TracePropagationFields, type TraceSlice, type TraceSteps,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -163,31 +164,33 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       model.coverage.add('unauthorized-catalogue');
     };
 
-    // §7.2: the push is answered from the image this connection holds, so the
-    // trace's expectation is derived from the model's committed contents — an
-    // image that revokes the instance, one that withholds the session grant,
-    // and one that is still staging each answer differently.
-    const propPush = (): void => {
-      const xferId = `x-${model.generation}-${model.inboundObserved}`;
-      const fields = {
-        instanceId: 'inst-1',
-        fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
-        fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId,
-        resourceKind: 'session',
-      };
-      const decision = tracePropagationDecision(model, fields);
-      const result = expectTraceInbound(model, {
-        v: 1, t: 'prop.push', ch: 0, s: model.inboundObserved,
-        xferId, ...fields, fromEnrolmentRef: 'er-2', resourceId: 'res-1', meta: {},
-      }, { ok: true, observed: true });
-      if (!result.ok) throw new Error('expected prop.push admission');
-      const ack = {
-        v: 1, t: 'prop.ack', ch: 0, s: model.emitted, xferId,
-        status: decision.status, reason: decision.reason,
-      };
-      expect(result.emitted).toEqual([ack]);
-      queueTraceEmission(model, ack);
-      model.coverage.add('prop-push');
+    // §7.2/N3-1: the push is answered from the image this connection holds, so
+    // the trace's expectation is derived from the model's committed contents.
+    // Each dimension is probed alone — the granted tuple, the sender mesh, the
+    // sender tenant, the resource kind, a revoked instance — so an image whose
+    // grant admits everything cannot pass as the one that admitted exactly its
+    // granted tuple; a staging image answers the same probe unvalidated.
+    const sessionTuple: TracePropagationFields = {
+      fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
+      fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId,
+      resourceKind: 'session',
+    };
+    const artifactTuple: TracePropagationFields = {
+      fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
+      fromTenantId: `${TRUNK_TEST_ATTACHMENT.tenantId}-b`,
+      resourceKind: 'artifact',
+    };
+    const ACCEPTED: TracePropAck = { status: 'accepted', reason: '' };
+    const NOT_ALLOWED: TracePropAck = { status: 'refused', reason: 'propagation-not-allowed' };
+    const REVOKED: TracePropAck = { status: 'refused', reason: 'instance-revoked' };
+    let probeCount = 0;
+    const propProbe = (fields: TracePropagationFields, expected: TracePropAck): void => {
+      probeCount += 1;
+      step(() => {
+        const decision = expectTracePropagation(model, fields, `x-${model.generation}-${probeCount}`);
+        expect(decision).toEqual(expected);
+        model.coverage.add('prop-push');
+      });
     };
 
     // §2.2/I4: a timer callback of another synchronization attempt is a no-op
@@ -232,7 +235,15 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
           }, { ok: false, code: 'record-not-admitted', observed: true, terminated: false });
           model.coverage.add('term-inbound-refusal');
         });
-        events.push(propPush);
+        events.push(() => {
+          // The drawn probe only widens coverage; the deterministic matrix in
+          // the scenario below pins every dimension of the answer itself.
+          const fields: TracePropagationFields = { ...sessionTuple, instanceId: 'inst-1' };
+          const xferId = `x-${model.generation}-${model.inboundObserved}`;
+          expect(expectTracePropagation(model, fields, xferId))
+            .toEqual(tracePropagationDecision(model, fields));
+          model.coverage.add('prop-push');
+        });
       }
       if (model.emitted > model.settled) {
         events.push(() => { lastSettled = settleTraceHead(model); });
@@ -290,6 +301,14 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       }
     };
 
+    // The outbound queue admits one record at a time and bounds its pending
+    // set: every ack the probes emit is settled before the next image begins.
+    const drainOutbound = (): void => {
+      while (model.emitted > model.settled) {
+        step(() => { lastSettled = settleTraceHead(model); });
+      }
+    };
+
     const reconnect = (): void => {
       reconnectTraceGeneration(model);
       lastSettled = null;
@@ -300,8 +319,12 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     runInterleaved(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(10);
-    // Plan 0 carries the session grant: the push is accepted.
-    step(propPush);
+    // Image 0 grants the session pair: the granted tuple is accepted, and each
+    // other dimension of the same tuple is refused on its own.
+    propProbe({ ...sessionTuple, instanceId: 'inst-1' }, ACCEPTED);
+    propProbe({ ...sessionTuple, instanceId: 'inst-1', resourceKind: 'artifact' }, NOT_ALLOWED);
+    propProbe({ ...sessionTuple, instanceId: 'inst-1', fromTenantId: `${TRUNK_TEST_ATTACHMENT.tenantId}-b` }, NOT_ALLOWED);
+    propProbe({ ...sessionTuple, instanceId: 'inst-1', fromMeshId: `${TRUNK_TEST_ATTACHMENT.meshId}-b` }, NOT_ALLOWED);
 
     if (model.allocations.size === 0) step(resume);
     step(reopen);
@@ -315,9 +338,7 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     }
     step(deltaIn);
     // The outbound queue admits one state.part at a time: drain it first.
-    while (model.emitted > model.settled) {
-      step(() => { lastSettled = settleTraceHead(model); });
-    }
+    drainOutbound();
     // §6/I6: a live terminal allocation is present for the whole refresh, so
     // the trace proves an authority refresh does not rebind, retire or reset
     // connection-local terminal state — the same handle stays current, the
@@ -328,16 +349,19 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     const liveHandle = liveBinding.handle;
     const liveState = liveBinding.state;
     model.coverage.add('refresh-live-binding');
-    runInterleaved(appRefreshSteps(model, authority, true));
+    runInterleaved(appRefreshSteps(model, authority, true, { ...sessionTuple, instanceId: 'inst-2' }));
     expect(liveHandle.isCurrent()).toBe(true);
     expect(liveHandle.state()).toBe(liveState);
     expect(model.allocations.get(liveCh)).toBe(liveBinding);
     expect(link.binding(liveCh)).toMatchObject({
       ch: liveCh, sid: liveBinding.sid, nodeId: liveBinding.nodeId, state: liveState,
     });
-    // Plan 1 revokes the generation-1 instance: the image outranks the
-    // connection-local binding, so the same push is refused for that reason.
-    step(propPush);
+    // Image 1 revokes the generation-1 instance and withholds the session
+    // grant: the revocation outranks the connection-local binding, and the
+    // tuple the image dropped is refused for an unrevoked instance too.
+    propProbe({ ...sessionTuple, instanceId: 'inst-1' }, REVOKED);
+    propProbe({ ...sessionTuple, instanceId: 'inst-2' }, NOT_ALLOWED);
+    drainOutbound();
 
     // Incomplete staging, then an unauthorized record: the committed slice
     // must survive both verbatim, and the link terminates on the refusal.
@@ -347,8 +371,14 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     runInterleaved(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(10);
-    // Plan 2 withholds the session grant: the same push is refused, not granted.
-    step(propPush);
+    // Image 2 carries the artifact grant at another tenant: that tuple is
+    // accepted, while the session grant this image dropped and each other
+    // dimension of the artifact tuple are refused.
+    propProbe({ ...artifactTuple, instanceId: 'inst-2' }, ACCEPTED);
+    propProbe({ ...artifactTuple, instanceId: 'inst-2', resourceKind: 'session' }, NOT_ALLOWED);
+    propProbe({ ...artifactTuple, instanceId: 'inst-2', fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId }, NOT_ALLOWED);
+    propProbe({ ...sessionTuple, instanceId: 'inst-2' }, NOT_ALLOWED);
+    drainOutbound();
     step(() => terminateTraceEvent(model, 'bye'));
     step(reconnect);
     runInterleaved(appHandshakeSteps(model, authority));
@@ -360,7 +390,8 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       'activation', 'attach-surface', 'resume', 'reopen', 'close', 'snapshot-partial',
       'snapshot-complete', 'cat-delta-in', 'unauthorized-catalogue', 'refresh-begin',
       'refresh-part', 'refresh-applied', 'refresh-complete', 'refused-active', 'watch-out-refused',
-      'ping', 'instance-bound-refusal', 'term-inbound-refusal', 'prop-push', 'settle',
+      'ping', 'instance-bound-refusal', 'term-inbound-refusal', 'prop-push',
+      'staged-propagation', 'settle',
       'duplicate-settle', 'foreign-expiry', 'termination', 'reconnect', 'interleaved-sync',
       'interleaved-refresh', 'refresh-live-binding',
     ];
