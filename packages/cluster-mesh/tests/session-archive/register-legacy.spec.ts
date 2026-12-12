@@ -1408,8 +1408,8 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
       releaseLedgerHandles(handles);
       releaseLedgerHandles(handles);
       assertLive();
-      // The ledger close path: even when the database close itself throws,
-      // the descriptors are relinquished once and a second close is a no-op.
+      // The ledger must retry a failed SQLite close after releasing its held
+      // descriptors, then leave reused descriptor numbers alone.
       let captured: LedgerHandles | null = null;
       const hold = ledgerFiles.holdLedgerHandles;
       const spy = vi.spyOn(ledgerFiles, 'holdLedgerHandles').mockImplementation((dir, create) => {
@@ -1422,11 +1422,17 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
       const boom = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementationOnce(() => { throw new Error('close failed'); });
       try {
         expect(() => failing.close()).toThrow(/close failed/iu);
-      } finally { boom.mockRestore(); }
-      occupy(heldByFailing);
-      expect(() => failing.close()).not.toThrow();
-      expect(() => failing.close()).not.toThrow();
-      assertLive();
+        occupy(heldByFailing);
+        expect(() => failing.close()).not.toThrow();
+        expect(() => failing.close()).not.toThrow();
+        expect(boom).toHaveBeenCalledTimes(2);
+        assertLive();
+      } finally {
+        const connection = boom.mock.contexts[0] as DatabaseSync | undefined;
+        const sqliteClosed = boom.mock.results.some((result) => result.type === 'return');
+        boom.mockRestore();
+        if (!sqliteClosed) connection?.close();
+      }
     } finally {
       for (const fd of sentinels) { try { closeSync(fd); } catch { /* already closed */ } }
     }
