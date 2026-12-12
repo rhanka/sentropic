@@ -444,6 +444,51 @@ describe('RG2 replay-guard on PostgreSQL', () => {
     }
   });
 
+  it('refuses session operations after a swallowed freshness failure', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy(POLICY);
+      const effects = await resetEffects(env);
+      const proof = env.signedProof({ nonceId: 'recheck-session-refusal' });
+      const competitor = await beginUncommittedInsert(env, proof, iso(T0 + 330_000));
+      let swallowed: unknown;
+      const pending = env.guard.withTransaction(async (tx) => {
+        await tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['before-failure']);
+        try {
+          await env.guard.consumeInTransaction(tx, proof);
+        } catch (error) {
+          swallowed = error;
+        }
+        // The session is rollback-only from the failure on: follow-up work
+        // must be refused here, inside the callback, not only at commit.
+        await expect(tx.run(`INSERT INTO ${effects} (id) VALUES (?)`, ['after-failure']))
+          .rejects.toBe(swallowed);
+        await expect(tx.all('SELECT 1')).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+        await expect(
+          env.guard.consumeInTransaction(tx, env.signedProof({ nonceId: 'after-failure' })),
+        ).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      });
+      pending.catch(() => undefined);
+      try {
+        await waitForLedgerWaiter(env);
+        env.setDbNow(T0 + 301_000);
+        await competitor.query('ROLLBACK');
+      } catch (error) {
+        await competitor.query('ROLLBACK').catch(() => undefined);
+        competitor.release();
+        throw error;
+      }
+      competitor.release();
+      await expect(pending).rejects.toBeInstanceOf(ReplayGuardUnavailableError);
+      expect(swallowed).toBeInstanceOf(ReplayGuardUnavailableError);
+      expect(await effectIds(env)).toEqual([]);
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_ledger`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await env.teardown();
+    }
+  });
+
   it.each([
     'withTransaction', 'assertReady', 'applySchema',
   ] as const)('refuses %s when BEGIN lacks a command tag', async (operation) => {
