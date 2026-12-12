@@ -24,9 +24,12 @@ export interface SessionTurnPreflightPort {
 }
 
 /** The operation a request path performs, independent of the mount prefix; never a partial match. */
-export const sessionTurnOperationForPath = (pathname: string): SessionTurnOperation | undefined =>
-  (Object.keys(sessionTurnPaths) as SessionTurnOperation[])
+export const sessionTurnOperationForPath = (pathname: string): SessionTurnOperation | undefined => {
+  // A relative segment never resolves to an operation: the caller must present the served path.
+  if (pathname.split('/').some(segment => segment === '.' || segment === '..')) return undefined;
+  return (Object.keys(sessionTurnPaths) as SessionTurnOperation[])
     .find(operation => pathname === sessionTurnPaths[operation] || pathname.endsWith(sessionTurnPaths[operation]));
+};
 
 const id = z.string().min(1);
 const address = z.strictObject({ sessionId: id, workspaceId: id, generationId: id, turnId: id });
@@ -41,6 +44,8 @@ export function mountSessionTurnRoutes(
   ensureAuthor: MiddlewareHandler, generationId: string,
 ): void {
   for (const operation of ['submit', 'stream', 'cancel'] as const) router.post(sessionTurnPaths[operation], ensureAuthor, async c => {
+    // The served path, not the handler, names the operation: a rewritten path cannot borrow another one's semantics.
+    if (sessionTurnOperationForPath(c.req.path) !== operation) return c.json({ error: 'invalid_session_turn' }, 400);
     if (!ports) return c.json({ error: 'session_turn_unavailable' }, 503);
     const parsed = request.safeParse({ operation, turn: await c.req.json().catch(() => null) });
     if (!parsed.success) return c.json({ error: 'invalid_session_turn' }, 400);
