@@ -2,14 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_EXPANSION, buildDroplets, dropletIndices, type Droplet } from '../src/droplets.js';
 import { Xoshiro128 } from '../src/prng.js';
 import { LtDecoder, type LtDroplet } from '../src/decoder.js';
-import {
-  PAD_BUCKET_BYTES,
-  padToBuckets,
-  paddedLength,
-  sha256,
-  stripPadding,
-  verifySha256,
-} from '../src/padding.js';
+import { padToBlocks, paddedLength, sha256, stripPadding, verifySha256 } from '../src/padding.js';
+import * as paddingModule from '../src/padding.js';
 
 const BLOCK_SIZE = 512;
 const SOURCE_BYTES = 256 * 1024;
@@ -28,27 +22,34 @@ function bufferOf(length: number, seed: number): Uint8Array {
 const hexOf = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 
 describe('plaintext padding', () => {
-  it('pads to the next 64 KiB bucket', () => {
-    expect(PAD_BUCKET_BYTES).toBe(65536);
-    expect(paddedLength(0)).toBe(PAD_BUCKET_BYTES);
-    expect(paddedLength(1)).toBe(PAD_BUCKET_BYTES);
-    expect(paddedLength(PAD_BUCKET_BYTES)).toBe(PAD_BUCKET_BYTES);
-    expect(paddedLength(PAD_BUCKET_BYTES + 1)).toBe(2 * PAD_BUCKET_BYTES);
+  const BLOCK = 4096;
+
+  it('pads the final block only', () => {
+    expect(paddedLength(0, BLOCK)).toBe(BLOCK);
+    expect(paddedLength(1, BLOCK)).toBe(BLOCK);
+    expect(paddedLength(BLOCK - 1, BLOCK)).toBe(BLOCK);
+    expect(paddedLength(BLOCK, BLOCK)).toBe(BLOCK);
+    expect(paddedLength(BLOCK + 1, BLOCK)).toBe(2 * BLOCK);
   });
 
   it('round-trips a short plaintext through pad and strip', () => {
     const data = bufferOf(1000, 5);
-    const padded = padToBuckets(data);
-    expect(padded).toHaveLength(PAD_BUCKET_BYTES);
+    const padded = padToBlocks(data, BLOCK);
+    expect(padded).toHaveLength(BLOCK);
     expect(padded.subarray(0, data.length)).toEqual(data);
-    expect(stripPadding(padded, data.length)).toEqual(data);
+    expect(stripPadding(padded, data.length, BLOCK)).toEqual(data);
   });
 
   it('rejects impossible strip requests', () => {
-    expect(() => stripPadding(new Uint8Array(100), 10)).toThrowError(/bucket/);
-    expect(() => stripPadding(new Uint8Array(PAD_BUCKET_BYTES), PAD_BUCKET_BYTES + 1)).toThrowError(
+    expect(() => stripPadding(new Uint8Array(100), 10, BLOCK)).toThrowError(/whole number/);
+    expect(() => stripPadding(new Uint8Array(BLOCK), BLOCK + 1, BLOCK)).toThrowError(
       /plaintext size/,
     );
+  });
+
+  it('aligns to the fountain block size, never to a 64 KiB bucket', () => {
+    expect(() => (paddedLength as (size: number) => number)(1000)).toThrowError(/block size/);
+    expect(Object.hasOwn(paddingModule, 'PAD_BUCKET_BYTES')).toBe(false);
   });
 
   it('computes the published SHA-256 vector and verifies digests', () => {
