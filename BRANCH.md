@@ -120,4 +120,4 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] GREEN: schema readiness verification, bounded post-commit metrics, periodic purge + histogram + global capacity + readiness hook.
   - [x] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
   - [x] Docs: durability qualification release gate in README; drop fetch_retries mitigation.
-  - [ ] Lot gate: typecheck, PG replay-guard tests, check-no-python.
+  - [x] Lot gate: typecheck, PG replay-guard tests, check-no-python.
