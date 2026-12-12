@@ -90,11 +90,18 @@ const INVENTORY: Record<string, string> = {
 };
 
 /**
- * §8: the entry points that reset, reactivate, rebind or mutate
- * generation-scoped state, as declaration symbols. Each is declared once in
- * `module` and referenced only from `referrers` — a second referencing file is
- * a second owner. The one authorized transition (`beginGeneration`) is exposed
- * on the owner and is checked by the surface test below.
+ * §8: every entry point that resets, reactivates, rebinds, allocates sequence
+ * numbers or mutates generation-scoped state, as declaration symbols, each
+ * classified by its authorized referrers inside the operational closure — a
+ * referencing file outside the list is a second owner. Sequence allocation
+ * is owner-held (`link.ts` creates and resets the sequencers; the bounded
+ * builders only spend a port or a number the owner issued through
+ * `TrunkSequencePort.next`/`observe` and `takeTrunkS`). Terminal bindings,
+ * catalogue staging and authority staging are created by the owner alone.
+ * The credit lane, the standalone catalogue staging and the standalone
+ * activation gate have no production referrer today: pinning the empty set
+ * means wiring one in anywhere — owner included — is a reviewed change to
+ * this table, never a silent second surface.
  */
 interface MutatorEntry {
   readonly surface: string;
@@ -103,10 +110,46 @@ interface MutatorEntry {
 }
 
 const MUTATORS: readonly MutatorEntry[] = [
+  // Owner internals (link.ts only, by construction).
   { surface: 'resetConnectionLocalState', module: 'trunk/link.ts', referrers: ['trunk/link.ts'] },
   { surface: 'clearOutbound', module: 'trunk/link.ts', referrers: ['trunk/link.ts'] },
   { surface: 'installLedger', module: 'trunk/link.ts', referrers: ['trunk/link.ts'] },
+  // Sequence allocation and observation (seq.ts).
+  { surface: 'createTrunkLinkSequencer', module: 'trunk/seq.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkLinkSequencer.reset', module: 'trunk/seq.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkSequencePort.next', module: 'trunk/seq.ts', referrers: ['trunk/credit.ts', 'trunk/handshake.ts', 'trunk/link.ts', 'trunk/seq.ts', 'trunk/state-sync.ts', 'trunk/terminal.ts'] },
+  { surface: 'TrunkSequencePort.observe', module: 'trunk/seq.ts', referrers: ['trunk/catalogue.ts', 'trunk/link.ts'] },
+  { surface: 'takeTrunkS', module: 'trunk/seq.ts', referrers: ['trunk/catalogue.ts', 'trunk/handshake.ts', 'trunk/lifecycle.ts', 'trunk/state-sync.ts', 'trunk/terminal.ts'] },
+  // Terminal bindings (terminal.ts): the table exists only inside the owner.
+  { surface: 'createTrunkTerminalTable', module: 'trunk/terminal.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkTerminalTable.allocate', module: 'trunk/terminal.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkTerminalTable.confirm', module: 'trunk/terminal.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkTerminalTable.updateRecovery', module: 'trunk/terminal.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkTerminalTable.close', module: 'trunk/terminal.ts', referrers: ['trunk/link.ts'] },
+  // Catalogue mutation (catalogue.ts): the reducer lives in the owner; the
+  // standalone staging factory has no production referrer.
+  { surface: 'createTrunkCatalogueReducer', module: 'trunk/catalogue.ts', referrers: ['trunk/catalogue.ts', 'trunk/link.ts'] },
+  { surface: 'createTrunkCatalogueStaging', module: 'trunk/catalogue.ts', referrers: [] },
+  { surface: 'TrunkCatalogueStaging.stage', module: 'trunk/catalogue.ts', referrers: [] },
+  { surface: 'TrunkCatalogueStaging.retire', module: 'trunk/catalogue.ts', referrers: [] },
+  { surface: 'TrunkCatalogueStaging.reset', module: 'trunk/catalogue.ts', referrers: [] },
+  // Credit mutation (credit.ts): no production lane wiring exists yet.
+  { surface: 'createTrunkCreditLane', module: 'trunk/credit.ts', referrers: [] },
+  { surface: 'TrunkCreditLane.push', module: 'trunk/credit.ts', referrers: [] },
+  { surface: 'TrunkCreditLane.pull', module: 'trunk/credit.ts', referrers: [] },
+  { surface: 'TrunkCreditLane.applyCredit', module: 'trunk/credit.ts', referrers: [] },
+  { surface: 'TrunkCreditLane.reconnect', module: 'trunk/credit.ts', referrers: [] },
+  // Authority staging and activation (state-sync.ts): owner-wired, except the
+  // standalone gate and the pure image builder, which no production module
+  // calls yet — both pinned empty rather than implicitly trusted.
+  { surface: 'createTrunkAuthorityStaging', module: 'trunk/state-sync.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkAuthorityStaging.stage', module: 'trunk/state-sync.ts', referrers: ['trunk/link.ts'] },
   { surface: 'TrunkAuthorityStaging.reset', module: 'trunk/state-sync.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'buildTrunkAuthorityImage', module: 'trunk/state-sync.ts', referrers: [] },
+  { surface: 'createTrunkActivationGate', module: 'trunk/state-sync.ts', referrers: [] },
+  { surface: 'TrunkActivationGate.arm', module: 'trunk/state-sync.ts', referrers: [] },
+  { surface: 'TrunkActivationGate.activate', module: 'trunk/state-sync.ts', referrers: [] },
+  { surface: 'TrunkActivationGate.reset', module: 'trunk/state-sync.ts', referrers: [] },
 ];
 
 /** §4.2/§7.2: the operations a lane or a surface may drive, reviewed. */
@@ -304,37 +347,58 @@ const mutatorSymbol = (entry: MutatorEntry): ts.Symbol => {
   return found;
 };
 
-/** Files that reference the declaration symbol, excluding the declaration itself. */
-const referrersOf = (symbol: ts.Symbol): string[] => {
-  const declarations = new Set<ts.Node>(symbol.declarations ?? []);
+/**
+ * §8: the files that reference each mutator declaration symbol, excluding the
+ * declarations themselves, resolved in one pass over the closure — every
+ * identifier is resolved once and matched against the whole classified set.
+ */
+const mutatorReferrers = (entries: readonly MutatorEntry[]): {
+  readonly surface: string;
+  readonly referrers: string[];
+}[] => {
   const declaredName = (node: ts.Node): ts.Node | undefined => {
     if (ts.isMethodSignature(node) || ts.isVariableDeclaration(node)
       || ts.isFunctionDeclaration(node)) return node.name;
     return undefined;
   };
-  const names = new Set<ts.Node>();
-  for (const declaration of declarations) {
-    const name = declaredName(declaration);
-    if (name !== undefined) names.add(name);
+  const bySymbol = new Map<ts.Symbol, MutatorEntry>();
+  const declaredNames = new Map<ts.Symbol, Set<ts.Node>>();
+  const found = new Map<MutatorEntry, Set<string>>();
+  for (const entry of entries) {
+    const symbol = mutatorSymbol(entry);
+    bySymbol.set(symbol, entry);
+    found.set(entry, new Set());
+    const names = new Set<ts.Node>();
+    for (const declaration of symbol.declarations ?? []) {
+      const name = declaredName(declaration);
+      if (name !== undefined) names.add(name);
+    }
+    declaredNames.set(symbol, names);
   }
-  const referrers = new Set<string>();
   for (const module of OPERATIONAL_CLOSURE) {
     const file = sourceOf(module);
+    const fileName = relative(SRC, file.fileName);
     const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && !names.has(node)) {
+      if (ts.isIdentifier(node)) {
         const candidate = checker.getSymbolAtLocation(node);
         if (candidate !== undefined) {
           const resolved = (candidate.flags & ts.SymbolFlags.Alias) !== 0
             ? checker.getAliasedSymbol(candidate)
             : candidate;
-          if (resolved === symbol) referrers.add(relative(SRC, file.fileName));
+          const entry = bySymbol.get(resolved);
+          if (entry !== undefined && !declaredNames.get(resolved)?.has(node)) {
+            found.get(entry)?.add(fileName);
+          }
         }
       }
       ts.forEachChild(node, visit);
     };
     visit(file);
   }
-  return [...referrers].sort();
+  return entries.map((entry) => ({
+    surface: `${entry.module}#${entry.surface}`,
+    referrers: [...(found.get(entry) as Set<string>)].sort(),
+  }));
 };
 
 /** The member names an interface declares, in source order. */
@@ -418,11 +482,8 @@ describe('RM-C §8 operational source inventory', () => {
     expect(publicSurface('trunk/index.ts')).toEqual([...reexported].sort());
   });
 
-  it('references every generation-scoped mutator from the owner module alone', () => {
-    const resolved = MUTATORS.map((entry) => ({
-      surface: `${entry.module}#${entry.surface}`,
-      referrers: referrersOf(mutatorSymbol(entry)),
-    }));
+  it('references every classified generation-scoped mutator from its authorized callers alone', () => {
+    const resolved = mutatorReferrers(MUTATORS);
     expect(resolved).toEqual(MUTATORS.map((entry) => ({
       surface: `${entry.module}#${entry.surface}`,
       referrers: [...entry.referrers],
@@ -447,12 +508,16 @@ describe('RM-C §8 operational source inventory', () => {
     expect(pickKeys('trunk/link.ts', 'TrunkLinkOperations')).toEqual(OPERATIONS_SURFACE);
     expect(Object.isFrozen(link)).toBe(true);
     expect(Object.isFrozen(link.operations())).toBe(true);
-    // The mutators are internal: no reviewed mutator surface is reachable here.
+    // The internal mutators and standalone factories are not owner members:
+    // no reviewed factory surface is reachable here. (Method names such as
+    // `applyCredit` are owner operations by design and are pinned by the
+    // literal surface comparison above, not by absence.)
     for (const entry of MUTATORS) {
-      const name = entry.surface.split('.').pop() as string;
-      expect(ownerActive).not.toContain(name);
-      expect(operationsActive).not.toContain(name);
+      if (entry.surface.includes('.')) continue;
+      expect(ownerActive).not.toContain(entry.surface);
+      expect(operationsActive).not.toContain(entry.surface);
     }
+    expect(ownerActive).not.toContain('reset');
 
     // §7.2: an authority refresh is the other live phase of the same owner —
     // it rebinds nothing and exposes no additional operation.
