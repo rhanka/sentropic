@@ -3,9 +3,8 @@ import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import pg from 'pg';
 import { createShell } from '../shell/svelte/host.ts';
 import { createOidcSession } from './adapters/oidc.ts';
-import { assertSafeId, createPageStore, createS3ClientsFromEnv, type FetchFn, releasePrefix } from './adapters/s3.ts';
+import { assertSafeId, createPageStore, createS3ClientsFromEnv, createS3StagingPortFromEnv, type FetchFn, releasePrefix } from './adapters/s3.ts';
 import { createPageAccess } from './adapters/sharing-s3.ts';
-import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments, pagesCommentsConfigured } from './comments/comments.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
@@ -78,7 +77,6 @@ export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = c
         previousSessionEncryptionKey: env.PREVIOUS_SESSION_ENCRYPTION_KEY === undefined ? undefined :
           secretKey('PREVIOUS_SESSION_ENCRYPTION_KEY', env.PREVIOUS_SESSION_ENCRYPTION_KEY),
       };
-      const zip = createZipReader();
       const artifacts = openPagesArtifacts(env, log);
       const contentPool = artifacts?.readerHost.pool;
       const sessionRegistry = env.PAGES_SESSION_DATABASE_URL;
@@ -107,7 +105,8 @@ export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = c
         return {
           comments, artifacts, sessionPool,
           siteRoute: createSiteRouter({
-            shell, auth, zip, comments, log,
+            shell, auth, staging: artifacts.stagingPort,
+            stagingKeyPrefix: `pages-staging/${artifacts.storageScopeId}`, comments, log,
             v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
               moderation: createPagesModeration(host), countUpload: artifacts.countUpload,
               publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
@@ -118,8 +117,10 @@ export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = c
         };
       }
 
-      const { writer, reader, prefix } = createS3ClientsFromEnv({ ...env }, (input, init) =>
-        s3Fetch(input, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) }));
+      const timedFetch: FetchFn = (input, init) =>
+        s3Fetch(input, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) });
+      const { writer, reader, prefix } = createS3ClientsFromEnv({ ...env }, timedFetch);
+      const staging = createS3StagingPortFromEnv({ ...env }, timedFetch);
       const readOnly = mode === 'off';
       const pageWrites = createKeyMutex();
       const access = createPageAccess(writer, prefix, pageWrites, Date.now, { readOnly });
@@ -135,7 +136,8 @@ export function createPagesHandler({ env = process.env, s3Fetch = fetch, log = c
       return {
         comments, sessionPool,
         siteRoute: createSiteRouter({
-          shell, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }), zip, comments, log,
+          shell, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }),
+          staging, stagingKeyPrefix: `${prefix}/pages-staging`, comments, log,
           legacy: {
             pages, reader, tickets, access, hasConsent, pageWrites, readOnly,
             grantConsent: (page, actor) =>
