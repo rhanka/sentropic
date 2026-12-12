@@ -143,5 +143,5 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] N4: fixture tracks replica pools and closes them idempotently at teardown.
   - [x] §4: post-exception session refusal regression in rg2.
   - [x] §4: quoted-comment, dollar-quoting and escape-string cases for `postgres-statement.ts`.
-  - [ ] Full PostgreSQL suite (`SCOPE=tests/replay-guard`) three runs recorded; no timeout raised, no assertion weakened.
+  - [x] Full PostgreSQL suite (`SCOPE=tests/replay-guard`) three runs recorded; no timeout raised, no assertion weakened.
   - [ ] Merge `origin/main` keeping 0.32.0; typecheck and lazy package qualification gates.
