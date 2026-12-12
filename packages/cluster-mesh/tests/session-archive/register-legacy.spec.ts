@@ -460,6 +460,32 @@ describe('retained archive confinement (MAJOR 12)', () => {
     })).rejects.toThrow(/changed while hashing/iu);
   });
 
+  it('acquires the retained root relative to a pinned anchor, never its pathname', async () => {
+    const outer = await makeTemp('sa-l1-anchor-');
+    const replaced = join(outer, 'replaced');
+    const root = join(replaced, 'root');
+    await mkdir(root, { recursive: true });
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, 'the retained archive');
+    const decoy = await makeTemp('sa-l1-anchor-decoy-');
+    await mkdir(join(decoy, 'root'));
+    await writeFile(join(decoy, 'root', 'archive.tar.zst'), 'not the evidence');
+    // Deterministic race on an *ancestor* of the root: it is replaced once it
+    // has been pinned. A root opened by absolute pathname would resolve through
+    // the substituted name into the decoy and record its digest; only a walk
+    // that opens each component inside the descriptor it already holds refuses
+    // (MAJOR 12). The intermediate component must be pinned at all, which the
+    // pathname-only acquisition never does.
+    await expect(observeLocalFile(localPath, new Date().toISOString(), {
+      root,
+      afterPin: (pinned: string) => {
+        if (pinned !== replaced) return;
+        renameSync(replaced, `${replaced}-moved`);
+        symlinkSync(decoy, replaced);
+      },
+    })).rejects.toThrow(/changed while hashing|symlinked directory/iu);
+  });
+
   it('closes every pinned descriptor when confinement refuses the final component', async () => {
     const root = await makeTemp('sa-l1-fd-leak-');
     const nested = join(root, 'nested');

@@ -191,6 +191,43 @@ interface ConfinedPath {
 }
 
 /**
+ * Acquire the retained root through descriptor-relative traversal from the
+ * filesystem root, which is the only anchor a caller cannot substitute. Opening
+ * the resolved root by pathname with `O_NOFOLLOW` protects its final component
+ * only: an intermediate ancestor could be replaced by a symlink between
+ * resolution and opening, and the substituted directory would be accepted
+ * because the original identity was never captured (MAJOR 12).
+ */
+const openRootChain = async (
+  root: string,
+  options: LocalHashOptions,
+  owned: FileHandle[],
+  ancestors: HeldComponent[],
+): Promise<FileHandle> => {
+  const anchor = await open(sep, constants.O_RDONLY | constants.O_DIRECTORY)
+    .catch(() => refuse('retained archive root cannot be anchored at the filesystem root'));
+  owned.push(anchor);
+  ancestors.push(await pin(anchor, sep));
+  let parent = anchor;
+  let current = sep;
+  for (const component of root.split(sep).filter((name) => name !== '')) {
+    current = join(current, component);
+    const handle = await open(pinnedChild(parent, component), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return refuse(`retained archive root does not exist: ${options.root}`);
+        // `realpath` resolved the root already, so a symlink met here was
+        // substituted after resolution: it is never followed.
+        return refuse(`retained archive root must not traverse a symlinked directory: ${current}`);
+      });
+    owned.push(handle);
+    ancestors.push(await pin(handle, current));
+    options.afterPin?.(current);
+    parent = handle;
+  }
+  return parent;
+};
+
+/**
  * Pin the whole directory chain between the resolved root and the declared
  * parent, then open the final component relative to the last descriptor. Every
  * name is resolved against the descriptor that holds it, so a pathname swapped
@@ -216,13 +253,7 @@ const confine = async (path: string, options: LocalHashOptions): Promise<Confine
   const owned: FileHandle[] = [];
   let transferred = false;
   try {
-    const rootHandle = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-      .catch(() => refuse(`retained archive root does not exist: ${options.root}`));
-    owned.push(rootHandle);
-    ancestors.push(await pin(rootHandle, root));
-    // A swapped pathname lands exactly here: the descriptor is pinned, and
-    // nothing has been resolved through it yet (MAJOR 12).
-    options.afterPin?.(root);
+    const rootHandle = await openRootChain(root, options, owned, ancestors);
     let parent = rootHandle;
     let current = root;
     let vanished = false;
