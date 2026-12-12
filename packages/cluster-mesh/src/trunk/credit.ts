@@ -201,6 +201,9 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
     : Object.freeze({
       link,
       generation: link.generation(),
+      // §4.2/I14: the allocation this lane was bound to, so its observations
+      // can be fenced exactly like its mutations (§1.2).
+      allocationId: link.creditLedger(ch, linkDirectionOf(options.direction))?.allocationId,
       capability: link.issueCapability({
         purpose: 'credit-lane',
         direction: linkDirectionOf(options.direction),
@@ -432,10 +435,23 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       return linkGeneration;
     },
     creditRevision(): number {
-      // §4.2: the bound lane reports its channel ledger's revision; only the
-      // standalone wiring still carries a number of its own.
+      // §4.2/I14: the bound lane reports its own allocation ledger's revision
+      // only — a stale generation or a closed allocation is refused loudly,
+      // never silently read off the current ledger of the same channel.
+      // Only the standalone wiring still carries a number of its own.
       if (bound !== null) {
-        return bound.link.creditLedger(ch, linkDirectionOf(options.direction))?.creditRevision ?? 1;
+        if (bound.generation !== bound.link.generation()) {
+          throw new RangeError('trunk capability belongs to a previous generation (§1.2)');
+        }
+        const ledger = bound.link.creditLedger(ch, linkDirectionOf(options.direction));
+        if (
+          ledger === null
+          || ledger.generation !== bound.generation
+          || ledger.allocationId !== bound.allocationId
+        ) {
+          throw new RangeError('trunk credit ledger belongs to a closed allocation (§4.2)');
+        }
+        return ledger.creditRevision;
       }
       return creditRevision;
     },
