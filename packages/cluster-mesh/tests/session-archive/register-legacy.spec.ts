@@ -1,6 +1,6 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -612,6 +612,51 @@ describe('local observation freshness (MAJOR 11)', () => {
         symlinkSync(outside, parent);
       },
     })).rejects.toThrow(/symlinked directory/iu);
+  });
+
+  it('records a file unlinked during hashing as missing, not stale', async () => {
+    const root = await makeTemp('sa-l1-unlink-');
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, Buffer.alloc(512 * 1024, 97));
+    let unlinked = false;
+    // Deterministic mid-stream unlink: the open descriptor keeps hashing
+    // while the name is gone. Unlinking changes the inode ctime, so a
+    // metadata comparison that runs first refuses the observation and keeps
+    // the previous evidence alive; genuine disappearance must win (MAJOR 11).
+    const observed = await observeLocalFile(localPath, new Date().toISOString(), {
+      root,
+      afterChunk: () => {
+        if (unlinked) return;
+        unlinked = true;
+        unlinkSync(localPath);
+      },
+    });
+    expect(unlinked).toBe(true);
+    expect(observed.observation).toBeNull();
+    expect(observed.missing).toBe(true);
+  });
+
+  it('refuses a directory component that cannot be inspected instead of reporting it missing', async () => {
+    const root = await makeTemp('sa-l1-inspect-');
+    // A component longer than any filename accepts is a deterministic
+    // inspection failure (ENAMETOOLONG), not a disappearance: permission and
+    // I/O failures must never become missing evidence (MAJOR 11).
+    const localPath = join(root, 'x'.repeat(300), 'archive.tar.zst');
+    await expect(observeLocalFile(localPath, new Date().toISOString(), { root }))
+      .rejects.toThrow(/cannot be inspected/iu);
+  });
+
+  it('refuses when descriptor-relative traversal is unavailable instead of reporting missing', async () => {
+    const root = await makeTemp('sa-l1-procfs-');
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, 'the retained archive');
+    // Without /proc/self/fd the descriptor-relative lookups fail as if the
+    // archive had vanished; an unsupported environment must fail closed
+    // instead of recording missing evidence (R5-2).
+    await expect(observeLocalFile(localPath, new Date().toISOString(), {
+      root,
+      fdDir: join(root, 'no-such-procfs'),
+    })).rejects.toThrow(/descriptor-relative traversal requires procfs/iu);
   });
 });
 
