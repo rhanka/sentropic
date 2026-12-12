@@ -573,3 +573,8 @@ read, and re-confirmed inside the write transaction, which re-reads every
 row it writes from. The read-only connection behind `status` /
 `listExistingArchives` is non-authoritative reporting only: it never feeds
 a registration decision (conflict, idempotency, existing-row comparison).
+Registrations hold an exclusive create-exclusive lock file
+(`ledger.sqlite3.lock`) in the ledger directory for the whole confirmation
+sequence, so a concurrent registration fails busy instead of interleaving
+header markers; a lock left by a provably dead pid is recovered, as
+documented at the lock acquisition site.

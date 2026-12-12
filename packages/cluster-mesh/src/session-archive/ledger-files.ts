@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
 import { SessionArchiveLedgerError } from './errors.js';
 
 export const SESSION_ARCHIVE_LEDGER_FILE = 'ledger.sqlite3';
+export const SESSION_ARCHIVE_LEDGER_LOCK_FILE = `${SESSION_ARCHIVE_LEDGER_FILE}.lock`;
 
 export interface LedgerBinding {
   readonly stateDir: string;
@@ -316,4 +318,96 @@ export const assertConnectionDatabase = (reported: string, handles: LedgerHandle
   const entry = canonicalName(anchoredName(handles.directory, SESSION_ARCHIVE_LEDGER_FILE), stale);
   const opened = canonicalName(descriptorName(database), stale);
   if (entry !== opened || canonicalName(reported, stale) !== entry) stale();
+};
+
+/** The exclusive ledger lock: one held descriptor on the lock file. */
+export interface HeldLock {
+  readonly directory: HeldDirectory;
+  readonly handle: number;
+  readonly identity: string;
+  /** Set once released; release is idempotent and happens exactly once. */
+  released?: boolean;
+}
+
+const processAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/**
+ * Acquire the exclusive ledger lock inside the held directory (N10-1):
+ * create-exclusive, descriptor-relative, private. A live holder fails
+ * busy at once — never a false identity error. Stale handling: a lock
+ * whose recorded pid is provably dead (and is not this process) is removed
+ * by inode identity and retried once; anything else (live pid, our own
+ * pid, a symlink, unparseable content, a changed inode) stays busy. A pid
+ * reused by an unrelated live process therefore blocks until that process
+ * exits or an operator removes `ledger.sqlite3.lock` while no writer is
+ * running — the documented manual recovery after a crash in another pid
+ * namespace, where liveness cannot be probed.
+ */
+export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): HeldLock => {
+  const busy = (): never => {
+    throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: another registration holds the ledger lock`);
+  };
+  const path = anchoredName(directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE);
+  const attempt = (): HeldLock | null => {
+    let handle: number;
+    try {
+      handle = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+      throw new SessionArchiveLedgerError(`cannot acquire the session archive ledger lock at ${stateDir}: ${String(error)}`);
+    }
+    try {
+      fchmodSync(handle, 0o600);
+      writeSync(handle, `${process.pid}\n${randomBytes(8).toString('hex')}\n`);
+      fsyncSync(handle);
+      return { directory, handle, identity: fileIdentity(fstatSync(handle, { bigint: true })), released: false };
+    } catch (error) {
+      closeSync(handle);
+      throw error;
+    }
+  };
+  const acquired = attempt();
+  if (acquired !== null) return acquired;
+  let holderIdentity: string;
+  let holderPid: number;
+  try {
+    const info = lstatSync(path, { bigint: true });
+    if (!info.isFile()) busy();
+    holderIdentity = fileIdentity(info);
+    holderPid = Number(readFileSync(path, 'utf8').split('\n')[0]);
+  } catch (error) {
+    if (error instanceof SessionArchiveLedgerError) throw error;
+    busy();
+  }
+  if (!Number.isInteger(holderPid) || holderPid <= 0 || holderPid === process.pid || processAlive(holderPid)) busy();
+  try {
+    if (fileIdentity(lstatSync(path, { bigint: true })) !== holderIdentity) busy();
+    unlinkSync(path);
+  } catch (error) {
+    if (error instanceof SessionArchiveLedgerError) throw error;
+    busy();
+  }
+  return attempt() ?? busy();
+};
+
+/**
+ * Release the ledger lock exactly once: unlink only while the entry still
+ * names the inode this lock created, then close. Must run while the held
+ * directory descriptor is still open (before the handles are released).
+ */
+export const releaseLedgerLock = (lock: HeldLock | undefined): void => {
+  if (lock === undefined || lock.released === true) return;
+  lock.released = true;
+  try {
+    const path = anchoredName(lock.directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE);
+    if (fileIdentity(lstatSync(path, { bigint: true })) === lock.identity) unlinkSync(path);
+  } catch { /* the lock entry is already gone or unreachable */ }
+  try { closeSync(lock.handle); } catch { /* release is best-effort once unlinked */ }
 };

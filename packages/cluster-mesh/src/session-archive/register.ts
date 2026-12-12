@@ -195,6 +195,9 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
     ledger = openSessionArchiveLedger(ledgerBinding.stateDir, {
       expectedBinding: ledgerBinding,
       handles: retained ?? undefined,
+      // The exclusive ledger lock is held from this open until persistence
+      // closes the ledger, serializing the header confirmation (N10-1).
+      lockOnOpen: true,
     });
   } catch (error) {
     releaseLedgerHandles(retained);
