@@ -63,10 +63,10 @@ describe('plaintext padding', () => {
 
 describe('LT decoder', () => {
   const original = bufferOf(SOURCE_BYTES, 17);
+  /** No `expansion` override: the fixture recovers at the shipped default. */
   const { droplets, blockCount, blockSize } = buildDroplets({
     data: original,
     blockSize: BLOCK_SIZE,
-    expansion: 2,
     seed: 0x7a1,
   });
 
@@ -170,6 +170,28 @@ describe('LT decoder', () => {
     }
     expect(recovered).not.toBeNull();
     expect(() => verifySha256(recovered as Uint8Array, sha256(original))).toThrowError(/SHA-256/);
+  });
+});
+
+describe('30% loss at the default expansion', () => {
+  const SHORT_BYTES = 64 * 1024;
+  const DROP_SEEDS = 16;
+
+  it('recovers every deterministic 30% drop of a 64 KiB file', () => {
+    const original = bufferOf(SHORT_BYTES, 17);
+    const { droplets, blockCount, blockSize } = buildDroplets({
+      data: original,
+      blockSize: BLOCK_SIZE,
+      seed: 0x7a1,
+    });
+    for (let seed = 1; seed <= DROP_SEEDS; seed++) {
+      const prng = new Xoshiro128(seed * 0x9e37 + 7);
+      const survivors = droplets.filter(() => prng.nextFloat() >= 0.3);
+      expect(survivors.length, `drop seed ${seed}`).toBeGreaterThan(blockCount);
+      const decoder = new LtDecoder({ blockCount, blockSize });
+      for (const droplet of survivors) if (decoder.addDroplet(droplet)) break;
+      expect(decoder.solve(), `drop seed ${seed}`).toEqual(original);
+    }
   });
 });
 
