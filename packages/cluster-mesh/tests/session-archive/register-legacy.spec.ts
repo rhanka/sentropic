@@ -992,6 +992,31 @@ describe('concurrent registration (N1)', () => {
       expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
     } finally { probe.close(); }
   });
+
+  it('restores the original application_id after a crash between marker write and restore (N10-1 item 4)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
+    // Simulate process death right after the marker commit: the restore
+    // never runs, so the marker stays in the header.
+    let markerWritten = false;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const result = originalExec.call(this, sql);
+      if (/^PRAGMA main\.application_id = -?\d+$/u.test(sql) && !sql.endsWith('= 9001')) markerWritten = true;
+      else if (markerWritten && sql === 'COMMIT') throw new Error('simulated crash after the marker commit');
+      return result;
+    });
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/simulated crash|stale snapshot/iu);
+    vi.restoreAllMocks();
+    // The next registration recovers the original value before use.
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).resolves.toMatchObject({ persisted: true });
+    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    try {
+      expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
+    } finally { probe.close(); }
+    expect(existsSync(join(stateDir, 'ledger.sqlite3.application-id'))).toBe(false);
+  });
 });
 
 describe('prepared-write boundary (R3-2)', () => {
