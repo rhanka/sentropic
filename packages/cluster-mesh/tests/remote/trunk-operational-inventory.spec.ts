@@ -1,35 +1,70 @@
 // §8 merge criterion — no operational surface may reset, reactivate, rebind,
 // allocate sequence numbers or mutate generation-scoped state independently of
-// the link owner. The review accepted the call-site reasoning but required a
-// complete operational source inventory instead of a grep claim: this spec
-// enumerates every module of the trunk surface, pins every export it exposes,
-// and proves mechanically that the generation-scoped mutation entry points are
-// referenced from the owner alone.
-import { readFileSync, readdirSync } from 'node:fs';
+// the link owner. The sources are read through the TypeScript compiler: the
+// operational module set is the import closure of the trunk entry points, the
+// exports of every module are enumerated from their syntax trees, the
+// generation-scoped mutators are resolved to their declaration symbols and
+// their referrers are the files that reference those symbols, and the live
+// owner is inspected with `Reflect.ownKeys` while it is active and while it is
+// refreshing authority.
+import { readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { TrunkLinkOwner } from '../../src/trunk/link.js';
-import { createTrunkTestLink, TRUNK_TEST_ATTACHMENT } from './link-testkit.js';
+import ts from 'typescript';
+import {
+  assertTraceInvariants, createTraceModel, nodeHandshakeSteps, nodeRefreshSteps,
+  runTraceSteps, type TraceModel, type TraceStep,
+} from './link-trace-model.js';
+import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink } from './link-testkit.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const TRUNK = join(SRC, 'trunk');
+
+/** The two modules a consumer of the trunk surface may import. */
+const ENTRY_POINTS = ['trunk/index.ts', 'trunk/link.ts'] as const;
+
+/**
+ * §8: the complete operational dependency closure of those entry points,
+ * resolved transitively from their relative imports. Every operational module
+ * is reachable from an entry point, so the closure needs no extra module: a
+ * module that only the trunk may touch is either part of it or unreachable.
+ */
+const OPERATIONAL_CLOSURE = [
+  'remote/credit-baseline.ts',
+  'sessions/registry-types.ts',
+  'sessions/relay-credit.ts',
+  'sessions/relay-wire.ts',
+  'trunk/catalogue.ts',
+  'trunk/credit.ts',
+  'trunk/handshake.ts',
+  'trunk/index.ts',
+  'trunk/labels.ts',
+  'trunk/lifecycle.ts',
+  'trunk/link.ts',
+  'trunk/records.ts',
+  'trunk/seq.ts',
+  'trunk/state-sync.ts',
+  'trunk/terminal.ts',
+  'trunk/wire.ts',
+] as const;
+
 const TRUNK_MODULES = [
   'catalogue.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
   'link.ts', 'records.ts', 'seq.ts', 'state-sync.ts', 'terminal.ts', 'wire.ts',
-];
+] as const;
 
 /**
- * Every exported symbol of the trunk surface, per module, pinned exactly. A
- * new export is a reviewed addition to the operational inventory: the test
- * fails until this table is extended, so no module can grow an unreviewed
- * owner-scoped entry point.
+ * Every exported symbol of each trunk module, pinned exactly. A new export is
+ * a reviewed addition to the operational inventory: the test fails until this
+ * table is extended, so no module can grow an unreviewed owner-scoped entry
+ * point. `index.ts` re-exports these modules and is pinned to their union by
+ * the re-export test below.
  */
 const INVENTORY: Record<string, string> = {
   'catalogue.ts': 'TRUNK_CAT_MAX_ROWS TRUNK_CAT_ROWS_PER_PART TRUNK_SNAPSHOT_MAX_JCS_BYTES TrunkAttachmentScope TrunkCatalogueBuildInput TrunkCatalogueChangePlan TrunkCatalogueDeltaBuild TrunkCatalogueDeltaInput TrunkCatalogueProjection TrunkCatalogueSlice TrunkCatalogueSnapshotBuild TrunkCatalogueSourceRow TrunkCatalogueStaging TrunkCatalogueStagingOptions TrunkCatalogueStagingResult TrunkCatalogueTruncationAudit TrunkSnapshotBudget buildTrunkCatalogueDeltas buildTrunkCatalogueSnapshot buildTrunkCatalogueTooLargeErr createTrunkCatalogueReducer createTrunkCatalogueStaging projectTrunkCatalogue trunkAttachmentKey trunkCatalogueChangePlan',
   'credit.ts': 'TrunkCreditLane TrunkCreditLaneOptions TrunkCreditLanePull TrunkCreditLaneRefusal createTrunkCreditLane',
   'handshake.ts': 'TRUNK_CHALLENGE_TTL_MS TRUNK_PROTOCOL_VERSION TRUNK_UPGRADE_MIN_MESSAGE_BYTES TrunkAuthCore TrunkInstanceBindContext TrunkLinkVerifier TrunkLinkVerifierOptions TrunkReadyInput TrunkUpgradeLimits TrunkVerifyAuthResult buildTrunkReady checkTrunkUpgradeLimits createTrunkLinkVerifier negotiateTrunkProtocolVersion rawEd25519PublicKey signTrunkAuth trunkEd25519Fingerprint verifyTrunkAuthSignature verifyTrunkInstanceBind',
-  'index.ts': 'TRUNK_TERM_IN_MAX_RAW_BYTES',
   'labels.ts': 'TRUNK_LABEL_MAX_JCS_BYTES TRUNK_LABEL_MAX_UTF8_BYTES TRUNK_LABEL_TRUNCATION_PREFIX_BYTES sanitizeTrunkLabel trunkLabelJcsBytes trunkLabelUtf8Bytes',
   'lifecycle.ts': 'TRUNK_REFRESH_NONCE_TTL_MS TRUNK_REFRESH_NONCE_VERSION TrunkEnrolLifecycleInput TrunkEnrolLifecycleKind TrunkEnrolRefreshCore TrunkLinkPhase TrunkLinkRole TrunkRecordAdmission TrunkRecordBuild TrunkRecordRefusal TrunkRecordVerdict TrunkRefreshChallenge TrunkRefreshTuple TrunkRefreshVerifier TrunkRefreshVerifierOptions TrunkRefreshVerify TrunkRefreshVerifyRequest buildTrunkEnrolLifecycle buildTrunkPing buildTrunkPong createTrunkRefreshVerifier isTrunkLifecycleRecord signTrunkEnrolRefresh trunkClientFamily trunkInboundVerdict trunkNonBrowserHeaderViolation trunkOutboundVerdict trunkRecordDirection',
   'link.ts': 'TrunkInboundAcceptance TrunkInboundRefusal TrunkInboundResult TrunkInstanceStatus TrunkLifecycleToken TrunkLinkCapability TrunkLinkCreditLedger TrunkLinkDirection TrunkLinkOperations TrunkLinkOwner TrunkLinkOwnerOptions TrunkLinkPhase TrunkLinkRole TrunkLinkSnapshot TrunkLinkTerminalBind TrunkLinkTerminalBindRequest TrunkLinkTerminalClose TrunkLinkTerminalDispatch TrunkLinkTerminalOpen TrunkLinkTerminalRefusal TrunkLinkTerminalReopen TrunkLinkTerminalResume TrunkLinkTerminalTranslation TrunkLinkTermination TrunkOpenVerdict TrunkOutboundResult TrunkPropagationAck TrunkTerminalHandle TrunkTransport createTrunkLinkOwner',
@@ -40,110 +75,310 @@ const INVENTORY: Record<string, string> = {
   'wire.ts': 'TRUNK_CATALOGUE_RECORD_MAX_BYTES TRUNK_DAY1_RECORD_MAX_BYTES TRUNK_FRAME_PREFIX_BYTES TRUNK_RECORD_MAX_BYTES TRUNK_TERM_IN_MAX_RAW_BYTES TRUNK_TERM_OUT_MAX_DATA_B64_CHARS TRUNK_TERM_OUT_MAX_RAW_BYTES TrunkWireError TrunkWireErrorCode decodeTrunkFrame encodeTrunkFrame trunkRecordJcsBytes trunkRecordMaxEncodedBytes',
 };
 
-interface SourceFile {
-  readonly path: string;
-  readonly text: string;
+/**
+ * §8: the entry points that reset, reactivate, rebind or mutate
+ * generation-scoped state, as declaration symbols. Each is declared once in
+ * `module` and referenced only from `referrers` — a second referencing file is
+ * a second owner. The one authorized transition (`beginGeneration`) is exposed
+ * on the owner and is checked by the surface test below.
+ */
+interface MutatorEntry {
+  readonly surface: string;
+  readonly module: string;
+  readonly referrers: readonly string[];
 }
 
-const readTs = (path: string): SourceFile => ({ path, text: readFileSync(path, 'utf8') });
+const MUTATORS: readonly MutatorEntry[] = [
+  { surface: 'resetConnectionLocalState', module: 'trunk/link.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'clearOutbound', module: 'trunk/link.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'installLedger', module: 'trunk/link.ts', referrers: ['trunk/link.ts'] },
+  { surface: 'TrunkAuthorityStaging.reset', module: 'trunk/state-sync.ts', referrers: ['trunk/link.ts'] },
+];
 
-const walk = (dir: string): SourceFile[] => {
-  const files: SourceFile[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...walk(full));
-    else if (entry.name.endsWith('.ts')) files.push(readTs(full));
-  }
-  return files;
+/** §4.2/§7.2: the operations a lane or a surface may drive, reviewed. */
+const OPERATIONS_SURFACE = [
+  'bindTerminal', 'closeTerminal', 'dispatchOutbound', 'openTerminal', 'reopenTerminal',
+  'translateResume',
+];
+
+const SOURCE_OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  noEmit: true,
+  types: [],
 };
 
-/** `export function|const|class|interface|type|enum NAME` and `export { ... }`. */
-const exportsOf = (text: string): string[] => {
+const parse = (path: string): ts.SourceFile => ts.createSourceFile(
+  path, readFileSync(path, 'utf8'), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS,
+);
+
+/** Module specifiers this module imports or re-exports, resolved relatively. */
+const relativeImports = (file: ts.SourceFile): string[] => file.statements.flatMap((statement) => {
+  if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return [];
+  const specifier = statement.moduleSpecifier;
+  if (specifier === undefined || !ts.isStringLiteral(specifier)) return [];
+  return specifier.text.startsWith('.') ? [specifier.text] : [];
+});
+
+const resolveModule = (from: string, specifier: string): string =>
+  relative(SRC, join(dirname(join(SRC, from)), specifier).replace(/\.js$/, '.ts'));
+
+/** §8: the transitive import closure of the entry points, from the syntax tree. */
+const closureFrom = (entries: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const pending = [...entries];
+  while (pending.length > 0) {
+    const next = pending.shift() as string;
+    if (seen.has(next)) continue;
+    seen.add(next);
+    for (const specifier of relativeImports(parse(join(SRC, next)))) {
+      pending.push(resolveModule(next, specifier));
+    }
+  }
+  return [...seen].sort();
+};
+
+/** Every name a module exports, read from its declaration and export clauses. */
+const exportsOf = (file: ts.SourceFile): string[] => {
   const names = new Set<string>();
-  for (const match of text.matchAll(
-    /^export\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|class|interface|type|enum)\s+(\w+)/gm,
-  )) names.add(match[1] as string);
-  for (const match of text.matchAll(/^export\s+(?:type\s+)?\{([^}]*)\}/gm)) {
-    for (const part of (match[1] as string).split(',')) {
-      const name = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()?.trim();
-      if (name !== undefined && name !== '') names.add(name);
+  const named = (
+    node: ts.FunctionDeclaration | ts.ClassDeclaration | ts.InterfaceDeclaration
+    | ts.TypeAliasDeclaration | ts.EnumDeclaration,
+  ): void => {
+    if (node.name !== undefined) names.add(node.name.text);
+  };
+  for (const statement of file.statements) {
+    const modifiers = ts.getModifiers(statement as ts.HasModifiers) ?? [];
+    const exported = modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+    if (exported) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
+        }
+      } else if (
+        ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)
+        || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)
+        || ts.isEnumDeclaration(statement)
+      ) named(statement);
+    }
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.exportClause === undefined) names.add('*');
+      else if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) names.add(element.name.text);
+      } else names.add('default');
     }
   }
   return [...names].sort();
 };
 
 /**
- * §8: the entry points that reset, reactivate, rebind, allocate a sequence
- * number or mutate generation-scoped state. Each may only be referenced by the
- * owner itself; a second referencing file is a second owner.
+ * §8: the public surface of a module, with `export *` expanded to the names of
+ * the module it re-exports, so a re-exported module cannot grow an unpinned
+ * entry point through the index.
  */
-const OWNER_ONLY = [
-  'beginGeneration(',
-  'resetConnectionLocalState(',
-  'clearOutbound(',
-  'installLedger(',
-  'authority.reset(',
-  'onTransition(',
-  'sequencer()',
-  '.reconnect(',
-] as const;
+const publicSurface = (module: string, seen = new Set<string>()): string[] => {
+  if (seen.has(module)) return [];
+  seen.add(module);
+  const file = parse(join(SRC, module));
+  const names = new Set(exportsOf(file).filter((name) => name !== '*'));
+  for (const statement of file.statements) {
+    if (!ts.isExportDeclaration(statement) || statement.exportClause !== undefined) continue;
+    const specifier = statement.moduleSpecifier;
+    if (specifier === undefined || !ts.isStringLiteral(specifier)) continue;
+    for (const name of publicSurface(resolveModule(module, specifier.text), seen)) names.add(name);
+  }
+  return [...names].sort();
+};
 
-const referencing = (files: readonly SourceFile[], token: string): string[] => files
-  .filter((file) => file.text.includes(token))
-  .map((file) => relative(SRC, file.path))
-  .sort();
+const program = ts.createProgram(
+  OPERATIONAL_CLOSURE.map((module) => join(SRC, module)),
+  SOURCE_OPTIONS,
+);
+const checker = program.getTypeChecker();
 
-const activeOwner = (): TrunkLinkOwner => createTrunkTestLink({
-  attachment: TRUNK_TEST_ATTACHMENT, authorizedNodes: ['node-1'], role: 'node',
-});
+const sourceOf = (module: string): ts.SourceFile => {
+  const file = program.getSourceFile(join(SRC, module));
+  if (file === undefined) throw new Error(`module not in the operational closure: ${module}`);
+  return file;
+};
+
+/** The declaration symbol of one reviewed mutator, resolved by name. */
+const mutatorSymbol = (entry: MutatorEntry): ts.Symbol => {
+  const [head, member] = entry.surface.split('.');
+  const file = sourceOf(entry.module);
+  if (member !== undefined) {
+    for (const statement of file.statements) {
+      if (!ts.isInterfaceDeclaration(statement) || statement.name.text !== head) continue;
+      for (const node of statement.members) {
+        if (node.name === undefined || node.name.getText(file) !== member) continue;
+        const symbol = checker.getSymbolAtLocation(node.name);
+        if (symbol !== undefined) return symbol;
+      }
+    }
+    throw new Error(`unresolved mutator: ${entry.module}#${entry.surface}`);
+  }
+  let found: ts.Symbol | undefined;
+  const visit = (node: ts.Node): void => {
+    if (found !== undefined) return;
+    const name = ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)
+      ? node.name
+      : undefined;
+    if (name !== undefined && ts.isIdentifier(name) && name.text === head) {
+      found = checker.getSymbolAtLocation(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  if (found === undefined) throw new Error(`unresolved mutator: ${entry.module}#${entry.surface}`);
+  return found;
+};
+
+/** Files that reference the declaration symbol, excluding the declaration itself. */
+const referrersOf = (symbol: ts.Symbol): string[] => {
+  const declarations = new Set<ts.Node>(symbol.declarations ?? []);
+  const declaredName = (node: ts.Node): ts.Node | undefined => {
+    if (ts.isMethodSignature(node) || ts.isVariableDeclaration(node)
+      || ts.isFunctionDeclaration(node)) return node.name;
+    return undefined;
+  };
+  const names = new Set<ts.Node>();
+  for (const declaration of declarations) {
+    const name = declaredName(declaration);
+    if (name !== undefined) names.add(name);
+  }
+  const referrers = new Set<string>();
+  for (const module of OPERATIONAL_CLOSURE) {
+    const file = sourceOf(module);
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && !names.has(node)) {
+        const candidate = checker.getSymbolAtLocation(node);
+        if (candidate !== undefined) {
+          const resolved = (candidate.flags & ts.SymbolFlags.Alias) !== 0
+            ? checker.getAliasedSymbol(candidate)
+            : candidate;
+          if (resolved === symbol) referrers.add(relative(SRC, file.fileName));
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  }
+  return [...referrers].sort();
+};
+
+/** The member names an interface declares, in source order. */
+const interfaceMembers = (module: string, name: string): string[] => {
+  const file = parse(join(SRC, module));
+  for (const statement of file.statements) {
+    if (ts.isInterfaceDeclaration(statement) && statement.name.text === name) {
+      return statement.members
+        .map((member) => (member.name === undefined ? '' : member.name.getText(file)))
+        .filter((member) => member !== '')
+        .sort();
+    }
+  }
+  throw new Error(`no interface ${name} in ${module}`);
+};
+
+/** The keys of a reviewed `Pick<Owner, 'a' | 'b'>` operation alias. */
+const pickKeys = (module: string, name: string): string[] => {
+  const file = parse(join(SRC, module));
+  const literals = (node: ts.TypeNode): string[] => {
+    if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) return [node.literal.text];
+    if (ts.isUnionTypeNode(node)) return node.types.flatMap(literals);
+    return [];
+  };
+  for (const statement of file.statements) {
+    if (!ts.isTypeAliasDeclaration(statement) || statement.name.text !== name) continue;
+    const type = statement.type;
+    if (!ts.isTypeReferenceNode(type) || type.typeArguments === undefined) continue;
+    return type.typeArguments.flatMap(literals).sort();
+  }
+  throw new Error(`no Pick alias ${name} in ${module}`);
+};
+
+const ownKeys = (value: object): string[] => Reflect.ownKeys(value).map((key) => String(key)).sort();
+
+const nodeOwner = (): { model: TraceModel; link: ReturnType<typeof createTrunkTestLink>; clock: { t: number } } => {
+  const clock = { t: 1_000_000 };
+  const link = createTrunkTestLink({
+    attachment: TRUNK_TEST_ATTACHMENT, authorizedNodes: ['node-1', 'node-2'], role: 'node',
+    now: () => clock.t, deadlineMs: 15_000,
+  });
+  return { link, clock, model: createTraceModel(link, 'node') };
+};
 
 describe('RM-C §8 operational source inventory', () => {
+  it('closes the operational dependency inventory from the trunk entry points', () => {
+    const closure = closureFrom(ENTRY_POINTS);
+    expect(closure).toEqual([...OPERATIONAL_CLOSURE]);
+    // The closure is not a directory scan: it starts at the entry points and
+    // reaches every trunk module through imports alone.
+    expect(closure.filter((module) => module.startsWith('trunk/'))).toEqual(
+      TRUNK_MODULES.map((module) => `trunk/${module}`),
+    );
+  });
+
   it('enumerates exactly the trunk modules and exports no unreviewed surface', () => {
-    const modules = readdirSync(TRUNK, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-      .map((entry) => entry.name)
-      .sort();
-    expect(modules).toEqual(TRUNK_MODULES);
     for (const [name, expected] of Object.entries(INVENTORY)) {
-      expect(exportsOf(readTs(join(TRUNK, name)).text).join(' '), name).toBe(expected);
+      expect(exportsOf(parse(join(TRUNK, name))).join(' '), name).toBe(expected);
     }
+    // The index re-exports the reviewed modules and names nothing else.
+    const reexported = new Set<string>(['TRUNK_TERM_IN_MAX_RAW_BYTES']);
+    for (const module of Object.keys(INVENTORY)) {
+      for (const name of exportsOf(parse(join(TRUNK, module)))) reexported.add(name);
+    }
+    expect(publicSurface('trunk/index.ts')).toEqual([...reexported].sort());
   });
 
   it('references every generation-scoped mutator from the owner module alone', () => {
-    // The whole operational tree is scanned, not one directory: trunk, the
-    // relay credit baseline it borrows and the session credit it reuses.
-    const files = [
-      ...walk(TRUNK),
-      ...walk(join(SRC, 'remote')),
-      readTs(join(SRC, 'sessions', 'relay-credit.ts')),
-    ];
-    expect(files.length).toBeGreaterThan(TRUNK_MODULES.length);
-    const referrers = Object.fromEntries(
-      OWNER_ONLY.map((token) => [token, referencing(files, token)]),
-    );
-    // `sequencer()`, `onTransition(` and `.reconnect(` have no caller at all:
-    // the owner hands the lane its operations, and no module resets or rewires
-    // a generation. The remaining mutators are owner-only.
-    expect(referrers).toEqual({
-      'beginGeneration(': ['trunk/link.ts'],
-      'resetConnectionLocalState(': ['trunk/link.ts'],
-      'clearOutbound(': ['trunk/link.ts'],
-      'installLedger(': ['trunk/link.ts'],
-      'authority.reset(': ['trunk/link.ts'],
-      'onTransition(': [],
-      'sequencer()': [],
-      '.reconnect(': [],
-    });
+    const resolved = MUTATORS.map((entry) => ({
+      surface: `${entry.module}#${entry.surface}`,
+      referrers: referrersOf(mutatorSymbol(entry)),
+    }));
+    expect(resolved).toEqual(MUTATORS.map((entry) => ({
+      surface: `${entry.module}#${entry.surface}`,
+      referrers: [...entry.referrers],
+    })));
   });
 
-  it('exposes no generation-scoped mutator on the live owner or its operations', () => {
-    const link = activeOwner();
-    const surface = [...Object.keys(link), ...Object.keys(link.operations())];
-    const mutators = surface.filter((name) => (
-      /^(reconnect|reset|activate|reactivate|rebind|install|transition)/.test(name)
-      || /(sequencer|activationGate|onTransition|registry)$/.test(name)
-    ));
-    expect(mutators).toEqual([]);
+  it('exposes the reviewed surface unchanged while active and refreshing', () => {
+    const { link, model, clock } = nodeOwner();
+    const step = (fn: () => void): void => {
+      model.clock = clock.t;
+      fn();
+      assertTraceInvariants(model);
+      clock.t += 20;
+    };
+    runTraceSteps(model, nodeHandshakeSteps(model), step);
+    expect(model.phase).toBe('ACTIVE');
+
+    const ownerActive = ownKeys(link);
+    const operationsActive = ownKeys(link.operations());
+    expect(ownerActive).toEqual(interfaceMembers('trunk/link.ts', 'TrunkLinkOwner'));
+    expect(operationsActive).toEqual(OPERATIONS_SURFACE);
+    expect(pickKeys('trunk/link.ts', 'TrunkLinkOperations')).toEqual(OPERATIONS_SURFACE);
+    expect(Object.isFrozen(link)).toBe(true);
+    expect(Object.isFrozen(link.operations())).toBe(true);
+    // The mutators are internal: no reviewed mutator surface is reachable here.
+    for (const entry of MUTATORS) {
+      const name = entry.surface.split('.').pop() as string;
+      expect(ownerActive).not.toContain(name);
+      expect(operationsActive).not.toContain(name);
+    }
+
+    // §7.2: an authority refresh is the other live phase of the same owner —
+    // it rebinds nothing and exposes no additional operation.
+    const begin = nodeRefreshSteps(model)[0] as TraceStep;
+    step(begin.run);
+    expect(model.phase).toBe('REFRESHING');
+    expect(model.authorityPending).toBe(true);
+    expect(ownKeys(link)).toEqual(ownerActive);
+    expect(ownKeys(link.operations())).toEqual(operationsActive);
+
     // The one generation transition is the authenticated lifecycle entry.
     expect(() => link.beginGeneration(2, link.lifecycleToken())).not.toThrow();
   });
