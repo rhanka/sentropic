@@ -72,6 +72,14 @@ const mintProvenance = (input: {
 export const absentLocalEvidence = (): ObservationProvenance =>
   mintProvenance({ kind: 'absent', path: null, sha256: null, sizeBytes: null, observedAt: null, missing: false });
 
+/**
+ * A capability is recognised by the private minting registry, never by a
+ * symbol a caller can copy: recognising the marker let any object bypass the
+ * defensive copy (R5-1).
+ */
+export const isObservationProvenance = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && MINTED.has(value);
+
 /** A path that genuinely disappeared: missing evidence, never a stale one. */
 const missingObservation = (path: string, observedAt: string): HashedObservation => ({
   observation: null,

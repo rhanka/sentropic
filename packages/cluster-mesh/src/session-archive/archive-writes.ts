@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { canonicalStringify } from './json.js';
 import { legacyArchiveId, type ArchiveRow, type ArchiveUpsert } from './ledger-types.js';
-import { assertObservationProvenance, OBSERVATION_PROVENANCE, type LocalObservationResult, type ObservationProvenance } from './local-hash.js';
+import { assertObservationProvenance, isObservationProvenance, type LocalObservationResult, type ObservationProvenance } from './local-hash.js';
 import { assertValidLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf } from './register-report.js';
 
@@ -39,17 +39,33 @@ export interface ArchiveBatchInput {
 
 const ISSUED = new WeakSet<object>();
 
-/** An opaque capability is preserved by identity; everything else is copied. */
-const isCapability = (value: object): boolean => Object.prototype.hasOwnProperty.call(value, OBSERVATION_PROVENANCE);
+/**
+ * Defensive copy of plain data, so the caller keeps no handle on the issued
+ * data (R3-2, R5-1): a capability is preserved by identity and only when the
+ * private minting registry knows it; accessor-backed input is refused, because
+ * a getter would return different data after the copy; and the copy uses
+ * `defineProperty` into a null-prototype container when the source has no
+ * prototype, so a `__proto__` key stays own data instead of replacing the
+ * copy's prototype (N5).
+ */
+const copyRecord = (value: object): Record<string, unknown> => {
+  const copy = Object.create(Object.getPrototypeOf(value) === null ? null : Object.prototype) as Record<string, unknown>;
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+    if (descriptor.get !== undefined || descriptor.set !== undefined) {
+      throw new SessionArchiveLedgerError(`an archive write must carry plain data, never an accessor-backed ${key}`);
+    }
+    Object.defineProperty(copy, key, {
+      value: copyOf(descriptor.value), enumerable: true, writable: true, configurable: true,
+    });
+  }
+  return copy;
+};
 
-/** Defensive copy, so the caller keeps no handle on the issued data (R3-2). */
 const copyOf = <T>(value: T): T => {
   if (value === null || typeof value !== 'object') return value;
-  if (isCapability(value)) return value;
+  if (isObservationProvenance(value)) return value;
   if (Array.isArray(value)) return value.map((item) => copyOf(item)) as unknown as T;
-  const copy: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = copyOf(item);
-  return copy as T;
+  return copyRecord(value) as T;
 };
 
 /**
