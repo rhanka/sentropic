@@ -10,7 +10,7 @@ import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveM
 import { archiveRowSnapshot, assertPreparedWrites, effectiveEntry, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from './archive-writes.js';
 import { bindingOf, canonicalLedgerLocation, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
-import { legacyArchiveId, openSessionArchiveLedger, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
+import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
 
@@ -146,8 +146,13 @@ export const planLegacyRegistration = async (input: SessionArchiveRegistrationIn
 interface PreparedRegistration {
   readonly batch: ArchiveBatch;
   readonly retained: LedgerHandles | null;
-  /** The one verified write connection preparation read through (N10-2). */
+  /** The connection preparation read through (N10-2): the verified write
+   * connection when a database existed, otherwise the read-only empty
+   * ledger that initializes nothing (R3-3). */
   readonly ledger: SessionArchiveLedger;
+  /** Whether `ledger` is that verified write connection persistence must
+   * reuse, or persistence must open its creating write connection itself. */
+  readonly writeConnection: boolean;
 }
 
 /**
@@ -195,15 +200,30 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
   // it inside the write transaction and re-reads every row there. The
   // objects verified stay held until persistence, so identity is never
   // re-derived from a pathname (R4-4).
+  //
+  // An absent database is the exception (R3-3): opening the creating write
+  // connection here would leave a state directory, key and empty database
+  // behind when preparation is abandoned before any commit. Preparation
+  // then reads through the read-only empty ledger — its empty snapshot is
+  // non-authoritative, and persistence re-reads and compares it inside the
+  // write transaction on the creating connection it opens (ruling 11.4).
   let ledger: SessionArchiveLedger;
+  let writeConnection = false;
   try {
-    ledger = openSessionArchiveLedger(ledgerBinding.stateDir, {
-      expectedBinding: ledgerBinding,
-      handles: retained ?? undefined,
-      // The exclusive ledger lock is held from this open until persistence
-      // closes the ledger, serializing the header confirmation (N10-1).
-      lockOnOpen: true,
-    });
+    if (retained !== null && retained.database !== null) {
+      ledger = openSessionArchiveLedger(ledgerBinding.stateDir, {
+        expectedBinding: ledgerBinding,
+        handles: retained,
+        // The exclusive ledger lock is held from this open until persistence
+        // closes the ledger, serializing the header confirmation (N10-1).
+        lockOnOpen: true,
+      });
+      writeConnection = true;
+    } else {
+      ledger = retained !== null
+        ? openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding, retained)
+        : openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding);
+    }
   } catch (error) {
     releaseLedgerHandles(retained);
     throw error;
@@ -265,7 +285,7 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
     assertPreparedWrites(preparedWrites, authority);
     const batch = Object.freeze({ stateDir: ledgerBinding.stateDir, manifest, writes: preparedWrites });
     ISSUED_BATCHES.set(batch, authority);
-    return { batch, retained, ledger };
+    return { batch, retained, ledger, writeConnection };
   } catch (error) {
     // The preparation failure stays primary; a close failure is reported
     // with it instead of being discarded (N12-6).
@@ -280,13 +300,20 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
 
 /**
  * Persist a prepared registration in one write transaction, through the
- * same verified write connection preparation read through (N10-2): no
- * second connection is opened, and the transaction re-confirms the
- * connection and re-reads every row it writes from.
+ * same verified write connection preparation read through (N10-2). When
+ * preparation read an absent ledger through the empty read-only ledger
+ * (R3-3), persistence opens the creating write connection here instead;
+ * either way the transaction re-confirms the connection and re-reads
+ * every row it writes from.
  */
 const commitPreparedRegistration = (prepared: PreparedRegistration, now: string): RegisterReport => {
-  assertArchivePreparation(prepared.batch);
-  const ledger: SessionArchiveLedger = prepared.ledger;
+  const issued = assertArchivePreparation(prepared.batch);
+  const ledger: SessionArchiveLedger = prepared.writeConnection
+    ? prepared.ledger
+    : openSessionArchiveLedger(prepared.batch.stateDir, {
+      expectedBinding: issued.ledger,
+      handles: prepared.retained ?? undefined,
+    });
   let report: RegisterReport | undefined;
   let failure: unknown;
   try {
