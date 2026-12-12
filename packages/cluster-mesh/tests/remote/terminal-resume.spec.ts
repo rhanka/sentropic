@@ -45,7 +45,7 @@ const resumeInput = (overrides: Partial<TrunkLinkTerminalResume> = {}): TrunkLin
 describe('RM-C app-role term.open re-open (§7.5)', () => {
   it('re-opens a bound channel with the prescribed term.open and never with resume', () => {
     const link = openAppLink();
-    const bound = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const bound = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!bound.ok) throw new Error(`expected a binding: ${bound.code}`);
     const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
     const before = link.snapshot().sequences['app-to-node'];
@@ -74,7 +74,7 @@ describe('RM-C app-role term.open re-open (§7.5)', () => {
 describe('RM-C browser resume translation (§7.2, §7.5)', () => {
   it('translates a resume into a fresh binding, a term.open and a term.in.sync', () => {
     const link = openAppLink();
-    const first = link.bindTerminal({ attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
+    const first = link.bindTerminal(link.issueCapability({ purpose: 'terminal', direction: link.role() === 'node' ? 'node-to-app' : 'app-to-node' }), { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' });
     if (!first.ok) throw new Error(`expected a binding: ${first.code}`);
     const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
     if (!link.reopenTerminal(toNode, first.handle, reopenPayload).ok) {
@@ -82,7 +82,7 @@ describe('RM-C browser resume translation (§7.2, §7.5)', () => {
     }
 
     // §7.5: a reconnect installs a fresh generation, so the app re-opens on a new binding.
-    link.beginGeneration(2);
+    link.beginGeneration(2, link.lifecycleToken());
     activateTrunkApp(link);
     expect(first.handle.isCurrent()).toBe(false);
     expect(link.binding(2)).toBeNull();
