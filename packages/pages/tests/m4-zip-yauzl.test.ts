@@ -4,7 +4,7 @@ import { deflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 import { crc32 } from '../server/adapters/zip.ts';
 import { createRangeArchiveSource, type PinnedRangeReader } from '../server/adapters/zip-source.ts';
-import { createYauzlArchiveReader, type ArchiveEntryInfo } from '../server/adapters/zip-yauzl.ts';
+import { extractArchive, type ArchiveEntryInfo } from '../server/adapters/zip-yauzl.ts';
 
 // M4 — ZIP random access through yauzl over version-pinned ranges (design r2
 // §4.5, 192 MiB rule). The central directory and the local headers are fetched
@@ -83,9 +83,8 @@ const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 /** Extracts through the reader, returning each entry's bytes as the sink saw them. */
 async function extract(body: Uint8Array) {
   const { source, ranges } = sourceFor(body);
-  const reader = createYauzlArchiveReader(source);
   const seen: Array<{ entry: ArchiveEntryInfo; bytes: Uint8Array; chunks: number; largest: number }> = [];
-  const summary = await reader.extract(async (entry, bytes) => {
+  const summary = await extractArchive(source, async (entry, bytes) => {
     const parts: Uint8Array[] = [];
     let largest = 0;
     for await (const chunk of bytes) {
@@ -101,17 +100,25 @@ const PAGE = new TextEncoder().encode('<html><body>milestone four</body></html>'
 const SHEET = new TextEncoder().encode('.a{color:#333}');
 
 test('decompresses every entry from the pinned range source only', async () => {
-  const body = buildZip([{ path: 'index.html', data: PAGE }, { path: 'site.css', data: SHEET, method: 0 }]);
+  const pad = new Uint8Array(512 * 1024).fill(7);
+  const body = buildZip([
+    { path: 'index.html', data: PAGE },
+    { path: 'site.css', data: SHEET, method: 0 },
+    { path: 'pad.png', data: pad, method: 0 },
+  ]);
   const { seen, summary, ranges } = await extract(body);
-  assert.deepEqual(seen.map((row) => row.entry.path), ['index.html', 'site.css']);
+  assert.deepEqual(seen.map((row) => row.entry.path), ['index.html', 'site.css', 'pad.png']);
   assert.equal(sha(seen[0].bytes), sha(PAGE));
   assert.equal(sha(seen[1].bytes), sha(SHEET));
-  assert.equal(summary.entryCount, 2);
-  // Every byte came from a range on the captured version, and no range asked
-  // for the whole archive.
+  assert.equal(sha(seen[2].bytes), sha(pad));
+  assert.equal(summary.entryCount, 3);
+  // Every byte came from a range on the captured version, no range asked for
+  // the whole archive, and the parse starts at the tail (end of central
+  // directory) rather than at offset 0.
   assert.ok(ranges.length >= 2, `only ${ranges.length} range requests`);
   for (const range of ranges) assert.equal(range.versionId, 'v-archive');
   assert.ok(ranges.every((range) => range.endInclusive - range.start + 1 < body.byteLength));
+  assert.ok(ranges[0].start > 0, 'the central directory was not read from the tail');
 });
 
 test('a stored entry keeps its declared size and CRC', async () => {
@@ -151,7 +158,7 @@ test('keeps the existing entry policy: root index, uniqueness, paths, encryption
   ])), /unique/i);
   await assert.rejects(() => extract(buildZip([
     { path: 'index.html', data: PAGE }, { path: '../escape.html', data: SHEET },
-  ])), /outside/i);
+  ])), /outside|invalid relative path/i);
   await assert.rejects(() => extract(buildZip([
     { path: 'index.html', data: PAGE }, { path: 'link.html', data: SHEET, unixMode: 0o120777 },
   ])), /regular files|directories/i);
@@ -161,14 +168,14 @@ test('enforces the existing unpacked budgets', async () => {
   // Five 3.5 MiB entries: each is inside the per-file cap, the release is not
   // inside its 16 MiB budget.
   const part = new Uint8Array(3.5 * MiB);
-  const entries = Array.from({ length: 5 }, (_, index) => ({ path: `part-${index}.bin`, data: part }));
+  const entries = Array.from({ length: 5 }, (_, index) => ({ path: `part-${index}.css`, data: part }));
   await assert.rejects(() => extract(buildZip([{ path: 'index.html', data: PAGE }, ...entries])), /16 MiB/i);
 });
 
 test('refuses an entry larger than the per-file cap before inflating it', async () => {
   const body = buildZip([
     { path: 'index.html', data: PAGE },
-    { path: 'huge.bin', data: new Uint8Array(5 * MiB), method: 0 },
+    { path: 'huge.png', data: new Uint8Array(5 * MiB), method: 0 },
   ]);
   await assert.rejects(() => extract(body), /4 MiB/i);
 });

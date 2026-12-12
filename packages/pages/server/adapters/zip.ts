@@ -53,6 +53,19 @@ export const crc32 = (data: Uint8Array): number => {
   return (crc ^ 0xffffffff) >>> 0;
 };
 
+/** Incremental CRC-32, so a streamed entry is reconciled without being held. */
+export function createCrc32(): { update(bytes: Uint8Array): void; digest(): number } {
+  let crc = 0xffffffff;
+  return {
+    update(bytes: Uint8Array): void {
+      for (let i = 0; i < bytes.length; i += 1) crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    },
+    digest(): number {
+      return (crc ^ 0xffffffff) >>> 0;
+    },
+  };
+}
+
 const fail = (message: string): never => {
   throw new Error(message);
 };
