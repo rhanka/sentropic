@@ -33,6 +33,22 @@ describe('RG1 replay-guard contract', () => {
     }
   });
 
+  it('refuses a clock override on the production constructor', async () => {
+    const pool = newPgPool();
+    try {
+      // The production entry point has no clock seam: the database clock is the
+      // only authoritative time source, so any override is a configuration error.
+      expect(() =>
+        createPostgresReplayGuard({ pool, schema: 'rg_clock', testNowMs: () => T0 } as never),
+      ).toThrow(ReplayGuardConfigError);
+      expect(() =>
+        createPostgresReplayGuard({ pool, schema: 'rg_clock', nowMs: () => T0 } as never),
+      ).toThrow(ReplayGuardConfigError);
+    } finally {
+      await pool.end();
+    }
+  });
+
   it('refuses readiness until the ledger schema is applied', async () => {
     const pool = newPgPool();
     const schema = `rg_${randomBytes(6).toString('hex')}`;

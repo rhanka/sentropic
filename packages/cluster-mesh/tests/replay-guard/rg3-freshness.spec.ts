@@ -277,4 +277,67 @@ describe('RG3 replay-guard freshness and purge', () => {
       await env.teardown();
     }
   });
+
+  it('fails closed when the clock state is missing and never re-initialises it', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'before-missing' }))).outcome).toBe('accepted');
+      await env.pool.query(`DELETE FROM "${env.schema}".cm_replay_clock_state`);
+      // Clock state is created only by the explicit applySchema(); consumption
+      // must refuse rather than silently open a fresh window.
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'missing-1' }))).outcome).toBe('unavailable');
+      await expect(env.guard.assertReady()).rejects.toThrow(/clock state/);
+      expect((await env.guard.snapshot()).ready).toBe(false);
+      const { rows } = await env.pool.query(`SELECT count(*) AS c FROM "${env.schema}".cm_replay_clock_state`);
+      expect(Number(rows[0]?.c)).toBe(0);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('refuses a forward clock discontinuity without poisoning the high-water mark', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      const proof = env.signedProof({ nonceId: 'disc-1' });
+      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
+      const before = await env.pool.query(
+        `SELECT high_water_at FROM "${env.schema}".cm_replay_clock_state WHERE id = 1`,
+      );
+      // The clock jumps a day while the process monotonic counter does not.
+      env.setClockOnly(T0 + 86_400_000);
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'disc-2' }))).outcome).toBe('unavailable');
+      const after = await env.pool.query(
+        `SELECT high_water_at FROM "${env.schema}".cm_replay_clock_state WHERE id = 1`,
+      );
+      expect(new Date(String(after.rows[0]?.high_water_at)).getTime()).toBe(
+        new Date(String(before.rows[0]?.high_water_at)).getTime(),
+      );
+      // The refused jump left the ledger usable and the duplicate still refused.
+      env.setClockOnly(T0 + 1000);
+      expect((await env.guard.consume(proof)).outcome).toBe('replay');
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('advances the persisted high-water mark with every observation', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      const proof = env.signedProof();
+      expect((await env.guard.consume(proof)).outcome).toBe('accepted');
+      // A purge that is *not* the first observation must still persist its
+      // reading, otherwise the mark stays behind and the window can re-open.
+      env.setDbNow(T0 + 331_000);
+      expect(await env.guard.purgeExpired()).toBe(1);
+      const { rows } = await env.pool.query(
+        `SELECT high_water_at FROM "${env.schema}".cm_replay_clock_state WHERE id = 1`,
+      );
+      expect(new Date(String(rows[0]?.high_water_at)).getTime()).toBe(T0 + 331_000);
+    } finally {
+      await env.teardown();
+    }
+  });
 });
