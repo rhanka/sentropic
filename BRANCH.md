@@ -27,7 +27,9 @@ Implement lot RM-E of the Remote plan: the `@sentropic/cluster-mesh/node-enrolme
   - `packages/cluster-mesh/src/trunk/**` (RM-C lane)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql` (max 1 file) — not used
-  - `.github/workflows/**` — not used
+  - `.github/workflows/**` — used by `BR3-EX2` (post-publication cluster-mesh PEERS tuple)
+  - `scripts/ci/**` — used by `BR3-EX1` (recorded install universe and its fixtures)
+  - `package.json`, `package-lock.json`, `api/package-lock.json` — used by `BR3-EX3` (dependency overrides and recorded locks)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -35,6 +37,9 @@ Implement lot RM-E of the Remote plan: the `@sentropic/cluster-mesh/node-enrolme
 
 ## Feedback Loop
 - `attention`: conductor launched RM-E without a worktree BRANCH.md; `make scope-check` requires one per the mandatory branch discipline, so this file was created from `plan/BRANCH_TEMPLATE.md` with the RM-E launch-packet scope. Impact: none on code; rollback: conductor may replace it with the conductor-owned plan file.
+- `BR3-EX1 — scripts/ci recorded install universe follows the 3-S1a peer floor`: reason, the frozen spec requires `@sentropic/engram@0.29.2`, and the recorded universe (`scripts/ci/optional-peer-pins.json`) plus its fixtures still recorded the 0.29.1-era exact peer `@sentropic/mcp-platform@0.4.3` while the published 0.29.2 pins 0.4.4 exactly (registry integrity, never hand-written); impact, CI recorded universe and fixture assertions only, no runtime or published code; rollback, revert the commit that carries this exception.
+- `BR3-EX2 — .github/workflows/ci.yml post-publication PEERS tuple`: reason, the two post-publication cluster-mesh qualification steps still requested `@sentropic/engram@0.29.1`, which the 0.30.10 peer floor (`>=0.29.2 <0.30.0`) rejects; impact, release-train qualification tuple only, mirrored in `scripts/ci/publishable-ci-wiring.test.mjs`; rollback, revert the commit that carries this exception.
+- `BR3-EX3 — root and api dependency locks restore main's unzipper fix`: reason, the 0.30.8 merge resolution reverted `unzipper` from main's 0.12.5 back to 0.12.4 (GHSA-2756-j7rr-9464, high, published 2026-12-07) and left the engram 0.29.2 lock record with 0.29.1 peer metadata; impact, `package.json` overrides plus the recorded `unzipper` and engram peer records in `package-lock.json`/`api/package-lock.json`, restored to the integrity values main and the registry already record; rollback, revert the commit that carries this exception.
 
 ## AI Flaky tests
 - Acceptance rule:
