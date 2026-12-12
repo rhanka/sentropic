@@ -259,7 +259,7 @@ describe('RG3 replay-guard freshness and purge', () => {
     try {
       env.guard.registerPolicy({ domain: 'r22-status' });
       expect((await env.guard.consume(env.signedProof())).outcome).toBe('accepted');
-      handle = env.guard.startPeriodicPurge({ intervalMs: 10, batchSize: 10 });
+      handle = env.guard.startPeriodicPurge({ intervalMs: 100, batchSize: 10 });
       env.setDbNow(T0 + 331_000);
       let purged = false;
       for (let attempt = 0; attempt < 100 && !purged; attempt += 1) {
@@ -317,6 +317,69 @@ describe('RG3 replay-guard freshness and purge', () => {
       // The refused jump left the ledger usable and the duplicate still refused.
       env.setClockOnly(T0 + 1000);
       expect((await env.guard.consume(proof)).outcome).toBe('replay');
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('bounds the periodic purge and keeps a single run in flight', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      expect(() => env.guard.startPeriodicPurge({ intervalMs: 10 })).toThrow(ReplayGuardConfigError);
+      expect(() => env.guard.startPeriodicPurge({ intervalMs: 86_400_001 })).toThrow(ReplayGuardConfigError);
+      expect(() => env.guard.startPeriodicPurge({ intervalMs: 1000, batchSize: 0 })).toThrow(ReplayGuardConfigError);
+      // Hold the clock row so every purge blocks in the lock queue. A scheduler
+      // that starts a run per interval piles up waiters behind it.
+      const blocker = await env.pool.connect();
+      let handle: { stop(): void } | undefined;
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query(`SELECT high_water_at FROM "${env.schema}".cm_replay_clock_state WHERE id = 1 FOR UPDATE`);
+        handle = env.guard.startPeriodicPurge({ intervalMs: 100, batchSize: 10 });
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const { rows } = await env.pool.query(
+          "SELECT count(*) AS c FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+          [`%${env.schema}%cm_replay_clock_state%`],
+        );
+        expect(Number(rows[0]?.c)).toBe(1);
+      } finally {
+        handle?.stop();
+        await blocker.query('ROLLBACK').catch(() => undefined);
+        blocker.release();
+      }
+      // A failing purge is counted, never swallowed.
+      env.setDbNow(T0 - 3_600_000);
+      handle = env.guard.startPeriodicPurge({ intervalMs: 100, batchSize: 10 });
+      let failures = 0;
+      for (let attempt = 0; attempt < 60 && failures === 0; attempt += 1) {
+        failures = (await env.guard.snapshot()).purgeFailures;
+        if (failures === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      handle.stop();
+      expect(failures).toBeGreaterThanOrEqual(1);
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  it('keeps purge durations out of the consumption histogram', async () => {
+    const env = await makeReplayEnv({ dbNowMs: T0 });
+    try {
+      env.guard.registerPolicy({ domain: 'r22-status' });
+      env.setDbNow(T0 + 331_000);
+      expect(await env.guard.purgeExpired()).toBe(0);
+      const snap = await env.guard.snapshot();
+      const total = (buckets: Readonly<Record<string, number>>): number =>
+        Object.values(buckets).reduce((left, right) => left + right, 0);
+      expect(total(snap.durationBucketsMs)).toBe(0);
+      expect(total(snap.purgeDurationBucketsMs)).toBeGreaterThanOrEqual(1);
+      // A consumption then lands in the consumption histogram only.
+      env.setDbNow(T0 + 331_500);
+      expect((await env.guard.consume(env.signedProof({ nonceId: 'hist-1' }))).outcome).toBe('accepted');
+      const after = await env.guard.snapshot();
+      expect(total(after.durationBucketsMs)).toBe(1);
+      expect(total(after.purgeDurationBucketsMs)).toBeGreaterThanOrEqual(1);
     } finally {
       await env.teardown();
     }
