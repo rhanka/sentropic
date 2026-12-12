@@ -1,11 +1,14 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import { createPagesNamespaceModule } from '../../src/compose/pages.js';
 import { createRemoteNamespaceModule } from '../../src/compose/remote.js';
+import { createClusterMeshPlugin } from '../../src/hono/plugin.js';
 import { createClusterMeshUpgradeBridge } from '../../src/hono/upgrade-bridge.js';
 import { REMOTE_MOUNT_MAP_V1 } from '../../src/remote/assembly-contract.js';
 import type { ClusterMeshHonoNamespaceModule } from '../../src/hono/plugin.js';
+import { createClusterMeshRuntime } from '../../src/runtime/generation.js';
 import { NamespaceRegistrationError } from '../../src/runtime/namespace-registry.js';
 
 const context = { async verify() { throw new Error('not invoked'); } };
@@ -43,6 +46,24 @@ const remoteModule = (
 });
 
 const rootMounts = { [REMOTE_MOUNT_MAP_V1.pluginNamespace]: REMOTE_MOUNT_MAP_V1.pluginMount } as const;
+
+const httpRuntime = () => createClusterMeshRuntime({
+  generationId: 'mount-parity',
+  config: { capacity: { poolSize: 1 } },
+  context,
+  registration: { async authorize() { return { ok: false, reason: 'missing_registration' } as const; } },
+  receipts,
+});
+
+/** A namespace answering one HTTP route and declaring both upgrade paths. */
+const servedModule = (): ClusterMeshHonoNamespaceModule => createRemoteNamespaceModule({
+  enabled: true,
+  createRouter: () => new Hono().get('/healthz', (c) => c.text('ok')),
+  createUpgrade: () => ({
+    paths: [REMOTE_MOUNT_MAP_V1.browserUpgradePath, REMOTE_MOUNT_MAP_V1.trunkUpgradePath],
+    handle: () => undefined,
+  }),
+});
 
 describe('cluster mesh upgrade bridge', () => {
   it('should route the remote websocket and trunk paths through the namespace mount', () => {
@@ -149,5 +170,27 @@ describe('cluster mesh upgrade bridge', () => {
       receipts,
     });
     expect(bridge.paths).toEqual(['/trunk/v1', '/ws/v1']);
+  });
+
+  // B1: one namespace, one public mount. The HTTP plugin and the upgrade
+  // bridge must resolve it through the same function, so a client that finds a
+  // route on one seam finds the matching upgrade on the other.
+  it('should resolve http mounts and upgrade mounts through the same function', async () => {
+    const declared = [REMOTE_MOUNT_MAP_V1.browserUpgradePath, REMOTE_MOUNT_MAP_V1.trunkUpgradePath];
+    const upgradesUnder = (prefix: string) => declared.map((path) => `${prefix}${path}`).sort();
+    const cases = [
+      { name: 'namespace prefix', mounts: undefined, http: '/apps/healthz', upgrades: upgradesUnder('/apps') },
+      { name: 'root override', mounts: { '/apps': '/' } as const, http: '/healthz', upgrades: upgradesUnder('') },
+      { name: 'path override', mounts: { '/apps': '/remote' } as const, http: '/remote/healthz', upgrades: upgradesUnder('/remote') },
+    ];
+    for (const mountCase of cases) {
+      const mountOptions = mountCase.mounts === undefined ? {} : { mounts: mountCase.mounts };
+      const plugin = createClusterMeshPlugin({ runtime: httpRuntime(), namespaces: [servedModule()], ...mountOptions });
+      expect((await plugin.request(mountCase.http)).status, `${mountCase.name}: http mount`).toBe(200);
+      const bridge = createClusterMeshUpgradeBridge({
+        namespaces: [servedModule()], context, receipts, ...mountOptions,
+      });
+      expect(bridge.paths, `${mountCase.name}: upgrade mounts`).toEqual(mountCase.upgrades);
+    }
   });
 });

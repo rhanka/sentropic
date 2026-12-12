@@ -1,7 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type {
-  ClusterMeshNamespace,
   ClusterMeshNamespaceModule,
   VerifiedInvocationContextPort,
 } from '@sentropic/contracts';
@@ -9,6 +8,7 @@ import type { InvocationReceiptPort } from '@sentropic/events';
 import { Hono } from 'hono';
 import type { ClusterMeshRuntime } from '../runtime/generation.js';
 import { createNamespaceRegistry } from '../runtime/namespace-registry.js';
+import { resolveNamespaceMount, type ClusterMeshMountMap } from './mounts.js';
 
 /** The Node upgrade triple a mesh host hands to a namespace upgrade surface. */
 export interface ClusterMeshUpgradeSocket {
@@ -27,7 +27,7 @@ export type ClusterMeshHonoNamespaceModule = ClusterMeshNamespaceModule<
 export interface ClusterMeshPluginOptions {
   readonly runtime: ClusterMeshRuntime;
   readonly namespaces: readonly ClusterMeshHonoNamespaceModule[];
-  readonly mounts?: Partial<Record<ClusterMeshNamespace, string>>;
+  readonly mounts?: ClusterMeshMountMap;
 }
 
 export function createClusterMeshPlugin(options: ClusterMeshPluginOptions): Hono {
@@ -38,7 +38,8 @@ export function createClusterMeshPlugin(options: ClusterMeshPluginOptions): Hono
       context: options.runtime.context,
       receipts: options.runtime.receiptPort,
     });
-    plugin.route(options.mounts?.[module.namespace] ?? module.namespace, router);
+    const mount = resolveNamespaceMount(options.mounts, module.namespace);
+    plugin.route(mount === '' ? '/' : mount, router);
   }
   return plugin;
 }
