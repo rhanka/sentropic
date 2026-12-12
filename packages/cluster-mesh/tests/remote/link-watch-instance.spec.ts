@@ -136,6 +136,31 @@ describe('RM-C Lot E watch handler', () => {
     expect(link.propagationAck('x-1')).toBeNull();
   });
 
+  it('retires instance and propagation state at generation replacement', () => {
+    const link = nodeLink();
+    const inbound = () => link.snapshot().sequences['app-to-node'];
+    expect(dispatch(link, {
+      v: 1, t: 'instance.bound', ch: 0, s: inbound(), instanceId: 'inst-1',
+      status: 'live', reason: '', bindNonce: FRESH_NONCE,
+    }).ok).toBe(true);
+    expect(dispatch(link, {
+      v: 1, t: 'prop.grant', ch: 0, s: inbound(), stateRevision: 2,
+    }).ok).toBe(true);
+    expect(dispatch(link, {
+      v: 1, t: 'prop.ack', ch: 0, s: inbound(), xferId: 'x-1', status: 'accepted', reason: '',
+    }).ok).toBe(true);
+    expect(link.instanceStatus('inst-1')).toBe('live');
+    expect(link.propagationFence()).toBe(2);
+    expect(link.propagationAck('x-1')).toEqual({ status: 'accepted', reason: '' });
+
+    link.beginGeneration(2, link.lifecycleToken());
+    // §2.2/I5: a reconnect clears every connection-local family, so the
+    // fresh generation rebinds instances and re-earns its acks and fences.
+    expect(link.instanceStatus('inst-1')).toBeNull();
+    expect(link.propagationFence()).toBeNull();
+    expect(link.propagationAck('x-1')).toBeNull();
+  });
+
   it('closes the link when a subscription arrives before activation', () => {
     const link = createTrunkTestLink({ attachment: SCOPE, authorizedNodes: ['node-1'], role: 'node' });
     startTrunkSync(link);
