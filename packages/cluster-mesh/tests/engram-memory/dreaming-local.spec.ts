@@ -29,7 +29,7 @@ import { parseDreamingAggregateKey, parseDreamingRecordKey } from '../../src/eng
 import { canonicalizeMemoryJcs } from '../../src/engram-memory/codec.js';
 import { assertDreamingRecordValue } from '../../src/engram-memory/dreaming-records.js';
 import { MEMORY_STORAGE_LIMITS } from '../../src/engram-memory/limits.js';
-import { createMemorySqliteQueries, MEMORY_SQLITE_QUERIES } from '../../src/engram-memory/sqlite-queries.js';
+import { createMemorySqliteQueries } from '../../src/engram-memory/sqlite-queries.js';
 import { validateDreamingQueryInput } from '../../src/engram-memory/dreaming-queries.js';
 import {
   createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey, dreamingOutboxSegmentRecord,
@@ -111,10 +111,12 @@ const observeAppliedUnits = (kernel: SqliteKernel, observe: (unit: AtomicUnit) =
 });
 
 describe('dreaming registration under memory-binding-v2', () => {
-  it('registers dreaming kinds and queries in the canonical registries', () => {
+  it('registers dreaming kinds and queries outside the frozen v1 registries', () => {
     // Explicit expected contents: the registries are asserted against a
     // literal, never against themselves (a derived check cannot notice a
-    // family disappearing from both sides).
+    // family disappearing from both sides). The v1 registries stay frozen
+    // at the co-signed substrate identity, so dreaming families and
+    // queries must not leak into them.
     expect(MEMORY_DREAMING_RECORD_KINDS).toEqual({
       'dreaming-pass-receipt-v1': 'dreaming-pass-receipt',
       'dreaming-recall-boost-v1': 'dreaming-recall-boost',
@@ -126,20 +128,26 @@ describe('dreaming registration under memory-binding-v2', () => {
     // Restored complete-list assertion (M4): the aggregate registry is pinned
     // as a whole, so a dropped or renamed family fails here and not only in a
     // per-key lookup.
-    expect(Object.values(MEMORY_DREAMING_AGGREGATE_KINDS)).toEqual(['dreaming-watermark', 'dreaming-shadow-gate-state']);
-    expect(MEMORY_AGGREGATE_KINDS['dreaming-watermark-v1']).toBe('dreaming-watermark');
-    expect(MEMORY_AGGREGATE_KINDS['dreaming-shadow-gate-v1']).toBe('dreaming-shadow-gate-state');
+    expect(MEMORY_DREAMING_AGGREGATE_KINDS).toEqual({
+      'dreaming-watermark-v1': 'dreaming-watermark',
+      'dreaming-shadow-gate-v1': 'dreaming-shadow-gate-state',
+    });
     expect([...MEMORY_DREAMING_QUERY_NAMES]).toEqual([
       'dreaming.readWatermark', 'dreaming.readShadowGateState', 'dreaming.listRecallBoosts',
       'dreaming.listProposals', 'dreaming.findRefusalExtinction',
     ]);
-    for (const [family, kind] of Object.entries(MEMORY_DREAMING_RECORD_KINDS)) {
-      expect(MEMORY_RECORD_KINDS[family as keyof typeof MEMORY_RECORD_KINDS], family).toBe(kind);
+    // Frozen v1 descriptor: exactly its five queries, no dreaming leak.
+    expect([...MEMORY_QUERY_NAMES]).toEqual([
+      'memory-journal-page', 'memory-record-by-id', 'memory-accepted-snapshot',
+      'memory-outbox-page', 'scope-chain-index',
+    ]);
+    for (const family of Object.keys(MEMORY_DREAMING_RECORD_KINDS)) {
+      expect(MEMORY_RECORD_KINDS, family).not.toHaveProperty(family);
     }
-    for (const [family, kind] of Object.entries(MEMORY_DREAMING_AGGREGATE_KINDS)) {
-      expect(MEMORY_AGGREGATE_KINDS[family as keyof typeof MEMORY_AGGREGATE_KINDS], family).toBe(kind);
+    for (const family of Object.keys(MEMORY_DREAMING_AGGREGATE_KINDS)) {
+      expect(MEMORY_AGGREGATE_KINDS, family).not.toHaveProperty(family);
     }
-    for (const name of MEMORY_DREAMING_QUERY_NAMES) expect(MEMORY_QUERY_NAMES).toContain(name);
+    for (const name of MEMORY_DREAMING_QUERY_NAMES) expect(MEMORY_QUERY_NAMES).not.toContain(name);
   });
 
   it('refuses malformed dreaming keys without throwing on valid ones', () => {
@@ -208,9 +216,10 @@ describe('dreaming registration under memory-binding-v2', () => {
 
 describe('dreaming SQLite queries', () => {
   it('validates inputs once per name and refuses unbounded id pages', async () => {
-    await expect(MEMORY_SQLITE_QUERIES['dreaming.findRefusalExtinction']!({ extinction_marker_digest: 'nope' }, 10))
+    const unbound = createMemorySqliteQueries();
+    await expect(unbound['dreaming.findRefusalExtinction']!({ extinction_marker_digest: 'nope' }, 10))
       .rejects.toBeInstanceOf(StorageInvalidCommandError);
-    await expect(MEMORY_SQLITE_QUERIES['dreaming.listRecallBoosts']!({ ids: new Array(2001).fill('x') }, 10))
+    await expect(unbound['dreaming.listRecallBoosts']!({ ids: new Array(2001).fill('x') }, 10))
       .rejects.toBeInstanceOf(StorageInvalidCommandError);
     expect(() => validateDreamingQueryInput('dreaming.nope', {})).toThrow(/unknown/);
     // #16: a horizon no registered dreaming query can honour is refused
@@ -230,8 +239,8 @@ describe('dreaming SQLite queries', () => {
       const bound = createMemorySqliteQueries(store);
       const rows = await bound['dreaming.readWatermark']!({ trigger_kind: 'nightly' }, 10);
       expect(rows.map((row) => row['deterministic_through_cursor'] ?? row['deterministicThroughCursor'])).toEqual(['41']);
-      // An unbound registration refuses as unavailable, never as invalid.
-      await expect(MEMORY_SQLITE_QUERIES['dreaming.readWatermark']!({ trigger_kind: 'nightly' }, 10))
+      // An unbound factory table refuses as unavailable, never as invalid.
+      await expect(createMemorySqliteQueries()['dreaming.readWatermark']!({ trigger_kind: 'nightly' }, 10))
         .rejects.toBeInstanceOf(StorageUnavailableError);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
