@@ -90,6 +90,11 @@ export async function stageContent(
   if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 1) {
     throw new Error('staging requires a positive byte limit');
   }
+  const signal = options.signal;
+  const raise = (): void => {
+    const stop = aborted(signal);
+    if (stop) throw stop;
+  };
   const session = await options.staging.open({ key: options.key, contentType: options.contentType });
   const hash = createHash('sha256');
   let byteLength = 0;
@@ -100,15 +105,17 @@ export async function stageContent(
 
   const flush = async () => {
     if (filled === 0) return;
+    raise();
     await session.append(part.subarray(0, filled));
     filled = 0;
+    // Cancellation is noticed again on the way out, so an attempt aborted
+    // while its part was in flight never reaches the commit.
+    raise();
   };
 
   try {
-    const signal = options.signal;
     for await (const chunk of source) {
-      const stop = aborted(signal);
-      if (stop) throw stop;
+      raise();
       if (!(chunk instanceof Uint8Array)) throw new Error('publication source yielded a non-byte chunk');
       let offset = 0;
       while (offset < chunk.byteLength) {
@@ -124,9 +131,9 @@ export async function stageContent(
         if (filled === partBytes) await flush();
       }
     }
-    const stop = aborted(options.signal);
-    if (stop) throw stop;
+    raise();
     await flush();
+    raise();
   } catch (failure) {
     await session.abort().catch(() => undefined);
     throw failure;
@@ -141,27 +148,43 @@ export async function stageContent(
     throw failure;
   }
 
-  await verifySealed(options.staging, { key: options.key, versionId }, { sha256, byteLength });
+  // From here the object is sealed: `abort()` no longer removes it, and the
+  // caller has not received the reference yet, so every failure must discard
+  // this exact version or the bytes become unreachable garbage.
+  try {
+    raise();
+    await verifySealed(options.staging, { key: options.key, versionId }, { sha256, byteLength }, signal);
+  } catch (failure) {
+    await options.staging.discard?.({ key: options.key, versionId }).catch(() => undefined);
+    throw failure;
+  }
   return { key: options.key, versionId, sha256, byteLength };
 }
 
 /**
  * One streamed read-back of the sealed version. The computed digest and length
  * are the only expectations accepted: a storage that answers other bytes, a
- * shorter or longer object, or no object at all fails closed.
+ * shorter or longer object, or no object at all fails closed. Cancellation is
+ * checked between chunks, so an aborted attempt stops reading the object it is
+ * about to discard.
  */
 async function verifySealed(
   staging: StagingPort,
   sealed: { key: string; versionId: string },
   expected: { sha256: string; byteLength: number },
+  signal?: AbortSignal,
 ): Promise<void> {
   const hash = createHash('sha256');
   let byteLength = 0;
   for await (const chunk of await staging.openSealed(sealed)) {
+    const stop = aborted(signal);
+    if (stop) throw stop;
     if (!(chunk instanceof Uint8Array)) throw new Error('sealed staging object yielded a non-byte chunk');
     hash.update(chunk);
     byteLength += chunk.byteLength;
   }
+  const stop = aborted(signal);
+  if (stop) throw stop;
   const sha256 = `sha256:${hash.digest('hex')}`;
   if (byteLength !== expected.byteLength) {
     throw new Error(`staged content length ${byteLength} disagrees with the ingested ${expected.byteLength} bytes`);

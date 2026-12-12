@@ -139,6 +139,96 @@ test('refuses content whose sealed version disagrees with the computed length', 
   }), /length/i);
 });
 
+test('discards the exact committed version when the read-back fails', async () => {
+  // Digest mismatch, length mismatch and a storage read failure: in all three
+  // the version is already sealed, the caller never receives its reference, so
+  // the exact committed version must be discarded here or it is unreachable.
+  const cases: Array<{ label: string; read: () => Uint8Array; pattern: RegExp }> = [
+    { label: 'digest', pattern: /digest/i, read: () => new Uint8Array(MiB).fill(0x62) },
+    { label: 'length', pattern: /length/i, read: () => new Uint8Array(MiB - 1).fill(0x61) },
+    { label: 'read failure', pattern: /read-back failed/, read: () => { throw new Error('read-back failed'); } },
+  ];
+  for (const { label, read, pattern } of cases) {
+    const discarded: Array<{ key: string; versionId?: string }> = [];
+    await assert.rejects(stageContent(body(MiB), {
+      staging: withDiscard(readBackPort(read), discarded), key: 'artifacts/scope-1/staging/vf',
+      contentType: 'text/html', maxBytes: 16 * MiB, partBytes: 64 * 1024,
+    }), pattern, `${label} mismatch was not refused`);
+    assert.deepEqual(discarded, [{ key: 'artifacts/scope-1/staging/vf', versionId: 'v-sealed' }],
+      `${label} mismatch left the sealed version behind`);
+  }
+});
+
+test('propagates cancellation through commit and verification', async () => {
+  // Cancelled while the commit is outstanding: the version that commit sealed
+  // is discarded rather than left pointing at bytes nobody references.
+  const controller = new AbortController();
+  const discarded: Array<{ key: string; versionId?: string }> = [];
+  const port = withDiscard(readBackPort(() => new Uint8Array(0)), discarded);
+  const cancelling: StagingPort = {
+    ...port,
+    async open(input) {
+      const session = await port.open(input);
+      return {
+        ...session,
+        async commit() { const sealed = await session.commit(); controller.abort(); return sealed; },
+      };
+    },
+  };
+  await assert.rejects(stageContent(body(1024), {
+    staging: cancelling, key: 'artifacts/scope-1/staging/cancel-commit',
+    contentType: 'text/html', maxBytes: MiB, partBytes: 64 * 1024, signal: controller.signal,
+  }), /abort/i);
+  assert.deepEqual(discarded, [{ key: 'artifacts/scope-1/staging/cancel-commit', versionId: 'v-sealed' }],
+    'a version sealed by a cancelled attempt was not discarded');
+});
+
+test('propagates cancellation through the read-back verification', async () => {
+  const controller = new AbortController();
+  const discarded: Array<{ key: string; versionId?: string }> = [];
+  const port = withDiscard({
+    async open(_input) {
+      return { async append() { /* accepted */ }, async commit() { return { versionId: 'v-sealed' }; },
+        async abort() { /* nothing to abort */ } };
+    },
+    async openSealed() {
+      // A slow read-back: cancellation must be noticed between chunks.
+      return (async function* () {
+        yield new Uint8Array(512).fill(0x61);
+        controller.abort();
+        yield new Uint8Array(512).fill(0x61);
+      })();
+    },
+  }, discarded);
+  await assert.rejects(stageContent(body(1024), {
+    staging: port, key: 'artifacts/scope-1/staging/cancel-verify',
+    contentType: 'text/html', maxBytes: MiB, partBytes: 64 * 1024, signal: controller.signal,
+  }), /abort/i);
+  assert.deepEqual(discarded, [{ key: 'artifacts/scope-1/staging/cancel-verify', versionId: 'v-sealed' }],
+    'a cancelled verification left the sealed version behind');
+});
+
+/** A port that answers the sealed read-back with `read` (or throws from it). */
+function readBackPort(read: () => Uint8Array): StagingPort {
+  return {
+    async open() {
+      return { async append() { /* accepted */ }, async commit() { return { versionId: 'v-sealed' }; },
+        async abort() { /* nothing to abort */ } };
+    },
+    async openSealed() {
+      return (async function* () { yield read(); })();
+    },
+  };
+}
+
+/** Records every discard so a test can assert the exact version was removed. */
+function withDiscard(port: StagingPort, discarded: Array<{ key: string; versionId?: string }>): StagingPort {
+  return {
+    ...port,
+    async discard(input) { discarded.push(input); },
+  };
+}
+
 test('cancels staging when the publication attempt is aborted', async () => {
   const recorder = staging();
   const controller = new AbortController();
