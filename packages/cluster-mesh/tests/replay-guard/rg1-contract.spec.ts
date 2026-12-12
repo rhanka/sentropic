@@ -3,6 +3,7 @@
 // is refused; namespaces isolate by tenant, mesh, domain and principal.
 
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
   ReplayGuardConfigError,
@@ -10,7 +11,7 @@ import {
   assertReplayGuardConfigured,
   createPostgresReplayGuard,
 } from '../../src/replay-guard/index.js';
-import { makeReplayEnv, newPgPool } from './pg-fixture.js';
+import { makeReplayEnv, newPgPool, type ReplayPgPool } from './pg-fixture.js';
 
 const POLICY = { domain: 'r22-status' } as const;
 const T0 = Date.parse('2026-12-11T12:00:00.000Z');
@@ -146,10 +147,84 @@ describe('RG1 replay-guard contract', () => {
       const stale = env.signedProof({ signedAtIso: iso(T0 - 400_000), nonceId: 'stale-1' });
       expect((await divergent.guard.consume(stale)).outcome).toBe('unavailable');
       expect((await aligned.guard.consume(stale)).outcome).toBe('expired');
+      // Readiness must agree with consumption: a replica carrying incompatible
+      // policy rules may not report ready while it refuses every valid proof.
+      expect((await divergent.guard.snapshot()).ready).toBe(false);
+      expect((await aligned.guard.snapshot()).ready).toBe(true);
     } finally {
       await divergent.close();
       await aligned.close();
       await env.teardown();
+    }
+  });
+
+  it('refuses readiness when the ledger is readable but not writable', async () => {
+    const env = await makeReplayEnv();
+    const role = `rg_ro_${randomBytes(4).toString('hex')}`;
+    let readOnlyPool: ReplayPgPool | undefined;
+    try {
+      env.guard.registerPolicy(POLICY);
+      const db = await env.pool.query('SELECT current_database() AS db');
+      const database = String(db.rows[0]?.db);
+      // Read everywhere, write the supporting tables, but only read the ledger:
+      // a perfect schema that refuses every consumption.
+      await env.pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'probe-only'`);
+      await env.pool.query(`GRANT CONNECT ON DATABASE "${database}" TO "${role}"`);
+      await env.pool.query(`GRANT USAGE ON SCHEMA "${env.schema}" TO "${role}"`);
+      await env.pool.query(`GRANT SELECT ON ALL TABLES IN SCHEMA "${env.schema}" TO "${role}"`);
+      await env.pool.query(
+        `GRANT INSERT, UPDATE ON "${env.schema}".cm_replay_policy, "${env.schema}".cm_replay_clock_state TO "${role}"`,
+      );
+      // information_schema.table_constraints only exposes a table's constraints
+      // to roles holding a privilege other than SELECT on it, so a SELECT-only
+      // role cannot verify the schema at all. REFERENCES keeps every table
+      // read-only for writes while letting readiness reach the write probe this
+      // test is about.
+      await env.pool.query(`GRANT REFERENCES ON ALL TABLES IN SCHEMA "${env.schema}" TO "${role}"`);
+      const url = new URL(String(process.env.CM_PG_URL));
+      url.username = role;
+      url.password = 'probe-only';
+      const pg = createRequire(import.meta.url)('pg') as { Pool: new (options: unknown) => ReplayPgPool };
+      readOnlyPool = new pg.Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
+      const readOnly = createPostgresReplayGuard({ pool: readOnlyPool, schema: env.schema });
+      readOnly.registerPolicy(POLICY);
+      await expect(readOnly.assertReady()).rejects.toThrow(/not writable/);
+    } finally {
+      if (readOnlyPool) await readOnlyPool.end().catch(() => undefined);
+      await env.pool.query(`DROP OWNED BY "${role}"`).catch(() => undefined);
+      await env.pool.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it('refuses readiness when a supporting table lost its primary key', async () => {
+    const pool = newPgPool();
+    const schema = `rg_${randomBytes(6).toString('hex')}`;
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    try {
+      await createPostgresReplayGuard({ pool, schema }).applySchema();
+      await pool.query(`ALTER TABLE "${schema}".cm_replay_meta DROP CONSTRAINT cm_replay_meta_pkey`);
+      const guard = createPostgresReplayGuard({ pool, schema });
+      await expect(guard.assertReady()).rejects.toThrow(/primary key of cm_replay_meta/);
+      expect((await guard.snapshot()).ready).toBe(false);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
+    }
+  });
+
+  it('refuses readiness when a required column is nullable', async () => {
+    const pool = newPgPool();
+    const schema = `rg_${randomBytes(6).toString('hex')}`;
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    try {
+      await createPostgresReplayGuard({ pool, schema }).applySchema();
+      await pool.query(`ALTER TABLE "${schema}".cm_replay_ledger ALTER COLUMN expires_at DROP NOT NULL`);
+      const guard = createPostgresReplayGuard({ pool, schema });
+      await expect(guard.assertReady()).rejects.toThrow(/schema mismatch at cm_replay_ledger.expires_at/);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
     }
   });
 });

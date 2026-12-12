@@ -3,7 +3,7 @@
 // restart (new pool + guard), rollback, database outage, ambiguous commit.
 
 import { createRequire } from 'node:module';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   ReplayGuardConfigError,
   ReplayGuardUnavailableError,
@@ -86,6 +86,38 @@ const interceptCommitPool = (
 });
 
 describe('RG2 replay-guard on PostgreSQL', () => {
+  // Pay the shared-schema DDL once, outside any test budget: a cold schema
+  // costs more than a whole test, and a test that times out keeps its
+  // connections, starving the shared pool for every test after it.
+  beforeAll(async () => {
+    const env = await makeReplayEnv();
+    await env.teardown();
+  });
+
+  it('admits exactly one of many concurrent consumptions across two replicas', async () => {
+    const env = await makeReplayEnv();
+    const replica = await env.replica();
+    try {
+      env.guard.registerPolicy(POLICY);
+      replica.guard.registerPolicy(POLICY);
+      const proof = env.signedProof();
+      const attempts = await Promise.all([
+        ...Array.from({ length: 4 }, () => env.guard.consume(proof)),
+        ...Array.from({ length: 4 }, () => replica.guard.consume(proof)),
+      ]);
+      expect(attempts.filter((d) => d.outcome === 'accepted')).toHaveLength(1);
+      expect(attempts.filter((d) => d.outcome === 'replay')).toHaveLength(7);
+      // Distinct proofs are all accepted: the guard refuses duplicates only.
+      const distinct = await Promise.all(
+        Array.from({ length: 6 }, (_, i) => replica.guard.consume(env.signedProof({ nonceId: `nonce-d${i}` }))),
+      );
+      expect(distinct.every((d) => d.outcome === 'accepted')).toBe(true);
+    } finally {
+      await replica.close();
+      await env.teardown();
+    }
+  });
+
   it('survives restart after closing the original pool', async () => {
     const env = await makeReplayEnv();
     try {
@@ -442,6 +474,29 @@ describe('RG2 replay-guard on PostgreSQL', () => {
       ).rejects.toThrow(/commit not confirmed/);
       expect(releases).toHaveLength(1);
       expect(releases[0]).toBeInstanceOf(Error);
+    } finally {
+      await realPool.end().catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it('accounts an ambiguous transactional commit as unavailable, never accepted', async () => {
+    const env = await makeReplayEnv();
+    const realPool = newPgPool();
+    try {
+      env.guard.registerPolicy(POLICY);
+      const pool = interceptCommitPool(realPool, async (client) => {
+        await client.query('COMMIT');
+        throw new Error('connection lost after commit');
+      });
+      const ambiguous = createPostgresReplayGuard({ pool, schema: env.schema });
+      ambiguous.registerPolicy(POLICY);
+      await expect(
+        ambiguous.withTransaction((tx) => ambiguous.consumeInTransaction(tx, env.signedProof({ nonceId: 'metric-ambig' }))),
+      ).rejects.toThrow('connection lost after commit');
+      const snap = await ambiguous.snapshot();
+      expect(snap.decisions['r22-status:accepted'] ?? 0).toBe(0);
+      expect(snap.decisions['r22-status:unavailable']).toBe(1);
     } finally {
       await realPool.end().catch(() => undefined);
       await env.teardown();

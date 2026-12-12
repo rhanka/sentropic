@@ -69,13 +69,23 @@ let fixtureCleaned = false;
 const cleanupReplayFixture = async (): Promise<void> => {
   if (fixtureCleaned || !shared) return;
   fixtureCleaned = true;
+  let pool: ReplayPgPool;
+  let schema: string;
   try {
-    const { pool, schema } = await shared;
-    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    await pool.end();
+    const resolved = await shared;
+    pool = resolved.pool;
+    schema = resolved.schema;
   } catch {
-    // Best-effort file cleanup; a failed drop must not mask test results.
+    // Schema creation failed: there is nothing to drop and no pool to close.
+    return;
   }
+  try {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+  } catch {
+    // Best-effort schema cleanup; a failed drop must not mask test results.
+  }
+  // Always close the pool, even when the drop failed, or the worker hangs.
+  await pool.end().catch(() => undefined);
 };
 
 afterAll(cleanupReplayFixture);
@@ -104,10 +114,13 @@ export const makeReplayEnv = async (
   const resetTables = async (): Promise<void> => {
     await pool.query(`DELETE FROM "${schema}".cm_replay_ledger`);
     await pool.query(`DELETE FROM "${schema}".cm_replay_policy`);
-    await pool.query(`DELETE FROM "${schema}".cm_replay_clock_state`);
-    await pool.query(`INSERT INTO "${schema}".cm_replay_clock_state (id, high_water_at) VALUES (1, $1)`, [
-      new Date(now).toISOString(),
-    ]);
+    // Upsert, never DELETE+INSERT: a test that timed out keeps running its
+    // teardown, and a racing insert would fail on the singleton primary key.
+    await pool.query(
+      `INSERT INTO "${schema}".cm_replay_clock_state (id, high_water_at) VALUES (1, $1)
+       ON CONFLICT (id) DO UPDATE SET high_water_at = EXCLUDED.high_water_at`,
+      [new Date(now).toISOString()],
+    );
   };
   await resetTables();
   const guard = controlled
