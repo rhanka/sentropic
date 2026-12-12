@@ -24,7 +24,7 @@ const HEX = createHash('sha256').update(TEXT).digest('hex');
 const KEY = `artifacts/scope-1/blobs/sha256/${HEX}`;
 
 type Options = { body?: string; entry?: Record<string, unknown>; versions?: VersionedBlobReader;
-  references?: { read(releaseId: string): Promise<unknown> }; allowLegacyPins?: boolean };
+  references?: { read(releaseId: string): Promise<unknown> }; allowLegacyPins?: boolean; allowLegacyReads?: boolean };
 
 function handlerFor(options: Options = {}) {
   const text = options.body ?? TEXT;
@@ -41,10 +41,12 @@ function handlerFor(options: Options = {}) {
       getCurrent: async (id: string) => id === ARTIFACT ? { releaseId: RELEASE, manifest } : undefined,
       getRelease: async () => undefined,
     },
-    blobs: { getBlob: forbidden, getBlobRange: forbidden } as unknown as ContentHandlerDeps['blobs'],
+    blobs: { getBlob: options.allowLegacyReads ? async () => Buffer.from(text) : forbidden,
+      getBlobRange: forbidden } as unknown as ContentHandlerDeps['blobs'],
     versions: options.versions ?? { async *openVersionStream() { yield new TextEncoder().encode(text); } },
     ...(options.references === undefined ? {} : { references: options.references }),
     ...(options.allowLegacyPins === undefined ? {} : { allowLegacyPins: options.allowLegacyPins }),
+    ...(options.allowLegacyReads === undefined ? {} : { allowLegacyReads: options.allowLegacyReads }),
     grants: signer,
     tickets: { issue: async () => ({}), redeem: async () => ({}) } as unknown as ContentHandlerDeps['tickets'],
     baseDomain: BASE, isApprovedAccount: () => true,
@@ -152,5 +154,16 @@ describe('verified references come from the sidecar', () => {
     const strict = await handlerFor({ entry: { versionId: 'v1' }, references: { read: async () => undefined } })();
     expect(strict.status).toBe(404);
     expect(strict.stream).toBeUndefined();
+  });
+
+  it('allows historical unversioned reads only when the sidecar is absent and compatibility is enabled', async () => {
+    const options = { entry: { versionId: undefined }, references: { read: async () => undefined } };
+    const legacy = await handlerFor({ ...options, allowLegacyReads: true })();
+    expect(legacy.status).toBe(200);
+    expect(Buffer.from(legacy.bytes!).toString()).toBe(TEXT);
+    expect((await handlerFor(options)()).status).toBe(404);
+    const broken = await handlerFor({ ...options, allowLegacyReads: true, references: { read: async () => null } })();
+    expect(broken.status).toBe(404);
+    expect(broken.bytes).toBeUndefined();
   });
 });
