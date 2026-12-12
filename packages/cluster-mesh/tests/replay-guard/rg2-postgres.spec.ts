@@ -13,6 +13,7 @@ import {
   type VerifiedReplayProof,
 } from '../../src/replay-guard/index.js';
 import { makeReplayEnv, newPgPool, type ReplayPgPool } from './pg-fixture.js';
+import { pgEnabled } from '../storage/pg-driver.js';
 
 const POLICY = { domain: 'r22-status' } as const;
 const T0 = Date.parse('2026-12-11T12:00:00.000Z');
@@ -85,7 +86,7 @@ const interceptCommitPool = (
   },
 });
 
-describe('RG2 replay-guard on PostgreSQL', () => {
+describe.skipIf(!pgEnabled)('RG2 replay-guard on PostgreSQL', () => {
   it('admits exactly one of many concurrent consumptions across two replicas', async () => {
     const env = await makeReplayEnv();
     const replica = await env.replica();

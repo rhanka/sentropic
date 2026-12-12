@@ -11,6 +11,7 @@ import {
   type VerifiedReplayProof,
 } from '../../src/replay-guard/index.js';
 import { makeReplayEnv, type ReplayReplica } from './pg-fixture.js';
+import { pgEnabled } from '../storage/pg-driver.js';
 
 const makeProcessLocalGuard = (): ReplayGuard => {
   const seen = new Set<string>();
@@ -38,7 +39,7 @@ const makeProcessLocalGuard = (): ReplayGuard => {
 };
 
 describe('RG4 replay-guard conformance helper', () => {
-  it('passes a conforming real-PostgreSQL guard across replicas and reconstruction', async () => {
+  it.skipIf(!pgEnabled)('passes a conforming real-PostgreSQL guard across replicas and reconstruction', async () => {
     const env = await makeReplayEnv();
     const primary = await env.replica();
     const replica = await env.replica();
