@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTrunkCatalogueSnapshot,
   type TrunkCatalogueSourceRow,
+  type TrunkCatalogueTruncationAudit,
 } from '../../src/trunk/catalogue.js';
 import type { TrunkLinkOwner } from '../../src/trunk/link.js';
 import { activateTrunkApp, activateTrunkLink, createTrunkTestLink, TRUNK_TEST_ATTACHMENT } from './link-testkit.js';
@@ -112,6 +113,27 @@ describe('RM-C Lot E catalogue generation transitions', () => {
     expect(dispatch(link, partOn(link, 'node-1', 'snap-1', rows(1), 1, 0)).ok).toBe(true);
     expect(dispatch(link, endOn(link, 'node-1', 'snap-1', 2, 1, 1)).ok).toBe(true);
     expect(link.catalogueSlice('node-1')).toMatchObject({ snapId: 'snap-1', fresh: true });
+  });
+
+  it('retires the receiver configuration with its generation', () => {
+    const audits: TrunkCatalogueTruncationAudit[] = [];
+    const link = appLink(['node-1', 'node-2']);
+    link.attachCatalogue({
+      nodeId: 'node-1',
+      snapshotMaxJcsBytes: 64,
+      onTruncatedRows: (event) => audits.push(event),
+    });
+    reconnect(link);
+    // No receiver is attached in the fresh generation, so the previous
+    // receiver's node filter and byte ceiling cannot refuse its records …
+    expect(dispatch(link, partOn(link, 'node-2', 'snap-1', rows(1, 'b-'), 1, 0)).ok).toBe(true);
+    expect(dispatch(link, endOn(link, 'node-2', 'snap-1', 2, 1, 1)).ok).toBe(true);
+    // … and its audit callback never observes the new generation.
+    for (const record of snapshotOn(link, 'node-1', 'snap-2', rows(513), 3)) {
+      expect(dispatch(link, record).ok).toBe(true);
+    }
+    expect(audits).toEqual([]);
+    expect(link.catalogueSlice('node-1')?.truncatedRows).toBe(1);
   });
 
   it('refuses a catalogue counter carried over from the previous generation', () => {
