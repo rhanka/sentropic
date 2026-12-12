@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  openVaultStore, VAULT_CONTAINER_FORMAT, VAULT_CONTAINER_SCHEMA, VAULT_KEY_BYTES,
-  VAULT_MAX_SNAPSHOT_BYTES,
-} from '../../src/vault/store.js';
+  VAULT_CONTAINER_FORMAT, VAULT_CONTAINER_SCHEMA,
+} from '../../src/vault/container.js';
+import { VAULT_MAX_SNAPSHOT_BYTES } from '../../src/vault/core.js';
+import { VAULT_KEY_BYTES } from '../../src/vault/seal.js';
+import { openVaultStore } from '../../src/vault/store.js';
 
 /** Synthetic key material only: never a real vault key. */
 const SYNTHETIC_VMK = new Uint8Array(VAULT_KEY_BYTES).fill(0x2a);
@@ -136,8 +138,9 @@ describe('V1a vault storage locked at startup', () => {
   });
 
   it('refuses malformed create input instead of inventing a vault', () => {
+    // An open without `create` is a different behaviour (CONTAINER_NOT_FOUND,
+    // asserted above): here every `create` is present but malformed.
     const bad = [
-      { filePath: containerPath() },
       { filePath: containerPath(), create: { vaultId: '', vmk: SYNTHETIC_VMK } },
       { filePath: containerPath(), create: { vaultId: 'vault id with spaces', vmk: SYNTHETIC_VMK } },
       { filePath: containerPath(), create: { vaultId: 'vault-synthetic-5', vmk: new Uint8Array(31) } },
