@@ -35,14 +35,16 @@ const AFTER_CUTOVER = '2026-12-01T00:00:00.000Z';
 
 type Options = { body?: string; entry?: Record<string, unknown>; versions?: VersionedBlobReader;
   references?: { read(releaseId: string): Promise<unknown>; readCutover?(): Promise<unknown> };
-  allowLegacyPins?: boolean; allowLegacyReads?: boolean; publishedAt?: string;
+  allowLegacyPins?: boolean; allowLegacyReads?: boolean; publishedAt?: string; publicationMode?: string;
   blobs?: ContentHandlerDeps['blobs'] };
 
 function handlerFor(options: Options = {}) {
   const text = options.body ?? TEXT;
   const sha = `sha256:${createHash('sha256').update(text).digest('hex')}`;
   const size = Buffer.byteLength(text);
-  const manifest = JSON.stringify({ artifactId: ARTIFACT, files: [{ path: 'index.html', digest: sha,
+  const manifest = JSON.stringify({ artifactId: ARTIFACT,
+    ...(options.publicationMode === undefined ? {} : { publicationMode: options.publicationMode }),
+    files: [{ path: 'index.html', digest: sha,
     size, mimeType: 'text/html', versionId: 'v1', ...options.entry }] });
   const signer = createHmacGrantSigner({ secret: SECRET });
   const forbidden = () => { throw new Error('whole-blob read on the active reader path'); };
@@ -240,14 +242,59 @@ describe('recorded cutover and streamed compatibility reads', () => {
     expect(opened).toEqual([{ start: 2, endInclusive: 5 }]);
   });
 
-  it('treats every release as historical until a cutover marker is recorded', async () => {
-    const { blobs } = streamingBlobs(TEXT);
-    const response = await handlerFor({ entry: { versionId: undefined },
-      references: { read: async () => undefined, readCutover: async () => undefined }, allowLegacyReads: true,
-      publishedAt: AFTER_CUTOVER, blobs })();
-    expect(response.status).toBe(200);
-    expect(response.bytes).toBeUndefined();
-    expect(await drain(response.stream!)).toBe(TEXT);
+  it('refuses compatibility when no cutover marker is recorded (marker loss never downgrades)', async () => {
+    const { blobs, opened } = streamingBlobs(TEXT);
+    for (const publishedAt of [HISTORICAL, AFTER_CUTOVER]) {
+      const response = await handlerFor({ entry: { versionId: undefined },
+        references: { read: async () => undefined, readCutover: async () => undefined }, allowLegacyReads: true,
+        publishedAt, blobs })();
+      expect(response.status).toBe(404);
+      expect(response.stream).toBeUndefined();
+      expect(response.bytes).toBeUndefined();
+    }
+    expect(opened).toEqual([]);
+  });
+
+  it('refuses compatibility for a release published exactly at the cutover', async () => {
+    const { blobs, opened } = streamingBlobs(TEXT);
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: CUTOVER, blobs })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(opened).toEqual([]);
+  });
+
+  it('refuses compatibility for a release whose manifest seals pinned publication', async () => {
+    // Even a predating (skewed) timestamp cannot downgrade a release whose
+    // digest-sealed manifest records pinned publication.
+    const { blobs, opened } = streamingBlobs(TEXT);
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, allowLegacyPins: true, publishedAt: HISTORICAL, publicationMode: 'pinned',
+      blobs })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(opened).toEqual([]);
+  });
+
+  it('refuses historical unversioned delivery with compatibility disabled', async () => {
+    const { blobs, opened } = streamingBlobs(TEXT);
+    const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      publishedAt: HISTORICAL, blobs })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(opened).toEqual([]);
+  });
+
+  it('refuses a corrupt sidecar even with compatibility enabled', async () => {
+    const { blobs, opened } = streamingBlobs(TEXT);
+    const references = { read: async () => ({ releaseId: RELEASE, refs: { 'index.html':
+        { versionId: 'null', sha256: `sha256:${HEX}`, byteLength: 1 } } }),
+      readCutover: async () => ({ cutoverAt: CUTOVER }) };
+    const response = await handlerFor({ entry: { versionId: undefined }, references,
+      allowLegacyReads: true, publishedAt: HISTORICAL, blobs })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(opened).toEqual([]);
   });
 
   it('refuses compatibility when the marker cannot be answered, read or parsed', async () => {
