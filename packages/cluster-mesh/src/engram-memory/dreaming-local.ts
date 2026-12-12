@@ -253,6 +253,25 @@ const assertOutboxSegment = (port: DreamingScopeOutboxPortV1,
     || decoded['batch_digest'] !== batch.batchDigest) {
     throw new StorageInvalidCommandError('dreaming outbox segment record does not match the batch it publishes');
   }
+  // R4-M4: the envelope is closed and canonical, not only its nested payload.
+  // Exactly the four frozen fields, and the stored bytes must be their
+  // canonical JCS form byte for byte — equivalent payloads under different
+  // envelope formatting or with additional fields cannot pass under the same
+  // immutable segment key, so redelivery is byte-identical.
+  const fields = Object.keys(decoded).sort();
+  if (fields.length !== 4 || fields[0] !== 'batch' || fields[1] !== 'batch_digest'
+    || fields[2] !== 'segment_key' || fields[3] !== 'through_cursor') {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry the closed canonical segment envelope');
+  }
+  let canonicalEnvelope: string;
+  try {
+    canonicalEnvelope = canonicalizeMemoryJcs(decoded);
+  } catch {
+    throw new StorageInvalidCommandError('dreaming outbox segment record does not carry the closed canonical segment envelope');
+  }
+  if (canonicalEnvelope !== record.bytes.data) {
+    throw new StorageInvalidCommandError('dreaming outbox segment record is not byte-identical to the closed canonical segment envelope');
+  }
   let published: string;
   try {
     published = canonicalizeMemoryJcs(decoded['batch']);

@@ -735,6 +735,29 @@ describe('dreaming local store on SqliteKernel', () => {
     }
   });
 
+  it('invokes the deterministic port bound at store creation, not a later replacement', async () => {
+    // R4-M3: the port has a declared idempotency contract (see the port
+    // interface) and is snapshotted at bind like every other seam, so
+    // replacing process on the caller's object afterwards cannot redirect
+    // the stage that runs under the reservation.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      let honestStages = 0;
+      let replacementStages = 0;
+      const port: DreamingDeterministicPortV1 = { process: async () => { honestStages += 1;
+        return { throughCursor: '7' }; } };
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true), deterministic: port });
+      (port as unknown as { process: DreamingDeterministicPortV1['process'] }).process =
+        async () => { replacementStages += 1; return { throughCursor: '5' }; };
+      const settled = await store.runPass(passTuple, admission, adapterDouble(
+        async () => ({ batchDigest: DIGEST })));
+      expect(settled.kind).toBe('receipt');
+      expect(honestStages).toBe(1);
+      expect(replacementStages).toBe(0);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('refuses uncertain re-execution after an interrupted pass', async () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
@@ -1028,8 +1051,10 @@ describe('dreaming local store on SqliteKernel', () => {
     const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
       async () => { calls += 1; return { batchDigest: DIGEST }; });
     try {
+      let failStage = true;
       const failing = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
-        deterministic: { process: async () => { throw new Error('deterministic stage failed'); } } });
+        deterministic: { process: async () => { if (failStage) throw new Error('deterministic stage failed');
+          return { throughCursor: '7' }; } } });
       await expect(failing.runPass(passTuple, admission, adapter()))
         .rejects.toThrow('deterministic stage failed');
       // A cursor the pass did not reach is refused, never clamped or rounded.
@@ -1042,6 +1067,13 @@ describe('dreaming local store on SqliteKernel', () => {
       expect(calls).toBe(0);
       expect(await failing.readWatermark(scope, 'nightly')).toBeNull();
       expect(await failing.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
+      // R4-M3 interruption: the failed stage released its reservation (no
+      // model effect had run), so the same admission resumes immediately
+      // instead of waiting out the lease behind PASS_IN_FLIGHT.
+      failStage = false;
+      const recovered = await failing.runPass(passTuple, admission, adapter());
+      expect(recovered.kind).toBe('receipt');
+      expect(calls).toBe(1);
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -1279,6 +1311,43 @@ describe('dreaming local store on SqliteKernel', () => {
       });
       await expect(store.advanceWatermark(scope, 'nightly', { deterministicThroughCursor: '41' }))
         .rejects.toMatchObject({ name: 'StorageIdempotencyConflictError' });
+      expect(await store.readWatermark(scope, 'nightly')).toBeNull();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses an outbox segment whose envelope is not closed and canonical', async () => {
+    // R4-M4: equivalent payloads under different envelope bytes (pretty
+    // printing, an unexpected extra field) must not pass under one immutable
+    // segment key: the whole envelope is gated, byte for byte, at bind and
+    // on every emission, so redelivery stays byte-identical.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const withEnvelope = (mutate: (decoded: Record<string, unknown>) => unknown, pretty = false) =>
+        (batch: DreamingOutboxBatchV1) => {
+          const honest = dreamingOutboxSegmentRecord(batch);
+          const decoded = JSON.parse(honest.bytes.data) as Record<string, unknown>;
+          const value = mutate(decoded);
+          const data = pretty ? JSON.stringify(value, null, 2) : canonicalizeMemoryJcs(value);
+          return { key: honest.key, bytes: { format: 'utf8' as const, data },
+            contentHash: sha256(data).slice('sha256:'.length) };
+        };
+      const base = { profile: 'scope-outbox-v1' as const, segmentKey: dreamingOutboxSegmentKey };
+      expect(() => createDreamingLocalStore({ kernel, grant: grant(),
+        outbox: { ...base, segmentRecord: withEnvelope((d) => d, true) } }))
+        .toThrow(/closed canonical segment envelope/);
+      expect(() => createDreamingLocalStore({ kernel, grant: grant({ token: 'token-env-extra' }),
+        outbox: { ...base, segmentRecord: withEnvelope((d) => ({ ...d, unexpected: 'field' })) } }))
+        .toThrow(/closed canonical segment envelope/);
+      // A port honest at the probe but drifting afterwards is refused at
+      // emission, and the refused segment takes its watermark with it.
+      const drifting = { ...base, segmentRecord: (batch: DreamingOutboxBatchV1) =>
+        (batch.throughCursor === '0' ? dreamingOutboxSegmentRecord(batch)
+          : withEnvelope((d) => ({ ...d, unexpected: 'field' }))(batch)) };
+      const store = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-env-drift' }),
+        llm: llmDouble(true), outbox: drifting });
+      await expect(store.advanceWatermark(scope, 'nightly', { deterministicThroughCursor: '41' }))
+        .rejects.toThrow(/closed canonical segment envelope/);
       expect(await store.readWatermark(scope, 'nightly')).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
