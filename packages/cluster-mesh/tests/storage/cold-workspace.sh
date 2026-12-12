@@ -1,6 +1,9 @@
 #!/bin/sh
 # Run inside Docker. Copy sources, never host dependencies, into disposable storage.
 set -eu
+# Swarm registry contention (#827): mirror the host ~/.npmrc mitigation so
+# cold installs do not stall on parallel sockets under swarm load.
+export npm_config_maxsockets=3
 workspace=/tmp/cm-workspace
 export CANDIDATE_NPM_VERSION="$(npm --version)"
 prepared=0
