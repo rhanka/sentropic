@@ -577,4 +577,8 @@ Registrations hold an exclusive create-exclusive lock file
 (`ledger.sqlite3.lock`) in the ledger directory for the whole confirmation
 sequence, so a concurrent registration fails busy instead of interleaving
 header markers; a lock left by a provably dead pid is recovered, as
-documented at the lock acquisition site.
+documented at the lock acquisition site. A crash between a header marker
+write and its restore is recovered on the next confirmation under the
+lock: the original `application_id` recorded in the
+`ledger.sqlite3.application-id` sidecar is rewritten and the marker
+cleared before the ledger is used again.
