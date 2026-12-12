@@ -63,13 +63,19 @@ export interface SiteObjectStorePort {
   putPinned?(key: string, object: StoredObject): Promise<{ versionId: string; sha256: string; byteLength: number }>;
   /**
    * M4 wiring — copies one exact staged version to a destination key
-   * server-side and answers the destination version. The caller verifies
-   * the destination digest by streaming `openPinned` before committing.
+   * server-side and answers the destination version. When `contentType` is
+   * given the destination metadata is replaced with it, so a finalised release
+   * carries the type of the file it was validated as rather than the private
+   * staging object's. The caller verifies the destination digest by streaming
+   * `openPinned` before committing.
    */
-  copyPinned?(input: { sourceKey: string; sourceVersionId: string; destKey: string }): Promise<{ versionId: string }>;
+  copyPinned?(input: { sourceKey: string; sourceVersionId: string; destKey: string;
+    contentType?: string }): Promise<{ versionId: string }>;
   /** Streams one exact version back, chunked and bounded; `null` when absent. */
   openPinned?(key: string, versionId: string): Promise<{ contentType: string; size: number; stream: AsyncIterable<Uint8Array> } | null>;
   delete(key: string): Promise<void>;
+  /** Removes exactly one version, leaving every other version of the key in place. */
+  deleteVersion?(key: string, versionId: string): Promise<void>;
   /** Lists all matching keys under the configured tier and the supplied nonempty prefix. */
   list(prefix: string): Promise<string[]>;
 }

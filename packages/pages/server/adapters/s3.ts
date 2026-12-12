@@ -504,6 +504,50 @@ async function verifiedLength(res: Response, key: string, range: BlobRange | und
   return total > end ? total : refuse(`Content-Range total ${total} cannot contain the requested span`);
 }
 
+/** How much of a 200 answer is inspected for an embedded error document. */
+const EMBEDDED_ERROR_BYTES = 64 * 1024;
+
+/**
+ * Reads at most `limit` bytes of a response body as text, then releases the
+ * reader: the rest of the answer is cancelled so no socket outlives the call.
+ */
+async function readBoundedText(res: Response, limit: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (reader === undefined) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  let total = 0;
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read();
+      if (done === true) break;
+      text += decoder.decode(value, { stream: true });
+      total += value.byteLength;
+    }
+    return text + decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+/**
+ * M4 wiring — S3 answers a server-side copy or a multipart completion with
+ * `200 OK` and an `<Error>` document when the operation failed (design r2
+ * §4.4). The status alone does not prove the object was written, so the
+ * bounded head of the answer is inspected before the call is treated as a
+ * success; an embedded error is refused with its own code and message.
+ */
+async function refuseEmbeddedError(operation: string, key: string, res: Response): Promise<void> {
+  const text = await readBoundedText(res, EMBEDDED_ERROR_BYTES);
+  if (!text.includes('<Error>')) return;
+  const code = /<Code>([\s\S]*?)<\/Code>/.exec(text)?.[1];
+  const message = /<Message>([\s\S]*?)<\/Message>/.exec(text)?.[1];
+  throw codedError('s3_embedded_error', `S3 ${operation} ${key}: ${
+    code === undefined ? 'an embedded error document' : unescapeXml(code)
+  }: ${message === undefined ? 'no message' : unescapeXml(message)}.`);
+}
+
 export type PinnedSiteStore = SiteObjectStorePort & { putPinned: NonNullable<SiteObjectStorePort['putPinned']> };
 export type PinnedReleaseReader = PinnedReleaseReaderPort;
 
@@ -558,11 +602,18 @@ export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
       }
       return { versionId, sha256: expected, byteLength: object.bytes.byteLength };
     },
-    async copyPinned(input: { sourceKey: string; sourceVersionId: string; destKey: string }): Promise<{ versionId: string }> {
+    async copyPinned(input: { sourceKey: string; sourceVersionId: string; destKey: string;
+      contentType?: string }): Promise<{ versionId: string }> {
       const copySource = `/${config.bucket}/${input.sourceKey.split('/').map((segment) => encodeURIComponent(segment)).join('/')}?versionId=${encodeURIComponent(input.sourceVersionId)}`;
-      const { res } = await signedFetch(config, 'PUT', input.destKey, undefined, null, null, undefined,
-        { 'x-amz-copy-source': copySource });
+      // A copy keeps the source metadata by default, which would file every
+      // finalised release under the staging object's type. The validated
+      // release file names the destination type, so the metadata is replaced.
+      const headers: Record<string, string> = { 'x-amz-copy-source': copySource };
+      if (input.contentType !== undefined) headers['x-amz-metadata-directive'] = 'REPLACE';
+      const { res } = await signedFetch(config, 'PUT', input.destKey, undefined, null,
+        input.contentType ?? null, undefined, headers);
       if (!res.ok) await s3Error('COPY', input.destKey, res);
+      await refuseEmbeddedError('COPY', input.destKey, res);
       let versionId = res.headers.get('x-amz-version-id');
       if (!versionId || versionId === 'null') {
         const head = await signedFetch(config, 'HEAD', input.destKey, undefined, null, null);
@@ -586,6 +637,15 @@ export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
     },
     async delete(key: string): Promise<void> {
       const { res } = await signedFetch(config, 'DELETE', key, undefined, null, null);
+      if (res.status === 404) return;
+      if (!res.ok) await s3Error('DELETE', key, res);
+    },
+    async deleteVersion(key: string, versionId: string): Promise<void> {
+      // A versioned delete marks the key, which would hide — and leave in
+      // place — every earlier version behind the key. Removing the exact
+      // version is the only way to withdraw a copy this attempt made.
+      if (!versionId) throw new Error(`S3 DELETE ${key}: a version identity is required.`);
+      const { res } = await signedFetch(config, 'DELETE', key, [['versionId', versionId]], null, null);
       if (res.status === 404) return;
       if (!res.ok) await s3Error('DELETE', key, res);
     },
@@ -685,6 +745,9 @@ export function createS3StagingPort(raw: S3StoreConfig): import('./staging.ts').
               `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${escapeXmlText(part.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`);
           const { res } = await signedFetch(config, 'POST', key, [['uploadId', id]], body, 'application/xml');
           if (!res.ok) await s3Error('POST', key, res);
+          // A completion can answer 200 and still report a failed assembly, so
+          // the answer is inspected before the version is taken as sealed.
+          await refuseEmbeddedError('POST', key, res);
           settled = true;
           return { versionId: await versionOf(key, res.headers.get('x-amz-version-id')) };
         },
@@ -949,7 +1012,8 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
         // meta.json is written only after all copies verify.
         const copyPinned = store.copyPinned?.bind(store);
         const openPinned = store.openPinned?.bind(store);
-        if (copyPinned === undefined || openPinned === undefined) {
+        const deleteVersion = store.deleteVersion?.bind(store);
+        if (copyPinned === undefined || openPinned === undefined || deleteVersion === undefined) {
           throw new Error('Page store cannot finalize staged publications.');
         }
         for (const file of files) {
@@ -959,13 +1023,14 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
           }
         }
         const pins = new Map<string, { sha256: string; versionId: string }>();
-        const copied: string[] = [];
+        const copied: Array<{ key: string; versionId: string }> = [];
         try {
           for (const [index, file] of files.entries()) {
             const { versionId } = await copyPinned({
               sourceKey: file.staged.key, sourceVersionId: file.staged.versionId, destKey: keys[index],
+              contentType: file.mime,
             });
-            copied.push(keys[index]);
+            copied.push({ key: keys[index], versionId });
             const dest = await openPinned(keys[index], versionId);
             if (dest === null) throw new Error(`Finalized file ${file.path} version ${versionId} is missing.`);
             const hash = createHash('sha256');
@@ -980,7 +1045,10 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
             pins.set(file.path, { sha256: file.staged.sha256, versionId });
           }
         } catch (failure) {
-          await Promise.allSettled(copied.map((key) => store.delete(key)));
+          // Withdraw the exact copies this attempt made. Deleting the keys
+          // would only mark them, leaving the failed copies live and hiding
+          // whatever version was there before.
+          await Promise.allSettled(copied.map((copy) => deleteVersion(copy.key, copy.versionId)));
           throw failure;
         }
         await jsonPut(pageMetaKey(prefix, page.id), pins.size === 0 ? page : {
