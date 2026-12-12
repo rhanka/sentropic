@@ -94,8 +94,17 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
       let served = 0;
       try {
         while (!closed) {
-          const { done, value } = await (reader ? reader.read() : iterator!.next());
-          if (closed || done) break;
+          let step: { done?: boolean; value?: Uint8Array };
+          try {
+            step = await (reader ? reader.read() : iterator!.next());
+          } catch (error) {
+            // A read interrupted by cancellation ends the stream: it is not a
+            // transport failure, and repeating the cancel stays a no-op.
+            if (closed) return;
+            throw error;
+          }
+          if (closed || step.done === true) break;
+          const value = step.value;
           if (!(value instanceof Uint8Array)) throw new Error('blob stream yielded a non-byte chunk');
           for (let offset = 0; offset < value.byteLength; offset += chunkBytes) {
             const slice = value.subarray(offset, Math.min(offset + chunkBytes, value.byteLength));
@@ -195,6 +204,8 @@ export interface S3VersionedReferencesOptions {
   scopeId?: string;
   /** Sidecar key of one release (default `artifacts/<scope>/releases/<id>/versions.json`). */
   keyFor?: (releaseId: string) => string;
+  /** Cutover marker key (default `artifacts/<scope>/pin-cutover.json`). */
+  cutoverKey?: string;
 }
 
 /**
@@ -203,6 +214,11 @@ export interface S3VersionedReferencesOptions {
  * and an existing sidecar is never replaced. Reads answer `undefined` only
  * when the release has no sidecar; a malformed body throws so the handler
  * fails closed instead of falling back to manifest pins.
+ *
+ * N4 — the same store keeps the cutover marker: the instant of the first
+ * pinned publication, written once per scope. A release is historical only
+ * when it predates that marker, so losing a sidecar never downgrades a
+ * release that was published with verified references.
  */
 export function createS3VersionedReferences(
   options: S3VersionedReferencesOptions,
@@ -212,6 +228,12 @@ export function createS3VersionedReferences(
     if (options.scopeId === undefined) throw new Error('S3 references need a scope id or a key function');
     return `artifacts/${options.scopeId}/releases/${releaseId}/versions.json`;
   });
+  const cutoverKey = options.cutoverKey ??
+    (options.scopeId === undefined ? undefined : `artifacts/${options.scopeId}/pin-cutover.json`);
+  const markerKey = (): string => {
+    if (cutoverKey === undefined) throw new Error('S3 references need a scope id or a cutover key');
+    return cutoverKey;
+  };
   return {
     async create(document: VersionedReferenceDocument): Promise<boolean> {
       const key = keyFor(document.releaseId);
@@ -236,6 +258,31 @@ export function createS3VersionedReferences(
       }
       const text = await out.Body?.transformToString();
       if (typeof text !== 'string') throw new Error(`verified references for ${releaseId} have no body`);
+      return JSON.parse(text) as unknown;
+    },
+    async recordCutover(cutoverAt: string): Promise<void> {
+      const key = markerKey();
+      try {
+        await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, IfNoneMatch: '*',
+          ContentType: 'application/json', Body: new TextEncoder().encode(JSON.stringify({ cutoverAt })),
+        }));
+      } catch (error) {
+        // The first marker wins: an existing boundary is never moved.
+        if (errorName(error) === 'PreconditionFailed') return;
+        throw error;
+      }
+    },
+    async readCutover(): Promise<unknown> {
+      const key = markerKey();
+      let out;
+      try {
+        out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      } catch (error) {
+        if (MISSING_OBJECT_NAMES.has(errorName(error))) return undefined;
+        throw error;
+      }
+      const text = await out.Body?.transformToString();
+      if (typeof text !== 'string') throw new Error('pinned publication cutover marker has no body');
       return JSON.parse(text) as unknown;
     },
   };
