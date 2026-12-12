@@ -972,6 +972,26 @@ describe('concurrent registration (N1)', () => {
     expect(ledgerProbe(stateDir).map((row) => row.object_key).sort()).toEqual([PREFIX + KEYS[0]!, PREFIX + KEYS[1]!].sort());
     expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
   });
+
+  it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
+    const originalPrepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const statement = originalPrepare.call(this, sql);
+      if (sql.includes('wal_checkpoint(FULL)')) {
+        // busy = 0 but the WAL was not fully backfilled: log > checkpointed.
+        Object.defineProperty(statement, 'get', { value: () => ({ busy: 0, log: 5, checkpointed: 3 }) });
+      }
+      return statement;
+    });
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/busy/iu);
+    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    try {
+      expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
+    } finally { probe.close(); }
+  });
 });
 
 describe('prepared-write boundary (R3-2)', () => {
