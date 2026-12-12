@@ -838,7 +838,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     receipt: DreamingPassReceiptV1): Promise<void> => {
     const fail = (message: string): never => { throw new StorageUnavailableError(message); };
     const segment = await readRecord(receipt.outboxSegmentKey);
-    if (!segment) fail('dreaming pass receipt references a missing outbox segment');
+    if (!segment) throw new StorageUnavailableError('dreaming pass receipt references a missing outbox segment');
     if (segment.bytes.format !== 'utf8' || typeof segment.bytes.data !== 'string'
       || segment.contentHash !== sha256Hex(segment.bytes.data)) {
       fail('dreaming pass receipt outbox segment does not carry its own content hash');
