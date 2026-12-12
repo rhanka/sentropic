@@ -92,10 +92,13 @@ export function mountSessionTurnRoutes(
       if (!cancel) return c.json({ error: 'session_turn_unavailable' }, 503);
       return (await cancel(turn, authority)) ? c.body(null, 204) : c.notFound();
     }
-    // The ownership answer is host knowledge and lands before the SSE body commits a 200.
+    // The ownership answer is host knowledge and lands before the SSE body commits a 200. It is not
+    // optional while streaming is served: a host with no ownership decision must not open a stream.
     const refuseStream = ports.stream;
     if (!refuseStream) return c.json({ error: 'session_turn_unavailable' }, 503);
-    const refusal = await ports.preflight?.(turn, authority);
+    const preflight = ports.preflight;
+    if (!preflight) return c.json({ error: 'session_turn_stream_unavailable' }, 503);
+    const refusal = await preflight(turn, authority);
     if (refusal) return c.json({ error: refusal.error }, refusal.status);
     return streamSSE(c, async stream => {
       const reader = new AbortController();

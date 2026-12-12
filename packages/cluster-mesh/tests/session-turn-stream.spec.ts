@@ -163,3 +163,35 @@ it('mounts the pilot lease beside the frozen turn routes and refuses it when unw
   expect(refused.status).toBe(503);
   await expect(refused.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
 });
+
+it('refuses to open a stream when the host serves no ownership decision', async () => {
+  const unused = vi.fn();
+  const runtime = createClusterMeshRuntime({ generationId, config: { capacity: { poolSize: 1 } }, context: { verify: unused },
+    registration: { authorize: unused }, receipts: { append: unused } });
+  const authority = {
+    tenantId: 'tenant-1', generation: runtime.generation,
+    context: { generationId, principal: { principalId: 'actor-1' }, workspace: { workspaceId } },
+    binding: { sessionId, tenantId: 'tenant-1', workspaceId, principalId: 'actor-1', status: 'attached' as const },
+    lease: { sessionRef: { sessionId }, generationId, expiresAt: Date.now() + 60_000 },
+  };
+  const stream = vi.fn(async function* () { yield terminal; });
+  const module = createSessionNamespaceModule({
+    handlers: { current: unused, refresh: unused, extensionToken: unused, logout: unused, logoutAll: unused, list: unused },
+    devices: { issue: unused, poll: unused, approve: unused },
+    projection: { session: '/session', device: '/device', control: '/session/control' },
+    control: { runtime, store: { enqueueCommand: unused, updateCommand: unused, markRegistrationLost: unused },
+      targets: { inspect: unused }, instructions: { resolve: unused }, author: { ensureAuthor: async () => ({ ok: true }) } },
+    // Ownership and lease presence are host knowledge, so a host that serves streaming without them
+    // cannot decide who may open the stream.
+    turns: { authorize: async () => authority, submit: async () => ({ turnId, streamRef: 'stream-1' }), stream,
+      cancel: async () => true },
+  });
+  const app = new Hono().route('/api/v1/auth', module.createRouter({ context: runtime.context, receipts: runtime.receiptPort }));
+  const response = await app.request('/api/v1/auth/session/turn/v1/stream', { method: 'POST',
+    body: JSON.stringify({ ...address, afterSequence: 0 }) });
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('content-type')?.startsWith('application/json')).toBe(true);
+  await expect(response.json()).resolves.toEqual({ error: 'session_turn_stream_unavailable' });
+  expect(stream).not.toHaveBeenCalled();
+});
