@@ -609,3 +609,115 @@ export const appHandshakeSteps = (
 
 /** Node-hop authority refresh as individual events; credit and catalogue
  * counters are untouched by construction and asserted throughout (I6). */
+export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
+  let image: TrunkAuthorityImage | null = null;
+  const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
+  return [
+    () => {
+      image = emptyImage(model, model.inboundObserved);
+      expectTraceInbound(model, image.records[0] as Record<string, unknown>, { ok: true, observed: true });
+      model.phase = 'REFRESHING';
+      model.syncGeneration = model.nextSyncGeneration;
+      model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
+      model.authorityPending = true;
+      model.authorityActive = false;
+      model.coverage.add('refresh-begin');
+    },
+    () => {
+      for (const record of arts().records.slice(1, -1)) {
+        expectTraceInbound(model, record, { ok: true, observed: true });
+        model.coverage.add('refresh-part');
+      }
+    },
+    () => {
+      const records = arts().records;
+      const result = expectTraceInbound(model, records[records.length - 1] as Record<string, unknown>, { ok: true, observed: true });
+      if (!result.ok) throw new Error('expected state.end admission');
+      expect(result.emitted).toHaveLength(1);
+      expect(result.emitted[0]).toMatchObject({ t: 'state.applied', s: model.emitted });
+      model.emitted += 1;
+      model.authorityPending = false;
+      model.authorityActive = true;
+      model.coverage.add('refresh-end');
+    },
+    () => {
+      const revision = model.nextRevision;
+      expectTraceInbound(model, activeRecord(model, arts()), { ok: true, observed: true });
+      if (model.propagationFence !== null && revision >= model.propagationFence) {
+        model.propagationFence = null;
+      }
+      model.phase = 'ACTIVE';
+      model.deadlineAt = null;
+      model.nextRevision += 1;
+      model.nextSyncGeneration += 1;
+      model.coverage.add('refresh-complete');
+    },
+  ];
+};
+
+/** App-hop authority refresh as individual events, optionally with one
+ * refused state.active (authority moved past the image) before it lands. */
+export const appRefreshSteps = (
+  model: TraceModel,
+  authority: { revision: number },
+  failActiveOnce: boolean,
+): (() => void)[] => {
+  const { link } = model;
+  let image: TrunkAuthorityImage | null = null;
+  const arts = (): TrunkAuthorityImage => image as TrunkAuthorityImage;
+  const steps: (() => void)[] = [
+    () => {
+      image = emptyImage(model, model.emitted);
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(image.records[0] as Record<string, unknown>));
+      model.phase = 'REFRESHING';
+      model.syncGeneration = model.nextSyncGeneration;
+      model.deadlineAt = model.clock + TRACE_DEADLINE_MS;
+      model.authorityPending = true;
+      model.authorityActive = false;
+      model.coverage.add('refresh-begin');
+    },
+    () => {
+      for (const record of arts().records.slice(1, -1)) {
+        expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
+        model.coverage.add('refresh-part');
+      }
+    },
+    () => {
+      const records = arts().records;
+      expectTraceOutbound(model, outboundCapFor(link), withoutS(records[records.length - 1] as Record<string, unknown>));
+      model.authorityPending = false;
+      model.authorityActive = true;
+      model.coverage.add('refresh-end');
+    },
+    () => {
+      const head = arts().records[0] as Record<string, unknown>;
+      expectTraceInbound(model, {
+        v: 1, t: 'state.applied', ch: 0, s: model.inboundObserved,
+        syncGeneration: head.syncGeneration, stateRevision: head.stateRevision,
+        imageSha256: arts().imageSha256,
+      }, { ok: true, observed: true });
+      model.coverage.add('refresh-applied');
+    },
+  ];
+  if (failActiveOnce) {
+    steps.push(() => {
+      authority.revision = model.nextRevision + 1;
+      expectTraceOutboundRefusal(
+        model, outboundCapFor(link), withoutS(trunkTestActive(arts())), 'authority-revision-changed',
+      );
+      model.coverage.add('refused-active');
+      authority.revision = model.nextRevision;
+    });
+  }
+  steps.push(() => {
+    authority.revision = model.nextRevision;
+    expectTraceOutbound(model, outboundCapFor(link), withoutS(trunkTestActive(arts())));
+    model.phase = 'ACTIVE';
+    model.deadlineAt = null;
+    model.nextRevision += 1;
+    model.nextSyncGeneration += 1;
+    model.coverage.add('refresh-complete');
+  });
+  return steps;
+};
+
