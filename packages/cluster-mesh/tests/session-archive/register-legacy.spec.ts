@@ -1330,8 +1330,9 @@ describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
       upsert: { ...upsertOf(manifest, smuggled), completeness: 'PROVEN' },
       observed: [], observation: absentLocalEvidence(),
     };
-    // A structurally built batch is refused before the ledger opens ...
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, writes: [write] } } }))
+    // A structurally built batch is refused before the ledger opens: it carries
+    // every field a prepared batch has, so only issuance itself can be missing.
+    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, manifest, writes: [write] } } }))
       .toThrow(/issued by preparation/iu);
     // ... and even an issued write cannot persist phase-B evidence (N6, R3-2).
     expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: issue(manifest, stateDir, [write]) } }))
