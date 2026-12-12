@@ -83,7 +83,7 @@ describe('RM-C Lot D credit ownership: allocation and binding integrity', () => 
     expect(link.creditLedger(2, 'node-to-app')).toBeNull();
     // Channel 1 is pre-allocated at handshake, so its ledger opens with the full window.
     expect(link.creditLedger(1, 'node-to-app')).toEqual({
-      ch: 1, direction: 'node-to-app', generation: 1, creditRevision: 1,
+      ch: 1, direction: 'node-to-app', generation: 1, allocationId: expect.any(Number), creditRevision: 1,
       nextOrdinal: 1, cumulativeRecords: 0, cumulativeBytes: 0,
       receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072,
     });
