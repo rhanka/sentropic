@@ -2177,26 +2177,23 @@ test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages 
 #
 # Review N3: this is the only gate that deletes volumes, so it addresses a
 # namespace of its own — `$(ENV)-pages-db`, never the shared project of that
-# ENV — and `pages-db-namespace-guard.sh` re-checks the derivation and every
-# volume before anything is removed. A plain `ENV=dev` invocation is refused
-# before any compose call, so it cannot reach the dev stack or its data.
+# ENV. The guard checks the resolved standalone configuration and ownership
+# before stopping the stack or removing its named data volume.
 PAGES_DB_PROJECT ?= $(ENV)-pages-db
-PAGES_DB_COMPOSE = $(DOCKER_COMPOSE) -p $(PAGES_DB_PROJECT) -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.pages-test.yml
+PAGES_DB_COMPOSE = "$${DOCKER:-docker}" compose -p "$(PAGES_DB_PROJECT)" -f docker-compose.pages-test.yml
 
 .PHONY: test-pages-db
 test-pages-db: ## Run @sentropic/pages suites against a disposable compose Postgres namespace (DB suites run instead of skipping)
 	@sh packages/pages/scripts/pages-db-namespace-guard.sh "$(PAGES_DB_PROJECT)" "$(ENV)"
-	@$(PAGES_DB_COMPOSE) down -v --remove-orphans
 	@$(PAGES_DB_COMPOSE) up -d --wait --wait-timeout=180 postgres
-	@set -eu; net="$$(docker network ls --format "{{.Name}}" | grep -E "^$(PAGES_DB_PROJECT)[_-]default$$" | head -1)"; [ -n "$$net" ] || { echo "ERROR: compose network not found" >&2; exit 1; }; \
+	@set -eu; \
 	db_user="$(POSTGRES_USER)"; db_pass="$(POSTGRES_PASSWORD)"; db_name="$(POSTGRES_DB)"; [ -n "$$db_user" ] || db_user=app; [ -n "$$db_pass" ] || db_pass=app; [ -n "$$db_name" ] || db_name=app; \
-	docker run --rm -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache --network "$$net" -e DATABASE_URL="postgres://$$db_user:$$db_pass@postgres:5432/$$db_name" -e ENV="$(ENV)" $(PAGES_CHROMIUM_ENV) -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; apk add --no-cache docker-cli >/dev/null; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope" --concurrency 1; else node scripts/run-pages-tests.mjs --concurrency 1; fi'
+	"$${DOCKER:-docker}" run --rm -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache --network "$(PAGES_DB_PROJECT)_default" -e DATABASE_URL="postgres://$$db_user:$$db_pass@postgres:5432/$$db_name" -e ENV="$(ENV)" $(PAGES_CHROMIUM_ENV) -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; apk add --no-cache docker-cli >/dev/null; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope" --concurrency 1; else node scripts/run-pages-tests.mjs --concurrency 1; fi'
 	@echo "test-pages-db leaves the postgres stack up; tear down with: make down-pages-db ENV=$(ENV)"
 
 .PHONY: down-pages-db
 down-pages-db: ## Remove the disposable Pages database namespace of ENV (same guard as test-pages-db; refuses non-test envs)
 	@sh packages/pages/scripts/pages-db-namespace-guard.sh "$(PAGES_DB_PROJECT)" "$(ENV)"
-	@$(PAGES_DB_COMPOSE) down -v --remove-orphans
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
