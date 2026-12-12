@@ -204,8 +204,18 @@ describe('V1a vault storage locked at startup', () => {
     expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
     writeFileSync(containerPath(), JSON.stringify({ format: VAULT_CONTAINER_FORMAT, schema: 2 }));
     expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
+    // A valid container must be in place before the wallet defect is the only
+    // thing wrong with it: the invalid fixtures above stay on disk otherwise,
+    // refuse creation and are refused for their own reason, which would prove
+    // nothing about wallet validation.
+    rmSync(containerPath());
     const created = createContainer('vault-synthetic-6');
-    if (created.ok) created.store.close();
+    expect(created).toMatchObject({ ok: true, locked: true });
+    if (!created.ok) return;
+    created.store.close();
+    const baseline = openVaultStore({ filePath: containerPath() });
+    expect(baseline).toMatchObject({ ok: true, locked: true });
+    if (baseline.ok) baseline.store.close();
     editContainer((document) => { document.wallets = [{ walletId: 'wallet-smuggled' }]; });
     expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
   });
