@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.8
+
+- Row 22 memory projection (6A-S1c/S1d): the `/memory` namespace modules
+  graduate from the gated owners to the provider catalog
+  (`MEMORY_MODULE_RANGE`, `memory` in `CLUSTER_MESH_PROVIDER_MODULE_IDS`),
+  delivered by the `./memory` leaf (`createMemoryAccessPort`,
+  `guardTrackControlledWrite`) and the `./compose/memory` helper.
+  `disabledNamespaceModule` now also accepts `/memory`.
+
 ## 0.30.7
 
 - RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
@@ -10,6 +19,17 @@
 
 - Session context binding for memory (row 26, SJ-7c): one binding builder
   for both transports, mandate cases, pinned V-session carrier vector.
+
+## 0.30.3
+
+- New `./memory` leaf: `createMemoryAccessPort` (the `/memory` namespace
+  access port) and `guardTrackControlledWrite` (the Track non-overwrite write
+  gate). Records and their outbox units commit in one transaction; the outbox
+  sequence and drain watermark are durable; draining is single-flight; the
+  port reports a bounded degraded mode when the store is unreachable.
+- `memory` graduates from the gated owners to the provider catalog, with the
+  `./compose/memory` helper. Mandate verification on the memory path and the
+  production storage composition are not part of this release.
 
 ## 0.30.1
 
