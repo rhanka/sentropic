@@ -1172,68 +1172,40 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (!authenticated || fields.linkGeneration !== generation || fields.bindNonce !== bindNonce) {
         return { ok: false, code: 'sync-state-invalid' };
       }
-      if (type === 'state.end') {
-        syncInFlight = false;
-        const applied = authority.activeImage();
-        if (applied === null) return { ok: false, code: 'sync-state-invalid' };
-        syncGeneration = applied.syncGeneration;
-      }
-    } else if (type === 'state.active') {
-      // §7.2/F3: activation requires the staged image AND the matching peer
-      // acknowledgement, both still current.
-      const applied = authority.activeImage();
-      if (applied === null || peerAck === null) return { ok: false, code: 'sync-state-invalid' };
-      if (!matchesTuple(prospective, applied) || !matchesTuple(prospective, peerAck)) {
+      beginSynchronization(fields);
+    } else if (type === 'state.begin') {
+      const beginning = admitBegin(fields);
+      if (!beginning.ok) return { ok: false, code: 'sync-state-invalid' };
+      restartDeadline(beginning.enteringRefresh);
+    } else if (type === 'state.part' || type === 'state.end') {
+      if (!syncInFlight || fields.syncGeneration !== lastBeginGeneration || !authority.stage(fields).ok) {
         return { ok: false, code: 'sync-state-invalid' };
       }
-    }
-    const s = sequences[directions.outbound].next();
-    if (type === 'hello') helloSeen = true;
-    if (type === 'ready') {
-      // §2.2/§7.2: the node's readiness starts the activation deadline.
-      syncGeneration = prospective.syncGeneration as number;
-      lastBeginGeneration = null;
-      syncInFlight = false;
-      peerAck = null;
-      appliedEmitted = null;
-      deadlineAt = sampleNow() + deadlineMs;
-      phase = 'INITIAL_SYNC';
-    }
-    if (type === 'state.active') {
+      if (type === 'state.end') syncInFlight = false;
+    } else if (type === 'state.active') {
       phase = 'ACTIVE';
-      deadlineAt = null;
+      clearDeadline();
       peerAck = null;
       appliedEmitted = null;
     }
-    // §3.3: allocation, phase commits and ordered queue admission are one
-    // synchronous commit; a refused candidate reaches none of them.
-    const record = freezeAdmittedRecord(prospective);
-    admitted.push(record);
-    return { ok: true, record, s };
-  };
-
-  const observeInboundRecord: TrunkLinkOwner['observeInboundRecord'] = (record) => {
-    if (inCommand) return false;
-    enterCommand();
-    try {
-      if (!validateTrunkEnvelope(record).ok) return false;
-      return sequences[directions.inbound].observe((record as Record<string, unknown>).s as number);
-    } finally {
-      exitCommand();
+    const emitted = commitOutbound(prepared);
+    if (isClosure(type)) terminateNow(type, false, true);
+    if (type === 'enrol.lifecycle' && fields.kind === 'hard-expired') terminateNow('hard-expired', false, true);
+    if (type === 'err' && fields.code === 'enrolment-refresh-expired') {
+      terminateNow('enrolment-refresh-expired', false, true);
     }
+    return emitted;
   };
 
   const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (capability, candidate) => {
     if (inCommand) return { ok: false, code: 'reentrant-command' };
-    if (
-      !capabilityCurrent(capability)
-      || capabilityTokens.get(capability)?.direction !== directions.outbound
-    ) {
+    const token = capabilityTokens.get(capability);
+    if (!capabilityCurrent(capability) || token?.direction !== directions.outbound) {
       return { ok: false, code: 'sync-state-invalid' };
     }
     enterCommand();
     try {
-      return admitOutbound(candidate);
+      return admitOutbound(candidate, token);
     } finally {
       exitCommand();
     }
@@ -1484,6 +1456,17 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     dispatchOutbound,
     observeInboundRecord,
     admittedOutbound: () => Object.freeze([...admitted]),
+    settleOutbound(transport, record, delivered) {
+      if (inCommand || !isCurrentTransport(transport) || admitted[0] !== record) return false;
+      if (!delivered) {
+        terminateNow('outbound-delivery-failed');
+      } else {
+        admitted.shift();
+        admittedBytes -= trunkRecordJcsBytes(record).byteLength;
+        if (record.t === 'state.part') statePageQueued = false;
+      }
+      return true;
+    },
     expireIfDue(expected) {
       if (inCommand) return false;
       if (expected.generation !== generation || expected.syncGeneration !== syncGeneration) return false;
