@@ -1,7 +1,8 @@
 // SQLite ledger core for Lot 1 (DESIGN-r4-clean section 8.1): namespaces,
 // archives, receipts, holds and known keys. WAL, synchronous FULL,
 // foreign keys, bounded busy timeout, private 0700/0600 files.
-import { chmodSync, fchmodSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, fchmodSync, readSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertBatchInvariants, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
@@ -63,6 +64,60 @@ const emptyLedger = (stateDir: string): SessionArchiveLedger => ({
   close: () => undefined,
 });
 
+const APPLICATION_ID_OFFSET = 68; // Signed, big-endian 32-bit field in SQLite page 1.
+
+const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string): void => {
+  const header = Buffer.alloc(4);
+  const heldApplicationId = (): number | undefined =>
+    readSync(database.handle, header, 0, header.length, APPLICATION_ID_OFFSET) === header.length
+      ? header.readInt32BE()
+      : undefined;
+  const readApplicationId = (): number =>
+    (db.prepare('PRAGMA main.application_id').get() as { application_id: number }).application_id;
+  const writeApplicationId = (id: number): void => db.exec(`PRAGMA main.application_id = ${id}`);
+  const updateHeader = <T>(update: () => T): T => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = update();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* preserve the header update error */ }
+      throw error;
+    }
+  };
+  const { previous, token } = updateHeader(() => {
+    const previous = readApplicationId();
+    const heldBefore = heldApplicationId();
+    let token: number;
+    do { token = randomBytes(4).readInt32BE(); } while (token === previous || token === heldBefore);
+    writeApplicationId(token);
+    return { previous, token };
+  });
+  const restore = (): void => updateHeader(() => {
+    if (readApplicationId() === token) writeApplicationId(previous);
+  });
+  const checkpoint = (): void => {
+    if (journalMode !== 'wal') return;
+    const { busy } = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number };
+    if (busy !== 0) throw new Error('the WAL checkpoint was busy');
+  };
+  try {
+    checkpoint();
+    if (heldApplicationId() !== token) throw new Error('the held database header did not contain the marker');
+  } catch (error) {
+    try {
+      restore();
+      // A detached database cannot rely on close to checkpoint the restoration.
+      checkpoint();
+    } catch (cleanupError) {
+      throw new Error(`${String(error)}. Restoring the header failed: ${String(cleanupError)}`);
+    }
+    throw error;
+  }
+  restore();
+};
+
 const openLedger = (requestedDir: string, create: boolean, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger => {
   // The location is captured before anything is created, so a preparation issued
   // for another ledger is refused without side effects, and a write can tell a
@@ -121,10 +176,9 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     // another ledger.
     key = loadOrCreateKey(directory, create);
     connected = bindingOf(handles);
-    // SQLite is handed the descriptor, so it opens the inode this ledger
-    // verified — never whatever the pathname now names. The descriptor set
-    // is captured immediately before that synchronous construction so the
-    // connection's own descriptor can be bound to the held inode (R4-4).
+    // SQLite resolves the descriptor path before opening it. The process
+    // descriptor inventory is an open-time check, while persistence requires
+    // proof from a write issued by this connection (R4-4).
     descriptorsBefore = connectionDescriptors();
     db = new DatabaseSync(descriptorName(database), { readOnly: !create });
   } catch (error) {
@@ -162,12 +216,6 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     return main.file;
   };
   const assertConnected = (): void => {
-    // The connection is bound to the held database descriptor first (R4-4):
-    // binding is what lets a pathname restored after a substitution be told
-    // apart from one that was never substituted. The connection's own report
-    // and the anchored entry must then agree, the key must still be the key
-    // beside it (R7-1), and the operator's pathname must still name the held
-    // directory, so a later reopen lands on this object.
     if (connectionBound === undefined) {
       connectionBound = bindConnectionDescriptor(descriptorsBefore, database, stateDir);
     }
@@ -243,10 +291,17 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       // ledger never relies on issuance having been the author of its input
       // (R3-2, N6).
       assertValidLegacyAdoptionManifest(issued.manifest);
+      const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
+      try {
+        verifyHeaderWrite(db, database, mode);
+      } catch (error) {
+        try { close(); } catch { /* report the verification failure */ }
+        throw new SessionArchiveLedgerError(`stale snapshot: could not verify SQLite header write at ${stateDir}: ${String(error)}`);
+      }
+      assertConnected();
       if (!schemaReady) {
         // First write to a fresh ledger: switch to WAL (its own header sync),
         // then schema + data commit together below in one transaction.
-        const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
         if (mode !== 'wal') db.exec('PRAGMA journal_mode=WAL;');
         restrict();
       }
