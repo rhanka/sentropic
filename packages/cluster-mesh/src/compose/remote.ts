@@ -2,7 +2,7 @@ import type { ClusterMeshNamespaceUpgrade, VerifiedInvocationContextPort } from 
 import type { InvocationReceiptPort } from '@sentropic/events';
 import { Hono } from 'hono';
 import type { ClusterMeshHonoNamespaceModule, ClusterMeshUpgradeSocket } from '../hono/plugin.js';
-import { REMOTE_MOUNT_MAP_V1 } from '../remote/assembly-contract.js';
+import { REMOTE_MOUNT_MAP_V1, createRemoteRootRoutes } from '../remote/assembly-contract.js';
 import type { RemoteUpgradeAdapter } from '../remote/assembly-contract.js';
 import { disabledNamespaceModule } from './disabled.js';
 
@@ -21,24 +21,18 @@ export interface RemoteNamespaceRouterOptions {
 
 /**
  * The remote-control route surface of `composeRemoteRoot`, without nesting the
- * plugin: the same mount map, the same order (auth, both upgrade decisions,
- * enrolment, UI) so the mesh-mounted feature answers exactly what the
- * standalone Remote root answers.
+ * plugin: `createRemoteRootRoutes` mounts the same auth router, the same two
+ * upgrade decisions, the namespace root app and the UI router, in the same
+ * order, so the mesh-mounted feature answers exactly what the standalone
+ * Remote root answers and the two compositions cannot drift.
  */
 export function createRemoteNamespaceRouter(options: RemoteNamespaceRouterOptions): Hono {
-  const app = new Hono();
-  app.route(REMOTE_MOUNT_MAP_V1.authBase, options.authRouter);
-  app.get(REMOTE_MOUNT_MAP_V1.trunkUpgradePath, async (c) => {
-    const decision = await options.upgradeAdapter.handleTrunkUpgrade(c.req.raw);
-    return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
+  return createRemoteRootRoutes({
+    rootRouter: options.enrolmentRouter,
+    authRouter: options.authRouter,
+    uiRouter: options.uiRouter,
+    upgradeAdapter: options.upgradeAdapter,
   });
-  app.get(REMOTE_MOUNT_MAP_V1.browserUpgradePath, async (c) => {
-    const decision = await options.upgradeAdapter.handleBrowserUpgrade(c.req.raw);
-    return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
-  });
-  app.route(REMOTE_MOUNT_MAP_V1.root, options.enrolmentRouter);
-  app.route(REMOTE_MOUNT_MAP_V1.root, options.uiRouter);
-  return app;
 }
 
 export interface RemoteNamespaceOptions {
