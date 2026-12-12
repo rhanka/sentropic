@@ -21,7 +21,7 @@ import { parseSourceRef, type SourceRef, type SourceStore } from './sources.js';
 import { publicationLimits, validatePublicationFiles, type PublicationLimits } from './publication-limits.js';
 import type { ArtifactAcl, ArtifactMetadata } from './access.js';
 import type {
-  BlobVersionStore, VersionedReferenceDocument, VersionedReferenceEntry,
+  BlobRange, BlobVersionStore, OpenedBlobBody, VersionedReferenceDocument, VersionedReferenceEntry,
 } from '../content/versioned-ref.js';
 import { ArtifactOperationError } from './failures.js';
 import type { ArtifactState, ReleaseState } from './lifecycle.js';
@@ -86,6 +86,13 @@ export interface PublicationBlobStore {
    * the content handler falls back to getBlob + in-memory slicing.
    */
   getBlobRange?(key: string, start: number, endInclusive: number): Promise<Uint8Array | undefined>;
+  /**
+   * N4 — single-pass read of one object (whole, or one inclusive range) that
+   * never materializes it. `byteLength` is the length of the whole object.
+   * Absent means the store cannot stream, so the content handler refuses the
+   * compatibility read instead of falling back to a whole-body read.
+   */
+  openBlobBody?(key: string, range?: BlobRange): Promise<OpenedBlobBody>;
   /** List keys under a prefix (orphan enumeration for crash recovery/GC). */
   listKeys(prefix: string): Promise<string[]>;
   /**
@@ -105,6 +112,12 @@ export interface PublicationBlobStore {
 export interface ReleaseReferencesStore {
   /** `false` means the release already has stored references: never replaced. */
   create(document: VersionedReferenceDocument): Promise<boolean>;
+  /**
+   * N4 — record the instant of the first pinned publication once per storage
+   * scope. Create-only: a later publish never moves the boundary, so a
+   * release cannot be reclassified as historical by losing its sidecar.
+   */
+  recordCutover(cutoverAt: string): Promise<void>;
 }
 
 /** Derive the `sha256:<hex>` digest from a digest-addressed blob key. */
@@ -384,10 +397,22 @@ export function createPublicationService(deps: {
     pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
   }
 
-  /** The sidecar is written before the release: no visible release without refs. */
-  async function writeReferences(releaseId: string, pins: Map<string, VersionedReferenceEntry> | undefined): Promise<void> {
+  /** The cutover marker is create-only: one write attempt per process. */
+  let cutoverRecorded = false;
+
+  /**
+   * The sidecar is written before the release: no visible release without refs.
+   * N4: the cutover marker of the first pinned release is recorded just before
+   * its sidecar, so every later release is known to be pinned-era.
+   */
+  async function writeReferences(releaseId: string, pins: Map<string, VersionedReferenceEntry> | undefined,
+    cutoverAt: string): Promise<void> {
     if (deps.references === undefined) return;
     if (pins === undefined || pins.size === 0) throw new Error('pinned publication produced no verified references');
+    if (!cutoverRecorded) {
+      await deps.references.recordCutover(cutoverAt);
+      cutoverRecorded = true;
+    }
     const created = await deps.references.create({ releaseId, refs: Object.fromEntries(pins) });
     if (!created) throw new Error(`verified references for release ${releaseId} already exist`);
   }
@@ -395,6 +420,7 @@ export function createPublicationService(deps: {
   async function commitOnce(input: PublishInput, prepared: PreparedPublication, sources?: SourceStore): Promise<PublishResult> {
     const releaseId = crypto.randomUUID();
     const { entries, digest, manifest } = prepared;
+    const createdAt = new Date().toISOString();
     const intent = await deps.intents.record('commit-release', {
       artifactId: input.artifactId,
       releaseId,
@@ -408,14 +434,14 @@ export function createPublicationService(deps: {
     // The versioned writer verified each destination version by one streaming
     // pass; the byte-array read-back only runs on the legacy store.
     if (deps.versions === undefined) await verifyStagedBlobs(deps.blobs, entries, { concurrency: blobConcurrency });
-    await writeReferences(releaseId, pins);
+    await writeReferences(releaseId, pins, createdAt);
     await deps.state.putRelease({
       releaseId,
       artifactId: input.artifactId,
       manifestDigest: digest,
       manifest,
       state: 'ready',
-      createdAt: new Date().toISOString(),
+      createdAt,
     });
     const expected = (await deps.state.getCurrentReleaseId(input.artifactId)) ?? null;
     const won = await deps.state.compareAndSwapCurrent(input.artifactId, expected, releaseId);
@@ -678,10 +704,22 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
     pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
   }
 
-  /** The sidecar is written before the release: no visible release without refs. */
-  async function writeReferences(releaseId: string, pins: Map<string, VersionedReferenceEntry> | undefined): Promise<void> {
+  /** The cutover marker is create-only: one write attempt per process. */
+  let cutoverRecorded = false;
+
+  /**
+   * The sidecar is written before the release: no visible release without refs.
+   * N4: the cutover marker of the first pinned release is recorded just before
+   * its sidecar, so every later release is known to be pinned-era.
+   */
+  async function writeReferences(releaseId: string, pins: Map<string, VersionedReferenceEntry> | undefined,
+    cutoverAt: string): Promise<void> {
     if (deps.references === undefined) return;
     if (pins === undefined || pins.size === 0) throw new Error('pinned publication produced no verified references');
+    if (!cutoverRecorded) {
+      await deps.references.recordCutover(cutoverAt);
+      cutoverRecorded = true;
+    }
     const created = await deps.references.create({ releaseId, refs: Object.fromEntries(pins) });
     if (!created) throw new Error(`verified references for release ${releaseId} already exist`);
   }
@@ -783,7 +821,9 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
           ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
       }
-      await writeReferences(releaseId, refsByPath);
+      // The marker carries this release's own creation instant, so a release
+      // published at the cutover is never classified as historical.
+      await writeReferences(releaseId, refsByPath, new Date(nowMs).toISOString());
       const addedRefs: string[] = [];
       const source = input.source === undefined ? undefined : parseSourceRef(input.source);
       let finalizationClient: FinalizeTxClient | undefined;
