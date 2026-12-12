@@ -245,3 +245,32 @@ test('cancels staging when the publication attempt is aborted', async () => {
   assert.equal(recorder.aborted, true);
   assert.equal(recorder.committed, false);
 });
+
+test('runs every storage operation of an attempt under its signal', async () => {
+  // M6 — cancellation is not a checkpoint in this module alone: the port's
+  // storage operations are cancellable too, so an aborted attempt stops the
+  // object it opened and the object it is about to withdraw.
+  const controller = new AbortController();
+  const recorder = staging();
+  const discards: Array<{ key: string; versionId?: string; signal?: AbortSignal }> = [];
+  const port: StagingPort = { ...recorder.port,
+    async discard(input) { discards.push(input); } };
+  const staged = await stageContent(body(128 * 1024), { staging: port, key: 'staged/key',
+    contentType: 'text/html', maxBytes: MiB, partBytes: 64 * 1024, signal: controller.signal });
+  assert.equal(staged.byteLength, 128 * 1024);
+  assert.equal(recorder.opened[0]?.signal, controller.signal,
+    'the staging object must open under the attempt signal');
+  assert.equal(recorder.readBack[0]?.signal, controller.signal,
+    'the read-back must run under the attempt signal');
+
+  const mismatched = staging({ stored: new Uint8Array(4) });
+  const failureDiscards: Array<{ key: string; versionId?: string; signal?: AbortSignal }> = [];
+  await assert.rejects(() => stageContent(body(64 * 1024), { staging: { ...mismatched.port,
+    async discard(input) { failureDiscards.push(input); } }, key: 'staged/key', contentType: 'text/html',
+  maxBytes: MiB, partBytes: 64 * 1024, signal: controller.signal }));
+  // The withdrawal of an unverified version is cleanup, not work the attempt
+  // can cancel: it happens even when the attempt was aborted.
+  assert.equal(failureDiscards[0]?.versionId, 'v-staged',
+    'the unverified version must still be withdrawn');
+  assert.equal(discards.length, 0);
+});

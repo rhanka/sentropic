@@ -107,9 +107,11 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
       cancel: async () => { if (!drained) await iterator.return?.().catch(() => undefined); } };
   };
 
-  const bodyOf = async (key: string, versionId: string, range?: { start: number; endInclusive: number }) => {
+  const bodyOf = async (key: string, versionId: string, signal?: AbortSignal,
+    range?: { start: number; endInclusive: number }) => {
     const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: versionId,
-      ...(range === undefined ? {} : { Range: `bytes=${range.start}-${range.endInclusive}` }) }));
+      ...(range === undefined ? {} : { Range: `bytes=${range.start}-${range.endInclusive}` }) }),
+      { abortSignal: signal });
     if (out.Body === undefined) throw new Error(`staged object ${key}@${versionId} has no body`);
     // The body is opened before the answer is judged, so every rejection below
     // can close it: a metadata-only refusal must not leave the socket or the
@@ -150,13 +152,14 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
   };
 
   return {
-    async open({ key, contentType }) {
+    async open({ key, contentType, signal }) {
       let uploadId: string | undefined;
       let settled = false;
       const parts: Array<{ PartNumber: number; ETag: string }> = [];
       const ensure = async (): Promise<string> => {
         if (uploadId !== undefined) return uploadId;
-        const out = await client.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key, ContentType: contentType }));
+        const out = await client.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key, ContentType: contentType }),
+          { abortSignal: signal });
         if (!out.UploadId) throw new Error(`S3 multipart initiate ${key}: no UploadId returned.`);
         uploadId = out.UploadId;
         return uploadId;
@@ -167,7 +170,7 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
           const partNumber = parts.length + 1;
           const out = await client.send(new UploadPartCommand({
             Bucket: bucket, Key: key, UploadId: id, PartNumber: partNumber, Body: chunk,
-          }));
+          }), { abortSignal: signal });
           if (!out.ETag) throw new Error(`S3 UploadPart ${key}#${partNumber}: missing ETag.`);
           parts.push({ PartNumber: partNumber, ETag: out.ETag });
         },
@@ -175,35 +178,37 @@ export function createS3StagingPort(options: S3StagingPortOptions): StagingPort 
           if (parts.length === 0) {
             const out = await client.send(new PutObjectCommand({
               Bucket: bucket, Key: key, Body: new Uint8Array(0), ContentType: contentType,
-            }));
+            }), { abortSignal: signal });
             settled = true;
             return { versionId: requireVersion(key, 'PUT', out.VersionId) };
           }
           const id = await ensure();
           const out = await client.send(new CompleteMultipartUploadCommand({
             Bucket: bucket, Key: key, UploadId: id, MultipartUpload: { Parts: parts },
-          }));
+          }), { abortSignal: signal });
           settled = true;
           return { versionId: requireVersion(key, 'multipart completion', out.VersionId) };
         },
         async abort() {
           if (settled || uploadId === undefined) return;
           settled = true;
+          // Aborting is the cleanup of an accepted cancellation: it is sent
+          // without the attempt signal, which may already be aborted.
           await client.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }))
             .catch(() => undefined);
         },
       };
     },
-    async openSealed({ key, versionId }) {
-      return (await bodyOf(key, versionId)).stream;
+    async openSealed({ key, versionId, signal }) {
+      return (await bodyOf(key, versionId, signal)).stream;
     },
-    async openRange({ key, versionId, start, endInclusive }) {
-      const opened = await bodyOf(key, versionId, { start, endInclusive });
+    async openRange({ key, versionId, start, endInclusive, signal }) {
+      const opened = await bodyOf(key, versionId, signal, { start, endInclusive });
       return { byteLength: endInclusive - start + 1, stream: opened.stream, cancel: opened.cancel };
     },
-    async discard({ key, versionId }) {
+    async discard({ key, versionId, signal }) {
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key,
-        ...(versionId === undefined ? {} : { VersionId: versionId }) }));
+        ...(versionId === undefined ? {} : { VersionId: versionId }) }), { abortSignal: signal });
     },
   };
 }

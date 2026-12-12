@@ -212,3 +212,34 @@ test('seals on the version the completion answer names, never a HEAD of the key'
   await assert.rejects(() => session.commit(), /names no version/);
   assert.equal(calls.some((call) => call.name === 'HeadObjectCommand'), false, 'a HEAD named the version');
 });
+
+test('carries the attempt signal on every S3 call it makes', async () => {
+  // M6 — an aborted publication must cancel the storage work it started, not
+  // wait for it: every command of the attempt is sent under its signal.
+  const controller = new AbortController();
+  const sent: Array<{ name: string; signal?: AbortSignal }> = [];
+  const client = { async send(command: { constructor: { name: string } },
+    options?: { abortSignal?: AbortSignal }) {
+    const name = command.constructor.name;
+    sent.push({ name, signal: options?.abortSignal });
+    if (name === 'CreateMultipartUploadCommand') return { UploadId: 'upload-1' };
+    if (name === 'UploadPartCommand') return { ETag: 'etag-1' };
+    if (name === 'CompleteMultipartUploadCommand') return { VersionId: 'version-1' };
+    if (name === 'GetObjectCommand') {
+      return { Body: source([bytes(1, 2, 3)]), $metadata: { httpStatusCode: 200 }, ContentLength: 3 };
+    }
+    return {};
+  } };
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const session = await staging.open({ key: 'k', contentType: 'text/html', signal: controller.signal });
+  await session.append(bytes(1, 2, 3));
+  assert.deepEqual(await session.commit(), { versionId: 'version-1' });
+  assert.equal(await drain(await staging.openSealed({ key: 'k', versionId: 'version-1',
+    signal: controller.signal })), 3);
+  await staging.discard!({ key: 'k', versionId: 'version-1', signal: controller.signal });
+  assert.deepEqual(sent.map((call) => call.name), ['CreateMultipartUploadCommand', 'UploadPartCommand',
+    'CompleteMultipartUploadCommand', 'GetObjectCommand', 'DeleteObjectCommand']);
+  for (const call of sent) {
+    assert.equal(call.signal, controller.signal, `${call.name} was sent without the attempt signal`);
+  }
+});
