@@ -11,7 +11,13 @@
 // an old transport, an old capability or a delayed completion of a previous
 // generation can never mutate the replacement link (§1.2, I1–I8).
 import { randomBytes } from 'node:crypto';
-import type { TrunkAttachmentScope } from './catalogue.js';
+import {
+  createTrunkCatalogueReducer,
+  type TrunkAttachmentScope,
+  type TrunkCatalogueStaging,
+  type TrunkCatalogueStagingOptions,
+} from './catalogue.js';
+import type { TrunkVerifyAuthResult } from './handshake.js';
 import {
   createTrunkLinkSequencer,
   type TrunkSequenceSnapshot,
@@ -34,6 +40,7 @@ import {
   type TrunkTerminalTable,
 } from './terminal.js';
 import { validateTrunkEnvelope, validateTrunkRecord } from './records.js';
+import { trunkRecordJcsBytes } from './wire.js';
 import {
   isTrunkLifecycleRecord,
   trunkInboundVerdict,
@@ -83,6 +90,10 @@ export interface TrunkLinkOwnerOptions {
   /** Activation-deadline source (I4: the deadline is checked, never trusted to a timer). */
   readonly now?: () => number;
   readonly deadlineMs?: number;
+  /** App-side Clause 17 verifier for this attachment and its enrolled key. */
+  readonly verifyAuth?: (record: Readonly<Record<string, unknown>>) => TrunkVerifyAuthResult;
+  /** Synchronous read of durable authority, serialized with attachment updates. */
+  readonly currentAuthorityRevision?: () => number;
 }
 
 /** An immutable view of the whole aggregate (I2: no partially reset state is observable). */
@@ -96,6 +107,7 @@ export interface TrunkLinkSnapshot {
   readonly syncGeneration: number | null;
   /** True while a complete authority image is applied in this generation. */
   readonly authorityActive: boolean;
+  readonly authorityPending: boolean;
   readonly sequences: TrunkSequenceSnapshot;
   readonly termination: TrunkLinkTermination | null;
 }
@@ -120,6 +132,9 @@ export interface TrunkLinkCapability {
   isNodeAuthorized(nodeId: string): boolean;
   snapshot(): TrunkLinkSnapshot;
 }
+
+export type TrunkLinkOperations = Pick<TrunkLinkOwner,
+  'dispatchOutbound' | 'bindTerminal' | 'openTerminal' | 'reopenTerminal' | 'translateResume'>;
 
 /** §4.1: a requester-side allocation; the owner authorizes it before the table records it. */
 export interface TrunkLinkTerminalBindRequest {
@@ -249,6 +264,8 @@ export type TrunkOutboundResult =
   | { readonly ok: false; readonly code: string };
 
 export interface TrunkLinkOwner {
+  /** Pass this view and a dedicated capability to operational surfaces. */
+  operations(): TrunkLinkOperations;
   attachment(): TrunkAttachmentScope;
   authorizedNodes(): readonly string[];
   isNodeAuthorized(nodeId: string): boolean;
@@ -268,6 +285,7 @@ export interface TrunkLinkOwner {
     readonly purpose: string;
     readonly direction: TrunkLinkDirection;
     readonly transport?: TrunkTransport;
+    readonly channel?: number;
   }): TrunkLinkCapability;
   /** §4.1/§7.2: the only terminal allocation entry of this generation. */
   bindTerminal(
@@ -303,12 +321,8 @@ export interface TrunkLinkOwner {
   dispatchInbound(transport: TrunkTransport, record: unknown): TrunkInboundResult;
   /** §3.3: the one outbound entry; a refused candidate consumes no `s`. */
   dispatchOutbound(capability: TrunkLinkCapability, candidate: unknown): TrunkOutboundResult;
-  /**
-   * The dispatcher's inbound observation step (envelope admission plus
-   * exactly-once observation, no lifecycle effects), exposed for the
-   * interim catalogue adapter until Lot E wires it behind dispatchInbound.
-   */
-  observeInboundRecord(record: unknown): boolean;
+  /** Install a catalogue reducer for this generation and capture its admission handle. */
+  attachCatalogue(options: Pick<TrunkCatalogueStagingOptions, 'nodeId' | 'snapshotMaxJcsBytes' | 'onTruncatedRows'>): TrunkCatalogueStaging;
   /**
    * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
    * exact generation and synchronization-attempt tokens may expire the
@@ -319,11 +333,11 @@ export interface TrunkLinkOwner {
     readonly syncGeneration: number | null;
   }): boolean;
   /**
-   * §3.3: every record admitted outbound in this generation, in order —
-   * allocation and queue admission commit together, so the log is the
-   * exact wire sequence. Records are deep-frozen detached copies.
+   * §3.3: pending writes in wire order. Records are deep-frozen detached copies.
    */
   admittedOutbound(): readonly Record<string, unknown>[];
+  /** Settle only the current queue head, on the transport it was admitted for. */
+  settleOutbound(transport: TrunkTransport, record: Record<string, unknown>, delivered: boolean): boolean;
   terminate(code: string, options: {
     readonly preAdmission?: boolean;
     readonly lifecycleToken: TrunkLifecycleToken;
@@ -339,6 +353,11 @@ export interface TrunkLinkOwner {
  */
 
 const CLOSED = (): TrunkOpenVerdict => ({ ok: false, code: 'sync-state-invalid' });
+const MAX_OUTBOUND_BYTES = 1024 * 1024;
+const isCatalogueRecord = (type: unknown): boolean =>
+  type === 'cat.snapshot.part' || type === 'cat.snapshot.end' || type === 'cat.delta';
+const isClosure = (type: unknown): boolean =>
+  type === 'revoked' || type === 'superseded' || type === 'kill' || type === 'bye';
 
 const isIdentifier = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
 
@@ -422,6 +441,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   }
   const directions = directionOf(role);
   const now = options.now ?? (() => Date.now());
+  const verifyAuth = options.verifyAuth;
+  const currentAuthorityRevision = options.currentAuthorityRevision;
   const deadlineMs = options.deadlineMs ?? TRUNK_ACTIVATION_DEADLINE_MS;
   const authorized = new Set(nodes);
 
@@ -442,7 +463,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // complete before ready, a begin is admitted only as the next monotonic
   // attempt, and activation needs the peer acknowledgement for the exact
   // staged image — never the acknowledgement alone, never the image alone.
-  let helloSeen = false;
+  let challenge: Record<string, unknown> | null = null;
+  let authenticated = false;
+  let bindNonce: string | null = null;
   let lastBeginGeneration: number | null = null;
   let syncInFlight = false;
   let peerAck: TrunkSyncTuple | null = null;
@@ -454,6 +477,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   let commandSampleAt: number | null = null;
   // §3.3: the ordered outbound admission log of this generation.
   const admitted: Record<string, unknown>[] = [];
+  let admittedBytes = 0;
+  let statePageQueued = false;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let catalogue: ReturnType<typeof createTrunkCatalogueReducer> | null = null;
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -465,8 +492,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // Owner-issued capabilities, resolved by object identity: an object that
   // was not issued here is not a capability (unforgeable through the API).
   const capabilityTokens = new WeakMap<object, {
-    readonly generation: number;
+    readonly transport: TrunkTransport;
     readonly direction: TrunkLinkDirection;
+    readonly purpose: string;
+    readonly channel?: number;
   }>();
 
   // §7.2: activation is a derived predicate over the phase, never an
@@ -477,7 +506,6 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     (phase === 'INITIAL_SYNC' || phase === 'REFRESHING')
     && deadlineAt !== null
     && at >= deadlineAt;
-  const expired = (): boolean => expiredAt(sampleNow());
   const enterCommand = (): void => {
     inCommand = true;
     const atEntry = generation;
@@ -497,6 +525,16 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   const exitCommand = (): void => {
     inCommand = false;
     commandSampleAt = null;
+  };
+  const expired = (): boolean => {
+    if (deadlineAt === null) return false;
+    if (inCommand) return commandSampleAt === null || expiredAt(commandSampleAt);
+    enterCommand();
+    try {
+      return expiredAt(sampleNow());
+    } finally {
+      exitCommand();
+    }
   };
   const assertActive = (): TrunkOpenVerdict =>
     (terminated === null && phase === 'ACTIVE' ? { ok: true } : CLOSED());
@@ -596,6 +634,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     activationDeadlineAt: deadlineAt,
     syncGeneration,
     authorityActive: authority.activeImage() !== null,
+    authorityPending: syncInFlight,
     sequences: Object.freeze({
       'node-to-app': sequences['node-to-app'].peek(),
       'app-to-node': sequences['app-to-node'].peek(),
@@ -605,7 +644,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
 
   const capabilityCurrent = (capability: TrunkLinkCapability): boolean => {
     const token = capabilityTokens.get(capability);
-    return token !== undefined && token.generation === generation && terminated === null;
+    return token?.transport === transportToken && terminated === null;
   };
 
   const requireCapability = (capability: TrunkLinkCapability): void => {
@@ -614,7 +653,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
   };
 
-  const issueCapability: TrunkLinkOwner['issueCapability'] = ({ purpose, direction, transport }) => {
+  const issueCapability: TrunkLinkOwner['issueCapability'] = ({ purpose, direction, transport, channel }) => {
+    if (inCommand) throw new RangeError('trunk link command in progress (§3.1)');
     if (typeof purpose !== 'string' || purpose.length === 0) {
       throw new TypeError('trunk capability requires a purpose (§1.2)');
     }
@@ -637,9 +677,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       assertActive: () => (capabilityCurrent(capability) ? assertActive() : CLOSED()),
       attachment: () => attachment,
       isNodeAuthorized: (nodeId: string) => capabilityCurrent(capability) && authorized.has(nodeId),
-      snapshot: () => snapshot(),
+      snapshot: () => {
+        requireCapability(capability);
+        return snapshot();
+      },
     });
-    capabilityTokens.set(capability, { generation: issuedAt, direction });
+    capabilityTokens.set(capability, { transport: transportToken, direction, purpose, ...(channel === undefined ? {} : { channel }) });
     return capability;
   };
 
@@ -1161,7 +1204,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     };
   };
 
-  return {
+  const owner: TrunkLinkOwner = {
+    operations: () => operations,
     attachment: () => attachment,
     authorizedNodes: () => nodes,
     isNodeAuthorized: (nodeId) => authorized.has(nodeId),
@@ -1190,24 +1234,29 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       });
       lifecycleTokenCurrent = Object.freeze({ generation });
       phase = 'HANDSHAKING';
-      deadlineAt = null;
+      clearDeadline();
       syncGeneration = null;
       terminated = null;
-      helloSeen = false;
+      challenge = null;
+      authenticated = false;
+      bindNonce = null;
       lastBeginGeneration = null;
       syncInFlight = false;
       peerAck = null;
       appliedEmitted = null;
-      admitted.length = 0;
+      clearOutbound();
+      catalogue?.discardPending();
+      catalogue = null;
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
       table = createTrunkTerminalTable(generation);
       handles.clear();
+      pendingResumes.clear();
       return currentTransport();
     },
     issueCapability,
-    bindTerminal: bindTerminalEntry,
+    bindTerminal: bindTerminalCommand,
     binding: (ch) => (assertOpen().ok ? table.binding(ch) : null),
     bindingForSid: (sid) => (assertOpen().ok ? table.bindingForSid(sid) : null),
     openTerminal(capability, handle, input) {
@@ -1331,4 +1380,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     },
     termination: () => terminated,
   };
+  const operations: TrunkLinkOperations = Object.freeze({
+    dispatchOutbound,
+    bindTerminal: owner.bindTerminal,
+    openTerminal: owner.openTerminal,
+    reopenTerminal: owner.reopenTerminal,
+    translateResume: owner.translateResume,
+  });
+  return Object.freeze(owner);
 }
