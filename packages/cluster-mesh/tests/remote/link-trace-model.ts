@@ -377,6 +377,20 @@ export const assertTraceInvariants = (model: TraceModel): void => {
     expect(admitted).toHaveLength(0);
   }
 
+  // I11/I18 — a locally originated publish for an unauthorized node spends no
+  // `s`, queues nothing and leaves the link live.
+  if (model.role === 'node' && model.credit.has(1)
+    && (model.phase === 'ACTIVE' || model.phase === 'REFRESHING')) {
+    const before = model.link.admittedOutbound().length;
+    const lane = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app', channel: 1 });
+    expect(link.dispatchOutbound(lane, {
+      v: 1, t: 'cat.delta', ch: 1, nodeId: 'node-9', upserts: [], removes: ['s-01'],
+    })).toEqual({ ok: false, code: 'credit-node-mismatch' });
+    expect(link.snapshot().sequences[model.direction]).toBe(model.emitted);
+    expect(model.link.admittedOutbound()).toHaveLength(before);
+    expect(model.link.termination()).toEqual(terminated);
+  }
+
   // I12/I13 — bindings correspond exactly to the model's allocations.
   for (const ch of TRACE_CHANNELS) {
     const live = model.allocations.get(ch);
