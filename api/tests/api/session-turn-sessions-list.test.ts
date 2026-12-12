@@ -15,17 +15,19 @@ const servedGeneration = () => ({ generationId: currentGeneration, status: 'acti
 const input = { limit: 20, principalId, tenantId, workspaceId };
 const sessionIds: string[] = [];
 
-const session = (): string => {
-  const id = `stp-list-session-${randomUUID()}`;
+const session = (suffix = randomUUID()): string => {
+  const id = `stp-list-session-${suffix}`;
   sessionIds.push(id);
   return id;
 };
 
-const bind = async (sessionId: string, updatedAt: string): Promise<void> => {
+const bind = async (
+  sessionId: string, updatedAt: string, boundPrincipalId = principalId,
+): Promise<void> => {
   await pool.query(`INSERT INTO control.session_workspace_bindings
     (binding_id, session_id, workspace_id, tenant_id, principal_id, status, version, updated_at)
     VALUES ($1, $2, $3, $4, $5, 'attached', 1, $6)`,
-  [randomUUID(), sessionId, workspaceId, tenantId, principalId, updatedAt]);
+  [randomUUID(), sessionId, workspaceId, tenantId, boundPrincipalId, updatedAt]);
 };
 
 const turnJob = async (
@@ -114,5 +116,46 @@ describe('session turn workspace session list resolution', () => {
     const draining = await listedFor(sessionId, () => ({ generationId: currentGeneration, status: 'draining' }));
 
     expect(draining?.activeTurnId).toBeNull();
+  });
+});
+
+describe('session turn workspace session list ordering', () => {
+  // Own principal per case: the documented order is asserted over the whole answer, never a subset.
+  const owner = (): string => `stp-order-principal-${randomUUID()}`;
+  const listOrdered = async (principal: string) =>
+    listWorkspaceSessions(pool, { ...input, principalId: principal }, servedGeneration);
+
+  it('orders by last activity, not by the binding write', async () => {
+    const principal = owner();
+    const quiet = session();
+    const busy = session();
+    const middle = session();
+    await bind(quiet, '2026-12-12T12:00:00.000Z', principal);
+    await bind(busy, '2026-12-12T09:00:00.000Z', principal);
+    await bind(middle, '2026-12-12T10:00:00.000Z', principal);
+    // The oldest binding holds the newest turn: its activity is the turn dispatch, not the lease write.
+    await turnJob(busy, currentGeneration, 'turn-busy', '2026-12-12T13:00:00.000Z');
+
+    const listed = await listOrdered(principal);
+
+    expect(listed.map(row => row.sessionId)).toEqual([busy, quiet, middle]);
+    // The instant the client shows and sorts on is the same activity, session by session.
+    expect(listed.map(row => row.updatedAt)).toEqual([
+      '2026-12-12T13:00:00.000Z', '2026-12-12T12:00:00.000Z', '2026-12-12T10:00:00.000Z',
+    ]);
+  });
+
+  it('breaks an identical activity instant on the session id', async () => {
+    const principal = owner();
+    const tie = randomUUID().slice(0, 8);
+    const later = session(`tie-${tie}-z`);
+    const earlier = session(`tie-${tie}-a`);
+    await bind(later, '2026-12-12T08:00:00.000Z', principal);
+    await bind(earlier, '2026-12-12T08:00:00.000Z', principal);
+
+    const listed = await listOrdered(principal);
+
+    // Same instant: the answer is fixed by the session id, so two calls never disagree.
+    expect(listed.map(row => row.sessionId)).toEqual([earlier, later]);
   });
 });
