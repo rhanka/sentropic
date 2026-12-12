@@ -140,7 +140,7 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
 
 - [ ] **Lot RELEASE — Review r5 release gate**
   - [x] N4: tracked replica teardown regression in rg3 (replica closed by env teardown, close idempotent).
-  - [ ] N4: fixture tracks replica pools and closes them idempotently at teardown.
+  - [x] N4: fixture tracks replica pools and closes them idempotently at teardown.
   - [ ] §4: post-exception session refusal regression in rg2.
   - [ ] §4: quoted-comment, dollar-quoting and escape-string cases for `postgres-statement.ts`.
   - [ ] Full PostgreSQL suite (`SCOPE=tests/replay-guard`) three runs recorded; no timeout raised, no assertion weakened.
