@@ -1,14 +1,18 @@
 import type { Handler } from 'hono';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import type { CapacityAdmission, SessionTurnRoutePorts } from '@sentropic/cluster-mesh';
 import { fromJwksPort } from '@sentropic/oauth-verify';
 
 import { db } from '../../db/client';
-import { createSessionTurnPilotRoutes } from '../../routes/namespaces/session-turn-lease';
+import { sessionWorkspaceBindings } from '../../db/control-schema';
+import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS,
+  type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
 import { createJwksAdapter } from '../auth/jwks-adapter';
 import { clusterMeshAdapter } from '../cluster-mesh-adapter';
 import { createDrizzleBindingStore, sessionWorkspaceService } from '../cluster-mesh/session-workspace';
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
+import { pgTextArray } from '../llm-metering/budget-admission';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier } from './session-turn-authorizer';
 
 /** Default turn allowance in micro-USD; a deployment overrides it with `SESSION_TURN_BUDGET_MICROS`. */
@@ -42,6 +46,42 @@ const membershipOf = async (principalId: string, workspaceId: string): Promise<{
   if (!workspace) return null;
   const membership = await findCmMembership(principalId, workspace.tenantId);
   return membership?.status === 'approved' ? { tenantId: workspace.tenantId } : null;
+};
+
+/** The caller's own attached workspace sessions, most recently active first, with any running turn. */
+const listWorkspaceSessions = async (input: {
+  tenantId: string;
+  workspaceId: string;
+  principalId: string;
+  limit: number;
+}): Promise<SessionTurnSessionSummary[]> => {
+  const rows = await db.select({
+    sessionId: sessionWorkspaceBindings.sessionId,
+    updatedAt: sessionWorkspaceBindings.updatedAt,
+    workspaceId: sessionWorkspaceBindings.workspaceId,
+  }).from(sessionWorkspaceBindings).where(and(
+    eq(sessionWorkspaceBindings.tenantId, input.tenantId),
+    eq(sessionWorkspaceBindings.workspaceId, input.workspaceId),
+    eq(sessionWorkspaceBindings.principalId, input.principalId),
+    eq(sessionWorkspaceBindings.status, 'attached'),
+  )).orderBy(desc(sessionWorkspaceBindings.updatedAt)).limit(input.limit);
+  if (rows.length === 0) return [];
+  // A turn in flight is discovered from the durable job, never from an in-process map.
+  const active = await db.execute(sql`SELECT data::jsonb->>'sessionId' AS session_id, id
+    FROM job_queue WHERE type = 'session_turn' AND status = 'turn_dispatched'
+    AND data::jsonb->>'sessionId' = ANY(${pgTextArray(rows.map(row => row.sessionId))})`);
+  const activeBySession = new Map<string, string>(
+    (active.rows as { session_id: string | null; id: string }[])
+      .filter(row => row.session_id)
+      .map(row => [row.session_id!, row.id]),
+  );
+  return rows.map(row => ({
+    activeTurnId: activeBySession.get(row.sessionId) ?? null,
+    leaseExpiresAt: new Date(row.updatedAt.getTime() + SESSION_TURN_LEASE_SECONDS * 1000).toISOString(),
+    sessionId: row.sessionId,
+    updatedAt: row.updatedAt.toISOString(),
+    workspaceId: row.workspaceId,
+  }));
 };
 
 export type SessionTurnMountPorts =
@@ -79,9 +119,10 @@ export const sessionTurnPortsFor = (
     },
     binding: sessionId => store.findBySession(sessionId),
     generation,
+    list: listWorkspaceSessions,
     membership: membershipOf,
     renew: (current, next) => store.compareAndSet(current, next),
     verify: request => tokens.verify(request),
   });
-  return { authorize, lease: pilot.lease };
+  return { authorize, lease: pilot.lease, sessions: pilot.sessions };
 };

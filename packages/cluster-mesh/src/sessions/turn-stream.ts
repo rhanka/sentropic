@@ -115,6 +115,11 @@ export function mountSessionTurnRoutes(
     const handler = ports?.lease;
     return handler ? handler(c) : c.json({ error: 'session_turn_unavailable' }, 503);
   });
+  router.get(sessionTurnPilotPaths.sessions, ensureAuthor, async c => {
+    if (sessionTurnPilotOperationForPath(c.req.path) !== 'sessions') return c.json({ error: 'invalid_session_turn' }, 400);
+    const handler = ports?.sessions;
+    return handler ? handler(c) : c.json({ error: 'session_turn_unavailable' }, 503);
+  });
 }
 
 export function createSessionTurnStream(turnId: string, initialMeter: SessionTurnMeter, release: () => void) {
