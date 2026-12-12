@@ -288,45 +288,40 @@ export const createPostgresReplayGuardCore = (
     let discard = false;
     try {
       await client.query('BEGIN');
-      session = clientSession(client);
+      const owned = clientSession(client);
+      meta = owned.meta;
+      const session = owned.session;
       const result = await operation(session);
-      // A failed revalidation is an application exception, not a PostgreSQL
-      // failure: refuse the commit here so a callback that caught the error
-      // cannot commit the expired consumption together with its mutations.
-      const settled = txMetas.get(session);
-      if (settled?.rollbackOnly) throw settled.rollbackOnly;
+      meta.active = false;
+      if (meta.inFlight.size > 0) {
+        throw new ReplayGuardUnavailableError('replay transaction callback left unsettled operations');
+      }
+      if (meta.rollbackOnly) throw meta.rollbackOnly;
       commitAttempted = true;
       const commit = await client.query('COMMIT');
       if (commit.command !== 'COMMIT') {
-        // A missing tag is as unconfirmed as a wrong one: never report success.
-        discard = true;
         throw new ReplayGuardUnavailableError(`transaction commit not confirmed (tag ${String(commit.command)})`);
       }
-      const meta = txMetas.get(session);
-      if (meta) for (const decision of meta.pending) record(decision.domain, decision.outcome);
-      committed = true;
+      for (const decision of meta.pending) record(decision.domain, decision.outcome);
       return result;
     } catch (error) {
-      // Once COMMIT was attempted the outcome is uncertain, and a failed
-      // ROLLBACK leaves the connection in an unknown state: discard instead of
-      // returning either to the pool.
-      if (commitAttempted) discard = true;
-      if (commitAttempted && !committed) {
-        // An ambiguous commit is an outcome, not a silence: the provisional
-        // acceptances are unconfirmed and must be accounted as unavailable.
-        const uncertain = session ? txMetas.get(session) : undefined;
-        for (const decision of uncertain?.pending ?? []) record(decision.domain, 'unavailable');
+      if (meta) {
+        meta.active = false;
+        // A started operation must stop using the client before we roll back
+        // and release it. Sealing also stops later statements in that operation.
+        await Promise.allSettled(meta.inFlight);
+        if (accountAbortedDecisions) {
+          for (const decision of meta.pending) record(decision.domain, 'unavailable');
+        }
       }
+      if (commitAttempted) discard = true;
       try {
-        await client.query('ROLLBACK');
+        await confirmRollback(client);
       } catch {
-        // The original error is the one to surface.
         discard = true;
       }
       throw error;
     } finally {
-      const meta = session ? txMetas.get(session) : undefined;
-      if (meta) meta.active = false;
       client.release(discard ? new Error('replay transaction connection discarded') : undefined);
     }
   };
@@ -652,7 +647,7 @@ export const createPostgresReplayGuardCore = (
       const domain = typeof proof?.domain === 'string' ? proof.domain : '';
       const started = performance.now();
       try {
-        return await withTransaction((tx) => decide(tx, proof));
+        return await withTransaction((tx) => decide(tx, proof), false);
       } catch (error) {
         if (error instanceof FreshnessRecheckError) {
           const outcome = error.kind === 'expired' ? 'expired' : 'invalid';
@@ -666,27 +661,28 @@ export const createPostgresReplayGuardCore = (
       }
     },
     async consumeInTransaction(tx, proof) {
+      const domain = typeof proof?.domain === 'string' ? proof.domain : '';
+      const started = performance.now();
       const meta = tx ? txMetas.get(tx) : undefined;
-      if (!meta || meta.token !== guardToken || !meta.active) {
+      if (!meta?.active) {
+        record(domain, 'unavailable');
+        recordDuration(performance.now() - started);
         throw new ReplayGuardUnavailableError('consumeInTransaction requires an open transaction issued by this guard');
       }
-      const started = performance.now();
-      try {
-        return await decide(tx, proof);
-      } catch (error) {
-        const failure =
-          error instanceof ReplayGuardUnavailableError
-            ? error
-            : error instanceof FreshnessRecheckError
-              ? new ReplayGuardUnavailableError('freshness revalidation failed after contention', { cause: error })
-              : new ReplayGuardUnavailableError('transactional replay consumption failed', { cause: error });
-        // The caller's transaction may not commit anything after a refused
-        // consumption, even if the callback swallows this error.
-        markRollbackOnly(tx, failure);
-        throw failure;
-      } finally {
-        recordDuration(performance.now() - started);
-      }
+      const decision = meta.rollbackOnly ? Promise.reject(meta.rollbackOnly) : decide(tx, proof);
+      return trackOperation(meta, decision
+        .catch((error: unknown) => {
+          const failure = error instanceof ReplayGuardUnavailableError ? error : new ReplayGuardUnavailableError(
+            error instanceof FreshnessRecheckError
+              ? 'freshness revalidation failed after contention'
+              : 'transactional replay consumption failed',
+            { cause: error },
+          );
+          meta.rollbackOnly ??= failure;
+          finish(tx, { outcome: 'unavailable', domain });
+          throw failure;
+        })
+        .finally(() => recordDuration(performance.now() - started)));
     },
     withTransaction,
     purgeExpired: (options?: { readonly batchSize?: number }) => runPurge(options?.batchSize),
