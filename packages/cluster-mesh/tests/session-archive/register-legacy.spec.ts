@@ -1,6 +1,6 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1323,6 +1323,54 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
     expect(keyHandles).toHaveLength(2);
     expect(keyHandles.every((handle) => handle === acquisitions[0]!.handles!.directory.handle)).toBe(true);
     expect(listExistingArchives(stateDir)).toHaveLength(2);
+  });
+
+  it('releases held descriptors exactly once, so a repeated close cannot close a reused number', async () => {
+    const stateDir = await freshStateDir();
+    openSessionArchiveLedger(stateDir).close();
+    const sentinels: number[] = [];
+    const occupy = (numbers: readonly number[]): void => {
+      // Fill descriptor numbers until both freed numbers are reused by live
+      // sentinel files: a repeated release that closes by number would then
+      // close a sentinel, which fstatSync below would expose.
+      while (!numbers.every((n) => sentinels.includes(n)) && sentinels.length < 128) {
+        sentinels.push(openSync(join(stateDir, 'sentinel'), 'w'));
+      }
+      expect(numbers.every((n) => sentinels.includes(n))).toBe(true);
+    };
+    const assertLive = (): void => {
+      for (const fd of sentinels) expect(fstatSync(fd).isFile()).toBe(true);
+    };
+    try {
+      const handles = holdLedgerHandles(stateDir, false)!;
+      const heldNumbers = [handles.directory.handle, handles.database!.handle];
+      releaseLedgerHandles(handles);
+      occupy(heldNumbers);
+      releaseLedgerHandles(handles);
+      releaseLedgerHandles(handles);
+      assertLive();
+      // The ledger close path: even when the database close itself throws,
+      // the descriptors are relinquished once and a second close is a no-op.
+      let captured: LedgerHandles | null = null;
+      const hold = ledgerFiles.holdLedgerHandles;
+      const spy = vi.spyOn(ledgerFiles, 'holdLedgerHandles').mockImplementation((dir, create) => {
+        captured = hold(dir, create);
+        return captured;
+      });
+      const failing = openSessionArchiveLedger(stateDir);
+      spy.mockRestore();
+      const heldByFailing = [captured!.directory.handle, captured!.database!.handle];
+      const boom = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementationOnce(() => { throw new Error('close failed'); });
+      try {
+        expect(() => failing.close()).toThrow(/close failed/iu);
+      } finally { boom.mockRestore(); }
+      occupy(heldByFailing);
+      expect(() => failing.close()).not.toThrow();
+      expect(() => failing.close()).not.toThrow();
+      assertLive();
+    } finally {
+      for (const fd of sentinels) { try { closeSync(fd); } catch { /* already closed */ } }
+    }
   });
 });
 
