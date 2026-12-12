@@ -65,7 +65,11 @@ export interface ReplayMetricsSnapshot {
   readonly ready: boolean;
   /** Bounded duration histogram of public consumption calls, bucket -> count. */
   readonly durationBucketsMs: Readonly<Record<string, number>>;
+  /** Bounded duration histogram of purge runs, never mixed with consumption. */
+  readonly purgeDurationBucketsMs: Readonly<Record<string, number>>;
   readonly purgeRuns: number;
+  /** Periodic purge runs that ended in failure since start-up. */
+  readonly purgeFailures: number;
 }
 
 export interface ReplayGuard {

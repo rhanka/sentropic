@@ -68,6 +68,9 @@ const quoteIdent = (identifier: string): string => `"${identifier.replace(/"/g, 
  * differ; a genuine clock jump shows up as a disagreement far above this.
  */
 const CLOCK_CONTINUITY_TOLERANCE_MS = 5_000;
+/** Bounded scheduling range: below 100ms is a busy loop, above a day is a typo. */
+const MIN_PURGE_INTERVAL_MS = 100;
+const MAX_PURGE_INTERVAL_MS = 86_400_000;
 /**
  * Statements that would hand transaction ownership back to the callback. The
  * guard's session may issue statements *inside* its transaction only, so a
@@ -194,16 +197,21 @@ export const createPostgresReplayGuardCore = (
     decisions.set(key, (decisions.get(key) ?? 0) + 1);
   };
   const DURATION_BUCKETS_MS = [1, 5, 10, 25, 50, 100, 250, 1000] as const;
-  const durationBuckets = new Map<string, number>([
-    ...DURATION_BUCKETS_MS.map((b) => [String(b), 0] as const),
-    ['+Inf', 0],
-  ]);
-  const recordDuration = (ms: number): void => {
+  const newDurationBuckets = (): Map<string, number> =>
+    new Map<string, number>([...DURATION_BUCKETS_MS.map((b) => [String(b), 0] as const), ['+Inf', 0]]);
+  const durationBuckets = newDurationBuckets();
+  // Purge durations are a separate histogram: the published consumption
+  // latency must not be contaminated by maintenance work.
+  const purgeDurationBuckets = newDurationBuckets();
+  const recordInto = (buckets: Map<string, number>, ms: number): void => {
     const threshold = DURATION_BUCKETS_MS.find((b) => ms <= b);
     const key = threshold === undefined ? '+Inf' : String(threshold);
-    durationBuckets.set(key, (durationBuckets.get(key) ?? 0) + 1);
+    buckets.set(key, (buckets.get(key) ?? 0) + 1);
   };
+  const recordDuration = (ms: number): void => recordInto(durationBuckets, ms);
+  const recordPurgeDuration = (ms: number): void => recordInto(purgeDurationBuckets, ms);
   let purgeRuns = 0;
+  let purgeFailures = 0;
   const finish = (session: ReplaySqlSession, decision: ReplayDecision): ReplayDecision => {
     const meta = txMetas.get(session);
     if (meta) meta.pending.push(decision);
@@ -242,9 +250,10 @@ export const createPostgresReplayGuardCore = (
    * Qualify the observed clock against the persisted high-water mark and the
    * process monotonic counter, then persist the observation.
    *
-   * - The singleton row is locked for the rest of the transaction, so the mark
-   *   is read and advanced atomically and an initialisation conflict cannot be
-   *   resolved against a stale reading.
+   * - The mark is read and advanced by a single statement: `GREATEST` keeps it
+   *   monotonic, so a concurrent consumer can never move it backwards, and
+   *   nothing comparable is lost by not locking the row until commit — the
+   *   reverse would serialize every consumption in the mesh on that one row.
    * - A missing row is never initialised here: clock state is created only by
    *   the explicit, operator-driven `applySchema()`. Consuming without clock
    *   state fails closed instead of silently opening a fresh window.
@@ -254,31 +263,35 @@ export const createPostgresReplayGuardCore = (
    *   resurrect a purged proof.
    */
   const ensureClockQualified = async (session: ReplaySqlSession): Promise<number> => {
+    const seam = clockSource ? readClock() : undefined;
+    const nowExpr = seam ? '?::timestamptz' : 'clock_timestamp()';
+    const params = seam ? [new Date(seam.nowMs).toISOString()] : [];
     const rows = await session.all(
-      `SELECT high_water_at, clock_timestamp() AS db_now FROM ${clockTable} WHERE id = 1 FOR UPDATE`,
+      `UPDATE ${clockTable} SET high_water_at = GREATEST(high_water_at, ${nowExpr}) WHERE id = 1
+       RETURNING high_water_at, ${nowExpr} AS db_now`,
+      [...params, ...params],
     );
     if (rows.length === 0) throw new ReplayGuardUnavailableError('replay clock state missing');
-    const observed = clockSource ? readClock() : readClock(rows[0]?.db_now);
-    const nowMs = observed.nowMs;
-    const highWaterMs = parseDbNow(rows[0]?.high_water_at);
-    if (nowMs < highWaterMs) throw new ReplayGuardUnavailableError('database clock regression detected');
+    const monotonicMs = seam?.monotonicMs ?? performance.now();
+    const nowMs = seam ? seam.nowMs : parseDbNow(rows[0]?.db_now);
+    if (nowMs < parseDbNow(rows[0]?.high_water_at)) {
+      throw new ReplayGuardUnavailableError('database clock regression detected');
+    }
     if (lastObservation) {
       const advance = nowMs - lastObservation.nowMs;
-      const elapsed = observed.monotonicMs - lastObservation.monotonicMs;
+      const elapsed = monotonicMs - lastObservation.monotonicMs;
       if (advance > elapsed + CLOCK_CONTINUITY_TOLERANCE_MS) {
         throw new ReplayGuardUnavailableError('database clock discontinuity detected');
       }
     }
-    lastObservation = { nowMs, monotonicMs: observed.monotonicMs };
-    if (nowMs > highWaterMs) {
-      await session.run(`UPDATE ${clockTable} SET high_water_at = ? WHERE id = 1`, [new Date(nowMs).toISOString()]);
-    }
+    lastObservation = { nowMs, monotonicMs };
     return nowMs;
   };
   const withTransaction = async <T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
     let session: ReplaySqlSession | undefined;
     let commitAttempted = false;
+    let committed = false;
     let discard = false;
     try {
       await client.query('BEGIN');
@@ -298,12 +311,19 @@ export const createPostgresReplayGuardCore = (
       }
       const meta = txMetas.get(session);
       if (meta) for (const decision of meta.pending) record(decision.domain, decision.outcome);
+      committed = true;
       return result;
     } catch (error) {
       // Once COMMIT was attempted the outcome is uncertain, and a failed
       // ROLLBACK leaves the connection in an unknown state: discard instead of
       // returning either to the pool.
       if (commitAttempted) discard = true;
+      if (commitAttempted && !committed) {
+        // An ambiguous commit is an outcome, not a silence: the provisional
+        // acceptances are unconfirmed and must be accounted as unavailable.
+        const uncertain = session ? txMetas.get(session) : undefined;
+        for (const decision of uncertain?.pending ?? []) record(decision.domain, 'unavailable');
+      }
       try {
         await client.query('ROLLBACK');
       } catch {
@@ -413,71 +433,95 @@ export const createPostgresReplayGuardCore = (
     if (inserted.changes === 1) {
       const recheckNowMs = await ensureClockQualified(session);
       const recheck = evaluateReplayFreshness({ signedAtMs, nowMs: recheckNowMs, windowMs: policy.windowMs });
-      if (recheck === 'expired') {
-        const failure = new FreshnessRecheckError('expired', 'proof expired while waiting for consumption');
-        markRollbackOnly(session, failure);
-        throw failure;
-      }
-      if (recheck === 'future') {
-        const failure = new FreshnessRecheckError('invalid', 'proof future-dated at consumption recheck');
-        markRollbackOnly(session, failure);
-        throw failure;
-      }
+      // The caller-facing boundary (`consumeInTransaction`) marks the
+      // transaction rollback-only; here the throw already forces the rollback.
+      if (recheck === 'expired') throw new FreshnessRecheckError('expired', 'proof expired while waiting for consumption');
+      if (recheck === 'future') throw new FreshnessRecheckError('invalid', 'proof future-dated at consumption recheck');
       return finish(session, { outcome: 'accepted', domain, expiresAtIso });
     }
     return finish(session, { outcome: 'replay', domain });
   };
   const metaTable = `${quoteIdent(schema)}.${quoteIdent(REPLAY_META_TABLE)}`;
+  /**
+   * Verify the ledger shape, not just its column names: type *and* nullability
+   * of every column, the primary key of every table the guard writes (a dropped
+   * key silently duplicates or blocks consumption), the purge index and the
+   * schema version. Read-only catalog reads only, so `snapshot()` can afford it.
+   */
   const verifySchema = async (): Promise<void> => {
-    const expectedColumns: Record<string, Record<string, string>> = {
-      [REPLAY_LEDGER_TABLE]: {
-        tenant_id: 'text',
-        mesh_id: 'text',
-        replay_domain: 'text',
-        principal_digest: 'text',
-        nonce_digest: 'text',
-        consumed_at: 'timestamp with time zone',
-        expires_at: 'timestamp with time zone',
-      },
-      [REPLAY_POLICY_TABLE]: {
-        domain: 'text',
-        window_ms: 'bigint',
-        safety_margin_ms: 'bigint',
-        max_live_per_principal: 'integer',
-        max_live_global: 'integer',
-        max_identifier_length: 'integer',
-      },
-      [REPLAY_CLOCK_TABLE]: { id: 'integer', high_water_at: 'timestamp with time zone' },
-      [REPLAY_META_TABLE]: { key: 'text', value: 'text' },
+    const columns = (entries: Record<string, [string, boolean]>): Record<string, [string, boolean]> => entries;
+    const expectedColumns: Record<string, Record<string, [string, boolean]>> = {
+      [REPLAY_LEDGER_TABLE]: columns({
+        tenant_id: ['text', false],
+        mesh_id: ['text', false],
+        replay_domain: ['text', false],
+        principal_digest: ['text', false],
+        nonce_digest: ['text', false],
+        consumed_at: ['timestamp with time zone', false],
+        expires_at: ['timestamp with time zone', false],
+      }),
+      [REPLAY_POLICY_TABLE]: columns({
+        domain: ['text', false],
+        window_ms: ['bigint', false],
+        safety_margin_ms: ['bigint', false],
+        max_live_per_principal: ['integer', true],
+        max_live_global: ['integer', true],
+        max_identifier_length: ['integer', false],
+      }),
+      [REPLAY_CLOCK_TABLE]: columns({
+        id: ['integer', false],
+        high_water_at: ['timestamp with time zone', false],
+      }),
+      [REPLAY_META_TABLE]: columns({
+        key: ['text', false],
+        value: ['text', false],
+      }),
     };
     const { rows } = await pool.query(
-      'SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = ANY($2)',
+      'SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = $1 AND table_name = ANY($2)',
       [schema, Object.keys(expectedColumns)],
     );
-    const seen = new Map<string, Map<string, string>>();
+    const seen = new Map<string, Map<string, { type: string; nullable: boolean }>>();
     for (const row of rows) {
       const tableName = String(row.table_name);
-      const cols = seen.get(tableName) ?? new Map<string, string>();
-      cols.set(String(row.column_name), String(row.data_type));
+      const cols = seen.get(tableName) ?? new Map<string, { type: string; nullable: boolean }>();
+      cols.set(String(row.column_name), {
+        type: String(row.data_type),
+        nullable: String(row.is_nullable) === 'YES',
+      });
       seen.set(tableName, cols);
     }
     for (const [tableName, expected] of Object.entries(expectedColumns)) {
-      for (const [column, type] of Object.entries(expected)) {
-        if (seen.get(tableName)?.get(column) !== type) {
+      for (const [column, [type, nullable]] of Object.entries(expected)) {
+        const actual = seen.get(tableName)?.get(column);
+        if (!actual || actual.type !== type || actual.nullable !== nullable) {
           throw new ReplayGuardUnavailableError(`replay ledger schema mismatch at ${tableName}.${column}`);
         }
       }
     }
-    const pk = await pool.query(
-      `SELECT kcu.column_name AS column_name FROM information_schema.table_constraints tc
+    const expectedKeys: Record<string, string> = {
+      [REPLAY_LEDGER_TABLE]: 'tenant_id,mesh_id,replay_domain,principal_digest,nonce_digest',
+      [REPLAY_POLICY_TABLE]: 'domain',
+      [REPLAY_CLOCK_TABLE]: 'id',
+      [REPLAY_META_TABLE]: 'key',
+    };
+    const keys = await pool.query(
+      `SELECT tc.table_name, kcu.column_name FROM information_schema.table_constraints tc
        JOIN information_schema.key_column_usage kcu
          ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name
-       WHERE tc.table_schema = $1 AND tc.table_name = $2 AND tc.constraint_type = 'PRIMARY KEY' ORDER BY kcu.ordinal_position`,
-      [schema, REPLAY_LEDGER_TABLE],
+       WHERE tc.table_schema = $1 AND tc.table_name = ANY($2) AND tc.constraint_type = 'PRIMARY KEY'
+       ORDER BY tc.table_name, kcu.ordinal_position`,
+      [schema, Object.keys(expectedKeys)],
     );
-    const pkColumns = pk.rows.map((r) => String(r.column_name)).join(',');
-    if (pkColumns !== 'tenant_id,mesh_id,replay_domain,principal_digest,nonce_digest') {
-      throw new ReplayGuardUnavailableError('replay ledger schema mismatch: composite primary key missing');
+    const primaryKeys = new Map<string, string[]>();
+    for (const row of keys.rows) {
+      const tableName = String(row.table_name);
+      primaryKeys.set(tableName, [...(primaryKeys.get(tableName) ?? []), String(row.column_name)]);
+    }
+    for (const [tableName, expected] of Object.entries(expectedKeys)) {
+      if ((primaryKeys.get(tableName) ?? []).join(',') !== expected) {
+        throw new ReplayGuardUnavailableError(`replay ledger schema mismatch: primary key of ${tableName} is not ${expected}`);
+      }
     }
     const indexes = await pool.query(
       'SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexname = $3',
@@ -490,6 +534,55 @@ export const createPostgresReplayGuardCore = (
     if (String(version.rows[0]?.value ?? '') !== '1') {
       throw new ReplayGuardUnavailableError('replay ledger schema mismatch: schema version missing');
     }
+  };
+  /**
+   * Prove the ledger is writable, not merely readable: a read-only role reports
+   * a perfect schema while refusing every consumption. The probe runs in a
+   * rolled-back transaction with a bounded lock wait, so it cannot disturb the
+   * ledger or stall startup.
+   */
+  const probeLedgerWrites = async (): Promise<void> => {
+    const client = await pool.connect();
+    let discard = false;
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout = '2s'");
+      await client.query(
+        `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at)
+         VALUES ('__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', '__replay_probe__', clock_timestamp())`,
+      );
+      await client.query(`DELETE FROM ${table} WHERE tenant_id = '__replay_probe__'`);
+      await client.query(`UPDATE ${clockTable} SET high_water_at = high_water_at WHERE id = 1`);
+      await client.query(
+        `INSERT INTO ${policyTable} (domain, window_ms, safety_margin_ms, max_live_per_principal, max_live_global, max_identifier_length)
+         VALUES ('__replay_probe__', 1, 1, NULL, NULL, 1) ON CONFLICT (domain) DO NOTHING`,
+      );
+      await client.query('ROLLBACK');
+    } catch (error) {
+      discard = true;
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Uncertain either way; the probe failure is what matters.
+      }
+      throw new ReplayGuardUnavailableError('replay ledger is not writable', { cause: error });
+    } finally {
+      client.release(discard ? new Error('replay readiness probe discarded the connection') : undefined);
+    }
+  };
+  /**
+   * One readiness definition shared by the startup gate and the metrics
+   * snapshot: schema shape, namespace policies, clock state and clock
+   * monotonicity. Only the startup gate additionally proves writability.
+   */
+  const checkReadiness = async (options: { readonly probeWrites: boolean }): Promise<void> => {
+    await verifySchema();
+    if (options.probeWrites) await probeLedgerWrites();
+    for (const policy of policies.values()) await loadDbPolicy(poolSession, policy);
+    const nowMs = await dbNow(poolSession);
+    const highWaterMs = await readHighWater(poolSession);
+    if (highWaterMs === undefined) throw new ReplayGuardUnavailableError('replay clock state missing');
+    if (nowMs < highWaterMs) throw new ReplayGuardUnavailableError('database clock regression detected');
   };
   const runPurge = async (batchSize: number = DEFAULT_PURGE_BATCH_SIZE): Promise<number> => {
     if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
@@ -514,7 +607,7 @@ export const createPostgresReplayGuardCore = (
       }
       throw new ReplayGuardUnavailableError('replay ledger purge failed', { cause: error });
     } finally {
-      recordDuration(performance.now() - started);
+      recordPurgeDuration(performance.now() - started);
     }
   };
   return {
@@ -556,14 +649,7 @@ export const createPostgresReplayGuardCore = (
     },
     async assertReady() {
       try {
-        await verifySchema();
-        for (const policy of policies.values()) await loadDbPolicy(poolSession, policy);
-        const nowMs = await dbNow(poolSession);
-        const highWaterMs = await readHighWater(poolSession);
-        if (highWaterMs === undefined) throw new ReplayGuardUnavailableError('replay clock state missing');
-        if (nowMs < highWaterMs) {
-          throw new ReplayGuardUnavailableError('database clock regression detected');
-        }
+        await checkReadiness({ probeWrites: true });
       } catch (error) {
         if (error instanceof ReplayGuardUnavailableError) throw error;
         throw new ReplayGuardUnavailableError('replay ledger not ready', { cause: error });
@@ -612,24 +698,47 @@ export const createPostgresReplayGuardCore = (
     withTransaction,
     purgeExpired: (options?: { readonly batchSize?: number }) => runPurge(options?.batchSize),
     startPeriodicPurge({ intervalMs = 60_000, batchSize = DEFAULT_PURGE_BATCH_SIZE } = {}) {
-      if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
-        throw new ReplayGuardConfigError('purge intervalMs must be positive');
+      if (!Number.isInteger(intervalMs) || intervalMs < MIN_PURGE_INTERVAL_MS || intervalMs > MAX_PURGE_INTERVAL_MS) {
+        throw new ReplayGuardConfigError(
+          `purge intervalMs must be an integer in ${MIN_PURGE_INTERVAL_MS}..${MAX_PURGE_INTERVAL_MS}`,
+        );
       }
       if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
         throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
       }
-      const timer = setInterval(() => {
-        void runPurge(batchSize).catch(() => undefined);
-      }, intervalMs);
+      let running = false;
+      const tick = (): void => {
+        // Single-flight: a contended purge must never queue another run behind
+        // itself, otherwise a slow database accumulates unbounded work.
+        if (running) return;
+        running = true;
+        void runPurge(batchSize)
+          .catch(() => {
+            purgeFailures += 1;
+          })
+          .finally(() => {
+            running = false;
+          });
+      };
+      const timer = setInterval(tick, intervalMs);
       (timer as { unref?: () => void }).unref?.();
       return { stop: () => clearInterval(timer) };
     },
     async snapshot(): Promise<ReplayMetricsSnapshot> {
       const snapshotDecisions = Object.fromEntries(decisions);
+      let ready = false;
+      try {
+        // Same readiness definition as the startup gate, minus the write
+        // probe: an incompatible schema or a divergent namespace policy must
+        // never report ready while every valid consumption is refused.
+        await checkReadiness({ probeWrites: false });
+        ready = true;
+      } catch {
+        ready = false;
+      }
       try {
         const nowMs = await dbNow(poolSession);
         const nowIso = new Date(nowMs).toISOString();
-        const highWaterMs = await readHighWater(poolSession);
         const rows = await poolSession.all(
           `SELECT count(*) FILTER (WHERE expires_at >= ?::timestamptz) AS live_entries, COALESCE(max(EXTRACT(EPOCH FROM (?::timestamptz - expires_at))) FILTER (WHERE expires_at < ?::timestamptz), 0) AS purge_lag_seconds FROM ${table}`,
           [nowIso, nowIso, nowIso],
@@ -638,12 +747,23 @@ export const createPostgresReplayGuardCore = (
           decisions: snapshotDecisions,
           liveEntries: Number(rows[0]?.live_entries ?? 0),
           purgeLagSeconds: Number(rows[0]?.purge_lag_seconds ?? 0),
-          ready: highWaterMs !== undefined && nowMs >= highWaterMs,
+          ready,
           durationBucketsMs: Object.fromEntries(durationBuckets),
+          purgeDurationBucketsMs: Object.fromEntries(purgeDurationBuckets),
           purgeRuns,
+          purgeFailures,
         };
       } catch {
-        return { decisions: snapshotDecisions, liveEntries: 0, purgeLagSeconds: 0, ready: false, durationBucketsMs: Object.fromEntries(durationBuckets), purgeRuns };
+        return {
+          decisions: snapshotDecisions,
+          liveEntries: 0,
+          purgeLagSeconds: 0,
+          ready: false,
+          durationBucketsMs: Object.fromEntries(durationBuckets),
+          purgeDurationBucketsMs: Object.fromEntries(purgeDurationBuckets),
+          purgeRuns,
+          purgeFailures,
+        };
       }
     },
   };
