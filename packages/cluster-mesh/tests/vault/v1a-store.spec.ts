@@ -3,6 +3,7 @@
 // configurable with the DEFAULT LOCKED AT STARTUP, so a restart always comes
 // up locked whatever the desktop keyring state. Only synthetic identifiers,
 // key material and byte patterns appear here; no real secret ever does.
+import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
@@ -10,10 +11,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  VAULT_CONTAINER_FORMAT, VAULT_CONTAINER_SCHEMA,
+  encodeVaultBase64, serializeVaultContainer, VAULT_CONTAINER_FORMAT, VAULT_CONTAINER_SCHEMA,
+  type VaultContainerDocument,
 } from '../../src/vault/container.js';
-import { VAULT_MAX_SNAPSHOT_BYTES } from '../../src/vault/core.js';
-import { VAULT_KEY_BYTES } from '../../src/vault/seal.js';
+import {
+  applyVaultMutationChecked, EMPTY_VAULT_CORE_STATE, padVaultPlaintext, VAULT_MAX_RETAINED_VERSIONS,
+  VAULT_MAX_SECRET_VALUE_BYTES, VAULT_MAX_SNAPSHOT_BYTES, VAULT_MAX_WALLETS, type VaultCoreState,
+} from '../../src/vault/core.js';
+import {
+  deriveVaultKek, sealVaultBytes, VAULT_KEY_BYTES, vaultSecretRecordAad, vaultVersionDekAad, vaultWalletWekAad,
+} from '../../src/vault/seal.js';
 import { openVaultStore } from '../../src/vault/store.js';
 
 /** Synthetic key material only: never a real vault key. */
@@ -401,5 +408,139 @@ describe('V1a sealed secret versions', () => {
     }
     expect(store.metadata().versions).toEqual([]);
     store.close();
+  });
+});
+
+describe('V1a storage ceilings', () => {
+  /** Synthetic filler only: a byte pattern of the requested width. */
+  const bytesOf = (length: number): Uint8Array => new Uint8Array(length).fill(0x61);
+  const digest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
+  interface VersionSpec { readonly version: number; readonly valueBytes: number }
+
+  /** Build a container whose wallets and versions are sealed under the
+   * enrolled synthetic key, so every ceiling is exercised against real
+   * envelopes rather than a bypass. */
+  const sealContainer = (walletIds: readonly string[], versions: readonly VersionSpec[]) => {
+    const created = createContainer('vault-synthetic-11');
+    if (!created.ok) throw new Error('container creation failed');
+    created.store.close();
+    const original = JSON.parse(readContainer()) as Record<string, unknown>;
+    const vaultId = String(original.vaultId);
+    const kek = deriveVaultKek(SYNTHETIC_VMK, Buffer.from(String(original.salt), 'base64url'));
+    const keys = walletIds.map((walletId) => ({ walletId, wek: new Uint8Array(randomBytes(VAULT_KEY_BYTES)) }));
+    const owner = keys[0];
+    const records = versions.map(({ version, valueBytes }) => {
+      if (owner === undefined) throw new Error('fixture needs one wallet to own the versions');
+      const dek = new Uint8Array(randomBytes(VAULT_KEY_BYTES));
+      const padded = padVaultPlaintext(bytesOf(valueBytes));
+      if (!padded.ok) throw new Error('fixture value does not pad');
+      const identity = [vaultId, owner.walletId, 'secret-a', version] as const;
+      return {
+        walletId: owner.walletId, secretId: 'secret-a', version, bucketBytes: padded.padded.length,
+        wrappedDek: encodeVaultBase64(sealVaultBytes(owner.wek, dek, vaultVersionDekAad(...identity))),
+        ciphertext: encodeVaultBase64(sealVaultBytes(dek, padded.padded, vaultSecretRecordAad(...identity))),
+      };
+    });
+    const document: VaultContainerDocument = {
+      vaultId, hostGeneration: Number(original.hostGeneration),
+      salt: String(original.salt), kekCheck: String(original.kekCheck),
+      wallets: keys.map((wallet) => ({ walletId: wallet.walletId,
+        wrappedWek: encodeVaultBase64(sealVaultBytes(kek, wallet.wek, vaultWalletWekAad(vaultId, wallet.walletId))) })),
+      versions: records,
+    };
+    const text = serializeVaultContainer(document);
+    writeFileSync(containerPath(), text);
+    return { text, bytes: Buffer.byteLength(text, 'utf8') };
+  };
+
+  const openSealed = (walletIds: readonly string[], versions: readonly VersionSpec[]) => {
+    const built = sealContainer(walletIds, versions);
+    const opened = openVaultStore({ filePath: containerPath() });
+    if (!opened.ok) throw new Error('fixture did not open');
+    expect(opened.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+    return { ...built, store: opened.store };
+  };
+
+  it('pins each V1 ceiling at and beyond its boundary', () => {
+    const at = (state: VaultCoreState, mutation: unknown) => applyVaultMutationChecked(state, mutation);
+    expect(at(EMPTY_VAULT_CORE_STATE, { secretValueBytes: VAULT_MAX_SECRET_VALUE_BYTES }).ok).toBe(true);
+    expect(at(EMPTY_VAULT_CORE_STATE, { secretValueBytes: VAULT_MAX_SECRET_VALUE_BYTES + 1 }))
+      .toMatchObject({ ok: false, code: 'SECRET_VALUE_TOO_LARGE' });
+    const fullWallets: VaultCoreState = {
+      wallets: Array.from({ length: VAULT_MAX_WALLETS }, (_, index) => `wallet-${index}`),
+      retainedVersions: 0, snapshotBytes: 0,
+    };
+    expect(at(fullWallets, { addWallet: 'wallet-extra' }))
+      .toMatchObject({ ok: false, code: 'WALLET_LIMIT_EXCEEDED' });
+    const nearVersions: VaultCoreState = { wallets: ['wallet-a'], retainedVersions: VAULT_MAX_RETAINED_VERSIONS - 1, snapshotBytes: 0 };
+    expect(at(nearVersions, { addRetainedVersions: 1 }).ok).toBe(true);
+    expect(at(nearVersions, { addRetainedVersions: 2 }))
+      .toMatchObject({ ok: false, code: 'VERSION_LIMIT_EXCEEDED' });
+    const nearSnapshot: VaultCoreState = { wallets: ['wallet-a'], retainedVersions: 0, snapshotBytes: VAULT_MAX_SNAPSHOT_BYTES - 1 };
+    expect(at(nearSnapshot, { addSnapshotBytes: 1 }).ok).toBe(true);
+    expect(at(nearSnapshot, { addSnapshotBytes: 2 }))
+      .toMatchObject({ ok: false, code: 'SNAPSHOT_TOO_LARGE' });
+  });
+
+  it('refuses a value past the 16 KiB ceiling and leaves the container byte-identical', () => {
+    const opened = openSealed([], []);
+    expect(opened.store.writeSecretVersion({
+      walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: bytesOf(VAULT_MAX_SECRET_VALUE_BYTES),
+    })).toMatchObject({ ok: true });
+    const before = readContainer();
+    const metadata = opened.store.metadata();
+    expect(opened.store.writeSecretVersion({
+      walletId: 'wallet-a', secretId: 'secret-b', version: 1, value: bytesOf(VAULT_MAX_SECRET_VALUE_BYTES + 1),
+    })).toMatchObject({ ok: false, code: 'SECRET_VALUE_TOO_LARGE' });
+    expect(digest(readContainer())).toBe(digest(before));
+    expect(readContainer()).toBe(before);
+    expect(opened.store.metadata()).toEqual(metadata);
+    opened.store.close();
+  });
+
+  it('refuses the 33rd wallet and the 513th version without touching the container', () => {
+    const walletIds = Array.from({ length: VAULT_MAX_WALLETS }, (_, index) => `wallet-${index}`);
+    const versions = Array.from({ length: VAULT_MAX_RETAINED_VERSIONS }, (_, index) => ({ version: index + 1, valueBytes: 1020 }));
+    const opened = openSealed(walletIds, versions);
+    const before = opened.store.metadata();
+    expect(opened.store.writeSecretVersion({
+      walletId: 'wallet-extra', secretId: 'secret-a', version: 1, value: bytesOf(32),
+    })).toMatchObject({ ok: false, code: 'WALLET_LIMIT_EXCEEDED' });
+    expect(opened.store.writeSecretVersion({
+      walletId: 'wallet-0', secretId: 'secret-b', version: 1, value: bytesOf(32),
+    })).toMatchObject({ ok: false, code: 'VERSION_LIMIT_EXCEEDED' });
+    expect(digest(readContainer())).toBe(digest(opened.text));
+    expect(opened.store.metadata()).toEqual(before);
+    opened.store.close();
+  });
+
+  it('refuses a write that would push the complete state past 16 MiB', () => {
+    const specs = (count: number): VersionSpec[] =>
+      Array.from({ length: count }, (_, index) => ({ version: index + 1, valueBytes: VAULT_MAX_SECRET_VALUE_BYTES }));
+    // Largest count of the write shape that still fits: the next version of the
+    // same shape then provably crosses the complete-state ceiling.
+    let count = 381;
+    let built = sealContainer(['wallet-a'], specs(count));
+    for (let attempt = 0; attempt < 4 && built.bytes > VAULT_MAX_SNAPSHOT_BYTES; attempt += 1) {
+      count -= Math.ceil((built.bytes - VAULT_MAX_SNAPSHOT_BYTES) / 43_000);
+      built = sealContainer(['wallet-a'], specs(count));
+    }
+    for (let attempt = 0; attempt < 4 && built.bytes + 43_700 <= VAULT_MAX_SNAPSHOT_BYTES; attempt += 1) {
+      count += 1;
+      built = sealContainer(['wallet-a'], specs(count));
+    }
+    expect(built.bytes).toBeLessThanOrEqual(VAULT_MAX_SNAPSHOT_BYTES);
+    expect(built.bytes + 43_700).toBeGreaterThan(VAULT_MAX_SNAPSHOT_BYTES);
+    const opened = openVaultStore({ filePath: containerPath() });
+    if (!opened.ok) throw new Error('fixture did not open');
+    expect(opened.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+    const before = opened.store.metadata();
+    expect(opened.store.writeSecretVersion({
+      walletId: 'wallet-a', secretId: 'secret-a', version: count + 1, value: bytesOf(VAULT_MAX_SECRET_VALUE_BYTES),
+    })).toMatchObject({ ok: false, code: 'SNAPSHOT_TOO_LARGE' });
+    expect(digest(readContainer())).toBe(digest(built.text));
+    expect(opened.store.metadata()).toEqual(before);
+    opened.store.close();
   });
 });
