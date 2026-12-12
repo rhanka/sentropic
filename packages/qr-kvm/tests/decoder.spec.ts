@@ -70,7 +70,13 @@ describe('LT decoder', () => {
     seed: 0x7a1,
   });
 
-  function survivorStream(): Droplet[] {
+  interface SurvivorStream {
+    stream: Droplet[];
+    dropped: number;
+    total: number;
+  }
+
+  function survivorStream(): SurvivorStream {
     const prng = new Xoshiro128(0xbeef);
     const survivors = droplets.filter(() => prng.nextFloat() >= 0.3);
     for (let index = survivors.length - 1; index > 0; index--) {
@@ -83,21 +89,28 @@ describe('LT decoder', () => {
     for (let count = 0; count < Math.floor(survivors.length / 10); count++) {
       duplicated.push(survivors[prng.nextBelow(survivors.length)] as Droplet);
     }
-    return duplicated;
+    return { stream: duplicated, dropped: droplets.length - survivors.length, total: droplets.length };
   }
 
   it('recovers a 256 KB buffer after dropping 30%, shuffling and duplicating frames', () => {
-    const stream = survivorStream();
+    const { stream, dropped, total } = survivorStream();
+    expect(dropped / total).toBeGreaterThan(0.28);
+    expect(dropped / total).toBeLessThan(0.32);
     expect(stream.length).toBeGreaterThan(blockCount);
     const decoder = new LtDecoder({ blockCount, blockSize });
+    const seen = new Set<number>();
+    let duplicates = 0;
     let solvedAt = -1;
     for (const [position, droplet] of stream.entries()) {
+      if (seen.has(droplet.frameSeq)) duplicates += 1;
+      else seen.add(droplet.frameSeq);
       if (decoder.addDroplet(droplet)) {
         solvedAt = position + 1;
         break;
       }
     }
     expect(solvedAt).toBeGreaterThan(0);
+    expect(duplicates).toBeGreaterThan(0);
     const recovered = decoder.solve();
     expect(recovered).toHaveLength(SOURCE_BYTES);
     expect(recovered).toEqual(original);
@@ -155,7 +168,7 @@ describe('LT decoder', () => {
   });
 
   it('makes a corrupted droplet visible through the SHA-256 check', () => {
-    const stream = survivorStream();
+    const { stream } = survivorStream();
     const target = stream.findIndex((droplet) => droplet.frameSeq <= blockCount);
     expect(target).toBeGreaterThanOrEqual(0);
     const corrupted = stream[target] as Droplet;
