@@ -9,7 +9,7 @@ import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/co
 import { decodeMemoryValue, memoryPgMap, memoryPgSchema, memoryPgScope, readMemoryPgPayload } from './projection.js';
 import { MEMORY_QUERY_NAMES } from './manifest.js';
 import { isCanonicalU64 } from './codec.js';
-import { isDreamingQueryName, validateDreamingQueryInput } from './dreaming-queries.js';
+import { validateDreamingQueryInput } from './dreaming-queries.js';
 
 export type MemoryQueryName = (typeof MEMORY_QUERY_NAMES)[number];
 
@@ -186,6 +186,8 @@ const lexicalDocument = (record: Record<string, unknown>): unknown => {
  * Dreaming named queries on Postgres: input validates here, execution is
  * served by the Spec 3-S2a Postgres projection. Valid input refuses as
  * unavailable, never as an invalid command and never by reading SQLite.
+ * Not registered in MEMORY_PG_QUERIES: that table covers exactly the
+ * frozen v1 descriptor queries until the 3-S2a projection lands.
  */
 export const memoryPgDreamingQuery = (name: string): PgRegisteredQuery =>
   async (supplied: unknown, _context): Promise<PgQueryPage> => {
@@ -199,7 +201,4 @@ export const MEMORY_PG_QUERIES = Object.freeze({
   'memory-accepted-snapshot': memoryPgQuery('memory-accepted-snapshot'),
   'memory-outbox-page': memoryPgQuery('memory-outbox-page'),
   'scope-chain-index': memoryPgQuery('scope-chain-index'),
-  // Registered so the canonical descriptor's query guard is satisfiable on
-  // every backend; execution lands with Spec 3-S2a.
-  ...Object.fromEntries(MEMORY_QUERY_NAMES.filter(isDreamingQueryName).map((name) => [name, memoryPgDreamingQuery(name)] as const)),
 });

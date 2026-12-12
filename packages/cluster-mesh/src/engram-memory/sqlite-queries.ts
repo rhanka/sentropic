@@ -11,7 +11,7 @@ import {
   validateMemoryRecordByIdInput,
   validateMemorySnapshotInput,
 } from './postgres-queries.js';
-import { MEMORY_QUERY_NAMES } from './manifest.js';
+import { MEMORY_DREAMING_QUERY_NAMES, MEMORY_QUERY_NAMES } from './manifest.js';
 import { isDreamingQueryName, memoryDreamingQuery, type DreamingQueryReader } from './dreaming-queries.js';
 
 export type MemorySqliteQuery = (input: unknown, limit: number) => Promise<readonly Record<string, unknown>[]>;
@@ -40,17 +40,24 @@ export const memorySqliteQuery = (name: string, dreaming: DreamingQueryReader | 
 };
 
 /**
- * The full registered query table. Passing the bound dreaming store makes
- * the five dreaming names executable; without one they refuse as
- * unavailable, so registration alone never pretends to serve data.
+ * The full query table: the five frozen v1 descriptor queries plus the
+ * five dreaming queries. Passing the bound dreaming store makes the
+ * dreaming names executable; without one they refuse as unavailable, so
+ * the factory alone never pretends to serve data.
  */
 export const createMemorySqliteQueries = (
   dreaming: DreamingQueryReader | null = null,
 ): Readonly<Record<string, MemorySqliteQuery>> => Object.freeze(
-  Object.fromEntries([...MEMORY_QUERY_NAMES].map((name) => [name, memorySqliteQuery(name, dreaming)] as const)),
+  Object.fromEntries(
+    [...MEMORY_QUERY_NAMES, ...MEMORY_DREAMING_QUERY_NAMES]
+      .map((name) => [name, memorySqliteQuery(name, dreaming)] as const),
+  ),
 );
 
-export const MEMORY_SQLITE_QUERIES: Readonly<Record<string, MemorySqliteQuery>> = createMemorySqliteQueries();
+/** The v1 descriptor-bound table carried by the SQLite registration: exactly its five queries. */
+export const MEMORY_SQLITE_QUERIES: Readonly<Record<string, MemorySqliteQuery>> = Object.freeze(
+  Object.fromEntries([...MEMORY_QUERY_NAMES].map((name) => [name, memorySqliteQuery(name)] as const)),
+);
 
 export const MEMORY_SQLITE_QUERY_NAMES: readonly string[] = MEMORY_QUERY_NAMES;
 
