@@ -9,8 +9,8 @@ import {
 } from './link-testkit.js';
 import {
   assertTraceInvariants, appHandshakeSteps, createTraceModel, expectTraceInbound,
-  expectTraceOutbound, installTraceCredit, nodeHandshakeSteps, termInSyncRecord,
-  termOpenRecord, termOpenedRecord, type TraceAllocation, type TraceCredit, type TraceModel,
+  expectTraceOutbound, installTraceCredit, nodeHandshakeSteps, queueTraceEmission,
+  termInSyncRecord, termOpenRecord, termOpenedRecord, type TraceAllocation, type TraceCredit, type TraceModel,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -102,7 +102,7 @@ describe('RM-C Lot F both hops through the receiving owner (§7.1, §7.5)', () =
         termInSyncRecord(2, app.emitted + 1, input),
       ];
       expect(translated).toEqual(expected);
-      app.emitted += expected.length;
+      for (const record of expected) queueTraceEmission(app, record);
       app.allocations.set(2, {
         ch: 2, sid: 'sess-2', nodeId: NODE, state: 'PENDING', handle: result.handle,
       });
@@ -135,8 +135,9 @@ describe('RM-C Lot F both hops through the receiving owner (§7.1, §7.5)', () =
         (node.allocations.get(3) as TraceAllocation).handle, payload);
       if (!opened.ok) throw new Error(`expected term.opened: ${opened.code}`);
       openedRecord = opened.record;
-      expect(opened.record).toEqual(termOpenedRecord(3, node.emitted, 'sess-3', payload));
-      node.emitted += 1;
+      const expected = termOpenedRecord(3, node.emitted, 'sess-3', payload);
+      expect(opened.record).toEqual(expected);
+      queueTraceEmission(node, expected);
       (node.allocations.get(3) as { state: string }).state = 'OPEN';
     });
     // The opened record crosses first: the app's inbound space is
@@ -152,18 +153,19 @@ describe('RM-C Lot F both hops through the receiving owner (§7.1, §7.5)', () =
       const lane = createTrunkCreditLane({
         hopId: 'trunk:er-1', direction: 'node-to-app', ch: 3, attachmentKey: 'trunk:er-1', link: node.link,
       });
-      lane.push(NODE, {
-        v: 1, t: 'term.out', ch: 3, s: 0, sid: 'sess-3', incarnation: 1,
+      const expected = {
+        v: 1, t: 'term.out', ch: 3, s: node.emitted, sid: 'sess-3', incarnation: 1,
         firstSeq: credit.nextOrdinal, lastSeq: credit.nextOrdinal, seg: 0, segLast: true, dataB64: 'QQ==',
-      });
+      };
+      lane.push(NODE, { ...expected, s: 0 });
       const pulled = lane.pull();
       if (pulled === null) throw new Error('expected term.out admission');
       termOutRecord = pulled.record;
-      expect(pulled.record.s).toBe(node.emitted);
+      expect(pulled.record).toEqual(expected);
       credit.nextOrdinal += 1;
       credit.cumulativeRecords += 1;
       credit.cumulativeBytes += 1;
-      node.emitted += 1;
+      queueTraceEmission(node, expected);
     });
     appStep(() => {
       expectTraceInbound(app, termOutRecord, {

@@ -101,6 +101,8 @@ export interface TraceModel {
   propagationFence: number | null;
   surface: TrunkCatalogueStaging | null;
   retiredSurfaces: TrunkCatalogueStaging[];
+  /** §3.3/I11: the exact records the model predicts are pending in the queue. */
+  queue: Record<string, unknown>[];
   coverage: Set<string>;
 }
 
@@ -141,6 +143,7 @@ export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): Tr
   propagationFence: null,
   surface: null,
   retiredSurfaces: [],
+  queue: [],
   coverage: new Set(),
 });
 
@@ -185,6 +188,7 @@ export const resetTraceGeneration = (model: TraceModel, generation: number): voi
   model.inboundObserved = 0;
   model.catSeqNext = 1;
   model.openStaging = null;
+  model.queue.length = 0;
   retireConnectionLocalState(model);
   if (model.surface !== null) model.retiredSurfaces.push(model.surface);
   model.surface = null;
@@ -207,6 +211,7 @@ export const terminateTraceModel = (
   model.authorityActive = false;
   model.authorityPending = false;
   model.openStaging = null;
+  model.queue.length = 0;
   // §2.2: termination retires the receiver surface exactly as a replacement
   // does, so its read surfaces observe nothing from here on (I3/I17).
   if (model.surface !== null) model.retiredSurfaces.push(model.surface);
@@ -347,13 +352,29 @@ export const assertTraceInvariants = (model: TraceModel): void => {
     expect(capability.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
   }
 
-  // I9/I11 — the queue is exactly the model's unsettled window, schema-valid.
+  // I9/I11 — the queue is exactly the model's unsettled window: same records,
+  // same order, same contents, and none of them reachable for mutation.
   if (terminated === null) {
+    expect(Object.isFrozen(admitted)).toBe(true);
+    expect(admitted).toEqual(model.queue);
     expect(admitted).toHaveLength(model.emitted - model.settled);
     admitted.forEach((record, index) => {
       expect(record.s).toBe(model.settled + index);
       expect(validateTrunkRecord(record).ok).toBe(true);
+      expect(Object.isFrozen(record)).toBe(true);
+      for (const value of Object.values(record)) {
+        if (typeof value === 'object' && value !== null) expect(Object.isFrozen(value)).toBe(true);
+      }
     });
+    if (admitted.length > 0) {
+      // §3.3: the handed-out copies are detached, so a caller cannot rewrite
+      // the queue the owner still owes to its transport.
+      const head = admitted[0] as Record<string, unknown>;
+      expect(() => { head.s = -1; }).toThrow(TypeError);
+      expect(model.link.admittedOutbound()).toEqual(model.queue);
+    }
+  } else {
+    expect(admitted).toHaveLength(0);
   }
 
   // I12/I13 — bindings correspond exactly to the model's allocations.
@@ -488,7 +509,11 @@ export const expectTraceInbound = (
   return result;
 };
 
-/** One outbound event the model predicts will be admitted at its own slot. */
+/**
+ * One outbound event the model predicts will be admitted at its own slot. The
+ * queued record is predicted here, field for field, so the trace compares the
+ * queue against an expectation it derived and never against the owner's copy.
+ */
 export const expectTraceOutbound = (
   model: TraceModel,
   capability: TrunkLinkCapability,
@@ -497,6 +522,10 @@ export const expectTraceOutbound = (
   const result = model.link.dispatchOutbound(capability, candidate);
   if (!result.ok) throw new Error(`expected admission: ${result.code}`);
   expect(result.s).toBe(model.emitted);
+  const { s: _ignored, ...fields } = candidate;
+  const expected = { ...fields, s: result.s };
+  expect(result.record).toEqual(expected);
+  model.queue.push(expected);
   model.emitted += 1;
   return result;
 };
@@ -541,14 +570,47 @@ export const termOpenedRecord = (
 ): Record<string, unknown> => ({ v: 1, t: 'term.opened', ch, s, sid, ...payload });
 
 
-/** Settle the queue head: the model's own settled count advances by one. */
+/** Settle the queue head: the model's own expectation of the queue advances. */
 export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
+  const expected = model.queue[0];
+  expect(expected).toBeDefined();
   const head = model.link.admittedOutbound()[0] as Record<string, unknown>;
-  expect(head).toBeDefined();
+  expect(head).toEqual(expected);
   expect(model.link.settleOutbound(model.link.transport(), head, true)).toBe(true);
+  model.queue.shift();
   model.settled += 1;
   model.coverage.add('settle');
   return head;
+};
+
+/**
+ * §7.2: the node answers one applied image on its own space. The model builds
+ * the whole record — tuple and slot — from the image it staged.
+ */
+export const expectTraceStateApplied = (
+  model: TraceModel,
+  image: TrunkAuthorityImage,
+): Record<string, unknown> => {
+  const head = image.records[0] as Record<string, unknown>;
+  return {
+    v: 1,
+    t: 'state.applied',
+    ch: 0,
+    s: model.emitted,
+    syncGeneration: head.syncGeneration,
+    stateRevision: head.stateRevision,
+    imageSha256: image.imageSha256,
+  };
+};
+
+/** Queue one predicted record and spend its `s`, for an inbound-triggered emit. */
+export const queueTraceEmission = (
+  model: TraceModel,
+  expected: Record<string, unknown>,
+): void => {
+  expect(expected.s).toBe(model.emitted);
+  model.queue.push(expected);
+  model.emitted += 1;
 };
 
 /** Termination as one alphabet event, committed by model and owner together. */
@@ -640,9 +702,9 @@ export const nodeHandshakeSteps = (model: TraceModel): (() => void)[] => {
       const records = (image as TrunkAuthorityImage).records;
       const result = expectTraceInbound(model, records[records.length - 1] as Record<string, unknown>, { ok: true, observed: true });
       if (!result.ok) throw new Error('expected state.end admission');
-      expect(result.emitted).toHaveLength(1);
-      expect(result.emitted[0]).toMatchObject({ t: 'state.applied', s: model.emitted });
-      model.emitted += 1;
+      const applied = expectTraceStateApplied(model, image as TrunkAuthorityImage);
+      expect(result.emitted).toEqual([applied]);
+      queueTraceEmission(model, applied);
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('state-end');
@@ -744,9 +806,9 @@ export const nodeRefreshSteps = (model: TraceModel): (() => void)[] => {
       const records = arts().records;
       const result = expectTraceInbound(model, records[records.length - 1] as Record<string, unknown>, { ok: true, observed: true });
       if (!result.ok) throw new Error('expected state.end admission');
-      expect(result.emitted).toHaveLength(1);
-      expect(result.emitted[0]).toMatchObject({ t: 'state.applied', s: model.emitted });
-      model.emitted += 1;
+      const applied = expectTraceStateApplied(model, arts());
+      expect(result.emitted).toEqual([applied]);
+      queueTraceEmission(model, applied);
       model.authorityPending = false;
       model.authorityActive = true;
       model.coverage.add('refresh-end');

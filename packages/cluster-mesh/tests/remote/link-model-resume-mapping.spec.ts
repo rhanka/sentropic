@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 import type { TrunkLinkOwner } from '../../src/trunk/link.js';
 import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink, terminalCapFor } from './link-testkit.js';
 import {
-  appHandshakeSteps, assertTraceInvariants, createTraceModel, reconnectTraceGeneration,
-  termOpenRecord, type TraceModel,
+  appHandshakeSteps, assertTraceInvariants, createTraceModel, queueTraceEmission,
+  reconnectTraceGeneration, termOpenRecord, type TraceModel,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -40,8 +40,9 @@ const resume = (model: TraceModel, run: (fn: () => void) => void, ch: number): v
   const input = resumeInput(ch, null);
   const translated = model.link.translateResume(terminalCapFor(model.link), input);
   if (!translated.ok) throw new Error(`expected a translation: ${translated.code}`);
-  expect(translated.records).toEqual([termOpenRecord(ch, model.emitted, input.sid, input)]);
-  model.emitted += 1;
+  const expected = termOpenRecord(ch, model.emitted, input.sid, input);
+  expect(translated.records).toEqual([expected]);
+  queueTraceEmission(model, expected);
   model.allocations.set(ch, {
     ch, sid: `sess-${ch}`, nodeId: NODE, state: 'PENDING', handle: translated.handle,
   });
