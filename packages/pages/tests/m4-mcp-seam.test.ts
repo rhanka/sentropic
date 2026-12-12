@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { createPagesArtifactRoutes } from '../server/v1/artifact-routes.ts';
+import type { StagedReleaseFile } from '../server/ports.ts';
+import { MiB, actor, fakeStaging } from './fixtures/m4-staged.ts';
+
+// M4 wiring — the MCP dispatch seam (design r2 §4.6): a publication tools/call
+// is walked as it arrives, its inline file contents are decoded straight into
+// staged references, and only metadata plus staged refs reach the publication
+// implementation. The pre-parsed body reader is never called for these
+// requests, ordinary requests keep the existing reader, and the JSON-RPC
+// envelopes and HTTP contracts are unchanged.
+
+const sha = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const ARTIFACT = '11111111-1111-4111-8111-111111111111';
+const enc = new TextEncoder();
+
+async function* slices(text: string, chunkBytes = 64 * 1024) {
+  const bytes = enc.encode(text);
+  for (let at = 0; at < bytes.byteLength; at += chunkBytes) yield bytes.subarray(at, at + chunkBytes);
+}
+
+type StagedCall = { tool: string; artifactId: string; idempotencyKey: string;
+  expectedCurrentReleaseId: string | null; files: readonly StagedReleaseFile[] };
+
+function fixture() {
+  const staging = fakeStaging();
+  const stagedCalls: StagedCall[] = [];
+  const invoked: string[] = [];
+  let reads = 0;
+  const profile = compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE,
+    profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2, requireExpectedCurrentReleaseId: true,
+    selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities,
+      'artifacts_publish'] as const)] });
+  const host = {
+    profile, confirmation: {}, upload: {}, storageScopeId: 'pages-preprod',
+    actor: async () => ({ ...actor, scopes: ['pages:artifacts:read', 'pages:artifacts:write'] }),
+    invoke: async (tool: string) => { invoked.push(tool);
+      return { ok: true, result: { status: 200, body: { artifactId: ARTIFACT } } }; },
+    publishStaged: async (input: StagedCall) => { stagedCalls.push(input);
+      return { ok: true, result: { status: 201, body: { artifactId: ARTIFACT, releaseId: 'r-1' } } }; },
+  } as never;
+  const route = createPagesArtifactRoutes(host, false, false, null,
+    { staging: staging.port, stagingKeyPrefix: 'pages-staging/pages-preprod' } as never);
+  const read = async () => { reads += 1; throw new Error('whole-body reader must not run for streamed publish'); };
+  const call = (url: string, body: string) => route(new Request(url, { method: 'POST',
+    headers: { 'content-type': 'application/json', origin: new URL(url).origin,
+      'sec-fetch-site': 'same-origin' } }), read,
+    () => slices(body));
+  return { call, staging, stagedCalls, invoked, reads: () => reads };
+}
+
+test('streams a maximum-size MCP publish into staged references without materializing the body', async () => {
+  const f = fixture();
+  const text = 'x'.repeat(4 * MiB);
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html', text }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { id: number; result: { isError: boolean; structuredContent: { artifactId?: string } } };
+  assert.equal(payload.id, 7);
+  assert.equal(payload.result.isError, false);
+  assert.equal(payload.result.structuredContent.artifactId, ARTIFACT);
+  assert.equal(f.reads(), 0, 'the whole-body reader ran');
+  assert.equal(f.stagedCalls.length, 1);
+  const [file] = f.stagedCalls[0].files;
+  assert.equal(file.path, 'index.html');
+  assert.equal('bytes' in file, false);
+  assert.equal(file.staged.sha256, sha(enc.encode(text)));
+  assert.equal(file.staged.byteLength, 4 * MiB);
+  assert.ok(f.staging.largestAppend() <= 5 * MiB, `largest staging part ${f.staging.largestAppend()}`);
+});
+
+test('streams a bytes-array file regardless of JSON field order', async () => {
+  const f = fixture();
+  const bytes = Array.from({ length: 5000 }, (_, i) => (i * 31 + 7) % 256);
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ bytes, mimeType: 'image/png', path: 'pixel.png' }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  const payload = await response.json() as { result: { isError: boolean } };
+  assert.equal(payload.result.isError, false, JSON.stringify(payload));
+  assert.equal(f.stagedCalls.length, 1);
+  const [file] = f.stagedCalls[0].files;
+  assert.equal(file.path, 'pixel.png');
+  assert.equal(file.staged.sha256, sha(Uint8Array.from(bytes)));
+});
+
+test('refuses malformed and oversize streamed publishes without publishing', async () => {
+  const f = fixture();
+  const malformed = await f.call('https://site.test/api/v1/mcp/apps/pages', '{"jsonrpc":"2.0",');
+  assert.ok(malformed);
+  assert.deepEqual([malformed.status, await malformed.json()], [400, { code: 'invalid_json' }]);
+  const bigText = 'y'.repeat(4 * MiB + 1);
+  const oversize = await f.call('https://site.test/api/v1/mcp/apps/pages', JSON.stringify({
+    jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'artifacts_publish', arguments: {
+      artifactId: ARTIFACT, idempotencyKey: randomUUID(), expectedCurrentReleaseId: null,
+      files: [{ path: 'index.html', mimeType: 'text/html', text: bigText }] } } }));
+  assert.ok(oversize);
+  const payload = await oversize.json() as { result?: { isError: boolean } };
+  assert.equal(payload.result?.isError, true, 'oversize publish must fail, not publish');
+  assert.equal(f.stagedCalls.length, 0);
+  assert.equal(f.invoked.length, 0);
+});
+
+test('streams the HTTP publish route through the same seam', async () => {
+  const f = fixture();
+  const body = JSON.stringify({ artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+    expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>http</p>' }] });
+  const response = await f.call('https://site.test/api/artifacts_publish', body);
+  assert.ok(response);
+  assert.equal(response.status, 201, await response.clone().text());
+  assert.equal((await response.json() as { artifactId: string }).artifactId, ARTIFACT);
+  assert.equal(f.reads(), 0);
+  assert.equal(f.stagedCalls.length, 1);
+});
