@@ -184,11 +184,11 @@ const CAPABILITY_SURFACE = [
 
 /** §4.1: the members of a terminal binding handle, pinned exactly. */
 const HANDLE_SURFACE = [
-  'channel', 'ch', 'generation', 'isCurrent', 'nodeId', 'sid', 'state',
+  'ch', 'channel', 'generation', 'isCurrent', 'nodeId', 'sid', 'state',
 ];
 
 /** §4.3: the members of the attached catalogue receiver surface, pinned exactly. */
-const CATALOGUE_SURFACE = ['retire', 'reset', 'slice', 'sliceFor', 'stage'];
+const CATALOGUE_SURFACE = ['reset', 'retire', 'slice', 'sliceFor', 'stage'];
 
 const SOURCE_OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
