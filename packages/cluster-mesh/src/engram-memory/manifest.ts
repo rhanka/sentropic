@@ -285,3 +285,118 @@ export const checkMemoryMetamodelContractDigest = (
 };
 
 checkMemoryMetamodelContractDigest();
+
+// Dreaming declarations under memory-binding-v2 (lot 3-S1a, spec section
+// 1.4): record kinds, aggregate kinds and query names for dormant dreaming.
+// The v1 registries above stay frozen at the co-signed identity the
+// installed substrate gates on, so dreaming keeps its own registries and
+// pinned digest below. The key families are executable data checked at
+// load against those dreaming registries, so a declared family, kind or
+// key format can never drift from what the guards accept.
+export const MEMORY_DREAMING_CONTRACT_VERSION = 'memory-dreaming-v1' as const;
+
+/** Pinned dreaming contract digest, from the deterministic generator. Never recomputed silently. */
+export const MEMORY_DREAMING_CONTRACT_DIGEST =
+  'sha256:e33c0109e5f7e604e394d6aa7000bce68171785068d4d9a735b089fecd2290ba' as const;
+
+export interface MemoryDreamingKeyFamily {
+  readonly family: string;
+  readonly kind: string;
+  readonly registry: 'record' | 'aggregate';
+  /** Ordered key slots after the family, matching the declared key format. */
+  readonly slots: readonly string[];
+}
+
+export const MEMORY_DREAMING_KEY_FAMILIES: readonly MemoryDreamingKeyFamily[] = Object.freeze([
+  Object.freeze({ family: 'dreaming-pass-receipt-v1', kind: 'dreaming-pass-receipt', registry: 'record' as const, slots: Object.freeze(['pass_idempotency_key']) }),
+  Object.freeze({ family: 'dreaming-recall-boost-v1', kind: 'dreaming-recall-boost', registry: 'record' as const, slots: Object.freeze(['boost_id']) }),
+  Object.freeze({ family: 'dreaming-shadow-draft-v1', kind: 'dreaming-shadow-draft', registry: 'record' as const, slots: Object.freeze(['draft_id']) }),
+  Object.freeze({ family: 'dreaming-shadow-verification-receipt-v1', kind: 'dreaming-shadow-verification-receipt', registry: 'record' as const, slots: Object.freeze(['verification_receipt_id']) }),
+  Object.freeze({ family: 'dreaming-proposal-v1', kind: 'dreaming-proposal', registry: 'record' as const, slots: Object.freeze(['proposal_id']) }),
+  Object.freeze({ family: 'dreaming-refusal-extinction-v1', kind: 'dreaming-refusal-extinction', registry: 'record' as const, slots: Object.freeze(['extinction_marker_digest']) }),
+  Object.freeze({ family: 'dreaming-watermark-v1', kind: 'dreaming-watermark', registry: 'aggregate' as const, slots: Object.freeze(['trigger_kind']) }),
+  Object.freeze({ family: 'dreaming-shadow-gate-v1', kind: 'dreaming-shadow-gate-state', registry: 'aggregate' as const, slots: Object.freeze(['lineage', 'target_domain', 'cohort_key']) }),
+]);
+
+const dreamingKinds = (registry: 'record' | 'aggregate'): Readonly<Record<string, string>> => Object.freeze(
+  Object.fromEntries(MEMORY_DREAMING_KEY_FAMILIES
+    .filter((entry) => entry.registry === registry)
+    .map((entry) => [entry.family, entry.kind] as const)),
+);
+
+/** Dreaming record families, derived from the executable key-family table. */
+export const MEMORY_DREAMING_RECORD_KINDS: Readonly<Record<string, string>> = dreamingKinds('record');
+
+/** Dreaming aggregate families, derived from the executable key-family table. */
+export const MEMORY_DREAMING_AGGREGATE_KINDS: Readonly<Record<string, string>> = dreamingKinds('aggregate');
+
+/** Dreaming named queries (spec section 1.4): own registry, outside the frozen v1 descriptor. */
+export const MEMORY_DREAMING_QUERY_NAMES: readonly string[] = Object.freeze([
+  'dreaming.readWatermark',
+  'dreaming.readShadowGateState',
+  'dreaming.listRecallBoosts',
+  'dreaming.listProposals',
+  'dreaming.findRefusalExtinction',
+]);
+
+export const MEMORY_DREAMING_TRIGGER_KINDS = Object.freeze([
+  'nightly', 'mid-day', 'context-saturation', 'weekly', 'monthly',
+  'cross-repository', 'late-sync-amendment',
+] as const);
+
+/** Declared key formats, derived from the same table the parsers execute. */
+export const MEMORY_DREAMING_KEY_FORMATS: readonly string[] = Object.freeze(
+  MEMORY_DREAMING_KEY_FAMILIES.map((entry) => JSON.stringify([entry.family, ...entry.slots.map((slot) => `<${slot}>`)])),
+);
+
+/** The declared family for a key prefix, or null when the family is unregistered. */
+export const dreamingKeyFamily = (family: string): MemoryDreamingKeyFamily | null =>
+  MEMORY_DREAMING_KEY_FAMILIES.find((entry) => entry.family === family) ?? null;
+
+/**
+ * Deterministic load-time check that the executable key-family table and
+ * the dreaming kind registries describe exactly the same dreaming
+ * families, and that no dreaming family leaks into the frozen v1
+ * registries. A drifted declaration fails here instead of silently
+ * parsing nothing.
+ */
+export const checkMemoryDreamingKeyFamilies = (): void => {
+  for (const entry of MEMORY_DREAMING_KEY_FAMILIES) {
+    const canonical: Readonly<Record<string, string>> = entry.registry === 'record'
+      ? MEMORY_DREAMING_RECORD_KINDS : MEMORY_DREAMING_AGGREGATE_KINDS;
+    if (canonical[entry.family] !== entry.kind) {
+      throw new Error(`Dreaming key family ${entry.family} is not the dreaming ${entry.registry} kind ${entry.kind}`);
+    }
+    if (entry.family in MEMORY_RECORD_KINDS || entry.family in MEMORY_AGGREGATE_KINDS) {
+      throw new Error(`Dreaming key family ${entry.family} must stay outside the frozen v1 registries`);
+    }
+  }
+  const registered = [...Object.keys(MEMORY_DREAMING_RECORD_KINDS), ...Object.keys(MEMORY_DREAMING_AGGREGATE_KINDS)];
+  if (registered.length !== MEMORY_DREAMING_KEY_FAMILIES.length) {
+    throw new Error(`Dreaming key families do not cover the dreaming kinds: ${registered.join(', ')}`);
+  }
+};
+
+/** The dreaming manifest covered by the dreaming contract digest. */
+export const memoryDreamingContractManifest = (): Record<string, unknown> => ({
+  contractVersion: MEMORY_DREAMING_CONTRACT_VERSION,
+  recordKinds: { ...MEMORY_DREAMING_RECORD_KINDS },
+  aggregateKinds: { ...MEMORY_DREAMING_AGGREGATE_KINDS },
+  queryNames: [...MEMORY_DREAMING_QUERY_NAMES],
+  triggerKinds: [...MEMORY_DREAMING_TRIGGER_KINDS],
+  keyFamilies: MEMORY_DREAMING_KEY_FAMILIES.map((entry) => ({ family: entry.family, kind: entry.kind,
+    registry: entry.registry, slots: [...entry.slots] })),
+  keyFormats: [...MEMORY_DREAMING_KEY_FORMATS],
+});
+
+export const checkMemoryDreamingContractDigest = (
+  manifest: Record<string, unknown> = memoryDreamingContractManifest(),
+): void => {
+  const recomputed = descriptorDigest(manifest);
+  if (recomputed !== MEMORY_DREAMING_CONTRACT_DIGEST) {
+    throw new Error(`Memory dreaming contract digest mismatch: expected ${MEMORY_DREAMING_CONTRACT_DIGEST}, computed ${recomputed}`);
+  }
+};
+
+checkMemoryDreamingKeyFamilies();
+checkMemoryDreamingContractDigest();

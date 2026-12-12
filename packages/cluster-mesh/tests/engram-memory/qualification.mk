@@ -11,8 +11,8 @@ memory-stage-b:
 memory-stage-b-locked:
 	@test -n "$(filter test-e2-int test-mem-batch1,$(ENV))"
 	@test -z "$$(git status --porcelain)" || { echo 'Memory receipt requires a clean committed tree'; exit 1; }
-	@printf '%s  %s\n' 1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730 tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json | sha256sum -c -
-	@grep -Fxq 1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730 tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json.sha256
+	@printf '%s  %s\n' 353a29488539513a1c8bbbe1c2c1fdff24ae4747bbe72e1a7502ff96185224fb tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json | sha256sum -c -
+	@grep -Fxq 353a29488539513a1c8bbbe1c2c1fdff24ae4747bbe72e1a7502ff96185224fb tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json.sha256
 	@mkdir -p "$(MEMORY_RECEIPTS)"
 	@set -euo pipefail; head="$$(git rev-parse HEAD)"; \
 	  trap 'status=$$?; trap - EXIT; set +e; $(MAKE) down ENV=$(ENV) >> "$(MEMORY_RECEIPTS)/campaign.log" 2>&1; cleanup=$$?; \
@@ -46,7 +46,7 @@ installed-memory-locked:
 	@test -n "$(filter test-mem-e10 test-mem-e10-fin test-e2-int test-mem-batch1 test-mem-e11b test-mem-release,$(ENV))"
 	@test -z "$$(git status --porcelain)" || { echo 'Installed receipt requires a clean committed tree'; exit 1; }
 	@printf '%s  %s\n' 32d47df1880cf5c43b0f16145f75aebeda5fd341d8b1317f3b89acc428bbd05b "$(INSTALLED_ENGRAM_TGZ)" | sha256sum -c -
-	@printf '%s  %s\n' 1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730 tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json | sha256sum -c -
+	@printf '%s  %s\n' 353a29488539513a1c8bbbe1c2c1fdff24ae4747bbe72e1a7502ff96185224fb tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json | sha256sum -c -
 	@rm -rf "$(INSTALLED_DIR)/consumer" "$(INSTALLED_DIR)/artifacts" "$(INSTALLED_DIR)/pack"
 	@mkdir -p "$(INSTALLED_DIR)/artifacts" "$(INSTALLED_DIR)/consumer"
 	@set -euo pipefail; head="$$(git rev-parse HEAD)"; \

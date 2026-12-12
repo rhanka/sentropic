@@ -1,8 +1,8 @@
-// engram-memory SQLite named queries: the same five registered queries
-// with the same input validation as Postgres. Execution against the
-// durable SQLite backend lands in G1d with the qualified host provider
-// seam; until then every validated query refuses instead of falling back
-// to the generic in-memory kernel.
+// engram-memory SQLite named queries: the registered queries of the
+// canonical descriptor, with one input validator per name. The five v1
+// queries still refuse until the G1d qualified backend lands; the dreaming
+// queries dispatch into a bound DreamingLocalStore and refuse only when no
+// store is bound, never with an invalid-command error.
 
 import { StorageUnavailableError } from '../storage/errors.js';
 import {
@@ -10,13 +10,17 @@ import {
   validateMemoryPageInput,
   validateMemoryRecordByIdInput,
   validateMemorySnapshotInput,
-  type MemoryQueryName,
 } from './postgres-queries.js';
-import { MEMORY_QUERY_NAMES } from './manifest.js';
+import { MEMORY_DREAMING_QUERY_NAMES, MEMORY_QUERY_NAMES } from './manifest.js';
+import { isDreamingQueryName, memoryDreamingQuery, type DreamingQueryReader } from './dreaming-queries.js';
 
-export const memorySqliteQuery = (name: MemoryQueryName): ((input: unknown, limit: number) => Promise<never>) => {
+export type MemorySqliteQuery = (input: unknown, limit: number) => Promise<readonly Record<string, unknown>[]>;
+
+/** One registered name, routed to its backend: dreaming names dispatch. */
+export const memorySqliteQuery = (name: string, dreaming: DreamingQueryReader | null = null): MemorySqliteQuery => {
+  if (isDreamingQueryName(name)) return memoryDreamingQuery(name, dreaming);
   if (!isMemoryQueryName(name)) throw new Error(`unknown memory query: ${String(name)}`);
-  return async (supplied: unknown, limit: number): Promise<never> => {
+  return async (supplied: unknown, limit: number): Promise<readonly Record<string, unknown>[]> => {
     switch (name) {
       case 'memory-journal-page':
       case 'memory-outbox-page':
@@ -35,12 +39,27 @@ export const memorySqliteQuery = (name: MemoryQueryName): ((input: unknown, limi
   };
 };
 
-export const MEMORY_SQLITE_QUERIES = Object.freeze({
-  'memory-journal-page': memorySqliteQuery('memory-journal-page'),
-  'memory-record-by-id': memorySqliteQuery('memory-record-by-id'),
-  'memory-accepted-snapshot': memorySqliteQuery('memory-accepted-snapshot'),
-  'memory-outbox-page': memorySqliteQuery('memory-outbox-page'),
-  'scope-chain-index': memorySqliteQuery('scope-chain-index'),
-});
+/**
+ * The full query table: the five frozen v1 descriptor queries plus the
+ * five dreaming queries. Passing the bound dreaming store makes the
+ * dreaming names executable; without one they refuse as unavailable, so
+ * the factory alone never pretends to serve data.
+ */
+export const createMemorySqliteQueries = (
+  dreaming: DreamingQueryReader | null = null,
+): Readonly<Record<string, MemorySqliteQuery>> => Object.freeze(
+  Object.fromEntries(
+    [...MEMORY_QUERY_NAMES, ...MEMORY_DREAMING_QUERY_NAMES]
+      .map((name) => [name, memorySqliteQuery(name, dreaming)] as const),
+  ),
+);
+
+/** The v1 descriptor-bound table carried by the SQLite registration: exactly its five queries. */
+export const MEMORY_SQLITE_QUERIES: Readonly<Record<string, MemorySqliteQuery>> = Object.freeze(
+  Object.fromEntries([...MEMORY_QUERY_NAMES].map((name) => [name, memorySqliteQuery(name)] as const)),
+);
 
 export const MEMORY_SQLITE_QUERY_NAMES: readonly string[] = MEMORY_QUERY_NAMES;
+
+export { isDreamingQueryName };
+export type { DreamingQueryReader };

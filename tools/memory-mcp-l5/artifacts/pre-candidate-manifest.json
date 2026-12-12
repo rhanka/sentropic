@@ -4,15 +4,15 @@
   "source": {
     "specSha256": "f90c927964b44fdf6ad712eee9b894762250239384643a3790931c142d3aeeca",
     "l0Commit": "60a8bfa828b5eabd360232ea5865391c23f99f48",
-    "br3Commit": "fe69eae02ebc87a56bcbe4ecc6ad85d388a787b6",
-    "l5Head": "605dbdd184b05d63f516f6d6ef9c84bec5204df5",
+    "br3Commit": "6a720e521c186637fe4d3383d683fb7eef242e27",
+    "l5Head": "aefbd8a63ca8439302dcc6bffcc8564f8a433d45",
     "sdkRange": "^1.31.0",
-    "declaredLockSha256": "69dbb340a16ea8a5faf7e73b8dd08ed7316ce5e37f7bf56e3d8654098d6fa66c",
+    "declaredLockSha256": "6b4cbd12c3ef6053a8600d151e28e42624cf292fdfa676566037ae08368fc1d6",
     "lockFingerprintVersion": 4,
     "lockFingerprint": "43af0b004c6e6444c613fd96d748c329909e2e72d8c43c8cb7a81da9de8468a2",
     "declaredLockSnapshot": {
-      "path": "tools/memory-mcp-l5/artifacts/lock-snapshots/69dbb340a16ea8a5faf7e73b8dd08ed7316ce5e37f7bf56e3d8654098d6fa66c.package-lock.json",
-      "sha256": "69dbb340a16ea8a5faf7e73b8dd08ed7316ce5e37f7bf56e3d8654098d6fa66c"
+      "path": "tools/memory-mcp-l5/artifacts/lock-snapshots/6b4cbd12c3ef6053a8600d151e28e42624cf292fdfa676566037ae08368fc1d6.package-lock.json",
+      "sha256": "6b4cbd12c3ef6053a8600d151e28e42624cf292fdfa676566037ae08368fc1d6"
     },
     "toolchainSnapshots": [
       {
@@ -32,7 +32,7 @@
       "version": "0.4.4",
       "sha256": "6f324a3cf013c4330c5f93aa6eb718c7e63a165dbdb2209ac7b9b152e629127c",
       "integrity": "sha512-2jP7jnJC1c13Kzu1j/br/1WszwDjs5hJzr2GAm4aGbjrKnTpr+vJf7FEdeMUxWyutpj/yuLjBFCab0Z9vPmT/g==",
-      "sourceHead": "605dbdd184b05d63f516f6d6ef9c84bec5204df5",
+      "sourceHead": "aefbd8a63ca8439302dcc6bffcc8564f8a433d45",
       "archive": "tools/memory-mcp-l5/artifacts/archives/sentropic-mcp-platform-0.4.4-6f324a3cf013c4330c5f93aa6eb718c7e63a165dbdb2209ac7b9b152e629127c.tgz"
     },
     {
@@ -41,7 +41,7 @@
       "version": "0.1.0",
       "sha256": "6107163e8d5faf9b223909c89ae6d4b9d2fac0e8656bac91b2d2340849e7c29a",
       "integrity": "sha512-6CzQ64sHzQ3cGhtVVrkgWAIbE5gmdZ1AESr+dHMYzaFXOqrJOuscS8kVRB/wjjMcvb8UpulNu5WHZlgVTR8c8g==",
-      "sourceHead": "605dbdd184b05d63f516f6d6ef9c84bec5204df5",
+      "sourceHead": "aefbd8a63ca8439302dcc6bffcc8564f8a433d45",
       "archive": "tools/memory-mcp-l5/artifacts/archives/sentropic-mcp-broker-0.1.0-6107163e8d5faf9b223909c89ae6d4b9d2fac0e8656bac91b2d2340849e7c29a.tgz"
     }
   ],
