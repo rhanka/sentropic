@@ -5,6 +5,7 @@
  * verified bytes.
  */
 import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { createS3BlobStore } from '../src/adapters/s3.js';
 
@@ -90,6 +91,21 @@ describe('s3 create-only puts', () => {
     await expect(blobs.listKeysPaged!(prefix, {
       maxItems: 2, maxEncodedBytes: 1_000_000, startAfter: 'artifacts/other/blobs/sha256/' + 'f'.repeat(64),
     })).rejects.toThrow(/resume key/);
+  });
+
+  it('destroys a rejected compatibility body without pulling it when length metadata is unusable', async () => {
+    for (const contentLength of [undefined, 1.5]) {
+      let pulls = 0;
+      const body = new Readable({
+        read() { pulls += 1; this.push(BYTES); },
+      });
+      const send = vi.fn(async () => ({ Body: body, ContentLength: contentLength,
+        $metadata: { httpStatusCode: 200 } }));
+      const blobs = createS3BlobStore({ client: { send } as never, bucket: 'unit' });
+      await expect(blobs.openBlobBody(KEY)).rejects.toThrow(/no usable length/);
+      expect(body.destroyed).toBe(true);
+      expect(pulls).toBe(0);
+    }
   });
 
   it('fails closed when stored bytes do not verify', async () => {
