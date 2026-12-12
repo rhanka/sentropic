@@ -1,0 +1,194 @@
+import { createCipheriv, createDecipheriv } from 'node:crypto';
+import { QrKvmError } from './errors.js';
+import { NONCE_BASE_BYTES, TRANSFER_ID_BYTES, type TransferKeys } from './keys.js';
+
+/** Wire magic and version: `0x5301` (`S`, version 1). */
+export const MAGIC_VERSION = 0x5301;
+export const FRAME_TYPE_MANIFEST = 0x01;
+export const FRAME_TYPE_DROPLET = 0x02;
+
+export const MANIFEST_HEADER_BYTES = 58;
+export const DROPLET_HEADER_BYTES = 14;
+export const GCM_TAG_BYTES = 16;
+export const DROPLET_META_BYTES = 6;
+
+export const COMPRESSION_NONE = 0x00;
+export const COMPRESSION_BROTLI = 0x01;
+
+const MANIFEST_SEQ = 0;
+const MAX_FRAME_SEQ = 0xffffffff;
+
+/** Authenticated manifest sealed once at `frameSeq = 0` and retransmitted byte-identically. */
+export interface Manifest {
+  fileSize: number;
+  paddedSize: number;
+  compression: number;
+  blockSize: number;
+  blockCount: number;
+  sha256: Uint8Array;
+  basename: string;
+}
+
+/** Authenticated droplet: fountain metadata plus one XORed source-block payload. */
+export interface DropletFrame {
+  frameSeq: number;
+  flags: number;
+  ltSeed: number;
+  ltDegree: number;
+  block: Uint8Array;
+}
+
+function assertFrameSeq(frameSeq: number): void {
+  if (!Number.isInteger(frameSeq) || frameSeq < 0 || frameSeq > MAX_FRAME_SEQ) {
+    throw new QrKvmError('bad-frame-seq', 'a frame sequence must be a uint32');
+  }
+}
+
+function assertSecrets(keys: TransferKeys): void {
+  if (keys.nonceBase.length !== NONCE_BASE_BYTES) {
+    throw new QrKvmError('bad-secret-length', `nonceBase must be ${NONCE_BASE_BYTES} bytes`);
+  }
+  if (keys.transferId.length !== TRANSFER_ID_BYTES) {
+    throw new QrKvmError('bad-secret-length', `transferId must be ${TRANSFER_ID_BYTES} bytes`);
+  }
+}
+
+/** Per-frame nonce: `nonceBase XOR (0x0000000000000000 || frameSeq)`, never a counter on the wire. */
+export function frameNonce(keys: TransferKeys, frameSeq: number): Uint8Array {
+  assertSecrets(keys);
+  assertFrameSeq(frameSeq);
+  const nonce = Uint8Array.from(keys.nonceBase);
+  nonce[8] ^= (frameSeq >>> 24) & 0xff;
+  nonce[9] ^= (frameSeq >>> 16) & 0xff;
+  nonce[10] ^= (frameSeq >>> 8) & 0xff;
+  nonce[11] ^= frameSeq & 0xff;
+  return nonce;
+}
+
+function seal(
+  key: Uint8Array,
+  nonce: Uint8Array,
+  aad: Uint8Array,
+  plaintext: Uint8Array,
+): Uint8Array {
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: GCM_TAG_BYTES });
+  cipher.setAAD(aad);
+  const sealed = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
+  return new Uint8Array(sealed);
+}
+
+function open(
+  key: Uint8Array,
+  nonce: Uint8Array,
+  aad: Uint8Array,
+  sealed: Uint8Array,
+): Uint8Array {
+  if (sealed.length < GCM_TAG_BYTES) {
+    throw new QrKvmError('truncated', 'a sealed frame must carry a 16-byte GCM tag');
+  }
+  const decipher = createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: GCM_TAG_BYTES });
+  decipher.setAAD(aad);
+  decipher.setAuthTag(sealed.subarray(sealed.length - GCM_TAG_BYTES));
+  try {
+    const plaintext = Buffer.concat([
+      decipher.update(sealed.subarray(0, sealed.length - GCM_TAG_BYTES)),
+      decipher.final(),
+    ]);
+    return new Uint8Array(plaintext);
+  } catch {
+    throw new QrKvmError('auth-failed', 'frame authentication failed');
+  }
+}
+
+function concat(head: Uint8Array, tail: Uint8Array): Uint8Array {
+  const frame = new Uint8Array(head.length + tail.length);
+  frame.set(head, 0);
+  frame.set(tail, head.length);
+  return frame;
+}
+
+function checkClearHeader(frame: Uint8Array, expectedType: number, keys: TransferKeys): void {
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  if (view.getUint16(0) !== MAGIC_VERSION) {
+    throw new QrKvmError('bad-magic', 'unexpected wire magic or version');
+  }
+  if (frame[2] !== expectedType) {
+    throw new QrKvmError('bad-frame-type', `expected frame type ${expectedType}`);
+  }
+  for (let offset = 0; offset < TRANSFER_ID_BYTES; offset++) {
+    if (frame[4 + offset] !== keys.transferId[offset]) {
+      throw new QrKvmError('bad-transfer-id', 'frame belongs to another transfer');
+    }
+  }
+}
+
+function encodeManifestBody(manifest: Manifest): Uint8Array {
+  if (manifest.sha256.length !== 32) {
+    throw new QrKvmError('bad-manifest', 'sha256 must be 32 bytes');
+  }
+  const basename = new TextEncoder().encode(manifest.basename);
+  if (basename.length > 0xffff) {
+    throw new QrKvmError('bad-manifest', 'basename must fit 65535 UTF-8 bytes');
+  }
+  const body = new Uint8Array(49 + basename.length);
+  const view = new DataView(body.buffer);
+  view.setUint32(0, manifest.fileSize);
+  view.setUint32(4, manifest.paddedSize);
+  body[8] = manifest.compression;
+  view.setUint16(9, manifest.blockSize);
+  view.setUint32(11, manifest.blockCount);
+  body.set(manifest.sha256, 15);
+  view.setUint16(47, basename.length);
+  body.set(basename, 49);
+  return body;
+}
+
+function decodeManifestBody(body: Uint8Array): Manifest {
+  if (body.length < 49) {
+    throw new QrKvmError('bad-manifest', 'a manifest body must carry the 49 fixed bytes');
+  }
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const basenameBytes = view.getUint16(47);
+  if (body.length !== 49 + basenameBytes) {
+    throw new QrKvmError('bad-manifest', 'manifest basename length does not match the body');
+  }
+  return {
+    fileSize: view.getUint32(0),
+    paddedSize: view.getUint32(4),
+    compression: body[8] as number,
+    blockSize: view.getUint16(9),
+    blockCount: view.getUint32(11),
+    sha256: Uint8Array.from(body.subarray(15, 47)),
+    basename: new TextDecoder().decode(body.subarray(49)),
+  };
+}
+
+/** Seal the authenticated manifest: the 58-byte clear header is the GCM AAD. */
+export function sealManifest(keys: TransferKeys, manifest: Manifest): Uint8Array {
+  assertSecrets(keys);
+  const header = new Uint8Array(MANIFEST_HEADER_BYTES);
+  const view = new DataView(header.buffer);
+  view.setUint16(0, MAGIC_VERSION);
+  header[2] = FRAME_TYPE_MANIFEST;
+  header[3] = keys.kdfId;
+  header.set(keys.transferId, 4);
+  header.set(keys.salt, 10);
+  header.set(keys.nonceBase, 42);
+  view.setUint32(54, MANIFEST_SEQ);
+  return concat(header, seal(keys.key, frameNonce(keys, MANIFEST_SEQ), header, encodeManifestBody(manifest)));
+}
+
+/** Open a manifest frame; any header, AAD or tag deviation is rejected before use. */
+export function openManifest(keys: TransferKeys, frame: Uint8Array): Manifest {
+  if (frame.length < MANIFEST_HEADER_BYTES + GCM_TAG_BYTES + 49) {
+    throw new QrKvmError('truncated', 'a manifest frame must carry the header, the body and the tag');
+  }
+  const header = frame.subarray(0, MANIFEST_HEADER_BYTES);
+  checkClearHeader(header, FRAME_TYPE_MANIFEST, keys);
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  if (view.getUint32(54) !== MANIFEST_SEQ) {
+    throw new QrKvmError('bad-frame-seq', 'a manifest frame only exists at frameSeq 0');
+  }
+  const body = open(keys.key, frameNonce(keys, MANIFEST_SEQ), header, frame.subarray(MANIFEST_HEADER_BYTES));
+  return decodeManifestBody(body);
+}
