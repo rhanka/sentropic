@@ -1120,7 +1120,7 @@ describe('concurrent registration (N1)', () => {
     }
   });
 
-  it('confirms the write connection before it reads a registration decision (item 4)', async () => {
+  it('reads format eligibility before confirmation and revalidates it after (N12-1, item 4)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     const prepared: string[] = [];
@@ -1132,16 +1132,20 @@ describe('concurrent registration (N1)', () => {
     let ledger: ReturnType<typeof openSessionArchiveLedger> | undefined;
     try {
       ledger = openSessionArchiveLedger(stateDir, { lockOnOpen: true });
-      // The format gate and the schema read both feed a registration decision,
-      // so neither may be read on an unconfirmed connection: the header write
-      // confirmation is issued first (N10-2).
+      // Eligibility is refusal-only and runs before the confirmation commits
+      // a nonce, so a refused database keeps both header fields; the
+      // authoritative format and schema reads are repeated on the confirmed
+      // connection after the checkpoint (N12-1, N10-2).
       const confirmed = prepared.findIndex((sql) => sql.includes('wal_checkpoint(FULL)'));
       expect(confirmed).toBeGreaterThanOrEqual(0);
       const decisions = prepared
         .map((sql, index) => ({ sql, index }))
         .filter(({ sql }) => sql.includes('sqlite_master') || sql.includes('PRAGMA main.application_id'));
       expect(decisions.length).toBeGreaterThan(0);
-      for (const decision of decisions) expect(decision.index).toBeGreaterThan(confirmed);
+      expect(decisions.some(({ index }) => index < confirmed)).toBe(true);
+      for (const marker of ['sqlite_master', 'PRAGMA main.application_id']) {
+        expect(decisions.some(({ sql, index }) => sql.includes(marker) && index > confirmed)).toBe(true);
+      }
     } finally { ledger?.close(); }
     // The open still reads the ledger it confirmed: the ordering did not
     // replace the schema decision with a constant.

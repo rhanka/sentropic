@@ -79,12 +79,11 @@ const headerField = (db: DatabaseSync, field: 'application_id' | 'user_version')
   Number((db.prepare(`PRAGMA main.${field}`).get() as Record<string, number>)[field]);
 
 /**
- * Refuse a ledger whose page 1 already names another module, reading the
- * application id through the held descriptor: this is the only page-1 check
- * that runs before the confirmation, and it must not write — so it may not go
- * through the connection whose attribution the confirmation still has to
- * prove. A zero or unreadable field is left to the authoritative read that
- * follows the confirmation (ruling 11.1).
+ * Refuse a ledger whose main-file page 1 already names another module,
+ * reading the application id through the held descriptor without writing or
+ * touching the connection. A zero or unreadable field, and any page 1 still
+ * pending in the WAL, are left to the connection-effective eligibility read
+ * that follows before the confirmation commits (ruling 11.1, N12-1).
  */
 const assertHeldFormatMagic = (database: HeldFile, stateDir: string): void => {
   const field = Buffer.alloc(4);
@@ -240,6 +239,24 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   };
   const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get() as { tables: number }).tables);
   let schemaReady = false;
+  // The format state this ledger object confirmed at open, and updates after
+  // its own initialization commits: the write transaction compares against
+  // it before it writes anything (N12-2). Zero means not formatted yet.
+  let formatApplicationId = 0;
+  /**
+   * Refuse a format this build did not create, given the application id and
+   * table presence read through the connection — the only read that sees a
+   * page 1 still pending in the WAL. Zero is eligible only with no tables: a
+   * database carrying tables but no magic is never adopted silently.
+   */
+  const refuseIneligibleFormat = (applicationId: number, tables: number): void => {
+    if (applicationId !== 0 && applicationId !== SESSION_ARCHIVE_LEDGER_APPLICATION_ID) {
+      throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is not a session archive ledger: application id ${applicationId}, expected ${SESSION_ARCHIVE_LEDGER_APPLICATION_ID}; a foreign ledger is never rewritten`);
+    }
+    if (applicationId === 0 && tables > 0) {
+      throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} carries tables but no ledger format magic`);
+    }
+  };
   let sqliteClosed = false;
   const close = (): void => {
     if (sqliteClosed) return;
@@ -278,18 +295,22 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     db.exec('PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     restrict();
     // The confirmation writes a nonce into page 1, so a page 1 that already
-    // names another module must be refused before it: the format magic is read
-    // through the held descriptor — not through the connection whose
-    // attribution is exactly what is still unproven — and a foreign ledger is
-    // refused with nothing written at all (ruling 11.1).
+    // names another module must be refused before it, with nothing written at
+    // all (ruling 11.1, N12-1). The held-descriptor magic read catches a
+    // foreign main file without touching the connection; it cannot see a
+    // page 1 still pending in the WAL, so format eligibility is then read
+    // effectively through the connection — application id and table presence
+    // — before any confirmation commits. That read is refusal-only: no
+    // registration proceeds on it, and the format is revalidated below on
+    // the confirmed connection and again inside the write transaction.
     if (create) assertHeldFormatMagic(database, stateDir);
-    // The write connection is confirmed before any schema is inspected: the
-    // schema decides what this open and its registration do, so it may only be
-    // read on the connection whose header write landed on the held file
-    // (N10-2). A held file with no bytes cannot hold a schema, so confirming
-    // it at open would only write a header into a file nobody wrote yet; the
-    // first write transaction confirms it there instead.
+    // The authoritative schema decisions are read only after the write
+    // connection is confirmed (N10-2). A held file with no bytes cannot hold
+    // a schema, so confirming it at open would only write a header into a
+    // file nobody wrote yet; the first write transaction confirms it there
+    // instead.
     if (create && Number(fstatSync(database.handle, { bigint: true }).size) > 0) {
+      refuseIneligibleFormat(headerField(db, 'application_id'), tableCount());
       // The confirmation sequence itself is serialized: held for the whole
       // registration when lockOnOpen took the lock, otherwise under a
       // temporary lock released as soon as the confirmation value is
@@ -303,22 +324,15 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       }
       assertConnected();
     }
-    // Page 1 belongs to this module: an application id that is neither the
-    // ledger format magic nor an unformatted zero names a ledger this build
-    // did not create. This is the authoritative read — it sees page 1 through
-    // the confirmed connection, including anything a WAL still held — and the
-    // write transaction re-reads it before it writes (ruling 11.1, 11.4).
+    // Revalidated after attribution: page 1 belongs to this module, read on
+    // the confirmed connection including anything a WAL still held (ruling
+    // 11.1, 11.4, N12-1). The write transaction re-reads it once more before
+    // it initializes or writes (N12-2).
     const applicationId = headerField(db, 'application_id');
-    if (applicationId !== 0 && applicationId !== SESSION_ARCHIVE_LEDGER_APPLICATION_ID) {
-      throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is not a session archive ledger: application id ${applicationId}, expected ${SESSION_ARCHIVE_LEDGER_APPLICATION_ID}; a foreign ledger is never rewritten`);
-    }
-    // Zero is only acceptable for a database this build has not formatted yet:
-    // a database carrying tables but no format magic is refused instead of
-    // being adopted silently.
-    schemaReady = tableCount() > 0;
-    if (applicationId === 0 && schemaReady) {
-      throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} carries tables but no ledger format magic`);
-    }
+    const tables = tableCount();
+    refuseIneligibleFormat(applicationId, tables);
+    formatApplicationId = applicationId;
+    schemaReady = tables > 0;
   } catch (error) {
     // A refused connection closes its database and, when this call opened the
     // handles, releases them too: a caller never inherits a leak (R4-4). A
