@@ -92,8 +92,8 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
   - [ ] Lot gate: scoped API test run.
 
 - [ ] **Lot S6 — Session list endpoint**
-  - [ ] RED test: workspace sessions ordered by last activity for the caller and workspace, `read` token accepted, cross-principal sessions absent.
-  - [ ] Implement `GET /api/v1/auth/session/turn/v1/sessions`.
+  - [x] RED test: workspace sessions ordered by last activity for the caller and workspace, `read` token accepted, cross-principal sessions absent.
+  - [x] Implement `GET /api/v1/auth/session/turn/v1/sessions`.
   - [ ] Lot gate: scoped API test run.
 
 - [ ] **Lot S7 — Final validation**

@@ -43,12 +43,29 @@ export interface SessionTurnPilotDeps {
   /** Version-bumping renewal of `updatedAt`, the anchor of the derived lease. */
   renew(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
   generation(): { generationId: string; status: string } | undefined;
+  /** The caller own workspace sessions, most recent first. */
+  list(input: {
+    tenantId: string;
+    workspaceId: string;
+    principalId: string;
+    limit: number;
+  }): Promise<readonly SessionTurnSessionSummary[]>;
   now?(): number;
   leaseSeconds?: number;
 }
 
+/** One workspace session a `--continue`/`--resume` client can offer. */
+export interface SessionTurnSessionSummary {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly updatedAt: string;
+  readonly leaseExpiresAt: string;
+  readonly activeTurnId: string | null;
+}
+
 export interface SessionTurnPilotRoutes {
   readonly lease: Handler;
+  readonly sessions: Handler;
 }
 
 const leaseRequest = z.strictObject({
@@ -57,6 +74,13 @@ const leaseRequest = z.strictObject({
 });
 
 const id = (value: string): string => value;
+
+const sessionsQuery = z.object({
+  workspaceId: z.string().trim().min(1).max(128),
+  limit: z.coerce.number().int().min(1).optional(),
+});
+const DEFAULT_SESSION_LIST_LIMIT = 20;
+const MAX_SESSION_LIST_LIMIT = 50;
 
 export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): SessionTurnPilotRoutes => {
   const now = deps.now ?? Date.now;
@@ -131,5 +155,32 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     }, 200);
   };
 
-  return { lease };
+  /**
+   * `stp --continue` / `stp --resume` need the workspace sessions the caller may resume, most
+   * recently active first. A read token suffices: listing grants no authority by itself.
+   */
+  const sessions: Handler = async (c) => {
+    const parsed = sessionsQuery.safeParse(c.req.query());
+    if (!parsed.success) return c.json({ error: 'invalid_session_turn' }, 400);
+    const { workspaceId } = parsed.data;
+    const limit = Math.min(MAX_SESSION_LIST_LIMIT, parsed.data.limit ?? DEFAULT_SESSION_LIST_LIMIT);
+
+    const principal = await deps.verify(c.req.raw);
+    if (!principal) return c.json({ error: 'session_turn_authority_refused' }, 403);
+    if (!principal.scopes.includes(SESSION_TURN_SCOPES.read)) {
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
+    const membership = await deps.membership(id(principal.principalId), workspaceId);
+    if (!membership) return c.json({ error: 'session_turn_authority_refused' }, 403);
+
+    const listed = await deps.list({
+      limit,
+      principalId: principal.principalId,
+      tenantId: membership.tenantId,
+      workspaceId,
+    });
+    return c.json({ sessions: listed, workspaceId }, 200);
+  };
+
+  return { lease, sessions };
 };

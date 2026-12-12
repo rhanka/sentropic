@@ -30,6 +30,7 @@ export const SESSION_PATHS = [
   // The pilot lease is not part of the frozen v1.1 contract; its path is pinned on both sides by
   // `session-turn-stream.spec.ts` (mounted) and the api lease suite (mounted at this path).
   '/session/turn/v1/lease',
+  '/session/turn/v1/sessions',
 ] as const;
 
 const createAuthorPort = (key: NamespaceCutoverKey) => {
