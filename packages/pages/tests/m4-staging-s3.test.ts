@@ -73,7 +73,8 @@ test('refuses a content range naming other offsets', async () => {
 });
 
 test('refuses a range answer without a length', async () => {
-  const { client } = double(() => getObject(source([bytes(1, 2, 3, 4)])));
+  // The content range is consistent here, so only the missing length refuses.
+  const { client } = double(() => getObject(source([bytes(1, 2, 3, 4)]), { ContentRange: 'bytes 0-3/10' }));
   const staging = createS3StagingPort({ client, bucket: 'b' });
   await assert.rejects(
     () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
@@ -153,4 +154,61 @@ test('refuses to stage into a bucket that is not versioned', async () => {
   const session = await staging.open({ key: 'k', contentType: 'text/html' });
   await session.append(bytes(1, 2, 3));
   await assert.rejects(() => session.commit(), /versioning is required/);
+});
+
+test('refuses a range answer that declares no status', async () => {
+  // M10: an answer with no status is not evidence of a partial response: the
+  // range is refused instead of being trusted because the status is absent.
+  const { client } = double(() => ({ Body: source([bytes(1, 2, 3, 4)]),
+    ContentRange: 'bytes 0-3/10', ContentLength: 4 }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  await assert.rejects(
+    () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
+    /no status/,
+  );
+});
+
+test('refuses a range answer that carries no content range', async () => {
+  // M10: without its content range the answer does not name the bytes it
+  // carries, so it proves nothing about the range that was asked for.
+  const { client } = double(() => getObject(source([bytes(1, 2, 3, 4)]), { ContentLength: 4 }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  await assert.rejects(
+    () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
+    /no content range/,
+  );
+});
+
+test('closes the body before a range answer is refused', async () => {
+  // M10: the metadata is judged after the body is opened, so a refusal can
+  // close it. A rejected answer must not hold the socket or the lock.
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(bytes(1, 2, 3, 4)); },
+    cancel() { cancelled += 1; },
+  });
+  const { client } = double(() => ({ Body: body, $metadata: { httpStatusCode: 200 }, ContentLength: 4 }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  await assert.rejects(
+    () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
+    /status 200/,
+  );
+  assert.equal(cancelled, 1, 'the refused answer was left open');
+  assert.equal(body.locked, false, 'the refused answer kept the reader lock');
+});
+
+test('seals on the version the completion answer names, never a HEAD of the key', async () => {
+  // M14: a HEAD follow-up attributes whatever version the key carries now to
+  // this attempt. The answer itself is the only operation-bound identity.
+  const { client, calls } = double((call) => {
+    if (call.name === 'CreateMultipartUploadCommand') return { UploadId: 'u1' };
+    if (call.name === 'UploadPartCommand') return { ETag: '"e1"' };
+    if (call.name === 'CompleteMultipartUploadCommand') return {};
+    return { VersionId: 'v-head' };
+  });
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const session = await staging.open({ key: 'k', contentType: 'text/html' });
+  await session.append(bytes(1, 2, 3));
+  await assert.rejects(() => session.commit(), /names no version/);
+  assert.equal(calls.some((call) => call.name === 'HeadObjectCommand'), false, 'a HEAD named the version');
 });
