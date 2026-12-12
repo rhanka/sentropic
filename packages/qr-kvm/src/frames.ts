@@ -192,3 +192,64 @@ export function openManifest(keys: TransferKeys, frame: Uint8Array): Manifest {
   const body = open(keys.key, frameNonce(keys, MANIFEST_SEQ), header, frame.subarray(MANIFEST_HEADER_BYTES));
   return decodeManifestBody(body);
 }
+
+/** Seal one droplet: the 14-byte clear header is the AAD, the payload is `ltSeed || ltDegree || xorBlock`. */
+export function sealDroplet(keys: TransferKeys, droplet: DropletFrame): Uint8Array {
+  assertSecrets(keys);
+  assertFrameSeq(droplet.frameSeq);
+  if (droplet.frameSeq === MANIFEST_SEQ) {
+    throw new QrKvmError('bad-frame-seq', 'a droplet must not reuse the manifest frame sequence');
+  }
+  if (!Number.isInteger(droplet.ltSeed) || droplet.ltSeed < 0 || droplet.ltSeed > MAX_FRAME_SEQ) {
+    throw new QrKvmError('bad-droplet', 'ltSeed must be a uint32');
+  }
+  if (!Number.isInteger(droplet.ltDegree) || droplet.ltDegree < 1 || droplet.ltDegree > 0xffff) {
+    throw new QrKvmError('bad-droplet', 'ltDegree must be a uint16 >= 1');
+  }
+  if (!Number.isInteger(droplet.flags) || droplet.flags < 0 || droplet.flags > 0xff) {
+    throw new QrKvmError('bad-droplet', 'flags must be one byte');
+  }
+  if (droplet.block.length === 0) {
+    throw new QrKvmError('bad-droplet', 'a droplet must carry at least one payload byte');
+  }
+  const header = new Uint8Array(DROPLET_HEADER_BYTES);
+  const view = new DataView(header.buffer);
+  view.setUint16(0, MAGIC_VERSION);
+  header[2] = FRAME_TYPE_DROPLET;
+  header[3] = droplet.flags;
+  header.set(keys.transferId, 4);
+  view.setUint32(10, droplet.frameSeq);
+  const payload = new Uint8Array(DROPLET_META_BYTES + droplet.block.length);
+  const payloadView = new DataView(payload.buffer);
+  payloadView.setUint32(0, droplet.ltSeed);
+  payloadView.setUint16(4, droplet.ltDegree);
+  payload.set(droplet.block, DROPLET_META_BYTES);
+  return concat(header, seal(keys.key, frameNonce(keys, droplet.frameSeq), header, payload));
+}
+
+/** Open a droplet frame; a blurred, torn or injected frame never reaches the LT decoder. */
+export function openDroplet(keys: TransferKeys, frame: Uint8Array): DropletFrame {
+  const minimum = DROPLET_HEADER_BYTES + DROPLET_META_BYTES + GCM_TAG_BYTES + 1;
+  if (frame.length < minimum) {
+    throw new QrKvmError('truncated', `a droplet frame needs at least ${minimum} bytes`);
+  }
+  const header = frame.subarray(0, DROPLET_HEADER_BYTES);
+  checkClearHeader(header, FRAME_TYPE_DROPLET, keys);
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const frameSeq = view.getUint32(10);
+  if (frameSeq === MANIFEST_SEQ) {
+    throw new QrKvmError('bad-frame-seq', 'a droplet must not reuse the manifest frame sequence');
+  }
+  const payload = open(keys.key, frameNonce(keys, frameSeq), header, frame.subarray(DROPLET_HEADER_BYTES));
+  if (payload.length < DROPLET_META_BYTES + 1) {
+    throw new QrKvmError('bad-droplet', 'a droplet payload must carry its metadata and a payload byte');
+  }
+  const payloadView = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  return {
+    frameSeq,
+    flags: header[3] as number,
+    ltSeed: payloadView.getUint32(0),
+    ltDegree: payloadView.getUint16(4),
+    block: Uint8Array.from(payload.subarray(DROPLET_META_BYTES)),
+  };
+}
