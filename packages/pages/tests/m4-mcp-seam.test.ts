@@ -157,6 +157,22 @@ test('streams the HTTP publish route through the same seam', async () => {
   assert.equal(f.stagedCalls.length, 1);
 });
 
+test('answers an over-budget HTTP publication with the body contract, not an envelope', async () => {
+  // M5 — the publication route keeps the pre-seam size contract: content past
+  // its bound is a 413 body_too_large of the body, with every sealed reference
+  // withdrawn, never a JSON-RPC envelope about a request that is not MCP.
+  const f = fixture();
+  const body = JSON.stringify({ artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+    expectedCurrentReleaseId: null,
+    files: [{ path: 'index.html', mimeType: 'text/html', text: 'y'.repeat(4 * MiB + 1) }] });
+  const response = await f.call('https://site.test/api/artifacts_publish', body);
+  assert.ok(response);
+  assert.equal(response.status, 413, await response.clone().text());
+  assert.deepEqual(await response.json(), { code: 'body_too_large' });
+  assert.equal(f.stagedCalls.length, 0, 'an over-budget publication must not commit');
+  assert.equal(f.staging.objects.size, 0, 'an over-budget publication left a sealed version behind');
+});
+
 test('withdraws every sealed reference when the aggregate content bound refuses', async () => {
   // N4: the fifth 4 MiB file pushes the attempt past its 16 MiB aggregate
   // budget. The version it just sealed must already be registered for
@@ -335,4 +351,47 @@ test('stops staging a request whose signal is already aborted', async () => {
   assert.ok(response);
   assert.equal(f.stagedCalls.length, 0, 'an aborted request must not publish');
   assert.equal(f.staging.objects.size, 0, 'an aborted request must not leave a sealed version');
+});
+
+test('validates the descriptors the caller submitted, not a rewritten copy', async () => {
+  // B2 — the profile decides on the entry that was sent. An entry carrying a
+  // property the inline file form does not allow is refused here, exactly as
+  // the parsed path refuses it, instead of being rebuilt into a valid-looking
+  // entry that publishes content the profile never accepted.
+  const f = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 71, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html',
+        text: '<p>b2</p>', digest: `sha256:${'a'.repeat(64)}` }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200, await response.clone().text());
+  const payload = await response.json() as { id: number; result: { isError: boolean;
+    structuredContent: { ok: boolean; error?: { code?: string } } } };
+  assert.equal(payload.id, 71);
+  assert.equal(payload.result.isError, true, 'a descriptor the profile refuses must be refused');
+  assert.equal(payload.result.structuredContent.ok, false);
+  assert.equal(payload.result.structuredContent.error?.code, 'invalid_request', JSON.stringify(payload));
+  assert.equal(f.stagedCalls.length, 0, 'a refused descriptor must not publish');
+  assert.equal(f.staging.objects.size, 0, 'a refused attempt must leave no sealed version');
+  assert.equal(f.staging.discarded.length, 1, 'the staged field of a refused attempt must be withdrawn');
+});
+
+test('withdraws the staged content when the declared type cannot be validated', async () => {
+  // M9 — a publication refused because a staged file is not the type it
+  // declares is a refused attempt like any other: the reference it sealed is
+  // withdrawn, so staging keeps nothing the store never received.
+  const f = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 81, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'pixel.png', mimeType: 'image/png',
+        text: '<p>not a png</p>' }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200, await response.clone().text());
+  const payload = await response.json() as { result: { isError: boolean } };
+  assert.equal(payload.result.isError, true, JSON.stringify(payload));
+  assert.equal(f.stagedCalls.length, 0, 'a refused type must not publish');
+  assert.equal(f.staging.objects.size, 0, 'a refused type left its staged version behind');
+  assert.equal(f.staging.discarded.length, 1, 'the staged field must be withdrawn');
 });

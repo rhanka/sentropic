@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
-import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
+import { ARTIFACTS_TOOL_DEFINITIONS, ArtifactProfileInputError, createArtifactsManifest,
+  type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
 import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
@@ -45,8 +46,14 @@ const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].m
  */
 export function seamPublicationFailure(tool: string, cause: unknown) {
   const operation = tool.startsWith('artifacts_') ? tool.slice('artifacts_'.length) : tool;
+  // The profile's own refusal is projected the way the artifacts executor
+  // projects it, so a seam-level validation failure answers the public code and
+  // status the pre-seam path answered instead of an unclassified 500.
   const failure = classifyArtifactFailure(cause, { invocationId: randomUUID(), operation,
-    phase: 'entry', commitState: 'not_committed' });
+    phase: cause instanceof ArtifactProfileInputError ? cause.phase : 'entry',
+    commitState: 'not_committed' },
+  (error) => error instanceof ArtifactProfileInputError
+    ? new ArtifactOperationError(error.category, { publicDetails: error.details }) : undefined);
   const projected = projectArtifactHttpOutcome({ ok: false, failure }, true);
   return { operation, status: projected.status, body: projected.body };
 }
@@ -302,8 +309,20 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (files === undefined) {
       return refuseVariant(tool, 'its file entries do not map one-to-one onto the staged content of the request');
     }
+    // B2 — the profile decides on the descriptors the caller submitted. Every
+    // entry keeps the keys it carried, and only its content representation is
+    // replaced by an empty value of that same representation, because the
+    // content itself is staged here and never inline. Synthesizing a fresh
+    // entry instead would publish a submission the profile refuses.
+    const descriptors = (Array.isArray(args.files) ? args.files : []).map((entry) => {
+      if (!isRecord(entry)) return entry;
+      const copy: Record<string, unknown> = { ...entry };
+      if (stagedIndexOf(entry.text) !== undefined) copy.text = '';
+      if (stagedIndexOf(entry.bytes) !== undefined) copy.bytes = [];
+      return copy;
+    });
     try {
-      host.profile.validate(tool, { ...args, files: files.map((file) => ({ path: file.path, mimeType: file.mime, text: '' })) },
+      host.profile.validate(tool, { ...args, files: descriptors },
         typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined);
     } catch (cause) {
       return { kind: 'failure', cause };
