@@ -364,8 +364,9 @@ describe('RM-C trunk link owner', () => {
     // §7.2: activation emitted ready and state.applied on the first two slots
     // of this direction.
     const start = toApp.peek();
-    expect(toApp.next()).toBe(start);
-    expect(sibling.next()).toBe(start + 1);
+    const ping = { v: 1, t: 'ping', ch: 0 };
+    expect(link.dispatchOutbound(toApp, ping)).toMatchObject({ ok: true, s: start });
+    expect(link.dispatchOutbound(sibling, ping)).toMatchObject({ ok: true, s: start + 1 });
     // The inbound space only ever moved by observation: hello, the two image
     // records and state.active consumed slots 0–3.
     expect(toNode.peek()).toBe(4);
@@ -377,22 +378,26 @@ describe('RM-C trunk link owner', () => {
     const link = openLink();
     activateTrunkLink(link, TENANT_A);
     const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
-    const toNode = link.issueCapability({ purpose: 'terminal', direction: 'app-to-node' });
-    const allocated = toApp.next();
+    const allocatedResult = link.dispatchOutbound(toApp, { v: 1, t: 'ping', ch: 0 });
+    if (!allocatedResult.ok) throw new Error('expected allocation');
+    const allocated = allocatedResult.s;
     // The activation records consumed slots 0–3; the next inbound slot is 4.
-    expect(toNode.observe(4)).toBe(true);
+    expect(link.dispatchInbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 4 }).ok).toBe(true);
     expect(link.snapshot().sequences).toEqual({
       'node-to-app': allocated + 1,
       'app-to-node': 5,
     });
+    const staleTransport = link.transport();
     link.beginGeneration(2, link.lifecycleToken());
     // One transition, one reset: the predicate closes and both spaces restart.
     expect(link.generation()).toBe(2);
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 0, 'app-to-node': 0 });
     // I1: the previous generation's capabilities are refusals, not handles.
-    expect(() => toApp.next()).toThrow(RangeError);
-    expect(toNode.observe(0)).toBe(false);
+    expect(link.dispatchOutbound(toApp, { v: 1, t: 'ping', ch: 0 }))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.dispatchInbound(staleTransport, { v: 1, t: 'ping', ch: 0, s: 0 }))
+      .toMatchObject({ ok: false, code: 'stale-transport' });
     expect(() => link.beginGeneration(2, link.lifecycleToken())).toThrow(RangeError);
     expect(() => link.beginGeneration(1, link.lifecycleToken())).toThrow(RangeError);
   });
@@ -516,7 +521,8 @@ describe('RM-C terminal dispatch authorization', () => {
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(link.binding(2)).toBeNull();
     expect(link.bindingForSid('s-1')).toBeNull();
-    expect(() => toApp.next()).toThrow(RangeError);
+    expect(link.dispatchOutbound(toApp, { v: 1, t: 'ping', ch: 0 }))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
     expect(bound.handle.isCurrent()).toBe(false);
     expect(link.openTerminal(link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }), bound.handle, openedInput))
       .toEqual({ ok: false, code: 'sync-state-invalid' });
