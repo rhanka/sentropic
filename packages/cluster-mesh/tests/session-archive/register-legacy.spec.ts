@@ -31,11 +31,25 @@ let beforeSqliteWriteOpen: ((path: string) => () => void) | undefined;
 let sqliteOpens: boolean[] | undefined;
 // Fault seams for the ledger lock (item 3): a lock whose initialization or
 // release fails must not leave an entry that blocks every later registration.
-const fileFaults = vi.hoisted(() => ({ lockFsyncFailure: false, lockInitReplaceEntry: false }));
+const fileFaults = vi.hoisted(() => ({ lockFsyncFailure: false, lockInitReplaceEntry: false, lockUnlinkFailure: false, trackCloses: false, closed: [] as string[] }));
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>();
   return {
     ...fs,
+    unlinkSync: (path: Parameters<typeof fs.unlinkSync>[0]) => {
+      if (fileFaults.lockUnlinkFailure && String(path).endsWith('ledger.sqlite3.lock')) {
+        throw Object.assign(new Error('EIO: simulated unlink failure'), { code: 'EIO' });
+      }
+      return fs.unlinkSync(path);
+    },
+    closeSync: (fd: Parameters<typeof fs.closeSync>[0]) => {
+      // Name the descriptor's target before closing it, so a test can prove a
+      // cleanup closed what a failing step could not remove (N12-6).
+      if (fileFaults.trackCloses) {
+        try { fileFaults.closed.push(fs.readlinkSync(`/proc/self/fd/${fd}`)); } catch { /* the descriptor is already gone */ }
+      }
+      return fs.closeSync(fd);
+    },
     fsyncSync: (fd: number) => {
       if (fileFaults.lockFsyncFailure) {
         let target = '';
@@ -281,6 +295,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   fileFaults.lockFsyncFailure = false;
   fileFaults.lockInitReplaceEntry = false;
+  fileFaults.lockUnlinkFailure = false;
+  fileFaults.trackCloses = false;
+  fileFaults.closed.length = 0;
   nonceFaults.queue.length = 0;
   for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
@@ -1298,6 +1315,66 @@ describe('concurrent registration (N1)', () => {
     }).then(() => undefined, (error: unknown) => String(error));
     hashing.mockRestore();
     expect(refusal).toMatch(/simulated hashing failure/u);
+    expect(refusal).toMatch(/cannot release the session archive ledger lock/u);
+  });
+
+  it('reports a failed lock initialization and both of its cleanup failures together (N12-6)', async () => {
+    const stateDir = await freshStateDir();
+    fileFaults.lockFsyncFailure = true;
+    fileFaults.lockUnlinkFailure = true;
+    fileFaults.trackCloses = true;
+    let refusal: string | undefined;
+    try {
+      refusal = await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir })
+        .then(() => undefined, (error: unknown) => String(error));
+    } finally {
+      fileFaults.lockFsyncFailure = false;
+      fileFaults.lockUnlinkFailure = false;
+      fileFaults.trackCloses = false;
+    }
+    // The initialization failure stays primary and the removal failure is
+    // reported with it: neither replaces the other (N12-6).
+    expect(refusal).toMatch(/simulated lock fsync failure/u);
+    expect(refusal).toMatch(/simulated unlink failure/u);
+    // The remaining cleanup still ran: the descriptor was closed even though
+    // the entry could not be removed.
+    expect(fileFaults.closed.some((target) => target.endsWith('ledger.sqlite3.lock'))).toBe(true);
+  });
+
+  it('reports a close failure and the lock release failure together with the primary cause (N12-6)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const root = await makeTemp('sa-l1-n126-');
+    const localPath = join(root, 'archive.tar.zst');
+    await writeFile(localPath, 'synthetic-zstd-bytes');
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    let closing = false;
+    const originalClose = DatabaseSync.prototype.close;
+    const close = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(function (this: DatabaseSync) {
+      // Armed by the hashing failure below, so only the write connection this
+      // registration is about to close is affected.
+      if (closing) throw new Error('simulated close failure');
+      return originalClose.call(this);
+    });
+    const hashing = vi.spyOn(localHash, 'observeLocalFile').mockImplementation(async () => {
+      try { unlinkSync(lockPath); } catch { /* the entry is already gone */ }
+      closing = true;
+      throw new Error('simulated hashing failure');
+    });
+    let refusal: string | undefined;
+    try {
+      refusal = await registerLegacyArchives({
+        manifest: manifestOf([entry(KEYS[1]!, { local: { path: localPath } })]), retainedRoot: root, stateDir,
+      }).then(() => undefined, (error: unknown) => String(error));
+    } finally {
+      hashing.mockRestore();
+      close.mockRestore();
+    }
+    // The primary cause and both cleanup failures are reported: the close
+    // exception does not mask the lock release failure, and neither masks the
+    // failure that started the cleanup (N12-6).
+    expect(refusal).toMatch(/simulated hashing failure/u);
+    expect(refusal).toMatch(/simulated close failure/u);
     expect(refusal).toMatch(/cannot release the session archive ledger lock/u);
   });
 
