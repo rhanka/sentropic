@@ -5,8 +5,10 @@
 // zero remote operations: it imports no network or storage client and never
 // calls the remote-client boundary.
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
-import { archiveRowSnapshot, assertIssuedBatch, beginArchivePreparation, captureLedgerBinding, effectiveEntry, issueArchiveBatch, preparationOf, type ArchiveBatch, type ArchivePreparation, type ArchiveWrite } from './archive-writes.js';
+import { archiveRowSnapshot, assertPreparedWrites, effectiveEntry, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from './archive-writes.js';
+import { captureLedgerBinding } from './ledger-files.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
@@ -22,11 +24,16 @@ export interface SessionArchiveRegistrationInput {
   readonly now?: () => string;
 }
 
-/** A registration that has read the ledger and hashed its files, not yet written. */
-export interface PreparedLegacyRegistration {
-  /** Issued, frozen and bound to `stateDir`; never assembled by a caller. */
-  readonly batch: ArchiveBatch;
-}
+const ISSUED_BATCHES = new WeakMap<ArchiveBatch, IssuedPreparation>();
+
+/** The ledger can verify issuance by identity without being able to mint it. */
+export const assertArchivePreparation = (batch: ArchiveBatch): IssuedPreparation => {
+  const issued = ISSUED_BATCHES.get(batch);
+  if (issued === undefined) {
+    throw new SessionArchiveLedgerError('an archive write batch must be issued by preparation, never constructed by hand');
+  }
+  return issued;
+};
 
 const manifestDigestOf = (manifest: LegacyAdoptionManifest): string =>
   createHash('sha256').update(canonicalLegacyAdoptionManifest(manifest)).digest('hex');
@@ -39,7 +46,7 @@ const forbiddenDirs = (input: SessionArchiveRegistrationInput): string[] =>
  * reused, so a changed or removed archive cannot keep stale evidence (MAJOR
  * 11).
  */
-const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string, preparation?: ArchivePreparation): Promise<HashedObservation> => {
+const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string, preparation?: object): Promise<HashedObservation> => {
   if (path === null) return { observation: null, missing: false, provenance: absentLocalEvidence() };
   if (input.retainedRoot === undefined) {
     throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
@@ -135,22 +142,27 @@ export const planLegacyRegistration = async (input: SessionArchiveRegistrationIn
  * also records the archive ids it observed: the write transaction re-reads the
  * rows, re-runs the receipt checks and refuses a stale snapshot (N1).
  */
-export const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<PreparedLegacyRegistration> => {
+const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<ArchiveBatch> => {
   const now = input.now ?? (() => new Date().toISOString());
-  const manifest = assertValidLegacyAdoptionManifest(input.manifest);
+  const ledgerBinding = captureLedgerBinding(input.stateDir);
+  const retainedRoot = input.retainedRoot === undefined ? undefined : resolve(input.retainedRoot);
+  const manifest = immutableArchiveData(assertValidLegacyAdoptionManifest(immutableArchiveData(input.manifest)));
   const digest = manifestDigestOf(manifest);
   // The preparation identity, its confinement and the ledger location exist
   // before any hashing: only observations minted under them can be issued or
   // persisted (R3-2, N6), and only at the ledger captured here (R4-4).
-  const preparation = beginArchivePreparation({
-    confinement: await confinementContext(input.retainedRoot, forbiddenDirs(input)),
-    ledger: captureLedgerBinding(input.stateDir),
+  const authority: IssuedPreparation = Object.freeze({
+    preparation: Object.freeze({}),
+    manifest,
+    confinement: immutableArchiveData(await confinementContext(retainedRoot, [ledgerBinding.stateDir])),
+    ledger: ledgerBinding,
   });
-  await assertLocalEvidence(manifest, input);
+  const location = { manifest, stateDir: ledgerBinding.stateDir, retainedRoot: retainedRoot === undefined ? undefined : authority.confinement.root };
+  await assertLocalEvidence(manifest, location);
   // Preparation is genuinely read-only: it hashes the retained files and reads
   // the ledger, so a refused or abandoned preparation leaves no state directory,
   // key or database behind (R3-3).
-  const ledger: SessionArchiveLedger = openSessionArchiveLedgerForRead(input.stateDir);
+  const ledger: SessionArchiveLedger = openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding);
   try {
     const writes: ArchiveWrite[] = [];
     for (const entry of manifest.entries) {
@@ -165,7 +177,7 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
       for (const row of current) assertSameReceipt(entry, row.metadata.entry);
       const effective = effectiveEntry(entry, active[0]?.metadata.entry);
       assertMergedDigests(effective);
-      const local = await observeLocal(effective.local.path, input, now(), preparation);
+      const local = await observeLocal(effective.local.path, location, now(), authority.preparation);
       const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId });
       // A finalised object key never returns to its provisional identity: the
       // final identity is assigned once (design section 4.3).
@@ -204,37 +216,22 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
         observation: local.provenance,
       });
     }
-    return { batch: issueArchiveBatch({ stateDir: input.stateDir, manifest, writes, preparation }) };
+    const preparedWrites = immutableArchiveData(writes);
+    assertPreparedWrites(preparedWrites, authority);
+    const batch = Object.freeze({ stateDir: ledgerBinding.stateDir, manifest, writes: preparedWrites });
+    ISSUED_BATCHES.set(batch, authority);
+    return batch;
   } finally {
     ledger.close();
   }
 };
 
 /** Persist a prepared registration in one write transaction. */
-export const commitPreparedRegistration = (input: { readonly stateDir: string; readonly prepared: PreparedLegacyRegistration; readonly now?: () => string }): RegisterReport => {
-  const now = input.now ?? (() => new Date().toISOString());
-  // Only a batch that preparation issued can be committed, and only against
-  // the ledger it was prepared for: a structurally built write is refused
-  // before the ledger opens (R3-2).
-  const batch = assertIssuedBatch(input.prepared.batch);
-  const issued = preparationOf(batch);
-  if (issued === undefined) {
-    throw new SessionArchiveLedgerError('an archive write batch must be issued by preparation, never constructed by hand');
-  }
-  // Stable ledger identity, checked before the ledger opens: a relative
-  // state directory resolves where preparation captured it, a replaced
-  // directory or a ledger that appeared since preparation is a stale
-  // snapshot, never the ledger this batch was issued for (R4-4).
-  const binding = captureLedgerBinding(input.stateDir);
-  if (binding.stateDir !== issued.ledger.stateDir) {
-    throw new SessionArchiveLedgerError(`this preparation was issued for ${issued.ledger.stateDir}, not ${binding.stateDir}`);
-  }
-  if (binding.directoryId !== issued.ledger.directoryId || binding.ledgerId !== issued.ledger.ledgerId) {
-    throw new SessionArchiveLedgerError(`stale snapshot: the ledger at ${binding.stateDir} changed identity after preparation`);
-  }
-  const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
+const commitPreparedRegistration = (batch: ArchiveBatch, now: string): RegisterReport => {
+  const { ledger: binding } = assertArchivePreparation(batch);
+  const ledger: SessionArchiveLedger = openSessionArchiveLedger(binding.stateDir, { expectedBinding: binding });
   try {
-    ledger.applyArchives(batch, now());
+    ledger.applyArchives(batch, now);
     // Reports are read back from the ledger: status and deletion eligibility
     // are persisted state, never a constant (BLOCKER 2).
     const archives = batch.writes.map((write) => {
@@ -251,5 +248,8 @@ export const commitPreparedRegistration = (input: { readonly stateDir: string; r
 
 /** Phase A registration. Nothing here can reach a remote client: the module
  * imports no network client and never calls the remote-client boundary. */
-export const registerLegacyArchives = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<RegisterReport> =>
-  commitPreparedRegistration({ stateDir: input.stateDir, prepared: await prepareLegacyRegistration(input), now: input.now });
+export const registerLegacyArchives = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<RegisterReport> => {
+  const now = input.now ?? (() => new Date().toISOString());
+  const batch = await prepareLegacyRegistration({ ...input, now });
+  return commitPreparedRegistration(batch, now());
+};

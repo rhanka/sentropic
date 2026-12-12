@@ -7,6 +7,6 @@ export * from './manifest.js';
 export * from './ledger.js';
 export * from './local-hash.js';
 export * from './register-report.js';
-export * from './register.js';
+export { planLegacyRegistration, registerLegacyArchives, type SessionArchiveRegistrationInput } from './register.js';
 export * from './remote-boundary.js';
 export * from './cli.js';
