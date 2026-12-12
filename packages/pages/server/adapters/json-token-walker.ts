@@ -29,6 +29,9 @@ export const WALK_LIMITS: WalkLimits = { maxDepth: 8, maxKeyChars: 128, maxMetad
 /** Consumes one field's string chunks; the walker waits for it per field. */
 export type FieldStream<T> = (chunks: AsyncIterable<string>) => Promise<T>;
 
+/** Consumes one byte-array field's numbers; resolves to the staged result. */
+export type NumberFieldStream<T> = (chunks: AsyncIterable<number>) => Promise<T>;
+
 /**
  * Brand carried by every placeholder marker (see `placeholders` below).
  * A module-local symbol cannot be produced by caller JSON, so a marker the
@@ -67,7 +70,7 @@ export async function walkJson<T>(input: {
    * `bytes` file content): numbers stream one by one to the hook instead of
    * being assembled, so a large integer array never materializes either.
    */
-  arrayField?: (key: string) => FieldStream<number> | undefined;
+  arrayField?: (key: string) => NumberFieldStream<T> | undefined;
   /**
    * M4 wiring — when true, a streamed field leaves a `{ $staged: index, [STAGED_MARKER]: true }`
    * marker in the document (index into `streamed`, in encounter order) so the
@@ -222,7 +225,7 @@ export async function walkJson<T>(input: {
             yield value;
           }
         };
-        streamed.push(await arrayStreamer(numbers()) as T);
+        streamed.push(await arrayStreamer(numbers()));
         if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
         return input.placeholders === true ? { $staged: index, [STAGED_MARKER]: true } : undefined;
       }
