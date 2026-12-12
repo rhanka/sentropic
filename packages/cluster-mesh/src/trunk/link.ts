@@ -25,11 +25,13 @@ import {
 import {
   buildTrunkTermOpen,
   buildTrunkTermOpened,
-  createTrunkTerminalChannels,
+  createTrunkTerminalTable,
+  isTrunkTerminalChannelNumber,
+  TRUNK_TERM_CHUNK_MAX_RAW_BYTES,
+  TRUNK_TERM_DEFAULT_CHANNEL,
   type TrunkTerminalChannel,
-  type TrunkTerminalChannelBind,
-  type TrunkTerminalChannels,
-  type TrunkTerminalOpenRequest,
+  type TrunkTerminalChannelState,
+  type TrunkTerminalTable,
 } from './terminal.js';
 import { validateTrunkRecord } from './records.js';
 import {
@@ -103,11 +105,51 @@ export interface TrunkLinkCapability extends TrunkSequencePort {
   snapshot(): TrunkLinkSnapshot;
 }
 
-/** Payload of an authorized `term.opened` emission (§7.2). */
-export interface TrunkLinkTerminalOpen {
+/** §4.1: a requester-side allocation; the owner authorizes it before the table records it. */
+export interface TrunkLinkTerminalBindRequest {
+  readonly attachment: TrunkAttachmentScope;
   readonly sid: string;
   /** The node the authenticated attachment authorizes — never a self-declared peer. */
+  readonly nodeId?: string;
+  readonly ch?: number;
+  readonly mode?: 'open' | 'resume';
+  readonly afterSeq?: number | null;
+  readonly receivedSegBytes?: number;
+}
+
+/**
+ * §1.2/§4.1: an opaque, owner-issued binding handle. It cannot be renewed,
+ * transferred or forged: every use rechecks the owner's generation, its
+ * termination and the current table, so a handle of a closed binding or an
+ * obsolete generation is a permanent refusal (I13).
+ */
+export interface TrunkTerminalHandle {
+  readonly ch: number;
+  readonly sid: string;
   readonly nodeId: string;
+  readonly generation: number;
+  isCurrent(): boolean;
+  state(): Exclude<TrunkTerminalChannelState, 'UNALLOCATED'>;
+  channel(): TrunkTerminalChannel | null;
+}
+
+export type TrunkLinkTerminalRefusal =
+  | { ok: false; code: 'sync-state-invalid' }
+  | { ok: false; code: 'terminal-cross-attachment' }
+  | { ok: false; code: 'terminal-node-mismatch' }
+  | { ok: false; code: 'terminal-channel-invalid' }
+  | { ok: false; code: 'terminal-channel-mismatch' }
+  | { ok: false; code: 'terminal-unauthorized' };
+
+export type TrunkLinkTerminalBind =
+  | { ok: true; handle: TrunkTerminalHandle; channel: TrunkTerminalChannel }
+  | TrunkLinkTerminalRefusal;
+
+/** Payload of an authorized `term.opened` confirmation (§7.2, §4.1). */
+export interface TrunkLinkTerminalOpen {
+  /** Cross-checks only: the binding fixes the session, the node and the channel. */
+  readonly sid?: string;
+  readonly nodeId?: string;
   readonly ch?: number;
   readonly generation: number;
   readonly incarnation: number;
@@ -122,9 +164,9 @@ export interface TrunkLinkTerminalOpen {
 
 /** Payload of an authorized trunk re-open of a bound channel (§7.5). */
 export interface TrunkLinkTerminalReopen {
-  readonly sid: string;
-  /** The node the authenticated attachment authorizes — never a self-declared peer. */
-  readonly nodeId: string;
+  /** Cross-checks only: the binding fixes the session, the node and the channel. */
+  readonly sid?: string;
+  readonly nodeId?: string;
   readonly ch?: number;
   readonly mode: 'observe' | 'control';
   readonly afterSeq: number | null;
@@ -182,10 +224,12 @@ export interface TrunkLinkOwner {
     readonly direction: TrunkLinkDirection;
     readonly transport?: TrunkTransport;
   }): TrunkLinkCapability;
-  /** §7.2: requester-side terminal channel allocation inside this generation. */
-  bindTerminal(input: TrunkTerminalOpenRequest): TrunkTerminalChannelBind;
-  /** An immutable copy of a current binding, or null when the gate exposes none. */
-  binding(sid: string): TrunkTerminalChannel | null;
+  /** §4.1/§7.2: the only terminal allocation entry of this generation. */
+  bindTerminal(input: TrunkLinkTerminalBindRequest): TrunkLinkTerminalBind;
+  /** The binding of a channel identity, or null when the gate exposes none. */
+  binding(ch: number): TrunkTerminalChannel | null;
+  /** The binding of a session inside this generation; never authorizes by itself. */
+  bindingForSid(sid: string): TrunkTerminalChannel | null;
   openTerminal(capability: TrunkLinkCapability, input: TrunkLinkTerminalOpen): TrunkLinkTerminalDispatch;
   reopenTerminal(capability: TrunkLinkCapability, input: TrunkLinkTerminalReopen): TrunkLinkTerminalDispatch;
   /** The single activation predicate every operational entry consults (§2.1). */
@@ -294,19 +338,34 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       ? { ok: true }
       : CLOSED());
 
-  let terminalRegistry: TrunkTerminalChannels | null = null;
-  const terminals = (): TrunkTerminalChannels => {
-    if (terminalRegistry === null) {
-      terminalRegistry = createTrunkTerminalChannels({
-        attachment,
-        activationGate: { assertOpen },
-        authorizedNodes: nodes,
-        linkGeneration: () => generation,
-      });
-    }
-    return terminalRegistry;
-  };
+  // §4.1: exactly one authoritative channel table per hop generation. It
+  // carries no gate and no generation source of its own — the owner installs a
+  // fresh table per generation, so a replaced binding is gone rather than
+  // reusable (I13), and authorizes every entry the table only records.
+  let table: TrunkTerminalTable = createTrunkTerminalTable(generation);
+  const handles = new Map<number, TrunkTerminalHandle>();
 
+  // §1.2: an opaque binding handle whose every use rechecks the owner.
+  const handleFor = (binding: TrunkTerminalChannel): TrunkTerminalHandle => {
+    const cached = handles.get(binding.ch);
+    if (cached !== undefined) return cached;
+    const issuedGeneration = generation;
+    const current = (): boolean =>
+      issuedGeneration === generation
+      && terminated === null
+      && table.binding(binding.ch) !== null;
+    const handle: TrunkTerminalHandle = Object.freeze({
+      ch: binding.ch,
+      sid: binding.sid,
+      nodeId: binding.nodeId,
+      generation: issuedGeneration,
+      isCurrent: current,
+      state: () => (current() ? (table.binding(binding.ch)?.state ?? 'CLOSED') : 'CLOSED'),
+      channel: () => (current() ? table.binding(binding.ch) : null),
+    });
+    handles.set(binding.ch, handle);
+    return handle;
+  };
 
   // §7.2: the node acknowledges an applied image; the app opens the gate only
   // after checking the current authority, so only the activation record does.
@@ -402,7 +461,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (!capabilityCurrent(capability) || terminated !== null || !assertOpen().ok) {
       return { ok: false, code: 'sync-state-invalid' };
     }
-    const channel = terminals().channel(input.sid);
+    const channel = table.bindingForSid(input.sid);
     if (!channel || !authorized.has(input.nodeId)) {
       return { ok: false, code: 'terminal-unauthorized' };
     }
@@ -413,6 +472,60 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return { ok: false, code: 'terminal-channel-mismatch' };
     }
     return { ok: true, channel };
+  };
+
+  // §7.2: the attachment tuple is authenticated; a request never names its own.
+  const sameAttachment = (scope: TrunkAttachmentScope): boolean =>
+    scope.meshId === attachment.meshId
+    && scope.tenantId === attachment.tenantId
+    && scope.enrolmentRef === attachment.enrolmentRef;
+
+  // §4.1: the only allocation entry. The owner authorizes the request, the
+  // table records it, and the handle revalidates on every later use.
+  const bindTerminalEntry: TrunkLinkOwner['bindTerminal'] = (request) => {
+    if (terminated !== null || !assertOpen().ok) return { ok: false, code: 'sync-state-invalid' };
+    if (!request?.attachment || !sameAttachment(request.attachment)) {
+      return { ok: false, code: 'terminal-cross-attachment' };
+    }
+    const nodeId = request.nodeId ?? (nodes.length === 1 ? nodes[0] : undefined);
+    if (nodeId === undefined) return { ok: false, code: 'terminal-channel-invalid' };
+    // §7.2: authorization resolves from the authenticated node set, never from
+    // the requested id.
+    if (!authorized.has(nodeId)) return { ok: false, code: 'terminal-node-mismatch' };
+    if (!isIdentifier(request.sid)) return { ok: false, code: 'terminal-channel-invalid' };
+    const mode = request.mode ?? 'open';
+    if (mode !== 'open' && mode !== 'resume') return { ok: false, code: 'terminal-channel-invalid' };
+    const ch = request.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
+    if (!isTrunkTerminalChannelNumber(ch)) return { ok: false, code: 'terminal-channel-invalid' };
+    // §7.5: only a resume carries a recovery pair; an open starts at zero.
+    const afterSeq = mode === 'resume' ? (request.afterSeq ?? 0) : 0;
+    const receivedSegBytes = mode === 'resume' ? (request.receivedSegBytes ?? 0) : 0;
+    if (!Number.isInteger(afterSeq) || afterSeq < 0) {
+      return { ok: false, code: 'terminal-channel-invalid' };
+    }
+    if (
+      !Number.isInteger(receivedSegBytes)
+      || receivedSegBytes < 0
+      || receivedSegBytes > TRUNK_TERM_CHUNK_MAX_RAW_BYTES
+    ) {
+      return { ok: false, code: 'terminal-channel-invalid' };
+    }
+    // §4.1: one session keeps one binding; another node or channel is a
+    // mismatch, never a silent rebind.
+    const existing = table.bindingForSid(request.sid);
+    if (existing !== null && (existing.nodeId !== nodeId || existing.ch !== ch)) {
+      return { ok: false, code: 'terminal-channel-mismatch' };
+    }
+    const allocated = table.allocate({
+      sid: request.sid,
+      nodeId,
+      ch,
+      mode,
+      afterSeq,
+      receivedSegBytes,
+    });
+    if (!allocated.ok) return { ok: false, code: 'terminal-channel-mismatch' };
+    return { ok: true, handle: handleFor(allocated.binding), channel: allocated.binding };
   };
 
   const dispatchInbound: TrunkLinkOwner['dispatchInbound'] = (transport, record) => {
@@ -642,12 +755,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
-      terminalRegistry = null;
+      table = createTrunkTerminalTable(generation);
+      handles.clear();
       return currentTransport();
     },
     issueCapability,
-    bindTerminal: (input) => terminals().open(input),
-    binding: (sid) => (assertOpen().ok ? terminals().channel(sid) : null),
+    bindTerminal: bindTerminalEntry,
+    binding: (ch) => (assertOpen().ok ? table.binding(ch) : null),
+    bindingForSid: (sid) => (assertOpen().ok ? table.bindingForSid(sid) : null),
     openTerminal(capability, input) {
       if (capability?.direction !== directions.outbound) {
         return { ok: false, code: 'terminal-unauthorized' };
