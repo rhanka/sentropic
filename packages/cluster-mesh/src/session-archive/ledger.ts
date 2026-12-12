@@ -1,13 +1,13 @@
 // SQLite ledger core for Lot 1 (DESIGN-r4-clean section 8.1): namespaces,
 // archives, receipts, holds and known keys. WAL, synchronous FULL,
 // foreign keys, bounded busy timeout, private 0700/0600 files.
-import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, fchmodSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertBatchInvariants, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
-import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
-import { assertDatabaseDescriptor, assertLedgerBinding, captureLedgerBinding, databaseDescriptors, fileIdentity, openedDatabaseDescriptor, SESSION_ARCHIVE_LEDGER_FILE, type LedgerBinding } from './ledger-files.js';
+import { assertRetainedKey, decryptBlob, encryptBlob, loadOrCreateKey, type LedgerKey } from './ledger-crypto.js';
+import { anchoredName, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, captureLedgerBinding, descriptorName, holdFile, holdLedgerHandles, releaseLedgerHandles, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
 import type { ArchiveRow } from './ledger-types.js';
 import { assertValidLegacyAdoptionManifest } from './manifest.js';
 import { assertArchivePreparation } from './register.js';
@@ -42,6 +42,8 @@ export interface SessionArchiveLedgerOptions {
   /** Fault-injection seam for post-commit work (N7); never set in production. */
   readonly afterCommit?: () => void;
   readonly expectedBinding?: LedgerBinding;
+  /** Objects the caller verified and retained; the caller releases them (R4-4). */
+  readonly handles?: LedgerHandles;
 }
 
 export interface SessionArchiveLedger {
@@ -52,51 +54,97 @@ export interface SessionArchiveLedger {
   close(): void;
 }
 
+/** An absent ledger reads as empty: no state directory, key or database (R3-3). */
+const emptyLedger = (stateDir: string): SessionArchiveLedger => ({
+  stateDir,
+  findArchives: () => [],
+  listArchives: () => [],
+  applyArchives: () => { throw new SessionArchiveLedgerError('read-only session archive ledger cannot write'); },
+  close: () => undefined,
+});
+
 const openLedger = (requestedDir: string, create: boolean, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger => {
-  const initial = captureLedgerBinding(requestedDir);
-  if (options.expectedBinding !== undefined) assertLedgerBinding(options.expectedBinding, initial);
-  const stateDir = initial.stateDir;
-  const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+  // The location is captured before anything is created, so a preparation issued
+  // for another ledger is refused without side effects, and a write can tell a
+  // ledger that was absent from one that only appeared.
+  const opened = captureLedgerBinding(requestedDir);
+  if (options.expectedBinding !== undefined) assertLedgerBinding(options.expectedBinding, opened);
+  // Handles the caller already verified and retained are used as they are;
+  // handles opened here belong to this ledger and close with it (R4-4).
+  const owns = options.handles === undefined;
+  const handles = options.handles ?? holdLedgerHandles(requestedDir, create);
+  if (handles === null) throw new SessionArchiveLedgerError(`session archive ledger directory is missing at ${resolve(requestedDir)}`);
+  const { directory } = handles;
+  const stateDir = directory.stateDir;
   const stale = (): never => { throw new SessionArchiveLedgerError(`stale snapshot: the ledger at ${stateDir} changed identity while opening`); };
-  if (create && initial.directoryId === null && mkdirSync(stateDir, { recursive: true, mode: 0o700 }) === undefined) stale();
-  const directory = captureLedgerBinding(stateDir);
-  assertLedgerBinding({ ...initial, directoryId: initial.directoryId ?? directory.directoryId }, directory);
-  const key = loadOrCreateKey(stateDir, create);
-  // Create the database file private *before* SQLite opens it, so the file is
-  // never world-readable for even one statement (MAJOR 9).
-  let ledgerId = initial.ledgerId;
-  if (create && ledgerId === null) {
-    let fd: number;
-    try {
-      fd = openSync(dbPath, 'wx', 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return stale();
-      throw error;
+  // Acquisition can refuse the open once files exist: a failure releases what
+  // this call opened, so a caller never inherits handles it cannot name (R4-4).
+  let database!: HeldFile;
+  let key!: LedgerKey;
+  let connected!: LedgerBinding;
+  let db!: DatabaseSync;
+  try {
+    const retained = bindingOf(handles);
+    if (options.expectedBinding !== undefined) {
+      // A directory this open created is the one the preparation expected to
+      // appear; the database still may not appear on its own (R4-4).
+      const expected: LedgerBinding = Object.freeze({
+        ...options.expectedBinding,
+        directoryId: options.expectedBinding.directoryId ?? retained.directoryId,
+      });
+      assertLedgerBinding(expected, retained);
+      // The pathname is not what binds a preparation to its ledger: the held
+      // descriptors are re-verified, entry and object alike (R4-4).
+      assertHeldHandles(handles, expected);
     }
-    try { ledgerId = fileIdentity(fstatSync(fd, { bigint: true })); } finally { closeSync(fd); }
+    // The database this connection opens is the file held here: an absent one
+    // is created privately and exclusively, an existing one must match.
+    const held = handles.database ?? holdFile(directory, SESSION_ARCHIVE_LEDGER_FILE, create);
+    if (held === null) throw new SessionArchiveLedgerError(`session archive ledger is missing at ${stateDir}`);
+    database = held;
+    handles.database = database;
+    if (create) fchmodSync(directory.handle, 0o700);
+    // The key is acquired through the same held directory as the database
+    // (R7-1): a substituted pathname can never supply a key that belongs to
+    // another ledger.
+    key = loadOrCreateKey(directory, create);
+    connected = bindingOf(handles);
+    // SQLite is handed the descriptor, so it opens the inode this ledger
+    // verified — never whatever the pathname now names.
+    db = new DatabaseSync(descriptorName(database), { readOnly: !create });
+  } catch (error) {
+    if (owns) releaseLedgerHandles(handles);
+    throw error;
   }
-  const connected = { ...directory, ledgerId };
-  assertLedgerBinding(connected, captureLedgerBinding(stateDir));
-  const earlierDescriptors = databaseDescriptors();
-  const db = new DatabaseSync(dbPath, { readOnly: !create });
-  // A SIGKILL must not leave a 0644 receipts database behind: the files become
-  // private immediately after open, not only in close() (MAJOR 9).
   const restrict = (): void => {
-    for (const suffix of ['', '-wal', '-shm']) {
-      const path = `${dbPath}${suffix}`;
-      if (existsSync(path)) chmodSync(path, 0o600);
+    // A SIGKILL must not leave a 0644 receipts database behind: the files
+    // become private immediately after open, not only in close() (MAJOR 9).
+    // Repairs are descriptor-relative, so they never reach a substitute.
+    fchmodSync(database.handle, 0o600);
+    for (const suffix of ['-wal', '-shm']) {
+      try { chmodSync(anchoredName(directory, `${SESSION_ARCHIVE_LEDGER_FILE}${suffix}`), 0o600); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
   };
   const stampVersion = (): number => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
   const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get() as { tables: number }).tables);
   let schemaReady = false;
-  let descriptor: string;
+  const mainDatabaseName = (): string => {
+    const rows = db.prepare('PRAGMA database_list').all() as Array<{ name: string; file: string }>;
+    const main = rows.find((row) => row.name === 'main');
+    if (main === undefined || main.file === '') return stale();
+    return main.file;
+  };
   const assertConnected = (): void => {
-    assertDatabaseDescriptor(descriptor, connected);
+    // The connection answers for the database it opened (R4-4), the key must
+    // still be the key beside it (R7-1), and the operator's pathname must
+    // still name the held directory, so a later reopen lands on this object.
+    assertConnectionDatabase(mainDatabaseName(), handles, database);
+    assertRetainedKey(directory, key);
     assertLedgerBinding(connected, captureLedgerBinding(stateDir));
   };
   try {
-    descriptor = openedDatabaseDescriptor(earlierDescriptors, connected);
     assertConnected();
     // Connection-local pragmas only: opening (even a fresh ledger) performs
     // no sync. WAL mode and the schema are deferred to the first write
@@ -104,7 +152,6 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     // instead of one commit per DDL statement or per archive (BLOCKER 3:
     // measured container fsync latency is seconds per sync).
     db.exec('PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
-    if (create) chmodSync(stateDir, 0o700);
     restrict();
     const version = stampVersion();
     if (version !== 0 && version !== SESSION_ARCHIVE_LEDGER_VERSION) {
@@ -118,7 +165,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     }
     schemaReady = version === SESSION_ARCHIVE_LEDGER_VERSION;
   } catch (error) {
+    // A refused connection closes its database and, when this call opened the
+    // handles, releases them too: a caller never inherits a leak (R4-4).
     db.close();
+    if (owns) releaseLedgerHandles(handles);
     throw error;
   }
   const toRow = (raw: Record<string, unknown>): ArchiveRow => ({
@@ -126,7 +176,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     versionId: (raw.version_id as string | null) ?? null, status: String(raw.status), completeness: String(raw.completeness),
     kid: String(raw.kid), ciphertextSizeBytes: (raw.ciphertext_size_bytes as number | null) ?? null,
     deletionEligible: raw.deletion_eligible === null || raw.deletion_eligible === undefined ? null : Number(raw.deletion_eligible) === 1,
-    metadata: decryptBlob(key, { archiveId: String(raw.archive_id), namespaceId: String(raw.namespace_id), objectKey: String(raw.object_key) }, String(raw.metadata_blob)),
+    metadata: decryptBlob(key.material, { archiveId: String(raw.archive_id), namespaceId: String(raw.namespace_id), objectKey: String(raw.object_key) }, String(raw.metadata_blob)),
   });
   const select = `SELECT a.archive_id, a.namespace_id, a.object_key, a.version_id, a.status, a.completeness, a.kid,
     a.ciphertext_size_bytes, a.metadata_blob, h.deletion_eligible
@@ -135,7 +185,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   // what a reader or a merge selects (R3-1).
   const rowsFor = (namespaceId: string, objectKey: string): ArchiveRow[] =>
     (db.prepare(`${select} WHERE a.namespace_id = ? AND a.object_key = ?
-      ORDER BY CASE a.status WHEN 'SUPERSEDED' THEN 1 ELSE 0 END, a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow);
+    ORDER BY CASE a.status WHEN 'SUPERSEDED' THEN 1 ELSE 0 END, a.archive_id`).all(namespaceId, objectKey) as Array<Record<string, unknown>>).map(toRow);
   return {
     stateDir,
     findArchives: (namespaceId, objectKey) => (schemaReady ? rowsFor(namespaceId, objectKey) : []),
@@ -147,7 +197,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       const issued = assertArchivePreparation(batch);
       // An absent ledger can only be fulfilled by this connection's own
       // exclusive creation. An existing one must match the actual open file.
-      assertLedgerBinding(issued.ledger, issued.ledger.ledgerId === null ? initial : connected);
+      assertLedgerBinding(issued.ledger, issued.ledger.ledgerId === null ? opened : connected);
       assertConnected();
       assertBatchInvariants(batch);
       // Complete phase-A manifest validation is repeated at persistence, so the
@@ -198,12 +248,12 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
             // superseded row never becomes active again (R3-1).
             db.prepare("UPDATE archives SET status = 'SUPERSEDED', updated_at = ? WHERE archive_id = ?").run(now, item.previousArchiveId);
           }
-          const blob = encryptBlob(key, { archiveId: item.archiveId, namespaceId: item.namespaceId, objectKey: item.objectKey }, item.metadata);
+          const blob = encryptBlob(key.material, { archiveId: item.archiveId, namespaceId: item.namespaceId, objectKey: item.objectKey }, item.metadata);
           db.prepare(`INSERT INTO archives(archive_id, namespace_id, object_key, version_id, status, completeness, kid, ciphertext_size_bytes, metadata_blob, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(archive_id) DO UPDATE SET version_id=excluded.version_id, status=excluded.status, completeness=excluded.completeness,
               ciphertext_size_bytes=excluded.ciphertext_size_bytes, metadata_blob=excluded.metadata_blob, updated_at=excluded.updated_at`)
-            .run(item.archiveId, item.namespaceId, item.objectKey, item.versionId, item.status, item.completeness, item.kid, item.ciphertextSizeBytes, blob, now, now);
+              .run(item.archiveId, item.namespaceId, item.objectKey, item.versionId, item.status, item.completeness, item.kid, item.ciphertextSizeBytes, blob, now, now);
           db.prepare('INSERT INTO holds(archive_id, kind, deletion_eligible, created_at) VALUES (?, ?, 0, ?) ON CONFLICT(archive_id) DO NOTHING')
             .run(item.archiveId, 'ADOPTION_HOLD', now);
           const hold = db.prepare('SELECT deletion_eligible FROM holds WHERE archive_id = ?').get(item.archiveId) as { deletion_eligible: number } | undefined;
@@ -240,7 +290,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       }
     },
     close: () => {
-      db.close();
+      try { db.close(); } finally { if (owns) releaseLedgerHandles(handles); }
     },
   };
 };
@@ -251,19 +301,17 @@ export const openSessionArchiveLedger = (stateDir: string, options: SessionArchi
 /**
  * Read-only ledger for preparation: an absent ledger reads as empty and
  * nothing is initialized — no state directory, no key, no database (R3-3).
+ * Handles the caller already verified are used as given, and stay theirs.
  */
-export const openSessionArchiveLedgerForRead = (stateDir: string, expectedBinding?: LedgerBinding): SessionArchiveLedger => {
+export const openSessionArchiveLedgerForRead = (stateDir: string, expectedBinding?: LedgerBinding, retained?: LedgerHandles): SessionArchiveLedger => {
+  if (retained !== undefined) {
+    if (expectedBinding !== undefined) assertLedgerBinding(expectedBinding, bindingOf(retained));
+    if (retained.database === null) return emptyLedger(retained.directory.stateDir);
+    return openLedger(retained.directory.stateDir, false, { expectedBinding, handles: retained });
+  }
   const binding = captureLedgerBinding(stateDir);
   if (expectedBinding !== undefined) assertLedgerBinding(expectedBinding, binding);
-  if (binding.ledgerId === null) {
-    return {
-      stateDir,
-      findArchives: () => [],
-      listArchives: () => [],
-      applyArchives: () => { throw new SessionArchiveLedgerError('read-only session archive ledger cannot write'); },
-      close: () => undefined,
-    };
-  }
+  if (binding.ledgerId === null) return emptyLedger(binding.stateDir);
   return openLedger(binding.stateDir, false, { expectedBinding: binding });
 };
 
