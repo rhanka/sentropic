@@ -4,7 +4,7 @@
 // encrypted state ceiling is measured on these exact bytes, so the key order is
 // fixed here. No secret value enters this module.
 import { randomBytes } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, linkSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isVaultPlainRecord, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES } from './core.js';
 
@@ -175,6 +175,10 @@ export const vaultContainerMetadata = (document: VaultContainerDocument, bytes: 
     }))),
   });
 
+/** One filesystem refusal, by its POSIX error code. */
+export const isVaultFileError = (error: unknown, code: string): boolean =>
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
+
 /** Fault-injection seam of the atomic write. Production callers pass nothing
  * and get the real primitives; a fault-injection test uses it to prove that a
  * short, stalled or unflushed write never replaces a valid container. */
@@ -234,5 +238,66 @@ export const writeVaultContainerFile = (filePath: string, text: string, faults?:
       /* the temporary file never existed or already moved into place */
     }
     throw error;
+  }
+};
+
+export type VaultContainerCreateResult =
+  | { readonly ok: true }
+  | {
+    readonly ok: false;
+    readonly code: 'CONTAINER_EXISTS' | 'STORE_UNAVAILABLE';
+    readonly reason: string;
+  };
+
+/** Publish a new container without ever replacing one. The temporary file is
+ * written in full and flushed, then `link` publishes it with no-replace
+ * semantics: a path already occupied — by a container, a file of another kind
+ * or a symlink — fails the publication instead of being replaced, and two
+ * concurrent enrollments of the same path cannot both succeed. No existence
+ * check precedes the publication, so there is no window for it to be stale. */
+export const createVaultContainerFile = (filePath: string, text: string): VaultContainerCreateResult => {
+  const directory = dirname(filePath);
+  const temporary = join(directory, `.${basename(filePath)}.${randomBytes(6).toString('hex')}.tmp`);
+  const bytes = Buffer.from(text, 'utf8');
+  let handle: number;
+  try {
+    handle = openSync(temporary, 'wx', 0o600);
+  } catch {
+    return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be written' };
+  }
+  let open = true;
+  try {
+    writeVaultBytesFully(handle, bytes, writeSync);
+    fsyncSync(handle);
+    closeSync(handle);
+    open = false;
+  } catch {
+    if (open) {
+      try {
+        closeSync(handle);
+      } catch {
+        /* the descriptor was already closed */
+      }
+    }
+    try {
+      unlinkSync(temporary);
+    } catch {
+      /* the temporary file never existed */
+    }
+    return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be written' };
+  }
+  try {
+    linkSync(temporary, filePath);
+    return { ok: true };
+  } catch (error) {
+    return isVaultFileError(error, 'EEXIST')
+      ? { ok: false, code: 'CONTAINER_EXISTS', reason: 'a container already exists at this path' }
+      : { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be published' };
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      /* the publication keeps the container; the temporary link is best effort */
+    }
   }
 };
