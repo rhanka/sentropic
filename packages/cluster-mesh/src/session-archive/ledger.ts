@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { assertBatchInvariants, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { assertRetainedKey, decryptBlob, encryptBlob, loadOrCreateKey, type LedgerKey } from './ledger-crypto.js';
-import { anchoredName, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, captureLedgerBinding, descriptorName, holdFile, holdLedgerHandles, releaseLedgerHandles, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
+import { anchoredName, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, captureLedgerBinding, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
 import type { ArchiveRow } from './ledger-types.js';
 import { assertValidLegacyAdoptionManifest } from './manifest.js';
 import { assertArchivePreparation } from './register.js';
@@ -80,6 +80,9 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   // Acquisition can refuse the open once files exist: a failure releases what
   // this call opened, so a caller never inherits handles it cannot name (R4-4).
   let database!: HeldFile;
+  // Provenance of the database file: only an exclusive creation by this open
+  // may fulfil a preparation that observed an absent ledger.
+  let databaseCreatedHere = false;
   let key!: LedgerKey;
   let connected!: LedgerBinding;
   let db!: DatabaseSync;
@@ -99,10 +102,15 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     }
     // The database this connection opens is the file held here: an absent one
     // is created privately and exclusively, an existing one must match.
-    const held = handles.database ?? holdFile(directory, SESSION_ARCHIVE_LEDGER_FILE, create);
-    if (held === null) throw new SessionArchiveLedgerError(`session archive ledger is missing at ${stateDir}`);
-    database = held;
-    handles.database = database;
+    if (handles.database !== null) {
+      database = handles.database;
+    } else if (create) {
+      database = createExclusiveFile(directory, SESSION_ARCHIVE_LEDGER_FILE);
+      databaseCreatedHere = true;
+      handles.database = database;
+    } else {
+      throw new SessionArchiveLedgerError(`session archive ledger is missing at ${stateDir}`);
+    }
     if (create) fchmodSync(directory.handle, 0o700);
     // The key is acquired through the same held directory as the database
     // (R7-1): a substituted pathname can never supply a key that belongs to
@@ -196,8 +204,14 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       if (create === false) throw new SessionArchiveLedgerError('read-only session archive ledger cannot write');
       const issued = assertArchivePreparation(batch);
       // An absent ledger can only be fulfilled by this connection's own
-      // exclusive creation. An existing one must match the actual open file.
-      assertLedgerBinding(issued.ledger, issued.ledger.ledgerId === null ? opened : connected);
+      // exclusive creation — proven by provenance, not by the snapshot taken
+      // when this open began. An existing one must match the actual open file.
+      if (issued.ledger.ledgerId === null) {
+        if (!databaseCreatedHere) stale();
+        assertLedgerBinding(issued.ledger, opened);
+      } else {
+        assertLedgerBinding(issued.ledger, connected);
+      }
       assertConnected();
       assertBatchInvariants(batch);
       // Complete phase-A manifest validation is repeated at persistence, so the
