@@ -63,7 +63,7 @@ const grantOn = (
   ch: number,
   over: Partial<RemoteCreditGrant> = {},
 ): RemoteCreditGrant => ({
-  hopId: 'trunk-1', direction: 'node-to-app', ch, linkGeneration: link.generation(),
+  hopId: `trunk:${TRUNK_TEST_ATTACHMENT.enrolmentRef}`, direction: 'node-to-app', ch, linkGeneration: link.generation(),
   creditRevision: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
   sendLimitSeq: 8, sendLimitBytes: 131072, ...over,
 });
@@ -132,6 +132,12 @@ describe('RM-C Lot D credit ownership: allocation and binding integrity', () => 
     const link = activeNodeLink();
     bindChannel(link, 2);
     const credit = link.issueCapability({ purpose: 'credit-lane', direction: 'node-to-app', channel: 2 });
+    // §7.4/I15: a grant naming another hop is refused as submitted — the
+    // owner never rewrites its identity to fit the ledger.
+    const foreignGrant = grantOn(link, 2, { hopId: 'trunk:another-hop' });
+    expect(link.applyCredit(credit, foreignGrant)).toBe('relay_frame_conflict');
+    expect(foreignGrant.hopId).toBe('trunk:another-hop');
+    expect(link.creditLedger(2, 'node-to-app')).toMatchObject({ creditRevision: 1, sendLimitSeq: 8 });
     expect(link.applyCredit(credit, grantOn(link, 2, { direction: 'app-to-browser' }))).toBe('relay_frame_conflict');
     expect(link.applyCredit(credit, grantOn(link, 2, { ch: 1 }))).toBe('relay_frame_conflict');
     expect(link.applyCredit(credit, grantOn(link, 2, { linkGeneration: 42 }))).toBe('relay_frame_conflict');
