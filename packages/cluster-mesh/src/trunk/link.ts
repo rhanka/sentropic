@@ -44,7 +44,9 @@ import { TRUNK_RECORD_MAX_BYTES, trunkRecordJcsBytes } from './wire.js';
 import {
   createRemoteChannelCreditWindow,
   REMOTE_CATALOGUE_RECORD_MAX_BYTES,
+  type RemoteCreditGrant,
 } from '../remote/credit-baseline.js';
+import type { FrameDecision } from '../sessions/relay-credit.js';
 import {
   isTrunkLifecycleRecord,
   trunkInboundVerdict,
@@ -138,7 +140,7 @@ export interface TrunkLinkCapability {
 }
 
 export type TrunkLinkOperations = Pick<TrunkLinkOwner,
-  'dispatchOutbound' | 'bindTerminal' | 'openTerminal' | 'reopenTerminal' | 'translateResume'>;
+  'dispatchOutbound' | 'bindTerminal' | 'openTerminal' | 'reopenTerminal' | 'closeTerminal' | 'translateResume'>;
 
 /** §4.1: a requester-side allocation; the owner authorizes it before the table records it. */
 export interface TrunkLinkTerminalBindRequest {
@@ -213,6 +215,11 @@ export interface TrunkLinkTerminalReopen {
 export type TrunkLinkTerminalDispatch =
   | { ok: true; record: Record<string, unknown>; channel: TrunkTerminalChannel }
   | { ok: false; code: string };
+
+/** §4.2: the closure of one binding, which destroys that channel's ledger. */
+export type TrunkLinkTerminalClose =
+  | { readonly ok: true; readonly ch: number; readonly sid: string }
+  | { readonly ok: false; readonly code: string };
 
 /** §7.2: a browser `resume` plus the app-side trunk mapping it resolves to. */
 export interface TrunkLinkTerminalResume {
@@ -330,8 +337,16 @@ export interface TrunkLinkOwner {
     handle: TrunkTerminalHandle,
     input: TrunkLinkTerminalReopen,
   ): TrunkLinkTerminalDispatch;
+  /** §4.2: close one binding of this generation, destroying its credit ledger. */
+  closeTerminal(
+    capability: TrunkLinkCapability,
+    handle: TrunkTerminalHandle,
+    input?: { readonly sid?: string; readonly ch?: number },
+  ): TrunkLinkTerminalClose;
   /** §4.2: the ledger of one channel and credited data direction, or null. */
   creditLedger(ch: number, direction: TrunkLinkDirection): TrunkLinkCreditLedger | null;
+  /** §7.4: apply the receiver's absolute grant to that channel's ledger. */
+  applyCredit(capability: TrunkLinkCapability, grant: RemoteCreditGrant): FrameDecision;
   /**
    * §7.2/§7.5: translate a browser `resume` into the prescribed trunk records —
    * `term.open` always, `term.in.sync` when the resume carries an epoch — on a
@@ -1559,6 +1574,23 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         exitCommand();
       }
     },
+    closeTerminal(capability, handle, input = {}) {
+      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      enterCommand();
+      try {
+        const bound = requireBinding(capability, handle, input, directions.outbound);
+        if (!bound.ok) return bound;
+        // §4.2: closing the binding destroys its ledger, and the channel is
+        // unallocated again — a retained handle can never revive it (I13).
+        if (!table.close(bound.channel.ch)) return { ok: false, code: 'terminal-unauthorized' };
+        handles.delete(bound.channel.ch);
+        pendingResumes.delete(bound.channel.ch);
+        ledgers.delete(ledgerKey(bound.channel.ch, directions.outbound));
+        return { ok: true, ch: bound.channel.ch, sid: bound.channel.sid };
+      } finally {
+        exitCommand();
+      }
+    },
     creditLedger(ch, direction) {
       const ledger = ledgers.get(ledgerKey(ch, direction));
       if (ledger === undefined) return null;
@@ -1572,6 +1604,38 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         cumulativeBytes: ledger.window.cumulativeBytes(),
         ...state,
       });
+    },
+    applyCredit(capability, grant) {
+      if (inCommand) return 'relay_frame_conflict';
+      const token = capabilityTokens.get(capability);
+      if (!capabilityCurrent(capability) || token?.purpose !== 'credit-lane' || token.channel === undefined) {
+        return 'relay_frame_conflict';
+      }
+      const ledger = ledgerFor(token.channel);
+      if (ledger === null || !assertOpen().ok) return 'relay_frame_conflict';
+      // §7.4/I14: the grant belongs to exactly this ledger — its channel, its
+      // credited data direction and this connection generation.
+      if (
+        grant?.ch !== ledger.ch
+        || grant.direction !== ledger.direction
+        || grant.linkGeneration !== generation
+      ) return 'relay_frame_conflict';
+      enterCommand();
+      try {
+        return ledger.window.applyCredit({
+          hopId: ledger.hopId,
+          direction: ledger.direction,
+          ch: ledger.ch,
+          linkGeneration: generation,
+          creditRevision: grant.creditRevision,
+          receivedThroughSeq: grant.receivedThroughSeq,
+          receivedThroughBytes: grant.receivedThroughBytes,
+          sendLimitSeq: grant.sendLimitSeq,
+          sendLimitBytes: grant.sendLimitBytes,
+        });
+      } finally {
+        exitCommand();
+      }
     },
     assertActive,
     dispatchInbound,
@@ -1644,6 +1708,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     bindTerminal: owner.bindTerminal,
     openTerminal: owner.openTerminal,
     reopenTerminal: owner.reopenTerminal,
+    closeTerminal: owner.closeTerminal,
     translateResume: owner.translateResume,
   });
   return Object.freeze(owner);
