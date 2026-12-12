@@ -62,6 +62,7 @@ describe('pinned publication', () => {
     const created: unknown[] = [];
     const references: ReleaseReferencesStore = {
       async create(document) { order.push('references'); created.push(document); return true; },
+      async recordCutover() { order.push('cutover'); },
     };
     const { published, state } = service({ versions, references });
     const result = await published.publish(input);
@@ -78,9 +79,27 @@ describe('pinned publication', () => {
   it('publishes no release when the references cannot be stored', async () => {
     const { published, state } = service({ versions: versionedWriter(), references: {
       async create() { throw new Error('sidecar unavailable'); },
+      async recordCutover() { /* marker already recorded */ },
     } });
     await expect(published.publish(input)).rejects.toThrow(/sidecar/);
     expect(await state.getCurrentReleaseId(ARTIFACT)).toBeUndefined();
+  });
+
+  it('records the cutover marker once, before the first sidecar', async () => {
+    const order: string[] = [];
+    const markers: string[] = [];
+    const references: ReleaseReferencesStore = {
+      async create() { order.push('references'); return true; },
+      async recordCutover(cutoverAt) { markers.push(cutoverAt); order.push('cutover'); },
+    };
+    const { published } = service({ versions: versionedWriter(order), references });
+    await published.publish(input);
+    await published.publish({ ...input, idempotencyKey: 'second-release' });
+    expect(markers).toHaveLength(1);
+    expect(Number.isFinite(Date.parse(markers[0]))).toBe(true);
+    expect(order.slice(0, 4)).toEqual([`put:${keyFor(FILES[0].bytes)}`, `put:${keyFor(FILES[1].bytes)}`,
+      'cutover', 'references']);
+    expect(order.slice(4)).toEqual([`put:${keyFor(FILES[0].bytes)}`, `put:${keyFor(FILES[1].bytes)}`, 'references']);
   });
 
   it('refuses a configuration with only half of the pinned stores', () => {
@@ -104,6 +123,29 @@ describe('createS3VersionedReferences', () => {
     const failing = { async send() { throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' }); } };
     const store = createS3VersionedReferences({ client: failing as never, bucket: 'b', scopeId: SCOPE });
     expect(await store.create({ releaseId: 'r1', refs: {} })).toBe(false);
+  });
+
+  it('records the cutover marker create-only under the scope layout', async () => {
+    const sent: Array<{ input: { Key: string; IfNoneMatch?: string; Body?: Uint8Array } }> = [];
+    const client = { async send(command: unknown) { sent.push(command as never); return {}; } };
+    const store = createS3VersionedReferences({ client: client as never, bucket: 'b', scopeId: SCOPE });
+    await store.recordCutover('2026-06-01T00:00:00.000Z');
+    expect(sent[0].input.Key).toBe(`artifacts/${SCOPE}/pin-cutover.json`);
+    expect(sent[0].input.IfNoneMatch).toBe('*');
+    expect(JSON.parse(new TextDecoder().decode(sent[0].input.Body))).toEqual({ cutoverAt: '2026-06-01T00:00:00.000Z' });
+    // The first marker wins: a later publish never moves the boundary.
+    const existing = { async send() { throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' }); } };
+    await expect(createS3VersionedReferences({ client: existing as never, bucket: 'b', scopeId: SCOPE })
+      .recordCutover('2027-01-01T00:00:00.000Z')).resolves.toBeUndefined();
+  });
+
+  it('reads the recorded cutover marker and answers undefined only when it is absent', async () => {
+    const found = { async send() { return { Body: { transformToString: async () => '{"cutoverAt":"2026-06-01T00:00:00.000Z"}' } }; } };
+    expect(await createS3VersionedReferences({ client: found as never, bucket: 'b', scopeId: SCOPE }).readCutover())
+      .toEqual({ cutoverAt: '2026-06-01T00:00:00.000Z' });
+    const missing = { async send() { throw Object.assign(new Error('absent'), { name: 'NoSuchKey' }); } };
+    expect(await createS3VersionedReferences({ client: missing as never, bucket: 'b', scopeId: SCOPE }).readCutover())
+      .toBeUndefined();
   });
 
   it('reads the stored document and answers undefined only when it is absent', async () => {
