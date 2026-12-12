@@ -113,3 +113,21 @@ test('never accumulates the decoded payload in the decoder', () => {
   assert.ok(largest <= (slice / 4) * 3 + 3, `one write produced ${largest} bytes from ${slice} characters`);
   assert.equal(sha(concat(collected)), sha(payload));
 });
+
+test('accepts a padded final quantum that lands whole in one write', () => {
+  // A tokenizer may hand over the final padded quantum complete. That is legal
+  // base64 and must decode, so the decoder cannot call it mid-body padding
+  // before `end()` has seen the end of the document.
+  const payload = Uint8Array.from([1, 2, 3, 4, 5]);
+  const encoded = Buffer.from(payload).toString('base64');
+  assert.ok(encoded.endsWith('='), `fixture is not padded: ${encoded}`);
+  for (const split of [4, 5, 6, 7, 8]) {
+    const decoder = createBase64Decoder();
+    const parts: Uint8Array[] = [];
+    for (let offset = 0; offset < encoded.length; offset += split) {
+      parts.push(decoder.write(encoded.slice(offset, offset + split)));
+    }
+    parts.push(decoder.end());
+    assert.equal(sha(concat(parts)), sha(payload), `split ${split}`);
+  }
+});
