@@ -23,8 +23,14 @@ const u32 = (view: DataView, at: number, value: number) => view.setUint32(at, va
 
 /** Builds a real single-disk ZIP, so the reader meets the format yauzl parses. */
 function buildZip(sources: readonly Source[]): Uint8Array {
+  return buildZipLayout(sources).body;
+}
+
+/** The same archive plus the offsets of its local headers and central records. */
+function buildZipLayout(sources: readonly Source[]): { body: Uint8Array; locals: number[]; centrals: number[] } {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
+  const localOffsets: number[] = [];
   let offset = 0;
   for (const source of sources) {
     const name = Buffer.from(source.path, 'utf8');
@@ -42,16 +48,25 @@ function buildZip(sources: readonly Source[]): Uint8Array {
     u32(cv, 16, crc); u32(cv, 20, body.length); u32(cv, 24, source.data.length); u16(cv, 28, name.length);
     u32(cv, 38, (source.unixMode ?? 0o100644) * 0x10000); u32(cv, 42, offset);
     name.copy(central, 46);
+    localOffsets.push(offset);
     locals.push(local, body);
     centrals.push(central);
     offset += local.length + body.length;
   }
+  const directoryStart = offset;
+  let cursor = directoryStart;
+  const centralOffsets = centrals.map((central) => {
+    const at = cursor;
+    cursor += central.length;
+    return at;
+  });
   const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
   const ev = new DataView(end.buffer, end.byteOffset, end.byteLength);
   u32(ev, 0, 0x06054b50); u16(ev, 8, sources.length); u16(ev, 10, sources.length);
   u32(ev, 12, directory.length); u32(ev, 16, offset);
-  return new Uint8Array(Buffer.concat([...locals, directory, end]));
+  return { body: new Uint8Array(Buffer.concat([...locals, directory, end])),
+    locals: localOffsets, centrals: centralOffsets };
 }
 
 type Range = { versionId: string; start: number; endInclusive: number };
@@ -178,6 +193,92 @@ test('refuses an entry larger than the per-file cap before inflating it', async 
     { path: 'huge.png', data: new Uint8Array(5 * MiB), method: 0 },
   ]);
   await assert.rejects(() => extract(body), /4 MiB/i);
+});
+
+/** Builds a one-entry archive that carries a data descriptor (flag 0x08). */
+function buildZipWithDescriptor(data: Uint8Array): { body: Uint8Array; descriptorAt: number } {
+  const name = Buffer.from('index.html', 'utf8');
+  const body = deflateRawSync(data);
+  const crc = crc32(data);
+  const local = Buffer.alloc(30 + name.length + body.length);
+  const lv = new DataView(local.buffer, local.byteOffset, local.byteLength);
+  u32(lv, 0, 0x04034b50); u16(lv, 4, 20); u16(lv, 6, 0x808); u16(lv, 8, 8); u16(lv, 26, name.length);
+  name.copy(local, 30);
+  Buffer.from(body).copy(local, 30 + name.length);
+  const descriptorAt = 30 + name.length + body.length;
+  const descriptor = Buffer.alloc(16);
+  const dv = new DataView(descriptor.buffer, descriptor.byteOffset, descriptor.byteLength);
+  u32(dv, 0, 0x08074b50); u32(dv, 4, crc); u32(dv, 8, body.length); u32(dv, 12, data.length);
+  const central = Buffer.alloc(46 + name.length);
+  const cv = new DataView(central.buffer, central.byteOffset, central.byteLength);
+  u32(cv, 0, 0x02014b50); u16(cv, 4, 0x031e); u16(cv, 6, 20); u16(cv, 8, 0x808); u16(cv, 10, 8);
+  u32(cv, 16, crc); u32(cv, 20, body.length); u32(cv, 24, data.length); u16(cv, 28, name.length);
+  u32(cv, 38, 0o100644 * 0x10000); u32(cv, 42, 0);
+  name.copy(central, 46);
+  const end = Buffer.alloc(22);
+  const ev = new DataView(end.buffer, end.byteOffset, end.byteLength);
+  u32(ev, 0, 0x06054b50); u16(ev, 8, 1); u16(ev, 10, 1);
+  u32(ev, 12, central.length); u32(ev, 16, descriptorAt + 16);
+  return { body: new Uint8Array(Buffer.concat([local, descriptor, central, end])), descriptorAt };
+}
+
+/** Builds a one-entry archive that carries a data descriptor (flag 0x08). */
+function buildZipWithDescriptor(data: Uint8Array): { body: Uint8Array; descriptorAt: number } {
+  const name = Buffer.from('index.html', 'utf8');
+  const body = deflateRawSync(data);
+  const crc = crc32(data);
+  const local = Buffer.alloc(30 + name.length + body.length);
+  const lv = new DataView(local.buffer, local.byteOffset, local.byteLength);
+  u32(lv, 0, 0x04034b50); u16(lv, 4, 20); u16(lv, 6, 0x808); u16(lv, 8, 8); u16(lv, 26, name.length);
+  name.copy(local, 30);
+  Buffer.from(body).copy(local, 30 + name.length);
+  const descriptorAt = 30 + name.length + body.length;
+  const descriptor = Buffer.alloc(16);
+  const dv = new DataView(descriptor.buffer, descriptor.byteOffset, descriptor.byteLength);
+  u32(dv, 0, 0x08074b50); u32(dv, 4, crc); u32(dv, 8, body.length); u32(dv, 12, data.length);
+  const central = Buffer.alloc(46 + name.length);
+  const cv = new DataView(central.buffer, central.byteOffset, central.byteLength);
+  u32(cv, 0, 0x02014b50); u16(cv, 4, 0x031e); u16(cv, 6, 20); u16(cv, 8, 0x808); u16(cv, 10, 8);
+  u32(cv, 16, crc); u32(cv, 20, body.length); u32(cv, 24, data.length); u16(cv, 28, name.length);
+  u32(cv, 38, 0o100644 * 0x10000); u32(cv, 42, 0);
+  name.copy(central, 46);
+  const end = Buffer.alloc(22);
+  const ev = new DataView(end.buffer, end.byteOffset, end.byteLength);
+  u32(ev, 0, 0x06054b50); u16(ev, 8, 1); u16(ev, 10, 1);
+  u32(ev, 12, central.length); u32(ev, 16, descriptorAt + 16);
+  return { body: new Uint8Array(Buffer.concat([local, descriptor, central, end])), descriptorAt };
+}
+
+test('reconciles each local header with the central directory', async () => {
+  const layout = buildZipLayout([{ path: 'index.html', data: PAGE }]);
+  const method = Uint8Array.from(layout.body);
+  new DataView(method.buffer).setUint16(layout.locals[0] + 8, 0, true); // central says deflate
+  await assert.rejects(() => extract(method), /method/i);
+  const flags = Uint8Array.from(layout.body);
+  new DataView(flags.buffer).setUint16(layout.locals[0] + 6, 0, true); // central says 0x800
+  await assert.rejects(() => extract(flags), /flags/i);
+  const sizes = Uint8Array.from(layout.body);
+  new DataView(sizes.buffer).setUint32(layout.locals[0] + 22, PAGE.byteLength + 1, true);
+  await assert.rejects(() => extract(sizes), /size|corrupt/i);
+});
+
+test('validates the data descriptor against the central directory', async () => {
+  const { body, descriptorAt } = buildZipWithDescriptor(PAGE);
+  const { seen } = await extract(body);
+  assert.equal(sha(seen[0].bytes), sha(PAGE));
+  const corrupt = Uint8Array.from(body);
+  new DataView(corrupt.buffer).setUint32(descriptorAt + 4, crc32(PAGE) ^ 0xff, true);
+  await assert.rejects(() => extract(corrupt), /descriptor/i);
+  const mismatched = Uint8Array.from(body);
+  new DataView(mismatched.buffer).setUint32(descriptorAt + 8, 0xffff, true);
+  await assert.rejects(() => extract(mismatched), /descriptor/i);
+});
+
+test('refuses to count an entry the sink did not drain', async () => {
+  const body = buildZip([{ path: 'index.html', data: PAGE }]);
+  const { source } = sourceFor(body);
+  await assert.rejects(() => extractArchive(source, async () => { /* never iterates the bytes */ }),
+    /consumed whole/i);
 });
 
 test('visits entries sequentially in central-directory order', async () => {
