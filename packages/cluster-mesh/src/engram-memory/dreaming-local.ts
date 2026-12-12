@@ -106,9 +106,8 @@ export interface DreamingDeterministicPassV1 extends DreamingScopeV1 {
 export type DreamingPassResultV1 = DreamingPassOutcomeV1 | DreamingDeterministicPassV1;
 export type DreamingPassRefusalCodeV1 = 'PASS_IN_FLIGHT' | 'PASS_EFFECT_UNKNOWN' | 'PASS_OWNERSHIP_LOST';
 /**
- * Pre-synthesis reservation refusals (never a Track refusal): a held
- * reservation means another writer owns synthesis; an expired one means its
- * external effect is unknown, so re-execution needs an idempotent adapter.
+ * A live reservation excludes other owners. Recovery after a possible model
+ * effect requires an idempotent adapter in the original effect domain.
  */
 export class DreamingPassRefusal extends Error {
   readonly code: DreamingPassRefusalCodeV1; readonly status = 409;
@@ -199,14 +198,11 @@ export const isDreamingLocalQuiescent = (nowMs: number, lastActivityMs: number):
 const GATE_STATES: readonly DreamingGateStateV1[] = ['shadow_below_threshold', 'threshold_met_eligible', 'pending_independent_family'];
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 const PASS_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
-/** Reservation entries share one append-only digest: only the ownership
- * token changes, so a takeover replaces the entry instead of conflicting. */
+/** The index digest stays constant when a reservation changes ownership or phase. */
 const RESERVATION_DIGEST = 'dreaming-pass-reservation-v1';
-/** Persisted reservation entry: token, expiry, effect domain and capability. */
-const RESERVATION_HASH_RE = /^held:v1:(sha256:[0-9a-f]{64}):([0-9]{1,15}):(sha256:[0-9a-f]{64}):([01])$/;
-/** A released reservation (R4-M3): the owner gave the pass back before any
- * model effect, naming the token it owned. */
-const RELEASED_HASH_RE = /^released:v1:(sha256:[0-9a-f]{64})$/;
+/** Persisted phase, token, expiry, effect domain and recovery capability. */
+const RESERVATION_HASH_RE = /^(pre-effect:v2|effect-possible:v2|held:v1):(sha256:[0-9a-f]{64}):([0-9]{1,15}):(sha256:[0-9a-f]{64}):([01])$/;
+const RELEASED_HASH_RE = /^released:v([12]):sha256:[0-9a-f]{64}$/;
 /** The reservation entry persists a 15-digit millisecond expiry: a wider one
  * could never be read back, so it is refused before the reservation exists. */
 const MAX_RESERVATION_EXPIRY_MS = 999_999_999_999_999;
@@ -887,27 +883,31 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     await assertReceiptSegment((key) => tx.readRecord(key), receipt);
     return receipt;
   };
-  type DreamingReservationV1 =
-    | { readonly kind: 'none' }
-    | { readonly kind: 'held'; readonly token: string; readonly expiresAtMs: number;
-      readonly domainDigest: string; readonly idempotent: boolean }
-    | { readonly kind: 'released'; readonly token: string }
-    | { readonly kind: 'settled' };
-  /**
-   * A reservation entry carries four facts and all four are read back: the
-   * ownership token, the expiry, the external-effect domain digest and whether
-   * the interrupted adapter declared idempotent recovery (B1/N1). An entry
-   * that does not parse is a storage-integrity failure, never a free takeover.
-   */
-  const parseReservation = (entry: { readonly resultIds: readonly string[]; readonly resultHash: string | null } | null): DreamingReservationV1 => {
-    if (!entry) return { kind: 'none' };
+  type HeldReservation = { readonly kind: 'held'; readonly token: string; readonly expiresAtMs: number;
+    readonly domainDigest: string; readonly idempotent: boolean; readonly effectPossible: boolean };
+  type DreamingReservation = HeldReservation
+    | { readonly kind: 'available' | 'legacy-release' | 'settled' };
+  // A v1 hold could already have called the model. A v1 release could have
+  // erased its domain, making automatic recovery unsafe.
+  const parseReservation = (entry: { readonly resultIds: readonly string[]; readonly resultHash: string | null } | null): DreamingReservation => {
+    if (!entry) return { kind: 'available' };
     if (entry.resultIds.length === 1) return { kind: 'settled' };
     const released = RELEASED_HASH_RE.exec(entry.resultHash ?? '');
-    if (entry.resultIds.length === 0 && released) return { kind: 'released', token: released[1]! };
+    if (entry.resultIds.length === 0 && released) {
+      return { kind: released[1] === '1' ? 'legacy-release' : 'available' };
+    }
     const match = RESERVATION_HASH_RE.exec(entry.resultHash ?? '');
     if (entry.resultIds.length !== 0 || !match) throw new StorageUnavailableError('dreaming pass reservation is inconsistent');
-    return { kind: 'held', token: match[1]!, expiresAtMs: Number(match[2]),
-      domainDigest: match[3]!, idempotent: match[4] === '1' };
+    return { kind: 'held', token: match[2]!, expiresAtMs: Number(match[3]),
+      domainDigest: match[4]!, idempotent: match[5] === '1', effectPossible: match[1] !== 'pre-effect:v2' };
+  };
+  const heldReservationHash = (state: HeldReservation): string =>
+    `${state.effectPossible ? 'effect-possible:v2' : 'pre-effect:v2'}:${state.token}:${state.expiresAtMs}:${state.domainDigest}:${state.idempotent ? '1' : '0'}`;
+  const writeReservationIn = async (tx: KernelTransaction, passIdempotencyKey: string, resultHash: string): Promise<void> => {
+    const unit = emptyUnit({ indexWrites: [{ key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
+      resultIds: [], resultHash }] });
+    await validateMemoryEffects(unit);
+    await tx.apply(unit);
   };
   const findPassReceipt: DreamingLocalStore['findPassReceipt'] = async (passIdempotencyKey) => {
     const key = assertPassKey(passIdempotencyKey);
@@ -944,13 +944,13 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     return Object.freeze({ idempotencyDomain, idempotentOnRecovery,
       synthesise: (input: DreamingExecutionInputV1) => synthesise.call(adapter, input) });
   };
-  /**
-   * Durable pre-synthesis reservation (B1): ownership is claimed and
-   * committed before any model call, so two bindings for one scope cannot
-   * both observe an absent receipt and synthesise. An expired reservation is
-   * an unknown external effect: re-execution needs a replacement adapter that
-   * declares idempotent recovery *inside the interrupted adapter's domain*.
-   */
+  const requireRecoveryAdapter = (state: HeldReservation, domainDigest: string, idempotent: boolean): void => {
+    if (!state.idempotent || !idempotent || state.domainDigest !== domainDigest) {
+      throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
+        'dreaming pass recovery requires idempotency within the interrupted adapter domain');
+    }
+  };
+  /** Claim ownership and carry forward any prior model-effect fence. */
   const reservePass = async (passIdempotencyKey: string, admitted: DreamingPassAdmissionV1,
     adapter: DreamingSynthesisAdapterV1): Promise<
     { readonly kind: 'replay'; readonly receipt: DreamingPassReceiptV1 } | { readonly kind: 'owned'; readonly token: string }> => {
@@ -963,55 +963,46 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       if (settled) throw new DreamingObservationSignal({ kind: 'replay' as const, receipt: settled });
       const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
       if (state.kind === 'settled') throw new StorageUnavailableError('dreaming pass reservation is settled without a receipt');
+      if (state.kind === 'legacy-release') {
+        throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN', 'dreaming pass legacy release has no recoverable effect domain');
+      }
+      const effectPossible = state.kind === 'held' && state.effectPossible;
       if (state.kind === 'held') {
         if (admitted.nowMs < state.expiresAtMs) {
           throw new DreamingPassRefusal('PASS_IN_FLIGHT', 'dreaming pass synthesis is owned by another writer');
         }
-        if (!state.idempotent) {
-          throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
-            'dreaming pass reservation expired under an adapter that never declared idempotent recovery');
-        }
-        if (!idempotent) {
-          throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
-            'dreaming pass reservation expired and the replacement adapter does not declare idempotent recovery');
-        }
-        if (state.domainDigest !== domainDigest) {
-          throw new DreamingPassRefusal('PASS_EFFECT_UNKNOWN',
-            'dreaming pass reservation expired in another idempotency domain');
-        }
+        if (state.effectPossible) requireRecoveryAdapter(state, domainDigest, idempotent);
       }
       // Derived, not random: a retried callback re-writes the same ownership.
       const token = `sha256:${sha256Hex(canonicalizeMemoryJcs({ owner: ownerId,
         pass_idempotency_key: passIdempotencyKey, admitted_at_ms: admitted.nowMs }))}`;
-      const unit = emptyUnit({ indexWrites: [{ key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
-        resultIds: [], resultHash: `held:v1:${token}:${admitted.nowMs + leaseMs}:${domainDigest}:${idempotent ? '1' : '0'}` }] });
-      await validateMemoryEffects(unit);
-      await tx.apply(unit);
+      await writeReservationIn(tx, passIdempotencyKey, heldReservationHash({ kind: 'held',
+        token, expiresAtMs: admitted.nowMs + leaseMs, domainDigest, idempotent, effectPossible }));
       return { kind: 'owned' as const, token };
     });
   };
-  /**
-   * R4-M3: give a pass back before any model effect. Used only when the
-   * deterministic stage fails or stops short under a held reservation:
-   * synthesis never ran, so the unknown-effect fence does not apply and the
-   * remaining slice resumes through the same tuple immediately instead of
-   * waiting out the lease. The release names the token it owned, so it can
-   * never drop another writer's ownership (a takeover or a settled receipt
-   * leaves this a no-op). Best-effort: if the release itself fails, the
-   * lease still fences the pass until expiry — fail-closed, never doubled.
-   */
+  const requireOwnedReservation = async (tx: KernelTransaction, passIdempotencyKey: string,
+    token: string): Promise<HeldReservation> => {
+    const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
+    if (state.kind !== 'held' || state.token !== token || state.expiresAtMs === 0) {
+      throw new DreamingPassRefusal('PASS_OWNERSHIP_LOST', 'dreaming pass reservation is no longer owned by this writer');
+    }
+    return state;
+  };
+  /** Release only this token. A zero expiry relinquishes the lease while retaining the effect fence. */
   const releasePass = async (passIdempotencyKey: string, token: string): Promise<void> => {
     try {
       await transactWithRetry(async (tx) => {
         const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
-        if (state.kind !== 'held' || state.token !== token) throw new DreamingObservationSignal(undefined);
-        const unit = emptyUnit({ indexWrites: [{ key: reservationKey(passIdempotencyKey), digest: RESERVATION_DIGEST,
-          resultIds: [], resultHash: `released:v1:${token}` }] });
-        await validateMemoryEffects(unit);
-        await tx.apply(unit);
+        if (state.kind !== 'held' || state.token !== token || state.expiresAtMs === 0) {
+          throw new DreamingObservationSignal(undefined);
+        }
+        await writeReservationIn(tx, passIdempotencyKey, state.effectPossible
+          ? heldReservationHash({ ...state, expiresAtMs: 0 })
+          : `released:v2:${token}`);
       });
     } catch {
-      // Lease expiry remains the fallback fence; see the doc comment above.
+      // The existing lease and effect fence survive a failed release.
     }
   };
   /**
@@ -1060,10 +1051,7 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
       // Another writer settled this pass while this one was synthesising: the
       // observation commits nothing and returns the settled receipt (N3).
       if (prior) throw new DreamingObservationSignal({ kind: 'raced' as const, receipt: prior });
-      const state = parseReservation(await tx.findIdempotency({ key: reservationKey(passIdempotencyKey) }));
-      if (state.kind !== 'held' || state.token !== token) {
-        throw new DreamingPassRefusal('PASS_OWNERSHIP_LOST', 'dreaming pass reservation is no longer owned by this writer');
-      }
+      await requireOwnedReservation(tx, passIdempotencyKey, token);
       const record = await recordWriteIn(tx, 'dreaming-pass-receipt', passIdempotencyKey,
         receipt as unknown as Record<string, unknown>);
       // The receipt is re-derived from what is about to be committed, not from
@@ -1235,12 +1223,20 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     let row: DreamingWatermarkRowV1;
     try {
       throughCursor = await runDeterministic(tuple, passIdempotencyKey);
-      row = await transactWithRetry((tx) => watermarkWriteIn(tx, tuple.triggerKind,
-        { deterministicThroughCursor: throughCursor }, synthesises));
+      row = await transactWithRetry(async (tx) => {
+        if (token !== undefined) {
+          const state = await requireOwnedReservation(tx, passIdempotencyKey, token);
+          // Committing full progress authorizes synthesis. Persist the effect
+          // fence in the same transaction so takeover sees the same boundary.
+          if (throughCursor === tuple.throughJournalCursor && !state.effectPossible) {
+            await writeReservationIn(tx, passIdempotencyKey, heldReservationHash({ ...state, effectPossible: true }));
+          }
+        }
+        return watermarkWriteIn(tx, tuple.triggerKind, { deterministicThroughCursor: throughCursor }, synthesises);
+      });
     } catch (error) {
-      // Interrupted deterministic work: synthesis never ran, so ownership is
-      // released for immediate resumption instead of stranding the pass
-      // behind its lease (the port contract makes re-execution safe).
+      // Release this lease for immediate resumption while keeping any effect
+      // fence established by an earlier owner.
       if (token !== undefined) await releasePass(passIdempotencyKey, token);
       throw error;
     }
