@@ -329,6 +329,14 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     getBlob: async (key: string) => key.startsWith(`artifacts/${storageScopeId}/blobs/sha256/`) ? rawBlobs.getBlob(key) : undefined,
     getBlobRange: async (key: string, start: number, end: number) => key.startsWith(`artifacts/${storageScopeId}/blobs/sha256/`)
       ? rawBlobs.getBlobRange?.(key, start, end) : undefined,
+    // N4: historical releases stay readable, but only through this bounded
+    // streaming read and only inside the Pages storage scope.
+    openBlobBody: async (key: string, range?: { start: number; endInclusive: number }) => {
+      if (!key.startsWith(`artifacts/${storageScopeId}/blobs/sha256/`)) {
+        throw new Error('blob key is outside the Pages storage scope');
+      }
+      return rawBlobs.openBlobBody(key, range);
+    },
   };
   const readerHost: PagesArtifactsReaderHost = {
     pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest,
