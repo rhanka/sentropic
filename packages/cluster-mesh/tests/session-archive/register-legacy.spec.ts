@@ -54,6 +54,22 @@ vi.mock('node:fs', async (load) => {
     },
   };
 });
+const nonceFaults = vi.hoisted(() => ({ queue: [] as number[] }));
+vi.mock('node:crypto', async (load) => {
+  const crypto = await load<typeof import('node:crypto')>();
+  return {
+    ...crypto,
+    randomBytes: (size: number) => {
+      if (size === 4 && nonceFaults.queue.length > 0) {
+        const value = nonceFaults.queue.shift()!;
+        const bytes = Buffer.alloc(4);
+        bytes.writeInt32BE(value);
+        return bytes;
+      }
+      return crypto.randomBytes(size);
+    },
+  };
+});
 vi.mock('node:sqlite', async (load) => {
   const sqlite = await load<typeof import('node:sqlite')>();
   return {
@@ -265,6 +281,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   fileFaults.lockFsyncFailure = false;
   fileFaults.lockInitReplaceEntry = false;
+  nonceFaults.queue.length = 0;
   for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -1344,6 +1361,34 @@ describe('concurrent registration (N1)', () => {
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).resolves.toMatchObject({ persisted: true });
     expect(nonce()).not.toBe(before);
     expect(existsSync(join(stateDir, 'ledger.sqlite3.application-id'))).toBe(false);
+  });
+
+  it('excludes zero and both previous header values from the confirmation nonce (N12-5)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    const heldValue = 111111;
+    const connectionValue = 222222;
+    const accepted = 987654321;
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec(`PRAGMA main.user_version = ${heldValue}`);
+      raw.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      // The held main file keeps heldValue while the connection-effective
+      // value pending in the WAL is already connectionValue: the two
+      // previous values differ, so skipping only one of them is visible.
+      raw.exec(`PRAGMA main.user_version = ${connectionValue}`);
+      expect(readFileSync(dbPath).subarray(60, 64).readInt32BE()).toBe(heldValue);
+      const effective = Number((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+      expect(effective).toBe(connectionValue);
+      nonceFaults.queue = [0, heldValue, connectionValue, accepted, accepted + 1, accepted + 2];
+      const ledger = openSessionArchiveLedger(stateDir);
+      ledger.close();
+    } finally {
+      nonceFaults.queue.length = 0;
+      raw.close();
+    }
+    expect(headerField(stateDir, 'user_version')()).toBe(accepted);
   });
 });
 
