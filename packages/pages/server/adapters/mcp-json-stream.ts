@@ -45,6 +45,8 @@ export async function ingestJsonStream<T>(input: {
   limits?: JsonIngestLimits;
   /** Leave `{ $staged: index }` markers in the document (see the walker). */
   placeholders?: boolean;
+  /** Sees every assembled object member, with its depth (see the walker). */
+  observe?: (key: string, value: unknown, depth: number) => void;
 }): Promise<{ document: unknown; staged: T[] }> {
   const maxContentBytes = input.limits?.maxContentBytes ?? JSON_INGEST_LIMITS.maxContentBytes;
   const fields = new Map(input.contentFields.map((field) => [field.name, field]));
@@ -62,6 +64,7 @@ export async function ingestJsonStream<T>(input: {
   const result = await walkJson<T>({
     bytes: input.bytes,
     placeholders: input.placeholders,
+    ...(input.observe === undefined ? {} : { observe: input.observe }),
     limits: {
       // Forwarded one by one: the walker applies its own default to each bound
       // the caller leaves out, so an omitted limit is never a disabled one.

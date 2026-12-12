@@ -93,6 +93,13 @@ export async function walkJson<T>(input: {
    * whatever order the object's fields arrived in. Default: field omitted.
    */
   placeholders?: boolean;
+  /**
+   * M5 wiring — sees every object member as soon as it is assembled, with its
+   * key and the depth of its value. The seam learns the identity of a call
+   * (`id` at depth 1, `params.name` at depth 2) from here, before the content
+   * it will stage and before any failure can need an answer.
+   */
+  observe?: (key: string, value: unknown, depth: number) => void;
   limits?: Partial<WalkLimits>;
 }): Promise<WalkResult<T>> {
   // One `??` per bound: a caller that omits a limit — or forwards it as
@@ -352,6 +359,7 @@ export async function walkJson<T>(input: {
         if (value !== undefined) {
           Object.defineProperty(object, key, { value, enumerable: true, configurable: true, writable: true });
         }
+        input.observe?.(key, value, depth + 1);
       }
     }
     throw new Error(`unexpected ${token.name} in a JSON value`);
