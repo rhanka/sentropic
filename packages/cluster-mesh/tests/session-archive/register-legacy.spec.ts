@@ -1390,6 +1390,38 @@ describe('concurrent registration (N1)', () => {
     }
     expect(headerField(stateDir, 'user_version')()).toBe(accepted);
   });
+
+  it('retains the committed nonce when failure is injected after COMMIT (section 4)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const before = headerField(stateDir, 'user_version')();
+    let committedNonce: number | undefined;
+    let injected = false;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const match = /^PRAGMA main\.user_version = (-?\d+)$/u.exec(sql);
+      if (match !== null && !injected) committedNonce = Number(match[1]);
+      const result = originalExec.call(this, sql);
+      // The failure lands after the confirmation COMMIT has completed, not
+      // during the PRAGMA before it: the nonce is already durable.
+      if (sql === 'COMMIT' && committedNonce !== undefined && !injected) {
+        injected = true;
+        throw new Error('simulated crash after the confirmation COMMIT');
+      }
+      return result;
+    });
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+      .rejects.toThrow(/simulated crash/iu);
+    vi.restoreAllMocks();
+    expect(injected).toBe(true);
+    // Immediate retention: the committed nonce is what the header holds now,
+    // before any later registration confirms again.
+    expect(headerField(stateDir, 'user_version')()).toBe(committedNonce);
+    expect(committedNonce).not.toBe(before);
+    expect(committedNonce).not.toBe(0);
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+      .resolves.toMatchObject({ persisted: true });
+  });
 });
 
 describe('prepared-write boundary (R3-2)', () => {
