@@ -6,8 +6,11 @@ import { pgScopeKey } from '../storage/postgres/roots.js';
 import { chainRecordKey } from '../storage/postgres/effects.js';
 import { StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import { isCanonicalU64 } from './codec.js';
-import { MEMORY_LINEAGES, MEMORY_METAMODEL_KEY_FAMILIES } from './manifest.js';
-import { validateMemoryEffects } from './postgres.js';
+import {
+  dreamingKeyFamily, MEMORY_DREAMING_TRIGGER_KINDS,
+  MEMORY_LINEAGES, MEMORY_METAMODEL_KEY_FAMILIES,
+} from './manifest.js';
+import { validateMemoryEffects } from './effects-validation.js';
 import { validateCommitReplay } from './replay-policy.js';
 
 type Context = PgProjectionContext | PgQueryContext;
@@ -93,6 +96,8 @@ export interface MemoryMetamodelRecordKey {
 }
 
 const TEMPLATE_DIGEST_SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+/** Layer-1 dreaming pass idempotency key (spec 1.4), the receipt's own id. */
+const PASS_IDEMPOTENCY_KEY_RE = /^idem:dream:v1:[0-9a-f]{64}$/;
 
 /**
  * Parse a memory-binding-v2 metamodel record key (6A-S1a): one of the four
@@ -114,6 +119,73 @@ export const parseMemoryMetamodelRecordKey = (key: string): MemoryMetamodelRecor
   return { keyFamily, lineage, templateId, templateVersion, templateDigestSha256, recordId };
 };
 
+export interface DreamingRecordKey {
+  readonly keyFamily: string;
+  readonly kind: string;
+  readonly recordId: string;
+}
+
+/**
+ * Parse a dreaming record key (lot 3-S1a): one of the declined dreaming
+ * record families, with the declared slot count and a non-empty id; the
+ * refusal-extinction family id must be a sha256 digest and the pass-receipt
+ * family id must be the derived idem:dream:v1 idempotency key. Arity and
+ * family membership come from the executable key-family table, never from a
+ * second hand-written list. Malformed keys return null.
+ */
+export const parseDreamingRecordKey = (key: string): DreamingRecordKey | null => {
+  let candidate: unknown;
+  try { candidate = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(candidate) || candidate.length < 1) return null;
+  const [keyFamily] = candidate;
+  if (typeof keyFamily !== 'string') return null;
+  const declared = dreamingKeyFamily(keyFamily);
+  if (!declared || declared.registry !== 'record' || candidate.length !== declared.slots.length + 1) return null;
+  const recordId = candidate[1];
+  if (typeof recordId !== 'string' || recordId.length === 0) return null;
+  if (keyFamily === 'dreaming-refusal-extinction-v1' && !TEMPLATE_DIGEST_SHA256_RE.test(recordId)) return null;
+  // A pass receipt is addressed by the idempotency key it settles: an
+  // arbitrary id would make the receipt unaddressable for redelivery.
+  if (keyFamily === 'dreaming-pass-receipt-v1' && !PASS_IDEMPOTENCY_KEY_RE.test(recordId)) return null;
+  return { keyFamily, kind: declared.kind, recordId };
+};
+
+export interface DreamingAggregateKey {
+  readonly keyFamily: string;
+  readonly kind: string;
+  readonly triggerKind?: string;
+  readonly lineage?: string;
+  readonly targetDomain?: string;
+  readonly cohortKey?: string;
+}
+
+/**
+ * Parse a dreaming aggregate key (lot 3-S1a): the watermark family keyed by
+ * a registered trigger kind, or the shadow-gate family keyed by lineage,
+ * target domain and cohort key inside the bound scope. Malformed keys
+ * return null.
+ */
+export const parseDreamingAggregateKey = (key: string): DreamingAggregateKey | null => {
+  let candidate: unknown;
+  try { candidate = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(candidate) || candidate.length < 1) return null;
+  const [keyFamily] = candidate;
+  if (typeof keyFamily !== 'string') return null;
+  const declared = dreamingKeyFamily(keyFamily);
+  if (!declared || declared.registry !== 'aggregate' || candidate.length !== declared.slots.length + 1) return null;
+  if (keyFamily === 'dreaming-watermark-v1') {
+    const triggerKind = candidate[1];
+    if (typeof triggerKind !== 'string'
+      || !(MEMORY_DREAMING_TRIGGER_KINDS as readonly string[]).includes(triggerKind)) return null;
+    return { keyFamily, kind: declared.kind, triggerKind };
+  }
+  const [lineage, targetDomain, cohortKey] = candidate.slice(1);
+  if (typeof lineage !== 'string' || !(MEMORY_LINEAGES as readonly string[]).includes(lineage)
+    || typeof targetDomain !== 'string' || targetDomain.length === 0
+    || typeof cohortKey !== 'string' || cohortKey.length === 0) return null;
+  return { keyFamily, kind: declared.kind, lineage, targetDomain, cohortKey };
+};
+
 export const projectMemoryPgEffects: PgRegisteredProjection = async (effects, context) => {
   const schema = memoryPgSchema(context);
   const save = async (kind: string, key: string, ordinal: string, value: Record<string, unknown>, eventId: string | null = null) => {
@@ -132,9 +204,10 @@ export const projectMemoryPgEffects: PgRegisteredProjection = async (effects, co
     let key: unknown;
     try { key = JSON.parse(record.key); } catch { throw new StorageInvalidCommandError('unknown memory record key'); }
     if (!Array.isArray(key) || !['memory-record-v1', 'memory-outbox-v1'].includes(String(key[0]))) {
-      // memory-binding-v2: the four generic metamodel key families share the
-      // compound record index at ordinal 0; malformed keys still refuse.
-      if (!parseMemoryMetamodelRecordKey(record.key))
+      // memory-binding-v2: the four generic metamodel key families and the
+      // lot 3-S1a dreaming families share the compound record index at
+      // ordinal 0; malformed keys still refuse.
+      if (!parseMemoryMetamodelRecordKey(record.key) && !parseDreamingRecordKey(record.key))
         throw new StorageInvalidCommandError('unknown memory record key');
       const metamodelValue = decodeMemoryValue(record.bytes);
       await save('record', record.key, '0', metamodelValue);
