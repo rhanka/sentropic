@@ -286,7 +286,7 @@ const openRootChain = async (
   owned.push(anchor);
   ancestors.push(await pin(anchor, sep));
   let parent = anchor;
-  let current = sep;
+  let current: string = sep;
   for (const component of root.split(sep).filter((name) => name !== '')) {
     current = join(current, component);
     const handle = await open(pinnedChild(parent, component, fdDir), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
