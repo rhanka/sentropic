@@ -47,9 +47,6 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       assertTraceInvariants(model);
       clock.t += 20;
     };
-    const runSteps = (steps: (() => void)[]): void => {
-      for (const fn of steps) step(fn);
-    };
 
     const attachSurface = (): void => {
       model.surface = link.attachCatalogue({ nodeId: NODE });
@@ -191,6 +188,15 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       model.coverage.add('prop-push');
     };
 
+    // §2.2/I4: a timer callback of another synchronization attempt is a no-op
+    // in every phase, which makes it the one safe interleaving anywhere.
+    const foreignExpiry = (): void => {
+      expect(link.expireIfDue({
+        generation: model.generation, syncGeneration: (model.syncGeneration ?? 0) + 99,
+      })).toBe(false);
+      model.coverage.add('foreign-expiry');
+    };
+
     const eligible = (): (() => void)[] => {
       const events: (() => void)[] = [];
       const live = model.phase === 'ACTIVE' || model.phase === 'REFRESHING';
@@ -235,13 +241,49 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
           model.coverage.add('duplicate-settle');
         });
       }
-      events.push(() => {
-        expect(link.expireIfDue({
-          generation: model.generation, syncGeneration: (model.syncGeneration ?? 0) + 99,
-        })).toBe(false);
-        model.coverage.add('foreign-expiry');
-      });
+      events.push(foreignExpiry);
       return events;
+    };
+
+    /**
+     * §6/N2-5: the app's authority image occupies its outbound space, so the
+     * interleaving comes from the inbound space and from settlement, neither
+     * of which allocates an `s` the image chain needs. A ping is admitted in
+     * every live phase (maintenance family), and settlement only ever removes
+     * the queue head.
+     */
+    const inboundInterludes = (): (() => void)[] => {
+      const events: (() => void)[] = [];
+      if (model.phase !== 'HANDSHAKING') {
+        events.push(() => {
+          expectTraceInbound(model, { v: 1, t: 'ping', ch: 0, s: model.inboundObserved }, { ok: true, observed: true });
+          model.coverage.add('ping');
+        });
+      }
+      if (model.emitted > model.settled) {
+        events.push(() => { lastSettled = settleTraceHead(model); });
+      }
+      events.push(foreignExpiry);
+      return events;
+    };
+
+    /**
+     * §6/N2-5: lifecycle and refresh are generated interleavings, not one
+     * scripted block — after each synchronization record the trace draws one
+     * inbound-space event. The image's own `s` chain stays consecutive
+     * because nothing drawn here allocates from the outbound space.
+     */
+    const runInterleaved = (steps: (() => void)[]): void => {
+      for (const fn of steps) {
+        step(fn);
+        const events = inboundInterludes();
+        const chosen = events[Math.floor(random() * events.length)] as () => void;
+        if (model.phase === 'REFRESHING' && chosen !== foreignExpiry) {
+          model.coverage.add('interleaved-refresh');
+        }
+        step(chosen);
+      }
+      model.coverage.add('interleaved-sync');
     };
 
     const filler = (count: number): void => {
@@ -258,7 +300,7 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     };
 
     assertTraceInvariants(model);
-    runSteps(appHandshakeSteps(model, authority));
+    runInterleaved(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(10);
     // Plan 0 carries the session grant: the push is accepted.
@@ -268,8 +310,10 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     step(reopen);
     step(close);
 
+    // Complete one committed slice: the seeded draw may already have staged
+    // its first part, in which case only the end is still owed.
     if (!model.slices.has(NODE)) {
-      step(stagePart);
+      if (pendingStage === null) step(stagePart);
       step(stageEnd);
     }
     step(deltaIn);
@@ -277,7 +321,23 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     while (model.emitted > model.settled) {
       step(() => { lastSettled = settleTraceHead(model); });
     }
-    runSteps(appRefreshSteps(model, authority, true));
+    // §6/I6: a live terminal allocation is present for the whole refresh, so
+    // the trace proves an authority refresh does not rebind, retire or reset
+    // connection-local terminal state — the same handle stays current, the
+    // binding keeps its session and its state, and the queue is untouched.
+    if (model.allocations.size === 0) step(resume);
+    const liveCh = [...model.allocations.keys()][0] as number;
+    const liveBinding = model.allocations.get(liveCh) as TraceAllocation;
+    const liveHandle = liveBinding.handle;
+    const liveState = liveBinding.state;
+    model.coverage.add('refresh-live-binding');
+    runInterleaved(appRefreshSteps(model, authority, true));
+    expect(liveHandle.isCurrent()).toBe(true);
+    expect(liveHandle.state()).toBe(liveState);
+    expect(model.allocations.get(liveCh)).toBe(liveBinding);
+    expect(link.binding(liveCh)).toMatchObject({
+      ch: liveCh, sid: liveBinding.sid, nodeId: liveBinding.nodeId, state: liveState,
+    });
     // Plan 1 revokes the generation-1 instance: the image outranks the
     // connection-local binding, so the same push is refused for that reason.
     step(propPush);
@@ -287,14 +347,14 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     step(stagePart);
     step(unauthorizedStage);
     step(reconnect);
-    runSteps(appHandshakeSteps(model, authority));
+    runInterleaved(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(10);
     // Plan 2 withholds the session grant: the same push is refused, not granted.
     step(propPush);
     step(() => terminateTraceEvent(model, 'bye'));
     step(reconnect);
-    runSteps(appHandshakeSteps(model, authority));
+    runInterleaved(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(6);
 
@@ -304,7 +364,8 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       'snapshot-complete', 'cat-delta-in', 'unauthorized-catalogue', 'refresh-begin',
       'refresh-part', 'refresh-applied', 'refresh-complete', 'refused-active', 'watch-out-refused',
       'ping', 'instance-bound-refusal', 'term-inbound-refusal', 'prop-push', 'settle',
-      'duplicate-settle', 'foreign-expiry', 'termination', 'reconnect',
+      'duplicate-settle', 'foreign-expiry', 'termination', 'reconnect', 'interleaved-sync',
+      'interleaved-refresh', 'refresh-live-binding',
     ];
     expect(mandatory.filter((name) => !model.coverage.has(name))).toEqual([]);
   });
