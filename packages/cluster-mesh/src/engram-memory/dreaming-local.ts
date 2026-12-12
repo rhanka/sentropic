@@ -973,12 +973,13 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     }
     return throughCursor;
   };
-  const runPassOnce: (input: DreamingPassTupleV1, admission: DreamingPassAdmissionV1,
-    adapter?: DreamingSynthesisAdapterV1) => Promise<DreamingPassResultV1> = async (input, admission, adapter) => {
-    assertScope(input);
-    // One frozen projection is this pass's identity everywhere below (B4/N2).
-    const tuple = projectPassTuple(input);
-    const admitted = projectAdmission(admission);
+  // R4-B1/B4: `tuple` and `admitted` arrive here as the exact frozen
+  // projections runPass built synchronously at entry; no caller-owned object
+  // is re-read after an asynchronous boundary, so the queued identity and the
+  // executed identity cannot diverge.
+  const runPassOnce: (tuple: DreamingPassTupleV1, admitted: DreamingPassAdmissionV1,
+    adapter?: DreamingSynthesisAdapterV1) => Promise<DreamingPassResultV1> = async (tuple, admitted, adapter) => {
+    assertScope(tuple);
     const passIdempotencyKey = dreamingPassIdempotencyKey(tuple);
     const existing = await findPassReceipt(passIdempotencyKey);
     if (existing) return settledOutcome(existing, false);
@@ -1011,13 +1012,18 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   // receipt instead of taking the in-flight refusal.
   const passChains = new Map<string, Promise<DreamingPassResultV1>>();
   const runPass: DreamingLocalStore['runPass'] = async (input, admission, adapter) => {
-    // The queue key is the projected identity too, so a caller cannot queue one
-    // pass under another identity by mutating its own object (N2).
-    const key = dreamingPassIdempotencyKey(projectPassTuple(input));
+    // R4-B1/B4: tuple and admission are projected (validated, frozen copies)
+    // synchronously at entry, before any await, and those exact objects are
+    // what the queue carries into execution. A caller mutating its own
+    // objects afterwards — while queued or while synthesis is parked — cannot
+    // change the identity or admission this pass reserves and settles.
+    const tuple = projectPassTuple(input);
+    const admitted = projectAdmission(admission);
+    const key = dreamingPassIdempotencyKey(tuple);
     const previous: Promise<DreamingPassResultV1 | undefined> = passChains.get(key) ?? Promise.resolve(undefined);
     const current: Promise<DreamingPassResultV1> = previous.then(
-      () => runPassOnce(input, admission, adapter),
-      () => runPassOnce(input, admission, adapter),
+      () => runPassOnce(tuple, admitted, adapter),
+      () => runPassOnce(tuple, admitted, adapter),
     );
     passChains.set(key, current);
     const cleanup = (): void => { if (passChains.get(key) === current) passChains.delete(key); };

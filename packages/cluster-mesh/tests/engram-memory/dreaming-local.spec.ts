@@ -574,6 +574,50 @@ describe('dreaming local store on SqliteKernel', () => {
     }
   });
 
+  it('executes a queued pass from the projection frozen at entry, not the mutated caller object', async () => {
+    // R4-B1: the projection must happen synchronously at runPass entry and the
+    // exact frozen objects must travel through the queue. Mutating the tuple
+    // or the admission while the pass waits behind another synthesis must not
+    // change the identity, window or admission the queued pass executes with.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    let openGate: (() => void) | undefined;
+    let running: Promise<DreamingPassResultV1> | undefined;
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      let parked!: () => void;
+      const parkedInSynthesis = new Promise<void>((resolve) => { parked = resolve; });
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      let calls = 0;
+      const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(async () => {
+        calls += 1; parked(); await gate; return { batchDigest: DIGEST };
+      });
+      running = store.runPass({ ...passTuple }, admission, adapter());
+      await parkedInSynthesis;
+      const queuedTuple = { ...passTuple };
+      const queuedAdmission = { ...admission };
+      const queued = store.runPass(queuedTuple, queuedAdmission, adapter());
+      queuedTuple.canonicalWindowId = 'window-mutated';
+      queuedTuple.throughJournalCursor = '9';
+      queuedAdmission.nowMs = 0;
+      openGate?.();
+      const first = await running;
+      expect(first.kind).toBe('receipt');
+      const second = await queued;
+      expect(second.kind).toBe('receipt');
+      if (second.kind !== 'receipt') throw new Error('expected a settled receipt');
+      expect(second.synthesised).toBe(false);
+      expect(second.canonicalWindowId).toBe('window-1');
+      expect(second.throughJournalCursor).toBe('7');
+      expect(second.passIdempotencyKey).toBe(PASS_KEY_VECTOR);
+      expect(calls).toBe(1);
+    } finally {
+      openGate?.();
+      await running?.catch(() => undefined);
+      kernel.close(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('replays a receipt that settles inside the same pass window', async () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
