@@ -266,7 +266,7 @@ describe('trunk authority refresh (Lot B)', () => {
     expect(link.phase()).toBe('REFRESHING');
     expect(link.deadlineAt()).toBe(1_000 + DEADLINE_MS);
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
-    expect(link.binding('s-1')).not.toBeNull();
+    expect(link.bindingForSid('s-1')).not.toBeNull();
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 2, 'app-to-node': 5 });
 
     for (const record of refreshed.records.slice(1)) {
@@ -277,7 +277,7 @@ describe('trunk authority refresh (Lot B)', () => {
     expect(link.deadlineAt()).toBeNull();
     // I6: the refresh never reset connection sequencing or terminal bindings;
     // the only new outbound slot is the node's second state.applied ack.
-    expect(link.binding('s-1')).not.toBeNull();
+    expect(link.bindingForSid('s-1')).not.toBeNull();
     expect(link.snapshot().sequences).toEqual({ 'node-to-app': 3, 'app-to-node': 7 });
   });
 
