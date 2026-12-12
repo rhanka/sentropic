@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.32.0
+
+- CM-VAULT V1a first slice (`src/vault/core.ts`, exported from the package
+  index): default locking at startup (configurable, locked by default and
+  despite a desktop keyring; unattended only with ORK plus 2FA),
+  refusal of scope-specific unlock configuration (one instance unlock
+  domain; scope escalation stays supported without implying cryptographic
+  isolation), size-limit atomicity (16 KiB secret, 32 wallets, 512
+  retained versions, 16 MiB snapshot enforced before commit with no
+  partial writes), and padding boundaries (1, 4, 16, 32 KiB buckets with
+  an authenticated internal length field). No daemon, storage, witness
+  (V1b) or trusted UI/key release (V1c) surface in this slice.
+
 ## 0.30.5
 
 - Session context binding for memory (row 26, SJ-7c): one binding builder

@@ -56,29 +56,29 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] Read `rules/MASTER.md`, `plan/BRANCH_TEMPLATE.md`, owner rulings, design r3 (sections 3.4, 5.1, 5.3) and erratum r4 (sections 3, 4) V1a parts, and the V0 qualification report.
   - [x] Confirm `make` command style with `ENV=test-vault-v1a` last and gates `test-cluster-mesh`, `typecheck-cluster-mesh`, `check-no-python`.
 
-- [ ] **Lot 1a — Default locking at startup**
+- [x] **Lot 1a — Default locking at startup**
   - [x] RED: `tests/vault/v1a-core.spec.ts` default-locking cases (no input locks; desktop keyring presence still locks; authorized unattended locks only with ORK plus 2FA).
   - [x] GREEN: startup resolution in `src/vault/core.ts` reusing the V0 safe-default policy, exported from the package index.
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
-- [ ] **Lot 1b — Scope-specific unlock configuration refused**
+- [x] **Lot 1b — Scope-specific unlock configuration refused**
   - [x] RED: scope-specific unlock configuration refused with a distinct code; instance domain and scope escalation remain accepted without claiming cryptographic isolation.
   - [x] GREEN: unlock-configuration validation in `src/vault/core.ts` (one cryptographic unlock domain per vault instance, erratum section 3).
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
-- [ ] **Lot 1c — Size-limit atomicity**
+- [x] **Lot 1c — Size-limit atomicity**
   - [x] RED: each V1 ceiling (16 KiB secret, 32 wallets, 512 retained versions, 16 MiB snapshot) enforced at and beyond its boundary; a refused multi-part mutation leaves prior state unchanged.
   - [x] GREEN: limit constants and checked mutation transition in `src/vault/core.ts`, refused before any commit.
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
-- [ ] **Lot 1d — Padding boundaries**
+- [x] **Lot 1d — Padding boundaries**
   - [x] RED: fixed buckets 1, 4, 16, 32 KiB with the authenticated internal length field; exact bucket boundaries, oversized refusal, tampered padding refusal, round-trip.
   - [x] GREEN: padding classifier and pad/unpad in `src/vault/core.ts` (padding before encryption; no envelope cryptography in this slice).
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
-- [ ] **Lot N — Final validation**
-  - [ ] `make typecheck-cluster-mesh ENV=test-vault-v1a`
-  - [ ] `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a` (plus existing V0 vault specs unchanged)
-  - [ ] `make check-no-python ENV=test-vault-v1a`
-  - [ ] Bump `packages/cluster-mesh/package.json` (semver) with a CHANGELOG entry for the new `src/vault/core.ts` surface.
-  - [ ] Report written to `tmp/v1a-s1-report.md`; everything committed; no push.
+- [x] **Lot N — Final validation**
+  - [x] `make typecheck-cluster-mesh ENV=test-vault-v1a`
+  - [x] `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a` (plus existing V0 vault specs unchanged)
+  - [x] `make check-no-python ENV=test-vault-v1a`
+  - [x] Bump `packages/cluster-mesh/package.json` (semver) with a CHANGELOG entry for the new `src/vault/core.ts` surface.
+  - [x] Report written to `tmp/v1a-s1-report.md`; everything committed; no push.
