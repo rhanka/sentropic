@@ -14,6 +14,7 @@ import {
 import { Readable } from 'node:stream';
 import { ReadableStream } from 'node:stream/web';
 import { verifyBytesForKey } from '../server/blob-bridge.js';
+import { blobDigestOfKey } from '../server/publication.js';
 import type { ReleaseReferencesStore } from '../server/publication.js';
 import type { VersionReferencesPort } from '../content/handler.js';
 import {
