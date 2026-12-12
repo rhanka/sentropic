@@ -23,7 +23,7 @@ import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from 
 import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
 import {
-  parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
+  parsePinCutoverMarker, parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
   type BlobRange, type VerifiedBlobRef, type VersionedBlobReader,
 } from './versioned-ref.js';
 
@@ -63,11 +63,17 @@ export interface ContentHandlerDeps {
    */
   references?: VersionReferencesPort;
   /**
-   * Explicit legacy mode: a release that has no sidecar yet keeps its manifest
-   * pins. Never applies to a release whose sidecar exists but is unusable.
+   * Explicit legacy mode: a historical release (published before the recorded
+   * cutover) with no sidecar yet keeps its manifest pins. Never applies to a
+   * release published under pinning, nor to one whose sidecar exists but is
+   * unusable.
    */
   allowLegacyPins?: boolean;
-  /** Until backfill completes, content with no sidecar can use the legacy reader. */
+  /**
+   * Compatibility reads of historical releases, bounded and streamed through
+   * `blobs.openBlobBody`. Same cutover restriction as `allowLegacyPins`: a
+   * release published under pinning never falls back to an unversioned read.
+   */
   allowLegacyReads?: boolean;
   grants: GrantSigner;
   tickets: TicketService;
@@ -89,6 +95,12 @@ export interface ContentHandlerDeps {
 export interface VersionReferencesPort {
   /** The stored sidecar of one release, or `undefined` when the release has none. */
   read(releaseId: string): Promise<unknown>;
+  /**
+   * N4 — the recorded cutover marker of the storage scope, `undefined` when
+   * none was recorded yet. A port that cannot answer it never licenses the
+   * compatibility path.
+   */
+  readCutover?(): Promise<unknown>;
 }
 
 /**
@@ -120,6 +132,9 @@ function fail(status: number): ContentResponse {
 
 /** Create the content handler over injected host ports (no server). */
 export function createContentHandler(deps: ContentHandlerDeps) {
+  /** Positive cutover marker cache: the marker is create-only once recorded. */
+  let cutoverAt: number | undefined;
+
   async function canReadNow(artifactId: string, subjectId: string): Promise<boolean> {
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return false;
@@ -237,16 +252,112 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     return { [Symbol.asyncIterator]: () => body, cancel: close };
   }
 
+  /**
+   * N4 — the recorded cutover instant. `undefined` means the marker cannot be
+   * trusted (no port, unreadable or unparseable) and no compatibility is
+   * licensed; `null` means the scope recorded none yet, so every release in it
+   * predates pinning. Only a positive answer is cached: the marker is
+   * create-only, while an absent one must be re-read rather than remembered.
+   */
+  async function resolvedCutover(): Promise<{ at: number } | null | undefined> {
+    if (cutoverAt !== undefined) return { at: cutoverAt };
+    const read = deps.references?.readCutover;
+    if (read === undefined) return undefined;
+    let stored: unknown;
+    try {
+      stored = await read();
+    } catch {
+      return undefined;
+    }
+    if (stored === undefined) return null;
+    const marker = parsePinCutoverMarker(stored);
+    if (marker === undefined) return undefined;
+    cutoverAt = Date.parse(marker.cutoverAt);
+    return { at: cutoverAt };
+  }
+
+  /** A release is historical only when it provably predates pinned publication. */
+  async function isHistoricalRelease(createdAt: unknown): Promise<boolean> {
+    const cutover = await resolvedCutover();
+    if (cutover === undefined) return false;
+    const published = createdAt instanceof Date ? createdAt.getTime()
+      : typeof createdAt === 'string' ? Date.parse(createdAt) : Number.NaN;
+    if (!Number.isFinite(published)) return false;
+    return cutover === null || published < cutover.at;
+  }
+
+  /**
+   * N4 — a historical release stays readable, but only through this bounded
+   * streaming read: one opened body capped by the manifest length and by the
+   * requested range, never a whole-object materialization. A store that
+   * cannot stream, a manifest without a length and a stored object whose
+   * length contradicts the manifest all fail closed.
+   */
+  async function serveCompatibility(input: {
+    key: string;
+    size: number | undefined;
+    mimeType: string;
+    scriptHashes: readonly string[] | undefined;
+    mode: ContentMode;
+    rangeHeader: string | undefined;
+    head: boolean;
+    emitRange(result: string): void;
+  }): Promise<ContentResponse> {
+    const open = deps.blobs.openBlobBody?.bind(deps.blobs);
+    const { size } = input;
+    if (open === undefined || size === undefined) return fail(404);
+    const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType: input.mimeType,
+      size: length, assetCacheSeconds: deps.assetCacheSeconds, mode: input.mode, scriptHashes: input.scriptHashes });
+    let range: BlobRange | undefined;
+    if (input.rangeHeader !== undefined) {
+      const parsedRange = parseRange(input.rangeHeader, size);
+      if (parsedRange === 'unsatisfiable') {
+        input.emitRange('416');
+        const response = fail(416);
+        return { ...response, headers: { ...response.headers, 'content-range': `bytes */${size}` } };
+      }
+      if (parsedRange === 'ignore') input.emitRange('ignored');
+      else if (parsedRange !== 'full') range = { start: parsedRange.start, endInclusive: parsedRange.end };
+    }
+    const rangedHeaders = (): Record<string, string> => ({ ...headersFor(range!.endInclusive - range!.start + 1),
+      'content-range': `bytes ${range!.start}-${range!.endInclusive}/${size}`, 'accept-ranges': 'bytes' });
+    if (input.head) {
+      // HEAD proves the object still exists without reading any of its bytes.
+      const opened = await open(input.key).catch(() => undefined);
+      if (opened === undefined) return fail(404);
+      await opened.cancel().catch(() => undefined);
+      if (opened.byteLength !== size) return fail(404);
+      return range === undefined
+        ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
+        : { status: 206, headers: rangedHeaders() };
+    }
+    const opened = await open(input.key, range).catch(() => undefined);
+    if (opened === undefined) return fail(404);
+    // The stored object must still be the file its release manifest describes.
+    if (opened.byteLength !== size) {
+      await opened.cancel().catch(() => undefined);
+      return fail(404);
+    }
+    const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    const stream = pinnedBody(opened.stream[Symbol.asyncIterator](), length, undefined, () => opened.cancel());
+    if (range !== undefined) {
+      input.emitRange('206');
+      return { status: 206, headers: rangedHeaders(), stream };
+    }
+    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' }, stream };
+  }
+
   async function servePinned(
     versions: VersionedBlobReader,
     artifactId: string,
     releaseId: string,
+    createdAt: string | undefined,
     manifest: string,
     filePath: string,
     rangeHeader: string | undefined,
     accept: string | undefined,
     head: boolean,
-  ): Promise<ContentResponse | undefined> {
+  ): Promise<ContentResponse> {
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return fail(404);
     if (acl.storageScopeId === undefined) return fail(500);
@@ -262,6 +373,13 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     if (file === undefined || typeof file.digest !== 'string') return fail(404);
     const hex = file.digest.startsWith('sha256:') ? file.digest.slice(7) : file.digest;
     const key = `artifacts/${acl.storageScopeId}/blobs/sha256/${hex}`;
+    const mimeType = typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream';
+    const scriptHashes = mode === 'application' ? deps.getScriptHashes?.(servedPath) : undefined;
+    const emitRange = (result: string): void => {
+      if (deps.metrics !== undefined && rangeHeader !== undefined) {
+        deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
+      }
+    };
     // A verified reference is the only licence to serve bytes: a sidecar when
     // the host keeps one, manifest pins only in the explicit legacy mode.
     let ref: VerifiedBlobRef | undefined;
@@ -272,8 +390,17 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       const stored = await deps.references.read(releaseId).catch(() => null);
       if (stored === null) return fail(404);
       if (stored === undefined) {
+        // N4: compatibility is limited to releases that predate the recorded
+        // cutover. A release published under pinning keeps failing closed when
+        // its sidecar disappears, and a marker that cannot be answered,
+        // parsed or trusted never licenses the compatibility path.
+        if (!(await isHistoricalRelease(createdAt))) return fail(404);
         if (deps.allowLegacyPins === true) ref = pinnedRefFor(key, file);
-        if (ref === undefined && deps.allowLegacyReads === true) return undefined;
+        if (ref === undefined) {
+          if (deps.allowLegacyReads !== true) return fail(404);
+          return serveCompatibility({ key, mimeType, scriptHashes, mode, rangeHeader, head, emitRange,
+            size: typeof file.size === 'number' ? file.size : undefined });
+        }
       } else {
         const sidecar = parseVersionedReferenceDocument(stored);
         if (sidecar === undefined || sidecar.releaseId !== releaseId) return fail(404);
@@ -286,14 +413,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     // A manifest that promises one length while its verified reference pins
     // another describes two different files: neither length is trustworthy.
     if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
-    const mimeType = typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream';
     const size = ref.byteLength;
-    const scriptHashes = mode === 'application' ? deps.getScriptHashes?.(servedPath) : undefined;
-    const emitRange = (result: string): void => {
-      if (deps.metrics !== undefined && rangeHeader !== undefined) {
-        deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
-      }
-    };
     const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
       assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
     let range: BlobRange | undefined;
@@ -358,15 +478,18 @@ export function createContentHandler(deps: ContentHandlerDeps) {
   async function serveFile(
     artifactId: string,
     releaseId: string,
+    createdAt: string | undefined,
     manifest: string,
     filePath: string,
     rangeHeader: string | undefined,
     accept: string | undefined,
     head = false,
   ): Promise<ContentResponse> {
+    // A host with a versioned reader has no whole-body path left: every read is
+    // either a verified reference or the bounded compatibility stream.
     if (deps.versions !== undefined) {
-      const pinned = await servePinned(deps.versions, artifactId, releaseId, manifest, filePath, rangeHeader, accept, head);
-      if (pinned !== undefined) return pinned;
+      return servePinned(deps.versions, artifactId, releaseId, createdAt, manifest, filePath,
+        rangeHeader, accept, head);
     }
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return fail(404);
@@ -438,7 +561,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         deps.publication.getRelease(origin.id),
       ]);
       let artifactId: string;
-      let release: { releaseId: string; manifest: string };
+      let release: { releaseId: string; manifest: string; createdAt?: string };
       let channel: 'stable' | 'pinned';
       if (current !== undefined) {
         artifactId = origin.id;
@@ -485,7 +608,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       if (!(await canReadNow(artifactId, claims.subjectId))) return fail(404);
       const filePath = resolveContentPath(request.path);
       if (filePath === undefined || isServiceWorkerPath(filePath)) return fail(404);
-      return serveFile(artifactId, release.releaseId, release.manifest, filePath, request.range,
+      return serveFile(artifactId, release.releaseId, release.createdAt, release.manifest, filePath, request.range,
         request.accept, request.method === 'HEAD');
   }
   return {
