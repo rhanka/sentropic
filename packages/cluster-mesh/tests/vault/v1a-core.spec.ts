@@ -4,7 +4,11 @@
 // configurable with the DEFAULT LOCKED AT STARTUP. No secret values appear
 // here: identifiers, counts and lengths only.
 import { describe, expect, it } from 'vitest';
-import { resolveVaultStartupState, validateVaultUnlockConfiguration } from '../../src/vault/core.js';
+import {
+  applyVaultMutationChecked, EMPTY_VAULT_CORE_STATE, resolveVaultStartupState,
+  validateVaultUnlockConfiguration, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_SECRET_VALUE_BYTES,
+  VAULT_MAX_SNAPSHOT_BYTES, VAULT_MAX_WALLETS,
+} from '../../src/vault/core.js';
 
 describe('V1a default locking at startup', () => {
   it('starts locked by default with no configuration at all', () => {
@@ -85,5 +89,70 @@ describe('V1a scope-specific unlock configuration refused', () => {
     expect(validateVaultUnlockConfiguration('instance')).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
     expect(validateVaultUnlockConfiguration({ unlockDomain: 'magic' })).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
     expect(validateVaultUnlockConfiguration({ isolation: 'absolute' })).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
+  });
+});
+
+describe('V1a size-limit atomicity', () => {
+  const state = (patch: object = {}) => ({
+    wallets: ['wallet-a'], retainedVersions: 1, snapshotBytes: 100, ...patch,
+  });
+
+  it('pins the V1 ceilings from erratum section 3', () => {
+    expect(VAULT_MAX_SECRET_VALUE_BYTES).toBe(16 * 1024);
+    expect(VAULT_MAX_WALLETS).toBe(32);
+    expect(VAULT_MAX_RETAINED_VERSIONS).toBe(512);
+    expect(VAULT_MAX_SNAPSHOT_BYTES).toBe(16 * 1024 * 1024);
+    expect(EMPTY_VAULT_CORE_STATE).toEqual({ wallets: [], retainedVersions: 0, snapshotBytes: 0 });
+  });
+
+  it('enforces each ceiling exactly at and beyond its boundary', () => {
+    expect(applyVaultMutationChecked(state(), { secretValueBytes: 16 * 1024 })).toMatchObject({ ok: true });
+    expect(applyVaultMutationChecked(state(), { secretValueBytes: 16 * 1024 + 1 }))
+      .toMatchObject({ ok: false, code: 'SECRET_VALUE_TOO_LARGE' });
+    const full = state({ wallets: Array.from({ length: 31 }, (_, i) => `wallet-${i + 1}`) });
+    expect(applyVaultMutationChecked(full, { addWallet: 'wallet-32' })).toMatchObject({ ok: true });
+    expect(applyVaultMutationChecked(full, { addWallet: 'wallet-32', addRetainedVersions: 0 }))
+      .toMatchObject({ ok: true });
+    const atWalletCap = state({ wallets: [...full.wallets, 'wallet-32'] });
+    expect(applyVaultMutationChecked(atWalletCap, { addWallet: 'wallet-33' }))
+      .toMatchObject({ ok: false, code: 'WALLET_LIMIT_EXCEEDED' });
+    expect(applyVaultMutationChecked(state({ retainedVersions: 511 }), { addRetainedVersions: 1 }))
+      .toMatchObject({ ok: true });
+    expect(applyVaultMutationChecked(state({ retainedVersions: 512 }), { addRetainedVersions: 1 }))
+      .toMatchObject({ ok: false, code: 'VERSION_LIMIT_EXCEEDED' });
+    expect(applyVaultMutationChecked(state({ snapshotBytes: VAULT_MAX_SNAPSHOT_BYTES - 1 }), { addSnapshotBytes: 1 }))
+      .toMatchObject({ ok: true });
+    expect(applyVaultMutationChecked(state({ snapshotBytes: VAULT_MAX_SNAPSHOT_BYTES }), { addSnapshotBytes: 1 }))
+      .toMatchObject({ ok: false, code: 'SNAPSHOT_TOO_LARGE' });
+  });
+
+  it('refuses an oversized multi-part mutation without any partial write', () => {
+    const before = state();
+    const refused = applyVaultMutationChecked(before, {
+      addWallet: 'wallet-b', secretValueBytes: 16 * 1024 + 1, addRetainedVersions: 1, addSnapshotBytes: 10,
+    });
+    expect(refused).toMatchObject({ ok: false, code: 'SECRET_VALUE_TOO_LARGE' });
+    if (!refused.ok) expect(refused.state).toEqual(before);
+    expect(before).toEqual({ wallets: ['wallet-a'], retainedVersions: 1, snapshotBytes: 100 });
+  });
+
+  it('applies a valid multi-part mutation as one immutable transition', () => {
+    const before = state();
+    expect(applyVaultMutationChecked(before, {
+      addWallet: 'wallet-b', secretValueBytes: 16 * 1024, addRetainedVersions: 2, addSnapshotBytes: 50,
+    })).toEqual({ ok: true, state: { wallets: ['wallet-a', 'wallet-b'], retainedVersions: 3, snapshotBytes: 150 } });
+    expect(before.wallets).toEqual(['wallet-a']);
+  });
+
+  it('refuses malformed mutations and keeps the prior state', () => {
+    const before = state();
+    for (const mutation of [
+      { secretValueBytes: -1 }, { addRetainedVersions: 1.5 }, { addSnapshotBytes: Number.NaN },
+      { addWallet: 'wallet-a' }, { addWallet: '' }, { unknownField: 1 },
+    ]) {
+      const result = applyVaultMutationChecked(before, mutation);
+      expect(result).toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
+      if (!result.ok) expect(result.state).toEqual(before);
+    }
   });
 });
