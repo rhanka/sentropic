@@ -58,8 +58,8 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
 
 - [ ] **Lot 1a — Default locking at startup**
   - [x] RED: `tests/vault/v1a-core.spec.ts` default-locking cases (no input locks; desktop keyring presence still locks; authorized unattended locks only with ORK plus 2FA).
-  - [ ] GREEN: startup resolution in `src/vault/core.ts` reusing the V0 safe-default policy, exported from the package index.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
+  - [x] GREEN: startup resolution in `src/vault/core.ts` reusing the V0 safe-default policy, exported from the package index.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
 - [ ] **Lot 1b — Scope-specific unlock configuration refused**
   - [ ] RED: scope-specific unlock configuration refused with a distinct code; instance domain and scope escalation remain accepted without claiming cryptographic isolation.
