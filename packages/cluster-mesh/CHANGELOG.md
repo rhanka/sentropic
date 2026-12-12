@@ -15,6 +15,29 @@
   that fails busy with its path, pid and creation time rather than reclaiming
   itself; offline recovery is an operator action documented in the README.
 
+## 0.30.11
+
+- Replay guard (R24, RG1-RG4): `@sentropic/cluster-mesh/replay-guard`
+  adds the shared PostgreSQL-backed single-use proof consumption
+  capability (`cm_replay_ledger`): policy registration at assembly,
+  atomic consumption across replicas and restarts, transactional
+  consumption with protected mutations, database-time freshness with
+  signed-deadline expiry, bounded purge, saturation refusal and
+  decision metrics, failing closed with no process-local fallback.
+  Exposes `runReplayGuardConformance`, the helper the RM-E2 R22
+  integration calls to qualify its wiring.
+
+## 0.30.10
+
+- Dreaming binding (lot 3-S1a): dreaming record, aggregate and query kinds
+  registered under memory-binding-v2 in the manifest and the SQLite
+  projection, with a pinned digest; dual-cursor watermarks and shadow gate
+  state persisted by the local SQLite dreaming store, which enforces Point
+  6A and refusal-extinction guards. The dreaming-local pass runner reserves
+  passes durably, settles against an execution idempotency receipt and
+  fences stale owners on recovery. The combined descriptor and scheduler
+  wiring remain upstream dependencies. Engram peer pinned to 0.29.2.
+
 ## 0.30.9
 
 - RM-E2 enrolment closures (`./node-enrolment`): every owner act — approve,
