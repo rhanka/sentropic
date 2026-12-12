@@ -271,7 +271,11 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
         const expected = Math.min(cap, total);
         if (!prefix || !Number.isSafeInteger(total) || Number(prefix[1]) !== expected - 1) return null;
         if (!truncate && total > cap) return null;
-        const bytes = result.bytes ?? await collectIconBytes(result.stream ?? [], expected);
+        // The pinned body is a stream in the workspace artifacts release; the
+        // registry release this package builds against only declares `bytes`.
+        const pinned = result as { stream?: AsyncIterable<Uint8Array> };
+        const bytes = result.bytes ?? (pinned.stream
+          ? await collectIconBytes(pinned.stream, expected) : new Uint8Array(0));
         return bytes.byteLength === expected ? bytes : null;
       }, page.targetOrigin);
       if ((await evaluateGate(page.artifactId, subjectId)).allowed) return icon;

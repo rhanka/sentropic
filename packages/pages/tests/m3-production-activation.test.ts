@@ -91,12 +91,14 @@ test('the production raw host reads the pinned version of a release file', async
 
 function routeFor(options: { page?: (id: string) => Promise<PageMetadata | null>;
   reader: Record<string, unknown> }) {
+  // A missing loader is delivered as-is: the router must fail closed on it.
+  const page = options.page as (id: string) => Promise<PageMetadata | null>;
   return createRawRouter(site, {
     readOnly: true, commentsEnabled: false, currentReleaseId: async () => RELEASE,
     verifier: { verifyGrant: () => ({ releaseId: RELEASE, accessGrantId: GRANT }) } as never,
     access: { hasReaderGrant: async () => true } as never,
     reader: options.reader as never,
-    ...(options.page === undefined ? {} : { page: options.page }),
+    page,
   });
 }
 
