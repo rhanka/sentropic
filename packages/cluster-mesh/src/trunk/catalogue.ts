@@ -322,24 +322,23 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       throw new TypeError('trunk catalogue staging attachment must be the link attachment (§7.2)');
     }
   }
+  if (link !== undefined) return link.attachCatalogue(options);
+  const { stage, slice, sliceFor, reset } = createTrunkCatalogueReducer(options);
+  return { stage, slice, sliceFor, reset };
+}
+
+/** Connection-local catalogue state. The owner holds the only live trunk reducer. */
+export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingOptions, 'link'>) {
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
-  // F11: the link-bound adapter is fenced by its own generation-bound
-  // capability and lifecycle token, captured at creation. It never
-  // observes, gates or terminates through the owner's current state.
-  const boundCapability = link === undefined
-    ? undefined
-    : link.issueCapability({ purpose: 'catalogue-staging', direction: 'node-to-app' });
-  const boundToken = link === undefined ? undefined : link.lifecycleToken();
-  const boundGeneration = link === undefined ? undefined : link.generation();
+  const scope = options.attachment;
+  const expectedNode = options.nodeId;
+  const audit = options.onTruncatedRows;
   const sequencer: TrunkSequencePort = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
-  const active = (): boolean => (link === undefined || boundCapability === undefined
-    ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
-    : boundCapability.assertActive().ok);
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
-  const keyOf = (nodeId: string): string => trunkAttachmentKey(options.attachment, nodeId);
+  const keyOf = (nodeId: string): string => trunkAttachmentKey(scope, nodeId);
 
   // §7.2: catSeq starts at 1 and advances by exactly 1 per catalogue record.
   const catSeqContinues = (catSeq: number): boolean =>
@@ -348,11 +347,9 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   // channels, so continuity is judged by the shared receiver sequencer
   // (a fresh generation pins the first record at s = 0), never by a
   // channel-1 private counter.
-  // F11: a link-bound staging observes through the owner's dispatcher
-  // step, never through a sequence-mutating capability.
   const observeS = (record: Record<string, unknown>): boolean => {
     if (typeof record.s !== 'number' || !Number.isInteger(record.s)) return false;
-    return link === undefined ? sequencer.observe(record.s) : link.observeInboundRecord(record);
+    return sequencer.observe(record.s);
   };
   // Every refusal discards the node's open staging and closes the
   // connection (§7.3 rule 4); the last fully applied slice is preserved. A
@@ -360,14 +357,6 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   // pipeline, so it consumed no `s` slot and no catSeq.
   const close = (code: string, preAdmission: boolean, nodeId?: string): TrunkCatalogueStagingResult => {
     if (nodeId !== undefined) open.delete(nodeId);
-    if (link !== undefined && boundToken !== undefined) {
-      try {
-        link.terminate(code, { preAdmission, lifecycleToken: boundToken });
-      } catch {
-        // A stale lifecycle token closes nothing in the replacement link.
-        return { ok: false, code, closesLink: false, preAdmission };
-      }
-    }
     return { ok: false, code, closesLink: true, preAdmission };
   };
   const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => close(code, false, nodeId);
@@ -375,27 +364,10 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     lastCatSeq = record.catSeq as number;
   };
 
-  const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
-    // F11: a staging of a previous generation refuses locally — before any
-    // gate check, observation or termination attempt on the new link.
-    if (link !== undefined && boundGeneration !== link.generation()) {
-      return { ok: false, code: 'sync-state-invalid', closesLink: false, preAdmission: false };
-    }
-    // §7.2: watch/catalogue stay closed until state.active. A catalogue
-    // record arriving here was never admitted: it consumes no `s` slot and
-    // no catSeq, discards no slice, and terminates the link before any
-    // further record is judged, because the peer violated the gate.
-    if (!active()) {
-      return close('sync-state-invalid', true);
-    }
+  const stageDomain = (record: Record<string, unknown>, sObserved: boolean): TrunkCatalogueStagingResult => {
     const isObject = typeof record === 'object' && record !== null && !Array.isArray(record);
     const nodeOf = isObject && typeof record.nodeId === 'string' ? record.nodeId : undefined;
     const nodeKey = nodeOf === undefined ? undefined : keyOf(nodeOf);
-    // §7.1: the link-wide s is observed exactly once per received record,
-    // at record entry and before any content check, so a refused record
-    // still consumed its own slot and the shared counter never depends on
-    // which refusal fired (§7.3 rule 4 closes the link on any refusal).
-    const sObserved = isObject ? observeS(record) : false;
     // §7.7 Suite 1: the 8 192-byte encoded guard runs before schema checks.
     if (isObject && jcsBytes(record) > CATALOGUE_RECORD_MAX_BYTES) {
       return refuse('catalogue-record-oversize', nodeKey);
@@ -409,7 +381,7 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     ) {
       return refuse('catalogue-unknown-record', nodeKey);
     }
-    if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
+    if (expectedNode !== undefined && record.nodeId !== expectedNode) {
       // §7.3 rule 4: wrong link nodeId discards staging and closes the connection.
       return refuse('catalogue-node-mismatch');
     }
@@ -437,8 +409,12 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
       return { ok: true };
     }
     if (record.t === 'cat.snapshot.end') {
-      const current = open.get(nodeId);
-      if (!current) return refuse('catalogue-unknown-snapshot');
+      const staging = open.get(nodeId);
+      // §7.7 Suite 2: an empty snapshot has zero pages and only its end record.
+      if (!staging && (record.partCount !== 0 || record.totalRows !== 0)) {
+        return refuse('catalogue-unknown-snapshot');
+      }
+      const current = staging ?? { snapId: record.snapId as string, parts: [], rows: 0, bytes: 0 };
       if (current.snapId !== (record.snapId as string)) return refuse('catalogue-interleaved', nodeId);
       if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
       if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
@@ -461,11 +437,11 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
         rows: flat,
         truncatedRows: record.truncatedRows as number,
       });
-      if ((record.truncatedRows as number) !== previousTruncated) {
-        options.onTruncatedRows?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
-      }
       open.delete(nodeId);
       advance(record);
+      if ((record.truncatedRows as number) !== previousTruncated) {
+        audit?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+      }
       return { ok: true };
     }
     // cat.delta: interleaving into staged parts discards staging (§7.3 rule 4).
@@ -482,15 +458,25 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     return { ok: true };
   };
 
+  const stageStandalone = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
+    if (!(standaloneGate as TrunkActivationPredicate).assertOpen().ok) return close('sync-state-invalid', true);
+    return stageDomain(record, record !== null && typeof record === 'object' && observeS(record));
+  };
+  const fetchSlice = (nodeId: string): TrunkCatalogueSlice | null => {
+    const slice = slices.get(keyOf(nodeId));
+    return slice === undefined ? null : structuredClone(slice);
+  };
+
   return {
-    stage,
-    slice: (nodeId: string) => slices.get(keyOf(nodeId)) ?? null,
-    sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null {
-      const bound = options.attachment;
-      if (scope.meshId !== bound.meshId || scope.tenantId !== bound.tenantId || scope.enrolmentRef !== bound.enrolmentRef) {
+    stage: stageStandalone,
+    stageAdmitted: (record: Record<string, unknown>) => stageDomain(record, true),
+    discardPending: () => open.clear(),
+    slice: fetchSlice,
+    sliceFor(requested: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null {
+      if (requested.meshId !== scope.meshId || requested.tenantId !== scope.tenantId || requested.enrolmentRef !== scope.enrolmentRef) {
         return null;
       }
-      return slices.get(trunkAttachmentKey(scope, nodeId)) ?? null;
+      return fetchSlice(nodeId);
     },
     reset(): void {
       open.clear();

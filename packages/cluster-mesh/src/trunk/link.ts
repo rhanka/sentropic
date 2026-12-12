@@ -1050,6 +1050,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       peerAck = tupleOf(applied);
       return { ok: true, observed: true, emitted: [] };
     }
+    if (isCatalogueRecord(type) && catalogue !== null) {
+      if (!authorized.has(fields.nodeId as string)) return refusal('catalogue-node-mismatch');
+      const staged = catalogue.stageAdmitted(fields);
+      if (!staged.ok) return refusal(staged.code);
+      return { ok: true, observed: true, emitted: [] };
+    }
     if (!isTrunkLifecycleRecord(type)) {
       // §3.1: the link owns the slot, the family owner owns the record. Until
       // that owner is wired the record is refused, never silently applied.
@@ -1454,7 +1460,34 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     assertActive,
     dispatchInbound,
     dispatchOutbound,
-    observeInboundRecord,
+    attachCatalogue(configuration) {
+      if (inCommand || catalogue !== null || role !== 'app' || terminated !== null) {
+        throw new RangeError('catalogue requires one current app link receiver');
+      }
+      const transport = transportToken;
+      const receiver = createTrunkCatalogueReducer({ ...configuration, attachment });
+      catalogue = receiver;
+      return {
+        stage(record) {
+          if (!isCatalogueRecord(record.t)) {
+            return { ok: false, code: 'catalogue-unknown-record', closesLink: false, preAdmission: true };
+          }
+          const result = dispatchInbound(transport, record);
+          if (result.ok) return { ok: true };
+          return {
+            ok: false,
+            code: result.code === 'stale-transport' ? 'sync-state-invalid' : result.code,
+            closesLink: result.terminated && result.code !== 'link-terminated',
+            preAdmission: result.preAdmission,
+          };
+        },
+        slice: receiver.slice,
+        sliceFor: receiver.sliceFor,
+        reset() {
+          throw new TypeError('catalogue reset belongs to the trunk link (§7.5)');
+        },
+      };
+    },
     admittedOutbound: () => Object.freeze([...admitted]),
     settleOutbound(transport, record, delivered) {
       if (inCommand || !isCurrentTransport(transport) || admitted[0] !== record) return false;
