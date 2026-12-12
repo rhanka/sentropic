@@ -310,6 +310,52 @@ describe('RM-C Lot E instance handlers', () => {
     expect(link.assertActive()).toEqual({ ok: true });
   });
 
+  it('keeps the current instance challenge on both owner roles', () => {
+    // App role: the challenge opened by ready is owner-held, and every
+    // instance.bound rotates it in owner state as well as on the wire.
+    const app = instanceApp(() => instanceRaw);
+    expect(app.instanceNonce()).toBe(TRUNK_TEST_NONCE);
+    const first = dispatch(app, instanceBind(app, 'inst-1', TRUNK_TEST_NONCE));
+    if (!first.ok) throw new Error(`expected admission: ${first.code}`);
+    const rotated = emittedOnly(first.emitted).bindNonce as string;
+    expect(app.instanceNonce()).toBe(rotated);
+    const second = dispatch(app, instanceBind(app, 'inst-1', rotated));
+    if (!second.ok) throw new Error(`expected admission: ${second.code}`);
+    expect(emittedOnly(second.emitted)).toMatchObject({ status: 'live' });
+    expect(app.instanceNonce()).not.toBe(rotated);
+
+    // Node role: ready seeds the first challenge and every instance.bound
+    // retains its replacement nonce for the next bind.
+    const node = nodeLink();
+    expect(node.instanceNonce()).toBe(TRUNK_TEST_NONCE);
+    const inbound = () => node.snapshot().sequences['app-to-node'];
+    expect(dispatch(node, {
+      v: 1,
+      t: 'instance.bound',
+      ch: 0,
+      s: inbound(),
+      instanceId: 'inst-1',
+      status: 'live',
+      reason: '',
+      bindNonce: FRESH_NONCE,
+    }).ok).toBe(true);
+    expect(node.instanceNonce()).toBe(FRESH_NONCE);
+    expect(dispatch(node, {
+      v: 1,
+      t: 'instance.bound',
+      ch: 0,
+      s: inbound(),
+      instanceId: 'inst-1',
+      status: 'refused',
+      reason: 'bad-signature',
+      bindNonce: 'CCCCCCCCCCCCCCCCCCCCCC',
+    }).ok).toBe(true);
+    expect(node.instanceNonce()).toBe('CCCCCCCCCCCCCCCCCCCCCC');
+    // The challenge is generation-fenced: a fresh generation starts empty.
+    node.beginGeneration(2, node.lifecycleToken());
+    expect(node.instanceNonce()).toBeNull();
+  });
+
   it('records the instance outcomes pushed by the app and refuses its next act', () => {
     const link = nodeLink();
     expect(dispatch(link, {

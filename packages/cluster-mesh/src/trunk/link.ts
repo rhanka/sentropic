@@ -399,6 +399,8 @@ export interface TrunkLinkOwner {
   watching(): boolean;
   /** §7.2: the last binding outcome of an instance on this connection, or null. */
   instanceStatus(instanceId: string): TrunkInstanceStatus | null;
+  /** §7.2: the current single-use instance challenge of this generation, or null. */
+  instanceNonce(): string | null;
   /** §7.2: the stateRevision that fences propagation, or null when unfenced. */
   propagationFence(): number | null;
   /** §7.2: the app's answer to a push, keyed by its transfer id. */
@@ -851,6 +853,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     syncInFlight = false;
     peerAck = null;
     appliedEmitted = null;
+    // §7.2: the bindNonce carried by ready opens the instance-binding
+    // challenge on whichever role receives it.
+    instanceNonce = fields.bindNonce as string;
     deadlineAt = sampleNow() + deadlineMs;
     phase = 'INITIAL_SYNC';
     armDeadline(sampleNow());
@@ -1381,8 +1386,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return { ok: true, observed: true, emitted: [bound.record] };
     }
     if (type === 'instance.bound') {
-      // §7.2: the binding outcome of this connection, recorded node-side.
+      // §7.2: the binding outcome of this connection, recorded node-side,
+      // together with its replacement challenge for the next bind.
       recordInstanceStatus(fields.instanceId as string, fields.status === 'live' ? 'live' : 'refused');
+      instanceNonce = fields.bindNonce as string;
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'instance.revoked') {
@@ -2032,6 +2039,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     catalogueSliceFor: (scope, nodeId) => catalogue.sliceFor(scope, nodeId),
     watching: () => watching,
     instanceStatus: (instanceId) => effectiveInstanceStatus(instanceId),
+    instanceNonce: () => instanceNonce,
     propagationFence: () => propagationFence,
     propagationAck: (xferId) => propAcks.get(xferId) ?? null,
     admittedOutbound: () => Object.freeze([...admitted]),
