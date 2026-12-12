@@ -77,8 +77,8 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
   - [ ] Lot gate: `make test-api-unit SCOPE=tests/unit/session-turn-authorizer.test.ts ENV=test-stp-auth`.
 
 - [ ] **Lot S3 — IdP turn resource and the two scopes for the `stp` client**
-  - [ ] RED test on the `stp` OAuth client registration: the turn resource and both scopes are allowed, unknown scopes are refused.
-  - [ ] Implement in `api/src/services/auth/**`.
+  - [x] RED test on the `stp` OAuth client registration: the turn resource and both scopes are allowed, unknown scopes are refused.
+  - [x] Implement in `api/src/services/auth/**`.
   - [ ] Lot gate: the scoped test command recorded in the report.
 
 - [ ] **Lot S4 — Lease endpoint**
