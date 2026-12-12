@@ -30,3 +30,13 @@ build-remote typecheck-remote lint-remote: check-remote-env
 test-remote: check-remote-env
 	@$(REMOTE_RUN) sh -ec '$(REMOTE_WORKSPACE); if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 		node --disable-warning=ExperimentalWarning --test -- "$$@"; else npm run test; fi'
+
+# RC2: the package declares @sentropic/cluster-mesh (namespace contract types).
+# The standalone lock is authored in the container, like the cluster-mesh and
+# Pages locks, and written back to the package; never hand-edited.
+REMOTE_LOCK_RUN = docker run --rm -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg" -w /pkg $(REMOTE_NODE_IMAGE)
+
+.PHONY: lock-remote
+lock-remote: check-remote-env
+	@$(REMOTE_LOCK_RUN) sh -ec 'npm install --package-lock-only --no-audit --no-fund --loglevel=error'
