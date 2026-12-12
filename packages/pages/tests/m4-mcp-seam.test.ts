@@ -77,10 +77,10 @@ function fixture(inject: { onAppend?: (chunk: Uint8Array) => void;
   const read = async () => { reads += 1;
     if (inject.document !== undefined) return inject.document;
     throw new Error('whole-body reader must not run for streamed publish'); };
-  const call = (url: string, body: string) => route(new Request(url, { method: 'POST',
+  const call = (url: string, body: string, signal?: AbortSignal) => route(new Request(url, { method: 'POST',
     headers: { 'content-type': 'application/json', origin: new URL(url).origin,
-      'sec-fetch-site': 'same-origin', authorization: 'Bearer test-token' } }), read,
-    () => slices(body));
+      'sec-fetch-site': 'same-origin', authorization: 'Bearer test-token' },
+    ...(signal === undefined ? {} : { signal }) }), read, () => slices(body));
   return { call, staging, stagedCalls, invoked, calls, reads: () => reads };
 }
 
@@ -298,4 +298,41 @@ test('never stages the content of an ordinary call', async () => {
   assert.equal(f.stagedCalls.length, 0);
   assert.deepEqual(f.calls.at(-1), { tool: 'artifacts_get',
     args: { artifactId: ARTIFACT, text: 'not content for this tool' } });
+});
+
+test('stages a request under the signal of that request', async () => {
+  // M6 — the cancellation of a request is not a property of the transport the
+  // request arrived on: the signal the route was given reaches the storage
+  // operation that stages its content, end to end.
+  const controller = new AbortController();
+  const f = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 61, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>c</p>' }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body, controller.signal);
+  assert.ok(response);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(f.staging.signals.length, 1, 'the staged field must open once');
+  const staged = f.staging.signals[0]!;
+  assert.equal(staged.aborted, false, 'the staging must start un-aborted');
+  controller.abort();
+  assert.equal(staged.aborted, true,
+    'the signal of the staged content must follow the request that owns it');
+});
+
+test('stops staging a request whose signal is already aborted', async () => {
+  // M6 — a request that was cancelled before its content arrived stages
+  // nothing and answers its failure, instead of writing to storage nobody
+  // will read.
+  const controller = new AbortController();
+  controller.abort();
+  const f = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 62, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html',
+        text: 'x'.repeat(128 * 1024) }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body, controller.signal);
+  assert.ok(response);
+  assert.equal(f.stagedCalls.length, 0, 'an aborted request must not publish');
+  assert.equal(f.staging.objects.size, 0, 'an aborted request must not leave a sealed version');
 });
