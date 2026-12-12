@@ -85,6 +85,8 @@ export interface TrunkLinkSnapshot {
   readonly authorizedNodes: readonly string[];
   readonly activationDeadlineAt: number | null;
   readonly syncGeneration: number | null;
+  /** True while a complete authority image is applied in this generation. */
+  readonly authorityActive: boolean;
   readonly sequences: TrunkSequenceSnapshot;
   readonly termination: TrunkLinkTermination | null;
 }
@@ -379,7 +381,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // optimizing authority as well, so the operational predicate is broader
   // than the activation predicate itself.
   const assertOpen = (): TrunkOpenVerdict =>
-    (terminated === null && (phase === 'ACTIVE' || phase === 'REFRESHING')
+    (terminated === null && !expired() && (phase === 'ACTIVE' || phase === 'REFRESHING')
       ? { ok: true }
       : CLOSED());
 
@@ -433,6 +435,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (terminated === null) terminated = Object.freeze({ code, preAdmission });
     phase = 'TERMINATED';
     deadlineAt = null;
+    // §2.2: termination discards incomplete (and applied) authority staging;
+    // the durable revision floor inside staging survives (§7.5).
+    authority.reset();
   };
 
   const snapshot = (): TrunkLinkSnapshot => Object.freeze({
@@ -443,6 +448,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     authorizedNodes: nodes,
     activationDeadlineAt: deadlineAt,
     syncGeneration,
+    authorityActive: authority.activeImage() !== null,
     sequences: Object.freeze({
       'node-to-app': sequences['node-to-app'].peek(),
       'app-to-node': sequences['app-to-node'].peek(),
