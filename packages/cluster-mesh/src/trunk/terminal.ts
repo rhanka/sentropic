@@ -773,7 +773,8 @@ export function createTrunkTerminalTable(generation: number): TrunkTerminalTable
     binding(ch) {
       const existing = channels.get(ch);
       return existing === undefined ? null : copy(existing);
-    },    bindingForSid(sid) {
+    },
+    bindingForSid(sid) {
       for (const binding of channels.values()) {
         if (binding.sid === sid) return copy(binding);
       }
