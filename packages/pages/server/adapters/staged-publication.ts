@@ -42,12 +42,13 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
 
   async function stageOne(input: {
     source: AsyncIterable<Uint8Array>; attemptId: string; name: string;
-    contentType: string; maxBytes: number; validateMime?: string;
+    contentType: string; maxBytes: number; validateMime?: string; signal?: AbortSignal;
   }): Promise<StagedContent> {
     const source = input.validateMime === undefined ? input.source : validatedChunks(input.validateMime, input.source);
     try {
       return await stageContent(source, {
         staging, key: keyFor(input.attemptId, input.name), contentType: input.contentType, maxBytes: input.maxBytes,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
     } catch (failure) {
       if (failure instanceof Error && /exceeds its \d+-byte limit/.test(failure.message)) {
@@ -59,20 +60,22 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
 
   /** Streams one HTML upload to a single staged `index.html` reference. */
   async function stageHtml(input: {
-    bytes: AsyncIterable<Uint8Array>; attemptId: string; validateMime?: boolean;
+    bytes: AsyncIterable<Uint8Array>; attemptId: string; validateMime?: boolean; signal?: AbortSignal;
   }): Promise<StagedReleaseFile[]> {
     const staged = await stageOne({ source: input.bytes, attemptId: input.attemptId, name: 'index.html',
       contentType: 'text/html', maxBytes: ZIP_LIMITS.maxRequestBytes,
-      ...(input.validateMime === true ? { validateMime: 'text/html' } : {}) });
+      ...(input.validateMime === true ? { validateMime: 'text/html' } : {}),
+      ...(input.signal === undefined ? {} : { signal: input.signal }) });
     return [{ path: 'index.html', mime: 'text/html', size: staged.byteLength, staged }];
   }
 
   /** Stages a ZIP archive, then every entry by random access over its version. */
   async function stageZip(input: {
-    bytes: AsyncIterable<Uint8Array>; attemptId: string; validateMime?: boolean;
+    bytes: AsyncIterable<Uint8Array>; attemptId: string; validateMime?: boolean; signal?: AbortSignal;
   }): Promise<StagedReleaseFile[]> {
     const archive = await stageOne({ source: input.bytes, attemptId: input.attemptId, name: 'archive.zip',
-      contentType: 'application/zip', maxBytes: ZIP_LIMITS.maxRequestBytes });
+      contentType: 'application/zip', maxBytes: ZIP_LIMITS.maxRequestBytes,
+      ...(input.signal === undefined ? {} : { signal: input.signal }) });
     if (staging.openRange === undefined) {
       await discard([archive]);
       throw new Error('staging port cannot range-read the staged archive');
@@ -89,7 +92,8 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
         try {
           staged = await stageOne({ source: bytes, attemptId: input.attemptId, name: `entry-${files.length}`,
             contentType: entry.mime, maxBytes: ZIP_LIMITS.maxFileBytes,
-            ...(input.validateMime === true ? { validateMime: entry.mime } : {}) });
+            ...(input.validateMime === true ? { validateMime: entry.mime } : {}),
+            ...(input.signal === undefined ? {} : { signal: input.signal }) });
         } catch (failure) {
           // An entry over its unpacked budget is a bundle refusal (400), not
           // a request-size refusal: keep the message, drop the 413 class.
@@ -109,9 +113,11 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
   /** Stages one decoded MCP content field; the sink seam for ingestJsonStream. */
   async function stageField(input: {
     field: ContentFieldSpec; bytes: AsyncIterable<Uint8Array>; attemptId: string; index: number;
+    signal?: AbortSignal;
   }): Promise<StagedContent> {
     return stageOne({ source: input.bytes, attemptId: input.attemptId, name: `field-${input.index}`,
-      contentType: 'application/octet-stream', maxBytes: maxFileBytes });
+      contentType: 'application/octet-stream', maxBytes: maxFileBytes,
+      ...(input.signal === undefined ? {} : { signal: input.signal }) });
   }
 
   /**
@@ -121,8 +127,10 @@ export function createStagedPublication(deps: StagedPublicationDeps) {
    * for binary types — while holding at most a 12-byte head or a short SVG
    * tail, never the file.
    */
-  async function validateStagedMime(file: { mime: string; staged: StagedContent }): Promise<void> {
-    const sealed = await staging.openSealed({ key: file.staged.key, versionId: file.staged.versionId });
+  async function validateStagedMime(file: { mime: string; staged: StagedContent },
+    signal?: AbortSignal): Promise<void> {
+    const sealed = await staging.openSealed({ key: file.staged.key, versionId: file.staged.versionId,
+      ...(signal === undefined ? {} : { signal }) });
     for await (const _chunk of validatedChunks(file.mime, sealed)) { /* drain through the validator */ }
   }
 
