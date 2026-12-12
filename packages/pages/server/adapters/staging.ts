@@ -41,6 +41,18 @@ export interface StagingPort {
   open(input: { key: string; contentType: string }): Promise<StagingSession>;
   /** Streams one sealed version back, for digest verification only. */
   openSealed(input: { key: string; versionId: string }): Promise<AsyncIterable<Uint8Array>>;
+  /**
+   * M4 wiring — streams one inclusive byte range of a sealed version, for ZIP
+   * random access over the staged archive. `byteLength` is the declared
+   * length of the answered range.
+   */
+  openRange?(input: { key: string; versionId: string; start: number; endInclusive: number }): Promise<{
+    byteLength: number;
+    stream: AsyncIterable<Uint8Array>;
+    cancel?(): Promise<void>;
+  }>;
+  /** Deletes a staged object (one version when `versionId` is given). */
+  discard?(input: { key: string; versionId?: string }): Promise<void>;
 }
 
 /** The verified identity of staged content, safe to reference from a release. */

@@ -1,4 +1,5 @@
 import type { Asset, PageAccessChange, PageAccessEntry, PageSummary, SharePerson } from '../core/src/ports/pages.ts';
+import type { StagedContent } from './adapters/staging.ts';
 
 export const OAUTH_CALLBACK_PATH = '/auth/oauth/callback';
 export const LOGOUT_DONE_PATH = '/auth/logout/done';
@@ -60,6 +61,14 @@ export interface SiteObjectStorePort {
   put(key: string, object: StoredObject): Promise<void>;
   /** Stores one object once, then verifies the exact bytes behind the captured version. */
   putPinned?(key: string, object: StoredObject): Promise<{ versionId: string; sha256: string; byteLength: number }>;
+  /**
+   * M4 wiring — copies one exact staged version to a destination key
+   * server-side and answers the destination version. The caller verifies
+   * the destination digest by streaming `openPinned` before committing.
+   */
+  copyPinned?(input: { sourceKey: string; sourceVersionId: string; destKey: string }): Promise<{ versionId: string }>;
+  /** Streams one exact version back, chunked and bounded; `null` when absent. */
+  openPinned?(key: string, versionId: string): Promise<{ contentType: string; size: number; stream: AsyncIterable<Uint8Array> } | null>;
   delete(key: string): Promise<void>;
   /** Lists all matching keys under the configured tier and the supplied nonempty prefix. */
   list(prefix: string): Promise<string[]>;
@@ -74,16 +83,16 @@ export type PageMetadata = PageSummary & {
   files: Asset[];
 };
 
-export type ReleaseFile = Asset & { bytes: Uint8Array };
-
-export interface ZipReaderPort {
-  /** Validates the profile and enforces unpacked limits while reading file data. */
-  read(bytes: Uint8Array): Promise<ReleaseFile[]>;
-}
+/**
+ * One release file already staged and verified by the staged-content service
+ * (M4 wiring, design r2 §4.4): the port carries the staged reference, never
+ * bytes, so every publication mechanism converges on one staging model.
+ */
+export type StagedReleaseFile = Asset & { staged: StagedContent };
 
 export interface PageStorePort {
   getPage(pageId: string): Promise<PageMetadata | null>;
-  publishPage(page: PageMetadata, files: readonly ReleaseFile[]): Promise<void>;
+  publishPage(page: PageMetadata, files: readonly StagedReleaseFile[]): Promise<void>;
   listPages(actor: SiteActor): Promise<PageSummary[]>;
   listAllPages(admin: SiteActor): Promise<PageSummary[]>;
   /** Allows deletion by the owner or a verified admin. */
