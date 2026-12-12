@@ -114,3 +114,89 @@ test('v1 raw and favicon HTTP routes serve historical versions after storage ove
   assert.equal((await call('/index.html', rawRequest)).status, 404);
   assert.equal(storage.requests.filter(({ key }) => key.includes('/blobs/')).length, reads.length);
 });
+
+// N4 — compatibility is decided by the recorded cutover, never by sidecar
+// absence alone: a historical release stays readable through a bounded,
+// range-capped stream, and a release published after the cutover fails closed
+// once its references are gone.
+test('v1 raw delivery streams historical releases and refuses unpinned current ones', async (t) => {
+  const idp = await startFakeIdp(t, site);
+  const subjectId = userKeyFor(idp.issuer, 'account-42');
+  const storage = await startStorage(t);
+  const legacyText = '<!doctype html><p>historical release</p>';
+  const legacyBytes = Buffer.from(legacyText);
+  const legacyDigest = createHash('sha256').update(legacyBytes).digest('hex');
+  const legacyKey = `artifacts/${scope}/blobs/sha256/${legacyDigest}`;
+  storage.store.seed(legacyKey, { contentType: 'text/html', bytes: legacyBytes });
+  const currentText = '<!doctype html><p>release after the cutover</p>';
+  const currentBytes = Buffer.from(currentText);
+  const currentDigest = createHash('sha256').update(currentBytes).digest('hex');
+  const currentKey = `artifacts/${scope}/blobs/sha256/${currentDigest}`;
+  storage.store.seed(currentKey, { contentType: 'text/html', bytes: currentBytes });
+  const cutoverAt = '2026-06-01T00:00:00.000Z';
+  const markerKey = `artifacts/${scope}/pin-cutover.json`;
+  storage.store.seed(markerKey, { contentType: 'application/json', bytes: Buffer.from(JSON.stringify({ cutoverAt })) });
+  const manifestFor = (digest: string, size: number) =>
+    JSON.stringify({ files: [{ path: 'index.html', mimeType: 'text/html', digest: `sha256:${digest}`, size }] });
+  const historicalReleaseId = '8d1b9f0e-5a63-4a1d-9f2e-4f1a8b0c7d31';
+  const createdAt = new Date('2026-01-01T00:00:00Z');
+  t.mock.method(pg.Pool.prototype, 'query', async (sql: string, params: readonly unknown[]) => {
+    let rows: unknown[];
+    const releases = new Map<string, { manifest: string; created_at: Date }>([
+      [historicalReleaseId, { manifest: manifestFor(legacyDigest, legacyBytes.length), created_at: createdAt }],
+      [releaseId, { manifest: manifestFor(currentDigest, currentBytes.length), created_at: new Date('2026-12-11T00:00:00Z') }],
+    ]);
+    if (sql.includes('FROM pages_app.v0_import_completions')) rows = [{}];
+    else if (sql.includes('FROM artifacts.artifact_current')) rows = params[0] === artifactId ? [{ release_id: releaseId }] : [];
+    else if (sql.startsWith('SELECT * FROM artifacts.releases')) {
+      const found = releases.get(String(params[0]));
+      rows = found === undefined ? [] : [{ id: params[0], artifact_id: artifactId, manifest: found.manifest,
+        state: 'ready', created_at: found.created_at }];
+    } else if (sql.startsWith('SELECT state FROM artifacts.releases')) rows = [{ state: 'ready' }];
+    else if (sql.startsWith('SELECT lifecycle_state')) rows = [{ lifecycle_state: 'active' }];
+    else if (sql.startsWith('SELECT owner_id')) rows = [{ owner_id: subjectId, storage_scope_id: scope,
+      access_mode: 'restricted', lifecycle_state: 'active', created_at: createdAt, updated_at: null, metadata: null }];
+    else if (sql.includes('FROM artifacts.artifact_access')) rows = [];
+    else if (sql.startsWith('SELECT approved')) rows = [{ approved: params[1] === subjectId }];
+    else if (sql.includes('FROM artifacts.reader_consents')) rows = [{ consent_id: artifactId, storage_scope_id: scope,
+      reader_account_id: subjectId, artifact_id: artifactId, scope_id: 'pages.read', scope_version: '1',
+      granted_at: createdAt, granted_via: 'reader_screen', revoked_at: null }];
+    else if (sql.startsWith('SELECT 1 FROM pages_app.reader_sessions')) rows = [{}];
+    else if (/^(INSERT INTO|DELETE FROM) pages_app\.reader_sessions/.test(sql)) rows = [];
+    else throw new Error(`Unexpected v1 fixture query: ${sql}`);
+    return { rows, rowCount: rows.length };
+  });
+
+  const server = createPagesServer({ env: {
+    PUBLIC_URL: site, PAGES_RAW_BASE: rawBase, OIDC_ISSUER: idp.issuer, PAGES_ARTIFACTS: 'readonly',
+    DATABASE_URL: 'postgres://pages:pages@127.0.0.1:1/pages', PAGES_V0_IMPORT_DIGEST: 'cd'.repeat(32),
+    PAGES_V0_IMPORT_COMPLETION_ID: artifactId, SESSION_ENCRYPTION_KEY: 'aa'.repeat(32),
+    READER_TICKET_HMAC_KEY: secret.toString('hex'), PAGES_V1_S3_ENDPOINT: storage.endpoint,
+    PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages', PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer',
+    PAGES_V1_S3_WRITER_SECRET_KEY: 'writer-secret', PAGES_V1_S3_READER_ACCESS_KEY: 'reader',
+    PAGES_V1_S3_READER_SECRET_KEY: 'reader-secret',
+  } });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const call = client(address.port);
+  const grants = createHmacGrantSigner({ secret });
+  const historical = await call('/index.html', { host: `${historicalReleaseId}.${rawBase}`, headers: {
+    Cookie: `${GRANT_COOKIE_NAME}=${grants.issue({ subjectId, artifactId, releaseId: historicalReleaseId })}`,
+    Range: 'bytes=0-3',
+  } });
+  assert.equal(historical.status, 206, `${historical.body} (storage requests: ${JSON.stringify(storage.requests)})`);
+  assert.equal(historical.headers['content-range'], `bytes 0-3/${legacyBytes.length}`);
+  assert.equal(historical.body, legacyText.slice(0, 4));
+  // The compatibility read is one range-capped unversioned GET: the whole
+  // object is never fetched for a four-byte range.
+  assert.deepEqual(storage.requests.filter(({ op, key }) => op === 'GET' && key === legacyKey)
+    .map(({ range, versionId, accessKey }) => [range, versionId, accessKey]), [['bytes=0-3', null, 'reader']]);
+  const blocked = await call('/index.html', { host: `${artifactId}.${rawBase}`, headers: {
+    Cookie: `${GRANT_COOKIE_NAME}=${grants.issue({ subjectId, artifactId, releaseId })}` } });
+  assert.equal(blocked.status, 404);
+  assert.equal(storage.requests.filter(({ op, key }) => op === 'GET' && key === currentKey).length, 0);
+  assert.equal(storage.requests.filter(({ op, key }) => op === 'GET' && key === markerKey).length, 1);
+});
