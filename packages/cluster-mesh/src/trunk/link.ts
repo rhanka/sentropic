@@ -1121,10 +1121,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     fields: Record<string, unknown>,
   ): { readonly status: 'live' | 'refused'; readonly reason: string; readonly nonce: string } => {
     const challengeNonce = instanceNonce;
-    // §7.2: rotated in every instance.bound, so a replayed bind nonce can
-    // never be current again.
+    // §7.2/NEW-2: the next challenge is only generated here; the owner
+    // commits it together with the admitted instance.bound, after bound.ok,
+    // so no reader can observe a rotation whose record never crossed.
     const nonce = randomBytes(16).toString('base64url');
-    instanceNonce = nonce;
     const instanceId = fields.instanceId as string;
     // REBUILD-E decision 5: a bind whose link tuple cannot name exactly one
     // authorized node is a signature failure, never an unknown instance.
@@ -1393,6 +1393,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         bindNonce: outcome.nonce,
       });
       if (!bound.ok) return refusal('sync-state-invalid');
+      // NEW-2: the rotation commits with the admitted record, atomically.
+      instanceNonce = outcome.nonce;
       recordInstanceStatus(fields.instanceId as string, outcome.status);
       return { ok: true, observed: true, emitted: [bound.record] };
     }
