@@ -1152,6 +1152,54 @@ describe('concurrent registration (N1)', () => {
     expect(listExistingArchives(stateDir).map((row) => row.objectKey)).toEqual([PREFIX + KEYS[0]!]);
   });
 
+  it('re-reads schema and format inside the write transaction before initializing (N12-2)', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const batch = issue(manifest, stateDir, [{
+      upsert: upsertOf(manifest, manifest.entries[0]!), observed: [], observation: absentLocalEvidence(),
+    }]);
+    // Opened against an unformatted empty database: schemaReady is cached
+    // false here, and must not authorize initialization by itself.
+    const ledger = openSessionArchiveLedger(stateDir);
+    let begins = 0;
+    let injected = false;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      // The first BEGIN IMMEDIATE is the confirmation; inject the foreign
+      // format after every pre-transaction read, inside the window only the
+      // registration transaction itself can still refuse.
+      if (sql === 'BEGIN IMMEDIATE') {
+        begins += 1;
+        if (begins === 2 && !injected) {
+          injected = true;
+          const raw = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
+          try {
+            raw.exec('CREATE TABLE foreign_marker (id TEXT PRIMARY KEY)');
+            raw.exec('PRAGMA main.application_id = 9001');
+          } finally { raw.close(); }
+        }
+      }
+      return originalExec.call(this, sql);
+    });
+    try {
+      expect(() => ledger.applyArchives(batch, new Date().toISOString()))
+        .toThrow(/stale snapshot|not a session archive ledger/iu);
+    } finally {
+      vi.restoreAllMocks();
+      ledger.close();
+    }
+    expect(injected).toBe(true);
+    // The transaction refused before initializing: its schema was never
+    // written and the foreign format magic was never overwritten.
+    expect(headerField(stateDir, 'application_id')()).toBe(9001);
+    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    try {
+      const names = (probe.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
+      expect(names).toContain('foreign_marker');
+      expect(names).not.toContain('archives');
+    } finally { probe.close(); }
+  });
+
   it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
