@@ -403,17 +403,20 @@ export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): H
     // A failed initialization removes the entry it created — before closing
     // its descriptor — so it can never block a later registration (N11-2).
     // An entry that no longer carries the acquired identity is a
-    // replacement, never this lock's to remove (N12-4).
+    // replacement, never this lock's to remove (N12-4). The initialization
+    // failure stays primary: removal and close are both attempted and every
+    // failure is reported with it (N12-6).
+    const failures: unknown[] = [error];
     try {
       if (identity !== undefined && entryIdentity(directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE) === identity) {
         unlinkSync(anchored);
       }
     } catch (cleanupError) {
-      closeSync(handle);
-      throw new SessionArchiveLedgerError(`cannot remove the session archive ledger lock ${path} after a failed initialization: ${String(cleanupError)}`);
+      failures.push(cleanupError);
     }
-    closeSync(handle);
-    throw error;
+    try { closeSync(handle); } catch (closeError) { failures.push(closeError); }
+    if (failures.length === 1) throw error;
+    throw new SessionArchiveLedgerError(`cannot initialize the session archive ledger lock ${path}: ${failures.map((failure) => String(failure)).join('; cleanup also failed: ')}`);
   }
 };
 

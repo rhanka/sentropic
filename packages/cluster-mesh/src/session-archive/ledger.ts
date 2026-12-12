@@ -75,6 +75,19 @@ const USER_VERSION_OFFSET = 60; // The field the confirmation nonce is committed
  * `application_id` when the ledger is created and checked on every open. */
 export const SESSION_ARCHIVE_LEDGER_APPLICATION_ID = 0x53414c00 | SESSION_ARCHIVE_LEDGER_VERSION;
 
+/** Run one step of a cleanup sequence, keeping its failure instead of letting
+ * it replace an earlier one (N12-6). */
+const attempt = (failures: unknown[], step: () => void): void => {
+  try { step(); } catch (error) { failures.push(error); }
+};
+
+/** Report every collected failure together; a lone failure is rethrown
+ * unchanged, so a caller still sees the original error itself (N12-6). */
+const reportFailures = (failures: readonly unknown[]): never => {
+  if (failures.length === 1) throw failures[0];
+  throw new SessionArchiveLedgerError(failures.map((failure) => String(failure)).join('; cleanup also failed: '));
+};
+
 const headerField = (db: DatabaseSync, field: 'application_id' | 'user_version'): number =>
   Number((db.prepare(`PRAGMA main.${field}`).get() as Record<string, number>)[field]);
 
@@ -239,17 +252,12 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     descriptorsBefore = connectionDescriptors();
     db = new DatabaseSync(descriptorName(database), { readOnly: !create });
   } catch (error) {
-    // Both failures are reported: a cleanup failure never masks the cause
-    // that made this open fail (N12-6).
-    let cleanup: unknown;
-    try { releaseLock(); } catch (cleanupError) { cleanup = cleanupError; }
-    if (owns) {
-      try { releaseLedgerHandles(handles); } catch (cleanupError) { cleanup ??= cleanupError; }
-    }
-    if (cleanup !== undefined) {
-      throw new SessionArchiveLedgerError(`${String(error)}; cleanup also failed: ${String(cleanup)}`);
-    }
-    throw error;
+    // Every cleanup failure is reported with the cause that made this open
+    // fail, and no cleanup step is skipped (N12-6).
+    const failures: unknown[] = [error];
+    attempt(failures, releaseLock);
+    if (owns) attempt(failures, () => releaseLedgerHandles(handles));
+    reportFailures(failures);
   }
   const restrict = (): void => {
     // A SIGKILL must not leave a 0644 receipts database behind: the files
@@ -292,21 +300,17 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   let sqliteClosed = false;
   const close = (): void => {
     if (sqliteClosed) return;
-    try {
-      db.close();
-      sqliteClosed = true;
-    } finally {
-      // The lock is released through the still-open held directory, before
-      // the descriptors it names are relinquished (N10-1). The descriptors
-      // are relinquished even when the lock release fails, and that failure
-      // is then reported (N12-6).
-      let failure: unknown;
-      try { releaseLock(); } catch (error) { failure = error; }
-      if (owns) {
-        try { releaseLedgerHandles(handles); } catch (error) { failure ??= error; }
-      }
-      if (failure !== undefined) throw failure;
-    }
+    // Every remaining step is attempted and every failure is kept: a close
+    // exception is reported with the cleanup failures that follow it, and they
+    // with it — none replaces another (N12-6).
+    const failures: unknown[] = [];
+    attempt(failures, () => { db.close(); sqliteClosed = true; });
+    // The lock is released through the still-open held directory, before the
+    // descriptors it names are relinquished (N10-1). The descriptors are
+    // relinquished even when the lock release fails (N12-6).
+    attempt(failures, releaseLock);
+    if (owns) attempt(failures, () => releaseLedgerHandles(handles));
+    if (failures.length > 0) reportFailures(failures);
   };
   const mainDatabaseName = (): string => {
     const rows = db.prepare('PRAGMA database_list').all() as Array<{ name: string; file: string }>;
@@ -355,11 +359,12 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       // committed (N10-1).
       const temporary = lock === undefined;
       if (temporary) lock = acquireLedgerLock(directory, stateDir);
-      try {
-        verifyWriteConnection(db, database, stateDir, assertEligibleFormat);
-      } finally {
-        if (temporary) releaseLock();
-      }
+      // A release failure is reported with the confirmation failure instead of
+      // replacing it (N12-6).
+      const failed: unknown[] = [];
+      attempt(failed, () => verifyWriteConnection(db, database, stateDir, assertEligibleFormat));
+      if (temporary) attempt(failed, releaseLock);
+      if (failed.length > 0) reportFailures(failed);
       assertConnected();
     }
     // Revalidated after attribution: page 1 belongs to this module, read on
@@ -373,19 +378,14 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     schemaReady = tables > 0;
   } catch (error) {
     // A refused connection closes its database and, when this call opened the
-    // handles, releases them too: a caller never inherits a leak (R4-4). A
-    // failing cleanup must not skip the remaining release or mask the
-    // refusal: the primary and cleanup errors are reported together (N12-6).
-    let cleanup: unknown;
-    try { db.close(); } catch (cleanupError) { cleanup = cleanupError; }
-    try { releaseLock(); } catch (cleanupError) { cleanup ??= cleanupError; }
-    if (owns) {
-      try { releaseLedgerHandles(handles); } catch (cleanupError) { cleanup ??= cleanupError; }
-    }
-    if (cleanup !== undefined) {
-      throw new SessionArchiveLedgerError(`${String(error)}; cleanup also failed: ${String(cleanup)}`);
-    }
-    throw error;
+    // handles, releases them too: a caller never inherits a leak (R4-4). No
+    // step is skipped, and the refusal and every cleanup failure are reported
+    // together (N12-6).
+    const failures: unknown[] = [error];
+    attempt(failures, () => db.close());
+    attempt(failures, releaseLock);
+    if (owns) attempt(failures, () => releaseLedgerHandles(handles));
+    reportFailures(failures);
   }
   const toRow = (raw: Record<string, unknown>): ArchiveRow => ({
     archiveId: String(raw.archive_id), namespaceId: String(raw.namespace_id), objectKey: String(raw.object_key),
@@ -424,12 +424,11 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       try {
         verifyWriteConnection(db, database, stateDir, assertEligibleFormat);
       } catch (error) {
-        // The verification failure stays primary, and a close failure on the
-        // way out is reported with it instead of being discarded (N12-6).
-        try { close(); } catch (closeError) {
-          throw new SessionArchiveLedgerError(`${String(error)}; cleanup also failed: ${String(closeError)}`);
-        }
-        throw error;
+        // The verification failure stays primary, and every close failure on
+        // the way out is reported with it instead of being discarded (N12-6).
+        const failures: unknown[] = [error];
+        attempt(failures, close);
+        reportFailures(failures);
       }
       assertConnected();
       // Early refusal only: an ineligible format is turned away before the
@@ -551,11 +550,13 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       // never a false identity error.
       const heldHere = lock === undefined;
       if (heldHere) lock = acquireLedgerLock(directory, stateDir);
-      try {
-        applyUnlocked(batch, now);
-      } finally {
-        if (heldHere) releaseLock();
-      }
+      // The lock is released whether or not the write succeeded, and a release
+      // failure is reported with the write failure rather than replacing it
+      // (N12-6).
+      const failures: unknown[] = [];
+      attempt(failures, () => applyUnlocked(batch, now));
+      if (heldHere) attempt(failures, releaseLock);
+      if (failures.length > 0) reportFailures(failures);
     },
     close,
   };
