@@ -177,6 +177,11 @@ export const createFakeS3Fetch = (
         await fake.delete(key);
         return new Response(null, { status: 204 });
       }
+      if (headers.get('if-none-match') === '*' && fake.objects.has(key)) {
+        return new Response('<Error><Code>PreconditionFailed</Code></Error>', {
+          status: 412, headers: { 'content-type': 'application/xml' },
+        });
+      }
       try {
         await fake.put(key, {
           contentType: headers.get('content-type') ?? 'application/octet-stream',
@@ -195,7 +200,8 @@ export const createFakeS3Fetch = (
       const found = await fake.head(key, versionId);
       if (!found) return new Response('NoSuchKey', { status: 404 });
       return new Response(null, {
-        headers: { 'content-type': found.contentType, 'content-length': String(found.size) },
+        headers: { 'content-type': found.contentType, 'content-length': String(found.size),
+          'x-amz-version-id': versionId ?? fake.lastVersionOf(key) ?? 'null' },
       });
     }
     if (method === 'GET') {
@@ -213,9 +219,11 @@ export const createFakeS3Fetch = (
         });
       }
       const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-      const start = match ? Number(match[1] || '0') : Number.NaN;
-      const end = match ? (match[2] === '' ? total - 1 : Number(match[2])) : Number.NaN;
-      if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= total) {
+      const suffix = match?.[1] === '' ? Number(match[2]) : undefined;
+      const start = suffix === undefined ? Number(match?.[1]) : Math.max(0, total - suffix);
+      const end = suffix !== undefined || match?.[2] === '' ? total - 1 : Number(match?.[2]);
+      if ((suffix !== undefined && (!Number.isSafeInteger(suffix) || suffix <= 0)) ||
+        !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= total) {
         return new Response('InvalidRange', {
           status: 416,
           headers: { ...headersOut, 'content-range': `bytes */${total}` },
