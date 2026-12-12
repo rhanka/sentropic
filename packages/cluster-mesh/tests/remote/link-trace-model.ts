@@ -337,6 +337,29 @@ export const jcsBytesOf = (record: unknown): number =>
 
 export { outboundCapFor, validateTrunkRecord };
 
+/** §3.3: every nested container a value owns, reached recursively. */
+const containersOf = (value: unknown, found: Set<object> = new Set()): Set<object> => {
+  if (typeof value !== 'object' || value === null || found.has(value)) return found;
+  found.add(value);
+  for (const child of Object.values(value as Record<string, unknown>)) containersOf(child, found);
+  return found;
+};
+
+/** §3.3/N3-2: a detached expectation, never sharing a container with input. */
+const detachRecord = (record: Record<string, unknown>): Record<string, unknown> =>
+  JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
+
+/**
+ * §3.3/N3-2: an admitted record and every nested container it owns are frozen.
+ * The check walks the whole record, so a nested catalogue row, authority entry
+ * or terminal payload cannot stay writable behind a frozen envelope.
+ */
+export const expectDeepFrozen = (value: unknown, path = '$'): void => {
+  if (typeof value !== 'object' || value === null) return;
+  expect(Object.isFrozen(value), `${path} is frozen`).toBe(true);
+  for (const [key, child] of Object.entries(value)) expectDeepFrozen(child, `${path}.${key}`);
+};
+
 /**
  * I1–I18 against the model's own expectations, after every event. Nothing
  * here is read back from the owner to form an expectation: the snapshot must
@@ -416,10 +439,7 @@ export const assertTraceInvariants = (model: TraceModel): void => {
     admitted.forEach((record, index) => {
       expect(record.s).toBe(model.settled + index);
       expect(validateTrunkRecord(record).ok).toBe(true);
-      expect(Object.isFrozen(record)).toBe(true);
-      for (const value of Object.values(record)) {
-        if (typeof value === 'object' && value !== null) expect(Object.isFrozen(value)).toBe(true);
-      }
+      expectDeepFrozen(record);
     });
     if (admitted.length > 0) {
       // §3.3: the handed-out copies are detached, so a caller cannot rewrite
@@ -597,20 +617,27 @@ export const expectTraceInbound = (
 
 /**
  * One outbound event the model predicts will be admitted at its own slot. The
- * queued record is predicted here, field for field, so the trace compares the
- * queue against an expectation it derived and never against the owner's copy.
+ * queued record is predicted here, field for field, before the implementation
+ * runs and from a detached copy of the candidate, so neither the owner nor a
+ * later mutation of the caller's own containers can reach the expectation.
  */
 export const expectTraceOutbound = (
   model: TraceModel,
   capability: TrunkLinkCapability,
   candidate: Record<string, unknown>,
 ): Extract<ReturnType<TrunkLinkOwner['dispatchOutbound']>, { ok: true }> => {
+  const { s: _ignored, ...fields } = candidate;
+  const expected = { ...detachRecord(fields), s: model.emitted };
+  const callerContainers = containersOf(candidate);
   const result = model.link.dispatchOutbound(capability, candidate);
   if (!result.ok) throw new Error(`expected admission: ${result.code}`);
   expect(result.s).toBe(model.emitted);
-  const { s: _ignored, ...fields } = candidate;
-  const expected = { ...fields, s: result.s };
   expect(result.record).toEqual(expected);
+  // §3.3/N3-2: the admitted record shares no container with the caller's
+  // candidate — the queue the owner owes its transport is unwritable by the
+  // caller, at every depth.
+  const admittedContainers = containersOf(result.record);
+  for (const container of callerContainers) expect(admittedContainers.has(container)).toBe(false);
   model.queue.push(expected);
   model.emitted += 1;
   return result;

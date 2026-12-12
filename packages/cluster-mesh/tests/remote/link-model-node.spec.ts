@@ -10,10 +10,10 @@ import {
   TRUNK_TEST_ATTACHMENT, createTrunkTestLink, outboundCapFor, terminalCapFor,
 } from './link-testkit.js';
 import {
-  TRACE_CHANNELS, applyTraceGrant, assertTraceInvariants, createTraceModel, expectTraceInbound,
-  expectTraceOutboundRefusal, installTraceCredit, jcsBytesOf, mulberry32, nodeHandshakeSteps,
-  nodeRefreshSteps, queueTraceEmission, reconnectTraceGeneration, settleTraceHead,
-  terminateTraceEvent, terminateTraceModel, traceGrant,
+  TRACE_CHANNELS, applyTraceGrant, assertTraceInvariants, createTraceModel, expectDeepFrozen,
+  expectTraceInbound, expectTraceOutboundRefusal, installTraceCredit, jcsBytesOf, mulberry32,
+  nodeHandshakeSteps, nodeRefreshSteps, queueTraceEmission, reconnectTraceGeneration,
+  settleTraceHead, terminateTraceEvent, terminateTraceModel, traceGrant,
   type TraceAllocation, type TraceCredit, type TraceModel,
 } from './link-trace-model.js';
 
@@ -336,6 +336,37 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       pendingPub = null;
     };
 
+    // §3.3/N3-2: the candidate's containers stay the caller's. The probe
+    // admits one delta whose nested row and enclosing array it then rewrites
+    // in place: the admitted record, its frozen copy included, is unchanged.
+    const mutationProbe = (): void => {
+      const credit = model.credit.get(1) as TraceCredit;
+      const row = { ...pubRow('s-mut'), name: 'probe-name' };
+      const callerRows = [row];
+      const expected = {
+        v: 1, t: 'cat.delta', ch: 1, s: model.emitted, catSeq: credit.nextOrdinal,
+        nodeId: NODE, upserts: [{ ...row }], removes: [`a-mut-${model.emitted}`],
+      };
+      const lane = laneFor(1);
+      lane.push(NODE, { ...expected, s: 0, catSeq: 0, upserts: callerRows });
+      const pulled = lane.pull();
+      if (pulled === null) throw new Error('expected catalogue delta admission');
+      expect(pulled.record).toEqual(expected);
+      // Rewriting the caller's row and appending to its array reaches nothing
+      // the owner admitted: the expectation, derived before dispatch, still
+      // holds field for field.
+      row.name = 'mutated-by-caller';
+      callerRows.push(pubRow('s-mut-2'));
+      expect(pulled.record).toEqual(expected);
+      expect((pulled.record.upserts as TrunkCatalogueSourceRow[])).toHaveLength(1);
+      expectDeepFrozen(pulled.record);
+      credit.cumulativeBytes += jcsBytesOf(expected);
+      credit.nextOrdinal += 1;
+      credit.cumulativeRecords += 1;
+      queueTraceEmission(model, expected);
+      model.coverage.add('mutate-candidate');
+    };
+
     assertTraceInvariants(model);
     runInterleaved(nodeHandshakeSteps(model));
     filler(12);
@@ -351,6 +382,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       expect(link.settleOutbound(link.transport(), lastSettled as Record<string, unknown>, true)).toBe(false);
       model.coverage.add('duplicate-settle');
     });
+    step(mutationProbe);
 
     // Scheduled milestones: terminal grant, snapshot, refresh, fence+refresh.
     if (![...model.allocations.values()].some((a) => a.state === 'OPEN')) {
@@ -404,6 +436,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       'refresh-complete', 'watch', 'instance-bound', 'prop-grant', 'settle',
       'duplicate-settle', 'foreign-expiry', 'unauthorized-publish', 'ping', 'termination',
       'reconnect', 'duplicate-inbound', 'interleaved-sync', 'interleaved-refresh', 'closed-gate',
+      'mutate-candidate',
     ];
     expect(mandatory.filter((name) => !model.coverage.has(name))).toEqual([]);
   });
