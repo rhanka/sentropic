@@ -1,15 +1,16 @@
-# Feature: Cluster-mesh CM-VAULT V1a core human vault, first slice
+# Feature: Cluster-mesh CM-VAULT V1a core human vault, slices s1 and s2
 
 ## Objective
-First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner rulings 2026-12-10): default locking at startup, refusal of scope-specific unlock configuration, size-limit atomicity and padding boundaries, each RED-first. V1b (witness) and V1c (trusted UI, key release) are out of scope and not started.
+V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner rulings 2026-12-10), in slices. Slice s1: default locking at startup, refusal of scope-specific unlock configuration, size-limit atomicity and padding boundaries as pure predicates. Slice s2: encrypted vault storage that always comes up locked at startup, and size-limit atomicity measured on the stored container bytes. V1b (witness, snapshots) and V1c (trusted UI, key release) are out of scope and not started.
 
 ## Scope / Guardrails
 - Scope limited to `packages/cluster-mesh/**` and this `BRANCH.md`; worktree `tmp/cm-vault-v1a`, branch `feat/cluster-mesh-vault-v1a` from `feat/cluster-mesh-vault-v0` (HEAD `69c3c8f0af`).
 - Make-only workflow, no direct npm/docker; `ENV=test-vault-v1a` passed as the LAST argument of every `make` command; no Python.
 - RED test first and committed before its implementation; commits under 150 lines via `git add <files>` then separately `make commit MSG=...`, with BRANCH.md checkboxes ticked inside each commit.
 - Never raise a test timeout; never weaken an assertion; no push from this branch.
-- No secret values anywhere: secrets are referenced by name only, never printed or logged; tests use synthetic identifiers and lengths only.
-- Pure core predicates and count/length state transitions only: no daemon endpoint, no storage, no encryption envelope, no witness (V1b) and no UI or key-release (V1c) surface in this slice.
+- No secret values anywhere: secrets are referenced by name only, never printed or logged; tests use synthetic identifiers, keys and lengths only.
+- Slice s1 (done): pure core predicates and count/length state transitions only.
+- Slice s2: one local sealed container file (AES-256-GCM per stored version, padded frames, atomic replace) plus store lifecycle. No daemon endpoint, no witness or snapshot protocol (V1b), no trusted UI or key release (V1c): the store accepts already-released key material and never releases it.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -95,3 +96,26 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: RED.
   - [x] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: GREEN.
   - [x] Lot gate: `make typecheck-cluster-mesh`, scoped vault tests, `make check-no-python` (`ENV=test-vault-v1a`).
+
+- [ ] **Lot S2a — Encrypted vault storage locked at startup**
+  - [x] RED: `tests/vault/v1a-store.spec.ts` (container format, open always locked, desktop keyring never unlocks, authorized unattended mode reported but unsealed only by key release, closed-format refusals).
+  - [ ] GREEN: container format, open/create and metadata in `src/vault/store.ts`, exported from the package index.
+  - [ ] RED/GREEN: unlock with the enrolled key only, uniform refusal for another key, tamper refused where the key is available.
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+
+- [ ] **Lot S2b — Encrypted stored secret versions**
+  - [ ] RED: padded frame sealed per version, no plaintext in the container, identity-bound AEAD, unseal round-trip, immutable version slots.
+  - [ ] GREEN: per-version DEK wrapped under the wallet WEK, WEK wrapped under the VMK-derived KEK.
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+
+- [ ] **Lot S2c — Size-limit atomicity on the stored container**
+  - [ ] RED: each V1 ceiling at and beyond its boundary via the core ceilings; a refused write leaves the stored container byte-identical and the in-memory store unchanged.
+  - [ ] GREEN: prospective-size gate before the atomic replace (temp file, fsync, rename) in `src/vault/store.ts`.
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+
+- [ ] **Lot S2N — Final validation**
+  - [ ] `make typecheck-cluster-mesh ENV=test-vault-v1a`
+  - [ ] `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+  - [ ] `make check-no-python ENV=test-vault-v1a`
+  - [ ] Bump `packages/cluster-mesh/package.json` (semver) with a CHANGELOG entry for the new `src/vault/store.ts` surface.
+  - [ ] Report written to `.tmp/rv/vault-v1a/REPORT-s2.md`; everything committed; no push.
