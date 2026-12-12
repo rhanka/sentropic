@@ -166,6 +166,35 @@ describe('V1a size-limit atomicity', () => {
     expect(before.wallets).toEqual(['wallet-a']);
   });
 
+  it('refuses a prior state already beyond a V1 ceiling', () => {
+    // Review s1 MAJOR: a deserialized state that already sits over a ceiling
+    // must never be stamped valid by a mutation omitting the matching add.
+    const overWallets = state({ wallets: Array.from({ length: VAULT_MAX_WALLETS + 1 }, (_, i) => `wallet-${i + 1}`) });
+    expect(applyVaultMutationChecked(overWallets, { addSnapshotBytes: 1 }))
+      .toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
+    expect(applyVaultMutationChecked(state({ retainedVersions: VAULT_MAX_RETAINED_VERSIONS + 1 }), { addRetainedVersions: 0 }))
+      .toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
+    expect(applyVaultMutationChecked(state({ snapshotBytes: VAULT_MAX_SNAPSHOT_BYTES + 1 }), { addSnapshotBytes: 0 }))
+      .toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
+  });
+
+  it('refuses state and mutations carrying a non-plain prototype', () => {
+    // Review s1 MAJOR: `isRecord` accepts no inherited surface, so a crafted
+    // prototype can neither deserialize a state nor smuggle a mutation key.
+    class DeserializedState {
+      wallets = ['wallet-a'];
+      retainedVersions = 1;
+      snapshotBytes = 100;
+    }
+    expect(applyVaultMutationChecked(new DeserializedState() as never, { addSnapshotBytes: 1 }))
+      .toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
+    expect(applyVaultMutationChecked(state(), Object.create({ addSnapshotBytes: 1 })))
+      .toMatchObject({ ok: false, code: 'MUTATION_INVALID' });
+    // A null-prototype record is still plain data, never an inherited surface.
+    const plain = Object.assign(Object.create(null), state());
+    expect(applyVaultMutationChecked(plain as never, { addSnapshotBytes: 1 })).toMatchObject({ ok: true });
+  });
+
   it('refuses malformed mutations and keeps the prior state', () => {
     const before = state();
     for (const mutation of [
