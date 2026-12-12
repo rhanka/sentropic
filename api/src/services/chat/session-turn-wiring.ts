@@ -1,10 +1,10 @@
 import type { Handler } from 'hono';
 import { and, desc, eq, sql } from 'drizzle-orm';
 
-import type { CapacityAdmission, SessionTurnRoutePorts } from '@sentropic/cluster-mesh';
+import type { CapacityAdmission, SessionTurnAuthority, SessionTurnRoutePorts } from '@sentropic/cluster-mesh';
 import { fromJwksPort } from '@sentropic/oauth-verify';
 
-import { db } from '../../db/client';
+import { db, pool } from '../../db/client';
 import { sessionWorkspaceBindings } from '../../db/control-schema';
 import { logger } from '../../logger';
 import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS,
@@ -17,6 +17,8 @@ import { pgTextArray } from '../llm-metering/budget-admission';
 import { getWorkspaceRole } from '../workspace-access';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
   type SessionTurnAuthorizeRecord } from './session-turn-authorizer';
+import { createSessionTurnHost } from './session-turn-host';
+import { configureSessionTurn } from './session-turn-runtime';
 
 /** Default turn allowance in micro-USD; a deployment overrides it with `SESSION_TURN_BUDGET_MICROS`. */
 export const DEFAULT_SESSION_TURN_BUDGET_MICROS = 2_000_000;
@@ -104,14 +106,29 @@ const listWorkspaceSessions = async (input: {
   }));
 };
 
+/** A stream refusal the route answers as JSON before the event stream opens. */
+type StreamRefusal = {
+  readonly status: 403 | 404;
+  readonly error: 'session_turn_authority_refused' | 'session_turn_stream_unavailable';
+};
+
 export type SessionTurnMountPorts =
   Partial<SessionTurnRoutePorts>
-  & { lease?: Handler; sessions?: Handler };
+  & {
+    lease?: Handler;
+    sessions?: Handler;
+    /** Host knowledge the frozen route asks before it commits a `200 text/event-stream`. */
+    preflight?: (
+      turn: Parameters<SessionTurnRoutePorts['cancel']>[0],
+      authority: SessionTurnAuthority,
+    ) => Promise<StreamRefusal | null>;
+  };
 
 /**
  * Composition root wiring for the `stp` session-turn surface. `undefined` means the root does not
  * serve the turn namespace at all (`auth-idp`: plain `404`); `null` means the namespace is served
- * but unconfigured (frozen `503 session_turn_unavailable` on every turn path).
+ * but unconfigured (frozen `503 session_turn_unavailable` on every turn path). A configured product
+ * root returns the WHOLE port set, so no operation falls back to the unwired refusal.
  */
 export const sessionTurnPortsFor = (
   compositionRoot: 'product' | 'auth-idp',
@@ -148,5 +165,13 @@ export const sessionTurnPortsFor = (
     workspaceAccess: workspaceAccessOf,
     audit: sessionTurnAudit,
   });
-  return { authorize, lease: pilot.lease, sessions: pilot.sessions };
+  // The execution host runs the turn behind the same authorizer: submit, stream and cancel are the
+  // real ports, with one capacity reservation per running turn and the deployment's spend cap.
+  const host = createSessionTurnHost(
+    pool,
+    authorize,
+    (turn, authority) => configureSessionTurn(turn, authority, { budgetMicros: sessionTurnBudgetMicros() }),
+    { capacity: createSessionTurnCapacity(control.runtime.admission) },
+  );
+  return { ...host, lease: pilot.lease, sessions: pilot.sessions };
 };
