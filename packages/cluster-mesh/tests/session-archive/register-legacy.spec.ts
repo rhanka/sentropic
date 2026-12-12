@@ -993,6 +993,24 @@ describe('concurrent registration (N1)', () => {
     } finally { probe.close(); }
   });
 
+  it.each([
+    ['a copy shortfall', { busy: 0, log: 5, checkpointed: 3 }],
+    ['a count above the WAL log', { busy: 0, log: 5, checkpointed: 6 }],
+    ['a busy checkpoint', { busy: 1, log: 5, checkpointed: 5 }],
+  ] as const)('judges %s by the exact checkpoint condition (item 5)', async (_label, row) => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const originalPrepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const statement = originalPrepare.call(this, sql);
+      if (sql.includes('wal_checkpoint(FULL)')) Object.defineProperty(statement, 'get', { value: () => row });
+      return statement;
+    });
+    // Only a complete backfill (`log === -1` or `checkpointed === log`) may be
+    // trusted: every other report is busy, never a confirmation mismatch.
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir })).rejects.toThrow(/busy/iu);
+  });
+
   it('restores the original application_id after a crash between marker write and restore (N10-1 item 4)', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
