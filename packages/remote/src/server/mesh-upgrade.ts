@@ -1,0 +1,325 @@
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer } from 'ws';
+import type { RawData, WebSocket } from 'ws';
+import type { BrokerAudit } from '../audit/broker.ts';
+import type { BrowserFrame, BrowserRecord, BrokerSocket } from '../broker/protocol.ts';
+import { remoteMounts } from '../ports/remote.ts';
+import { LinkSequence, TRUNK_RECORD_MAX_BYTES } from './jcs-wire.ts';
+import type { BrowserConnection, BrowserUpgrade } from './remote.ts';
+import type { StaticTrunkConnection, UpgradeSocket } from './trunk-v1-static.ts';
+
+// WebSocket and trunk upgrades carried THROUGH the Cluster Mesh (RC2). The
+// mesh owns the listener and routes `upgrade` events by public path; this
+// module owns the protocol on the handed-over socket and keeps the same
+// admission, sequencing, backpressure accounting and disconnect propagation
+// the dedicated listener performs on its own port.
+
+export const browserUpgradePath = '/ws/v1' as const;
+export const trunkUpgradePath = remoteMounts.trunk;
+export const maxPayloadBytes = 32_772;
+export const defaultMaxBufferedBytes = 4 * 1024 * 1024;
+export const defaultHighWaterMarkBytes = 64 * 1024;
+
+/** One upgrade as the mesh resolved it; the shapes mirror the mesh contract. */
+export interface RemoteMeshUpgradeRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly path: string;
+  readonly route: string;
+  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+}
+
+/** The Node upgrade triple the mesh hands over; the namespace owns it. */
+export interface RemoteMeshUpgradeSocket {
+  readonly request: IncomingMessage;
+  readonly socket: Duplex;
+  readonly head: Buffer;
+}
+
+export interface RemoteMeshUpgradeSurface {
+  readonly paths: readonly string[];
+  handle(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket): void | Promise<void>;
+}
+
+export type BrowserSocket = BrokerSocket<BrowserFrame>;
+
+export type MeshTrunkDial = (
+  request: Request,
+  transport: UpgradeSocket,
+) => StaticTrunkConnection | undefined;
+
+export interface RemoteMeshUpgradeOptions {
+  readonly origin: string;
+  readonly cookieName: string;
+  readonly audit: BrokerAudit;
+  readonly trunk: { readonly dial: MeshTrunkDial };
+  /** Queue depth reported as pressure before the hard cap refuses a write. */
+  readonly highWaterMarkBytes?: number;
+  /** Hard cap: beyond it the peer is closed instead of buffering without bound. */
+  readonly maxBufferedBytes?: number;
+  readonly maxPayload?: number;
+  readonly preAuthSockets?: number;
+  readonly maxEarlyBrowserMessages?: number;
+}
+
+export interface RemoteMeshUpgrade {
+  /** Adapter handed to `createRemoteServer({ browser: … })`. */
+  readonly browserPort: { install(path: typeof browserUpgradePath, upgrade: BrowserUpgrade): void };
+  /** The namespace upgrade surface the mesh bridge routes to. */
+  readonly upgrade: RemoteMeshUpgradeSurface;
+  /** Bytes accepted by the transports and not yet flushed, across live peers. */
+  bufferedBytes(): number;
+  close(code?: number): Promise<void>;
+}
+
+function cookieCount(cookie: string | undefined, name: string): number {
+  if (!cookie) return 0;
+  return cookie.split(';').map((part) => part.trim())
+    .filter((part) => part.split('=', 1)[0] === name).length;
+}
+
+function headerValue(headers: IncomingMessage['headers'], name: string): string | undefined {
+  const value = headers[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function isUpgradeRequest(method: string, headers: IncomingMessage['headers']): boolean {
+  const tokens = (headerValue(headers, 'connection') ?? '').toLowerCase().split(',').map((token) => token.trim());
+  return method === 'GET' && tokens.includes('upgrade') &&
+    (headerValue(headers, 'upgrade') ?? '').toLowerCase() === 'websocket' &&
+    Boolean(headerValue(headers, 'sec-websocket-key'));
+}
+
+function requestFromUpgrade(request: IncomingMessage): Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
+  }
+  return new Request('http://' + (request.headers.host ?? '127.0.0.1') + (request.url ?? '/'), {
+    method: request.method,
+    headers,
+  });
+}
+
+function rawToBytes(data: RawData): Uint8Array {
+  if (Buffer.isBuffer(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data));
+  return new Uint8Array(data);
+}
+
+function closeSocket(peer: WebSocket, code: number): void {
+  if (peer.readyState === peer.CLOSED || peer.readyState === peer.CLOSING) return;
+  if (peer.readyState === peer.CONNECTING) {
+    peer.once('open', () => { peer.close(code); });
+    return;
+  }
+  peer.close(code);
+}
+
+function rejectUpgrade(socket: Duplex, status: string): void {
+  if (socket.destroyed) return;
+  socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+}
+
+export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): RemoteMeshUpgrade {
+  const maxBufferedBytes = options.maxBufferedBytes ?? defaultMaxBufferedBytes;
+  const preAuthSockets = options.preAuthSockets ?? 64;
+  const maxEarlyBrowserMessages = options.maxEarlyBrowserMessages ?? 16;
+  const browserServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: options.maxPayload ?? maxPayloadBytes });
+  const trunkServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: options.maxPayload ?? maxPayloadBytes });
+  const peers = new Set<WebSocket>();
+  const browserPeers = new Set<WebSocket>();
+  let browserUpgrade: BrowserUpgrade | undefined;
+  let accepting = true;
+  let preAuth = 0;
+
+  function track(peer: WebSocket, isBrowser = false): void {
+    peers.add(peer);
+    if (isBrowser) browserPeers.add(peer);
+    peer.on('close', () => {
+      peers.delete(peer);
+      if (isBrowser) browserPeers.delete(peer);
+    });
+    peer.on('error', () => { options.audit.record('protocol-error'); });
+  }
+
+  // A write is refused only when the peer is gone or its queue passed the hard
+  // cap: pressure is reported, never turned into silent frame loss below it.
+  function accepts(peer: WebSocket, bytes: number): boolean {
+    if (peer.readyState !== peer.OPEN) return false;
+    if (peer.bufferedAmount + bytes <= maxBufferedBytes) return true;
+    closeSocket(peer, 1009);
+    return false;
+  }
+
+  function browserSocket(peer: WebSocket): BrowserSocket {
+    const inflight = new Set<Promise<void>>();
+    return {
+      write(frame) {
+        const encoded = JSON.stringify(frame);
+        if (!accepts(peer, Buffer.byteLength(encoded))) return false;
+        const pending = new Promise<void>((resolve) => { peer.send(encoded, () => { resolve(); }); })
+          .finally(() => { inflight.delete(pending); });
+        inflight.add(pending);
+        return true;
+      },
+      flush: () => Promise.all(inflight).then(() => undefined),
+      close(reason) {
+        const code = reason === 'draining' ? 1001 : reason === 'protocol-error' ? 1008 : 1000;
+        closeSocket(peer, code);
+      },
+    };
+  }
+
+  function trunkTransport(peer: WebSocket): UpgradeSocket {
+    const inflight = new Set<Promise<void>>();
+    return {
+      write(bytes) {
+        if (!accepts(peer, bytes.byteLength)) return false;
+        const pending = new Promise<void>((resolve) => { peer.send(bytes, { binary: true }, () => { resolve(); }); })
+          .finally(() => { inflight.delete(pending); });
+        inflight.add(pending);
+        return true;
+      },
+      flush: () => Promise.all(inflight).then(() => undefined),
+      close: (code = 1000) => { closeSocket(peer, code); },
+      onMessage(listener) {
+        peer.on('message', (data, isBinary) => {
+          if (!isBinary) {
+            closeSocket(peer, 1003);
+            return;
+          }
+          listener(rawToBytes(data));
+        });
+      },
+      onClose: (listener) => { peer.on('close', listener); },
+    };
+  }
+
+  function wireBrowserPeer(peer: WebSocket, request: Request, upgrade: BrowserUpgrade): void {
+    track(peer, true);
+    const channel = browserSocket(peer);
+    const inbound = new LinkSequence();
+    const earlyMessages: BrowserRecord[] = [];
+    let connection: BrowserConnection | undefined;
+    let peerClosed = false;
+
+    function failProtocol(): void {
+      options.audit.record('protocol-error');
+      const active = connection;
+      connection = undefined;
+      active?.disconnect();
+      closeSocket(peer, 1008);
+    }
+
+    peer.on('message', (data, isBinary) => {
+      if (peerClosed) return;
+      if (isBinary) return failProtocol();
+      const bytes = rawToBytes(data);
+      if (bytes.byteLength < 1 || bytes.byteLength > TRUNK_RECORD_MAX_BYTES) return failProtocol();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(Buffer.from(bytes).toString('utf8'));
+      } catch {
+        return failProtocol();
+      }
+      if (!inbound.accept(parsed)) return failProtocol();
+      const record = parsed as BrowserRecord;
+      if (connection) {
+        connection.receive(record);
+      } else if (earlyMessages.length < maxEarlyBrowserMessages) {
+        earlyMessages.push(record);
+      } else {
+        failProtocol();
+      }
+    });
+
+    peer.on('close', () => {
+      peerClosed = true;
+      const active = connection;
+      connection = undefined;
+      active?.disconnect();
+    });
+
+    const previousId = new URL(request.url).searchParams.get('previousConnectionId') ?? undefined;
+    void upgrade(request, channel, previousId).then((admitted) => {
+      if (!admitted) {
+        closeSocket(peer, 1008);
+        return;
+      }
+      if (peerClosed || !accepting) {
+        admitted.disconnect();
+        closeSocket(peer, 1000);
+        return;
+      }
+      connection = admitted;
+      for (const record of earlyMessages.splice(0)) {
+        if (peerClosed || !connection) break;
+        connection.receive(record);
+      }
+    }, () => {
+      closeSocket(peer, 1011);
+    });
+  }
+
+  return {
+    browserPort: {
+      install(path, upgrade) {
+        if (path !== browserUpgradePath) throw new Error('Invalid Remote browser mount');
+        browserUpgrade = upgrade;
+      },
+    },
+
+    upgrade: {
+      paths: [browserUpgradePath, trunkUpgradePath],
+      handle(request, socket) {
+        const raw = socket.request;
+        const upgrade = browserUpgrade;
+        if (!accepting) return rejectUpgrade(socket.socket, '503 Service Unavailable');
+        if (request.route === browserUpgradePath) {
+          const originOk = headerValue(raw.headers, 'origin') === options.origin;
+          const cookieOk = cookieCount(headerValue(raw.headers, 'cookie'), options.cookieName) === 1;
+          if (!upgrade || !isUpgradeRequest(request.method, raw.headers) || !originOk || !cookieOk) {
+            options.audit.record('upgrade-refused');
+            return rejectUpgrade(socket.socket, '400 Bad Request');
+          }
+          const action = upgrade;
+          return browserServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
+            wireBrowserPeer(peer, requestFromUpgrade(raw), action);
+          });
+        }
+        if (request.route === trunkUpgradePath) {
+          const cleanTrunk = !raw.headers.origin && !raw.headers.cookie;
+          if (!isUpgradeRequest(request.method, raw.headers) || !cleanTrunk || preAuth >= preAuthSockets) {
+            return rejectUpgrade(socket.socket, '400 Bad Request');
+          }
+          preAuth += 1;
+          return trunkServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
+            preAuth -= 1;
+            track(peer);
+            if (!options.trunk.dial(requestFromUpgrade(raw), trunkTransport(peer))) closeSocket(peer, 1000);
+          });
+        }
+        return rejectUpgrade(socket.socket, '404 Not Found');
+      },
+    },
+
+    bufferedBytes() {
+      let total = 0;
+      for (const peer of peers) total += peer.bufferedAmount;
+      return total;
+    },
+
+    close(code = 1001) {
+      accepting = false;
+      for (const peer of [...peers]) closeSocket(peer, code);
+      peers.clear();
+      browserPeers.clear();
+      browserServer.close();
+      trunkServer.close();
+      return Promise.resolve();
+    },
+  };
+}
