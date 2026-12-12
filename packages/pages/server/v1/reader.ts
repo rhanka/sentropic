@@ -6,7 +6,7 @@ import {
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import { createPostgresReaderConsentStore } from '@sentropic/artifacts/adapters/postgres-reader-consent';
 import { CONTENT_GRANT_TTL_SECONDS, createHmacGrantSigner, createTicketService } from '@sentropic/artifacts/content/grants';
-import { createContentHandler, type ContentHandlerDeps } from '@sentropic/artifacts/content/handler';
+import { createContentHandler, type ContentHandlerDeps, type ContentResponse } from '@sentropic/artifacts/content/handler';
 import { accessModeOf, evaluateAccess } from '@sentropic/artifacts/server/access';
 import { createReaderConsentService } from '@sentropic/artifacts/server/consent-grant';
 import { decideGateB, type ReaderConsentRecord } from '@sentropic/artifacts/server/consent';
@@ -15,12 +15,42 @@ import type { ReaderActivation, ReaderGate } from '../../core/src/ports/pages.ts
 import type { SiteActor, SiteSession } from '../ports.ts';
 import { noncePattern } from '../reader-grant.ts';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
-import { collectIconBytes, publishedIcon } from '../favicon.ts';
+import { closeIconStream, collectIconBytes, type IconFileReader, publishedIcon } from '../favicon.ts';
 import { GRANT_COOKIE_NAME } from '@sentropic/artifacts/content/headers';
 import { approvedImportQuery, type ImportApproval } from './cutover.ts';
 import { finalizeClient, principalOf, type PagesSharingOptions } from './sharing.ts';
 
 export const readerScope = 'pages.read';
+
+/**
+ * One bounded icon read over the content handler. Only a `206` naming exactly
+ * the requested prefix is trusted; its total is the only size proof, so an
+ * unpinned or short read yields no icon.
+ */
+export const pinnedIconBytes = (handle: (path: string, range: string) => Promise<ContentResponse>): IconFileReader =>
+  async (path, { cap, truncate }) => {
+    const result = await handle(path, `bytes=0-${cap - 1}`);
+    const stream = result.stream;
+    // Every answer this reader refuses still closes its pinned body: an
+    // abandoned S3 response keeps the connection busy for the icon budget.
+    const refuse = async () => {
+      if (stream) await closeIconStream(stream);
+      return null;
+    };
+    if (result.status !== 206) return refuse();
+    const prefix = /^bytes 0-(\d+)\/(\d+)$/.exec(result.headers['content-range'] ?? '');
+    const total = Number(prefix?.[2]);
+    if (!prefix || !Number.isSafeInteger(total)) return refuse();
+    const expected = Math.min(cap, total);
+    if (Number(prefix[1]) !== expected - 1) return refuse();
+    if (!truncate && total > cap) return refuse();
+    // Only the pinned 206 body carries the bytes: a whole-object field on the
+    // same answer is the wrong version, so it is never a substitute.
+    if (!stream) return null;
+    const bytes = await collectIconBytes(stream, expected);
+    return bytes.byteLength === expected ? bytes : null;
+  };
+
 // The consent contract (design §3.1/§3.2, decideGateB) keys a consent row on the
 // host scope's own version, never on a release: one grant covers every release
 // of the same artifact until revoked. Bump this only when the pages.read data
@@ -260,24 +290,10 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       const page = await select(selector, subjectId);
       if (!page || !(await evaluateGate(page.artifactId, subjectId)).allowed) return;
       const cookie = `${GRANT_COOKIE_NAME}=${grants.issue({ subjectId, artifactId: page.artifactId, releaseId: page.releaseId })}`;
-      const icon = await publishedIcon(async (path, { cap, truncate }) => {
-        const result = await raw.handle({ method: 'GET', host: new URL(page.targetOrigin).host,
-          path: '/' + path.split('/').map(encodeURIComponent).join('/'), cookie, range: `bytes=0-${cap - 1}` });
-        // Only a 206 naming exactly the requested prefix is trusted; its total is
-        // the only size proof, so an unpinned or short read yields no icon.
-        const prefix = result.status === 206
-          ? /^bytes 0-(\d+)\/(\d+)$/.exec(result.headers['content-range'] ?? '') : null;
-        const total = Number(prefix?.[2]);
-        const expected = Math.min(cap, total);
-        if (!prefix || !Number.isSafeInteger(total) || Number(prefix[1]) !== expected - 1) return null;
-        if (!truncate && total > cap) return null;
-        // The pinned body is a stream in the workspace artifacts release; the
-        // registry release this package builds against only declares `bytes`.
-        const pinned = result as { stream?: AsyncIterable<Uint8Array> };
-        const bytes = result.bytes ?? (pinned.stream
-          ? await collectIconBytes(pinned.stream, expected) : new Uint8Array(0));
-        return bytes.byteLength === expected ? bytes : null;
-      }, page.targetOrigin);
+      const icon = await publishedIcon(pinnedIconBytes((path, range) => raw.handle({
+        method: 'GET', host: new URL(page.targetOrigin).host,
+        path: '/' + path.split('/').map(encodeURIComponent).join('/'), cookie, range,
+      })), page.targetOrigin);
       if ((await evaluateGate(page.artifactId, subjectId)).allowed) return icon;
     },
     async raw(selector: string, request: Parameters<typeof raw.handle>[0], token: string) {
