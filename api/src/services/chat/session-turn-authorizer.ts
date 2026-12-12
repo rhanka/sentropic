@@ -18,14 +18,14 @@ export const SESSION_TURN_SCOPES = { submit: 'session:turn:submit', read: 'sessi
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/u, '');
 
 /**
- * The audience a `stp` token must name. An explicit deployment value wins (the product origin is not
- * always the issuer origin); otherwise the origin that serves the turn routes, so a request can never
- * borrow another host's audience.
+ * The one RFC 8707 resource this deployment registers for `stp`, resolved from trusted deployment
+ * configuration only. Registration (`oauth-client-seed.ts`) and verification both call this, so the
+ * audience is pinned by the deployment: a request origin can never select or borrow another one.
  */
-export const sessionTurnResource = (origin?: string): string => {
+export const sessionTurnResource = (): string => {
   const configured = process.env.SESSION_TURN_RESOURCE_URI;
   if (configured) return trimTrailingSlash(configured);
-  const base = origin ?? process.env.OAUTH_ISSUER_URL ?? process.env.API_BASE_URL
+  const base = process.env.OAUTH_ISSUER_URL ?? process.env.API_BASE_URL
     ?? `http://localhost:${process.env.PORT ?? process.env.API_PORT ?? 8787}`;
   return trimTrailingSlash(base) + SESSION_TURN_RESOURCE_PATH;
 };
@@ -53,8 +53,8 @@ export interface SessionTurnAuthorizeRecord {
 export interface SessionTurnAuthorizerInput {
   /** The IdP issuer the tokens are minted by. */
   readonly issuer: string;
-  /** The turn resource, or a resolver for hosts that serve more than one origin. */
-  readonly resource?: string | ((request: Request) => string);
+  /** The turn resource; defaults to the deployment-registered value. Never request-derived. */
+  readonly resource?: string;
   /** The existing verification key source (`fromJwksPort(createJwksAdapter())` in production). */
   readonly keySource: TokenKeySource;
   /** Active workspace membership; the returned tenant is authoritative, never a request field. */
@@ -91,31 +91,23 @@ export interface SessionTurnTokenVerifier {
 export function createSessionTurnTokenVerifier(input: {
   readonly issuer: string;
   readonly keySource: TokenKeySource;
-  readonly resource?: string | ((request: Request) => string);
+  readonly resource?: string;
 }): SessionTurnTokenVerifier {
-  const verifiers = new Map<string, McpAuth>();
-  const verifierFor = (resource: string): McpAuth => {
-    let verifier = verifiers.get(resource);
-    if (!verifier) {
-      verifier = createMcpAuth({
-        resource,
-        authorizationServers: [input.issuer],
-        keySource: input.keySource,
-        scopesSupported: [SESSION_TURN_SCOPES.submit, SESSION_TURN_SCOPES.read],
-        // The tenant comes from membership; a token claim never selects it.
-        requireTid: false,
-      });
-      verifiers.set(resource, verifier);
-    }
-    return verifier;
-  };
+  // One resource per deployment, so one verifier: the audience is never selected per request.
+  const resource = input.resource ?? sessionTurnResource();
+  let verifier: McpAuth | undefined;
   return {
     async verify(request) {
       try {
-        const resource = typeof input.resource === 'function'
-          ? input.resource(request)
-          : input.resource ?? sessionTurnResource(new URL(request.url).origin);
-        const verified = await verifierFor(resource).verify(request);
+        verifier ??= createMcpAuth({
+          resource,
+          authorizationServers: [input.issuer],
+          keySource: input.keySource,
+          scopesSupported: [SESSION_TURN_SCOPES.submit, SESSION_TURN_SCOPES.read],
+          // The tenant comes from membership; a token claim never selects it.
+          requireTid: false,
+        });
+        const verified = await verifier.verify(request);
         return {
           principalId: verified.sub,
           scopes: [...verified.scopes],
