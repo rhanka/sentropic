@@ -230,8 +230,16 @@ export interface TrunkLinkOwner {
   binding(ch: number): TrunkTerminalChannel | null;
   /** The binding of a session inside this generation; never authorizes by itself. */
   bindingForSid(sid: string): TrunkTerminalChannel | null;
-  openTerminal(capability: TrunkLinkCapability, input: TrunkLinkTerminalOpen): TrunkLinkTerminalDispatch;
-  reopenTerminal(capability: TrunkLinkCapability, input: TrunkLinkTerminalReopen): TrunkLinkTerminalDispatch;
+  openTerminal(
+    capability: TrunkLinkCapability,
+    handle: TrunkTerminalHandle,
+    input: TrunkLinkTerminalOpen,
+  ): TrunkLinkTerminalDispatch;
+  reopenTerminal(
+    capability: TrunkLinkCapability,
+    handle: TrunkTerminalHandle,
+    input: TrunkLinkTerminalReopen,
+  ): TrunkLinkTerminalDispatch;
   /** The single activation predicate every operational entry consults (§2.1). */
   assertActive(): TrunkOpenVerdict;
   /** §3.1: the one inbound entry of this connection. */
@@ -344,6 +352,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // reusable (I13), and authorizes every entry the table only records.
   let table: TrunkTerminalTable = createTrunkTerminalTable(generation);
   const handles = new Map<number, TrunkTerminalHandle>();
+  // §1.2: only handles this owner issued are handles (unforgeable through the API).
+  const issuedHandles = new WeakSet<object>();
 
   // §1.2: an opaque binding handle whose every use rechecks the owner.
   const handleFor = (binding: TrunkTerminalChannel): TrunkTerminalHandle => {
@@ -364,6 +374,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       channel: () => (current() ? table.binding(binding.ch) : null),
     });
     handles.set(binding.ch, handle);
+    issuedHandles.add(handle);
     return handle;
   };
 
@@ -454,22 +465,30 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     return capability;
   };
 
-  const boundChannel = (
+  // §1.2/§4.1: a terminal dispatch consumes an owner-issued binding handle and
+  // revalidates it, so a retained handle of a closed binding or an obsolete
+  // generation never reaches the wire (I13).
+  const requireBinding = (
     capability: TrunkLinkCapability,
-    input: { readonly sid: string; readonly nodeId: string; readonly ch?: number },
+    handle: TrunkTerminalHandle,
+    input: { readonly sid?: string; readonly nodeId?: string; readonly ch?: number },
   ): { ok: true; channel: TrunkTerminalChannel } | { ok: false; code: string } => {
     if (!capabilityCurrent(capability) || terminated !== null || !assertOpen().ok) {
       return { ok: false, code: 'sync-state-invalid' };
     }
-    const channel = table.bindingForSid(input.sid);
-    if (!channel || !authorized.has(input.nodeId)) {
+    if (!issuedHandles.has(handle) || handle.generation !== generation) {
       return { ok: false, code: 'terminal-unauthorized' };
     }
-    if (channel.nodeId !== input.nodeId) {
-      return { ok: false, code: 'terminal-node-mismatch' };
-    }
+    const channel = table.binding(handle.ch);
+    if (channel === null) return { ok: false, code: 'terminal-unauthorized' };
     if (input.ch !== undefined && input.ch !== channel.ch) {
       return { ok: false, code: 'terminal-channel-mismatch' };
+    }
+    if (input.sid !== undefined && input.sid !== channel.sid) {
+      return { ok: false, code: 'terminal-unauthorized' };
+    }
+    if (input.nodeId !== undefined && input.nodeId !== channel.nodeId) {
+      return { ok: false, code: 'terminal-node-mismatch' };
     }
     return { ok: true, channel };
   };
@@ -763,15 +782,18 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     bindTerminal: bindTerminalEntry,
     binding: (ch) => (assertOpen().ok ? table.binding(ch) : null),
     bindingForSid: (sid) => (assertOpen().ok ? table.bindingForSid(sid) : null),
-    openTerminal(capability, input) {
-      if (capability?.direction !== directions.outbound) {
+    openTerminal(capability, handle, input) {
+      // §7.2: term.opened is node→app; the app role never emits it.
+      if (role !== 'node' || capability?.direction !== directions.outbound) {
         return { ok: false, code: 'terminal-unauthorized' };
       }
-      const bound = boundChannel(capability, input);
+      const bound = requireBinding(capability, handle, input);
       if (!bound.ok) return bound;
+      // §3.3/§4.1: the prospective record is validated first, so a refused
+      // confirmation consumes neither `s` nor the binding's state.
       const built = buildTrunkTermOpened(
         {
-          sid: input.sid,
+          sid: bound.channel.sid,
           generation: input.generation,
           incarnation: input.incarnation,
           status: input.status,
@@ -782,34 +804,50 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           holderKind: input.holderKind,
           size: input.size,
         },
-        sequences['node-to-app'],
+        capability.peek(),
         { assertOpen },
         bound.channel.ch,
       );
-      return built.ok ? { ok: true, record: built.record, channel: bound.channel } : built;
+      if (!built.ok) return built;
+      // §7.2: term.opened confirms the pending allocation — it never allocates.
+      const confirmed = table.confirm({
+        ch: bound.channel.ch,
+        sid: bound.channel.sid,
+        nodeId: bound.channel.nodeId,
+        hostGeneration: input.generation,
+        incarnation: input.incarnation,
+      });
+      if (!confirmed.ok) {
+        return {
+          ok: false,
+          code: confirmed.reason === 'unallocated' ? 'terminal-unauthorized' : 'terminal-channel-mismatch',
+        };
+      }
+      return { ok: true, record: { ...built.record, s: capability.next() }, channel: confirmed.binding };
     },
-    reopenTerminal(capability, input) {
-      if (capability?.direction !== directions.outbound) {
+    reopenTerminal(capability, handle, input) {
+      // §7.2/§7.5: the trunk re-open travels app→node, so the node role never
+      // emits it; `resume` stays browser→app and is never emitted here.
+      if (role !== 'app' || capability?.direction !== directions.outbound) {
         return { ok: false, code: 'terminal-unauthorized' };
       }
-      const bound = boundChannel(capability, input);
+      const bound = requireBinding(capability, handle, input);
       if (!bound.ok) return bound;
-      // §7.5: the trunk re-open is the prescribed `term.open`, never
-      // `resume` — §7.2 reserves `resume` for the browser→app hop.
       const built = buildTrunkTermOpen(
         {
-          sid: input.sid,
+          sid: bound.channel.sid,
           mode: input.mode,
           afterSeq: input.afterSeq,
           receivedSegBytes: input.receivedSegBytes,
           cols: input.cols,
           rows: input.rows,
         },
-        sequences[directions.outbound],
+        capability.peek(),
         { assertOpen },
         bound.channel.ch,
       );
-      return built.ok ? { ok: true, record: built.record, channel: bound.channel } : built;
+      if (!built.ok) return built;
+      return { ok: true, record: { ...built.record, s: capability.next() }, channel: bound.channel };
     },
     assertActive,
     dispatchInbound,
