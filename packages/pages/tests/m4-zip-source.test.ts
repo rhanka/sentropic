@@ -23,7 +23,7 @@ function pinnedReader(options: { body?: Uint8Array; chunkBytes?: number; drop?: 
   const reader: PinnedRangeReader = {
     async open({ versionId, start, endInclusive }) {
       ranges.push({ versionId, start, endInclusive });
-      const slice = body.subarray(start, Math.max(start, endInclusive - (options.drop ?? 0)));
+      const slice = body.subarray(start, Math.max(start, endInclusive + 1 - (options.drop ?? 0)));
       const chunkBytes = options.chunkBytes ?? 1024;
       return {
         byteLength: slice.byteLength,
