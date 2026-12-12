@@ -50,13 +50,12 @@ export interface PostgresReplayGuardOptions {
   readonly schema: string;
 }
 /**
- * One clock reading: the authoritative time and the process monotonic
- * counter sampled for the same observation. Production always samples the
- * database clock plus `performance.now()`; the test seam substitutes both.
+ * One observation of the authoritative time and the independent process
+ * reference, both expressed as milliseconds since the Unix epoch.
  */
 export interface ReplayGuardClockReading {
   readonly nowMs: number;
-  readonly monotonicMs: number;
+  readonly referenceNowMs: number;
 }
 export type ReplayGuardClockSource = () => ReplayGuardClockReading;
 
@@ -66,10 +65,8 @@ const toPgPlaceholders = (sql: string): string => {
 };
 const quoteIdent = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
 /**
- * Largest forward disagreement tolerated between the authoritative clock and
- * the process monotonic counter sampled for the same observation. Both cover
- * the same interval, so only read skew (sampling jitter, scheduling) can
- * differ; a genuine clock jump shows up as a disagreement far above this.
+ * The monotonic reference anchored at process startup bounds database clock
+ * skew even before this guard has made a qualified observation.
  */
 const CLOCK_CONTINUITY_TOLERANCE_MS = 5_000;
 /** Bounded scheduling range: below 100ms is a busy loop, above a day is a typo. */
@@ -222,69 +219,61 @@ export const createPostgresReplayGuardCore = (
   };
   /** Sample the authoritative clock (database, or the test seam) once. */
   const readClock = (dbNowValue?: unknown): ReplayGuardClockReading => {
-    const reading = clockSource?.();
-    if (reading) {
-      if (!Number.isFinite(reading.nowMs)) throw new ReplayGuardUnavailableError('test clock reading is not finite');
-      return reading;
+    const reading = clockSource?.() ?? {
+      nowMs: parseDbNow(dbNowValue),
+      referenceNowMs: performance.timeOrigin + performance.now(),
+    };
+    if (!Number.isFinite(reading.nowMs) || !Number.isFinite(reading.referenceNowMs)) {
+      throw new ReplayGuardUnavailableError('database clock reading is not finite');
     }
-    return { nowMs: parseDbNow(dbNowValue), monotonicMs: performance.now() };
+    return reading;
   };
   const dbNow = async (session: ReplaySqlSession): Promise<number> => {
     if (clockSource) return readClock().nowMs;
     const rows = await session.all('SELECT clock_timestamp() AS now');
     return parseDbNow(rows[0]?.now);
   };
-  const readHighWater = async (session: ReplaySqlSession): Promise<number | undefined> => {
-    const rows = await session.all(`SELECT high_water_at FROM ${clockTable} WHERE id = 1`);
-    if (rows.length === 0) return undefined;
-    return parseDbNow(rows[0]?.high_water_at);
-  };
-  /**
-   * Qualify the observed clock against the persisted high-water mark and the
-   * process monotonic counter, then persist the observation.
-   *
-   * - The mark is read and advanced by a single statement: `GREATEST` keeps it
-   *   monotonic, so a concurrent consumer can never move it backwards, and
-   *   nothing comparable is lost by not locking the row until commit — the
-   *   reverse would serialize every consumption in the mesh on that one row.
-   * - A missing row is never initialised here: clock state is created only by
-   *   the explicit, operator-driven `applySchema()`. Consuming without clock
-   *   state fails closed instead of silently opening a fresh window.
-   * - A reading behind the mark is a regression; a reading that outruns the
-   *   monotonic counter by more than the tolerance is a forward discontinuity.
-   *   Neither is persisted, so a bad clock cannot poison the mark and later
-   *   resurrect a purged proof.
-   */
-  const ensureClockQualified = async (session: ReplaySqlSession): Promise<number> => {
-    const seam = clockSource ? readClock() : undefined;
-    const nowExpr = seam ? '?::timestamptz' : 'clock_timestamp()';
-    const params = seam ? [new Date(seam.nowMs).toISOString()] : [];
+  const observeQualifiedClock = async (session: ReplaySqlSession, lock: boolean): Promise<ReplayGuardClockReading> => {
+    // Locking observations sample after the lock is acquired. The lock
+    // remains held through COMMIT or ROLLBACK, including protected writes.
     const rows = await session.all(
-      `UPDATE ${clockTable} SET high_water_at = GREATEST(high_water_at, ${nowExpr}) WHERE id = 1
-       RETURNING high_water_at, ${nowExpr} AS db_now`,
-      [...params, ...params],
+      `WITH clock_state AS MATERIALIZED (
+         SELECT high_water_at FROM ${clockTable} WHERE id = 1 ${lock ? 'FOR UPDATE' : ''}
+       )
+       SELECT high_water_at, ${clockSource ? 'NULL' : "date_trunc('milliseconds', clock_timestamp())"} AS db_now
+         FROM clock_state`,
     );
     if (rows.length === 0) throw new ReplayGuardUnavailableError('replay clock state missing');
-    const monotonicMs = seam?.monotonicMs ?? performance.now();
-    const nowMs = seam ? seam.nowMs : parseDbNow(rows[0]?.db_now);
-    if (nowMs < parseDbNow(rows[0]?.high_water_at)) {
+    const reading = readClock(rows[0].db_now);
+    if (reading.nowMs < parseDbNow(rows[0].high_water_at)) {
       throw new ReplayGuardUnavailableError('database clock regression detected');
     }
-    if (lastObservation) {
-      const advance = nowMs - lastObservation.nowMs;
-      const elapsed = monotonicMs - lastObservation.monotonicMs;
-      if (advance > elapsed + CLOCK_CONTINUITY_TOLERANCE_MS) {
-        throw new ReplayGuardUnavailableError('database clock discontinuity detected');
-      }
+    const offset = reading.nowMs - reading.referenceNowMs;
+    const priorOffset = lastObservation && lastObservation.nowMs - lastObservation.referenceNowMs;
+    if (Math.abs(offset) > CLOCK_CONTINUITY_TOLERANCE_MS ||
+        (priorOffset !== undefined && offset - priorOffset > CLOCK_CONTINUITY_TOLERANCE_MS)) {
+      throw new ReplayGuardUnavailableError('database clock discontinuity detected');
     }
-    lastObservation = { nowMs, monotonicMs };
-    return nowMs;
+    return reading;
   };
-  const withTransaction = async <T>(operation: (tx: ReplaySqlSession) => Promise<T>): Promise<T> => {
+  const ensureClockQualified = async (session: ReplaySqlSession): Promise<number> => {
+    const reading = await observeQualifiedClock(session, true);
+    const timestamp = new Date(reading.nowMs).toISOString();
+    const updated = await session.run(
+      `UPDATE ${clockTable} SET high_water_at = ? WHERE id = 1 AND high_water_at <= ?`,
+      [timestamp, timestamp],
+    );
+    if (updated.changes !== 1) throw new ReplayGuardUnavailableError('database clock regression detected');
+    lastObservation = reading;
+    return reading.nowMs;
+  };
+  const withTransaction = async <T>(
+    operation: (tx: ReplaySqlSession) => Promise<T>,
+    accountAbortedDecisions = true,
+  ): Promise<T> => {
     const client = await pool.connect();
-    let session: ReplaySqlSession | undefined;
+    let meta: TxMeta | undefined;
     let commitAttempted = false;
-    let committed = false;
     let discard = false;
     try {
       await client.query('BEGIN');
@@ -415,8 +404,9 @@ export const createPostgresReplayGuardCore = (
     }
     const expiresAtIso = new Date(replayExpiresAtMs(signedAtMs, policy)).toISOString();
     const inserted = await session.run(
-      `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-      [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, expiresAtIso],
+      `INSERT INTO ${table} (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, consumed_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      [proof.tenantId, proof.meshId, domain, principalDigest, nonceDigest, new Date(nowMs).toISOString(), expiresAtIso],
     );
     if (inserted.changes === 1) {
       const recheckNowMs = await ensureClockQualified(session);
@@ -563,14 +553,11 @@ export const createPostgresReplayGuardCore = (
    * snapshot: schema shape, namespace policies, clock state and clock
    * monotonicity. Only the startup gate additionally proves writability.
    */
-  const checkReadiness = async (options: { readonly probeWrites: boolean }): Promise<void> => {
+  const checkReadiness = async (options: { readonly probeWrites: boolean }): Promise<number> => {
     await verifySchema();
     if (options.probeWrites) await probeLedgerWrites();
     for (const policy of policies.values()) await loadDbPolicy(poolSession, policy);
-    const nowMs = await dbNow(poolSession);
-    const highWaterMs = await readHighWater(poolSession);
-    if (highWaterMs === undefined) throw new ReplayGuardUnavailableError('replay clock state missing');
-    if (nowMs < highWaterMs) throw new ReplayGuardUnavailableError('database clock regression detected');
+    return (await observeQualifiedClock(poolSession, false)).nowMs;
   };
   const runPurge = async (batchSize: number = DEFAULT_PURGE_BATCH_SIZE): Promise<number> => {
     if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
@@ -615,7 +602,25 @@ export const createPostgresReplayGuardCore = (
         await client.query('BEGIN');
         await client.query('SELECT pg_advisory_xact_lock(721409, hashtext($1))', [schema]);
         await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
+        const existing = await client.query(
+          `SELECT relname FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = $1 AND t.relname = ANY($2)`,
+          [schema, [REPLAY_LEDGER_TABLE, REPLAY_POLICY_TABLE, REPLAY_CLOCK_TABLE, REPLAY_META_TABLE]],
+        );
+        if (existing.rows.length > 0) {
+          if (!existing.rows.some((row) => row.relname === REPLAY_CLOCK_TABLE) ||
+              (await client.query(`SELECT 1 FROM ${clockTable} WHERE id = 1`)).rows.length !== 1) {
+            throw new ReplayGuardUnavailableError('replay clock state missing from existing schema');
+          }
+          if (existing.rows.length !== 4) {
+            throw new ReplayGuardUnavailableError('replay ledger schema incomplete');
+          }
+        }
         await client.query(REPLAY_LEDGER_DDL);
+        if (existing.rows.length === 0) {
+          await client.query(`INSERT INTO ${clockTable} (id, high_water_at)
+            VALUES (1, date_trunc('milliseconds', clock_timestamp()))`);
+        }
         const commit = await client.query('COMMIT');
         if (commit.command !== 'COMMIT') {
           discard = true;
@@ -715,18 +720,17 @@ export const createPostgresReplayGuardCore = (
     },
     async snapshot(): Promise<ReplayMetricsSnapshot> {
       const snapshotDecisions = Object.fromEntries(decisions);
-      let ready = false;
+      let qualifiedNowMs: number | undefined;
       try {
         // Same readiness definition as the startup gate, minus the write
         // probe: an incompatible schema or a divergent namespace policy must
         // never report ready while every valid consumption is refused.
-        await checkReadiness({ probeWrites: false });
-        ready = true;
+        qualifiedNowMs = await checkReadiness({ probeWrites: false });
       } catch {
-        ready = false;
+        // Keep ledger gauges available when the clock refuses readiness.
       }
       try {
-        const nowMs = await dbNow(poolSession);
+        const nowMs = qualifiedNowMs ?? await dbNow(poolSession);
         const nowIso = new Date(nowMs).toISOString();
         const rows = await poolSession.all(
           `SELECT count(*) FILTER (WHERE expires_at >= ?::timestamptz) AS live_entries, COALESCE(max(EXTRACT(EPOCH FROM (?::timestamptz - expires_at))) FILTER (WHERE expires_at < ?::timestamptz), 0) AS purge_lag_seconds FROM ${table}`,
@@ -736,7 +740,7 @@ export const createPostgresReplayGuardCore = (
           decisions: snapshotDecisions,
           liveEntries: Number(rows[0]?.live_entries ?? 0),
           purgeLagSeconds: Number(rows[0]?.purge_lag_seconds ?? 0),
-          ready,
+          ready: qualifiedNowMs !== undefined,
           durationBucketsMs: Object.fromEntries(durationBuckets),
           purgeDurationBucketsMs: Object.fromEntries(purgeDurationBuckets),
           purgeRuns,

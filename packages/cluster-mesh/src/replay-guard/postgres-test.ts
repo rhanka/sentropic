@@ -13,7 +13,7 @@ import {
 } from './postgres.js';
 
 export interface PostgresReplayGuardTestOptions extends PostgresReplayGuardOptions {
-  /** Deterministic clock pair; `monotonicMs` must advance with the code under test. */
+  /** The reference clock advances only when the test models elapsed time. */
   readonly testClock: () => ReplayGuardClockReading;
 }
 

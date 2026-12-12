@@ -39,6 +39,4 @@ CREATE TABLE IF NOT EXISTS cm_replay_meta (
 );
 INSERT INTO cm_replay_meta (key, value) VALUES ('schema_version', '1')
   ON CONFLICT (key) DO NOTHING;
-INSERT INTO cm_replay_clock_state (id, high_water_at) VALUES (1, clock_timestamp())
-  ON CONFLICT (id) DO NOTHING;
 `;
