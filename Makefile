@@ -622,7 +622,7 @@ lock-markdown-it-direct: ## Bump markdown-it 14.3.0/14.1.1 -> 14.3.2 in root + u
 	@echo "✅ markdown-it 14.3.2 in both locks"
 
 .PHONY: lock-root
-lock-root: ## Update root package-lock.json using Node container (workspace root)
+lock-root: ## Update root package-lock.json (LOCK_PAGES=1 also updates the standalone Pages lock)
 	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
 	@echo "🔒 Updating root package-lock.json..."
 	docker run --rm \
@@ -631,7 +631,16 @@ lock-root: ## Update root package-lock.json using Node container (workspace root
 		-v "$$(pwd):/workspace" \
 		-w /workspace \
 		node:24-alpine \
-		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace --workspaces-root"
+		sh -lc 'set -eu; node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace --workspaces-root; \
+			if [ "$(LOCK_PAGES)" = 1 ]; then \
+				mkdir -p /tmp/pages-lock/pages /tmp/pages-lock/artifacts; \
+				cp /workspace/packages/artifacts/package.json /tmp/pages-lock/artifacts/; \
+				cp /workspace/packages/pages/.npmrc /workspace/packages/pages/package*.json /tmp/pages-lock/pages/; \
+				cd /tmp/pages-lock/pages; \
+				node -e "const fs = require(\"node:fs\"); const lock = require(\"./package-lock.json\"); delete lock.packages[\"node_modules/@sentropic/artifacts\"]; fs.writeFileSync(\"package-lock.json\", JSON.stringify(lock, null, 2) + \"\\n\");"; \
+				node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /tmp/pages-lock/pages --no-workspaces; \
+				cp package-lock.json /workspace/packages/pages/package-lock.json; \
+			fi'
 
 .PHONY: lock-e2e
 lock-e2e: ## Update e2e package-lock.json using Node container (no compose service)
@@ -2117,25 +2126,26 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 PAGES_PLAYWRIGHT_MOUNT = $(if $(wildcard $(HOME)/.cache/ms-playwright),-v "$(HOME)/.cache/ms-playwright:/ms-playwright:ro" -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright)
 PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
 
-# Pages gates consume the workspace @sentropic/artifacts (dist built from this
-# tree) instead of the last published tarball: the pinned content contract pages
-# compiles against only exists in the workspace package. The scratch copy keeps
-# the package inside the gate's own node_modules so its runtime imports resolve
-# from the same tree as pages.
+# Keep the sibling layout used by the production image. npm ci installs the
+# built workspace artifacts directly from the local dependency in the lock.
 PAGES_ARTIFACTS_MOUNT = -v "$(CURDIR)/packages/artifacts:/workspace-artifacts:ro"
-PAGES_ARTIFACTS_LINK = rm -rf node_modules/@sentropic/artifacts; cp -a /tmp/artifacts node_modules/@sentropic/artifacts
+PAGES_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp -a /workspace-artifacts /tmp/ws/packages/artifacts; rm -rf /tmp/ws/packages/pages/dist /tmp/ws/packages/artifacts/node_modules; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
 
 .PHONY: build-pages
 build-pages: build-artifacts ## Build @sentropic/pages shell bundle (standalone lock, workspace artifacts)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app /tmp/artifacts; cp -a /work /tmp/pages-app; cp -a /workspace-artifacts /tmp/artifacts; rm -rf /tmp/pages-app/dist /tmp/artifacts/node_modules; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); $(PAGES_ARTIFACTS_LINK); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
+
+.PHONY: build-pages-image
+build-pages-image: ## Build the Pages runtime image from the monorepo
+	docker build --file packages/pages/Dockerfile --tag sentropic-pages:$(ENV) .
 
 .PHONY: typecheck-pages
 typecheck-pages: build-artifacts ## Run @sentropic/pages svelte-check type checks (standalone lock, workspace artifacts)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app /tmp/artifacts; cp -a /work /tmp/pages-app; cp -a /workspace-artifacts /tmp/artifacts; rm -rf /tmp/pages-app/dist /tmp/artifacts/node_modules; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); $(PAGES_ARTIFACTS_LINK); npm run typecheck'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run typecheck'
 
 .PHONY: test-pages
 test-pages: build-artifacts ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws /tmp/artifacts; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp -a /workspace-artifacts /tmp/artifacts; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist /tmp/artifacts/node_modules; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); $(PAGES_ARTIFACTS_LINK); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; node --disable-warning=ExperimentalWarning --test $(or $(SCOPE),tests/*.test.ts)'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; node --disable-warning=ExperimentalWarning --test $(or $(SCOPE),tests/*.test.ts)'
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
