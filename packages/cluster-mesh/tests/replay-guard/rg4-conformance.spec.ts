@@ -33,7 +33,7 @@ const makeProcessLocalGuard = (): ReplayGuard => {
     withTransaction: async (operation) => operation(tx),
     purgeExpired: async () => 0,
     startPeriodicPurge: () => ({ stop: () => undefined }),
-    snapshot: async () => ({ decisions: {}, liveEntries: seen.size, purgeLagSeconds: 0, ready: true, durationBucketsMs: {}, purgeRuns: 0 }),
+    snapshot: async () => ({ decisions: {}, liveEntries: seen.size, purgeLagSeconds: 0, ready: true, durationBucketsMs: {}, purgeDurationBucketsMs: {}, purgeRuns: 0, purgeFailures: 0 }),
   };
 };
 
@@ -88,18 +88,18 @@ describe('RG4 replay-guard conformance helper', () => {
   });
 
   it('rejects a guard that accepts duplicates', async () => {
-    const broken = {
+    const makeDuplicateAcceptingGuard = (): ReplayGuard => ({
       registerPolicy: () => undefined,
       hasPolicy: () => true,
       applySchema: async () => undefined,
       assertReady: async () => undefined,
       consume: async (proof: VerifiedReplayProof) => ({ outcome: 'accepted' as const, domain: proof.domain }),
-      consumeInTransaction: async (proof: VerifiedReplayProof) => ({ outcome: 'accepted' as const, domain: proof.domain }),
+      consumeInTransaction: async (_tx, proof: VerifiedReplayProof) => ({ outcome: 'accepted' as const, domain: proof.domain }),
       withTransaction: async <T>(operation: (tx: never) => Promise<T>): Promise<T> => operation(undefined as never),
       purgeExpired: async () => 0,
       startPeriodicPurge: () => ({ stop: () => undefined }),
-      snapshot: async () => ({ decisions: {}, liveEntries: 0, purgeLagSeconds: 0, ready: true, durationBucketsMs: {}, purgeRuns: 0 }),
-    } satisfies ReplayGuard;
+      snapshot: async () => ({ decisions: {}, liveEntries: 0, purgeLagSeconds: 0, ready: true, durationBucketsMs: {}, purgeDurationBucketsMs: {}, purgeRuns: 0, purgeFailures: 0 }),
+    });
     const signedProof = (over: Partial<VerifiedReplayProof> = {}): VerifiedReplayProof => ({
       tenantId: 'tenant-1',
       meshId: 'mesh-1',
@@ -110,7 +110,13 @@ describe('RG4 replay-guard conformance helper', () => {
       ...over,
     });
     await expect(
-      runReplayGuardConformance({ guard: broken, replicaGuard: broken, reconstructedGuard: broken, signedProof }),
+      runReplayGuardConformance({
+        guard: makeDuplicateAcceptingGuard(),
+        replicaGuard: makeDuplicateAcceptingGuard(),
+        reconstructedGuard: makeDuplicateAcceptingGuard(),
+        signedProof,
+        closePrimaryPool: async () => undefined,
+      }),
     ).rejects.toThrow('duplicate consumption');
   });
 });
