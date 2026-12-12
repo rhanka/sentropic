@@ -558,6 +558,32 @@ export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
       }
       return { versionId, sha256: expected, byteLength: object.bytes.byteLength };
     },
+    async copyPinned(input: { sourceKey: string; sourceVersionId: string; destKey: string }): Promise<{ versionId: string }> {
+      const copySource = `/${config.bucket}/${input.sourceKey.split('/').map((segment) => encodeURIComponent(segment)).join('/')}?versionId=${encodeURIComponent(input.sourceVersionId)}`;
+      const { res } = await signedFetch(config, 'PUT', input.destKey, undefined, null, null, undefined,
+        { 'x-amz-copy-source': copySource });
+      if (!res.ok) await s3Error('COPY', input.destKey, res);
+      let versionId = res.headers.get('x-amz-version-id');
+      if (!versionId || versionId === 'null') {
+        const head = await signedFetch(config, 'HEAD', input.destKey, undefined, null, null);
+        versionId = head.res.headers.get('x-amz-version-id');
+      }
+      if (!versionId || versionId === 'null') {
+        throw new Error(`S3 COPY ${input.destKey}: bucket versioning is required for staged publications.`);
+      }
+      return { versionId };
+    },
+    async openPinned(key: string, versionId: string) {
+      const { res } = await signedFetch(config, 'GET', key, [['versionId', versionId]], null, null);
+      if (res.status === 404) return null;
+      if (!res.ok) await s3Error('GET', key, res);
+      const total = await verifiedLength(res, key, undefined);
+      return {
+        contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+        size: total,
+        stream: splitBody(res.body),
+      };
+    },
     async delete(key: string): Promise<void> {
       const { res } = await signedFetch(config, 'DELETE', key, undefined, null, null);
       if (res.status === 404) return;
@@ -782,7 +808,7 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
 
   return {
     getPage,
-    async publishPage(page: PageMetadata, files: readonly import('../ports.ts').ReleaseFile[]): Promise<void> {
+    async publishPage(page: PageMetadata, files: readonly import('../ports.ts').StagedReleaseFile[]): Promise<void> {
       assertSafeId('page id', page.id);
       assertSafeId('release id', page.releaseId);
       const ownerKey = userKeyFor(page.ownerIss, page.ownerSub);
@@ -804,22 +830,47 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
             throw codedError('page_limit', `This account can publish up to ${maxPages} pages.`);
           }
         }
-        const pinned = store.putPinned?.bind(store);
-        const settled = await Promise.allSettled(files.map((file, i) => pinned
-          ? pinned(keys[i], { contentType: file.mime || 'application/octet-stream', bytes: file.bytes })
-          : store.put(keys[i], { contentType: file.mime || 'application/octet-stream', bytes: file.bytes })
-            .then(() => null)));
-        const failed = settled.find((result) => result.status === 'rejected');
-        if (failed) {
-          const uploaded = keys.filter((_, i) => settled[i].status === 'fulfilled');
-          await Promise.allSettled(uploaded.map((key) => store.delete(key)));
-          throw (failed as PromiseRejectedResult).reason;
+        // M4 wiring — finalize each staged version: copy the exact staged
+        // version to its release key, then verify the destination version by
+        // one streaming digest pass against the staged reference. One file at
+        // a time; a failure removes every destination copy made so far and
+        // meta.json is written only after all copies verify.
+        const copyPinned = store.copyPinned?.bind(store);
+        const openPinned = store.openPinned?.bind(store);
+        if (copyPinned === undefined || openPinned === undefined) {
+          throw new Error('Page store cannot finalize staged publications.');
         }
-        // Each file carries its immutable identity, so readers pin the exact published bytes.
+        for (const file of files) {
+          if (!/^sha256:[0-9a-f]{64}$/.test(file.staged.sha256) || file.staged.byteLength !== file.size ||
+            !file.staged.versionId || !file.staged.key) {
+            throw new Error(`Staged file ${file.path} carries an unverifiable reference.`);
+          }
+        }
         const pins = new Map<string, { sha256: string; versionId: string }>();
-        settled.forEach((result, i) => {
-          if (result.status === 'fulfilled' && result.value) pins.set(files[i].path, result.value);
-        });
+        const copied: string[] = [];
+        try {
+          for (const [index, file] of files.entries()) {
+            const { versionId } = await copyPinned({
+              sourceKey: file.staged.key, sourceVersionId: file.staged.versionId, destKey: keys[index],
+            });
+            copied.push(keys[index]);
+            const dest = await openPinned(keys[index], versionId);
+            if (dest === null) throw new Error(`Finalized file ${file.path} version ${versionId} is missing.`);
+            const hash = createHash('sha256');
+            let length = 0;
+            for await (const chunk of dest.stream) {
+              hash.update(chunk);
+              length += chunk.byteLength;
+            }
+            if (length !== file.staged.byteLength || `sha256:${hash.digest('hex')}` !== file.staged.sha256) {
+              throw new Error(`Finalized file ${file.path} does not match its staged digest.`);
+            }
+            pins.set(file.path, { sha256: file.staged.sha256, versionId });
+          }
+        } catch (failure) {
+          await Promise.allSettled(copied.map((key) => store.delete(key)));
+          throw failure;
+        }
         await jsonPut(pageMetaKey(prefix, page.id), pins.size === 0 ? page : {
           ...page,
           files: page.files.map((asset) => {
