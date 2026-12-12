@@ -128,6 +128,18 @@ export const createFakeS3Fetch = (
   // a read with `versionId` answers those exact bytes even after a newer write
   // replaced the key, which is what a pinned release depends on.
 
+  // M4 wiring fake: multipart staging sessions and server-side copies, so
+  // the staged publication path runs end to end over this transport.
+  const multiparts = new Map<string, { key: string; contentType: string; parts: Map<number, Uint8Array> }>();
+  let multipartSeq = 0;
+  const parseCopySource = (value: string): { key: string; versionId: string } | undefined => {
+    const [pathPart, queryPart] = value.replace(/^\//, '').split('?', 2);
+    const segments = pathPart.split('/').map((segment) => decodeURIComponent(segment));
+    const versionId = new URLSearchParams(queryPart ?? '').get('versionId');
+    if (segments[0] !== options.bucket || !versionId) return undefined;
+    return { key: segments.slice(1).join('/'), versionId };
+  };
+
   const fetchFn = (async (input: string | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
     if (`${url.protocol}//${url.host}` !== endpoint) {
@@ -160,6 +172,43 @@ export const createFakeS3Fetch = (
       return new Response('PayloadHashMismatch', { status: 400 });
     }
     const method = (init?.method ?? 'GET').toUpperCase();
+    if (credential !== options.writerKey && (method === 'POST' || url.searchParams.has('partNumber') || url.searchParams.has('uploadId'))) {
+      return new Response('AccessDenied', { status: 403 });
+    }
+    if (method === 'POST' && url.searchParams.has('uploads')) {
+      const uploadId = `multipart-${++multipartSeq}`;
+      multiparts.set(uploadId, { key, contentType: headers.get('content-type') ?? 'application/octet-stream', parts: new Map() });
+      return new Response('<?xml version="1.0" encoding="UTF-8"?>' +
+        '<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' +
+        `<Bucket>${escapeXml(options.bucket)}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${uploadId}</UploadId>` +
+        '</InitiateMultipartUploadResult>', { headers: { 'content-type': 'application/xml' } });
+    }
+    const uploadIdParam = url.searchParams.get('uploadId');
+    if (method === 'PUT' && uploadIdParam && url.searchParams.has('partNumber')) {
+      const session = multiparts.get(uploadIdParam);
+      if (!session) return new Response('<Error><Code>NoSuchUpload</Code></Error>', { status: 404, headers: { 'content-type': 'application/xml' } });
+      const partNumber = Number(url.searchParams.get('partNumber'));
+      session.parts.set(partNumber, new Uint8Array(body));
+      return new Response(null, { status: 200, headers: { etag: `"part-${partNumber}"` } });
+    }
+    if (method === 'POST' && uploadIdParam) {
+      const session = multiparts.get(uploadIdParam);
+      if (!session) return new Response('<Error><Code>NoSuchUpload</Code></Error>', { status: 404, headers: { 'content-type': 'application/xml' } });
+      const text = new TextDecoder().decode(body);
+      const numbers = [...text.matchAll(/<PartNumber>(\d+)<\/PartNumber>/g)].map((match) => Number(match[1]));
+      const assembled = Buffer.concat(numbers.map((n) => Buffer.from(session.parts.get(n) ?? new Uint8Array(0))));
+      multiparts.delete(uploadIdParam);
+      fake.seed(session.key, { contentType: session.contentType, bytes: new Uint8Array(assembled) });
+      return new Response('<?xml version="1.0" encoding="UTF-8"?>' +
+        '<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' +
+        `<Bucket>${escapeXml(options.bucket)}</Bucket><Key>${escapeXml(session.key)}</Key><ETag>"complete"</ETag>` +
+        '</CompleteMultipartUploadResult>', { headers: { 'content-type': 'application/xml',
+          'x-amz-version-id': fake.lastVersionOf(session.key) ?? '' } });
+    }
+    if (method === 'DELETE' && uploadIdParam) {
+      multiparts.delete(uploadIdParam);
+      return new Response(null, { status: 204 });
+    }
     const isList = method === 'GET' && url.searchParams.get('list-type') === '2';
     const op: FakeS3Op = isList ? 'LIST' : (method as FakeS3Op);
     const recordKey = isList ? (url.searchParams.get('prefix') ?? '') : key;
@@ -179,6 +228,19 @@ export const createFakeS3Fetch = (
       if (method === 'DELETE') {
         await fake.delete(key);
         return new Response(null, { status: 204 });
+      }
+      const copySource = headers.get('x-amz-copy-source');
+      if (copySource) {
+        const parsed = parseCopySource(copySource);
+        const found = parsed ? fake.versions.get(parsed.key)?.get(parsed.versionId) : undefined;
+        if (!parsed || !found) {
+          return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404, headers: { 'content-type': 'application/xml' } });
+        }
+        fake.seed(key, { contentType: found.contentType, bytes: found.bytes });
+        return new Response('<?xml version="1.0" encoding="UTF-8"?>' +
+          '<CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"copy"</ETag>' +
+          '<LastModified>2026-01-01T00:00:00.000Z</LastModified></CopyObjectResult>',
+        { headers: { 'content-type': 'application/xml', 'x-amz-version-id': fake.lastVersionOf(key) ?? '' } });
       }
       if (headers.get('if-none-match') === '*' && fake.objects.has(key)) {
         return new Response('<Error><Code>PreconditionFailed</Code></Error>', {
