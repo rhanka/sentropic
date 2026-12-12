@@ -1,0 +1,144 @@
+// CM-VAULT V1a container format (design r3 sections 3.1 and 5.2; erratum r4
+// section 3): one closed, deterministic JSON document holding public vault
+// identity, the KEK verifier and the sealed version records. The complete
+// encrypted state ceiling is measured on these exact bytes, so the key order is
+// fixed here. No secret value enters this module.
+import { isVaultPlainRecord, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES } from './core.js';
+
+export const VAULT_CONTAINER_FORMAT = 'cm-vault-container/v1';
+export const VAULT_CONTAINER_SCHEMA = 1;
+/** KEK derivation salt: public, authenticated by the verifier it feeds. */
+export const VAULT_KEK_SALT_BYTES = 16;
+/** AES-256-GCM nonce and tag widths of every sealed blob in the container. */
+export const VAULT_GCM_NONCE_BYTES = 12;
+export const VAULT_GCM_TAG_BYTES = 16;
+/** Smallest sealed blob: a nonce and an empty authenticated body's tag. */
+export const VAULT_SEALED_MIN_BYTES = VAULT_GCM_NONCE_BYTES + VAULT_GCM_TAG_BYTES;
+/** Largest sealed blob outside the version ciphertext: a wrapped 32-byte key. */
+export const VAULT_SEALED_MAX_BYTES = VAULT_GCM_NONCE_BYTES + 32 + VAULT_GCM_TAG_BYTES;
+
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** Vault, wallet and secret identifiers are opaque ASCII tokens: no value
+ * material, no whitespace, bounded length. */
+export const isVaultIdentifier = (value: unknown): value is string =>
+  typeof value === 'string' && IDENTIFIER.test(value);
+
+export const isVaultHostGeneration = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+export const isVaultVersionNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+export const encodeVaultBase64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url');
+
+/** Decode one canonical (unpadded, round-tripping) base64url blob inside a
+ * byte range. A lenient decode would accept aliases of the same bytes, so the
+ * round trip is part of the check. */
+export const decodeVaultBase64 = (value: unknown, minBytes: number, maxBytes: number): Uint8Array | undefined => {
+  if (typeof value !== 'string' || value.length === 0) return undefined;
+  const bytes = Buffer.from(value, 'base64url');
+  if (bytes.toString('base64url') !== value) return undefined;
+  if (bytes.byteLength < minBytes || bytes.byteLength > maxBytes) return undefined;
+  return new Uint8Array(bytes);
+};
+
+/** One wallet: its identifier and its key-encryption key, wrapped under the
+ * instance KEK. The WEK itself never appears in the container. */
+export interface VaultContainerWallet {
+  readonly walletId: string;
+  readonly wrappedWek: string;
+}
+
+/** One immutable secret version slot: identifier, size bucket and the value
+ * sealed under the version DEK, which is wrapped under the wallet WEK. */
+export interface VaultContainerVersion {
+  readonly walletId: string;
+  readonly secretId: string;
+  readonly version: number;
+  readonly bucketBytes: number;
+  readonly wrappedDek: string;
+  readonly ciphertext: string;
+}
+
+export interface VaultContainerDocument {
+  readonly vaultId: string;
+  readonly hostGeneration: number;
+  readonly salt: string;
+  readonly kekCheck: string;
+  readonly wallets: readonly VaultContainerWallet[];
+  readonly versions: readonly VaultContainerVersion[];
+}
+
+const DOCUMENT_KEYS = new Set([
+  'format', 'schema', 'vaultId', 'hostGeneration', 'salt', 'kekCheck', 'wallets', 'versions',
+]);
+const WALLET_KEYS = new Set(['walletId', 'wrappedWek']);
+const VERSION_KEYS = new Set(['walletId', 'secretId', 'version', 'bucketBytes', 'wrappedDek', 'ciphertext']);
+
+const hasExactlyKeys = (value: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
+  Object.keys(value).length === keys.size && Object.keys(value).every((key) => keys.has(key));
+
+/** Serialize the container with a fixed key order. Every field is validated
+ * before it reaches this function, so the output is deterministic and its
+ * byte length is the complete encrypted state measured by the caller. */
+export function serializeVaultContainer(document: VaultContainerDocument): string {
+  const wallets = document.wallets
+    .map((wallet) => `{"walletId":${JSON.stringify(wallet.walletId)},"wrappedWek":${JSON.stringify(wallet.wrappedWek)}}`)
+    .join(',');
+  const versions = document.versions
+    .map((version) => `{"walletId":${JSON.stringify(version.walletId)},"secretId":${JSON.stringify(version.secretId)},`
+      + `"version":${version.version},"bucketBytes":${version.bucketBytes},`
+      + `"wrappedDek":${JSON.stringify(version.wrappedDek)},"ciphertext":${JSON.stringify(version.ciphertext)}}`)
+    .join(',');
+  return `{"format":${JSON.stringify(VAULT_CONTAINER_FORMAT)},"schema":${VAULT_CONTAINER_SCHEMA},`
+    + `"vaultId":${JSON.stringify(document.vaultId)},"hostGeneration":${document.hostGeneration},`
+    + `"salt":${JSON.stringify(document.salt)},"kekCheck":${JSON.stringify(document.kekCheck)},`
+    + `"wallets":[${wallets}],"versions":[${versions}]}`;
+}
+
+/** Parse and validate one container. Anything outside the closed format —
+ * unknown keys, a foreign schema, a non-canonical blob, an over-ceiling count,
+ * a version pointing at an unknown wallet or a duplicate slot — refuses as
+ * malformed instead of being repaired or partially trusted. */
+export function parseVaultContainer(text: string): VaultContainerDocument | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isVaultPlainRecord(parsed) || !hasExactlyKeys(parsed, DOCUMENT_KEYS)) return undefined;
+  if (parsed.format !== VAULT_CONTAINER_FORMAT || parsed.schema !== VAULT_CONTAINER_SCHEMA) return undefined;
+  if (!isVaultIdentifier(parsed.vaultId) || !isVaultHostGeneration(parsed.hostGeneration)) return undefined;
+  if (decodeVaultBase64(parsed.salt, VAULT_KEK_SALT_BYTES, VAULT_KEK_SALT_BYTES) === undefined) return undefined;
+  if (decodeVaultBase64(parsed.kekCheck, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES) === undefined) return undefined;
+
+  if (!Array.isArray(parsed.wallets) || parsed.wallets.length > VAULT_MAX_WALLETS) return undefined;
+  const walletIds = new Set<string>();
+  for (const wallet of parsed.wallets) {
+    if (!isVaultPlainRecord(wallet) || !hasExactlyKeys(wallet, WALLET_KEYS)) return undefined;
+    if (!isVaultIdentifier(wallet.walletId) || walletIds.has(wallet.walletId)) return undefined;
+    if (decodeVaultBase64(wallet.wrappedWek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES) === undefined) return undefined;
+    walletIds.add(wallet.walletId);
+  }
+
+  if (!Array.isArray(parsed.versions) || parsed.versions.length > VAULT_MAX_RETAINED_VERSIONS) return undefined;
+  const slots = new Set<string>();
+  for (const version of parsed.versions) {
+    if (!isVaultPlainRecord(version) || !hasExactlyKeys(version, VERSION_KEYS)) return undefined;
+    if (!isVaultIdentifier(version.walletId) || !walletIds.has(version.walletId)) return undefined;
+    if (!isVaultIdentifier(version.secretId) || !isVaultVersionNumber(version.version)) return undefined;
+    if (typeof version.bucketBytes !== 'number' ||
+      !(VAULT_PADDING_BUCKETS_BYTES as readonly number[]).includes(version.bucketBytes)) return undefined;
+    // A sealed frame is exactly one bucket plus its nonce and tag: the bucket
+    // size cannot be inflated over the real sealed length.
+    if (decodeVaultBase64(version.ciphertext, version.bucketBytes + VAULT_SEALED_MIN_BYTES,
+      version.bucketBytes + VAULT_SEALED_MIN_BYTES) === undefined) return undefined;
+    if (decodeVaultBase64(version.wrappedDek, VAULT_SEALED_MIN_BYTES, VAULT_SEALED_MAX_BYTES) === undefined) return undefined;
+    const slot = `${version.walletId}\u0000${version.secretId}\u0000${version.version}`;
+    if (slots.has(slot)) return undefined;
+    slots.add(slot);
+  }
+  return parsed as unknown as VaultContainerDocument;
+}

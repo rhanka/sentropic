@@ -14,6 +14,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
+/** The same plain-record guard for the V1a container format, so a smuggled
+ * prototype can never bypass a closed key set on either side. */
+export const isVaultPlainRecord = isRecord;
+
 /** Initial lock state of the single instance unlock domain. */
 export interface VaultStartupState {
   readonly locked: boolean;
