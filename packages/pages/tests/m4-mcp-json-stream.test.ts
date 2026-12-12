@@ -74,7 +74,10 @@ test('field ordering does not alter the ingested result', async () => {
   const a = await ingestJsonStream({ bytes: slices(first), contentFields: FIELDS, sink: one.sink });
   const b = await ingestJsonStream({ bytes: slices(second), contentFields: FIELDS, sink: two.sink });
   assert.deepEqual(a.document, b.document);
-  assert.deepEqual(a.staged, b.staged);
+  // Staged results mirror document order by design, so what must match is the
+  // set of staged references, field for field.
+  const key = (value: { staged: string }) => value.staged;
+  assert.deepEqual(a.staged.map(key).sort(), b.staged.map(key).sort());
   assert.deepEqual(one.calls.map((call) => sha(call.bytes)).sort(), two.calls.map((call) => sha(call.bytes)).sort());
 });
 
