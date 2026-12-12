@@ -101,10 +101,14 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
   });
   const checkpoint = (): void => {
     if (journalMode !== 'wal') return;
-    const { busy } = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number };
-    if (busy !== 0) throw new Error('the WAL checkpoint was busy');
+    // Complete backfill is required, not merely busy === 0: frames the
+    // checkpoint did not copy into the main file would leave the marker
+    // (or its restore) invisible to the held-descriptor read (N10-3).
+    const row = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number; log: number; checkpointed: number };
+    if (row.busy !== 0 || (row.log !== -1 && row.checkpointed < row.log)) {
+      throw new Error('the WAL checkpoint was busy');
+    }
   };
-  // (Checkpoint completeness is tightened under N10-3 below.)
   try {
     checkpoint();
     if (heldApplicationId() !== token) throw new Error('the held database header did not contain the marker');
