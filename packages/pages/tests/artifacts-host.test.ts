@@ -127,18 +127,18 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
   assert.equal(output.stableUrl, `https://${artifactId}.preprod.pages.sent-tech.ca/`);
   assert.equal(output.versionUrl, `https://${output.releaseId}.preprod.pages.sent-tech.ca/`);
   assert.equal(writes.length, 3);
-  assert.match(writes[0], /^\/pages\/artifacts\/pages-preprod\/blobs\/sha256\/[a-f0-9]{64}$/);
-  // N4: pinned publication records its cutover marker before the first sidecar,
-  // so a release published later is never mistaken for a historical one.
-  assert.equal(writes[1], '/pages/artifacts/pages-preprod/pin-cutover.json');
-  assert.match(JSON.parse(objects.get(writes[1])!.toString()).cutoverAt, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/);
+  // N4: pinned publication establishes its authoritative cutover before the
+  // first pinned blob, so no pinned release can predate the boundary.
+  assert.equal(writes[0], '/pages/artifacts/pages-preprod/pin-cutover.json');
+  assert.match(JSON.parse(objects.get(writes[0])!.toString()).cutoverAt, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/);
+  assert.match(writes[1], /^\/pages\/artifacts\/pages-preprod\/blobs\/sha256\/[a-f0-9]{64}$/);
   assert.equal(writes[2], `/pages/artifacts/pages-preprod/releases/${output.releaseId}/versions.json`);
   assert.deepEqual(JSON.parse(objects.get(writes[2])!.toString()), { releaseId: output.releaseId, refs: {
-    'index.html': { versionId: 'v1', sha256: `sha256:${writes[0].split('/').at(-1)}`,
-      byteLength: objects.get(writes[0])!.length },
+    'index.html': { versionId: 'v1', sha256: `sha256:${writes[1].split('/').at(-1)}`,
+      byteLength: objects.get(writes[1])!.length },
   } });
-  const key = writes[0].slice('/pages/'.length);
-  assert.deepEqual(Buffer.from((await host.rawBlobs.getBlob(key))!), objects.get(writes[0]));
+  const key = writes[1].slice('/pages/'.length);
+  assert.deepEqual(Buffer.from((await host.rawBlobs.getBlob(key))!), objects.get(writes[1]));
   assert.match(reads.at(-1)!, /Credential=reader\//);
   assert.equal(await host.rawBlobs.getBlob(key.replace('pages-preprod', 'pages-prod')), undefined);
   const receipts = async () => (await db.query('SELECT * FROM artifacts.operation_receipts ORDER BY internal_key')).rows;
