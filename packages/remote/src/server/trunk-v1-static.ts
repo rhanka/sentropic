@@ -1,0 +1,1084 @@
+import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
+import type { BrokerAudit } from '../audit/broker.ts';
+import type { BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
+import { systemClock } from '../broker/protocol.ts';
+import type { CatalogueAttachment } from '../catalogue/read-model.ts';
+import { remoteMounts } from '../ports/remote.ts';
+import type { TrunkUpgradePort } from '../ports/remote.ts';
+import {
+  computeKeyFingerprint,
+  InMemoryControlStateStore,
+} from './control-state-store.ts';
+import type { ControlStateStore } from './control-state-store.ts';
+import { FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES, canonicalBytes, encodeRecord } from './jcs-wire.ts';
+
+/**
+ * Monday Option B static-key `/trunk/v1` admission aligned with `SPEC §7.2`
+ * and `h2a` `trunk-client.ts`:
+ * - Ed25519 signature verified first over canonical JCS `TrunkAuthPayload`.
+ * - Single-use 256-bit nonce with mandatory 60 s pre-auth timeout (Clause 23).
+ * - Full `ready` / `state.begin` / `state.end` (SHA-256) / `state.active` sync.
+ * - Channel-0 `ping`/`pong` heartbeats (15 s / 45 s) and `x-*` liveness.
+ * - S2 active timebox expiry (`enrol.lifecycle { kind: 'hard-expired' }`).
+ * - S3 ordered `kill` -> `bye` (1.5 s cap) and durable reconnect rejection.
+ * - S6 duplicate workstation key quarantine with 2 s `ping { probeId }` check.
+ */
+/** r4 §4.3.9 authority window handed to the trunk after each confirmed heartbeat. */
+export interface TrunkAuthority {
+  readonly brokerGeneration: number;
+  readonly bootId: string;
+  readonly stateGeneration: number;
+  readonly trunkId: string;
+  /** Absolute epoch-ms end of the request-anchored generation-authority window. */
+  readonly authorityExpiresAtMs: number;
+}
+
+export interface StaticPinnedNodeConfig {
+  readonly meshId: 'remote-preprod' | 'remote-prod';
+  readonly endpoint: string;
+  readonly tenantId: 'sentropic';
+  readonly userId: string;
+  readonly nodeId: string;
+  readonly enrolmentRef: string;
+  readonly publicKey: KeyObject;
+  /** Mandatory 14-day ceiling: past it every handshake, active trunk, and op fails closed. */
+  readonly v1ExpiresAtMs: number;
+  readonly clock?: BrokerClock;
+  readonly audit: BrokerAudit;
+  readonly controlState?: ControlStateStore;
+  /** §4.3.9 pre-`ready` gate, last check: the broker generation is confirmed. */
+  readonly generationConfirmed?: () => boolean;
+  /** r4 §4.3.9: `false` until the predecessor barrier completed — no `ready` before it. */
+  readonly barrierComplete?: () => boolean;
+  /** r4 §4.3.9: the current authority window, extended into `ready` and `authority.renew`. */
+  readonly authority?: () => TrunkAuthority | undefined;
+  /** r4 M4: synchronous local fence hook (advance fence, invalidate grants/ceremonies, release leases). */
+  readonly onFenceLocal?: (reason: string) => void;
+  /** §4.3.9: called once when the broker generation can no longer be confirmed. */
+  readonly onGenerationLost?: (reason: 'superseded' | 'unconfirmed') => void;
+}
+
+export interface TrunkServer {
+  onAdmitted(
+    attachment: CatalogueAttachment, socket: BrokerSocket<TrunkFrame>, mayOperate: () => boolean,
+  ): TrunkConnection | undefined;
+}
+
+export interface TrunkConnection {
+  receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
+  disconnect(): void;
+}
+
+export interface StaticTrunkConnection {
+  readonly attachment: CatalogueAttachment;
+  readonly socket: BrokerSocket<TrunkFrame>;
+  /** r4 §4.3.9: the fresh per-trunk identity carried by `ready` and `authority.renew`. */
+  readonly trunkId: string;
+}
+
+/** The transport handed over by the HTTP upgrade router; the adapter owns it. */
+export interface UpgradeSocket {
+  write(bytes: Uint8Array): boolean;
+  flush(): Promise<void>;
+  close(code?: number): void;
+  onMessage(listener: (chunk: Uint8Array) => void): void;
+  onClose(listener: () => void): void;
+}
+
+export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
+  readonly keyFingerprint: string;
+  dial(request: Request, transport: UpgradeSocket): StaticTrunkConnection | undefined;
+  /**
+   * §4.3.3 r4: `kill { killId }` → matching explicit `bye { reason: 'killed', killId }`
+   * on the same authenticated link (1.5 s cap). EOF, close, timeout and unmatched
+   * acknowledgements return false; with several targeted links ALL must ack.
+   */
+  killAll(options?: { readonly reason?: string; readonly revokeKey?: boolean }): Promise<{ ackedByWorkstation: boolean }>;
+  /**
+   * MAJOR-3 (§4.3.3): the per-link acknowledgement state of the in-flight
+   * kill. The HTTP kill route reads this at its 1.9 s deadline so the answer
+   * reports `workstationAcked` from what actually settled inside the window,
+   * instead of substituting `false` whenever slow persistence outlives a
+   * fast workstation `bye`.
+   */
+  killAckSnapshot(): { ackedByWorkstation: boolean };
+  /** §4.3.9: closes every `/trunk/v1` link, e.g. on an unconfirmed generation. */
+  closeTrunk(reason: string): void;
+  /**
+   * r4 §4.3.9: sends `authority.renew` on every live link after a successful
+   * generation confirmation. Only a strictly newer valid deadline on the same
+   * generation/boot/state identity is sent; never beyond the v1 expiry.
+   * Returns the number of links renewed.
+   */
+  renewAuthority(authority: TrunkAuthority): number;
+  activeLinkCount(): number;
+  close(): void;
+}
+
+const PRE_AUTH_LIMIT = 64;
+const NONCE_TTL_MS = 60_000;
+const APPLIED_DEADLINE_MS = 15_000;
+const PING_INTERVAL_MS = 15_000;
+const PONG_TIMEOUT_MS = 45_000;
+const CUSTODY_PROBE_MS = 2_000;
+const KILL_BYE_WAIT_MS = 1_500;
+const REFUSAL_SAMPLE_LIMIT = 5;
+const REFUSAL_WINDOW_MS = 10 * 60_000;
+const WS_POLICY_VIOLATION = 1008;
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function formatWet2Fingerprint(rawPublicKey: Uint8Array): string {
+  const first10 = createHash('sha256').update(rawPublicKey).digest().subarray(0, 10);
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of first10) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}`;
+}
+
+function parseRawEd25519PublicKey(b64: unknown): { readonly raw: Buffer; readonly key: KeyObject } | undefined {
+  if (typeof b64 !== 'string' || b64.length === 0) return undefined;
+  const raw = Buffer.from(b64, 'base64');
+  if (raw.byteLength !== 32 || raw.toString('base64') !== b64) return undefined;
+  try {
+    const key = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, raw]),
+      format: 'der',
+      type: 'spki',
+    });
+    return { raw, key };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Admission is link-wide, so one predicate fences every acquire and input on the link. */
+export function mayOperateBefore(
+  clock: BrokerClock,
+  v1ExpiresAtMs: number,
+  controlState?: ControlStateStore,
+  keyFingerprint?: string,
+): () => boolean {
+  return () => {
+    if (clock.now() >= v1ExpiresAtMs) return false;
+    if (controlState) {
+      if (!controlState.isOperational()) return false;
+      if (keyFingerprint && controlState.isKeyRevoked(keyFingerprint)) return false;
+    }
+    return true;
+  };
+}
+
+function isTrunkUpgrade(request: Request): boolean {
+  const headers = request.headers;
+  // A browser never reaches the trunk mount, and a trunk never carries a cookie.
+  if (headers.has('origin') || headers.has('cookie')) return false;
+  const tokens = (headers.get('connection') ?? '').toLowerCase().split(',').map((token) => token.trim());
+  return request.method === 'GET' && tokens.includes('upgrade') &&
+    (headers.get('upgrade') ?? '').toLowerCase() === 'websocket' && Boolean(headers.get('sec-websocket-key'));
+}
+
+function decodeSignature(supplied: unknown): Buffer | undefined {
+  if (typeof supplied !== 'string' || supplied.length !== 88) return undefined;
+  const bytes = Buffer.from(supplied, 'base64');
+  return bytes.length === 64 ? bytes : undefined;
+}
+
+function isPositiveIntArray(value: unknown): value is readonly number[] {
+  return Array.isArray(value) && value.length > 0 &&
+    value.every((entry) => typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 1);
+}
+
+interface IssuedChallenge {
+  readonly nonce: string;
+  readonly issuedAt: number;
+  readonly serverTime: number;
+}
+
+/**
+ * Rebuilds the canonical `TrunkAuthPayload` matching `h2a` `trunk-client.ts:872-882`.
+ * Every server-issued field comes from the server's challenge, never the client echo.
+ */
+function buildSignedAuthPayload(
+  config: StaticPinnedNodeConfig,
+  issued: IssuedChallenge,
+  record: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  // Exact pinned nodeId and enrolmentRef are required in auth (never leaked in hello).
+  if (record.nodeId !== config.nodeId || record.enrolmentRef !== config.enrolmentRef) return undefined;
+  // Reject any tampered echoed challenge field if present.
+  const expectedEchoes: Readonly<Record<string, unknown>> = {
+    nonce: issued.nonce,
+    meshId: config.meshId,
+    endpoint: config.endpoint,
+    tenantId: config.tenantId,
+    serverTime: issued.serverTime,
+  };
+  for (const [field, expected] of Object.entries(expectedEchoes)) {
+    if (record[field] !== undefined && record[field] !== expected) return undefined;
+  }
+  // r4 §4.3.9: a legacy workstation that does not negotiate the r4 protocol
+  // revision (2) lacks mandatory authority support (`authority.renew`) and is
+  // refused; version 1 alone is not accepted any more.
+  if (!isPositiveIntArray(record.protocolVersions) || !record.protocolVersions.includes(2)) {
+    return undefined;
+  }
+  if (typeof record.clientTime !== 'number' || !Number.isFinite(record.clientTime)) {
+    return undefined;
+  }
+  const payload: Record<string, unknown> = {
+    nonce: issued.nonce,
+    meshId: config.meshId,
+    endpoint: config.endpoint,
+    tenantId: config.tenantId,
+    serverTime: issued.serverTime,
+    nodeId: config.nodeId,
+    enrolmentRef: config.enrolmentRef,
+    protocolVersions: [...record.protocolVersions],
+    clientTime: record.clientTime,
+  };
+  if (record.clientMeta !== undefined) {
+    if (record.clientMeta === null || typeof record.clientMeta !== 'object' || Array.isArray(record.clientMeta)) {
+      return undefined;
+    }
+    payload.clientMeta = record.clientMeta;
+  }
+  return payload;
+}
+
+interface Link {
+  readonly transport: UpgradeSocket;
+  readonly channel: BrokerSocket<TrunkFrame>;
+  /** Per-direction link sequences (Spec §7.1): inbound from node, outbound from app. */
+  readonly inbound: LinkSequence;
+  readonly outbound: LinkSequence;
+  readonly wireGenToNum: Map<string, number>;
+  readonly numToWireGen: Map<number, string>;
+  nextGenNum: number;
+  usesStringGeneration: boolean;
+  challenge?: IssuedChallenge;
+  expectedImageSha256?: string;
+  bindNonce?: string;
+  cancelPreAuth?: () => void;
+  cancelPing?: () => void;
+  cancelPong?: () => void;
+  cancelProbe?: () => void;
+  pendingProbeId?: string;
+  awaitingKillBye?: () => void;
+  /** The `killId` of the in-flight kill this link must acknowledge. */
+  pendingKillId?: string;
+  /** Set only by a matching `bye { reason: 'killed', killId }` during killAll. */
+  killAcked?: boolean;
+  /** r4 §4.3.9: fresh per-trunk identity, carried by `ready` and `authority.renew`. */
+  trunkId?: string;
+  /** r4 §4.3.9: the last authority deadline renewed on this link. */
+  authorityExpiresAtMs?: number;
+  /** r4 M4: no authority renewal while the link is being probed after a duplicate. */
+  authoritySuppressed?: boolean;
+  lastPongAt: number;
+  connection?: TrunkConnection;
+  live: boolean;
+  probing: boolean;
+  suppressChannelClose: boolean;
+  closed: boolean;
+}
+
+export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): StaticTrunkAdapter {
+  const clock = config.clock ?? systemClock;
+  const { audit } = config;
+  const keyFingerprint = computeKeyFingerprint(config.publicKey);
+  const controlState = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
+  const mayOperate = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
+  const attachment: CatalogueAttachment = Object.freeze({
+    meshId: config.meshId, tenantId: config.tenantId, userId: config.userId,
+    enrolmentRef: config.enrolmentRef, nodeId: config.nodeId,
+  });
+  const preAuth = new Set<Link>();
+  const live = new Set<Link>();
+  const probing = new Set<Link>();
+  /** MAJOR-3: links targeted by the in-flight `killAll`, visible to the deadline answer. */
+  let activeKillLinks: Link[] | undefined;
+  let server: TrunkServer | undefined;
+  let linkGeneration = 0;
+  let refusalWindow = { openedAt: 0, count: 0 };
+  let cancelTimeboxTimer: (() => void) | undefined;
+
+  function armTimeboxTimer(): void {
+    cancelTimeboxTimer?.();
+    cancelTimeboxTimer = undefined;
+    const remaining = config.v1ExpiresAtMs - clock.now();
+    if (remaining <= 0) {
+      enforceHardExpiry();
+      return;
+    }
+    cancelTimeboxTimer = clock.schedule(remaining, () => {
+      cancelTimeboxTimer = undefined;
+      if (clock.now() >= config.v1ExpiresAtMs) {
+        enforceHardExpiry();
+      } else {
+        armTimeboxTimer();
+      }
+    });
+  }
+
+  function enforceHardExpiry(): void {
+    if (live.size === 0 && preAuth.size === 0) return;
+    audit.record('timebox-expired');
+    const hardExpiresAt = new Date(config.v1ExpiresAtMs).toISOString();
+    for (const link of [...live]) {
+      emit(link, { t: 'enrol.lifecycle', ch: 0, kind: 'hard-expired', hardExpiresAt });
+      shutdown(link, 'draining', WS_POLICY_VIOLATION);
+    }
+    for (const link of [...preAuth]) {
+      emit(link, { t: 'err', ch: 0, code: 'v1-timebox-expired', retryable: false });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+    }
+  }
+
+  armTimeboxTimer();
+
+  /** At most five refusal receipts per ten-minute window, however hard the flood. */
+  function sampleRefusal(): boolean {
+    const now = clock.now();
+    if (now - refusalWindow.openedAt >= REFUSAL_WINDOW_MS) refusalWindow = { openedAt: now, count: 0 };
+    if (refusalWindow.count >= REFUSAL_SAMPLE_LIMIT) return false;
+    refusalWindow.count += 1;
+    return true;
+  }
+
+  function emit(link: Link, record: Record<string, unknown>): boolean {
+    if (link.closed) return false;
+    const wireRecord = translateOutbound(link, record);
+    return link.transport.write(
+      encodeRecord({ ...wireRecord, v: 1, s: link.outbound.reserve() }, TRUNK_RECORD_MAX_BYTES),
+    );
+  }
+
+  function mapInboundGeneration(link: Link, value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return value;
+    if (typeof value !== 'string' || value.length === 0) return undefined;
+    link.usesStringGeneration = true;
+    const existing = link.wireGenToNum.get(value);
+    if (existing !== undefined) return existing;
+    const assigned = link.nextGenNum++;
+    link.wireGenToNum.set(value, assigned);
+    link.numToWireGen.set(assigned, value);
+    return assigned;
+  }
+
+  function translateInbound(link: Link, record: Record<string, unknown>): Record<string, unknown> {
+    const t = record.t;
+    if (t === 'term.opened') {
+      const generation = mapInboundGeneration(link, record.generation);
+      const holderKind = record.holderKind === 'human' ? 'local' : record.holderKind;
+      const gap = typeof record.gap === 'boolean' ? record.gap : Boolean(record.gap);
+      return {
+        ...record,
+        ...(generation !== undefined ? { generation } : {}),
+        holderKind,
+        gap,
+        modePrefix: typeof record.modePrefix === 'string' ? record.modePrefix : '',
+        controllerEpoch: typeof record.controllerEpoch === 'number' ? record.controllerEpoch : 0,
+      };
+    }
+    if (t === 'term.ctl.state') {
+      const generation = mapInboundGeneration(link, record.generation);
+      return generation !== undefined ? { ...record, generation } : record;
+    }
+    if (t === 'term.out') {
+      return {
+        ...record,
+        seg: typeof record.seg === 'number' ? record.seg : 0,
+        segLast: typeof record.segLast === 'boolean' ? record.segLast : true,
+      };
+    }
+    return record;
+  }
+
+  function translateOutbound(link: Link, record: Record<string, unknown>): Record<string, unknown> {
+    if (!link.usesStringGeneration) return record;
+    const t = record.t;
+    if ((t === 'term.ctl' || t === 'term.in' || t === 'term.in.sync' || t === 'term.stop') &&
+        typeof record.generation === 'number') {
+      const wireGen = link.numToWireGen.get(record.generation) ?? String(record.generation);
+      return { ...record, generation: wireGen };
+    }
+    return record;
+  }
+
+  function clearLinkTimers(link: Link): void {
+    link.cancelPreAuth?.();
+    link.cancelPreAuth = undefined;
+    link.cancelPing?.();
+    link.cancelPing = undefined;
+    link.cancelPong?.();
+    link.cancelPong = undefined;
+    link.cancelProbe?.();
+    link.cancelProbe = undefined;
+  }
+
+  function shutdown(link: Link, reason: 'disconnected' | 'protocol-error' | 'draining', closeCode = 1000): void {
+    if (link.closed) return;
+    link.closed = true;
+    preAuth.delete(link);
+    live.delete(link);
+    probing.delete(link);
+    clearLinkTimers(link);
+    const killDone = link.awaitingKillBye;
+    link.awaitingKillBye = undefined;
+    const connection = link.connection;
+    link.connection = undefined;
+    link.channel.close(reason);
+    link.transport.close(closeCode);
+    connection?.disconnect();
+    killDone?.();
+  }
+
+  function refuse(
+    link: Link,
+    event: 'auth-refused' | 'timebox-expired' | 'protocol-error',
+    code: string,
+  ): void {
+    if (event !== 'auth-refused' || sampleRefusal()) audit.record(event);
+    emit(link, { t: 'err', ch: 0, code, retryable: false });
+    shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+  }
+
+  function scheduleHeartbeat(link: Link): void {
+    link.lastPongAt = clock.now();
+    const armPing = () => {
+      link.cancelPing = clock.schedule(PING_INTERVAL_MS, () => {
+        link.cancelPing = undefined;
+        if (link.closed || !link.live) return;
+        emit(link, { t: 'ping', ch: 0, at: clock.now() });
+        armPing();
+      });
+    };
+    const armPong = () => {
+      link.cancelPong?.();
+      const elapsed = Math.max(0, clock.now() - link.lastPongAt);
+      const remaining = Math.max(0, PONG_TIMEOUT_MS - elapsed);
+      link.cancelPong = clock.schedule(remaining, () => {
+        link.cancelPong = undefined;
+        if (link.closed || !link.live) return;
+        shutdown(link, 'disconnected', 1000);
+      });
+    };
+    armPing();
+    armPong();
+  }
+
+  function reschedulePongTimeout(link: Link): void {
+    link.lastPongAt = clock.now();
+    link.cancelPong?.();
+    link.cancelPong = clock.schedule(PONG_TIMEOUT_MS, () => {
+      link.cancelPong = undefined;
+      if (link.closed || !link.live) return;
+      shutdown(link, 'disconnected', 1000);
+    });
+  }
+
+  function rejectIfControlFenced(link: Link): boolean {
+    if (controlState.isKeyRevoked(keyFingerprint)) {
+      emit(link, { t: 'err', ch: 0, code: 'public-key-revoked', retryable: false });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      return true;
+    }
+    const snap = controlState.snapshot();
+    // §4.3.8: three independent latches, restrictive first. The order is the
+    // one the workstation acts on: killed is terminal, quarantined needs a key
+    // rotation, recovery-required only needs an owner ceremony.
+    if (snap.killed) {
+      emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      return true;
+    }
+    if (snap.quarantined) {
+      emit(link, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      return true;
+    }
+    if (snap.recoveryRequired) {
+      emit(link, { t: 'err', ch: 0, code: 'recovery-required', retryable: true });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      return true;
+    }
+    // §7 item 5, last pre-`ready` check: generation confirmed (§4.3.9).
+    if (config.generationConfirmed !== undefined && !config.generationConfirmed()) {
+      emit(link, { t: 'err', ch: 0, code: 'broker-generation-unconfirmed', retryable: true });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      return true;
+    }
+    // r4 §4.3.9: no `ready` before the predecessor barrier completed and the
+    // watermark committed — not even for a clean predecessor.
+    if (config.barrierComplete !== undefined && !config.barrierComplete()) {
+      emit(link, { t: 'err', ch: 0, code: 'broker-fence-pending', retryable: true });
+      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * r4 M4 — fence BEFORE probe. After a second link `L2` authenticates with the
+   * pinned key while `L1` is open, and synchronously before the first `await`:
+   * set the local quarantine latch, advance the authorization fence, invalidate
+   * all grants and pending ceremonies, cancel queued forwards, release all
+   * controller leases and stop native authority renewal to both links. Only
+   * then start durable persistence (independently of the probe) and only then
+   * run the diagnostic 2 s probe. The probe cannot delay fencing or renew
+   * authority, and ZERO mutation forwarding is permitted throughout the probe.
+   */
+  function quarantineDuplicate(newcomer: Link): void {
+    const existingLinks = [...live];
+    // 1. Synchronous local fence, before any await: latch + fence + grants +
+    //    ceremonies + queued forwards + leases + authority renewal stop.
+    void controlState.restrict('quarantined', {
+      reason: 'duplicate-connection',
+      overlapObserved: false,
+    });
+    config.onFenceLocal?.('duplicate-connection');
+    for (const link of [newcomer, ...existingLinks]) {
+      link.authoritySuppressed = true;
+    }
+    // 2. Close L2 without `ready`; begin durable quarantine persistence
+    //    immediately, independently of the probe.
+    emit(newcomer, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
+    shutdown(newcomer, 'protocol-error', WS_POLICY_VIOLATION);
+
+    for (const prior of existingLinks) {
+      live.delete(prior);
+      prior.live = false;
+      prior.probing = true;
+      probing.add(prior);
+      prior.cancelPing?.();
+      prior.cancelPing = undefined;
+      prior.cancelPong?.();
+      prior.cancelPong = undefined;
+      // Detach broker immediately so all leases release and zero terminal traffic passes,
+      // without letting broker.#dropLink close the underlying WS before the 2 s probe runs.
+      prior.suppressChannelClose = true;
+      const conn = prior.connection;
+      prior.connection = undefined;
+      conn?.disconnect();
+
+      // 3. The diagnostic-only probe. It never renews authority.
+      const probeId = randomBytes(16).toString('base64url');
+      prior.pendingProbeId = probeId;
+      emit(prior, { t: 'ping', ch: 0, at: clock.now(), probeId });
+      prior.cancelProbe = clock.schedule(CUSTODY_PROBE_MS, () => {
+        prior.cancelProbe = undefined;
+        prior.pendingProbeId = undefined;
+        if (prior.closed) return;
+        // No pong within 2 s: overlapping connections observed, prior link not
+        // responsive. The key is NOT burned (§4.3.6); recovery still needs 2FA.
+        audit.record('duplicate-key-quarantined', 1, { priorLinkResponsive: false });
+        shutdown(prior, 'protocol-error', WS_POLICY_VIOLATION);
+      });
+    }
+  }
+
+  function handleChannel0(link: Link, record: Record<string, unknown>): boolean {
+    if (record.ch !== 0) return false;
+    const t = record.t;
+    if (typeof t === 'string' && t.startsWith('x-')) {
+      // SPEC §7.2 / h2a idle `x-liveness` extension record on ch:0.
+      return true;
+    }
+    if (t === 'ping') {
+      if (typeof record.at !== 'number' || !Number.isFinite(record.at)) {
+        refuse(link, 'protocol-error', 'invalid-record');
+        return true;
+      }
+      if (!link.probing) {
+        emit(link, {
+          t: 'pong',
+          ch: 0,
+          at: record.at,
+          ...(typeof record.probeId === 'string' ? { probeId: record.probeId } : {}),
+        });
+      }
+      return true;
+    }
+    if (t === 'pong') {
+      if (typeof record.at !== 'number' || !Number.isFinite(record.at)) {
+        refuse(link, 'protocol-error', 'invalid-record');
+        return true;
+      }
+      if (link.probing && link.pendingProbeId !== undefined) {
+        if (record.probeId === link.pendingProbeId) {
+          link.pendingProbeId = undefined;
+          link.cancelProbe?.();
+          link.cancelProbe = undefined;
+          // §4.3.6: a responsive prior link proves OVERLAPPING connections, not
+          // key custody. The burn stays as a conservative availability choice:
+          // priorLinkResponsive === true adds the keyId to
+          // revoked_node_fingerprints, and no operation ever removes it.
+          void controlState.restrict('quarantined', {
+            reason: 'duplicate-overlap',
+            overlapObserved: true,
+            revokeKeyFingerprint: keyFingerprint,
+          });
+          audit.record('duplicate-key-quarantined', 1, { priorLinkResponsive: true });
+          emit(link, { t: 'revoked', ch: 0, reason: 'duplicate-overlap' });
+          shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+        }
+        return true;
+      }
+      if (link.live) reschedulePongTimeout(link);
+      return true;
+    }
+    if (t === 'bye') {
+      // r4 §4.3.3: EOF, close, timeout and unmatched acknowledgements never
+      // count. Only `bye { reason: 'killed', killId }` matching the in-flight
+      // kill on this same authenticated link is a qualifying acknowledgement.
+      if (link.awaitingKillBye && record.reason === 'killed' &&
+          typeof record.killId === 'string' && record.killId === link.pendingKillId) {
+        link.killAcked = true;
+      }
+      shutdown(link, 'disconnected', 1000);
+      return true;
+    }
+    if (t === 'instance.bind') {
+      if (!link.live || link.probing) {
+        refuse(link, 'protocol-error', 'unexpected-record-before-active');
+        return true;
+      }
+      const instanceId = record.instanceId;
+      const instancePublicKey = record.instancePublicKey;
+      const instanceFingerprint = record.instanceFingerprint;
+      const bindNonce = record.bindNonce;
+      const sig = record.sig;
+      if (typeof instanceId !== 'string' || instanceId.length === 0) {
+        refuse(link, 'protocol-error', 'invalid-record');
+        return true;
+      }
+      const expectedNonce = link.bindNonce;
+      const nextBindNonce = randomBytes(16).toString('base64url');
+      link.bindNonce = nextBindNonce;
+      const sigBytes = decodeSignature(sig);
+      const parsedKey = parseRawEd25519PublicKey(instancePublicKey);
+      let valid = false;
+      if (expectedNonce && bindNonce === expectedNonce && sigBytes && parsedKey &&
+          instanceFingerprint === formatWet2Fingerprint(parsedKey.raw)) {
+        const payload = canonicalBytes({
+          meshId: config.meshId,
+          endpoint: config.endpoint,
+          tenantId: config.tenantId,
+          enrolmentRef: config.enrolmentRef,
+          nodeId: config.nodeId,
+          instanceId,
+          instancePublicKey,
+          bindNonce,
+        });
+        try {
+          valid = verify(null, payload, parsedKey.key, sigBytes);
+        } catch {
+          valid = false;
+        }
+      }
+      emit(link, valid
+        ? { t: 'instance.bound', ch: 0, instanceId, status: 'live', bindNonce: nextBindNonce }
+        : { t: 'instance.bound', ch: 0, instanceId, status: 'refused', reason: 'bad-signature', bindNonce: nextBindNonce });
+      return true;
+    }
+    return false;
+  }
+
+  function receiveAuth(link: Link, record: Record<string, unknown>): void {
+    const issued = link.challenge;
+    link.challenge = undefined;
+    if (!issued) return refuse(link, 'protocol-error', 'unexpected-record-before-ready');
+    if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) {
+      return refuse(link, 'auth-refused', 'challenge-expired');
+    }
+    const sigBytes = decodeSignature(record.signature);
+    if (!sigBytes) return refuse(link, 'auth-refused', 'invalid-signature');
+    // r4 §4.3.9: refuse a legacy workstation that does not negotiate protocol
+    // revision 2 (mandatory authority support) with its own refusal code.
+    if (!isPositiveIntArray(record.protocolVersions) || !record.protocolVersions.includes(2)) {
+      return refuse(link, 'auth-refused', 'authority-support-required');
+    }
+    const payload = buildSignedAuthPayload(config, issued, record);
+    if (!payload) return refuse(link, 'auth-refused', 'identity-mismatch');
+
+    // Ed25519 signature MUST verify before any state mutation or fence inspection.
+    let valid = false;
+    try {
+      valid = verify(null, canonicalBytes(payload), config.publicKey, sigBytes);
+    } catch {
+      valid = false;
+    }
+    if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
+
+    if (clock.now() >= config.v1ExpiresAtMs) {
+      return refuse(link, 'timebox-expired', 'v1-timebox-expired');
+    }
+    if (rejectIfControlFenced(link)) return;
+
+    // S6: duplicate authenticated link while a prior link is active -> quarantine both!
+    if (live.size > 0 || probing.size > 0) {
+      quarantineDuplicate(link);
+      return;
+    }
+
+    // Cancel 60 s pre-auth nonce timeout and arm 15 s state.applied deadline.
+    link.cancelPreAuth?.();
+    link.cancelPreAuth = clock.schedule(APPLIED_DEADLINE_MS, () => {
+      link.cancelPreAuth = undefined;
+      if (preAuth.has(link)) refuse(link, 'protocol-error', 'sync-timeout');
+    });
+
+    const gen = ++linkGeneration;
+    const serverTime = new Date(clock.now()).toISOString();
+    const bindNonce = randomBytes(16).toString('base64url');
+    link.bindNonce = bindNonce;
+    // r4 §4.3.9: `ready` carries the generation authority — decimal-string
+    // generations, a fresh per-trunk identity and the absolute epoch-ms deadline.
+    const authority = config.authority?.();
+    if (!authority || clock.now() >= authority.authorityExpiresAtMs || clock.now() >= config.v1ExpiresAtMs) {
+      return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+    }
+    const trunkId = randomBytes(16).toString('base64url');
+    link.trunkId = trunkId;
+    link.authorityExpiresAtMs = authority.authorityExpiresAtMs;
+    emit(link, {
+      t: 'ready',
+      ch: 0,
+      linkGeneration: gen,
+      serverTime,
+      bindNonce,
+      syncGeneration: 1,
+      stateSync: 'full',
+      hardExpiresAt: new Date(config.v1ExpiresAtMs).toISOString(),
+      brokerGeneration: authority.brokerGeneration.toString(10),
+      bootId: authority.bootId,
+      stateGeneration: authority.stateGeneration.toString(10),
+      trunkId,
+      authorityExpiresAtMs: authority.authorityExpiresAtMs,
+    });
+
+    // Reserve exact sequence for state.begin so AuthoritySyncStager hashes identical JCS bytes.
+    const beginSeq = link.outbound.reserve();
+    const stateBeginRecord = {
+      v: 1,
+      t: 'state.begin',
+      ch: 0,
+      s: beginSeq,
+      syncGeneration: 1,
+      stateRevision: 0,
+      revocationCount: 0,
+      grantCount: 0,
+      partCount: 0,
+    };
+    const stateBeginBytes = canonicalBytes(stateBeginRecord);
+    const imageSha256 = createHash('sha256').update(stateBeginBytes).digest('hex');
+    link.expectedImageSha256 = imageSha256;
+    link.transport.write(encodeRecord(stateBeginRecord, TRUNK_RECORD_MAX_BYTES));
+
+    emit(link, {
+      t: 'state.end',
+      ch: 0,
+      syncGeneration: 1,
+      stateRevision: 0,
+      partCount: 0,
+      imageSha256,
+    });
+  }
+
+  function admit(link: Link, record: Record<string, unknown>): void {
+    if (!preAuth.has(link) || link.challenge || !link.expectedImageSha256) {
+      return refuse(link, 'protocol-error', 'sync-state-invalid');
+    }
+    if (record.ch !== 0 ||
+        record.syncGeneration !== 1 ||
+        record.stateRevision !== 0 ||
+        record.imageSha256 !== link.expectedImageSha256) {
+      return refuse(link, 'protocol-error', 'sync-state-invalid');
+    }
+    if (clock.now() >= config.v1ExpiresAtMs) {
+      return refuse(link, 'timebox-expired', 'v1-timebox-expired');
+    }
+    if (rejectIfControlFenced(link)) return;
+    if (live.size > 0 || probing.size > 0) {
+      quarantineDuplicate(link);
+      return;
+    }
+
+    preAuth.delete(link);
+    link.cancelPreAuth?.();
+    link.cancelPreAuth = undefined;
+    live.add(link);
+    link.live = true;
+    emit(link, {
+      t: 'state.active',
+      ch: 0,
+      syncGeneration: 1,
+      stateRevision: 0,
+      imageSha256: link.expectedImageSha256,
+    });
+    const connection = server?.onAdmitted(attachment, link.channel, mayOperate);
+    if (!connection) return shutdown(link, 'draining', 1001);
+    link.connection = connection;
+    scheduleHeartbeat(link);
+  }
+
+  function deliver(link: Link, record: Record<string, unknown>): void {
+    if (handleChannel0(link, record)) return;
+    if (link.probing) return;
+    if (preAuth.has(link)) {
+      if (record.t === 'auth') return receiveAuth(link, record);
+      if (record.t === 'state.applied') return admit(link, record);
+      return refuse(link, 'protocol-error', 'unexpected-record-before-active');
+    }
+    if (!link.live || !link.connection || !Number.isSafeInteger(record.ch)) {
+      return refuse(link, 'protocol-error', 'protocol-error');
+    }
+    // Measure raw encoded JCS bytes on the inbound record before local translation.
+    const wireBytes = canonicalBytes(record).length;
+    const translated = translateInbound(link, record);
+    link.connection.receive(translated as unknown as TrunkRecord, wireBytes);
+  }
+
+  function onChunk(link: Link, decoder: FrameDecoder, chunk: Uint8Array): void {
+    let records: Record<string, unknown>[];
+    try {
+      records = decoder.push(chunk);
+    } catch {
+      return refuse(link, 'protocol-error', 'invalid-frame');
+    }
+    for (const record of records) {
+      if (!link.inbound.accept(record)) return refuse(link, 'protocol-error', 'sequence-error');
+      deliver(link, record);
+      if (link.closed) return;
+    }
+  }
+
+  return {
+    keyFingerprint,
+
+    dial(request, transport) {
+      if (!isTrunkUpgrade(request) || preAuth.size >= PRE_AUTH_LIMIT) {
+        transport.close(WS_POLICY_VIOLATION);
+        return undefined;
+      }
+      const link = {
+        transport,
+        inbound: new LinkSequence(),
+        outbound: new LinkSequence(),
+        wireGenToNum: new Map<string, number>(),
+        numToWireGen: new Map<number, string>(),
+        nextGenNum: 1,
+        usesStringGeneration: false,
+        lastPongAt: clock.now(),
+        live: false,
+        probing: false,
+        suppressChannelClose: false,
+        closed: false,
+        channel: {
+          write: (frame: TrunkFrame) => emit(link, frame as unknown as Record<string, unknown>),
+          flush: () => transport.flush(),
+          close: () => { if (!link.suppressChannelClose) shutdown(link, 'disconnected', 1000); },
+        },
+      } as Link;
+
+      if (clock.now() >= config.v1ExpiresAtMs) {
+        audit.record('timebox-expired');
+        emit(link, { t: 'err', ch: 0, code: 'v1-timebox-expired', retryable: false });
+        transport.close(WS_POLICY_VIOLATION);
+        return undefined;
+      }
+      if (rejectIfControlFenced(link)) return undefined;
+
+      preAuth.add(link);
+      const nonce = randomBytes(32).toString('base64url');
+      const serverTime = clock.now();
+      link.challenge = { nonce, issuedAt: serverTime, serverTime };
+      // Review #3: arm 60 s pre-auth timeout immediately so idle sockets never lock out the workstation.
+      link.cancelPreAuth = clock.schedule(NONCE_TTL_MS, () => {
+        link.cancelPreAuth = undefined;
+        if (preAuth.has(link)) refuse(link, 'auth-refused', 'challenge-expired');
+      });
+
+      const decoder = new FrameDecoder();
+      transport.onMessage((chunk) => { onChunk(link, decoder, chunk); });
+      transport.onClose(() => { shutdown(link, 'disconnected', 1000); });
+      // SPEC §7.2 / h2a types.ts:561-570: no nodeId or enrolmentRef leaked pre-auth; numeric serverTime.
+      // r4: the hello offers protocol revisions 1 and 2; only a v2 workstation
+      // carries the mandatory authority support (§4.3.9).
+      emit(link, {
+        t: 'hello',
+        ch: 0,
+        protocolVersions: [1, 2],
+        nonce,
+        meshId: config.meshId,
+        endpoint: config.endpoint,
+        tenantId: config.tenantId,
+        serverTime,
+      });
+      return {
+        attachment,
+        socket: link.channel,
+        get trunkId() { return link.trunkId ?? ''; },
+      };
+    },
+
+    install(target, path) {
+      if (path !== remoteMounts.trunk) throw new Error('Invalid Remote trunk mount');
+      server = target;
+    },
+
+    async killAll(options = {}) {
+      // §4.3.8: restrictive is unconditional and 0 ms — the local latch is set
+      // before this returns, and persistence is retried in the background.
+      // MAJOR-3: the targeted links stay visible to `killAckSnapshot` until
+      // the combined promise settles, so the deadline answer sees per-link
+      // acks even when persistence is still in flight.
+      const persistPromise = controlState.restrict('killed', {
+        reason: options.reason ?? 'killed',
+        ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
+      });
+      // r4: the broker-level fence invalidates grants, ceremonies, tickets and
+      // queued forwards synchronously, before any await here.
+      config.onFenceLocal?.('killed');
+      audit.record('site-kill-all');
+      for (const link of [...preAuth]) {
+        emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
+        shutdown(link, 'draining', WS_POLICY_VIOLATION);
+      }
+      for (const link of [...probing]) {
+        shutdown(link, 'draining', WS_POLICY_VIOLATION);
+      }
+      // r4 §4.3.3: fresh 128-bit killId; only a matching explicit
+      // `bye { reason: 'killed', killId }` on the same link counts.
+      const killId = randomBytes(16).toString('base64url');
+      const liveLinks = [...live];
+      activeKillLinks = liveLinks;
+      const byeWaits = liveLinks.map((link) => new Promise<void>((resolve) => {
+        live.delete(link);
+        link.live = false;
+        link.killAcked = false;
+        link.authoritySuppressed = true;
+        clearLinkTimers(link);
+        // Immediately detach broker connection so all leases release now,
+        // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
+        link.suppressChannelClose = true;
+        const conn = link.connection;
+        link.connection = undefined;
+        conn?.disconnect();
+
+        let done = false;
+        let cancelWait: (() => void) | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          cancelWait?.();
+          cancelWait = undefined;
+          link.awaitingKillBye = undefined;
+          link.pendingKillId = undefined;
+          if (!link.closed) shutdown(link, 'draining', 1000);
+          resolve();
+        };
+        link.awaitingKillBye = finish;
+        link.pendingKillId = killId;
+        emit(link, {
+          t: 'kill', ch: 0, killId,
+          ...(options.reason ? { reason: options.reason } : {}),
+        });
+        if (link.closed) {
+          finish();
+          return;
+        }
+        cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
+      }));
+      try {
+        await Promise.all([persistPromise, ...byeWaits]);
+      } finally {
+        activeKillLinks = undefined;
+      }
+      // §4.3.3: workstation acknowledgement reported separately from fencing
+      // and persistence — the HTTP kill route answers it as `workstationAcked`.
+      // With several targeted links, EVERY one must have acknowledged.
+      return { ackedByWorkstation: liveLinks.length > 0 && liveLinks.every((link) => link.killAcked === true) };
+    },
+
+    killAckSnapshot() {
+      const targeted = activeKillLinks ?? [];
+      return { ackedByWorkstation: targeted.length > 0 && targeted.every((link) => link.killAcked === true) };
+    },
+
+    renewAuthority(authority) {
+      // r4 §4.3.9: a renewal is accepted only on the matching live authenticated
+      // trunks with the same generation/boot/state identity, must represent a
+      // strictly newer valid deadline, cannot outlive the v1 hard expiry,
+      // cannot reactivate an expired/cancelled/revoked window, and never
+      // renews the controller lease's independent deadline.
+      if (clock.now() >= config.v1ExpiresAtMs || clock.now() >= authority.authorityExpiresAtMs) return 0;
+      // A renewal can never outlive the v1 hard expiry.
+      if (authority.authorityExpiresAtMs > config.v1ExpiresAtMs) return 0;
+      const current = config.authority?.();
+      if (!current || current.brokerGeneration !== authority.brokerGeneration ||
+          current.bootId !== authority.bootId || current.stateGeneration !== authority.stateGeneration) {
+        return 0;
+      }
+      let renewed = 0;
+      for (const link of [...live]) {
+        if (link.probing || link.authoritySuppressed) continue;
+        if (link.authorityExpiresAtMs !== undefined && authority.authorityExpiresAtMs <= link.authorityExpiresAtMs) {
+          continue;
+        }
+        const trunkId = link.trunkId;
+        if (!trunkId) continue;
+        // MINOR-4: the recorded deadline advances only when the frame was
+        // actually written — a failed emit must not pretend the workstation
+        // holds a renewal it never received.
+        if (emit(link, {
+          t: 'authority.renew',
+          ch: 0,
+          brokerGeneration: authority.brokerGeneration.toString(10),
+          bootId: authority.bootId,
+          stateGeneration: authority.stateGeneration.toString(10),
+          trunkId,
+          authorityExpiresAtMs: authority.authorityExpiresAtMs,
+        })) {
+          link.authorityExpiresAtMs = authority.authorityExpiresAtMs;
+          renewed += 1;
+        }
+      }
+      return renewed;
+    },
+
+    closeTrunk(reason: 'superseded' | 'unconfirmed') {
+      // §4.3.9: an unconfirmed or superseded generation closes every trunk link.
+      for (const link of [...live, ...preAuth, ...probing]) {
+        emit(link, {
+          t: 'err', ch: 0,
+          code: reason === 'superseded' ? 'broker-superseded' : 'broker-generation-unconfirmed',
+          retryable: false,
+        });
+        shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+      }
+      config.onGenerationLost?.(reason);
+    },
+
+    activeLinkCount: () => live.size,
+
+    close() {
+      cancelTimeboxTimer?.();
+      cancelTimeboxTimer = undefined;
+      for (const link of [...live, ...preAuth, ...probing]) {
+        shutdown(link, 'draining', 1001);
+      }
+    },
+  };
+}
