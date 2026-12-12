@@ -143,6 +143,25 @@ describe('RM-C Lot E propagation handlers', () => {
     expect(after.record).toMatchObject({ xferId: 'x-3' });
   });
 
+  it('keeps the highest outstanding propagation fence across grants', () => {
+    const link = nodeLink();
+    const grantFence = (stateRevision: number) => expect(dispatch(link, {
+      v: 1, t: 'prop.grant', ch: 0, s: link.snapshot().sequences['app-to-node'], stateRevision,
+    }).ok).toBe(true);
+    grantFence(5);
+    expect(link.propagationFence()).toBe(5);
+    // A regressive grant never lowers the outstanding fence: only a
+    // complete image at or beyond the maximum lifts it.
+    grantFence(3);
+    expect(link.propagationFence()).toBe(5);
+    grantFence(7);
+    expect(link.propagationFence()).toBe(7);
+    refreshNode(link, imageWith({ syncGeneration: 2, stateRevision: 5, firstS: nextInbound(link) }));
+    expect(link.propagationFence()).toBe(7);
+    refreshNode(link, imageWith({ syncGeneration: 3, stateRevision: 7, firstS: nextInbound(link) }));
+    expect(link.propagationFence()).toBeNull();
+  });
+
   it('refuses a push naming an instance the app revoked', () => {
     const link = nodeLink();
     const capability = propagationCapability(link);

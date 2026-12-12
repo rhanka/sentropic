@@ -1382,8 +1382,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
     if (type === 'prop.grant') {
       // §7.2: a grant fences propagation for this attachment until a complete
-      // image at or beyond its stateRevision is active again.
-      propagationFence = fields.stateRevision as number;
+      // image at or beyond its stateRevision is active again. The fence is
+      // monotonic: a regressive grant never lowers the outstanding maximum.
+      const revision = fields.stateRevision as number;
+      propagationFence = propagationFence === null ? revision : Math.max(propagationFence, revision);
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'prop.push') {
