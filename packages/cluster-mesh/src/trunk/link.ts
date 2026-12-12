@@ -1072,7 +1072,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   const translateResumeInner = (
     capability: TrunkLinkCapability,
     input: TrunkLinkTerminalResume,
-  ) => {
+  ): TrunkLinkTerminalTranslation => {
     // §7.2: `resume` is browser→app, so only the app translates it, app→node.
     if (role !== 'app') return { ok: false, code: 'terminal-unauthorized' };
     if (capabilityTokens.get(capability)?.direction !== 'app-to-node') {
