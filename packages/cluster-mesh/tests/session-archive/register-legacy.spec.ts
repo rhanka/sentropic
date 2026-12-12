@@ -6,17 +6,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
-import { archiveRowSnapshot, beginArchivePreparation, captureLedgerBinding, issueArchiveBatch, type ArchiveBatch, type ArchivePreparation, type ArchiveWrite } from '../../src/session-archive/archive-writes.js';
+import { archiveRowSnapshot, assertPreparedWrites, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from '../../src/session-archive/archive-writes.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
+import * as ledgerModule from '../../src/session-archive/ledger.js';
+import { captureLedgerBinding } from '../../src/session-archive/ledger-files.js';
+import * as ledgerFiles from '../../src/session-archive/ledger-files.js';
 import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { absentLocalEvidence, assertConfinedLocalPath, confinementContext, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
-import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
+import { assertValidLegacyAdoptionManifest, parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
-import { commitPreparedRegistration, planLegacyRegistration, prepareLegacyRegistration, registerLegacyArchives } from '../../src/session-archive/register.js';
+import { assertArchivePreparation, planLegacyRegistration, registerLegacyArchives, type SessionArchiveRegistrationInput } from '../../src/session-archive/register.js';
+import * as registrationModule from '../../src/session-archive/register.js';
 import { installNetworkDeny, networkSpecifiersIn, sessionArchiveGraph, sessionArchiveSources } from './offline-guard.js';
 import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
 
@@ -118,15 +122,52 @@ const upsertOf = (manifest: LegacyAdoptionManifest, entryOverride: LegacyAdoptio
     },
   };
 };
-/** Issue writes for one validated manifest, the way preparation does. */
+const fixtureAuthority = (context: Pick<IssuedPreparation, 'confinement' | 'ledger'>) => context;
+type FixtureAuthority = ReturnType<typeof fixtureAuthority>;
+const realAuthority = assertArchivePreparation;
+const fixtureBatches = new WeakMap<ArchiveBatch, IssuedPreparation>();
+
+/** Supply an intentionally invalid batch beyond the authority gate to test transaction guards independently. */
+const fixtureBatch = ({ manifest, writes, preparation }: {
+  manifest: LegacyAdoptionManifest; writes: readonly ArchiveWrite[]; preparation: FixtureAuthority;
+}): ArchiveBatch => {
+  const authority = { ...preparation, manifest: assertValidLegacyAdoptionManifest(manifest), preparation };
+  const batch = immutableArchiveData({ stateDir: authority.ledger.stateDir, manifest: authority.manifest, writes });
+  assertPreparedWrites(batch.writes, authority);
+  fixtureBatches.set(batch, authority);
+  vi.spyOn(registrationModule, 'assertArchivePreparation').mockImplementation((candidate) => fixtureBatches.get(candidate) ?? realAuthority(candidate));
+  return batch;
+};
+
 const issue = (
   manifest: LegacyAdoptionManifest,
   stateDir: string,
   writes: readonly ArchiveWrite[],
-  preparation: ArchivePreparation = beginArchivePreparation({
+  preparation: FixtureAuthority = fixtureAuthority({
     confinement: { root: '', forbid: [] }, ledger: captureLedgerBinding(stateDir),
   }),
-): ArchiveBatch => issueArchiveBatch({ manifest, stateDir, writes, preparation });
+): ArchiveBatch => fixtureBatch({ manifest, writes, preparation });
+
+/** Observe the genuine batch at the ledger boundary while leaving the filesystem read-only. */
+const captureRegistration = async (input: SessionArchiveRegistrationInput & { stateDir: string }): Promise<{ batch: ArchiveBatch }> => {
+  let captured: ArchiveBatch | undefined;
+  const stopped = new Error('captured registration before persistence');
+  const opener = vi.spyOn(ledgerModule, 'openSessionArchiveLedger').mockImplementation((stateDir) => ({
+    stateDir, findArchives: () => [], listArchives: () => [], close: () => undefined,
+    applyArchives: (batch) => { captured = batch; throw stopped; },
+  }));
+  try {
+    await expect(registerLegacyArchives(input)).rejects.toBe(stopped);
+    if (captured === undefined) throw new Error('registration did not supply a batch');
+    return { batch: captured };
+  } finally { opener.mockRestore(); }
+};
+
+const applyCapturedRegistration = ({ stateDir, prepared }: { stateDir: string; prepared: { batch: ArchiveBatch } }): void => {
+  const { ledger: expectedBinding } = assertArchivePreparation(prepared.batch);
+  const ledger = openSessionArchiveLedger(stateDir, { expectedBinding });
+  try { ledger.applyArchives(prepared.batch, new Date().toISOString()); } finally { ledger.close(); }
+};
 /** Write through the ledger as a concurrent process already did, then close. */
 const concurrentWrite = (stateDir: string, manifest: LegacyAdoptionManifest, upsert: ArchiveUpsert): void => {
   const ledger = openSessionArchiveLedger(stateDir);
@@ -148,6 +189,7 @@ beforeEach(() => {
   for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -664,19 +706,34 @@ describe('local observation freshness (MAJOR 11)', () => {
       fdDir: join(root, 'no-such-procfs'),
     })).rejects.toThrow(/descriptor-relative traversal requires procfs/iu);
   });
+
+  it('refuses an existing directory without working descriptor entries', async () => {
+    const directory = await makeTemp('sa-l1-empty-fds-');
+    await expect(observeLocalFile(join(directory, 'archive.tar.zst'), new Date().toISOString(), {
+      root: '/', fdDir: directory,
+    })).rejects.toThrow(/descriptor-relative traversal requires procfs/iu);
+  });
+
+  it('observes a confined absolute path with a dot directory component', async () => {
+    const root = await makeTemp('sa-l1-dot-directory-');
+    await writeFile(join(root, 'archive.tar.zst'), 'retained');
+    const path = `${root}/./archive.tar.zst`;
+    await expect(observeLocalFile(path, new Date().toISOString(), { root })).resolves.toMatchObject({
+      observation: { path, sizeBytes: 8 }, missing: false,
+    });
+  });
 });
 
 describe('read-only preparation (R3-3)', () => {
   it('prepares against a state directory that does not exist without creating it', async () => {
     const root = await makeTemp('sa-l1-readonly-');
     const stateDir = join(root, 'absent-state');
-    const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     expect(prepared.batch.writes).toHaveLength(1);
     // Preparation reads the ledger; it must not create the directory, the
     // encryption key or the database before a commit actually needs them.
     expect(existsSync(stateDir)).toBe(false);
-    const report = commitPreparedRegistration({ stateDir, prepared });
-    expect(report.persisted).toBe(true);
+    expect(() => applyCapturedRegistration({ stateDir, prepared })).not.toThrow();
     expect(existsSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE))).toBe(true);
     expect(ledgerProbe(stateDir)).toHaveLength(1);
   });
@@ -716,14 +773,14 @@ describe('CLI exit codes (MINOR 20)', () => {
 describe('concurrent registration (N1)', () => {
   it('refuses a write prepared against a snapshot another registration replaced', async () => {
     const stateDir = await freshStateDir();
-    const provisional = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    const provisional = await captureRegistration({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
     // Prepared before the first registration committed: its snapshot is empty.
-    const finalising = await prepareLegacyRegistration({
+    const finalising = await captureRegistration({
       stateDir,
       manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]),
     });
-    commitPreparedRegistration({ stateDir, prepared: provisional });
-    expect(() => commitPreparedRegistration({ stateDir, prepared: finalising })).toThrow(/stale snapshot/iu);
+    applyCapturedRegistration({ stateDir, prepared: provisional });
+    expect(() => applyCapturedRegistration({ stateDir, prepared: finalising })).toThrow(/stale snapshot/iu);
     // The first writer's receipt is intact; nothing was overwritten.
     const rows = ledgerProbe(stateDir);
     expect(rows).toHaveLength(1);
@@ -733,11 +790,11 @@ describe('concurrent registration (N1)', () => {
   it('refuses a second provisional finalisation that observed the same snapshot', async () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
-    const first = await prepareLegacyRegistration({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
-    const second = await prepareLegacyRegistration({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
-    commitPreparedRegistration({ stateDir, prepared: first });
+    const first = await captureRegistration({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
+    const second = await captureRegistration({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
+    applyCapturedRegistration({ stateDir, prepared: first });
     // The second write would create a second live identity for one object key.
-    expect(() => commitPreparedRegistration({ stateDir, prepared: second })).toThrow(/stale snapshot/iu);
+    expect(() => applyCapturedRegistration({ stateDir, prepared: second })).toThrow(/stale snapshot/iu);
     expect(ledgerProbe(stateDir).filter((row) => row.status === 'ADOPTION_PENDING')).toHaveLength(1);
   });
 
@@ -753,16 +810,17 @@ describe('concurrent registration (N1)', () => {
     // Two normal preparations against the same incomplete receipt: only the
     // second one enriches it. The identity never changes, so the archive ids
     // alone cannot see the staleness (N1).
-    const stale = await prepareLegacyRegistration({ manifest: manifest(null), stateDir });
-    const enriching = await prepareLegacyRegistration({ manifest: manifest('"abc"'), stateDir });
-    commitPreparedRegistration({ stateDir, prepared: enriching });
-    expect(() => commitPreparedRegistration({ stateDir, prepared: stale })).toThrow(/stale snapshot/iu);
+    const stale = await captureRegistration({ manifest: manifest(null), stateDir });
+    const enriching = await captureRegistration({ manifest: manifest('"abc"'), stateDir });
+    applyCapturedRegistration({ stateDir, prepared: enriching });
+    expect(() => applyCapturedRegistration({ stateDir, prepared: stale })).toThrow(/stale snapshot/iu);
     // The enrichment survived: the stale write never overwrote it.
     expect(storedEntry(stateDir, PREFIX + KEYS[0]!)?.remoteReceipt.etag).toBe('"abc"');
   });
 
   it('refuses a stale contradictory receipt prepared against the same empty snapshot (R4-5)', async () => {
     const stateDir = await freshStateDir();
+    openSessionArchiveLedger(stateDir).close();
     const receipt = (etag: string) => manifestOf([entry(KEYS[0]!, {
       remoteReceipt: {
         versionId: 'v-1', etag, ciphertextSizeBytes: 100, ciphertextSha256: null,
@@ -772,10 +830,10 @@ describe('concurrent registration (N1)', () => {
     // Both preparations read the same empty ledger; the second carries a
     // receipt that contradicts the first. Committing it after the first must
     // refuse the stale contradictory observation, not overwrite the receipt.
-    const first = await prepareLegacyRegistration({ manifest: receipt('"abc"'), stateDir });
-    const contradictory = await prepareLegacyRegistration({ manifest: receipt('"def"'), stateDir });
-    commitPreparedRegistration({ stateDir, prepared: first });
-    expect(() => commitPreparedRegistration({ stateDir, prepared: contradictory })).toThrow(/stale snapshot/iu);
+    const first = await captureRegistration({ manifest: receipt('"abc"'), stateDir });
+    const contradictory = await captureRegistration({ manifest: receipt('"def"'), stateDir });
+    applyCapturedRegistration({ stateDir, prepared: first });
+    expect(() => applyCapturedRegistration({ stateDir, prepared: contradictory })).toThrow(/stale snapshot for .*: the ledger changed/iu);
     expect(storedEntry(stateDir, PREFIX + KEYS[0]!)?.remoteReceipt.etag).toBe('"abc"');
   });
 
@@ -809,22 +867,23 @@ describe('concurrent registration (N1)', () => {
 describe('prepared-write boundary (R3-2)', () => {
   it('refuses a batch preparation did not issue', async () => {
     const stateDir = await freshStateDir();
-    const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     const { writes, manifest } = prepared.batch;
     // A structurally identical batch is not the issued one.
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, manifest, writes } } }))
+    expect(() => applyCapturedRegistration({ stateDir, prepared: { batch: { stateDir, manifest, writes } } }))
       .toThrow(/issued by preparation/iu);
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { ...prepared.batch } } }))
+    expect(() => applyCapturedRegistration({ stateDir, prepared: { batch: { ...prepared.batch } } }))
       .toThrow(/issued by preparation/iu);
     expect(listExistingArchives(stateDir)).toEqual([]);
     // The genuine preparation still commits.
-    expect(commitPreparedRegistration({ stateDir, prepared }).persisted).toBe(true);
+    expect(() => applyCapturedRegistration({ stateDir, prepared })).not.toThrow();
+    expect(listExistingArchives(stateDir)).toHaveLength(1);
   });
 
   it('binds a preparation to the ledger it was issued for', async () => {
-    const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: await freshStateDir() });
+    const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: await freshStateDir() });
     const other = await freshStateDir();
-    expect(() => commitPreparedRegistration({ stateDir: other, prepared })).toThrow(/issued for/iu);
+    expect(() => applyCapturedRegistration({ stateDir: other, prepared })).toThrow(/issued for/iu);
     expect(listExistingArchives(other)).toEqual([]);
   });
 
@@ -834,11 +893,11 @@ describe('prepared-write boundary (R3-2)', () => {
     const previous = process.cwd();
     try {
       process.chdir(baseA);
-      const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: 'state' });
+      const prepared = await captureRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir: 'state' });
       process.chdir(baseB);
       // The same relative words now name another directory: the preparation
       // was captured against baseA/state and must not commit into baseB/state.
-      expect(() => commitPreparedRegistration({ stateDir: 'state', prepared })).toThrow(/issued for/iu);
+      expect(() => applyCapturedRegistration({ stateDir: 'state', prepared })).toThrow(/issued for/iu);
       expect(existsSync(join(baseB, 'state'))).toBe(false);
     } finally {
       process.chdir(previous);
