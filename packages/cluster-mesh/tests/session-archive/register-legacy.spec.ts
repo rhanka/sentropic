@@ -1213,6 +1213,9 @@ describe('prepared-write boundary (R3-2)', () => {
 });
 
 describe('ledger identity anchors (R4-4, R7-1)', () => {
+  // The acquisition spies below observe module functions; left installed they
+  // would stay visible to later suites in this file.
+  afterEach(() => { vi.restoreAllMocks(); });
   /** Point the ledger pathname at a directory holding another ledger's key,
    * run `use`, then put the verified directory back where it was. */
   const duringSubstitution = <T>(stateDir: string, foreignKey: Buffer, use: () => T): T => {
@@ -1285,10 +1288,10 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir });
     // One acquisition serves both phases: preparation retains the descriptors
     // and persistence re-verifies them instead of resolving the pathname again,
-    // so every key acquisition happens through the same held directory.
+    // so the two key reads — one per phase — open the same held directory.
     expect(acquisitions).toHaveLength(1);
     expect(acquisitions[0]).toMatchObject({ create: false });
-    expect(keyHandles.length).toBeGreaterThan(0);
+    expect(keyHandles).toHaveLength(2);
     expect(keyHandles.every((handle) => handle === acquisitions[0]!.handles!.directory.handle)).toBe(true);
     expect(listExistingArchives(stateDir)).toHaveLength(2);
   });
