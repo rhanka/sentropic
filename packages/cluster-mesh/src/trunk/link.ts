@@ -710,10 +710,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       }),
     });
   };
-  // §7.1: channel 1 is pre-allocated at handshake, so the catalogue ledger
-  // exists from the first generation; a terminal ledger appears only with an
-  // allocation (§4.2).
-  installLedger(1);
+  // §4.2: construction installs no ledger. The catalogue ledger's exclusive
+  // installation transition is activation (the inbound `state.active` on the
+  // sending hop); a terminal ledger appears only with its allocation.
 
 
   // §1.2: an opaque binding handle whose every use rechecks the owner.
@@ -905,17 +904,16 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (transport !== undefined && !isCurrentTransport(transport)) {
       throw new RangeError('trunk capability requires the current transport (§1.2)');
     }
-    // §4.2: a terminal ledger cannot exist without a current allocation, and
-    // ch 0 carries no credit at all (§7.4). The credential is issued only for a
-    // ledger this generation already holds.
+    // §4.2: a terminal ledger cannot exist without a current allocation, the
+    // catalogue ledger exists only from activation, and ch 0 carries no credit
+    // at all (§7.4). Issuance never installs a ledger — the credential binds
+    // only to a ledger this generation already holds.
     if (purpose === 'credit-lane' && channel !== undefined) {
       if (creditDirection() === null) {
         throw new RangeError('the app hop grants trunk credit and holds no sender ledger (§7.4)');
       }
-      if (channel === 1) {
-        installLedger(channel);
-      } else if (!isTrunkTerminalChannelNumber(channel) || ledgerFor(channel) === null) {
-        throw new RangeError('trunk credit requires channel 1 or a currently allocated terminal channel (§4.2)');
+      if (ledgerFor(channel) === null) {
+        throw new RangeError('trunk credit requires the catalogue ledger installed at activation or a currently allocated terminal channel (§4.2)');
       }
     }
     const issuedAt = generation;
