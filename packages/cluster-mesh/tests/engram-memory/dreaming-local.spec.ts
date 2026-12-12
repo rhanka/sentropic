@@ -458,7 +458,8 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
         async () => { calls += 1; return { batchDigest: DIGEST }; });
@@ -508,8 +509,10 @@ describe('dreaming local store on SqliteKernel', () => {
     let openGate: (() => void) | undefined;
     let running: Promise<DreamingPassResultV1> | undefined;
     try {
-      const writer = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
-      const peer = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }), llm: llmDouble(true) });
+      const writer = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
+      const peer = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       let calls = 0;
       let reserved!: () => void;
       const reservationCommitted = new Promise<void>((resolve) => { reserved = resolve; });
@@ -550,7 +553,8 @@ describe('dreaming local store on SqliteKernel', () => {
     let openGate: (() => void) | undefined;
     let running: Promise<DreamingPassResultV1> | undefined;
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       let parked!: () => void;
       const parkedInSynthesis = new Promise<void>((resolve) => { parked = resolve; });
       const gate = new Promise<void>((resolve) => { openGate = resolve; });
@@ -598,7 +602,8 @@ describe('dreaming local store on SqliteKernel', () => {
     let openGate: (() => void) | undefined;
     let running: Promise<DreamingPassResultV1> | undefined;
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       let parked!: () => void;
       const parkedInSynthesis = new Promise<void>((resolve) => { parked = resolve; });
       const gate = new Promise<void>((resolve) => { openGate = resolve; });
@@ -688,7 +693,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const parkedStore = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
         deterministic: { process: async () => { parkedInStage(); await gate; return { throughCursor: '7' }; } } });
       const peerStore = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }),
-        llm: llmDouble(true) });
+        llm: llmDouble(true), deterministic: deterministicDouble(() => '7') });
       let calls = 0;
       parked = parkedStore.runPass(passTuple, admission, adapterDouble(
         async () => { calls += 1; return { batchDigest: DIGEST }; }));
@@ -719,7 +724,8 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       let calls = 0;
       const leaseMs = 1_000;
       const leased = { ...admission, reservationLeaseMs: leaseMs };
@@ -761,7 +767,8 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       let calls = 0;
       const leaseMs = 1_000;
       const leased = { ...admission, reservationLeaseMs: leaseMs };
@@ -785,13 +792,15 @@ describe('dreaming local store on SqliteKernel', () => {
     try {
       const leaseMs = 1_000;
       const leased = { ...admission, reservationLeaseMs: leaseMs };
-      const first = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const first = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       await expect(first.runPass(passTuple, leased, adapterDouble(
         async () => { throw new Error('llm-mesh route timeout'); }, { idempotentOnRecovery: true })))
         .rejects.toThrow('llm-mesh route timeout');
       kernel.close();
       kernel = openKernel(dir);
-      const reopened = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const reopened = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       const expired = { ...leased, nowMs: admission.nowMs + leaseMs + 1 };
       // The persisted domain still fences a replacement from another domain.
       await expect(reopened.runPass(passTuple, expired, adapterDouble(
@@ -915,27 +924,67 @@ describe('dreaming local store on SqliteKernel', () => {
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('advances the deterministic cursor only to the cursor its port reports', async () => {
+  it('does not settle a pass whose deterministic stage stopped short, and resumes it', async () => {
+    // R4-M2: deterministic completion is defined as reporting the tuple's
+    // through cursor. Reporting 5 of 7 commits that partial progress (the
+    // deterministic transaction is independent, spec 5.2) but must not
+    // synthesise or settle a receipt claiming the whole window, because a
+    // settled receipt would replay forever and strand cursors 6..7.
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
       const seen: DreamingExecutionInputV1[] = [];
+      let reported = '5';
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
-        deterministic: deterministicDouble((input) => { seen.push(input); return '5'; }) });
+        deterministic: deterministicDouble((input) => { seen.push(input); return reported; }) });
       let calls = 0;
-      const result = await store.runPass(passTuple, admission, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; }));
-      expect(result.kind).toBe('receipt');
+      const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
+        async () => { calls += 1; return { batchDigest: DIGEST }; });
+      const partial = await store.runPass(passTuple, admission, adapter());
+      expect(partial.kind).toBe('deterministic_only');
+      if (partial.kind !== 'deterministic_only') throw new Error('expected an incomplete deterministic pass');
+      expect(partial.deterministicComplete).toBe(false);
+      expect(partial.deterministicThroughCursor).toBe('5');
+      expect(partial.degradedDeterministicOnly).toBe(false);
       // The stage saw the frozen projection and the key the receipt carries.
       expect(seen).toHaveLength(1);
       expect(Object.isFrozen(seen[0])).toBe(true);
       expect(Object.isFrozen(seen[0]!.tuple)).toBe(true);
       expect(seen[0]!.tuple.canonicalWindowId).toBe('window-1');
       expect(seen[0]!.passIdempotencyKey).toBe(PASS_KEY_VECTOR);
-      expect(calls).toBe(1);
+      expect(calls).toBe(0);
+      expect(await store.findPassReceipt(PASS_KEY_VECTOR)).toBeNull();
       // The deterministic cursor stops where the stage stopped: 5, not 7.
       const row = await store.readWatermark(scope, 'nightly');
       expect([row?.deterministicThroughCursor, row?.modelSynthesisThroughCursor]).toEqual(['5', '0']);
+      // Resumption: the same tuple runs its deterministic stage again, and
+      // only a complete stage (7) synthesises and settles.
+      reported = '7';
+      const settled = await store.runPass(passTuple, admission, adapter());
+      expect(settled.kind).toBe('receipt');
+      if (settled.kind !== 'receipt') throw new Error('expected a settled receipt');
+      expect(settled.synthesised).toBe(true);
+      expect(seen).toHaveLength(2);
+      expect(calls).toBe(1);
+      const resumed = await store.readWatermark(scope, 'nightly');
+      expect([resumed?.deterministicThroughCursor, resumed?.modelSynthesisThroughCursor]).toEqual(['7', '0']);
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses model synthesis when no deterministic port is bound', async () => {
+    // R4-M2: the deterministic stage is mandatory for every pass; a
+    // model-only execution that settles a receipt without it is refused.
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      let calls = 0;
+      await expect(store.runPass(passTuple, admission, adapterDouble(
+        async () => { calls += 1; return { batchDigest: DIGEST }; })))
+        .rejects.toMatchObject({ name: 'StorageUnavailableError' });
+      expect(calls).toBe(0);
+      expect(await store.readWatermark(scope, 'nightly')).toBeNull();
+      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -1223,7 +1272,8 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     let kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       const result = await store.runPass(passTuple, admission, adapterDouble(
         async () => ({ batchDigest: DIGEST })));
       if (result.kind !== 'receipt') throw new Error('expected a settled receipt');
@@ -1259,17 +1309,23 @@ describe('dreaming local store on SqliteKernel', () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     try {
-      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7') });
       const lying = (batchDigest: string, canonicalBatchBytes: string): DreamingSynthesisAdapterV1 =>
         adapterDouble(async () => ({ batchDigest, canonicalBatchBytes }));
-      await expect(store.runPass(passTuple, admission,
+      // Distinct windows per round: a rejected synthesis leaves its
+      // reservation held, so reusing one tuple would read PASS_IN_FLIGHT.
+      const firstTuple = { ...passTuple, canonicalWindowId: 'window-lying-1' };
+      const secondTuple = { ...passTuple, canonicalWindowId: 'window-lying-2' };
+      await expect(store.runPass(firstTuple, admission,
         lying(DIGEST, canonicalizeMemoryJcs({ tampered: 'batch' }))))
         .rejects.toBeInstanceOf(StorageInvalidCommandError);
       const pretty = '{ "entries": [], "schema": "dreaming-synthesis-batch-v1" }';
-      await expect(store.runPass(passTuple, admission,
+      await expect(store.runPass(secondTuple, admission,
         lying(sha256(canonicalizeMemoryJcs({ entries: [], schema: 'dreaming-synthesis-batch-v1' })), pretty)))
         .rejects.toBeInstanceOf(StorageInvalidCommandError);
-      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
+      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(firstTuple))).toBeNull();
+      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(secondTuple))).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 

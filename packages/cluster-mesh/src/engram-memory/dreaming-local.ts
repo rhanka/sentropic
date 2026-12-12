@@ -100,6 +100,8 @@ export interface DreamingDeterministicPassV1 extends DreamingScopeV1 {
   readonly deterministicThroughCursor: string;
   readonly modelSynthesisThroughCursor: string;
   readonly degradedDeterministicOnly: boolean;
+  /** R4-M2: the stage is complete only at the tuple's through cursor. */
+  readonly deterministicComplete: boolean;
 }
 export type DreamingPassResultV1 = DreamingPassOutcomeV1 | DreamingDeterministicPassV1;
 export type DreamingPassRefusalCodeV1 = 'PASS_IN_FLIGHT' | 'PASS_EFFECT_UNKNOWN' | 'PASS_OWNERSHIP_LOST';
@@ -991,11 +993,12 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
   };
   const settledOutcome = (receipt: DreamingPassReceiptV1, synthesised: boolean): DreamingPassOutcomeV1 =>
     ({ ...receipt, kind: 'receipt', synthesised });
-  const degradedOutcome = (triggerKind: string, passIdempotencyKey: string,
-    row: DreamingWatermarkRowV1): DreamingDeterministicPassV1 =>
+  const deterministicOutcome = (triggerKind: string, passIdempotencyKey: string,
+    row: DreamingWatermarkRowV1, complete: boolean, degraded: boolean): DreamingDeterministicPassV1 =>
     ({ kind: 'deterministic_only', ...scope, passIdempotencyKey, triggerKind,
       deterministicThroughCursor: row.deterministicThroughCursor,
-      modelSynthesisThroughCursor: row.modelSynthesisThroughCursor, degradedDeterministicOnly: true });
+      modelSynthesisThroughCursor: row.modelSynthesisThroughCursor, degradedDeterministicOnly: degraded,
+      deterministicComplete: complete });
   /**
    * D23: the deterministic stage runs through its port and reports the cursor
    * it actually reached. A non-canonical cursor, or one outside this pass's own
@@ -1025,19 +1028,28 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     const existing = await findPassReceipt(passIdempotencyKey);
     if (existing) return settledOutcome(existing, false);
     const synthesises = options.llm?.modelSynthesisAvailable === true && adapter !== undefined;
-    // B3/N5: the deterministic stage is a typed port and it runs before any
-    // model call. A degraded pass with no port has no execution path at all, so
-    // it is refused instead of reporting deterministic work it never performed.
-    if (options.deterministic === undefined && !synthesises) {
-      throw new StorageUnavailableError('dreaming degraded pass requires a deterministic execution port');
+    // R4-M2/B3/N5: the deterministic stage is mandatory for every pass —
+    // model-only execution without it never settles — and it runs before any
+    // model call. Without a port there is no execution path at all, so the
+    // pass is refused instead of reporting work it never performed.
+    if (options.deterministic === undefined) {
+      throw new StorageUnavailableError('dreaming pass requires a deterministic execution port');
     }
-    if (options.deterministic !== undefined) {
-      const throughCursor = await runDeterministic(tuple, passIdempotencyKey);
-      const row = await transactWithRetry((tx) => watermarkWriteIn(tx, tuple.triggerKind,
-        { deterministicThroughCursor: throughCursor }, synthesises));
-      // D17: with no synthesis the model cursor is preserved and the degraded
-      // outcome is persisted, so a later model pass may still settle the tuple.
-      if (!synthesises) return degradedOutcome(tuple.triggerKind, passIdempotencyKey, row);
+    const throughCursor = await runDeterministic(tuple, passIdempotencyKey);
+    const row = await transactWithRetry((tx) => watermarkWriteIn(tx, tuple.triggerKind,
+      { deterministicThroughCursor: throughCursor }, synthesises));
+    // R4-M2 stage completion: the deterministic stage is complete only when
+    // it reports the tuple's through cursor (canonical u64, so string
+    // equality is exact). Partial progress is committed above — the
+    // deterministic transaction is independent (spec 5.2) — but while
+    // mandatory work remains outstanding this pass must not synthesise or
+    // settle a receipt claiming the whole window: a settled receipt replays
+    // forever and the outstanding cursors could never be resumed through
+    // this tuple. The outcome reports the partial cursor instead, and a
+    // later execution of the same tuple resumes the remaining slice.
+    const complete = throughCursor === tuple.throughJournalCursor;
+    if (!complete || !synthesises) {
+      return deterministicOutcome(tuple.triggerKind, passIdempotencyKey, row, complete, !synthesises);
     }
     if (adapter === undefined) throw new StorageUnavailableError('dreaming synthesising pass requires a synthesis adapter');
     const reservation = await reservePass(passIdempotencyKey, admitted, adapter);
