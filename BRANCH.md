@@ -108,10 +108,10 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] GREEN: per-version DEK wrapped under the wallet WEK, WEK wrapped under the VMK-derived KEK.
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
 
-- [ ] **Lot S2c — Size-limit atomicity on the stored container**
-  - [ ] RED: each V1 ceiling at and beyond its boundary via the core ceilings; a refused write leaves the stored container byte-identical and the in-memory store unchanged.
-  - [ ] GREEN: prospective-size gate before the atomic replace (temp file, fsync, rename) in `src/vault/store.ts`.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+- [x] **Lot S2c — Size-limit atomicity on the stored container**
+  - [x] RED: each V1 ceiling at and beyond its boundary via the core ceilings; a refused write leaves the stored container byte-identical and the in-memory store unchanged.
+  - [x] GREEN: prospective-size gate before the atomic replace (temp file and atomic rename; durability is V1b) in `src/vault/store.ts`.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
 
 - [ ] **Lot S2N — Final validation**
   - [ ] `make typecheck-cluster-mesh ENV=test-vault-v1a`
