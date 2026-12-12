@@ -1,6 +1,6 @@
 {
   "source": {
-    "repository": "sentropic-apps",
+    "repository": "rhanka/sentropic-apps",
     "commit": "b0a2fcc534a182ca622a661878f7ec73e8800fbb",
     "prefix": "apps/remote/"
   },
