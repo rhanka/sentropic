@@ -195,7 +195,10 @@ type VaultStoreOwnership =
   | { readonly ok: false; readonly code: 'CONTAINER_IN_USE' | 'STORE_UNAVAILABLE'; readonly reason: string };
 
 /** Claim one container: the in-process registry first, then the on-disk
- * exclusive claim. Neither step reads the container itself. */
+ * exclusive claim. Neither step reads the container itself, and a claim that
+ * cannot be completed is withdrawn here: a sidecar file that outlived its
+ * acquisition would refuse every later open of the container with no owner
+ * left able to drop it. */
 const claimVaultStoreOwnership = (filePath: string): VaultStoreOwnership => {
   const lockPath = vaultContainerLockPath(filePath);
   if (containerOwners.has(lockPath)) {
@@ -209,7 +212,16 @@ const claimVaultStoreOwnership = (filePath: string): VaultStoreOwnership => {
       ? { ok: false, code: 'CONTAINER_IN_USE', reason: 'another process holds the exclusive lock on this container' }
       : { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container lock could not be taken' };
   }
-  closeSync(handle);
+  try {
+    closeSync(handle);
+  } catch {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      /* the claim file is already gone */
+    }
+    return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container lock could not be taken' };
+  }
   const token: object = Object.freeze({});
   containerOwners.set(lockPath, token);
   return { ok: true, lockPath, token };
@@ -284,6 +296,29 @@ const resolveVaultContainer = (
   return { ok: true, document: parsed, text: read.text };
 };
 
+/** Everything one open does after the claim is taken: resolve the document,
+ * enforce the complete-state ceiling and, when enrolling, publish it. An
+ * exception is reported as a refusal, so the caller's ownership cleanup is a
+ * single path and no unsuccessful open can strand the claim. */
+const openVaultContainerDocument = (
+  filePath: string, create: { vaultId: string; hostGeneration?: number; vmk: Uint8Array } | undefined,
+): VaultContainerResolution => {
+  try {
+    const resolved = resolveVaultContainer(filePath, create);
+    if (!resolved.ok) return resolved;
+    if (Buffer.byteLength(resolved.text, 'utf8') > VAULT_MAX_SNAPSHOT_BYTES) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container exceeds the complete encrypted state ceiling' };
+    }
+    if (create !== undefined) {
+      const created = createVaultContainerFile(filePath, resolved.text);
+      if (!created.ok) return { ok: false, code: created.code, reason: created.reason };
+    }
+    return resolved;
+  } catch {
+    return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container could not be opened' };
+  }
+};
+
 /** Open, or enrol, one vault container. Every successful result is locked: the
  * resolved startup mode is reported, never applied as an unlock. */
 export function openVaultStore(input: unknown): VaultStoreOpenResult {
@@ -303,24 +338,14 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
   const ownership = claimVaultStoreOwnership(filePath);
   if (!ownership.ok) return refuseOpen(ownership.code, ownership.reason);
 
-  const resolved = resolveVaultContainer(filePath, create);
+  const resolved = openVaultContainerDocument(filePath, create);
   if (!resolved.ok) {
+    // One cleanup path for every unsuccessful open: a refused, unreadable or
+    // throwing resolution never keeps the claim it took.
     releaseVaultStoreOwnership(ownership);
     return refuseOpen(resolved.code, resolved.reason);
   }
   let { document, text } = resolved;
-  const snapshotBytes = Buffer.byteLength(text, 'utf8');
-  if (snapshotBytes > VAULT_MAX_SNAPSHOT_BYTES) {
-    releaseVaultStoreOwnership(ownership);
-    return refuseOpen('CONTAINER_INVALID', 'container exceeds the complete encrypted state ceiling');
-  }
-  if (create !== undefined) {
-    const created = createVaultContainerFile(filePath, text);
-    if (!created.ok) {
-      releaseVaultStoreOwnership(ownership);
-      return refuseOpen(created.code, created.reason);
-    }
-  }
 
   const state: { closed: boolean; kek: Uint8Array | undefined } = { closed: false, kek: undefined };
   /** Drop the derived key: best effort overwrite, then forget the reference. */
