@@ -518,19 +518,53 @@ describe('ledger privacy and schema (MAJOR 9)', () => {
     const stateDir = await freshStateDir();
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
     const rows = ledgerProbe(stateDir);
+    ledgerExec(stateDir, 'PRAGMA user_version = 424242');
     ledgerExec(stateDir, 'PRAGMA application_id = 9001');
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
       .rejects.toThrow(/not a session archive ledger|format/iu);
-    // A ledger this module did not format is refused, never adopted or repaired.
+    // A ledger this module did not format is refused, never adopted or repaired:
+    // neither header field the confirmation writes may have moved (N12-1).
     expect(headerField(stateDir, 'application_id')()).toBe(9001);
+    expect(headerField(stateDir, 'user_version')()).toBe(424242);
     expect(ledgerProbe(stateDir)).toEqual(rows);
   });
 
   it('refuses a database that carries tables but no ledger format magic (item 1)', async () => {
     const stateDir = await freshStateDir();
     const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
-    try { db.exec('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY)'); } finally { db.close(); }
+    try {
+      db.exec('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY)');
+      db.exec('PRAGMA main.user_version = 424242');
+    } finally { db.close(); }
     expect(() => openSessionArchiveLedger(stateDir)).toThrow(/format magic/iu);
+    // The refusal happens before the confirmation write: a database carrying
+    // tables but no magic keeps the zero application id and its user_version
+    // exactly as they were (N12-1).
+    expect(headerField(stateDir, 'application_id')()).toBe(0);
+    expect(headerField(stateDir, 'user_version')()).toBe(424242);
+  });
+
+  it('refuses a foreign format still pending in the WAL without writing either header field (N12-1)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec('PRAGMA main.user_version = 424242');
+      raw.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      // Committed to the WAL only: the main file on its own still shows this
+      // module's magic, so a held-descriptor read cannot see the refusal.
+      raw.exec('PRAGMA main.application_id = 9001');
+      const effective = Number((raw.prepare('PRAGMA application_id').get() as { application_id: number }).application_id);
+      expect(effective).toBe(9001);
+      expect(readFileSync(dbPath).subarray(68, 72).readInt32BE()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
+      await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+        .rejects.toThrow(/not a session archive ledger|format/iu);
+    } finally { raw.close(); }
+    // Effective header fields are exactly the refused database's own: the
+    // foreign id stayed and the confirmation nonce was never committed.
+    expect(headerField(stateDir, 'application_id')()).toBe(9001);
+    expect(headerField(stateDir, 'user_version')()).toBe(424242);
   });
 });
 
