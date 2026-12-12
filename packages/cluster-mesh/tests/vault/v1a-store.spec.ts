@@ -5,7 +5,8 @@
 // key material and byte patterns appear here; no real secret ever does.
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync,
+  closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
+  rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,6 +155,31 @@ describe('V1a vault storage locked at startup', () => {
     expect(readContainer()).toBe(before);
   });
 
+  it('refuses to enrol over an occupied path instead of replacing what is there', () => {
+    // A dangling symlink occupies the path while an existence check that
+    // follows links reports nothing there. The no-overwrite guarantee must
+    // come from the atomic no-replace publication, not from that check.
+    symlinkSync(join(directory, 'absent-target'), containerPath());
+    expect(createContainer('vault-synthetic-15')).toMatchObject({ ok: false, code: 'CONTAINER_EXISTS' });
+    expect(lstatSync(containerPath()).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(directory, 'absent-target'))).toBe(false);
+  });
+
+  it('enrols exactly one container and leaves no temporary behind', () => {
+    const created = createContainer('vault-synthetic-16');
+    expect(created).toMatchObject({ ok: true, locked: true });
+    if (created.ok) created.store.close();
+    expect(readdirSync(directory)).toEqual(['vault.container']);
+  });
+
+  it('writes nothing when the container cannot be written', () => {
+    const missing = join(directory, 'absent-directory', 'vault.container');
+    expect(openVaultStore({
+      filePath: missing, create: { vaultId: 'vault-synthetic-17', vmk: SYNTHETIC_VMK },
+    })).toMatchObject({ ok: false, code: 'STORE_UNAVAILABLE' });
+    expect(existsSync(missing)).toBe(false);
+  });
+
   it('refuses malformed create input instead of inventing a vault', () => {
     // An open without `create` is a different behaviour (CONTAINER_NOT_FOUND,
     // asserted above): here every `create` is present but malformed.
@@ -193,6 +219,13 @@ describe('V1a vault storage locked at startup', () => {
     ftruncateSync(descriptor, VAULT_MAX_SNAPSHOT_BYTES + 1);
     closeSync(descriptor);
     expect(statSync(containerPath()).size).toBe(VAULT_MAX_SNAPSHOT_BYTES + 1);
+    expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
+  });
+
+  it('refuses a container path that is not a regular file', () => {
+    // The size gate and the bytes read must come from the opened descriptor,
+    // so something that is not a regular file is neither measured nor read.
+    mkdirSync(containerPath());
     expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
   });
 });
