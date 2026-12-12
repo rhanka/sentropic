@@ -212,10 +212,14 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
       }
       const copySource = `${bucket}/${source.key.split('/').map(encodeURIComponent).join('/')}?versionId=${encodeURIComponent(source.versionId)}`;
       const out = await client.send(new CopyObjectCommand({ Bucket: bucket, Key: key, CopySource: copySource }));
-      const versionId = isImmutableVersionId(out.VersionId) ? out.VersionId : await currentVersion(key);
-      if (versionId === undefined) {
-        throw new Error(`S3 bucket versioning is required to publish a staged blob: ${key}`);
+      // Only the copy answer attributes a destination version to this
+      // operation. A HEAD answers whatever version the key holds now, which
+      // a concurrent writer may already have replaced, so falling back to it
+      // would pin a version this copy did not create.
+      if (!isImmutableVersionId(out.VersionId)) {
+        throw new PinnedVersionMissingError(`copy of ${source.key} answered no destination version for ${key}`);
       }
+      const versionId = out.VersionId;
       const ref: VerifiedBlobRef = { key, versionId, sha256: source.sha256, byteLength: source.byteLength };
       const verified = await digestOfStream(readVersion(ref));
       if (verified.sha256 !== ref.sha256 || verified.byteLength !== ref.byteLength) {
