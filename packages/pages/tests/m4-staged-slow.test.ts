@@ -87,6 +87,7 @@ test('slow ingestion stages incrementally while a pinned reader is served', asyn
 test('no active server path inflates synchronously or reads ZIPs whole', () => {
   const serverDir = fileURLToPath(new URL('../server/', import.meta.url));
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.name !== 'node_modules')
     .flatMap((entry) => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
   for (const file of walk(serverDir).filter((name) => name.endsWith('.ts'))) {
     const source = readFileSync(file, 'utf8');
