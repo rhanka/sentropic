@@ -68,7 +68,7 @@ export interface ReplayMetricsSnapshot {
   /** Bounded duration histogram of purge runs, never mixed with consumption. */
   readonly purgeDurationBucketsMs: Readonly<Record<string, number>>;
   readonly purgeRuns: number;
-  /** Periodic purge runs that ended in failure since start-up. */
+  /** Manual and periodic purge runs that ended in failure since start-up. */
   readonly purgeFailures: number;
 }
 

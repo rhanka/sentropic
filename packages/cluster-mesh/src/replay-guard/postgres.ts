@@ -202,6 +202,7 @@ export const createPostgresReplayGuardCore = (
   const recordPurgeDuration = (ms: number): void => recordInto(purgeDurationBuckets, ms);
   let purgeRuns = 0;
   let purgeFailures = 0;
+  let purgeRunning = false;
   const finish = (session: ReplaySqlSession, decision: ReplayDecision): ReplayDecision => {
     const meta = txMetas.get(session);
     if (meta) meta.pending.push(decision);
@@ -586,6 +587,8 @@ export const createPostgresReplayGuardCore = (
     if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
       throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
     }
+    if (purgeRunning) throw new ReplayGuardUnavailableError('a replay ledger purge is already in progress');
+    purgeRunning = true;
     const started = performance.now();
     try {
       const deleted = await withTransaction(async (tx) => {
@@ -599,12 +602,14 @@ export const createPostgresReplayGuardCore = (
       purgeRuns += 1;
       return deleted;
     } catch (error) {
+      purgeFailures += 1;
       // A clock refusal is the diagnosis itself; wrapping it would hide the cause.
       if (error instanceof ReplayGuardUnavailableError && /clock (regression|discontinuity|state)/.test(error.message)) {
         throw error;
       }
       throw new ReplayGuardUnavailableError('replay ledger purge failed', { cause: error });
     } finally {
+      purgeRunning = false;
       recordPurgeDuration(performance.now() - started);
     }
   };
@@ -720,19 +725,8 @@ export const createPostgresReplayGuardCore = (
       if (!Number.isInteger(batchSize) || batchSize <= 0 || batchSize > 10000) {
         throw new ReplayGuardConfigError('purge batchSize must be an integer in 1..10000');
       }
-      let running = false;
       const tick = (): void => {
-        // Single-flight: a contended purge must never queue another run behind
-        // itself, otherwise a slow database accumulates unbounded work.
-        if (running) return;
-        running = true;
-        void runPurge(batchSize)
-          .catch(() => {
-            purgeFailures += 1;
-          })
-          .finally(() => {
-            running = false;
-          });
+        if (!purgeRunning) void runPurge(batchSize).catch(() => undefined);
       };
       const timer = setInterval(tick, intervalMs);
       (timer as { unref?: () => void }).unref?.();
