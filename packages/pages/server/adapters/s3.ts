@@ -624,6 +624,118 @@ export function createSiteStore(raw: S3StoreConfig): PinnedSiteStore {
   };
 }
 
+const escapeXmlText = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * M4 wiring — remote staging over the same signed-fetch transport (design r2
+ * §4.4/§4.5): one multipart upload per staged object, parts appended in
+ * order, the sealed version captured at completion, and version-pinned range
+ * reads for ZIP random access. Nothing here buffers a whole object.
+ */
+export function createS3StagingPort(raw: S3StoreConfig): import('./staging.ts').StagingPort {
+  const config = checkStoreConfig(raw);
+  const versionOf = async (key: string, header: string | null): Promise<string> => {
+    let versionId = header;
+    if (!versionId || versionId === 'null') {
+      const head = await signedFetch(config, 'HEAD', key, undefined, null, null);
+      versionId = head.res.headers.get('x-amz-version-id');
+    }
+    if (!versionId || versionId === 'null') {
+      throw new Error(`S3 staging ${key}: bucket versioning is required for staged publications.`);
+    }
+    return versionId;
+  };
+  return {
+    async open({ key, contentType }) {
+      let uploadId: string | undefined;
+      let settled = false;
+      const parts: Array<{ partNumber: number; etag: string }> = [];
+      const ensure = async (): Promise<string> => {
+        if (uploadId !== undefined) return uploadId;
+        const { res, value } = await signedFetch(config, 'POST', key, [['uploads', '']], null, contentType,
+          (response) => response.text());
+        if (!res.ok) await s3Error('POST', key, res);
+        const match = /<UploadId>([\s\S]*?)<\/UploadId>/.exec(value ?? '');
+        if (!match) throw new Error(`S3 multipart initiate ${key}: no UploadId returned.`);
+        uploadId = unescapeXml(match[1]);
+        return uploadId;
+      };
+      return {
+        async append(chunk) {
+          const id = await ensure();
+          const partNumber = parts.length + 1;
+          const { res } = await signedFetch(config, 'PUT', key,
+            [['partNumber', String(partNumber)], ['uploadId', id]], chunk, null);
+          if (!res.ok) await s3Error('PUT', key, res);
+          const etag = res.headers.get('etag');
+          if (!etag) throw new Error(`S3 UploadPart ${key}#${partNumber}: missing ETag.`);
+          parts.push({ partNumber, etag });
+        },
+        async commit() {
+          if (parts.length === 0) {
+            const { res } = await signedFetch(config, 'PUT', key, undefined, new Uint8Array(0), contentType);
+            if (!res.ok) await s3Error('PUT', key, res);
+            settled = true;
+            return { versionId: await versionOf(key, res.headers.get('x-amz-version-id')) };
+          }
+          const id = await ensure();
+          const body = textEncoder.encode('<?xml version="1.0" encoding="UTF-8"?>' +
+            `<CompleteMultipartUpload>${parts.map((part) =>
+              `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${escapeXmlText(part.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`);
+          const { res } = await signedFetch(config, 'POST', key, [['uploadId', id]], body, 'application/xml');
+          if (!res.ok) await s3Error('POST', key, res);
+          settled = true;
+          return { versionId: await versionOf(key, res.headers.get('x-amz-version-id')) };
+        },
+        async abort() {
+          if (settled || uploadId === undefined) return;
+          settled = true;
+          await signedFetch(config, 'DELETE', key, [['uploadId', uploadId]], null, null).catch(() => undefined);
+        },
+      };
+    },
+    async openSealed({ key, versionId }) {
+      const { res } = await signedFetch(config, 'GET', key, [['versionId', versionId]], null, null);
+      if (!res.ok) await s3Error('GET', key, res);
+      await verifiedLength(res, key, undefined);
+      return splitBody(res.body);
+    },
+    async openRange({ key, versionId, start, endInclusive }) {
+      const range = { start, endInclusive };
+      const { res } = await signedFetch(config, 'GET', key, [['versionId', versionId]], null, null, undefined,
+        { range: `bytes=${start}-${endInclusive}` });
+      if (!res.ok) await s3Error('GET', key, res);
+      await verifiedLength(res, key, range);
+      return { byteLength: endInclusive - start + 1, stream: splitBody(res.body, endInclusive - start + 1) };
+    },
+    async discard({ key, versionId }) {
+      const { res } = await signedFetch(config, 'DELETE', key,
+        versionId === undefined ? undefined : [['versionId', versionId]], null, null);
+      if (res.status === 404) return;
+      if (!res.ok) await s3Error('DELETE', key, res);
+    },
+  };
+}
+
+/** Writer staging port from the environment (the copy's secrets are scrubbed). */
+export function createS3StagingPortFromEnv(
+  env: Record<string, string | undefined> = process.env,
+  fetchFn?: FetchFn,
+  retry?: S3RetryOptions,
+): import('./staging.ts').StagingPort {
+  const required = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_PREFIX', 'S3_WRITER_ACCESS_KEY', 'S3_WRITER_SECRET_KEY'];
+  const missing = required.filter((name) => !env[name]);
+  if (missing.length > 0) throw new Error(`Missing S3 configuration: ${missing.join(', ')}.`);
+  const port = createS3StagingPort({
+    endpoint: env.S3_ENDPOINT as string, region: env.S3_REGION as string, bucket: env.S3_BUCKET as string,
+    prefix: env.S3_PREFIX as string, accessKey: env.S3_WRITER_ACCESS_KEY as string,
+    secretKey: env.S3_WRITER_SECRET_KEY as string, fetchFn, retry,
+  });
+  delete env.S3_WRITER_SECRET_KEY;
+  return port;
+}
+
 /**
  * Reader-backed release file access for raw. Only `GetObject` under the
  * tier `<prefix>/pages/{page}/releases/{release}/files/…`, signed with the
