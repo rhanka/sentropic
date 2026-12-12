@@ -166,6 +166,43 @@ test('never streams past the requested span', async () => {
   assert.deepEqual(Buffer.concat(chunks), Buffer.from('23456'));
 });
 
+for (const length of ['', '5e0', '9007199254740992']) {
+  test(`refuses malformed partial Content-Length ${JSON.stringify(length)}`, async () => {
+    const { reader } = readerFor(() => new Response(BODY.subarray(0, 5), {
+      status: 206, headers: { 'content-range': 'bytes 0-4/10', 'content-length': length },
+    }));
+    await assert.rejects(reader.openFile(PAGE, RELEASE, 'index.html', {
+      versionId: 'v1', range: { start: 0, endInclusive: 4 },
+    }), { code: 'pinned_range_unverified' });
+  });
+}
+
+test('errors if a verified five-byte range ends after three bytes', async () => {
+  const { reader } = readerFor(() => new Response(BODY.subarray(0, 3), {
+    status: 206, headers: { 'content-range': 'bytes 0-4/10', 'content-length': '5' },
+  }));
+  const file = await reader.openFile(PAGE, RELEASE, 'index.html', {
+    versionId: 'v1', range: { start: 0, endInclusive: 4 },
+  });
+  assert.ok(file);
+  const iterator = file.stream[Symbol.asyncIterator]();
+  assert.deepEqual(Buffer.from((await iterator.next()).value), BODY.subarray(0, 3));
+  await assert.rejects(iterator.next(), { code: 'pinned_range_incomplete' });
+});
+
+test('returning an unopened release body cancels the upstream response', async () => {
+  const seen = { pulls: 0, cancels: 0 };
+  const source = new ReadableStream<Uint8Array>({
+    pull() { seen.pulls++; },
+    cancel() { seen.cancels++; },
+  }, { highWaterMark: 0 });
+  const { reader } = readerFor(() => new Response(source, { headers: { 'content-length': '5' } }));
+  const file = await reader.openFile(PAGE, RELEASE, 'index.html', { versionId: 'v1' });
+  assert.ok(file);
+  await file.stream[Symbol.asyncIterator]().return?.();
+  assert.deepEqual(seen, { pulls: 0, cancels: 1 });
+});
+
 test('the raw host answers an unsatisfiable range with 416 and reads nothing', async () => {
   const asked: Array<{ versionId: string; range?: { start: number; endInclusive: number } }> = [];
   const route = createRawRouter(RAW_SITE, {
