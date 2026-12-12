@@ -82,8 +82,8 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
   - [ ] Lot gate: the scoped test command recorded in the report.
 
 - [ ] **Lot S4 — Lease endpoint**
-  - [ ] RED test: new session lease, `--resume` renewal returning the current `generationId`, `read`-token rejection, cross-principal hijack refusal.
-  - [ ] Implement `POST /api/v1/auth/session/turn/v1/lease`.
+  - [x] RED test: new session lease, `--resume` renewal returning the current `generationId`, `read`-token rejection, cross-principal hijack refusal.
+  - [x] Implement `POST /api/v1/auth/session/turn/v1/lease`.
   - [ ] Lot gate: scoped API test run.
 
 - [ ] **Lot S5 — Production host wiring, real quota and budget**

@@ -44,7 +44,6 @@ const harness = (options: {
   });
   const app = new Hono();
   app.post(SESSION_TURN_PILOT_PATHS.lease, routes.lease);
-  app.get(SESSION_TURN_PILOT_PATHS.sessions, routes.sessions);
   const lease = (body: unknown = { sessionId: 'session-1', workspaceId: 'workspace-1' }) => app.request(
     SESSION_TURN_PILOT_PATHS.lease,
     { body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, method: 'POST' },
