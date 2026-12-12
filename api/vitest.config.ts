@@ -37,6 +37,8 @@ export default defineConfig({
       '@sentropic/chat-core': pkgSrc('chat-core'),
       '@sentropic/chat-server': pkgSrc('chat-server'),
       '@sentropic/cluster-mesh/compose/gateway': pkgSrc('cluster-mesh', 'compose/gateway.ts'),
+      '@sentropic/cluster-mesh/compose/memory': pkgSrc('cluster-mesh', 'compose/memory.ts'),
+      '@sentropic/cluster-mesh/memory': pkgSrc('cluster-mesh', 'memory/access-port.ts'),
       '@sentropic/cluster-mesh/identity/auth-hono': pkgSrc('cluster-mesh', 'identity/auth-hono.ts'),
       '@sentropic/cluster-mesh/notifications': pkgSrc('cluster-mesh', 'notifications/index.ts'),
       '@sentropic/cluster-mesh/compose/llm-mesh': pkgSrc('cluster-mesh', 'compose/llm-mesh.ts'),

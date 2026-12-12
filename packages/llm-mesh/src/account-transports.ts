@@ -37,6 +37,24 @@ export interface AccountTransportAccount {
   enrollmentCompletedAt?: string;
   /** Classified last outcome note; never a secret. Mirrors API last_error. */
   lastError?: string | null;
+  /**
+   * Provider-asked retry delay (ms) of the last rate_limited outcome, or null
+   * when the provider gave none. Classified outcome note; never a secret.
+   */
+  lastRateLimitRetryAfterMs?: number | null;
+  /**
+   * ISO instant the quota (rate-limited) window ends. Tracked independently
+   * of `cooldownUntil`: a short sibling rate limit inside a longer
+   * non-quota cooldown ends its rate-limited reporting here, while the
+   * seat stays in cooldown. Absent on legacy records (note + cooldown).
+   */
+  rateLimitUntil?: string | null;
+  /**
+   * ISO instant the provider-asked explicit retry delay ends. A headerless
+   * sibling refusal extends the rate window but never erases this earlier
+   * explicit ask, so Retry-After keeps decaying against it.
+   */
+  explicitRetryUntil?: string | null;
 }
 
 export interface AccountTransportAcquireInput {
@@ -93,6 +111,21 @@ export interface AccountTransportAcquisition {
   recordOutcome(outcome: AccountTransportOutcome): Promise<void>;
   /** Releases an unfinished reservation without changing account health. */
   release?(): Promise<void>;
+  /**
+   * Releases the reservation now while keeping a one-shot deferred
+   * outcome recorder, for same-account recovery reacquisition under a
+   * one-live-acquisition rule. Settle exactly once.
+   */
+  releaseWithDeferredOutcome?(): Promise<{
+    recordOutcome(outcome: AccountTransportOutcome): Promise<void>;
+    discard(): Promise<void>;
+  }>;
+  /**
+   * Internal: set by the local account service when acquisition already
+   * refreshed this account's credential, so priority recovery does not
+   * spend a second refresh on the same request.
+   */
+  authRefreshedDuringAcquire?: boolean;
 }
 
 /**
@@ -107,7 +140,14 @@ export interface AccountTransportCoordinator {
 export class AccountTransportAcquireError extends Error {
   constructor(
     message: string,
-    readonly code: 'no_account' | 'no_active_account' | 'access-unavailable',
+    /**
+     * Machine-readable refusal kind. `'account-removed'` (removal barrier)
+     * and `'scope-mismatch'` (owner scope) are hard safety refusals:
+     * consumers must branch on this code, never on message text.
+     */
+    readonly code:
+      | 'no_account' | 'no_active_account' | 'access-unavailable'
+      | 'account-removed' | 'scope-mismatch',
   ) {
     super(message);
     this.name = 'AccountTransportAcquireError';
@@ -130,8 +170,20 @@ interface StoredReservation extends AccountTransportReservation {
 }
 
 const DEFAULT_RESERVATION_TTL_MS = 5 * 60 * 1000;
-/** Default cooldown when rate_limited outcome has no retryAfterMs (60 seconds). */
-const DEFAULT_COOLDOWN_MS = 60_000;
+/**
+ * Default cooldown when rate_limited outcome has no retryAfterMs (60 seconds).
+ * Shared with the route health layer so a delay-less rate limit recovers on
+ * the same schedule everywhere.
+ */
+export const DEFAULT_COOLDOWN_MS = 60_000;
+/**
+ * Hard ceiling for a provider-asked cooldown. Outcomes can arrive from any
+ * caller (the gateway forwards upstream Retry-After values verbatim), so the
+ * coordinator bounds the requested delay itself: a non-finite or oversized
+ * retryAfterMs must never overflow `new Date(now + retryMs)` into an
+ * Invalid Date that wedges the account in cooldown permanently.
+ */
+export const MAX_ACCOUNT_COOLDOWN_MS = 15 * 60 * 1_000;
 
 const toDate = (value: Date | string | number | undefined): Date => {
   if (value instanceof Date) {
@@ -163,6 +215,10 @@ const buildLeaseKey = (input: AccountTransportAcquireInput): string | undefined 
     normalizeOptional(input.modelId),
   ].join('\u001f');
 };
+
+/** Parse an optional ISO instant field; NaN when absent or invalid. */
+const parseInstantMs = (value: string | null | undefined): number =>
+  typeof value === 'string' && value ? Date.parse(value) : Number.NaN;
 
 const isCooldownActive = (account: StoredAccount, now: Date): boolean => {
   if (account.status !== 'cooldown') {
@@ -324,6 +380,22 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         outcomeRecorded = true;
         this.reservations.delete(reservation.reservationId);
       },
+      releaseWithDeferredOutcome: async () => {
+        if (outcomeRecorded) {
+          return { recordOutcome: async () => {}, discard: async () => {} };
+        }
+        outcomeRecorded = true;
+        this.reservations.delete(reservation.reservationId);
+        let settled = false;
+        return {
+          recordOutcome: async (outcome) => {
+            if (settled) return;
+            settled = true;
+            this.applyOutcome(account, outcome);
+          },
+          discard: async () => { settled = true; },
+        };
+      },
     };
   }
 
@@ -458,6 +530,12 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
       if (account.status === 'cooldown' && !isCooldownActive(account, now)) {
         account.status = 'active';
         account.cooldownUntil = undefined;
+        // The rate-limit note dies with its cooldown: a stale provider delay
+        // must never survive the expiry into a later cooldown's diagnostic
+        // or the persisted record a restart restores.
+        account.lastRateLimitRetryAfterMs = undefined;
+        account.rateLimitUntil = undefined;
+        account.explicitRetryUntil = undefined;
         recovered.push(account.accountId);
       }
     }
@@ -465,6 +543,86 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
   }
 
   private applyOutcome(account: StoredAccount, outcome: AccountTransportOutcome): void {
+    if (outcome.status === 'rate_limited') {
+      // A re-authentication refusal is terminal for the credential: a rate
+      // limit recorded by an already-in-flight sibling lease must not flip
+      // the seat back to cooldown, returning a broken credential to active
+      // once that shorter window expires.
+      if (account.status === 'reauth_required') {
+        return;
+      }
+      // Remember whether the provider asked for a specific retry delay so a
+      // route diagnostic can carry it; the cooldown itself still falls back
+      // to DEFAULT_COOLDOWN_MS when the provider gave none. The delay is
+      // validated and clamped: only finite positive values apply, capped at
+      // MAX_ACCOUNT_COOLDOWN_MS, so cooldownUntil is always a valid date and
+      // the account can never be stuck in cooldown.
+      const requestedRetryMs = typeof outcome.retryAfterMs === 'number'
+        && Number.isFinite(outcome.retryAfterMs) && outcome.retryAfterMs > 0
+        ? Math.min(Math.ceil(outcome.retryAfterMs), MAX_ACCOUNT_COOLDOWN_MS)
+        : null;
+      const finishedAt = toDate(outcome.finishedAt);
+      const finishedMs = finishedAt.getTime();
+      // A concurrent shorter refusal must never truncate an active
+      // rate-limit window: the seat recovers at the later instant.
+      const existingUntilMs = account.status === 'cooldown' && account.cooldownUntil
+        ? new Date(account.cooldownUntil).getTime()
+        : Number.NaN;
+      const nextUntilMs = finishedMs + (requestedRetryMs ?? DEFAULT_COOLDOWN_MS);
+      const hasActiveWindow = account.status === 'cooldown' && Number.isFinite(existingUntilMs)
+        && existingUntilMs > finishedMs;
+      // The quota window ends independently of the overall cooldown: a
+      // short sibling refusal inside a longer non-quota cooldown sets a
+      // short rateLimitUntil (rate-limited reporting stops there) while
+      // cooldownUntil keeps the longer horizon, and a longer refusal
+      // extends the quota window monotonically.
+      const existingRateUntilMs = parseInstantMs(account.rateLimitUntil);
+      const rateUntilMs = Number.isFinite(existingRateUntilMs)
+        ? Math.max(existingRateUntilMs, nextUntilMs)
+        : nextUntilMs;
+      // The explicit provider delay likewise only ever extends: a
+      // headerless sibling (requestedRetryMs null) leaves an earlier
+      // explicit ask untouched instead of erasing its Retry-After.
+      const existingExplicitUntilMs = parseInstantMs(account.explicitRetryUntil);
+      const explicitUntilMs = requestedRetryMs !== null
+        ? (Number.isFinite(existingExplicitUntilMs)
+          ? Math.max(existingExplicitUntilMs, finishedMs + requestedRetryMs)
+          : finishedMs + requestedRetryMs)
+        : existingExplicitUntilMs;
+      // The note follows the retained quota window: it updates only when
+      // this refusal sets or extends that window.
+      if (rateUntilMs === nextUntilMs) {
+        account.lastRateLimitRetryAfterMs = requestedRetryMs;
+      }
+      account.rateLimitUntil = new Date(rateUntilMs).toISOString();
+      if (Number.isFinite(explicitUntilMs)) {
+        account.explicitRetryUntil = new Date(explicitUntilMs).toISOString();
+      }
+      account.status = 'cooldown';
+      account.cooldownUntil = new Date(
+        hasActiveWindow ? Math.max(existingUntilMs, nextUntilMs) : nextUntilMs,
+      ).toISOString();
+      return;
+    }
+
+    // Any non-quota outcome clears the rate-limit metadata — unless the
+    // quota window itself is still active: a completion from an
+    // already-in-flight sibling lease (burst traffic is what triggers
+    // 429s) must not strip the note and silence the seat's 429 diagnostic
+    // for the rest of the window. Legacy records without rateLimitUntil
+    // fall back to the note plus the overall cooldown horizon.
+    const finishedMs = toDate(outcome.finishedAt).getTime();
+    const rateUntilMs = parseInstantMs(account.rateLimitUntil);
+    const rateWindowActive = Number.isFinite(rateUntilMs)
+      ? rateUntilMs > finishedMs
+      : account.status === 'cooldown'
+        && account.lastRateLimitRetryAfterMs !== undefined
+        && isCooldownActive(account, toDate(outcome.finishedAt));
+    if (!rateWindowActive) {
+      account.lastRateLimitRetryAfterMs = undefined;
+      account.rateLimitUntil = undefined;
+      account.explicitRetryUntil = undefined;
+    }
     if (outcome.status === 'auth_failed') {
       // Externally custodied seats never flip to re-authentication: a 401
       // on served external access is classified access-unavailable, keeping
@@ -475,19 +633,20 @@ export class InMemoryAccountTransportCoordinator implements AccountTransportCoor
         );
         account.lastError =
           `Seat ${authority?.seatRef ?? account.accountId} access-unavailable; awaiting the next imported projection.`;
+        // Even though the sibling-preservation above kept the metadata,
+        // an auth failure ends the quota reporting here: the external
+        // return must not skip the clear the self-custodied path performs.
+        account.lastRateLimitRetryAfterMs = undefined;
+        account.rateLimitUntil = undefined;
+        account.explicitRetryUntil = undefined;
         return;
       }
       account.status = 'reauth_required';
+      // A terminal credential failure clears the metadata unconditionally.
+      account.lastRateLimitRetryAfterMs = undefined;
+      account.rateLimitUntil = undefined;
+      account.explicitRetryUntil = undefined;
       return;
-    }
-
-    if (outcome.status === 'rate_limited') {
-      account.status = 'cooldown';
-      const retryMs = typeof outcome.retryAfterMs === 'number' && outcome.retryAfterMs > 0
-        ? outcome.retryAfterMs
-        : DEFAULT_COOLDOWN_MS;
-      const finishedAt = toDate(outcome.finishedAt);
-      account.cooldownUntil = new Date(finishedAt.getTime() + retryMs).toISOString();
     }
   }
 }
