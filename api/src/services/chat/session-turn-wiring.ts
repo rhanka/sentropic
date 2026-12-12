@@ -1,11 +1,10 @@
 import type { Handler } from 'hono';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import type { Pool } from 'pg';
 
 import type { CapacityAdmission, SessionTurnAuthority, SessionTurnRoutePorts } from '@sentropic/cluster-mesh';
 import { fromJwksPort } from '@sentropic/oauth-verify';
 
 import { db, pool } from '../../db/client';
-import { sessionWorkspaceBindings } from '../../db/control-schema';
 import { logger } from '../../logger';
 import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS,
   type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
@@ -13,7 +12,6 @@ import { createJwksAdapter } from '../auth/jwks-adapter';
 import { clusterMeshAdapter } from '../cluster-mesh-adapter';
 import { createDrizzleBindingStore, sessionWorkspaceService } from '../cluster-mesh/session-workspace';
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
-import { pgTextArray } from '../llm-metering/budget-admission';
 import { getWorkspaceRole } from '../workspace-access';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
   type SessionTurnAuthorizeRecord } from './session-turn-authorizer';
@@ -70,39 +68,51 @@ const membershipOf = async (principalId: string, workspaceId: string): Promise<{
 const workspaceAccessOf = async (principalId: string, workspaceId: string): Promise<boolean> =>
   (await getWorkspaceRole(principalId, workspaceId)) !== null;
 
-/** The caller's own attached workspace sessions, most recently active first, with any running turn. */
-const listWorkspaceSessions = async (input: {
-  tenantId: string;
-  workspaceId: string;
-  principalId: string;
-  limit: number;
-}): Promise<SessionTurnSessionSummary[]> => {
-  const rows = await db.select({
-    sessionId: sessionWorkspaceBindings.sessionId,
-    updatedAt: sessionWorkspaceBindings.updatedAt,
-    workspaceId: sessionWorkspaceBindings.workspaceId,
-  }).from(sessionWorkspaceBindings).where(and(
-    eq(sessionWorkspaceBindings.tenantId, input.tenantId),
-    eq(sessionWorkspaceBindings.workspaceId, input.workspaceId),
-    eq(sessionWorkspaceBindings.principalId, input.principalId),
-    eq(sessionWorkspaceBindings.status, 'attached'),
-  )).orderBy(desc(sessionWorkspaceBindings.updatedAt)).limit(input.limit);
-  if (rows.length === 0) return [];
-  // A turn in flight is discovered from the durable job, never from an in-process map.
-  const active = await db.execute(sql`SELECT data::jsonb->>'sessionId' AS session_id, id
-    FROM job_queue WHERE type = 'session_turn' AND status = 'turn_dispatched'
-    AND data::jsonb->>'sessionId' = ANY(${pgTextArray(rows.map(row => row.sessionId))})`);
-  const activeBySession = new Map<string, string>(
-    (active.rows as { session_id: string | null; id: string }[])
-      .filter(row => row.session_id)
-      .map(row => [row.session_id!, row.id]),
-  );
+/**
+ * The caller's own attached workspace sessions, most recently active first, with any running turn.
+ * The active turn is resolved in the database and only on the generation this host serves: one
+ * dispatch of that generation, the newest one, and only its wire `turnId` — never the job id a
+ * resume could not address, and never a turn the current generation cannot claim.
+ */
+const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, active_turn.active_turn_id
+  FROM control.session_workspace_bindings b
+  LEFT JOIN LATERAL (
+    SELECT j.data::jsonb->>'turnId' AS active_turn_id
+    FROM job_queue j
+    WHERE j.type = 'session_turn' AND j.data::jsonb->>'sessionId' = b.session_id
+      AND j.status = 'turn_dispatched' AND j.data::jsonb->>'generationId' = $5::text
+    ORDER BY j.created_at DESC, j.id DESC
+    LIMIT 1
+  ) active_turn ON TRUE
+  WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.principal_id = $3 AND b.status = 'attached'
+  ORDER BY b.updated_at DESC
+  LIMIT $4`;
+
+interface SessionListRow {
+  active_turn_id: string | null;
+  session_id: string;
+  updated_at: Date;
+  workspace_id: string;
+}
+
+export const listWorkspaceSessions = async (
+  db: Pick<Pool, 'query'>,
+  input: { tenantId: string; workspaceId: string; principalId: string; limit: number },
+  generation: () => { readonly generationId: string; readonly status: string },
+): Promise<SessionTurnSessionSummary[]> => {
+  // No turn has authority while this host serves no active generation: the clause then binds no row,
+  // so every session answers "no active turn" instead of a stale reference.
+  const served = generation();
+  const { rows } = await db.query<SessionListRow>(SESSION_LIST_SQL, [
+    input.tenantId, input.workspaceId, input.principalId, input.limit,
+    served.status === 'active' ? served.generationId : null,
+  ]);
   return rows.map(row => ({
-    activeTurnId: activeBySession.get(row.sessionId) ?? null,
-    leaseExpiresAt: new Date(row.updatedAt.getTime() + SESSION_TURN_LEASE_SECONDS * 1000).toISOString(),
-    sessionId: row.sessionId,
-    updatedAt: row.updatedAt.toISOString(),
-    workspaceId: row.workspaceId,
+    activeTurnId: row.active_turn_id,
+    leaseExpiresAt: new Date(row.updated_at.getTime() + SESSION_TURN_LEASE_SECONDS * 1000).toISOString(),
+    sessionId: row.session_id,
+    updatedAt: row.updated_at.toISOString(),
+    workspaceId: row.workspace_id,
   }));
 };
 
@@ -158,7 +168,7 @@ export const sessionTurnPortsFor = (
     },
     binding: sessionId => store.findBySession(sessionId),
     generation,
-    list: listWorkspaceSessions,
+    list: input => listWorkspaceSessions(pool, input, generation),
     membership: membershipOf,
     renew: (current, next) => store.compareAndSet(current, next),
     verify: request => tokens.verify(request),
