@@ -916,6 +916,62 @@ describe('concurrent registration (N1)', () => {
     await expect(registerLegacyArchives({ manifest, stateDir })).rejects.toThrow(/holds 2 active identities/iu);
     expect(ledgerProbe(stateDir)).toHaveLength(2);
   });
+
+  it('serializes overlapping header confirmations so no writer leaks its marker (N10-1)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    ledgerExec(stateDir, 'PRAGMA application_id = 9001');
+    const batchOf = (manifest: LegacyAdoptionManifest): ArchiveBatch => {
+      const ledger = openSessionArchiveLedger(stateDir);
+      try {
+        const item = manifest.entries[0]!;
+        const observed = archiveRowSnapshot(ledger.findArchives(manifest.namespace.namespaceId, item.objectKey));
+        return issue(manifest, stateDir, [{ upsert: upsertOf(manifest, item), observed, observation: absentLocalEvidence() }]);
+      } finally { ledger.close(); }
+    };
+    const batchA = batchOf(manifestOf([entry(KEYS[1]!)]));
+    const batchB = batchOf(manifestOf([entry(KEYS[2]!)]));
+    const ledgerA = openSessionArchiveLedger(stateDir);
+    const ledgerB = openSessionArchiveLedger(stateDir);
+    // Writer B starts while A is inside its header confirmation and pauses
+    // after writing its marker, before restoring: the interleaving a
+    // ledger-level lock held for the whole confirmation must serialize.
+    let writerBError: unknown;
+    let triggered = false;
+    let aDb: DatabaseSync | undefined;
+    let beginsOnB = 0;
+    const originalPrepare = DatabaseSync.prototype.prepare;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      const statement = originalPrepare.call(this, sql);
+      if (!triggered && sql.includes('wal_checkpoint(FULL)')) {
+        triggered = true;
+        aDb = this;
+        try { ledgerB.applyArchives(batchB, new Date().toISOString()); } catch (error) { writerBError = error; }
+      }
+      return statement;
+    });
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (triggered && aDb !== undefined && this !== aDb && sql === 'BEGIN IMMEDIATE') {
+        beginsOnB += 1;
+        if (beginsOnB === 2) throw new Error('writer B paused after its marker');
+      }
+      return originalExec.call(this, sql);
+    });
+    try {
+      expect(() => ledgerA.applyArchives(batchA, new Date().toISOString())).not.toThrow();
+    } finally {
+      ledgerB.close();
+      ledgerA.close();
+    }
+    expect(String(writerBError)).toMatch(/busy/iu);
+    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    try {
+      expect(probe.prepare('PRAGMA application_id').get()).toEqual({ application_id: 9001 });
+    } finally { probe.close(); }
+    expect(ledgerProbe(stateDir).map((row) => row.object_key)).toEqual([PREFIX + KEYS[0]!, PREFIX + KEYS[1]!]);
+    expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
+  });
 });
 
 describe('prepared-write boundary (R3-2)', () => {
