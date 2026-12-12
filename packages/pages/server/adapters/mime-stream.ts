@@ -20,10 +20,23 @@ import { TEXT_MIME_RE, validateFileBytes } from '@sentropic/artifacts/server/mim
 const SVG_HEAD_PREFIX_BYTES = 12;
 const WHITESPACE = /\s/;
 const MATCH = -1;
+/** Automaton states of the two `href` patterns, one per pattern segment. */
+const HREF_ASSIGN = 4;
+const HREF_QUOTE = 5;
+const HREF_LOOKAHEAD = 6;
+const XLINK_ASSIGN = 10;
+const XLINK_QUOTE = 11;
+const XLINK_LOOKAHEAD = 12;
 
 /**
  * Bounded lexical state for the SVG forbidden-content scan. Each field is the
  * number of characters matched so far in its pattern; no text is retained.
+ *
+ * The patterns are the whole-buffer validator's, character for character:
+ * `/<svg[\s>]/i`, `/<script/i`, `/\son[a-z]+\s*=/i`, `href\s*=\s*["'](?!#)/i`
+ * and `xlink:href\s*=\s*["'](?!#)/i`. Every automaton below restarts exactly
+ * where that pattern could start again, so the stream accepts and refuses the
+ * same documents the whole-buffer validator does.
  */
 type SvgScan = {
   root: number;
@@ -60,8 +73,9 @@ function stepScript(state: number, letter: string): number {
 
 /**
  * `\son[a-z]+\s*=` — whitespace, `on`, one or more letters, optional
- * whitespace, `=`. The letter run and the whitespace run are unbounded, which
- * is exactly why the state is kept rather than a text window.
+ * whitespace, `=`. The letter run (state 4) and the whitespace run (state 5)
+ * are distinct states: a letter after that whitespace cannot continue the
+ * pattern (`[a-z]+\s*=` admits no letter there), so `\son a b=` is not a match.
  */
 function stepHandler(state: number, letter: string): number {
   const space = WHITESPACE.test(letter);
@@ -71,7 +85,8 @@ function stepHandler(state: number, letter: string): number {
     case 1: return letter === 'o' ? 2 : space ? 1 : 0;
     case 2: return letter === 'n' ? 3 : space ? 1 : 0;
     case 3: return word ? 4 : space ? 1 : 0;
-    default: return letter === '=' ? MATCH : space || word ? 4 : 0;
+    case 4: return letter === '=' ? MATCH : word ? 4 : space ? 5 : 0;
+    default: return letter === '=' ? MATCH : space ? 5 : letter === 'o' ? 2 : 0;
   }
 }
 
@@ -82,9 +97,9 @@ function stepHref(state: number, letter: string): number {
     case 0: return letter === 'h' ? 1 : 0;
     case 1: return letter === 'r' ? 2 : letter === 'h' ? 1 : 0;
     case 2: return letter === 'e' ? 3 : letter === 'h' ? 1 : 0;
-    case 3: return letter === 'f' ? 4 : letter === 'h' ? 1 : 0;
-    case 4: return letter === '=' ? 5 : space ? 4 : letter === 'h' ? 1 : 0;
-    case 5: return letter === '"' || letter === "'" ? 6 : space ? 5 : letter === 'h' ? 1 : 0;
+    case 3: return letter === 'f' ? HREF_ASSIGN : letter === 'h' ? 1 : 0;
+    case HREF_ASSIGN: return letter === '=' ? HREF_QUOTE : space ? HREF_ASSIGN : letter === 'h' ? 1 : 0;
+    case HREF_QUOTE: return letter === '"' || letter === "'" ? HREF_LOOKAHEAD : space ? HREF_QUOTE : letter === 'h' ? 1 : 0;
     default: return letter === '#' ? 0 : MATCH;
   }
 }
@@ -103,9 +118,10 @@ function stepXlink(state: number, letter: string): number {
     case 6: return letter === 'h' ? 7 : restart();
     case 7: return letter === 'r' ? 8 : letter === 'h' ? 7 : restart();
     case 8: return letter === 'e' ? 9 : letter === 'h' ? 7 : restart();
-    case 9: return letter === 'f' ? 10 : letter === 'h' ? 7 : restart();
-    case 10: return letter === '=' ? 11 : space ? 10 : letter === 'h' ? 7 : restart();
-    case 11: return letter === '"' || letter === "'" ? 12 : space ? 11 : letter === 'h' ? 7 : restart();
+    case 9: return letter === 'f' ? XLINK_ASSIGN : letter === 'h' ? 7 : restart();
+    case XLINK_ASSIGN: return letter === '=' ? XLINK_QUOTE : space ? XLINK_ASSIGN : letter === 'h' ? 7 : restart();
+    case XLINK_QUOTE: return letter === '"' || letter === "'" ? XLINK_LOOKAHEAD
+      : space ? XLINK_QUOTE : letter === 'h' ? 7 : restart();
     default: return letter === '#' ? 0 : MATCH;
   }
 }
@@ -115,11 +131,12 @@ function stepXlink(state: number, letter: string): number {
  * pattern. State is constant size; the character is never accumulated.
  */
 function scanSvg(state: SvgScan, letter: string): void {
+  // `/i` on the whole-buffer patterns: every automaton sees the folded form.
+  const lower = letter.toLowerCase();
   if (!state.rootSeen) {
-    state.root = stepRoot(state.root, letter);
+    state.root = stepRoot(state.root, lower);
     if (state.root === MATCH) { state.rootSeen = true; state.root = 0; }
   }
-  const lower = letter.toLowerCase();
   state.script = stepScript(state.script, lower);
   if (state.script === MATCH) throw forbidden();
   state.handler = stepHandler(state.handler, lower);
@@ -128,6 +145,16 @@ function scanSvg(state: SvgScan, letter: string): void {
   if (state.href === MATCH) throw forbidden();
   state.xlink = stepXlink(state.xlink, lower);
   if (state.xlink === MATCH) throw forbidden();
+}
+
+/**
+ * The pending negative lookahead at end of input. `(?!#)` succeeds when no
+ * `#` follows, and nothing follows the last character, so a quote that ends
+ * the document completes the pattern. The whole-buffer validator matches it;
+ * a stream that only checks on the next character would accept it.
+ */
+function finishSvg(state: SvgScan): void {
+  if (state.href === HREF_LOOKAHEAD || state.xlink === XLINK_LOOKAHEAD) throw forbidden();
 }
 
 /** Tee-validation wrapper over one byte source, decided by declared MIME. */
@@ -164,5 +191,6 @@ export async function* validatedChunks(
     if (failure instanceof Error && /^SVG contains/.test(failure.message)) throw failure;
     throw new Error(`text type ${mime} is not strict UTF-8`);
   }
+  if (svg) finishSvg(scan);
   if (svg && !scan.rootSeen) throw new Error('SVG has no root <svg> element');
 }
