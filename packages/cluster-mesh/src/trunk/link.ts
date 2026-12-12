@@ -1388,9 +1388,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (type === 'state.end') syncInFlight = false;
     } else if (type === 'state.active') {
       phase = 'ACTIVE';
-      // §4.2/§7.4: the catalogue channel is pre-allocated for this generation
-      // as it becomes active — no ledger survives the generation it belonged to.
-      installLedger(1);
+      // §7.4 rule 2: only the app admits state.active, and the app hop grants
+      // the node's window — it keeps no sender ledger to pre-allocate.
       clearDeadline();
       peerAck = null;
       appliedEmitted = null;
