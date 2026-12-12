@@ -44,7 +44,8 @@ function versionedS3(options: { served?: Map<string, string>; versions?: boolean
       const start = Number(match?.[1] ?? 0);
       const end = match === null ? full.byteLength - 1 : Number(match[2]);
       const bytes = full.subarray(start, end + 1);
-      return new Response(method === 'HEAD' ? null : bytes, { status: 200,
+      // A real store answers a satisfiable Range with 206, never a whole 200.
+      return new Response(method === 'HEAD' ? null : bytes, { status: match === null ? 200 : 206,
         headers: { 'content-type': 'text/html', 'content-length': String(bytes.byteLength),
           ...(match === null ? {} : { 'content-range': `bytes ${start}-${end}/${full.byteLength}` }),
           ...(versionId === null ? {} : { 'x-amz-version-id': found.versionId }) } });
