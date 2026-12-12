@@ -31,7 +31,7 @@ let beforeSqliteWriteOpen: ((path: string) => () => void) | undefined;
 let sqliteOpens: boolean[] | undefined;
 // Fault seams for the ledger lock (item 3): a lock whose initialization or
 // release fails must not leave an entry that blocks every later registration.
-const fileFaults = vi.hoisted(() => ({ lockFsyncFailure: false }));
+const fileFaults = vi.hoisted(() => ({ lockFsyncFailure: false, lockInitReplaceEntry: false }));
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>();
   return {
@@ -41,6 +41,12 @@ vi.mock('node:fs', async (load) => {
         let target = '';
         try { target = fs.readlinkSync(`/proc/self/fd/${fd}`); } catch { target = ''; }
         if (target.endsWith('ledger.sqlite3.lock')) {
+          if (fileFaults.lockInitReplaceEntry) {
+            try {
+              fs.unlinkSync(target);
+              fs.writeFileSync(target, '9998\n2026-01-03T00:00:00.000Z\nfedcba9876543210\n', { mode: 0o600 });
+            } catch { /* the entry the test replaces is created best-effort */ }
+          }
           throw Object.assign(new Error('EIO: simulated lock fsync failure'), { code: 'EIO' });
         }
       }
@@ -258,6 +264,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.restoreAllMocks();
   fileFaults.lockFsyncFailure = false;
+  fileFaults.lockInitReplaceEntry = false;
   for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -1158,6 +1165,44 @@ describe('concurrent registration (N1)', () => {
       ledgerFiles.releaseLedgerLock(lock);
       releaseLedgerHandles(handles);
     }
+  });
+
+  it('refuses to unlink a replacement lock entry on release (N12-4)', async () => {
+    const stateDir = await freshStateDir();
+    const handles = holdLedgerHandles(stateDir, true)!;
+    const lock = ledgerFiles.acquireLedgerLock(handles.directory, stateDir);
+    try {
+      const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+      const replacement = '9999\n2026-01-03T00:00:00.000Z\nfedcba9876543210\n';
+      unlinkSync(lockPath);
+      writeFileSync(lockPath, replacement, { mode: 0o600 });
+      // The held descriptor still names the acquired inode: release must
+      // refuse the mismatch instead of deleting the replacement entry.
+      expect(() => ledgerFiles.releaseLedgerLock(lock)).toThrow(/cannot release the session archive ledger lock/u);
+      expect(readFileSync(lockPath, 'utf8')).toBe(replacement);
+      expect(() => fstatSync(lock.handle)).toThrow(/EBADF/u);
+      expect(() => ledgerFiles.releaseLedgerLock(lock)).not.toThrow();
+    } finally {
+      try { ledgerFiles.releaseLedgerLock(lock); } catch { /* already released */ }
+      releaseLedgerHandles(handles);
+    }
+  });
+
+  it('leaves a replacement lock entry untouched when initialization cleanup runs (N12-4)', async () => {
+    const stateDir = await freshStateDir();
+    fileFaults.lockFsyncFailure = true;
+    fileFaults.lockInitReplaceEntry = true;
+    try {
+      await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir }))
+        .rejects.toThrow(/simulated lock fsync failure/u);
+    } finally {
+      fileFaults.lockFsyncFailure = false;
+      fileFaults.lockInitReplaceEntry = false;
+    }
+    // The entry now at the lock path is not the one initialization created,
+    // so its cleanup may not remove it.
+    expect(readFileSync(join(stateDir, 'ledger.sqlite3.lock'), 'utf8'))
+      .toBe('9998\n2026-01-03T00:00:00.000Z\nfedcba9876543210\n');
   });
 
   it('reads format eligibility before confirmation and revalidates it after (N12-1, item 4)', async () => {
