@@ -310,9 +310,11 @@ describe('review F6/F7 — monotonic syncGeneration and atomic begin', () => {
 
 describe('review F10 — envelope admission precedes observation, domain validation follows', () => {
   it('observes a domain-invalid record with a trustworthy envelope before refusing it', () => {
-    const link = openNode();
-    activateTrunkLink(link);
-    const s = link.snapshot().sequences['app-to-node'];
+    // App hop: cat.delta is directionally correct here, so the lifecycle
+    // verdict admits it and domain validation decides after observation.
+    const link = openApp();
+    activateTrunkApp(link);
+    const s = link.snapshot().sequences['node-to-app'];
     // cat.delta without nodeId: envelope { v, t, ch, s } is trustworthy,
     // the domain payload is not (§3.2 observation semantics).
     expect(link.dispatchInbound(link.transport(), {
@@ -320,7 +322,7 @@ describe('review F10 — envelope admission precedes observation, domain validat
     })).toMatchObject({
       ok: false, code: 'trunk_schema_missing_field', observed: true, terminated: true, preAdmission: false,
     });
-    expect(link.snapshot().sequences['app-to-node']).toBe(s + 1);
+    expect(link.snapshot().sequences['node-to-app']).toBe(s + 1);
   });
 
   it('observes a bad-field maintenance record before terminating on it', () => {
@@ -514,7 +516,7 @@ describe('review F2 — exact transport tokens and generation credentials', () =
 
   it('requires the current lifecycle token for generation transitions', () => {
     const link = openNode();
-    expect(() => link.beginGeneration(2, link.lifecycleToken())).toThrow(RangeError);
+    expect(() => link.beginGeneration(2)).toThrow(RangeError);
     expect(() => link.beginGeneration(2, { generation: 1 } as never)).toThrow(RangeError);
     expect(link.generation()).toBe(1);
     link.beginGeneration(2, link.lifecycleToken());
@@ -525,7 +527,7 @@ describe('review F2 — exact transport tokens and generation credentials', () =
 
   it('requires the current lifecycle token to terminate', () => {
     const link = openNode();
-    expect(() => link.terminate('boot-failed', { lifecycleToken: link.lifecycleToken() })).toThrow(RangeError);
+    expect(() => link.terminate('boot-failed')).toThrow(RangeError);
     expect(link.termination()).toBeNull();
     link.terminate('boot-failed', { lifecycleToken: link.lifecycleToken() });
     expect(link.termination()).toEqual({ code: 'boot-failed', preAdmission: false });
