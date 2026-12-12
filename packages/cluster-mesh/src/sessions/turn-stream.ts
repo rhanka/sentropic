@@ -3,7 +3,30 @@ import type { Hono, MiddlewareHandler } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import type { SessionTurnRoutePorts } from '../hono/session-contracts.js';
-import { sessionTurnPaths, sessionTurnPayloadDigest, verifySessionTurnAuthority, type SessionTurnEvent, type SessionTurnMeter, type SessionTurnTerminal } from './turn.js';
+import { sessionTurnPaths, sessionTurnPayloadDigest, verifySessionTurnAuthority, type SessionTurnAddress, type SessionTurnAuthority, type SessionTurnEvent, type SessionTurnMeter, type SessionTurnTerminal } from './turn.js';
+
+export type SessionTurnOperation = keyof typeof sessionTurnPaths;
+
+/** A host-resolved refusal that must reach the client as JSON, before any event stream opens. */
+export interface SessionTurnStreamRefusal {
+  readonly status: 403 | 404;
+  readonly error: 'session_turn_authority_refused' | 'session_turn_stream_unavailable';
+}
+
+/**
+ * Ownership and lease presence are host knowledge, not route knowledge: the host answers them
+ * for a `stream` request so an unknown turn is `404` and a foreign turn is `403` instead of an
+ * abruptly terminated `200 text/event-stream`. Optional, so a port that has nothing to add keeps
+ * the frozen `SessionTurnRoutePorts` shape.
+ */
+export interface SessionTurnPreflightPort {
+  preflight(turn: SessionTurnAddress, authority: SessionTurnAuthority): Promise<SessionTurnStreamRefusal | null>;
+}
+
+/** The operation a request path performs, independent of the mount prefix; never a partial match. */
+export const sessionTurnOperationForPath = (pathname: string): SessionTurnOperation | undefined =>
+  (Object.keys(sessionTurnPaths) as SessionTurnOperation[])
+    .find(operation => pathname === sessionTurnPaths[operation] || pathname.endsWith(sessionTurnPaths[operation]));
 
 const id = z.string().min(1);
 const address = z.strictObject({ sessionId: id, workspaceId: id, generationId: id, turnId: id });
@@ -14,7 +37,8 @@ const request = z.discriminatedUnion('operation', [
 ]);
 
 export function mountSessionTurnRoutes(
-  router: Hono, ports: SessionTurnRoutePorts | null, ensureAuthor: MiddlewareHandler, generationId: string,
+  router: Hono, ports: (SessionTurnRoutePorts & Partial<SessionTurnPreflightPort>) | null,
+  ensureAuthor: MiddlewareHandler, generationId: string,
 ): void {
   for (const operation of ['submit', 'stream', 'cancel'] as const) router.post(sessionTurnPaths[operation], ensureAuthor, async c => {
     if (!ports) return c.json({ error: 'session_turn_unavailable' }, 503);
@@ -31,6 +55,9 @@ export function mountSessionTurnRoutes(
       return receipt ? c.json(receipt) : c.json({ error: 'session_turn_conflict' }, 409);
     }
     if (action === 'cancel') return (await ports.cancel(turn, authority)) ? c.body(null, 204) : c.notFound();
+    // The ownership answer is host knowledge and lands before the SSE body commits a 200.
+    const refusal = await ports.preflight?.(turn, authority);
+    if (refusal) return c.json({ error: refusal.error }, refusal.status);
     return streamSSE(c, async stream => {
       const reader = new AbortController();
       stream.onAbort(() => reader.abort());

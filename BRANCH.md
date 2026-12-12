@@ -68,7 +68,7 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
 
 - [ ] **Lot S1 — Pre-stream ownership, generation check and operation-aware auth seam**
   - [x] RED `packages/cluster-mesh/tests/session-turn-stream.spec.ts`: `404` on an unknown turn and `403` on a cross-generation `stream`, both as JSON before any `text/event-stream` open, plus the exported path-to-operation seam.
-  - [ ] Implement `preflight` on the route ports, the path-to-operation mapper and the api host preflight.
+  - [x] Implement `preflight` on the route ports, the path-to-operation mapper and the api host preflight.
   - [ ] Lot gate: `make test-cluster-mesh SCOPE=packages/cluster-mesh/tests/session-turn-stream.spec.ts ENV=test-stp-auth`.
 
 - [ ] **Lot S2 — JWT resource and scope turn authorizer with audit**

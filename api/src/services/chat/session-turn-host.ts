@@ -20,12 +20,20 @@ const TERMINAL = 'session_turn_terminal';
 type SessionTurnCapacity = {
   reserveBeforeSpawn(input: { reservationId: string; subjectRef: string }): { ok: boolean }; release(id: string): boolean;
 };
+type PreflightTurn = Parameters<SessionTurnRoutePorts['cancel']>[0];
+/** A stream refusal the route answers as JSON; `403` is a foreign or stale turn, `404` an unknown one. */
+export type SessionTurnStreamRefusal = {
+  readonly status: 403 | 404;
+  readonly error: 'session_turn_authority_refused' | 'session_turn_stream_unavailable';
+};
 export function createSessionTurnHost(
   db: Pick<Pool, 'query'>, authorize: SessionTurnRoutePorts['authorize'],
   configure: (turn: SessionTurnSubmit, authority: SessionTurnAuthority) =>
     { ports: Omit<SessionTurnPorts, 'events'>; limits: SessionTurnRunLimits },
   { capacity, pollMs = 50 }: { capacity?: SessionTurnCapacity; pollMs?: number } = {},
-): SessionTurnRoutePorts {
+): SessionTurnRoutePorts & {
+  preflight(turn: PreflightTurn, authority: SessionTurnAuthority): Promise<SessionTurnStreamRefusal | null>;
+} {
   const turns = new Map<string, AbortController>();
   const closed = async (id: string) => (await db.query(
     'SELECT 1 FROM chat_stream_events WHERE stream_id = $1 AND event_type = $2', [id, TERMINAL])).rowCount === 1;
@@ -78,7 +86,12 @@ export function createSessionTurnHost(
       FROM job_queue WHERE id = $1 AND type = 'session_turn'`, [id]);
     return { id, row, owner: row?.generation_id === turn.generationId };
   };
-  return { authorize, async submit(turn, authority) {
+  return { authorize, // The route asks first, so an unknown or foreign turn never opens an event stream.
+  async preflight(turn, authority) {
+    const claimed = await owned(turn, authority);
+    if (!claimed || (claimed.row && !claimed.owner)) return { status: 403, error: 'session_turn_authority_refused' } as const;
+    return claimed.row ? null : { status: 404, error: 'session_turn_stream_unavailable' } as const;
+  }, async submit(turn, authority) {
     const result = await claim(turn, authority);
     return result.status === 'conflict' ? null : result.receipt;
   }, async *stream(turn, authority, signal) {
