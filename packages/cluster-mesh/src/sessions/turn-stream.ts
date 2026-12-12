@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events';
-import type { Handler, Hono, MiddlewareHandler } from 'hono';
+import type { Handler, Hono, MiddlewareHandler, Next } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import type { SessionTurnRoutePorts } from '../hono/session-contracts.js';
@@ -107,18 +107,20 @@ export function mountSessionTurnRoutes(
       }
     });
   });
+  // A pilot handler never delegates further, so the route supplies an empty continuation.
+  const passthrough: Next = async () => { /* the pilot handler answers the request itself */ };
   // The pilot endpoints share the turn fence: same author cutover, same path discipline. They are
   // mounted whenever the turn routes are, so a composition root without pilot ports answers the
   // frozen `503 session_turn_unavailable` instead of an accidental `404`.
   router.post(sessionTurnPilotPaths.lease, ensureAuthor, async c => {
     if (sessionTurnPilotOperationForPath(c.req.path) !== 'lease') return c.json({ error: 'invalid_session_turn' }, 400);
     const handler = ports?.lease;
-    return handler ? handler(c) : c.json({ error: 'session_turn_unavailable' }, 503);
+    return handler ? handler(c, passthrough) : c.json({ error: 'session_turn_unavailable' }, 503);
   });
   router.get(sessionTurnPilotPaths.sessions, ensureAuthor, async c => {
     if (sessionTurnPilotOperationForPath(c.req.path) !== 'sessions') return c.json({ error: 'invalid_session_turn' }, 400);
     const handler = ports?.sessions;
-    return handler ? handler(c) : c.json({ error: 'session_turn_unavailable' }, 503);
+    return handler ? handler(c, passthrough) : c.json({ error: 'session_turn_unavailable' }, 503);
   });
 }
 
