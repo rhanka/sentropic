@@ -112,8 +112,9 @@ describe('manifest frame', () => {
   it('rejects a truncated frame', async () => {
     const keys = await fixtureKeys();
     const frame = sealManifest(keys, MANIFEST);
+    expect(errorOf(() => openManifest(keys, frame.subarray(0, 100))).code).toBe('truncated');
     expect(errorOf(() => openManifest(keys, frame.subarray(0, frame.length - 3))).code).toBe(
-      'truncated',
+      'auth-failed',
     );
   });
 
