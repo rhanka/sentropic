@@ -11,7 +11,7 @@ import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
 import { archiveRowSnapshot, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from '../../src/session-archive/archive-writes.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
-import type { ArchiveUpsert, StoredLocalObservation } from '../../src/session-archive/ledger.js';
+import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { absentLocalEvidence, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
@@ -744,6 +744,58 @@ describe('prepared-write boundary (R3-2)', () => {
         .toThrow(/hashed/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+
+  it('refuses to issue a batch for a manifest phase A does not accept', async () => {
+    const stateDir = await freshStateDir();
+    const typed = {
+      schema: 'legacy-adoption-v1',
+      namespace: { namespaceId: 'ns-typed', bucket: 'sentropic-session-archive', prefix: PREFIX },
+      entries: [entry(KEYS[0]!, {
+        provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'REMOTE_VERIFIED'] },
+      })],
+    } as unknown as LegacyAdoptionManifest;
+    // Issuance is not a way around phase-A validation (R3-2, N6).
+    expect(() => issue(typed, stateDir, [])).toThrow(/REMOTE_VERIFIED/iu);
+  });
+
+  it('copies and freezes an issued batch so a caller cannot rewrite it', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const upsert = upsertOf(manifest, manifest.entries[0]!);
+    // A frozen shell whose mutable child is still shared with the caller: a
+    // deep freeze that stops at frozen objects leaves that child alive (R3-2).
+    const discrepancies: StoredDiscrepancy[] = [];
+    const write: ArchiveWrite = {
+      upsert: { ...upsert, metadata: Object.freeze({ ...upsert.metadata, discrepancies }) },
+      observed: [], observation: absentLocalEvidence(),
+    };
+    const batch = issue(manifest, stateDir, [write]);
+    discrepancies.push({ field: 'injected', operatorReported: 'x', localObserved: 'y' });
+    expect(batch.writes[0]!.upsert.metadata.discrepancies).toEqual([]);
+    expect(Object.isFrozen(batch.writes[0]!.upsert.metadata.discrepancies)).toBe(true);
+    // Every level of the batch is immutable, not only the top object.
+    expect(() => { (batch.writes[0]!.upsert as { objectKey: string }).objectKey = 'rewritten'; }).toThrow(TypeError);
+    expect(batch.writes[0]!.upsert.objectKey).toBe(PREFIX + KEYS[0]!);
+  });
+
+  it('refuses a write the issued manifest never prepared', async () => {
+    const stateDir = await freshStateDir();
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    await registerLegacyArchives({ manifest, stateDir });
+    // Same receipt, same identity: only a placement the manifest never
+    // describes differs, so every other ledger check passes (R3-2).
+    const tampered: LegacyAdoptionEntry = {
+      ...manifest.entries[0]!, placement: { sourceRoot: null, sessionIds: ['session-not-in-the-manifest'] },
+    };
+    const upsert = upsertOf(manifest, tampered);
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
+      expect(() => ledger.applyArchives(issue(manifest, stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
+        .toThrow(/phase-A entry/iu);
+    } finally { ledger.close(); }
+    expect(listExistingArchives(stateDir)).toHaveLength(1);
   });
 
   it('refuses a lifecycle state phase A may not persist', async () => {
