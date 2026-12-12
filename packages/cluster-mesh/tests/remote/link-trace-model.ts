@@ -236,7 +236,13 @@ export const jcsBytesOf = (record: unknown): number =>
 
 export { outboundCapFor, validateTrunkRecord };
 
-/** I1–I18 against the model's own expectations, after every event. */
+/**
+ * I1–I18 against the model's own expectations, after every event. Nothing
+ * here is read back from the owner to form an expectation: the snapshot must
+ * equal the model, bindings and ledgers must match the model's tables
+ * exactly (absence included), slices must hold the exact staged rows, and
+ * the queue must be the model's settled…emitted window.
+ */
 export const assertTraceInvariants = (model: TraceModel): void => {
   const { link } = model;
   const snapshot = link.snapshot();
@@ -386,3 +392,71 @@ export const assertTraceInvariants = (model: TraceModel): void => {
 };
 
 /** One inbound event: the model predicts observation before dispatch. */
+export const expectTraceInbound = (
+  model: TraceModel,
+  record: Record<string, unknown>,
+  expected: { ok: boolean; code?: string; observed: boolean; terminated?: boolean },
+): ReturnType<TrunkLinkOwner['dispatchInbound']> => {
+  if (expected.observed) model.inboundObserved += 1;
+  const result = model.link.dispatchInbound(model.link.transport(), record);
+  expect(result.ok).toBe(expected.ok);
+  if (!result.ok) {
+    expect(result.code).toBe(expected.code);
+    expect(result.observed).toBe(expected.observed);
+    if (expected.terminated !== undefined) expect(result.terminated).toBe(expected.terminated);
+  } else {
+    expect(result.observed).toBe(true);
+  }
+  return result;
+};
+
+/** One outbound event the model predicts will be admitted at its own slot. */
+export const expectTraceOutbound = (
+  model: TraceModel,
+  capability: TrunkLinkCapability,
+  candidate: Record<string, unknown>,
+): Extract<ReturnType<TrunkLinkOwner['dispatchOutbound']>, { ok: true }> => {
+  const result = model.link.dispatchOutbound(capability, candidate);
+  if (!result.ok) throw new Error(`expected admission: ${result.code}`);
+  expect(result.s).toBe(model.emitted);
+  model.emitted += 1;
+  return result;
+};
+
+/** One outbound event the model predicts will be refused, spending no `s`. */
+export const expectTraceOutboundRefusal = (
+  model: TraceModel,
+  capability: TrunkLinkCapability,
+  candidate: Record<string, unknown>,
+  code: string,
+): void => {
+  expect(model.link.dispatchOutbound(capability, candidate)).toEqual({ ok: false, code });
+};
+
+/** Settle the queue head: the model's own settled count advances by one. */
+export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
+  const head = model.link.admittedOutbound()[0] as Record<string, unknown>;
+  expect(head).toBeDefined();
+  expect(model.link.settleOutbound(model.link.transport(), head, true)).toBe(true);
+  model.settled += 1;
+  model.coverage.add('settle');
+  return head;
+};
+
+/** Termination as one alphabet event, committed by model and owner together. */
+export const terminateTraceEvent = (model: TraceModel, code = 'bye'): void => {
+  model.link.terminate(code, { lifecycleToken: model.link.lifecycleToken() });
+  terminateTraceModel(model, code);
+};
+
+/** Reconnect as one alphabet event: retire surfaces, replace the generation. */
+export const reconnectTraceGeneration = (model: TraceModel): TrunkTransport => {
+  model.retiredCapabilities.push(model.link.issueCapability({
+    purpose: 'lifecycle', direction: model.direction,
+  }));
+  const stale = model.link.transport();
+  model.link.beginGeneration(model.generation + 1, model.link.lifecycleToken());
+  resetTraceGeneration(model, model.generation + 1);
+  model.coverage.add('reconnect');
+  return stale;
+};
