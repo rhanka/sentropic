@@ -156,3 +156,129 @@ test('deletes exactly one version and refuses a blank one', async () => {
   assert.match(requested[0] ?? '', /versionId=v-7/);
   await assert.rejects(() => store.deleteVersion!('preprod/release/a', ''), /version identity is required/);
 });
+
+test('requires the copy answer itself to name the destination version', async () => {
+  // M14: a HEAD fallback names whatever version the key carries when it runs.
+  // The copy answer is the only identity bound to this operation.
+  const calls: string[] = [];
+  const fetchFn: FetchFn = async (_input) => {
+    calls.push('request');
+    return new Response('<CopyObjectResult/>', { status: 200,
+      headers: { 'content-type': 'application/xml' } });
+  };
+  const store = createSiteStore(CONFIG(fetchFn));
+  await assert.rejects(
+    () => store.copyPinned!({ sourceKey: 'staging/a', sourceVersionId: 'v1', destKey: 'release/a' }),
+    /names no version/,
+  );
+  // One request: the source copy. No HEAD, no second read of the key.
+  assert.equal(calls.length, 1, 'a HEAD read the key to attribute a version');
+});
+
+test('refuses a copy whose answer stops before its result document ends', async () => {
+  // N3: a 200 whose body is cut proves nothing about the operation. The
+  // bounded head must carry the complete result document.
+  const fetchFn: FetchFn = async () => new Response('<CopyObjectResult><ETag>"e1"</ETag>', {
+    status: 200, headers: { 'x-amz-version-id': 'v-dest', 'content-type': 'application/xml' },
+  });
+  const store = createSiteStore(CONFIG(fetchFn));
+  await assert.rejects(
+    () => store.copyPinned!({ sourceKey: 'staging/a', sourceVersionId: 'v1', destKey: 'release/a' }),
+    /no complete <CopyObjectResult>/,
+  );
+});
+
+test('keeps the inspection bound hard whatever the answer size', async () => {
+  // N3: the reader may not exceed its bound by a chunk, so a result document
+  // that only closes past the bound is refused instead of being "found".
+  const padding = 'x'.repeat(64 * 1024);
+  const fetchFn: FetchFn = async () => new Response(`<CopyObjectResult>${padding}</CopyObjectResult>`, {
+    status: 200, headers: { 'x-amz-version-id': 'v-dest', 'content-type': 'application/xml' },
+  });
+  const store = createSiteStore(CONFIG(fetchFn));
+  await assert.rejects(
+    () => store.copyPinned!({ sourceKey: 'staging/a', sourceVersionId: 'v1', destKey: 'release/a' }),
+    /no complete <CopyObjectResult> document within its bound/,
+  );
+});
+
+test('refuses a completion whose answer stops before its result document ends', async () => {
+  // N3: the same rule for a multipart completion.
+  const fetchFn: FetchFn = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (method === 'POST' && url.includes('uploads')) {
+      return xml('<InitiateMultipartUploadResult><UploadId>u-1</UploadId></InitiateMultipartUploadResult>');
+    }
+    if (method === 'PUT') return new Response('', { status: 200, headers: { etag: '"e1"' } });
+    if (method === 'POST' && url.includes('uploadId=u-1')) {
+      return xml('<CompleteMultipartUploadResult><Location>x</Location>');
+    }
+    return new Response('', { status: 200 });
+  };
+  const staging = createS3StagingPort(CONFIG(fetchFn));
+  const session = await staging.open({ key: 'staging/a', contentType: 'text/html' });
+  await session.append(encoder.encode('hi'));
+  await assert.rejects(() => session.commit(), /no complete <CompleteMultipartUploadResult>/);
+});
+
+/** A store double whose `put` succeeds only for the keys the test allows. */
+function committingStore(allowed: (key: string) => boolean) {
+  const removed: Array<{ key: string; versionId: string }> = [];
+  const putKeys: string[] = [];
+  let copies = 0;
+  const store: SiteObjectStorePort = {
+    get: async () => null,
+    head: async () => null,
+    put: async (key) => {
+      putKeys.push(key);
+      if (!allowed(key)) throw new Error(`put refused for ${key}`);
+    },
+    list: async () => [],
+    delete: async () => {},
+    copyPinned: async () => { copies += 1; return { versionId: `v-dest-${copies}` }; },
+    deleteVersion: async (key, versionId) => { removed.push({ key, versionId }); },
+    openPinned: async () => ({ contentType: 'text/html', size: 5,
+      stream: (async function* () { yield encoder.encode('first'); })() }),
+  };
+  return { store, removed, putKeys };
+}
+
+const PUBLISH_PAGE = {
+  id: '11111111-1111-4111-8111-111111111111',
+  title: 'Page',
+  createdAt: '2026-12-05T10:00:00.000Z',
+  ownerIss: 'https://auth.test',
+  ownerSub: 'user-1',
+  ownerEmail: 'user@example.com',
+  ownerName: 'User One',
+  releaseId: '22222222-2222-4222-8222-222222222222',
+  files: [{ path: 'index.html', mime: 'text/html', size: 5 }],
+};
+
+const PUBLISH_FILES = [{
+  path: 'index.html', mime: 'text/html', size: 5,
+  staged: { key: 'staging/index.html', versionId: 'v-stage-1',
+    sha256: sha(encoder.encode('first')), byteLength: 5 },
+}];
+
+test('withdraws the copied versions when the metadata commit fails', async () => {
+  // M12: nothing references the copies until meta.json is committed, so a
+  // failed commit leaves them unreachable — and must withdraw them.
+  const { store, removed } = committingStore((key) => !key.endsWith('/meta.json'));
+  const pages = createPageStore(store, { prefix: 'preprod' });
+  await assert.rejects(() => pages.publishPage(PUBLISH_PAGE, PUBLISH_FILES), /put refused/);
+  assert.deepEqual(removed, [{ key: 'preprod/pages/11111111-1111-4111-8111-111111111111/releases/' +
+    '22222222-2222-4222-8222-222222222222/files/index.html', versionId: 'v-dest-1' }]);
+});
+
+test('keeps the copied versions once the release metadata references them', async () => {
+  // M12: after meta.json the release does reference the copies. A failure of
+  // the owner index must not withdraw bytes the page now points at.
+  const { store, removed, putKeys } = committingStore((key) => !key.endsWith('.json') ||
+    key.endsWith('/meta.json'));
+  const pages = createPageStore(store, { prefix: 'preprod' });
+  await assert.rejects(() => pages.publishPage(PUBLISH_PAGE, PUBLISH_FILES), /put refused/);
+  assert.deepEqual(removed, [], 'a committed release lost the versions it references');
+  assert.ok(putKeys.some((key) => key.endsWith('/meta.json')));
+});
