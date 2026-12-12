@@ -1,0 +1,222 @@
+/**
+ * M4 — bounded JSON structure walk over `stream-json` tokens (design r2 §4.6).
+ *
+ * The walker owns the token plumbing and nothing else: it reads one complete
+ * JSON value as it arrives, assembles every ordinary value under explicit
+ * bounds, refuses an ambiguous duplicate field, and hands declared fields to a
+ * caller-supplied streamer so their string values are consumed chunk by chunk
+ * instead of being assembled.
+ *
+ * A streamed field only counts once it has been read to its end token. A
+ * streamer that returns early would leave the document unvalidated, so that is
+ * an error here rather than a silently partial result.
+ *
+ * The design's tokenizer configuration is fixed: nothing is packed, everything
+ * streams, and exactly one document is accepted per request.
+ */
+
+import { Readable } from 'node:stream';
+import parserStream from 'stream-json';
+
+export type WalkLimits = {
+  maxDepth: number;
+  maxKeyChars: number;
+  maxMetadataChars: number;
+};
+
+export const WALK_LIMITS: WalkLimits = { maxDepth: 8, maxKeyChars: 128, maxMetadataChars: 64 * 1024 };
+
+/** Consumes one field's string chunks; the walker waits for it per field. */
+export type FieldStream<T> = (chunks: AsyncIterable<string>) => Promise<T>;
+
+export type WalkResult<T> = {
+  /** The document with streamed fields removed. */
+  document: unknown;
+  /** What each streamed field resolved to, in document order. */
+  streamed: T[];
+};
+
+/** The design's tokenizer options: nothing is packed, every value streams. */
+const PARSER_OPTIONS = {
+  packStrings: false,
+  packKeys: false,
+  packNumbers: false,
+  streamStrings: true,
+  streamKeys: true,
+  streamNumbers: true,
+  jsonStreaming: false,
+} as const;
+
+type Token = { name: string; value?: unknown };
+
+const LITERALS: Record<string, unknown> = { trueValue: true, falseValue: false, nullValue: null };
+
+/** Walks one JSON request, streaming declared fields through `field`. */
+export async function walkJson<T>(input: {
+  bytes: AsyncIterable<Uint8Array>;
+  field?: (key: string) => FieldStream<T> | undefined;
+  limits?: Partial<WalkLimits>;
+}): Promise<WalkResult<T>> {
+  const limits = { ...WALK_LIMITS, ...input.limits };
+  const streamed: T[] = [];
+  let metadataChars = 0;
+
+  const tokens = Readable.from(input.bytes).pipe(parserStream(PARSER_OPTIONS));
+  const iterator = tokens[Symbol.asyncIterator]();
+  let lookahead: Token | undefined;
+  const invalid = (failure: unknown): never => {
+    throw new Error(`JSON request is invalid: ${(failure as Error).message}`);
+  };
+
+  const pull = async (): Promise<Token> => {
+    if (lookahead !== undefined) {
+      const token = lookahead;
+      lookahead = undefined;
+      return token;
+    }
+    const step = await iterator.next().catch(invalid);
+    if (step.done === true) throw new Error('JSON request ended before the document was complete');
+    return step.value as Token;
+  };
+
+  const peek = async (): Promise<Token | undefined> => {
+    if (lookahead === undefined) {
+      const step = await iterator.next().catch(invalid);
+      if (step.done !== true) lookahead = step.value as Token;
+    }
+    return lookahead;
+  };
+
+  /** Metadata is bounded in aggregate, whatever shape the request takes. */
+  const charge = (chars: number): void => {
+    metadataChars += chars;
+    if (metadataChars > limits.maxMetadataChars) {
+      throw new Error(`JSON metadata exceeds its ${limits.maxMetadataChars}-character bound`);
+    }
+  };
+
+  /** The string chunks of one streamed field, up to its end token. */
+  const fieldChunks = async function* fieldChunks(state: { whole: boolean }): AsyncIterable<string> {
+    for (;;) {
+      const token = await pull();
+      if (token.name === 'stringChunk') {
+        yield String(token.value ?? '');
+        continue;
+      }
+      if (token.name === 'endString') {
+        state.whole = true;
+        return;
+      }
+      throw new Error(`unexpected ${token.name} inside a JSON string`);
+    }
+  };
+
+  const readString = async (key: string | undefined): Promise<unknown> => {
+    const streamer = key === undefined ? undefined : input.field?.(key);
+    if (streamer) {
+      const state = { whole: false };
+      streamed.push(await streamer(fieldChunks(state)));
+      if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
+      return undefined;
+    }
+    let text = '';
+    for (;;) {
+      const token = await pull();
+      if (token.name === 'stringChunk') {
+        const piece = String(token.value ?? '');
+        charge(piece.length);
+        text += piece;
+        continue;
+      }
+      if (token.name === 'endString') return text;
+      throw new Error(`unexpected ${token.name} inside a JSON string`);
+    }
+  };
+
+  const readNumber = async (): Promise<number> => {
+    let text = '';
+    for (;;) {
+      const token = await pull();
+      if (token.name === 'numberChunk') {
+        const piece = String(token.value ?? '');
+        charge(piece.length);
+        text += piece;
+        continue;
+      }
+      if (token.name === 'endNumber') {
+        const value = Number(text);
+        if (!Number.isFinite(value)) throw new Error(`JSON number ${text} is not finite`);
+        return value;
+      }
+      throw new Error(`unexpected ${token.name} inside a JSON number`);
+    }
+  };
+
+  const readKey = async (): Promise<string> => {
+    const start = await pull();
+    if (start.name !== 'startKey') throw new Error(`expected an object key, saw ${start.name}`);
+    let key = '';
+    for (;;) {
+      const token = await pull();
+      if (token.name === 'stringChunk') {
+        const piece = String(token.value ?? '');
+        if (key.length + piece.length > limits.maxKeyChars) {
+          throw new Error(`JSON key exceeds its ${limits.maxKeyChars}-character bound`);
+        }
+        charge(piece.length);
+        key += piece;
+        continue;
+      }
+      if (token.name === 'endKey') return key;
+      throw new Error(`unexpected ${token.name} inside a JSON key`);
+    }
+  };
+
+  const readValue = async (key: string | undefined, depth: number): Promise<unknown> => {
+    if (depth > limits.maxDepth) throw new Error(`JSON nesting exceeds its ${limits.maxDepth}-level depth`);
+    const token = await pull();
+    if (token.name === 'startString') return readString(key);
+    if (token.name === 'startNumber') return readNumber();
+    if (token.name in LITERALS) return LITERALS[token.name];
+    if (token.name === 'startArray') {
+      const items: unknown[] = [];
+      for (;;) {
+        const next = await peek();
+        if (next === undefined) throw new Error('JSON request ended before the document was complete');
+        if (next.name === 'endArray') {
+          await pull();
+          return items;
+        }
+        items.push(await readValue(undefined, depth + 1));
+      }
+    }
+    if (token.name === 'startObject') {
+      const object: Record<string, unknown> = {};
+      const seen = new Set<string>();
+      for (;;) {
+        const upcoming = await peek();
+        if (upcoming === undefined) throw new Error('JSON request ended before the document was complete');
+        if (upcoming.name === 'endObject') {
+          await pull();
+          return object;
+        }
+        const key = await readKey();
+        if (seen.has(key)) throw new Error(`duplicate field ${key} in the JSON request is ambiguous`);
+        seen.add(key);
+        const value = await readValue(key, depth + 1);
+        if (value !== undefined) object[key] = value;
+      }
+    }
+    throw new Error(`unexpected ${token.name} in a JSON value`);
+  };
+
+  try {
+    const document = await readValue(undefined, 0);
+    if (await peek() !== undefined) throw new Error('JSON request has trailing content after its document');
+    return { document, streamed };
+  } catch (failure) {
+    // Stop reading: an invalid document must not keep pulling the body.
+    tokens.destroy();
+    throw failure;
+  }
+}
