@@ -4,15 +4,13 @@
 // frozen, bound to one state directory, and carries the digest of every row it
 // observed. Every persisted invariant is re-derived here, inside the write
 // transaction, so correctness never depends on a caller-supplied callback.
-// Issuance stays internal: the public subpath (`index.ts`) does not export it.
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { canonicalStringify } from './json.js';
+import type { LedgerBinding } from './ledger-files.js';
 import { legacyArchiveId, type ArchiveRow, type ArchiveUpsert } from './ledger-types.js';
 import {
-  assertObservationProvenance, isObservationProvenance, OBSERVATION_PROVENANCE,
+  assertObservationCurrent, assertObservationProvenance, isObservationProvenance, OBSERVATION_PROVENANCE,
   observationConfinement, observationPreparation,
   type LocalObservationResult, type ObservationConfinement, type ObservationProvenance,
 } from './local-hash.js';
@@ -36,82 +34,13 @@ export interface ArchiveBatch {
   readonly writes: readonly ArchiveWrite[];
 }
 
-/** What a caller must present to obtain a batch: never only writes. */
-export interface ArchiveBatchInput {
-  readonly stateDir: string;
-  readonly manifest: LegacyAdoptionManifest;
-  readonly writes: readonly ArchiveWrite[];
-  /** The genuine preparation these writes were observed under (R3-2, N6). */
-  readonly preparation: ArchivePreparation;
-}
-
-/**
- * One validated preparation, identified by an object only preparation can
- * create: tokens minted outside it, under another preparation, or under a
- * different confinement policy are not this preparation's observations.
- */
-export type ArchivePreparation = object;
-
-export interface ArchivePreparationContext {
-  readonly confinement: ObservationConfinement;
-  readonly ledger: LedgerBinding;
-}
-
 /** What issuance bound a batch to; persistence re-checks every write against it. */
 export interface IssuedPreparation {
-  readonly preparation: ArchivePreparation;
+  readonly preparation: object;
+  readonly manifest: LegacyAdoptionManifest;
   readonly confinement: ObservationConfinement;
   readonly ledger: LedgerBinding;
 }
-
-/**
- * A state directory captured before asynchronous preparation: its canonical
- * absolute location plus the directory and ledger-file identities (`dev:ino`)
- * observed then, null when absent. Textual path comparison cannot tell two
- * empty ledgers, a moved working directory, or a replaced directory apart
- * (R4-4).
- */
-export interface LedgerBinding {
-  readonly stateDir: string;
-  readonly directoryId: string | null;
-  readonly ledgerId: string | null;
-}
-
-export const captureLedgerBinding = (stateDir: string): LedgerBinding => {
-  const absolute = resolve(stateDir);
-  let canonical = absolute;
-  try { canonical = realpathSync(absolute); } catch { /* absent: lexical absolute */ }
-  const identityOf = (path: string): string | null => {
-    try {
-      const info = statSync(path, { bigint: true });
-      return `${info.dev}:${info.ino}`;
-    } catch {
-      return null;
-    }
-  };
-  return {
-    stateDir: canonical,
-    directoryId: identityOf(canonical),
-    // The ledger file name is SESSION_ARCHIVE_LEDGER_FILE in ledger.ts.
-    ledgerId: identityOf(join(canonical, 'ledger.sqlite3')),
-  };
-};
-
-const PREPARATIONS = new WeakMap<object, ArchivePreparationContext>();
-const BATCH_PREPARATION = new WeakMap<object, IssuedPreparation>();
-
-/** Begin one preparation. Only validated preparation calls this. */
-export const beginArchivePreparation = (context: ArchivePreparationContext): ArchivePreparation => {
-  const preparation: ArchivePreparation = {};
-  PREPARATIONS.set(preparation, context);
-  return preparation;
-};
-
-/** The preparation and confinement an issued batch is bound to, when genuine. */
-export const preparationOf = (batch: ArchiveBatch): IssuedPreparation | undefined =>
-  BATCH_PREPARATION.get(batch);
-
-const ISSUED = new WeakSet<object>();
 
 /**
  * Defensive copy of plain data, so the caller keeps no handle on the issued
@@ -125,7 +54,7 @@ const ISSUED = new WeakSet<object>();
 const copyRecord = (value: object): Record<string, unknown> => {
   const copy = Object.create(Object.getPrototypeOf(value) === null ? null : Object.prototype) as Record<string, unknown>;
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
-    if (descriptor.get !== undefined || descriptor.set !== undefined) {
+    if (!Object.hasOwn(descriptor, 'value')) {
       throw new SessionArchiveLedgerError(`an archive write must carry plain data, never an accessor-backed ${key}`);
     }
     Object.defineProperty(copy, key, {
@@ -138,8 +67,23 @@ const copyRecord = (value: object): Record<string, unknown> => {
 const copyOf = <T>(value: T): T => {
   if (value === null || typeof value !== 'object') return value;
   if (isObservationProvenance(value)) return value;
-  if (Array.isArray(value)) return value.map((item) => copyOf(item)) as unknown as T;
+  if (Array.isArray(value)) return copyArray(value) as T;
   return copyRecord(value) as T;
+};
+
+const copyArray = (value: readonly unknown[]): unknown[] => {
+  const fail = (): never => { throw new SessionArchiveLedgerError('an archive array must carry plain data at consecutive indices'); };
+  if (Object.getPrototypeOf(value) !== Array.prototype) return fail();
+  const own = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+  const length = own.length!.value as number;
+  if (Reflect.ownKeys(own).length !== length + 1) return fail();
+  const copy: unknown[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = own[index];
+    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value')) return fail();
+    copy.push(copyOf(descriptor.value));
+  }
+  return copy;
 };
 
 /**
@@ -152,6 +96,12 @@ const freezeAll = (value: unknown, seen: Set<object> = new Set()): void => {
   seen.add(value);
   Object.freeze(value);
   for (const item of Object.values(value as Record<string, unknown>)) freezeAll(item, seen);
+};
+
+export const immutableArchiveData = <T>(value: T): T => {
+  const copy = copyOf(value);
+  freezeAll(copy);
+  return copy;
 };
 
 const digestOf = (value: unknown): string => createHash('sha256').update(canonicalStringify(value)).digest('hex');
@@ -211,7 +161,7 @@ const preparedEntry = (manifest: LegacyAdoptionManifest, objectKey: string): Leg
  * N6, MAJOR 10). The proven missing flag is returned for its caller to use,
  * never recomputed from the declared observation.
  */
-const assertProvenanceBinding = (write: ArchiveWrite, issued: IssuedPreparation): LocalObservationResult => {
+export const assertProvenanceBinding = (write: ArchiveWrite, issued: IssuedPreparation): LocalObservationResult => {
   const item = write.upsert;
   const token = write.observation;
   const proven = assertObservationProvenance(token, item.metadata.localObserved);
@@ -237,20 +187,8 @@ const assertProvenanceBinding = (write: ArchiveWrite, issued: IssuedPreparation)
   return proven;
 };
 
-/**
- * Issue a batch. Issuance is exclusive to validated preparation: the manifest
- * is validated as a whole, every write must be one identity that manifest
- * prepares, and every observation must carry this preparation's hashing
- * provenance. The data is copied and frozen at every level (R3-2, N6).
- */
-export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
-  const context = PREPARATIONS.get(input.preparation);
-  if (context === undefined) {
-    throw new SessionArchiveLedgerError('archive writes can only be issued by a genuine preparation');
-  }
-  const issued: IssuedPreparation = { preparation: input.preparation, confinement: context.confinement, ledger: context.ledger };
-  const manifest = assertValidLegacyAdoptionManifest(input.manifest);
-  const writes = input.writes.map((write) => copyOf(write));
+export const assertPreparedWrites = (writes: readonly ArchiveWrite[], issued: IssuedPreparation): void => {
+  const { manifest } = issued;
   for (const write of writes) {
     const entry = preparedEntry(manifest, write.upsert.objectKey);
     const prepared = legacyArchiveId({
@@ -263,19 +201,6 @@ export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
     }
     assertProvenanceBinding(write, issued);
   }
-  const batch: ArchiveBatch = { stateDir: context.ledger.stateDir, manifest: copyOf(manifest), writes };
-  freezeAll(batch);
-  ISSUED.add(batch);
-  BATCH_PREPARATION.set(batch, issued);
-  return batch;
-};
-
-/** Refuse anything preparation did not issue, including a structural copy. */
-export const assertIssuedBatch = (candidate: ArchiveBatch): ArchiveBatch => {
-  if (candidate === null || typeof candidate !== 'object' || !ISSUED.has(candidate)) {
-    throw new SessionArchiveLedgerError('an archive write batch must be issued by preparation, never constructed by hand');
-  }
-  return candidate;
 };
 
 /** Batch-wide uniqueness: one write per object key, identity and destination. */
@@ -352,15 +277,7 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
   // A hashed token is stale when the retained file no longer matches it
   // exactly: replaying genuine evidence after the file changed is refused
   // here, inside the write transaction (R3-2, N6).
-  if (proven.observation !== null) {
-    const recorded = proven.observation;
-    const now = lstatSync(recorded.path, { bigint: true, throwIfNoEntry: false });
-    if (now === undefined || String(now.dev) !== recorded.dev || String(now.ino) !== recorded.ino
-      || now.size !== BigInt(recorded.sizeBytes) || String(now.mtimeNs) !== recorded.mtimeNs
-      || String(now.ctimeNs) !== recorded.ctimeNs || Number(now.mode & 0o7777n) !== recorded.mode) {
-      throw new SessionArchiveConflictError(`${objectKey} retained archive changed after preparation`);
-    }
-  }
+  assertObservationCurrent(write.observation);
   const declared = evidenceLevelsOf(item.metadata.localObserved);
   const levels = entry.provenance.evidenceLevels;
   if (levels.some((level) => !declared.includes(level))) {
