@@ -134,3 +134,32 @@ it('refuses a stream addressed to another generation before the event stream ope
   expect(refused.headers.get('content-type')?.startsWith('application/json')).toBe(true);
   expect(stream).not.toHaveBeenCalled();
 });
+
+it('mounts the pilot lease beside the frozen turn routes and refuses it when unwired', async () => {
+  const unused = vi.fn();
+  const runtime = createClusterMeshRuntime({ generationId, config: { capacity: { poolSize: 1 } }, context: { verify: unused },
+    registration: { authorize: unused }, receipts: { append: unused } });
+  const ports = {
+    authorize: async () => null, submit: async () => null, stream: async function* () { /* no events */ },
+    cancel: async () => false, preflight: async () => null,
+  };
+  const mount = (turns: object | null) => createSessionNamespaceModule({
+    handlers: { current: unused, refresh: unused, extensionToken: unused, logout: unused, logoutAll: unused, list: unused },
+    devices: { issue: unused, poll: unused, approve: unused },
+    projection: { session: '/session', device: '/device', control: '/session/control' },
+    control: { runtime, store: { enqueueCommand: unused, updateCommand: unused, markRegistrationLost: unused },
+      targets: { inspect: unused }, instructions: { resolve: unused }, author: { ensureAuthor: async () => ({ ok: true }) } },
+    turns: turns as never,
+  }).createRouter({ context: runtime.context, receipts: runtime.receiptPort });
+
+  const served = new Hono().route('/api/v1/auth', mount({ ...ports, lease: c => c.json({ leased: true }) }));
+  const accepted = await served.request('/api/v1/auth/session/turn/v1/lease', { method: 'POST', body: '{}' });
+  expect(accepted.status).toBe(200);
+  await expect(accepted.json()).resolves.toEqual({ leased: true });
+
+  // A root that serves the turn routes without a pilot port keeps the frozen unavailable refusal.
+  const unwired = new Hono().route('/api/v1/auth', mount(ports));
+  const refused = await unwired.request('/api/v1/auth/session/turn/v1/lease', { method: 'POST', body: '{}' });
+  expect(refused.status).toBe(503);
+  await expect(refused.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+});

@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events';
-import type { Hono, MiddlewareHandler } from 'hono';
+import type { Handler, Hono, MiddlewareHandler } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import type { SessionTurnRoutePorts } from '../hono/session-contracts.js';
@@ -24,12 +24,36 @@ export interface SessionTurnPreflightPort {
 }
 
 /** The operation a request path performs, independent of the mount prefix; never a partial match. */
-export const sessionTurnOperationForPath = (pathname: string): SessionTurnOperation | undefined => {
+const operationForPath = <T extends string>(pathname: string, table: Record<T, string>): T | undefined => {
   // A relative segment never resolves to an operation: the caller must present the served path.
   if (pathname.split('/').some(segment => segment === '.' || segment === '..')) return undefined;
-  return (Object.keys(sessionTurnPaths) as SessionTurnOperation[])
-    .find(operation => pathname === sessionTurnPaths[operation] || pathname.endsWith(sessionTurnPaths[operation]));
+  return (Object.keys(table) as T[])
+    .find(operation => pathname === table[operation] || pathname.endsWith(table[operation]));
 };
+
+export const sessionTurnOperationForPath = (pathname: string): SessionTurnOperation | undefined =>
+  operationForPath(pathname, sessionTurnPaths);
+
+/**
+ * The pilot endpoints are additive to the frozen v1.1 turn contract (`sessionTurnPaths`): a lease
+ * provisions or renews the turn authority, a session list serves `--continue`/`--resume`. They are
+ * declared here, next to the routes that serve them, so the frozen contract keeps its exact shape.
+ */
+export const sessionTurnPilotPaths = {
+  lease: '/session/turn/v1/lease',
+  sessions: '/session/turn/v1/sessions',
+} as const;
+
+export type SessionTurnPilotOperation = keyof typeof sessionTurnPilotPaths;
+
+export const sessionTurnPilotOperationForPath = (pathname: string): SessionTurnPilotOperation | undefined =>
+  operationForPath(pathname, sessionTurnPilotPaths);
+
+/** Host handlers for the pilot paths; absent on a composition root that does not serve them. */
+export interface SessionTurnPilotPort {
+  readonly lease?: Handler;
+  readonly sessions?: Handler;
+}
 
 const id = z.string().min(1);
 const address = z.strictObject({ sessionId: id, workspaceId: id, generationId: id, turnId: id });
@@ -40,7 +64,7 @@ const request = z.discriminatedUnion('operation', [
 ]);
 
 export function mountSessionTurnRoutes(
-  router: Hono, ports: (SessionTurnRoutePorts & Partial<SessionTurnPreflightPort>) | null,
+  router: Hono, ports: (SessionTurnRoutePorts & Partial<SessionTurnPreflightPort> & SessionTurnPilotPort) | null,
   ensureAuthor: MiddlewareHandler, generationId: string,
 ): void {
   for (const operation of ['submit', 'stream', 'cancel'] as const) router.post(sessionTurnPaths[operation], ensureAuthor, async c => {
@@ -72,6 +96,14 @@ export function mountSessionTurnRoutes(
         if (event.type === 'terminal') break;
       }
     });
+  });
+  // The pilot endpoints share the turn fence: same author cutover, same path discipline. They are
+  // mounted whenever the turn routes are, so a composition root without pilot ports answers the
+  // frozen `503 session_turn_unavailable` instead of an accidental `404`.
+  router.post(sessionTurnPilotPaths.lease, ensureAuthor, async c => {
+    if (sessionTurnPilotOperationForPath(c.req.path) !== 'lease') return c.json({ error: 'invalid_session_turn' }, 400);
+    const handler = ports?.lease;
+    return handler ? handler(c) : c.json({ error: 'session_turn_unavailable' }, 503);
   });
 }
 
