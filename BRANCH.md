@@ -55,3 +55,4 @@
 - [x] Owner ratifies EX2, EX4 and EX5 and commits the branch contract. EX3 grants no paths.
 - [x] Both lanes numbered `BR01-EXn` independently; the M1/M2/M3 items keep their original ids with an explicit lane tag and the M1c items keep theirs, so no exception text or id is lost by the merge.
 - [x] M1c integrated into this branch: `Makefile`, both lockfiles and this file merged as a union; no push.
+- [x] BR01-EX3 stays true of the relocation commit; 14 relocated files later changed under approved M3 commits, so the M1c equivalence baseline is re-authored to the merged tree (14 digests updated, 18 post-relocation additions named). No new exception; no push.
