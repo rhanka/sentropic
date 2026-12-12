@@ -261,3 +261,75 @@ test('visits entries sequentially in central-directory order', async () => {
   const { seen } = await extract(body);
   assert.deepEqual(seen.map((row) => row.entry.path), names);
 });
+
+/**
+ * Builds the archive the review asked for: two entries whose *data* ranges are
+ * disjoint — so a reader that only compares data ranges clears it — but whose
+ * whole records overlap, because the second local header sits inside the first
+ * entry's extra field. A reader that trusts the central directory and one that
+ * trusts the local header then disagree about which bytes are the file, which is
+ * exactly the smuggling topology the record ranges have to refuse.
+ */
+function buildOverlappingRecords(data: Uint8Array): Uint8Array {
+  const first = Buffer.from('index.html', 'utf8');
+  const second = Buffer.from('page.html', 'utf8');
+  const secondData = new TextEncoder().encode('second entry');
+  const extraLen = 200;
+  const firstRecord = 30 + first.length + extraLen + data.length;
+  const secondAt = 60;
+  const body = Buffer.alloc(firstRecord);
+  const put = (at: number, name: Buffer, payload: Uint8Array, extra: number): void => {
+    const header = Buffer.alloc(30);
+    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    u32(view, 0, 0x04034b50); u16(view, 4, 20); u16(view, 6, 0x800); u16(view, 8, 0);
+    u32(view, 14, crc32(payload)); u32(view, 18, payload.length); u32(view, 22, payload.length);
+    u16(view, 26, name.length); u16(view, 28, extra);
+    header.copy(body, at);
+    name.copy(body, at + 30);
+    Buffer.from(payload).copy(body, at + 30 + name.length + extra);
+  };
+  put(0, first, data, extraLen);
+  // The second record starts inside the first entry's extra field and ends
+  // before the first entry's data: the data ranges stay disjoint.
+  put(secondAt, second, secondData, 0);
+  const centrals: Buffer[] = [];
+  const rows = [{ name: first, payload: data, at: 0 }, { name: second, payload: secondData, at: secondAt }];
+  for (const row of rows) {
+    const central = Buffer.alloc(46 + row.name.length);
+    const view = new DataView(central.buffer, central.byteOffset, central.byteLength);
+    u32(view, 0, 0x02014b50); u16(view, 4, 0x031e); u16(view, 6, 20); u16(view, 8, 0x800); u16(view, 10, 0);
+    u32(view, 16, crc32(row.payload)); u32(view, 20, row.payload.length); u32(view, 24, row.payload.length);
+    u16(view, 28, row.name.length); u32(view, 38, 0o100644 * 0x10000); u32(view, 42, row.at);
+    row.name.copy(central, 46);
+    centrals.push(central);
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  const view = new DataView(end.buffer, end.byteOffset, end.byteLength);
+  u32(view, 0, 0x06054b50); u16(view, 8, 2); u16(view, 10, 2);
+  u32(view, 12, directory.length); u32(view, 16, firstRecord);
+  return new Uint8Array(Buffer.concat([body, directory, end]));
+}
+
+test('refuses records that overlap however their data ranges compare', async () => {
+  const body = buildOverlappingRecords(PAGE);
+  // The fixture is otherwise a readable archive: both entries resolve, their
+  // data is valid, and only the record topology is refused.
+  await assert.rejects(() => extract(body), /overlap/i);
+});
+
+test('refuses a local name that differs from the central directory name', async () => {
+  const layout = buildZipLayout([{ path: 'index.html', data: PAGE }]);
+  const body = Uint8Array.from(layout.body);
+  // Same length, different bytes: a length check alone accepts this archive.
+  body[30] = 'X'.charCodeAt(0);
+  await assert.rejects(() => extract(body), /name/i);
+});
+
+test('refuses a central directory that runs past its end record', async () => {
+  const layout = buildZipLayout([{ path: 'index.html', data: PAGE }]);
+  const body = Uint8Array.from(layout.body);
+  const directorySize = new DataView(layout.body.buffer).getUint32(layout.body.byteLength - 10, true);
+  new DataView(body.buffer).setUint32(body.byteLength - 10, directorySize + 4, true);
+  await assert.rejects(() => extract(body), /central directory/i);
+});
