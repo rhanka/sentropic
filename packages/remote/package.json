@@ -14,7 +14,7 @@
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --test -- tests/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --test -- 'tests/**/*.test.ts'"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",

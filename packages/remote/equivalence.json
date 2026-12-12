@@ -21,7 +21,8 @@
     "tests/mesh-backpressure.test.ts",
     "tests/mesh-disconnect.test.ts",
     "tests/mesh-feature.test.ts",
-    "tests/relocation-equivalence.test.ts"
+    "tests/relocation-equivalence.test.ts",
+    "tests/test-script-recursion.test.ts"
   ],
   "files": {
     "Dockerfile": "f673bf5eceb5e0b081c74218d4013986d0df888aa976cf3da92208e1f169745d",
