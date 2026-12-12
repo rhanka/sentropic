@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as keysModule from '../src/keys.js';
 import {
   KDF_PASSPHRASE,
   KDF_PSK,
@@ -92,5 +93,21 @@ describe('scrypt passphrase derivation', () => {
     );
     expect(keys.kdfId).toBe(KDF_PASSPHRASE);
     expect(keys.key).toEqual(await derivePassphraseKey(FIXTURE_PASSPHRASE, SALT));
+  });
+});
+
+describe('v1 key surface', () => {
+  it('ships the generated pre-shared key path only', () => {
+    expect(Object.hasOwn(keysModule, 'derivePassphraseKey')).toBe(false);
+    expect(Object.hasOwn(keysModule, 'KDF_PASSPHRASE')).toBe(false);
+    expect(Object.hasOwn(keysModule, 'SCRYPT_PARAMS')).toBe(false);
+  });
+
+  it('rejects the deferred passphrase kdf id as unknown', async () => {
+    const deferred = { kdfId: 0x01, psk: FIXTURE_PSK, salt: SALT } as {
+      kdfId: number;
+      salt: Uint8Array;
+    };
+    await expect(deriveTransferKey(deferred)).rejects.toMatchObject({ code: 'bad-kdf-id' });
   });
 });
