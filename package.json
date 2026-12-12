@@ -40,6 +40,6 @@
     "@sentropic/engram@0.29.1": {
       "officeparser": "8.2.0"
     },
-    "unzipper": "0.12.4"
+    "unzipper": "0.12.5"
   }
 }

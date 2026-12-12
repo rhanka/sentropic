@@ -36,10 +36,33 @@ describe('cluster-mesh ./node-enrolment subpath export', () => {
     expect(typeof entry.enrolmentFingerprint).toBe('function');
     expect(typeof entry.clientFamilyOf).toBe('function');
     expect(typeof entry.parseEnrolmentSecurityConfig).toBe('function');
-    expect(entry.ENROLMENT_SCHEMA_VERSION).toBe(4);
+    expect(entry.ENROLMENT_SCHEMA_VERSION).toBe(5);
     expect(typeof entry.EnrolmentAuthority).toBe('function');
     expect(typeof entry.signEnrolmentPayload).toBe('function');
     expect(typeof entry.createMemoryAuditPort).toBe('function');
+    expect(typeof entry.jcsCanonicalize).toBe('function');
+    expect(typeof entry.ceremonyOpenPayload).toBe('function');
+    expect(typeof entry.signEnrolmentStatusRequest).toBe('function');
+    expect(entry.ENROL_APPROVE_PURPOSE).toBe('enrol-approve');
+    expect(entry.ENROL_DENY_PURPOSE).toBe('enrol-deny');
+    expect(entry.ENROL_REVOKE_PURPOSE).toBe('enrol-revoke');
+    expect(entry.ANOMALY_STEP_UP_PURPOSE).toBe('anomaly-step-up');
+    expect(entry.OWNER_STEP_UP_ACR).toBe('urn:sentropic:loa:passkey-fresh');
+    // The canonical proof contract is reachable from the entry module, with
+    // its strict codec and the target builders every caller binds against.
+    expect(typeof entry.parseStepUpProof).toBe('function');
+    expect(typeof entry.parseCeremonyOpenRequest).toBe('function');
+    expect(typeof entry.parseCeremonyOpenOutcome).toBe('function');
+    expect(typeof entry.parseCeremonyPollOutcome).toBe('function');
+    expect(typeof entry.parseRefreshOutcome).toBe('function');
+    expect(typeof entry.parseEnrolmentStatusOutcome).toBe('function');
+    expect(typeof entry.enrolApproveTargetId).toBe('function');
+    expect(typeof entry.enrolDenyTargetId).toBe('function');
+    expect(typeof entry.enrolRevokeTargetId).toBe('function');
+    expect(typeof entry.enrolRevokeInstanceTargetId).toBe('function');
+    expect(typeof entry.buildEnrolmentApprovalUrl).toBe('function');
+    expect(entry.enrolRevokeInstanceTargetId('er_1', 'inst-1')).toBe('er_1:inst-1');
+    expect(entry.ENROLMENT_WIRE_ROUTES.status).toBe('/enrolment/v1/status');
     expect(entry.ENROLMENT_MAX_INSTANCES_PER_RECORD).toBe(4096);
     expect(entry.PROPAGATION_MAX_GRANT_TUPLES).toBe(256);
     expect(entry.DEFAULT_ENROLMENT_SECURITY_CONFIG).toMatchObject({
