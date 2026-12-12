@@ -169,15 +169,22 @@ export interface DreamingDeterministicPortV1 {
   process(input: DreamingExecutionInputV1): Promise<{ readonly throughCursor: string }>;
 }
 /**
+ * The complete receiver a synthesis method gets from the execution binding.
+ * Other routing dependencies must be captured as immutable values by the
+ * adapter when it creates the function.
+ */
+interface DreamingSynthesisRoutingV1 {
+  readonly idempotentOnRecovery: boolean;
+  readonly idempotencyDomain: string;
+}
+/**
  * Model-synthesis adapter. `idempotentOnRecovery` is an adapter-level
  * capability and `idempotencyDomain` names the external effect domain it
  * deduplicates in: only a replacement adapter that declares the capability
  * *and* shares the interrupted adapter's domain may re-execute, because the
  * previous external effect is otherwise unknown (B1/N1).
  */
-export interface DreamingSynthesisAdapterV1 {
-  readonly idempotentOnRecovery: boolean;
-  readonly idempotencyDomain: string;
+export interface DreamingSynthesisAdapterV1 extends DreamingSynthesisRoutingV1 {
   /**
    * R4-M1: returns the actual synthesis batch as canonical JCS bytes plus
    * their sha256 digest. The store verifies sha256(canonicalBatchBytes)
@@ -185,7 +192,7 @@ export interface DreamingSynthesisAdapterV1 {
    * carries reconstructable synthesis output, never a descriptor restating
    * the segment identity.
    */
-  synthesise(input: DreamingExecutionInputV1): Promise<{ readonly batchDigest: string;
+  synthesise(this: DreamingSynthesisRoutingV1, input: DreamingExecutionInputV1): Promise<{ readonly batchDigest: string;
     readonly canonicalBatchBytes: string }>;
 }
 export const DREAMING_LOCAL_QUIESCENCE_MS = 900_000 as const;
@@ -919,30 +926,23 @@ export const createDreamingLocalStore = (options: DreamingLocalStoreOptions): Dr
     await assertReceiptSegment((recordKey) => bound.readRecord(recordKey), receipt);
     return receipt;
   };
-  /**
-   * R4-B2/B1: one immutable adapter binding, captured synchronously at entry.
-   * The domain, the capability and the synthesise function identity are
-   * snapshotted and frozen, and that binding — never the caller's mutable
-   * object — is what the reservation persists and what synthesis invokes
-   * after every asynchronous boundary. A replacement installed on the
-   * caller's object during reservation cannot redirect either. Stable
-   * domain-level deduplication is required before any effect: a missing or
-   * free-form idempotency domain cannot be compared against an interrupted
-   * reservation, so it never binds.
-   */
+  /** Validate the same snapshot used for persistence and model routing. */
   const bindSynthesisAdapter = (adapter: DreamingSynthesisAdapterV1): DreamingSynthesisAdapterV1 => {
-    if (typeof adapter?.idempotencyDomain !== 'string' || !EFFECT_DOMAIN_RE.test(adapter.idempotencyDomain)) {
+    const idempotencyDomain = adapter?.idempotencyDomain;
+    if (typeof idempotencyDomain !== 'string' || !EFFECT_DOMAIN_RE.test(idempotencyDomain)) {
       throw new StorageInvalidCommandError('dreaming synthesis adapter requires a stable idempotency domain');
     }
-    if (typeof adapter.idempotentOnRecovery !== 'boolean') {
+    const idempotentOnRecovery = adapter?.idempotentOnRecovery;
+    if (typeof idempotentOnRecovery !== 'boolean') {
       throw new StorageInvalidCommandError('dreaming synthesis adapter requires an idempotentOnRecovery capability');
     }
-    if (typeof adapter.synthesise !== 'function') {
+    const synthesise = adapter?.synthesise;
+    if (typeof synthesise !== 'function') {
       throw new StorageInvalidCommandError('dreaming synthesis adapter requires a synthesise function');
     }
-    const { idempotencyDomain, idempotentOnRecovery, synthesise } = adapter;
-    return Object.freeze({ idempotencyDomain, idempotentOnRecovery,
-      synthesise: (input: DreamingExecutionInputV1) => synthesise.call(adapter, input) });
+    const routing = Object.freeze({ idempotencyDomain, idempotentOnRecovery });
+    return Object.freeze({ ...routing,
+      synthesise: (input: DreamingExecutionInputV1) => synthesise.call(routing, input) });
   };
   const requireRecoveryAdapter = (state: HeldReservation, domainDigest: string, idempotent: boolean): void => {
     if (!state.idempotent || !idempotent || state.domainDigest !== domainDigest) {
