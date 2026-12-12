@@ -313,6 +313,12 @@ export interface TrunkLinkCreditLedger {
 /** §7.2: the binding outcome of an instance on this connection. */
 export type TrunkInstanceStatus = 'live' | 'refused' | 'revoked';
 
+/** §7.2: the app's single answer to a propagation push. */
+export interface TrunkPropagationAck {
+  readonly status: string;
+  readonly reason: string;
+}
+
 export interface TrunkLinkOwner {
   /** Pass this view and a dedicated capability to operational surfaces. */
   operations(): TrunkLinkOperations;
@@ -391,6 +397,10 @@ export interface TrunkLinkOwner {
   watching(): boolean;
   /** §7.2: the last binding outcome of an instance on this connection, or null. */
   instanceStatus(instanceId: string): TrunkInstanceStatus | null;
+  /** §7.2: the stateRevision that fences propagation, or null when unfenced. */
+  propagationFence(): number | null;
+  /** §7.2: the app's answer to a push, keyed by its transfer id. */
+  propagationAck(xferId: string): TrunkPropagationAck | null;
   /**
    * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
    * exact generation and synchronization-attempt tokens may expire the
@@ -562,11 +572,13 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   } = { attachment };
   const catalogue = createTrunkCatalogueReducer(catalogueConfiguration);
   let catalogueAttached = false;
-  // §7.2: watch and instance binding are connection-local families of this
-  // generation — a reconnect clears both (§2.2/I5).
+  // §7.2: watch, instance binding and propagation are connection-local
+  // families of this generation — a reconnect clears all three (§2.2/I5).
   let watching = false;
   let instanceNonce: string | null = null;
   const instanceStatus = new Map<string, TrunkInstanceStatus>();
+  let propagationFence: number | null = null;
+  const propAcks = new Map<string, TrunkPropagationAck>();
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -1072,6 +1084,27 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       : { status: 'refused', reason: 'bad-signature', nonce };
   };
 
+  // §7.2: a push is authorized by the destination grant of the active image
+  // and refused by an instance the image (or this connection) revoked. An
+  // image that is only being refreshed validates nothing.
+  const propagationDecision = (
+    fields: Record<string, unknown>,
+  ): { readonly status: 'accepted' | 'refused'; readonly reason: string } => {
+    const image = authority.activeImage();
+    if (image === null) return { status: 'refused', reason: 'propagation-unvalidated' };
+    const instanceId = fields.instanceId;
+    if (
+      typeof instanceId === 'string'
+      && (authority.isInstanceRevoked(instanceId) || instanceStatus.get(instanceId) === 'revoked')
+    ) return { status: 'refused', reason: 'instance-revoked' };
+    const allowed = image.grants.some((grant) => grant.fromMeshId === fields.fromMeshId
+      && grant.fromTenantId === fields.fromTenantId
+      && grant.resourceKinds.includes(fields.resourceKind as string));
+    return allowed
+      ? { status: 'accepted', reason: '' }
+      : { status: 'refused', reason: 'propagation-not-allowed' };
+  };
+
   const dispatchInboundInner = (transport: TrunkTransport, record: unknown): TrunkInboundResult => {
     // 1. Currentness: a stale transport callback is ignored and observes nothing.
     if (terminated !== null) {
@@ -1247,6 +1280,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // §4.2/§7.4: the catalogue channel is pre-allocated for this generation
       // as it becomes active; no ledger outlives the generation it belonged to.
       installLedger(1);
+      // §7.2: activation of an image at or beyond the grant's revision lifts
+      // the propagation fence — only a complete newer authority may.
+      if (propagationFence !== null && applied.stateRevision >= propagationFence) propagationFence = null;
       clearDeadline();
       peerAck = null;
       appliedEmitted = null;
@@ -1300,6 +1336,34 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // §7.2: revocation is durable on the app side; the node records it and
       // refuses that instance's next act instead of closing the link.
       instanceStatus.set(fields.instanceId as string, 'revoked');
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'prop.grant') {
+      // §7.2: a grant fences propagation for this attachment until a complete
+      // image at or beyond its stateRevision is active again.
+      propagationFence = fields.stateRevision as number;
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'prop.push') {
+      // §7.2: every push is answered with exactly one prop.ack on this link.
+      const decision = propagationDecision(fields);
+      const ack = admitOutbound({
+        v: 1,
+        t: 'prop.ack',
+        ch: 0,
+        xferId: fields.xferId as string,
+        status: decision.status,
+        reason: decision.reason,
+      });
+      if (!ack.ok) return refusal('sync-state-invalid');
+      return { ok: true, observed: true, emitted: [ack.record] };
+    }
+    if (type === 'prop.ack') {
+      // §7.2: the app's single answer to a push, keyed by its transfer id.
+      propAcks.set(fields.xferId as string, Object.freeze({
+        status: fields.status as string,
+        reason: fields.reason as string,
+      }));
       return { ok: true, observed: true, emitted: [] };
     }
     if (isCatalogueRecord(type)) {
@@ -1471,6 +1535,19 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     token?: { readonly purpose: string; readonly channel?: number },
   ): TrunkOutboundResult => {
     if (token?.purpose === 'credit-lane') return admitCreditOutbound(token, candidate);
+    if (token?.purpose === 'propagation') {
+      // §7.2: a fenced attachment sends nothing, and a push that names a
+      // revoked instance is refused before any `s` or ledger slot is charged.
+      if (propagationFence !== null) return { ok: false, code: 'propagation-fenced' };
+      const proposed = prepareOutbound(candidate);
+      if (!proposed.ok) return proposed;
+      if (proposed.record.t !== 'prop.push') return { ok: false, code: 'sync-state-invalid' };
+      const instanceId = proposed.record.instanceId;
+      if (typeof instanceId === 'string' && instanceStatus.get(instanceId) === 'revoked') {
+        return { ok: false, code: 'instance-revoked' };
+      }
+      return commitOutbound(proposed);
+    }
     const prepared = prepareOutbound(candidate, undefined, 0, token?.purpose);
     if (!prepared.ok) return prepared;
     const fields = prepared.record;
@@ -1664,6 +1741,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       watching = false;
       instanceNonce = null;
       instanceStatus.clear();
+      propagationFence = null;
+      propAcks.clear();
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
@@ -1880,6 +1959,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     catalogueSliceFor: (scope, nodeId) => catalogue.sliceFor(scope, nodeId),
     watching: () => watching,
     instanceStatus: (instanceId) => instanceStatus.get(instanceId) ?? null,
+    propagationFence: () => propagationFence,
+    propagationAck: (xferId) => propAcks.get(xferId) ?? null,
     admittedOutbound: () => Object.freeze([...admitted]),
     settleOutbound(transport, record, delivered) {
       if (inCommand || !isCurrentTransport(transport) || admitted[0] !== record) return false;
