@@ -35,6 +35,11 @@ export const assertArchivePreparation = (batch: ArchiveBatch): IssuedPreparation
   return issued;
 };
 
+/** A primary failure and its cleanup failure, reported together so neither
+ * masks the other (N12-6). */
+const withCleanupFailure = (primary: unknown, cleanup: unknown): SessionArchiveLedgerError =>
+  new SessionArchiveLedgerError(`${String(primary)}; cleanup also failed: ${String(cleanup)}`);
+
 const manifestDigestOf = (manifest: LegacyAdoptionManifest): string =>
   createHash('sha256').update(canonicalLegacyAdoptionManifest(manifest)).digest('hex');
 
@@ -262,7 +267,12 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
     ISSUED_BATCHES.set(batch, authority);
     return { batch, retained, ledger };
   } catch (error) {
-    try { ledger.close(); } catch { /* report the preparation failure */ }
+    // The preparation failure stays primary; a close failure is reported
+    // with it instead of being discarded (N12-6).
+    try { ledger.close(); } catch (closeError) {
+      releaseLedgerHandles(retained);
+      throw withCleanupFailure(error, closeError);
+    }
     releaseLedgerHandles(retained);
     throw error;
   }
@@ -277,6 +287,8 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
 const commitPreparedRegistration = (prepared: PreparedRegistration, now: string): RegisterReport => {
   assertArchivePreparation(prepared.batch);
   const ledger: SessionArchiveLedger = prepared.ledger;
+  let report: RegisterReport | undefined;
+  let failure: unknown;
   try {
     ledger.applyArchives(prepared.batch, now);
     // Reports are read back from the ledger: status and deletion eligibility
@@ -287,10 +299,20 @@ const commitPreparedRegistration = (prepared: PreparedRegistration, now: string)
       if (row === undefined) throw new SessionArchiveLedgerError(`registered archive ${write.upsert.archiveId} is missing from the ledger`);
       return archiveReportFromRow(row);
     });
-    return { dryRun: false, persisted: true, networkCalls: 0, archives };
-  } finally {
-    ledger.close();
+    report = { dryRun: false, persisted: true, networkCalls: 0, archives };
+  } catch (error) {
+    failure = error;
   }
+  // A close failure is reported on its own after a successful commit, and
+  // together with the primary failure after a failed one: neither masks
+  // the other (N12-6).
+  try {
+    ledger.close();
+  } catch (closeError) {
+    throw failure === undefined ? closeError : withCleanupFailure(failure, closeError);
+  }
+  if (failure !== undefined) throw failure;
+  return report!;
 };
 
 /** Phase A registration. Nothing here can reach a remote client: the module

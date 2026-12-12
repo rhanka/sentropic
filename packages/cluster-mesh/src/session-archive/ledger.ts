@@ -227,8 +227,16 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     descriptorsBefore = connectionDescriptors();
     db = new DatabaseSync(descriptorName(database), { readOnly: !create });
   } catch (error) {
-    releaseLock();
-    if (owns) releaseLedgerHandles(handles);
+    // Both failures are reported: a cleanup failure never masks the cause
+    // that made this open fail (N12-6).
+    let cleanup: unknown;
+    try { releaseLock(); } catch (cleanupError) { cleanup = cleanupError; }
+    if (owns) {
+      try { releaseLedgerHandles(handles); } catch (cleanupError) { cleanup ??= cleanupError; }
+    }
+    if (cleanup !== undefined) {
+      throw new SessionArchiveLedgerError(`${String(error)}; cleanup also failed: ${String(cleanup)}`);
+    }
     throw error;
   }
   const restrict = (): void => {
@@ -270,9 +278,15 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       sqliteClosed = true;
     } finally {
       // The lock is released through the still-open held directory, before
-      // the descriptors it names are relinquished (N10-1).
-      releaseLock();
-      if (owns) releaseLedgerHandles(handles);
+      // the descriptors it names are relinquished (N10-1). The descriptors
+      // are relinquished even when the lock release fails, and that failure
+      // is then reported (N12-6).
+      let failure: unknown;
+      try { releaseLock(); } catch (error) { failure = error; }
+      if (owns) {
+        try { releaseLedgerHandles(handles); } catch (error) { failure ??= error; }
+      }
+      if (failure !== undefined) throw failure;
     }
   };
   const mainDatabaseName = (): string => {
@@ -341,10 +355,17 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   } catch (error) {
     // A refused connection closes its database and, when this call opened the
     // handles, releases them too: a caller never inherits a leak (R4-4). A
-    // failing database close must not skip the release or mask the refusal.
-    try { db.close(); } catch { /* the refusal above is the cause to report */ }
-    releaseLock();
-    if (owns) releaseLedgerHandles(handles);
+    // failing cleanup must not skip the remaining release or mask the
+    // refusal: the primary and cleanup errors are reported together (N12-6).
+    let cleanup: unknown;
+    try { db.close(); } catch (cleanupError) { cleanup = cleanupError; }
+    try { releaseLock(); } catch (cleanupError) { cleanup ??= cleanupError; }
+    if (owns) {
+      try { releaseLedgerHandles(handles); } catch (cleanupError) { cleanup ??= cleanupError; }
+    }
+    if (cleanup !== undefined) {
+      throw new SessionArchiveLedgerError(`${String(error)}; cleanup also failed: ${String(cleanup)}`);
+    }
     throw error;
   }
   const toRow = (raw: Record<string, unknown>): ArchiveRow => ({
@@ -384,7 +405,11 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       try {
         verifyWriteConnection(db, database, stateDir);
       } catch (error) {
-        try { close(); } catch { /* report the verification failure */ }
+        // The verification failure stays primary, and a close failure on the
+        // way out is reported with it instead of being discarded (N12-6).
+        try { close(); } catch (closeError) {
+          throw new SessionArchiveLedgerError(`${String(error)}; cleanup also failed: ${String(closeError)}`);
+        }
         throw error;
       }
       assertConnected();
