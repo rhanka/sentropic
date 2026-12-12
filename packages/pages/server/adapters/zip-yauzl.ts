@@ -2,9 +2,12 @@
  * M4 — ZIP random access through `yauzl` over version-pinned ranges (design r2 §4.5).
  *
  * The archive never lands on local storage, so `yauzl` is handed a random-access
- * reader whose only capability is a range on the captured version. The reader is
- * the one method the design asks for; the central directory and the local headers
- * stay inside the library rather than being hand-rolled.
+ * reader whose only capability is a range on the captured version. The library
+ * parses the central directory and streams the entry bodies; the redundant local
+ * records, the data descriptors and the record topology are re-derived from
+ * bounded range reads and reconciled against the directory, because those are
+ * where two readers can be made to disagree about which bytes belong to which
+ * entry.
  *
  * Entries are decompressed one at a time and streamed to the caller, so neither
  * the archive nor a decompressed entry is assembled. The V0-1 entry policy and
@@ -58,8 +61,14 @@ const isDirectory = (entry: Entry): boolean =>
 
 const LOCAL_SIG = 0x04034b50;
 const DESCRIPTOR_SIG = 0x08074b50;
+const EOCD_SIG = 0x06054b50;
 const LOCAL_HEADER_BYTES = 30;
 const DESCRIPTOR_BYTES = 12;
+const EOCD_BYTES = 22;
+/** Longest archive comment, so the end record is always in the last 64 KiB. */
+const MAX_COMMENT_BYTES = 0xffff;
+const ZIP64_MARK = 0xffffffff;
+const ZIP64_COUNT_MARK = 0xffff;
 
 const u16 = (bytes: Uint8Array, at: number): number => bytes[at] | (bytes[at + 1] << 8);
 const u32 = (bytes: Uint8Array, at: number): number =>
@@ -82,19 +91,71 @@ async function readExact(source: ArchiveSource, start: number, length: number): 
   return out;
 }
 
+/** Byte-for-byte comparison, so names are reconciled on their bytes. */
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => {
+  if (left.byteLength !== right.byteLength) return false;
+  for (let at = 0; at < left.byteLength; at += 1) if (left[at] !== right[at]) return false;
+  return true;
+};
+
+/**
+ * The bounds the end of central directory declares. `yauzl` takes the record
+ * count from it but never reconciles the size field, and it reads a record
+ * wherever the directory points, so the directory's own end is established
+ * here from the record itself: a size that does not fit before it, a multi-disk
+ * or ZIP64 layout, or an end record that does not close the archive is refused.
+ */
+async function readDirectory(source: ArchiveSource): Promise<{ start: number; count: number }> {
+  const tailBytes = Math.min(source.size, EOCD_BYTES + MAX_COMMENT_BYTES);
+  const tailStart = source.size - tailBytes;
+  const tail = await readExact(source, tailStart, tailBytes);
+  for (let at = tailBytes - EOCD_BYTES; at >= 0; at -= 1) {
+    if (u32(tail, at) !== EOCD_SIG) continue;
+    // The end record closes the archive: a declared comment must reach the end,
+    // otherwise the record is a decoy and another one follows it.
+    if (at + EOCD_BYTES + u16(tail, at + 20) !== tailBytes) continue;
+    const disk = u16(tail, at + 4);
+    const directoryDisk = u16(tail, at + 6);
+    const onDisk = u16(tail, at + 8);
+    const count = u16(tail, at + 10);
+    const size = u32(tail, at + 12);
+    const start = u32(tail, at + 16);
+    if (count === ZIP64_COUNT_MARK || onDisk === ZIP64_COUNT_MARK || size === ZIP64_MARK || start === ZIP64_MARK) {
+      throw new Error('ZIP64 archives are not supported.');
+    }
+    if (disk !== 0 || directoryDisk !== 0 || onDisk !== count) {
+      throw new Error('multi-disk ZIP archives are not supported.');
+    }
+    const end = start + size;
+    if (end > tailStart + at) throw new Error('ZIP central directory runs past the end of central directory.');
+    return { start, count };
+  }
+  throw new Error('ZIP archive is missing its end of central directory.');
+}
+
 /**
  * Reconciles every central-directory entry with its local file header and its
- * data descriptor, and proves the entry data ranges are disjoint. `yauzl`
- * covers the signature, the name and (with `validateEntrySizes`) the sizes; the
- * method, the flags, the descriptor contents and the range topology are not its
- * business, and they are exactly what the former reader rejected, so they are
- * checked here — through bounded reads, never a whole archive.
+ * data descriptor, and proves the whole records — header, name, extra field and
+ * data — are disjoint and stay below the central directory. `yauzl` covers the
+ * entry bodies and the sizes; the redundant local record, its name bytes, the
+ * descriptor and the record topology are not its business, and they are exactly
+ * what the former reader rejected, so they are checked here — through bounded
+ * reads, never a whole archive.
  */
-async function verifyStructure(source: ArchiveSource, entries: readonly Entry[]): Promise<void> {
-  const ranges: Array<[number, number]> = [];
+async function verifyStructure(
+  source: ArchiveSource, entries: readonly Entry[], directory: { start: number; count: number },
+): Promise<void> {
+  if (entries.length !== directory.count) {
+    throw new Error(`ZIP central directory declares ${directory.count} entries and holds ${entries.length}.`);
+  }
+  const records: Array<[number, number]> = [];
   for (const entry of entries) {
     const label = entry.fileName || '(empty)';
-    const header = await readExact(source, entry.relativeOffsetOfLocalHeader, LOCAL_HEADER_BYTES);
+    const recordStart = entry.relativeOffsetOfLocalHeader;
+    if (recordStart + LOCAL_HEADER_BYTES > directory.start) {
+      throw new Error(`ZIP local header for ${label} runs into the central directory.`);
+    }
+    const header = await readExact(source, recordStart, LOCAL_HEADER_BYTES);
     if (u32(header, 0) !== LOCAL_SIG) throw new Error(`ZIP local header for ${label} is missing its signature.`);
     const localFlags = u16(header, 6);
     const localMethod = u16(header, 8);
@@ -106,7 +167,13 @@ async function verifyStructure(source: ArchiveSource, entries: readonly Entry[])
     if (localMethod !== entry.compressionMethod) {
       throw new Error(`ZIP central directory and local header disagree on the method for ${label}.`);
     }
-    if (localNameLen !== entry.fileNameLength) {
+    const nameStart = recordStart + LOCAL_HEADER_BYTES;
+    if (localNameLen !== entry.fileNameLength || nameStart + localNameLen > directory.start) {
+      throw new Error(`ZIP central directory and local header disagree on the name for ${label}.`);
+    }
+    // The name bytes, not just their length: a reader that trusts the directory
+    // and a reader that trusts the local header must agree on which entry this is.
+    if (!sameBytes(await readExact(source, nameStart, localNameLen), entry.fileNameRaw)) {
       throw new Error(`ZIP central directory and local header disagree on the name for ${label}.`);
     }
     const hasDescriptor = (entry.generalPurposeBitFlag & 0x08) !== 0 || (localFlags & 0x08) !== 0;
@@ -117,11 +184,14 @@ async function verifyStructure(source: ArchiveSource, entries: readonly Entry[])
       (localCrc !== entry.crc32 || localComp !== entry.compressedSize || localUncomp !== entry.uncompressedSize)) {
       throw new Error(`ZIP central directory and local header disagree on the sizes for ${label}.`);
     }
-    const dataStart = entry.relativeOffsetOfLocalHeader + LOCAL_HEADER_BYTES + localNameLen + localExtraLen;
+    const dataStart = nameStart + localNameLen + localExtraLen;
+    if (dataStart > directory.start) throw new Error(`ZIP local header for ${label} runs into the central directory.`);
+    if (entry.compressedSize > directory.start - dataStart) {
+      throw new Error(`ZIP entry ${label} runs into the central directory.`);
+    }
     let dataEnd = dataStart + entry.compressedSize;
-    if (dataEnd > source.size) throw new Error(`ZIP entry ${label} runs past the archive.`);
     if (hasDescriptor) {
-      if (dataEnd + DESCRIPTOR_BYTES > source.size) {
+      if (dataEnd + DESCRIPTOR_BYTES > directory.start) {
         throw new Error(`ZIP entry ${label} has a truncated data descriptor.`);
       }
       const signed = u32(await readExact(source, dataEnd, 4), 0) === DESCRIPTOR_SIG;
@@ -131,13 +201,15 @@ async function verifyStructure(source: ArchiveSource, entries: readonly Entry[])
         throw new Error(`ZIP data descriptor disagrees with the central directory for ${label}.`);
       }
       dataEnd += signed ? DESCRIPTOR_BYTES + 4 : DESCRIPTOR_BYTES;
-      if (dataEnd > source.size) throw new Error(`ZIP entry ${label} has a truncated data descriptor.`);
+      if (dataEnd > directory.start) throw new Error(`ZIP entry ${label} has a truncated data descriptor.`);
     }
-    if (dataStart < dataEnd) ranges.push([dataStart, dataEnd]);
+    // The whole record, descriptor included: two entries may not share a byte of
+    // it, whatever their data ranges compare, or two readers disagree on the file.
+    records.push([recordStart, dataEnd]);
   }
-  ranges.sort((a, b) => a[0] - b[0]);
-  for (let index = 1; index < ranges.length; index += 1) {
-    if (ranges[index][0] < ranges[index - 1][1]) throw new Error('ZIP entries overlap.');
+  records.sort((a, b) => a[0] - b[0]);
+  for (let index = 1; index < records.length; index += 1) {
+    if (records[index][0] < records[index - 1][1]) throw new Error('ZIP entries overlap.');
   }
 }
 
@@ -173,7 +245,7 @@ export async function extractArchive(source: ArchiveSource, sink: ArchiveSink): 
     }));
     const profileError = zipEntriesError(metadata);
     if (profileError) throw new Error(profileError);
-    await verifyStructure(source, entries);
+    await verifyStructure(source, entries, await readDirectory(source));
 
     let remaining = ZIP_LIMITS.maxReleaseBytes;
     let fileCount = 0;
