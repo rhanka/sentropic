@@ -6,8 +6,8 @@
 // calls the remote-client boundary.
 import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
-import { archiveRowSnapshot, assertIssuedBatch, effectiveEntry, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from './archive-writes.js';
-import { assertConfinedLocalPath, absentLocalEvidence, observeLocalFile, type HashedObservation } from './local-hash.js';
+import { archiveRowSnapshot, assertIssuedBatch, beginArchivePreparation, effectiveEntry, issueArchiveBatch, type ArchiveBatch, type ArchivePreparation, type ArchiveWrite } from './archive-writes.js';
+import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { archiveReportFromRow, deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf, reportFor, type ArchiveReport, type RegisterReport } from './register-report.js';
@@ -39,12 +39,12 @@ const forbiddenDirs = (input: SessionArchiveRegistrationInput): string[] =>
  * reused, so a changed or removed archive cannot keep stale evidence (MAJOR
  * 11).
  */
-const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string): Promise<HashedObservation> => {
+const observeLocal = async (path: string | null, input: SessionArchiveRegistrationInput, now: string, preparation?: ArchivePreparation): Promise<HashedObservation> => {
   if (path === null) return { observation: null, missing: false, provenance: absentLocalEvidence() };
   if (input.retainedRoot === undefined) {
     throw new SessionArchiveManifestError(`entries[].local.path requires a retained archive root to confine the read: ${path}`);
   }
-  return observeLocalFile(path, now, { root: input.retainedRoot, forbid: forbiddenDirs(input) });
+  return observeLocalFile(path, now, { root: input.retainedRoot, forbid: forbiddenDirs(input), preparation });
 };
 
 /**
@@ -139,6 +139,9 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
   const now = input.now ?? (() => new Date().toISOString());
   const manifest = assertValidLegacyAdoptionManifest(input.manifest);
   const digest = manifestDigestOf(manifest);
+  // The preparation identity and its confinement exist before any hashing:
+  // only observations minted under them can be issued or persisted (R3-2, N6).
+  const preparation = beginArchivePreparation({ confinement: await confinementContext(input.retainedRoot, forbiddenDirs(input)) });
   await assertLocalEvidence(manifest, input);
   // Preparation is genuinely read-only: it hashes the retained files and reads
   // the ledger, so a refused or abandoned preparation leaves no state directory,
@@ -158,7 +161,7 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
       for (const row of current) assertSameReceipt(entry, row.metadata.entry);
       const effective = effectiveEntry(entry, active[0]?.metadata.entry);
       assertMergedDigests(effective);
-      const local = await observeLocal(effective.local.path, input, now());
+      const local = await observeLocal(effective.local.path, input, now(), preparation);
       const archiveId = legacyArchiveId({ namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: effective.remoteReceipt.versionId });
       // A finalised object key never returns to its provisional identity: the
       // final identity is assigned once (design section 4.3).
@@ -197,7 +200,7 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
         observation: local.provenance,
       });
     }
-    return { batch: issueArchiveBatch({ stateDir: input.stateDir, manifest, writes }) };
+    return { batch: issueArchiveBatch({ stateDir: input.stateDir, manifest, writes, preparation }) };
   } finally {
     ledger.close();
   }
