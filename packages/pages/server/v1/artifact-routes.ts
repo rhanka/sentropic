@@ -278,10 +278,19 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         }
         if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
         if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
-        // One normalization: the walker, the profile and the invocation all see
-        // this exact value, so a missing or null `arguments` can never reach a
-        // later step as `undefined`.
-        const callArgs: Record<string, unknown> = isRecord(args.arguments) ? args.arguments : {};
+        // One normalization, applied to one value: a missing or null
+        // `arguments` becomes `{}` here, and that exact value then reaches the
+        // profile, the seam and the invocation. A value the profile cannot
+        // read is handed on unchanged — turning a malformed request into an
+        // empty argument object would replace the profile's refusal with a
+        // different one.
+        const callArgs: unknown = args.arguments ?? {};
+        if (!isRecord(callArgs)) {
+          const refused = await host.invoke(name, callArgs, actor);
+          const projected = projectArtifactHttpOutcome(refused, true).body;
+          return reply({ isError: !refused.ok, structuredContent: projected,
+            content: [{ type: 'text', text: JSON.stringify(projected) }] });
+        }
         if (preStaged !== undefined && PUBLISH_TOOLS.has(name)) {
           const outcome = await seamPublish(name, callArgs, preStaged, actor);
           // The failure arm is projected explicitly: a refused variant answers
