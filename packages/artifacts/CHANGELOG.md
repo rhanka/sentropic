@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.31
+
+- Add verified blob references (`content/versioned-ref`): a reference names the digest-addressed
+  key, the immutable storage version (S3 VersionId), the verified full-content SHA-256 and the byte
+  length. A `null` version (suspended bucket versioning) is refused at publication, parsing,
+  backfill and serving alike instead of being treated as a pin.
+- Add the versioned S3 adapter (`adapters/s3-versioned`): publish once and verify the exact
+  destination version, stat a version without a body, stream a pinned version or a pinned range,
+  and store the per-release reference sidecar in S3.
+- Serve content single-pass from the pinned reference (`content/handler` `deps.versions`): ranged
+  reads answer `206` with the verified total, HEAD never opens a body, an empty pinned file is a
+  served file, and an abandoned read closes its iterator. The reference sidecar (`deps.references`)
+  is the only licence to serve bytes; a release without one fails closed unless the host opts into
+  `allowLegacyPins`.
+- Store verified references before a pinned release commits: a release never becomes readable in a
+  state where its bytes cannot be re-verified.
+- Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`); the `0.3.0` minor waits for the release lot
+  that widens that peer.
+
 ## 0.2.30
 
 - Fix the Postgres uploads adapter: staged files now carry the `pageSessionId` of their upload
