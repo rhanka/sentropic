@@ -411,21 +411,37 @@ const digestOfResponse = async (res: Response): Promise<string> => {
 
 const STREAM_CHUNK_BYTES = 64 * 1024;
 
-/** Re-slices one object body into bounded chunks, one read in flight, cancel on early exit. */
-async function* splitBody(body: ReadableStream<Uint8Array> | null): AsyncGenerator<Uint8Array> {
+/**
+ * Re-slices one object body into bounded chunks, one read in flight, cancel on
+ * early exit. `limit` caps what a ranged read may ever yield, so an upstream
+ * that streams past the requested span never reaches the caller.
+ */
+async function* splitBody(body: ReadableStream<Uint8Array> | null, limit?: number): AsyncGenerator<Uint8Array> {
   if (!body) return;
   const reader = body.getReader();
+  let served = 0;
   try {
     for (;;) {
+      if (limit !== undefined && served >= limit) return;
       const { done, value } = await reader.read();
       if (done) return;
-      for (let offset = 0; offset < value.byteLength; offset += STREAM_CHUNK_BYTES) {
-        yield value.subarray(offset, Math.min(offset + STREAM_CHUNK_BYTES, value.byteLength));
+      const room = limit === undefined ? value.byteLength : Math.min(value.byteLength, limit - served);
+      for (let offset = 0; offset < room; offset += STREAM_CHUNK_BYTES) {
+        yield value.subarray(offset, Math.min(offset + STREAM_CHUNK_BYTES, room));
       }
+      served += room;
     }
   } finally {
     await reader.cancel().catch(() => undefined);
   }
+}
+
+/** A header-declared byte length; absent, blank or non-numeric values declare none. */
+function declaredLength(value: string | null): number | undefined {
+  const text = value?.trim() ?? '';
+  if (!/^\d+$/.test(text)) return undefined;
+  const length = Number(text);
+  return Number.isSafeInteger(length) ? length : undefined;
 }
 
 /**
@@ -442,15 +458,22 @@ async function verifiedLength(res: Response, key: string, range: BlobRange | und
   };
   if (range === undefined) {
     if (res.status !== 200) return refuse(`whole-version read answered ${res.status}`);
-    const length = Number(res.headers.get('content-length'));
-    return Number.isSafeInteger(length) && length >= 0 ? length : refuse('response carries no content length');
+    const length = declaredLength(res.headers.get('content-length'));
+    return length === undefined ? refuse('response carries no content length') : length;
   }
   if (res.status !== 206) return refuse(`ranged read answered ${res.status} instead of a partial response`);
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('content-range')?.trim() ?? '');
   if (!match) return refuse('partial response carries no verified Content-Range');
   const [start, end, total] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (![start, end, total].every(Number.isSafeInteger)) {
+    return refuse(`Content-Range ${match[1]}-${match[2]}/${match[3]} carries a length that is not a safe integer`);
+  }
   if (start !== range.start || end !== range.endInclusive) {
     return refuse(`Content-Range ${match[1]}-${match[2]} does not match bytes ${range.start}-${range.endInclusive}`);
+  }
+  const declared = declaredLength(res.headers.get('content-length'));
+  if (declared !== undefined && declared !== end - start + 1) {
+    return refuse(`Content-Length ${declared} does not match the ${end - start + 1} bytes of the requested span`);
   }
   return total > end ? total : refuse(`Content-Range total ${total} cannot contain the requested span`);
 }
@@ -585,7 +608,7 @@ export function createReleaseReader(raw: S3StoreConfig): PinnedReleaseReader {
         contentType: res.headers.get('content-type') ?? 'application/octet-stream',
         size: total,
         versionId: input.versionId,
-        stream: splitBody(res.body),
+        stream: splitBody(res.body, range === undefined ? undefined : range.endInclusive - range.start + 1),
       };
     },
   };
