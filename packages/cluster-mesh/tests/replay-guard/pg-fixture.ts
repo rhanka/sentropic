@@ -13,6 +13,8 @@ import {
   type ReplayGuard,
   type VerifiedReplayProof,
 } from '../../src/replay-guard/index.js';
+import type { ReplayGuardClockReading } from '../../src/replay-guard/postgres.js';
+import { createPostgresReplayGuardForTest } from '../../src/replay-guard/postgres-test.js';
 
 export interface ReplayPgPool {
   query(
@@ -49,6 +51,8 @@ export interface ReplayTestEnv {
   readonly guard: ReplayGuard;
   dbNowMs(): number;
   setDbNow(ms: number): void;
+  /** Move the clock alone, leaving the monotonic counter untouched. */
+  setClockOnly(ms: number): void;
   signedProof(over?: Partial<VerifiedReplayProof>): VerifiedReplayProof;
   replica(): Promise<ReplayReplica>;
   teardown(): Promise<void>;
@@ -91,22 +95,35 @@ export const makeReplayEnv = async (
   options: { readonly dbNowMs?: number } = {},
 ): Promise<ReplayTestEnv> => {
   const { pool, schema } = await ensureShared();
-  const resetTables = async (): Promise<void> => {
-    await pool.query(`DELETE FROM "${schema}".cm_replay_clock_state`);
-    await pool.query(`DELETE FROM "${schema}".cm_replay_policy`);
-    await pool.query(`DELETE FROM "${schema}".cm_replay_ledger`);
-  };
-  await resetTables();
   const controlled = options.dbNowMs !== undefined;
   let now = options.dbNowMs ?? Date.now();
-  const testNowMs = controlled ? () => now : undefined;
-  const guard = createPostgresReplayGuard({ pool, schema, ...(testNowMs ? { testNowMs } : {}) });
+  let monotonic = 0;
+  // The seam advances the monotonic counter in lockstep with the clock, so a
+  // deliberate clock move is not a discontinuity; only `setClockOnly` is.
+  const testClock = (): ReplayGuardClockReading => ({ nowMs: now, monotonicMs: monotonic });
+  const resetTables = async (): Promise<void> => {
+    await pool.query(`DELETE FROM "${schema}".cm_replay_ledger`);
+    await pool.query(`DELETE FROM "${schema}".cm_replay_policy`);
+    await pool.query(`DELETE FROM "${schema}".cm_replay_clock_state`);
+    await pool.query(`INSERT INTO "${schema}".cm_replay_clock_state (id, high_water_at) VALUES (1, $1)`, [
+      new Date(now).toISOString(),
+    ]);
+  };
+  await resetTables();
+  const guard = controlled
+    ? createPostgresReplayGuardForTest({ pool, schema, testClock })
+    : createPostgresReplayGuard({ pool, schema });
   const env: ReplayTestEnv = {
     pool,
     schema,
     guard,
     dbNowMs: () => (controlled ? now : Date.now()),
     setDbNow: (ms) => {
+      monotonic += ms - now;
+      now = ms;
+    },
+    /** Move the clock without advancing the monotonic counter: a discontinuity. */
+    setClockOnly: (ms) => {
       now = ms;
     },
     signedProof: (over = {}) => ({
@@ -120,11 +137,9 @@ export const makeReplayEnv = async (
     }),
     replica: async () => {
       const replicaPool = newPgPool();
-      const replicaGuard = createPostgresReplayGuard({
-        pool: replicaPool,
-        schema,
-        ...(testNowMs ? { testNowMs } : {}),
-      });
+      const replicaGuard = controlled
+        ? createPostgresReplayGuardForTest({ pool: replicaPool, schema, testClock })
+        : createPostgresReplayGuard({ pool: replicaPool, schema });
       return { pool: replicaPool, guard: replicaGuard, close: () => replicaPool.end() };
     },
     teardown: async () => {
