@@ -146,6 +146,20 @@ const stateDirIn = async (root: string): Promise<string> => {
   return dir;
 };
 const freshStateDir = async (): Promise<string> => stateDirIn(await makeTemp('sa-l1-state-'));
+/** A ledger database carrying this module's format magic and no schema: an
+ * eligible format whose schema state is still uninitialized, so either N12-2
+ * dimension can be changed on its own. */
+const seedFormatWithoutSchema = async (stateDir: string): Promise<void> => {
+  const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
+  try { db.exec(`PRAGMA main.application_id = ${ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID}`); } finally { db.close(); }
+};
+/** The tables a ledger database holds, read through a read-only connection. */
+const ledgerTables = (stateDir: string): string[] => {
+  const db = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+  try {
+    return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name);
+  } finally { db.close(); }
+};
 
 interface LedgerProbeRow {
   readonly object_key: string;
@@ -1497,52 +1511,81 @@ describe('concurrent registration (N1)', () => {
     expect(ledgerProbe(stateDir).map((row) => row.object_key)).toEqual([PREFIX + KEYS[0]!]);
   });
 
-  it('re-reads schema and format inside the write transaction before initializing (N12-2)', async () => {
+  it('refuses an application id that changes inside the write transaction (N12-2)', async () => {
     const stateDir = await freshStateDir();
+    await seedFormatWithoutSchema(stateDir);
+    // Seeded format: the magic, and no tables. Eligible, so only the
+    // application-id dimension can refuse what follows.
+    expect(headerField(stateDir, 'application_id')()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
     const manifest = manifestOf([entry(KEYS[0]!)]);
     const batch = issue(manifest, stateDir, [{
       upsert: upsertOf(manifest, manifest.entries[0]!), observed: [], observation: absentLocalEvidence(),
     }]);
-    // Opened against an unformatted empty database: schemaReady is cached
-    // false here, and must not authorize initialization by itself.
     const ledger = openSessionArchiveLedger(stateDir);
     let begins = 0;
     let injected = false;
     const originalExec = DatabaseSync.prototype.exec;
     vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
-      // The first BEGIN IMMEDIATE is the confirmation; inject the foreign
-      // format after every pre-transaction read, inside the window only the
-      // registration transaction itself can still refuse.
+      // The first BEGIN IMMEDIATE is the confirmation; the second is the write
+      // transaction, where the application id alone changes after every
+      // pre-transaction read.
       if (sql === 'BEGIN IMMEDIATE') {
         begins += 1;
         if (begins === 2 && !injected) {
           injected = true;
-          const raw = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE));
-          try {
-            raw.exec('CREATE TABLE foreign_marker (id TEXT PRIMARY KEY)');
-            raw.exec('PRAGMA main.application_id = 9001');
-          } finally { raw.close(); }
+          ledgerExec(stateDir, 'PRAGMA main.application_id = 0');
         }
       }
       return originalExec.call(this, sql);
     });
     try {
-      expect(() => ledger.applyArchives(batch, new Date().toISOString()))
-        .toThrow(/stale snapshot|not a session archive ledger/iu);
+      expect(() => ledger.applyArchives(batch, new Date().toISOString())).toThrow(/stale snapshot/iu);
     } finally {
       vi.restoreAllMocks();
       ledger.close();
     }
     expect(injected).toBe(true);
-    // The transaction refused before initializing: its schema was never
-    // written and the foreign format magic was never overwritten.
-    expect(headerField(stateDir, 'application_id')()).toBe(9001);
-    const probe = new DatabaseSync(join(stateDir, SESSION_ARCHIVE_LEDGER_FILE), { readOnly: true });
+    // The transaction refused before initializing: the changed application id
+    // was not rewritten and no schema was created.
+    expect(headerField(stateDir, 'application_id')()).toBe(0);
+    expect(ledgerTables(stateDir)).toEqual([]);
+  });
+
+  it('refuses a table the write transaction did not observe at open (N12-2)', async () => {
+    const stateDir = await freshStateDir();
+    await seedFormatWithoutSchema(stateDir);
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const batch = issue(manifest, stateDir, [{
+      upsert: upsertOf(manifest, manifest.entries[0]!), observed: [], observation: absentLocalEvidence(),
+    }]);
+    // The same seeded format, and only the table state changes: the
+    // application id stays the magic, so only the schema dimension can refuse
+    // the write.
+    const ledger = openSessionArchiveLedger(stateDir);
+    let begins = 0;
+    let injected = false;
+    const originalExec = DatabaseSync.prototype.exec;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql === 'BEGIN IMMEDIATE') {
+        begins += 1;
+        if (begins === 2 && !injected) {
+          injected = true;
+          ledgerExec(stateDir, 'CREATE TABLE foreign_marker (id TEXT PRIMARY KEY)');
+        }
+      }
+      return originalExec.call(this, sql);
+    });
     try {
-      const names = (probe.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
-      expect(names).toContain('foreign_marker');
-      expect(names).not.toContain('archives');
-    } finally { probe.close(); }
+      expect(() => ledger.applyArchives(batch, new Date().toISOString())).toThrow(/stale snapshot/iu);
+    } finally {
+      vi.restoreAllMocks();
+      ledger.close();
+    }
+    expect(injected).toBe(true);
+    // The transaction refused before initializing: the table it did not observe
+    // survives and the ledger schema was never written.
+    expect(ledgerTables(stateDir)).toEqual(['foreign_marker']);
+    expect(headerField(stateDir, 'application_id')()).toBe(ledgerModule.SESSION_ARCHIVE_LEDGER_APPLICATION_ID);
   });
 
   it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
