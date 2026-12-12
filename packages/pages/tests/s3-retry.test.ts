@@ -516,7 +516,11 @@ test('createPageStore defaults indexRetries to 1 outer put attempt and keeps the
     releaseId: '22222222-2222-4222-8222-222222222222',
     files: [{ path: 'index.html', mime: 'text/html', size: 2 }],
   };
-  const files = [{ path: 'index.html', mime: 'text/html', size: 2, bytes: encoder.encode('hi') }];
+  // M4 wiring: publishPage finalizes staged references (copy + streamed
+  // digest verification) before the meta.json put this test counts.
+  const files = [{ path: 'index.html', mime: 'text/html', size: 2, staged: {
+    key: 'preprod/pages-staging/attempt-1/index.html', versionId: 'v-staged-1',
+    sha256: `sha256:${createHash('sha256').update(encoder.encode('hi')).digest('hex')}`, byteLength: 2 } }];
 
   const makeMockStore = () => {
     let metaPuts = 0;
@@ -531,6 +535,9 @@ test('createPageStore defaults indexRetries to 1 outer put attempt and keeps the
           throw new Error('put failed');
         }
       },
+      copyPinned: async () => ({ versionId: 'v-dest-1' }),
+      openPinned: async () => ({ contentType: 'text/html', size: 2,
+        stream: (async function* () { yield encoder.encode('hi'); })() }),
     };
     return { mockStore, getMetaPuts: () => metaPuts };
   };
