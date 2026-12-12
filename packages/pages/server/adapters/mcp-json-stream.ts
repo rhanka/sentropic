@@ -45,8 +45,14 @@ export async function ingestJsonStream<T>(input: {
   limits?: JsonIngestLimits;
   /** Leave `{ $staged: index }` markers in the document (see the walker). */
   placeholders?: boolean;
+  /**
+   * Consulted for every candidate content field: false means this document
+   * carries no content to stage (an ordinary call), so its values are
+   * assembled as ordinary members instead (M3).
+   */
+  active?: () => boolean;
   /** Sees every assembled object member, with its depth (see the walker). */
-  observe?: (key: string, value: unknown, depth: number) => void;
+  observe?: (key: string, value: unknown, depth: number, container: string | undefined) => void;
 }): Promise<{ document: unknown; staged: T[] }> {
   const maxContentBytes = input.limits?.maxContentBytes ?? JSON_INGEST_LIMITS.maxContentBytes;
   const fields = new Map(input.contentFields.map((field) => [field.name, field]));
@@ -77,11 +83,13 @@ export async function ingestJsonStream<T>(input: {
       maxStagedFields: input.limits?.maxStagedFields,
     },
     field: (key) => {
+      if (input.active?.() === false) return undefined;
       const field = fields.get(key);
       if (!field || field.encoding === 'byteArray') return undefined;
       return async (chunks) => input.sink(field, decoded(field, chunks));
     },
     arrayField: (key) => {
+      if (input.active?.() === false) return undefined;
       const field = fields.get(key);
       if (!field || field.encoding !== 'byteArray') return undefined;
       return async (chunks) => input.sink(field, byteArrayChunks(chunks));

@@ -31,7 +31,8 @@ async function* slices(text: string, chunkBytes = 64 * 1024) {
 type StagedCall = { tool: string; artifactId: string; idempotencyKey: string;
   expectedCurrentReleaseId: string | null; files: readonly StagedReleaseFile[] };
 
-function fixture(inject: { onAppend?: (chunk: Uint8Array) => void } = {}) {
+function fixture(inject: { onAppend?: (chunk: Uint8Array) => void;
+  scopes?: readonly string[]; document?: Record<string, unknown> } = {}) {
   const staging = fakeStaging(inject.onAppend);
   const stagedCalls: StagedCall[] = [];
   const invoked: string[] = [];
@@ -45,7 +46,8 @@ function fixture(inject: { onAppend?: (chunk: Uint8Array) => void } = {}) {
       'artifacts_publish'] as const)] });
   const host = {
     profile, confirmation: {}, upload: {}, storageScopeId: 'pages-preprod',
-    actor: async () => ({ ...actor, scopes: ['pages:artifacts:read', 'pages:artifacts:write'] }),
+    actor: async () => ({ ...actor,
+      scopes: inject.scopes ?? ['pages:artifacts:read', 'pages:artifacts:write'] }),
     // The production host validates the invocation arguments against the same
     // compiled profile: a value the profile cannot read is refused with the
     // profile's `invalid_request` envelope, exactly as before the seam.
@@ -72,7 +74,9 @@ function fixture(inject: { onAppend?: (chunk: Uint8Array) => void } = {}) {
   } as never;
   const route = createPagesArtifactRoutes(host, false, false, null,
     { publication: createStagedPublication({ staging: staging.port, keyPrefix: 'pages-staging/pages-preprod' }) });
-  const read = async () => { reads += 1; throw new Error('whole-body reader must not run for streamed publish'); };
+  const read = async () => { reads += 1;
+    if (inject.document !== undefined) return inject.document;
+    throw new Error('whole-body reader must not run for streamed publish'); };
   const call = (url: string, body: string) => route(new Request(url, { method: 'POST',
     headers: { 'content-type': 'application/json', origin: new URL(url).origin,
       'sec-fetch-site': 'same-origin', authorization: 'Bearer test-token' } }), read,
@@ -228,7 +232,7 @@ test('answers an ingestion failure with the walked id and the walked operation',
   const failure = new Error('staging storage unavailable');
   const f = fixture({ onAppend: () => { throw failure; } });
   const body = JSON.stringify({ jsonrpc: '2.0', id: 44, method: 'tools/call', params: {
-    name: 'artifacts_publish_bundle_v2', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
       expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>x</p>' }] } } });
   const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
   assert.ok(response);
@@ -261,4 +265,37 @@ test('refuses a structurally unbounded walk with the body contract, not an envel
   assert.equal(response.status, 400, await response.clone().text());
   assert.deepEqual(await response.json(), { code: 'invalid_request' });
   assert.equal(f.staging.objects.size, 0);
+});
+
+test('decides the scope of a call before its content can be staged', async () => {
+  // M3 — authorization is not a consequence of the walk: a caller without the
+  // write scope must not be able to make the seam stage a single byte.
+  const f = fixture({ scopes: ['pages:artifacts:read'] });
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 51, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html',
+        text: 'x'.repeat(64 * 1024) }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 403, await response.clone().text());
+  assert.equal(f.staging.appends(), 0, 'an unauthorized call staged bytes');
+  assert.equal(f.reads(), 0, 'an unauthorized call must not reach the whole-body reader either');
+  assert.equal(f.stagedCalls.length, 0);
+});
+
+test('never stages the content of an ordinary call', async () => {
+  // M3 — only a publication has content to stage. An ordinary call whose
+  // arguments happen to carry a `text` member keeps that member as the value
+  // it is: no content field is activated for a tool the seal did not stream.
+  const document = { jsonrpc: '2.0', id: 52, method: 'tools/call', params: {
+    name: 'artifacts_get', arguments: { artifactId: ARTIFACT, text: 'not content for this tool' } } };
+  const f = fixture({ document });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', JSON.stringify(document));
+  assert.ok(response);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(f.reads(), 0, 'the walked ordinary call must not be read twice');
+  assert.equal(f.staging.appends(), 0, 'an ordinary call must not reach the content step');
+  assert.equal(f.stagedCalls.length, 0);
+  assert.deepEqual(f.calls.at(-1), { tool: 'artifacts_get',
+    args: { artifactId: ARTIFACT, text: 'not content for this tool' } });
 });

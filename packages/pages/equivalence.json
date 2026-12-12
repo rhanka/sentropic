@@ -114,7 +114,7 @@
     "server/reader-grant.ts": "e027050b039d35e318dce4e2e6c8104b44137ba948d16dc1a680d055aaa63eeb",
     "server/router.ts": "ed90203597d724950056b480b7ee463c86aff2a3407afe9a73ca13267e0f5ea1",
     "server/v1/artifact-application.ts": "44c177254a85f80cb558bca242d2f466d256ce735c94162c05c2bbd1674c7b1a",
-    "server/v1/artifact-routes.ts": "02a6ac27a0a3982cf2653e92d86cce64583732c2a41ff49c23b080b87314f0fd",
+    "server/v1/artifact-routes.ts": "12d1422187040d5b75a02882d5c51c094a5a2431f2c0129b5be4b47044f78166",
     "server/v1/artifacts.ts": "0acafcb3937238bbae965adea28583eaed1170349e3fb3d7903510528c8f5993",
     "server/v1/comments-authority.ts": "d656fa1aed9cee7cab00a48d4a07ff185d3dcba58f8b94798b4c1d412be74469",
     "server/v1/cutover.ts": "54ffce143fb2d32171a97539df15b601e7ed12192e38ace6f1b85f5a4dee1ea7",
