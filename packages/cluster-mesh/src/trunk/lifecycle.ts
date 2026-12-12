@@ -310,6 +310,12 @@ const WRONG_PHASE: TrunkRecordVerdict = Object.freeze({ ok: false, reason: 'phas
 /** §7.2: the records the app originates. */
 const APP_TO_NODE: ReadonlySet<string> = new Set([
   'hello',
+  'ready',
+  'enrol.lifecycle',
+  'revoked',
+  'superseded',
+  'kill',
+  'bye',
   'state.begin',
   'state.part',
   'state.end',
@@ -318,9 +324,8 @@ const APP_TO_NODE: ReadonlySet<string> = new Set([
 
 /** §7.2: the records the node originates. */
 const NODE_TO_APP: ReadonlySet<string> = new Set([
-  'ready',
+  'auth',
   'state.applied',
-  'enrol.lifecycle',
 ]);
 
 /** §7.2: connection maintenance and closure, valid in every live phase. */
@@ -413,7 +418,7 @@ export function trunkInboundVerdict(
   const direction = directionOfType(type);
   if (direction !== null && direction !== inboundDirection(role)) return WRONG_ROLE;
   // §7.2: the handshake records belong to the handshake alone.
-  if (type === 'hello' || type === 'ready') {
+  if (type === 'hello' || type === 'auth' || type === 'ready') {
     return phase === 'HANDSHAKING' ? ADMITTED : WRONG_PHASE;
   }
   if (SYNC_RECORDS.has(type)) {
@@ -444,7 +449,7 @@ export function trunkOutboundVerdict(
   if (!isLivePhase(phase)) return WRONG_PHASE;
   const direction = directionOfType(type);
   if (direction !== null && direction !== outboundDirection(role)) return WRONG_ROLE;
-  if (type === 'hello' || type === 'ready') {
+  if (type === 'hello' || type === 'auth' || type === 'ready') {
     return phase === 'HANDSHAKING' ? ADMITTED : WRONG_PHASE;
   }
   if (SYNC_RECORDS.has(type)) {

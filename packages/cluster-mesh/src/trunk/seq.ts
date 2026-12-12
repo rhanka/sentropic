@@ -6,10 +6,9 @@
 // no two records on one link repeat `s` and none is gapped.
 //
 // The mutable counter belongs to the link owner alone (DESIGN-state-model.md
-// §1.1). A surface receives an owner-issued capability that is structurally
-// a TrunkSequencePort and whose every call rechecks currentness; the
-// standalone factory below only wires the bounded algorithms outside a link
-// and never carries link state (Lot F replaces that wiring with the owner).
+// §1.1). A surface receives an owner-issued capability with read-only
+// sequence access. The standalone port below wires bounded algorithms
+// outside a link and never accesses the owner's counters.
 export interface TrunkSequencePort {
   next(): number;
   observe(s: number): boolean;

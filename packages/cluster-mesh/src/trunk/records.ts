@@ -663,7 +663,7 @@ export function validateTrunkEnvelope(record: unknown): TrunkRecordValidation {
   if (typeof record.t !== 'string' || record.t === '') {
     return { ok: false, code: 'trunk_schema_bad_type', field: 't' };
   }
-  if (!RECORD_SCHEMAS[record.t] && !record.t.startsWith('x-')) {
+  if (!Object.hasOwn(RECORD_SCHEMAS, record.t) && !record.t.startsWith('x-')) {
     return { ok: false, code: 'trunk_schema_unknown_type', field: 't' };
   }
   const failure = envelopeRest(record);
@@ -679,7 +679,7 @@ export function validateTrunkRecord(record: unknown): TrunkRecordValidation {
   if (typeof record.t !== 'string' || record.t === '') {
     return { ok: false, code: 'trunk_schema_bad_type', field: 't' };
   }
-  const schema = RECORD_SCHEMAS[record.t];
+  const schema = Object.hasOwn(RECORD_SCHEMAS, record.t) ? RECORD_SCHEMAS[record.t] : undefined;
   if (!schema) {
     if (record.t.startsWith('x-')) {
       const envelopeFailure = envelopeRest(record);
