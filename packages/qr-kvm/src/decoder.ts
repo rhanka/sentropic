@@ -119,9 +119,14 @@ export class LtDecoder {
 
   /** The recovered plaintext; fails closed while any source block is unknown. */
   solve(): Uint8Array {
+    if (!this.isSolved) this.finalize();
     if (!this.isSolved) {
       const missing = this.blockCount - this.solvedBlocks;
-      throw new QrKvmError('incomplete', `${missing} source blocks remain unsolved`);
+      const limit =
+        missing > GF2_INACTIVATION_LIMIT
+          ? `, beyond the ${GF2_INACTIVATION_LIMIT}-unknown elimination limit`
+          : '';
+      throw new QrKvmError('incomplete', `${missing} source blocks remain unsolved${limit}`);
     }
     const out = new Uint8Array(this.blockCount * this.blockSize);
     for (let index = 0; index < this.blockCount; index++) {
@@ -210,6 +215,17 @@ export class LtDecoder {
     this.eliminate();
     const published = this.solvedBlocks - before;
     this.rowGate = published > 0 ? 0 : rows + Math.max(1, Math.floor(unsolved / STALL_DIVISOR));
+  }
+
+  /**
+   * End-of-stream elimination. The throttle in `tryEliminate` holds the `GF(2)` pass back until
+   * fresh constraints arrive, so a residual system that became full rank while the gate was still
+   * closed would be reported as incomplete. Finalization pays the pass unconditionally inside the
+   * supported limit: what is left after it is a rank-deficient system, not deferred computation.
+   */
+  private finalize(): void {
+    if (this.blockCount - this.solvedBlocks > GF2_INACTIVATION_LIMIT) return;
+    this.eliminate();
   }
 
   /**
