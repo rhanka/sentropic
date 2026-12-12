@@ -22,9 +22,24 @@ export type WalkLimits = {
   maxDepth: number;
   maxKeyChars: number;
   maxMetadataChars: number;
+  /**
+   * Aggregate tokens the walker may consume for one document. Structural
+   * complexity is bounded on its own: a document of many empty containers
+   * costs almost no metadata characters but still occupies memory.
+   */
+  maxTokens: number;
+  /** Longest single numeric token, in characters — content arrays included. */
+  maxNumberChars: number;
+  /** Items in one array, or fields in one object. */
+  maxArrayItems: number;
+  /** Streamed fields one document may declare. */
+  maxStagedFields: number;
 };
 
-export const WALK_LIMITS: WalkLimits = { maxDepth: 8, maxKeyChars: 128, maxMetadataChars: 64 * 1024 };
+export const WALK_LIMITS: WalkLimits = {
+  maxDepth: 8, maxKeyChars: 128, maxMetadataChars: 64 * 1024,
+  maxTokens: 100_000, maxNumberChars: 32, maxArrayItems: 10_000, maxStagedFields: 64,
+};
 
 /** Consumes one field's string chunks; the walker waits for it per field. */
 export type FieldStream<T> = (chunks: AsyncIterable<string>) => Promise<T>;
@@ -80,11 +95,34 @@ export async function walkJson<T>(input: {
   placeholders?: boolean;
   limits?: Partial<WalkLimits>;
 }): Promise<WalkResult<T>> {
-  const limits = { ...WALK_LIMITS, ...input.limits };
+  // One `??` per bound: a caller that omits a limit — or forwards it as
+  // `undefined`, which the ingestion seam does — keeps the default for that
+  // bound instead of disabling it with a spread of explicit `undefined`s.
+  const declared = input.limits;
+  const limits: WalkLimits = {
+    maxDepth: declared?.maxDepth ?? WALK_LIMITS.maxDepth,
+    maxKeyChars: declared?.maxKeyChars ?? WALK_LIMITS.maxKeyChars,
+    maxMetadataChars: declared?.maxMetadataChars ?? WALK_LIMITS.maxMetadataChars,
+    maxTokens: declared?.maxTokens ?? WALK_LIMITS.maxTokens,
+    maxNumberChars: declared?.maxNumberChars ?? WALK_LIMITS.maxNumberChars,
+    maxArrayItems: declared?.maxArrayItems ?? WALK_LIMITS.maxArrayItems,
+    maxStagedFields: declared?.maxStagedFields ?? WALK_LIMITS.maxStagedFields,
+  };
   const streamed: T[] = [];
   let metadataChars = 0;
+  let tokenCount = 0;
 
-  const tokens = Readable.from(input.bytes).pipe(parserStream(PARSER_OPTIONS));
+  // Both lifecycles are owned here: the parser is not responsible for the
+  // source, and `.pipe()` does not carry a source failure to the destination,
+  // so the source is destroyed with the parser and its error is forwarded.
+  const upstream = Readable.from(input.bytes);
+  const tokens = parserStream(PARSER_OPTIONS);
+  upstream.on('error', (failure: Error) => tokens.destroy(failure));
+  upstream.pipe(tokens);
+  const stop = (failure?: unknown): void => {
+    tokens.destroy(failure instanceof Error ? failure : undefined);
+    upstream.destroy();
+  };
   const iterator = tokens[Symbol.asyncIterator]();
   let lookahead: Token | undefined;
   const invalid = (failure: unknown): never => {
@@ -118,6 +156,26 @@ export async function walkJson<T>(input: {
     }
   };
 
+  /**
+   * Every token outside a streamed field is metadata, literals and structural
+   * tokens included, so complexity is bounded independently of the characters
+   * a document happens to carry.
+   */
+  const countToken = (): void => {
+    tokenCount += 1;
+    if (tokenCount > limits.maxTokens) {
+      throw new Error(`JSON request exceeds its ${limits.maxTokens}-token complexity bound`);
+    }
+  };
+
+  const checkStagedFields = (): number => {
+    const index = streamed.length;
+    if (index >= limits.maxStagedFields) {
+      throw new Error(`JSON request exceeds its ${limits.maxStagedFields}-staged field bound`);
+    }
+    return index;
+  };
+
   /** The string chunks of one streamed field, up to its end token. */
   const fieldChunks = async function* fieldChunks(state: { whole: boolean }): AsyncIterable<string> {
     for (;;) {
@@ -138,13 +196,14 @@ export async function walkJson<T>(input: {
     const streamer = key === undefined ? undefined : input.field?.(key);
     if (streamer) {
       const state = { whole: false };
-      const index = streamed.length;
+      const index = checkStagedFields();
       streamed.push(await streamer(fieldChunks(state)));
       if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
       return input.placeholders === true ? { $staged: index, [STAGED_MARKER]: true } : undefined;
     }
     let text = '';
     for (;;) {
+      countToken();
       const token = await pull();
       if (token.name === 'stringChunk') {
         const piece = String(token.value ?? '');
@@ -160,9 +219,18 @@ export async function walkJson<T>(input: {
   const readNumber = async (chargeMeta = true): Promise<number> => {
     let text = '';
     for (;;) {
+      countToken();
       const token = await pull();
       if (token.name === 'numberChunk') {
         const piece = String(token.value ?? '');
+        // The lexical length of a number is bounded on every path, content
+        // arrays included: a streamed byte array must not smuggle a number of
+        // unbounded length.
+        if (text.length + piece.length > limits.maxNumberChars) {
+          throw new Error(`JSON number exceeds its ${limits.maxNumberChars}-character bound`);
+        }
+        // Streamed byte-array numbers are content: they are bounded by the
+        // aggregate content budget, not by the metadata one.
         if (chargeMeta) charge(piece.length);
         text += piece;
         continue;
@@ -181,6 +249,7 @@ export async function walkJson<T>(input: {
     if (start.name !== 'startKey') throw new Error(`expected an object key, saw ${start.name}`);
     let key = '';
     for (;;) {
+      countToken();
       const token = await pull();
       if (token.name === 'stringChunk') {
         const piece = String(token.value ?? '');
@@ -198,24 +267,32 @@ export async function walkJson<T>(input: {
 
   const readValue = async (key: string | undefined, depth: number): Promise<unknown> => {
     if (depth > limits.maxDepth) throw new Error(`JSON nesting exceeds its ${limits.maxDepth}-level depth`);
+    countToken();
     const token = await pull();
     if (token.name === 'startString') return readString(key);
     if (token.name === 'startNumber') return readNumber();
-    if (token.name in LITERALS) return LITERALS[token.name];
+    if (token.name in LITERALS) {
+      // A literal is a token with a lexical length even though it carries no
+      // character data of its own.
+      charge(token.name.length);
+      return LITERALS[token.name];
+    }
     if (token.name === 'startArray') {
       const arrayStreamer = key === undefined ? undefined : input.arrayField?.(key);
       if (arrayStreamer) {
         const state = { whole: false };
-        const index = streamed.length;
+        const index = checkStagedFields();
         const numbers = async function* numbers() {
           for (;;) {
             const next = await peek();
             if (next === undefined) throw new Error('JSON request ended before the document was complete');
             if (next.name === 'endArray') {
+              countToken();
               await pull();
               state.whole = true;
               return;
             }
+            countToken();
             const head = await pull();
             if (head.name !== 'startNumber') throw new Error(`unexpected ${head.name} inside a streamed byte array`);
             const value = await readNumber(false);
@@ -234,8 +311,12 @@ export async function walkJson<T>(input: {
         const next = await peek();
         if (next === undefined) throw new Error('JSON request ended before the document was complete');
         if (next.name === 'endArray') {
+          countToken();
           await pull();
           return items;
+        }
+        if (items.length >= limits.maxArrayItems) {
+          throw new Error(`JSON array exceeds its ${limits.maxArrayItems}-item collection bound`);
         }
         items.push(await readValue(undefined, depth + 1));
       }
@@ -247,14 +328,26 @@ export async function walkJson<T>(input: {
         const upcoming = await peek();
         if (upcoming === undefined) throw new Error('JSON request ended before the document was complete');
         if (upcoming.name === 'endObject') {
+          countToken();
           await pull();
           return object;
+        }
+        if (seen.size >= limits.maxArrayItems) {
+          throw new Error(`JSON object exceeds its ${limits.maxArrayItems}-field collection bound`);
         }
         const key = await readKey();
         if (seen.has(key)) throw new Error(`duplicate field ${key} in the JSON request is ambiguous`);
         seen.add(key);
         const value = await readValue(key, depth + 1);
-        if (value !== undefined) object[key] = value;
+        // A JSON member is an own property, even when its name is one of the
+        // inherited ones: assignment alone would invoke the `__proto__`
+        // setter, drop the member and pollute nothing but the document's
+        // meaning. `defineProperty` keeps ordinary objects (so the assembled
+        // document still deep-equals a plain object) with the exact own
+        // property the request declared.
+        if (value !== undefined) {
+          Object.defineProperty(object, key, { value, enumerable: true, configurable: true, writable: true });
+        }
       }
     }
     throw new Error(`unexpected ${token.name} in a JSON value`);
@@ -263,10 +356,13 @@ export async function walkJson<T>(input: {
   try {
     const document = await readValue(undefined, 0);
     if (await peek() !== undefined) throw new Error('JSON request has trailing content after its document');
+    stop();
     return { document, streamed };
   } catch (failure) {
-    // Stop reading: an invalid document must not keep pulling the body.
-    tokens.destroy();
+    // Stop reading: an invalid document must not keep pulling the body, and
+    // the source is cancelled with the parser rather than left draining.
+    await iterator.return?.().catch(() => undefined);
+    stop(failure);
     throw failure;
   }
 }

@@ -110,6 +110,110 @@ test('bounds metadata size, key length and nesting depth', async () => {
     limits: { maxDepth: 8 } }), /depth|nested/i);
 });
 
+test('enforces the default bounds when a limit is omitted or left undefined', async () => {
+  const { sink } = recorder();
+  // No limits at all: the walker's own defaults must still apply.
+  let deep = '"x"';
+  for (let level = 0; level < 40; level += 1) deep = `[${deep}]`;
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(`{"params":${deep}}`), contentFields: FIELDS, sink }),
+    /depth|nested/i);
+  const longKey = JSON.stringify({ params: { ['k'.repeat(600)]: 'v' } });
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(longKey), contentFields: FIELDS, sink }), /key/i);
+  const wide = JSON.stringify({ params: { note: 'x'.repeat(200_000) } });
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(wide), contentFields: FIELDS, sink }), /metadata|bound/i);
+  // Partially specified limits: the omitted fields keep their default.
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(longKey), contentFields: FIELDS, sink,
+    limits: { maxDepth: 64 } }), /key/i);
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(`{"params":${deep}}`), contentFields: FIELDS, sink,
+    limits: { maxKeyChars: 1024, maxMetadataChars: 1024 * 1024 } }), /depth|nested/i);
+  // Explicitly undefined properties are the same as omitted ones.
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(longKey), contentFields: FIELDS, sink,
+    limits: { maxDepth: undefined, maxKeyChars: undefined, maxMetadataChars: 1024 * 1024 } }), /key/i);
+});
+
+test('counts literals, containers and structural tokens against the metadata bound', async () => {
+  const { sink } = recorder();
+  // Every token is metadata: a document of many small literals and empty
+  // containers costs more than a document of one long string of the same
+  // character length, so a token bound has to be enforced independently.
+  const many = JSON.stringify({ params: { values: Array.from({ length: 4000 }, () => null) } });
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(many), contentFields: FIELDS, sink,
+    limits: { maxMetadataChars: 10_000_000, maxTokens: 2000 } }), /token|complexity|bound/i);
+  // Collection cardinality is bounded on its own, whatever the byte size.
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(many), contentFields: FIELDS, sink,
+    limits: { maxMetadataChars: 10_000_000, maxArrayItems: 1000 } }), /item|cardinalit|bound|collection/i);
+});
+
+test('bounds numeric token length, including streamed byte-array numbers', async () => {
+  const { sink } = recorder();
+  const long = `{"params":{"n":1${'0'.repeat(500)}}}`;
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(long), contentFields: FIELDS, sink,
+    limits: { maxNumberChars: 32, maxMetadataChars: 10_000_000 } }), /number|digit|bound/i);
+  // A byte array is content, but each number is still a token with a lexical
+  // length; the number bound applies where the array bound does not.
+  const array = `{"params":{"blob":[${Array.from({ length: 8 }, () => '1'.repeat(9)).join(',')}]}}`;
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(array), contentFields: FIELDS, sink,
+    limits: { maxNumberChars: 3, maxMetadataChars: 10_000_000 } }), /number|digit|bound/i);
+});
+
+test('bounds the number of staged fields in one document', async () => {
+  const { sink } = recorder();
+  // Three declared content fields, two allowed.
+  const many = JSON.stringify({ params: { a: { html: '1' }, b: { html: '2' }, c: { html: '3' } } });
+  await assert.rejects(() => ingestJsonStream({ bytes: slices(many), contentFields: FIELDS, sink,
+    limits: { maxStagedFields: 2 } }), /staged field|field count|bound/i);
+  // Two are within the bound.
+  const two = JSON.stringify({ params: { a: { html: '1' }, b: { html: '2' } } });
+  const within = recorder();
+  await ingestJsonStream({ bytes: slices(two), contentFields: FIELDS, sink: within.sink,
+    limits: { maxStagedFields: 2 } });
+  assert.equal(within.calls.length, 2);
+});
+
+test('keeps JSON own-property semantics for special property names', async () => {
+  const { sink } = recorder();
+  const document = '{"params":{"__proto__":{"polluted":true},"constructor":"c","toString":"t"}}';
+  const result = await ingestJsonStream({ bytes: slices(document), contentFields: FIELDS, sink });
+  const params = (result.document as { params: Record<string, unknown> }).params;
+  assert.ok(Object.prototype.hasOwnProperty.call(params, '__proto__'), '__proto__ is not an own property');
+  assert.deepEqual(Object.getOwnPropertyDescriptor(params, '__proto__')?.value, { polluted: true });
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined, 'the walker polluted Object.prototype');
+  assert.equal(params.constructor, 'c');
+  assert.equal(params.toString, 't');
+});
+
+test('propagates a source failure instead of reporting a truncated document', async () => {
+  const { sink } = recorder();
+  async function* broken() {
+    yield new TextEncoder().encode('{"params":{"html":"abc"}');
+    throw new Error('socket hang up');
+  }
+  await assert.rejects(() => ingestJsonStream({ bytes: broken(), contentFields: FIELDS, sink }), /socket hang up/);
+});
+
+test('cancels upstream consumption when the document is refused', async () => {
+  let pulled = 0;
+  let closed = false;
+  async function* deep() {
+    try {
+      yield new TextEncoder().encode('{"a":');
+      for (let level = 0; level < 40; level += 1) {
+        pulled += 1;
+        yield new TextEncoder().encode('[');
+      }
+    } finally {
+      closed = true;
+    }
+  }
+  const { sink } = recorder();
+  await assert.rejects(() => ingestJsonStream({ bytes: deep(), contentFields: FIELDS, sink,
+    limits: { maxDepth: 8 } }), /depth|nested/i);
+  // The source is cancelled, not drained: `Readable.from` may read ahead by its
+  // own high-water mark, but the remaining chunks are never pulled.
+  assert.ok(pulled < 40, `the walker drained the source after refusal (pulled ${pulled})`);
+  assert.equal(closed, true, 'the upstream source was never cancelled');
+});
+
 test('refuses a content field the sink did not consume whole', async () => {
   const document = JSON.stringify({ params: { content: Buffer.from('abandoned').toString('base64') } });
   await assert.rejects(() => ingestJsonStream({ bytes: slices(document), contentFields: FIELDS,
