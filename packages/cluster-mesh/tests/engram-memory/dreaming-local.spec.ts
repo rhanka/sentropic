@@ -677,7 +677,11 @@ describe('dreaming local store on SqliteKernel', () => {
     }
   });
 
-  it('replays a receipt that settles inside the same pass window', async () => {
+  it('owns the pass before deterministic work and replays it without repeating effects', async () => {
+    // R4-M3: durable ownership (reservation) is established before the
+    // deterministic stage runs, so a concurrent binding is refused before
+    // any deterministic or model effect of its own, and a later replay of
+    // the settled receipt performs no deterministic work at all.
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
     let openGate: (() => void) | undefined;
@@ -686,32 +690,43 @@ describe('dreaming local store on SqliteKernel', () => {
       let parkedInStage!: () => void;
       const staging = new Promise<void>((resolve) => { parkedInStage = resolve; });
       const gate = new Promise<void>((resolve) => { openGate = resolve; });
-      // The parked writer sits inside its deterministic stage, so it passed the
-      // receipt pre-check before the peer settled the very same pass. Its
-      // reservation transaction then observes a settled receipt and must return
-      // it without applying an empty unit (N3).
+      let ownerStages = 0;
+      let peerStages = 0;
+      // The parked writer owns the reservation and sits inside its
+      // deterministic stage; the peer must observe that ownership, not run
+      // its own stage (N3/R4-M3).
       const parkedStore = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
-        deterministic: { process: async () => { parkedInStage(); await gate; return { throughCursor: '7' }; } } });
+        deterministic: { process: async () => { ownerStages += 1; parkedInStage(); await gate;
+          return { throughCursor: '7' }; } } });
       const peerStore = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }),
-        llm: llmDouble(true), deterministic: deterministicDouble(() => '7') });
+        llm: llmDouble(true), deterministic: { process: async () => { peerStages += 1;
+          return { throughCursor: '7' }; } } });
       let calls = 0;
       parked = parkedStore.runPass(passTuple, admission, adapterDouble(
         async () => { calls += 1; return { batchDigest: DIGEST }; }));
       await staging;
-      const settled = await peerStore.runPass(passTuple, admission, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; }));
+      const peerOutcome = await peerStore.runPass(passTuple, admission, adapterDouble(
+        async () => { calls += 1; return { batchDigest: DIGEST }; }))
+        .then(() => 'resolved', (error: unknown) => error);
+      expect(peerOutcome).toMatchObject({ name: 'DreamingPassRefusal', code: 'PASS_IN_FLIGHT' });
+      expect(peerStages).toBe(0);
+      expect(calls).toBe(0);
+      openGate?.();
+      const settled = await parked;
       expect(settled.kind).toBe('receipt');
       if (settled.kind !== 'receipt') throw new Error('expected a settled receipt');
       expect(settled.synthesised).toBe(true);
+      expect(ownerStages).toBe(1);
       expect(calls).toBe(1);
-      openGate?.();
-      const replayed = await parked;
+      // Replay through the peer binding: settled receipt returned unchanged,
+      // with zero additional deterministic or model effects.
+      const replayed = await peerStore.runPass(passTuple, admission, adapterDouble(
+        async () => { calls += 1; return { batchDigest: DIGEST }; }));
       expect(replayed.kind).toBe('receipt');
       if (replayed.kind !== 'receipt') throw new Error('expected a settled receipt');
-      // The settled receipt is returned unchanged and no model call repeats.
       expect(replayed.synthesised).toBe(false);
-      expect(replayed.passIdempotencyKey).toBe(settled.passIdempotencyKey);
       expect(replayed.receiptDigest).toBe(settled.receiptDigest);
+      expect(peerStages).toBe(0);
       expect(calls).toBe(1);
     } finally {
       openGate?.();
