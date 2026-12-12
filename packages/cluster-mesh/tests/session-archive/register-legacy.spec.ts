@@ -1018,6 +1018,74 @@ describe('identity transitions (MAJOR 7)', () => {
       ['SUPERSEDED', 'ADOPTION_HOLD', 0],
     ]);
   });
+
+  it('refuses to retire a provisional identity cleanup has fenced', async () => {
+    const stateDir = await freshStateDir();
+    const provisionalManifest = manifestOf([entry(KEYS[2]!)]);
+    await registerLegacyArchives({ manifest: provisionalManifest, stateDir });
+    // The provisional archive is fenced and its hold allows no deletion, so
+    // only its lifecycle state stands between it and a normal finalisation.
+    ledgerExec(stateDir, "UPDATE archives SET status = 'CLEANUP_FENCED'");
+    ledgerExec(stateDir, "UPDATE holds SET kind = 'CLEANUP_HOLD', deletion_eligible = 0");
+    const before = ledgerProbe(stateDir);
+    const finalManifest = manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]);
+    const upsert = upsertOf(finalManifest, finalManifest.entries[0]!);
+    const previousArchiveId = legacyArchiveId({
+      namespaceId: provisionalManifest.namespace.namespaceId, objectKey: PREFIX + KEYS[2]!, versionId: null,
+    });
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
+      const write = { upsert: { ...upsert, previousArchiveId }, observed, observation: absentLocalEvidence() };
+      expect(() => ledger.applyArchives(issue(finalManifest, stateDir, [write]), new Date().toISOString()))
+        .toThrow(/only an adoption-pending provisional can be retired/iu);
+    } finally { ledger.close(); }
+    // Neither identity nor hold changes: a fence is not a detour (R4-1).
+    expect(ledgerProbe(stateDir)).toEqual(before);
+  });
+
+  it('refuses a new finalised identity beside one already registered', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[2]!)]), stateDir });
+    await registerLegacyArchives({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
+    // A second final version retiring nothing: the pre-write state holds one
+    // active identity, so only the state the write would produce refuses it.
+    const competing = manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2, versionId: 'v-3' } })]);
+    const upsert = upsertOf(competing, competing.entries[0]!);
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
+      expect(() => ledger.applyArchives(issue(competing, stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
+        .toThrow(/active identities/iu);
+    } finally { ledger.close(); }
+    expect(ledgerProbe(stateDir).map((row) => row.status)).toEqual(['ADOPTION_PENDING', 'SUPERSEDED']);
+  });
+
+  it('refuses a finalisation that would drop the provisional receipt evidence', async () => {
+    const stateDir = await freshStateDir();
+    const receipt = {
+      versionId: null, etag: null, ciphertextSizeBytes: 100, ciphertextSha256: null,
+      ciphertextSha256Excerpt: null, retentionMode: 'GOVERNANCE', retentionUntil: '2027-12-10',
+    };
+    const provisionalManifest = manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...receipt, etag: '"abc"' } })]);
+    await registerLegacyArchives({ manifest: provisionalManifest, stateDir });
+    // The finalisation names the final version and drops the etag the
+    // provisional registration already established: evidence accumulated by
+    // the retired identity may not disappear with it (R4-2).
+    const finalManifest = manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...receipt, versionId: 'v-2' } })]);
+    const upsert = upsertOf(finalManifest, finalManifest.entries[0]!);
+    const previousArchiveId = legacyArchiveId({
+      namespaceId: provisionalManifest.namespace.namespaceId, objectKey: PREFIX + KEYS[2]!, versionId: null,
+    });
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
+      const write = { upsert: { ...upsert, previousArchiveId }, observed, observation: absentLocalEvidence() };
+      expect(() => ledger.applyArchives(issue(finalManifest, stateDir, [write]), new Date().toISOString()))
+        .toThrow(/would be dropped from the registered receipt/iu);
+    } finally { ledger.close(); }
+    expect(storedEntry(stateDir, PREFIX + KEYS[2]!)?.remoteReceipt.etag).toBe('"abc"');
+  });
 });
 
 describe('ledger durability and schema (MINOR 17, N7)', () => {

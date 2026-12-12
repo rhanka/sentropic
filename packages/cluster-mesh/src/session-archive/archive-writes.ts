@@ -251,21 +251,37 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
     throw new SessionArchiveConflictError(`${objectKey} is already finalised; a registration without a version id cannot re-create its provisional identity`);
   }
   const provisional = active.find((row) => row.versionId === null);
-  if (item.versionId !== null && provisional !== undefined && item.previousArchiveId !== provisional.archiveId) {
+  const previousId = item.previousArchiveId;
+  if (item.versionId !== null && provisional !== undefined && previousId !== provisional.archiveId) {
     throw new SessionArchiveConflictError(`${objectKey} still holds the active provisional identity ${provisional.archiveId}; finalisation must retire it in the same write`);
   }
-  const previousId = item.previousArchiveId;
+  const previous = previousId === undefined ? undefined : current.find((row) => row.archiveId === previousId);
   if (previousId !== undefined) {
     if (item.versionId === null) throw new SessionArchiveConflictError(`${objectKey} cannot finalise toward a provisional identity`);
-    const previous = current.find((row) => row.archiveId === previousId);
     if (previous === undefined || previous.namespaceId !== item.namespaceId || previous.objectKey !== objectKey) {
       throw new SessionArchiveConflictError(`previous identity ${previousId} is not registered for ${objectKey}`);
     }
     if (previous.versionId !== null) throw new SessionArchiveConflictError(`previous identity ${previousId} is not the provisional identity of ${objectKey}`);
-    if (previous.status === 'SUPERSEDED') throw new SessionArchiveConflictError(`${objectKey} previous identity ${previousId} was already superseded`);
+    // Only an adoption-pending provisional may be retired: an archive under
+    // cleanup fencing is never pulled back into the adoption flow, whatever
+    // its hold currently allows (N2, R4-1).
+    if (previous.status !== 'ADOPTION_PENDING') {
+      throw new SessionArchiveConflictError(`${objectKey} previous identity ${previousId} is in lifecycle state ${previous.status}; only an adoption-pending provisional can be retired`);
+    }
     if (previous.deletionEligible === true) throw new SessionArchiveConflictError(`${objectKey} carries a deletion-eligible ${previousId}`);
   }
+  // The write must leave exactly one active identity, judged on the state it
+  // produces rather than the state it found: a new finalised identity that
+  // competes with an already registered one is as invalid as a duplicate that
+  // was already there (R3-1, R4-2).
+  const leftover = active.filter((row) => row.archiveId !== item.archiveId && row.archiveId !== previousId);
+  if (leftover.length > 0) {
+    throw new SessionArchiveConflictError(`${objectKey} would hold ${leftover.length + 1} active identities; exactly one is allowed`);
+  }
+  // Evidence accumulates across finalisation: the row being updated and the
+  // provisional it retires both keep every field already registered (R4-2).
   if (target !== undefined) assertReceiptPreserved(item, target.metadata.entry);
+  if (previous !== undefined && previous !== target) assertReceiptPreserved(item, previous.metadata.entry);
   // Nothing above proves where the observation came from: only the minted
   // provenance does, so it is checked last and refuses a hand-built observation
   // whatever its derived fields claim (R3-2, N6).
