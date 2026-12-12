@@ -158,16 +158,18 @@ describe('RG1 replay-guard contract', () => {
     }
   });
 
-  it('refuses readiness when the ledger is readable but not writable', async () => {
+  it.each([
+    'read-only ledger',
+    'missing consumed_at INSERT privilege',
+  ] as const)('refuses readiness with %s', async (permissions) => {
     const env = await makeReplayEnv();
     const role = `rg_ro_${randomBytes(4).toString('hex')}`;
-    let readOnlyPool: ReplayPgPool | undefined;
+    let restrictedPool: ReplayPgPool | undefined;
     try {
       env.guard.registerPolicy(POLICY);
       const db = await env.pool.query('SELECT current_database() AS db');
       const database = String(db.rows[0]?.db);
-      // Read everywhere, write the supporting tables, but only read the ledger:
-      // a perfect schema that refuses every consumption.
+      // Permit reads and supporting table writes to isolate ledger privileges.
       await env.pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'probe-only'`);
       await env.pool.query(`GRANT CONNECT ON DATABASE "${database}" TO "${role}"`);
       await env.pool.query(`GRANT USAGE ON SCHEMA "${env.schema}" TO "${role}"`);
@@ -181,18 +183,39 @@ describe('RG1 replay-guard contract', () => {
       // read-only for writes while letting readiness reach the write probe this
       // test is about.
       await env.pool.query(`GRANT REFERENCES ON ALL TABLES IN SCHEMA "${env.schema}" TO "${role}"`);
+      if (permissions === 'missing consumed_at INSERT privilege') {
+        const ledger = `"${env.schema}".cm_replay_ledger`;
+        await env.pool.query(`GRANT INSERT (tenant_id, mesh_id, replay_domain, principal_digest, nonce_digest, expires_at),
+          DELETE ON ${ledger} TO "${role}"`);
+      }
       const url = new URL(String(process.env.CM_PG_URL));
       url.username = role;
       url.password = 'probe-only';
       const pg = createRequire(import.meta.url)('pg') as { Pool: new (options: unknown) => ReplayPgPool };
-      readOnlyPool = new pg.Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
-      const readOnly = createPostgresReplayGuard({ pool: readOnlyPool, schema: env.schema });
-      readOnly.registerPolicy(POLICY);
-      await expect(readOnly.assertReady()).rejects.toThrow(/not writable/);
+      restrictedPool = new pg.Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
+      const restricted = createPostgresReplayGuard({ pool: restrictedPool, schema: env.schema });
+      restricted.registerPolicy(POLICY);
+      await expect(restricted.assertReady()).rejects.toThrow(/not writable/);
     } finally {
-      if (readOnlyPool) await readOnlyPool.end().catch(() => undefined);
+      if (restrictedPool) await restrictedPool.end().catch(() => undefined);
       await env.pool.query(`DROP OWNED BY "${role}"`).catch(() => undefined);
       await env.pool.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
+      await env.teardown();
+    }
+  });
+
+  it.each(['INSERT', 'DELETE'] as const)('refuses readiness when a trigger suppresses the probe %s', async (command) => {
+    const env = await makeReplayEnv();
+    const schema = `"${env.schema}"`;
+    try {
+      await env.pool.query(`CREATE FUNCTION ${schema}.suppress_probe_write() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RETURN NULL; END; $$;
+        CREATE TRIGGER suppress_probe_write BEFORE ${command} ON ${schema}.cm_replay_ledger
+        FOR EACH ROW EXECUTE FUNCTION ${schema}.suppress_probe_write()`);
+      await expect(env.guard.assertReady()).rejects.toThrow(/not writable/);
+      const { rows } = await env.pool.query(`SELECT count(*) AS count FROM ${schema}.cm_replay_ledger`);
+      expect(Number(rows[0]?.count)).toBe(0);
+    } finally {
       await env.teardown();
     }
   });
