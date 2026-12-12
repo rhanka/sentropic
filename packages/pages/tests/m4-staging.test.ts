@@ -26,8 +26,8 @@ type Recorder = {
   appended: Uint8Array[];
   committed: boolean;
   aborted: boolean;
-  opened: Array<{ key: string; contentType: string }>;
-  readBack: Array<{ key: string; versionId: string }>;
+  opened: Array<{ key: string; contentType: string; signal?: AbortSignal }>;
+  readBack: Array<{ key: string; versionId: string; signal?: AbortSignal }>;
 };
 
 function staging(options: { stored?: Uint8Array; failAt?: number } = {}): Recorder {
