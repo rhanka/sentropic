@@ -15,7 +15,8 @@ export const DROPLET_META_BYTES = 6;
 export const COMPRESSION_NONE = 0x00;
 export const COMPRESSION_BROTLI = 0x01;
 
-const MANIFEST_SEQ = 0;
+/** The manifest is the only frame at sequence 0; every droplet starts at 1. */
+export const MANIFEST_FRAME_SEQ = 0;
 const MAX_FRAME_SEQ = 0xffffffff;
 
 /** Authenticated manifest sealed once at `frameSeq = 0` and retransmitted byte-identically. */
@@ -174,8 +175,8 @@ export function sealManifest(keys: TransferKeys, manifest: Manifest): Uint8Array
   header.set(keys.transferId, 4);
   header.set(keys.salt, 10);
   header.set(keys.nonceBase, 42);
-  view.setUint32(54, MANIFEST_SEQ);
-  return concat(header, seal(keys.key, frameNonce(keys, MANIFEST_SEQ), header, encodeManifestBody(manifest)));
+  view.setUint32(54, MANIFEST_FRAME_SEQ);
+  return concat(header, seal(keys.key, frameNonce(keys, MANIFEST_FRAME_SEQ), header, encodeManifestBody(manifest)));
 }
 
 /** Open a manifest frame; any header, AAD or tag deviation is rejected before use. */
@@ -186,10 +187,10 @@ export function openManifest(keys: TransferKeys, frame: Uint8Array): Manifest {
   const header = frame.subarray(0, MANIFEST_HEADER_BYTES);
   checkClearHeader(header, FRAME_TYPE_MANIFEST, keys);
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-  if (view.getUint32(54) !== MANIFEST_SEQ) {
+  if (view.getUint32(54) !== MANIFEST_FRAME_SEQ) {
     throw new QrKvmError('bad-frame-seq', 'a manifest frame only exists at frameSeq 0');
   }
-  const body = open(keys.key, frameNonce(keys, MANIFEST_SEQ), header, frame.subarray(MANIFEST_HEADER_BYTES));
+  const body = open(keys.key, frameNonce(keys, MANIFEST_FRAME_SEQ), header, frame.subarray(MANIFEST_HEADER_BYTES));
   return decodeManifestBody(body);
 }
 
@@ -197,7 +198,7 @@ export function openManifest(keys: TransferKeys, frame: Uint8Array): Manifest {
 export function sealDroplet(keys: TransferKeys, droplet: DropletFrame): Uint8Array {
   assertSecrets(keys);
   assertFrameSeq(droplet.frameSeq);
-  if (droplet.frameSeq === MANIFEST_SEQ) {
+  if (droplet.frameSeq === MANIFEST_FRAME_SEQ) {
     throw new QrKvmError('bad-frame-seq', 'a droplet must not reuse the manifest frame sequence');
   }
   if (!Number.isInteger(droplet.ltSeed) || droplet.ltSeed < 0 || droplet.ltSeed > MAX_FRAME_SEQ) {
@@ -237,7 +238,7 @@ export function openDroplet(keys: TransferKeys, frame: Uint8Array): DropletFrame
   checkClearHeader(header, FRAME_TYPE_DROPLET, keys);
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   const frameSeq = view.getUint32(10);
-  if (frameSeq === MANIFEST_SEQ) {
+  if (frameSeq === MANIFEST_FRAME_SEQ) {
     throw new QrKvmError('bad-frame-seq', 'a droplet must not reuse the manifest frame sequence');
   }
   const payload = open(keys.key, frameNonce(keys, frameSeq), header, frame.subarray(DROPLET_HEADER_BYTES));

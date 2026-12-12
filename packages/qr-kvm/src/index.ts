@@ -31,14 +31,14 @@ export {
   FRAME_TYPE_MANIFEST,
   GCM_TAG_BYTES,
   MAGIC_VERSION,
+  MANIFEST_FRAME_SEQ,
   MANIFEST_HEADER_BYTES,
   frameNonce,
   openDroplet,
   openManifest,
-  sealDroplet,
-  sealManifest,
 } from './frames.js';
 export type { DropletFrame, Manifest } from './frames.js';
+export { TransferSealer } from './sealer.js';
 export { Xoshiro128, mixSeed } from './prng.js';
 export {
   SOLITON_C,
