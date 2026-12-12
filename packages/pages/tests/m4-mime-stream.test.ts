@@ -20,6 +20,25 @@ async function drain(mime: string, bytes: Uint8Array, size: number): Promise<voi
   for await (const _chunk of validatedChunks(mime, chunked(bytes, size))) { /* consume */ }
 }
 
+/** Same drain, reported as a decision so the two paths can be compared. */
+async function refuses(mime: string, bytes: Uint8Array, size: number): Promise<boolean> {
+  try {
+    await drain(mime, bytes, size);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function oracleRefuses(bytes: Uint8Array): boolean {
+  try {
+    validateFileBytes('image/svg+xml', bytes);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 const SVG_HEAD = '<svg xmlns="http://www.w3.org/2000/svg">';
 
 /**
@@ -81,4 +100,64 @@ test('agrees with the whole-buffer validator on text and binary types', async ()
   const notPng = enc.encode('not a png at all');
   assert.throws(() => validateFileBytes('image/png', notPng), /magic/i);
   await assert.rejects(() => drain('image/png', notPng, 3), /magic/i);
+});
+
+/**
+ * The equivalence oracle, run both ways: whatever the whole-buffer validator
+ * decides for a document, the stream must decide the same, at every chunk size.
+ * The two edge cases below are the ones a hand-written automaton gets wrong.
+ */
+test('decides the same as the whole-buffer validator on case and boundary edges', async () => {
+  const cases = [
+    // `<svg[\s>]` is case-insensitive: an uppercase root is a root.
+    '<SVG xmlns="http://www.w3.org/2000/svg"><g/></SVG>',
+    '<SvG/>',
+    // `\son[a-z]+\s*=` admits no letter between the whitespace and `=`.
+    `${SVG_HEAD}<text> a on a b= c</text></svg>`,
+    `${SVG_HEAD}<text>on a</text></svg>`,
+    // The negative lookahead at end of input: nothing follows the quote, so
+    // `(?!#)` succeeds and both paths refuse.
+    `${SVG_HEAD}<image href="`,
+    `${SVG_HEAD}<image xlink:href='`,
+    // A quote followed by `#` is a fragment reference, accepted by both.
+    `${SVG_HEAD}<a href="#x"><text>x</text></a></svg>`,
+  ];
+  for (const document of cases) {
+    const bytes = enc.encode(document);
+    const refused = await refuses('image/svg+xml', bytes, 3);
+    assert.equal(refused, oracleRefuses(bytes), `stream and validator disagree on ${JSON.stringify(document)}`);
+    // A one-byte stream splits every pattern at every position.
+    assert.equal(await refuses('image/svg+xml', bytes, 1), refused, `chunk size changed the answer for ${JSON.stringify(document)}`);
+  }
+});
+
+/**
+ * Seeded differential fuzz: random documents built from the fragments the
+ * forbidden patterns are made of. The oracle is the whole-buffer validator
+ * itself, so any divergence is a real defect rather than a test opinion.
+ */
+test('matches the whole-buffer validator on generated documents', async () => {
+  const fragments = [
+    '<svg ', '<SVG ', '<svg>', '</svg>', '<script', '</script>', '<g/>', '<text>', '</text>',
+    'on', 'a', 'b', 'load', '=', '=', ' ', ' ', '\n', '"', "'", '#', '<', '>', 'href', 'xlink:href',
+    ':', 'x', 'i', 'n', 'k', 'h', 'r', 'e', 'f', 's', 'v', 'g', 'l', 'o', 'c',
+  ];
+  let seed = 0x5eed1234;
+  const next = (bound: number): number => {
+    // mulberry32: deterministic, so a failure is reproducible from the seed.
+    seed = (seed + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % bound;
+  };
+  for (let round = 0; round < 400; round += 1) {
+    let document = '';
+    const parts = 1 + next(14);
+    for (let part = 0; part < parts; part += 1) document += fragments[next(fragments.length)];
+    const bytes = enc.encode(document);
+    const expected = oracleRefuses(bytes);
+    const size = 1 + next(9);
+    assert.equal(await refuses('image/svg+xml', bytes, size), expected,
+      `round ${round} (chunk ${size}) disagrees on ${JSON.stringify(document)}`);
+  }
 });
