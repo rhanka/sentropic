@@ -325,6 +325,8 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     propProbe({ ...sessionTuple, instanceId: 'inst-1', resourceKind: 'artifact' }, NOT_ALLOWED);
     propProbe({ ...sessionTuple, instanceId: 'inst-1', fromTenantId: `${TRUNK_TEST_ATTACHMENT.tenantId}-b` }, NOT_ALLOWED);
     propProbe({ ...sessionTuple, instanceId: 'inst-1', fromMeshId: `${TRUNK_TEST_ATTACHMENT.meshId}-b` }, NOT_ALLOWED);
+    // Image 0 revokes nothing: the instance the next images revoke is granted.
+    propProbe({ ...sessionTuple, instanceId: 'inst-x' }, ACCEPTED);
 
     if (model.allocations.size === 0) step(resume);
     step(reopen);
@@ -361,6 +363,9 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     // tuple the image dropped is refused for an unrevoked instance too.
     propProbe({ ...sessionTuple, instanceId: 'inst-1' }, REVOKED);
     propProbe({ ...sessionTuple, instanceId: 'inst-2' }, NOT_ALLOWED);
+    // Image 1 revokes inst-1 only: inst-x is refused for want of a grant,
+    // not by revocation — the reason distinguishes the two contents.
+    propProbe({ ...sessionTuple, instanceId: 'inst-x' }, NOT_ALLOWED);
     drainOutbound();
 
     // Incomplete staging, then an unauthorized record: the committed slice
@@ -378,12 +383,23 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     propProbe({ ...artifactTuple, instanceId: 'inst-2', resourceKind: 'session' }, NOT_ALLOWED);
     propProbe({ ...artifactTuple, instanceId: 'inst-2', fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId }, NOT_ALLOWED);
     propProbe({ ...sessionTuple, instanceId: 'inst-2' }, NOT_ALLOWED);
+    // §7.2/M1: image 2 revokes inst-x ahead of its artifact grant, and the
+    // inst-1 revocation of image 1 is gone — absence is observed, not assumed.
+    propProbe({ ...artifactTuple, instanceId: 'inst-x' }, REVOKED);
+    propProbe({ ...artifactTuple, instanceId: 'inst-1' }, ACCEPTED);
     drainOutbound();
     step(() => terminateTraceEvent(model, 'bye'));
     step(reconnect);
     runInterleaved(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(6);
+    // Image 3 revokes inst-x and grants nothing: the granted tuple of every
+    // earlier image is refused, inst-x by revocation, the rest for want of a
+    // grant — the last image's contents are observed like the others.
+    propProbe({ ...sessionTuple, instanceId: 'inst-x' }, REVOKED);
+    propProbe({ ...sessionTuple, instanceId: 'inst-2' }, NOT_ALLOWED);
+    propProbe({ ...artifactTuple, instanceId: 'inst-2' }, NOT_ALLOWED);
+    drainOutbound();
 
     const mandatory = [
       'hello', 'auth', 'ready', 'state-begin', 'state-part', 'state-end', 'state-applied',
