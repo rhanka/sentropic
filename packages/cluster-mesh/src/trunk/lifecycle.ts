@@ -349,11 +349,49 @@ export function isTrunkLifecycleRecord(type: string): boolean {
   return APP_TO_NODE.has(type) || NODE_TO_APP.has(type) || MAINTENANCE.has(type);
 }
 
+/**
+ * §7.2 per-family trunk directions (review F8): the
+ * matrix refuses a record travelling the wrong way on the trunk hop,
+ * instead of admitting the whole family class on either role. Families
+ * whose trunk direction is not fixed by §7.2 stay unmapped here.
+ */
+const NODE_TO_APP_FAMILIES: ReadonlySet<string> = new Set([
+  'cat.snapshot.part',
+  'cat.snapshot.end',
+  'cat.delta',
+  'term.opened',
+  'term.out',
+  'term.gap',
+  'term.in.ack',
+  'term.in.synced',
+  'term.ctl.state',
+  'instance.bind',
+  'prop.push',
+]);
+
+const APP_TO_NODE_FAMILIES: ReadonlySet<string> = new Set([
+  'term.open',
+  'term.in',
+  'term.in.sync',
+  'term.ctl',
+  'watch.start',
+  'watch.stop',
+  'instance.bound',
+  'instance.revoked',
+  'prop.grant',
+  'prop.ack',
+]);
+
 const directionOfType = (type: string): 'node-to-app' | 'app-to-node' | null => {
-  if (APP_TO_NODE.has(type)) return 'app-to-node';
-  if (NODE_TO_APP.has(type)) return 'node-to-app';
+  if (APP_TO_NODE.has(type) || APP_TO_NODE_FAMILIES.has(type)) return 'app-to-node';
+  if (NODE_TO_APP.has(type) || NODE_TO_APP_FAMILIES.has(type)) return 'node-to-app';
   return null;
 };
+
+/** §7.2: the fixed trunk direction of a record type, or null when unfixed. */
+export function trunkRecordDirection(type: string): 'node-to-app' | 'app-to-node' | null {
+  return directionOfType(type);
+}
 
 const inboundDirection = (role: TrunkLinkRole): 'node-to-app' | 'app-to-node' =>
   (role === 'node' ? 'app-to-node' : 'node-to-app');
