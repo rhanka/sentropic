@@ -1,6 +1,6 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { archiveRowSnapshot, issueArchiveBatch, type ArchiveBatch, type ArchiveW
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
-import { absentLocalEvidence, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
+import { absentLocalEvidence, assertConfinedLocalPath, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
@@ -436,6 +436,53 @@ describe('retained archive confinement (MAJOR 12)', () => {
     await expect(planLegacyRegistration({ manifest, retainedRoot: stateDir, stateDir }))
       .rejects.toThrow(/state directory/iu);
   });
+
+  it('reads the retained file through pinned descriptors when the parent is swapped mid-walk', async () => {
+    const root = await makeTemp('sa-l1-race-parent-');
+    const parent = join(root, 'nested');
+    await mkdir(parent);
+    const localPath = join(parent, 'archive.tar.zst');
+    await writeFile(localPath, 'the retained archive');
+    const decoyRoot = await makeTemp('sa-l1-race-decoy-');
+    // The decoy is what a pathname-based final open would reach once the
+    // parent name points elsewhere: a directory that is not a regular file.
+    await mkdir(join(decoyRoot, 'archive.tar.zst'));
+    // Deterministic race: the swap lands once the parent descriptor is pinned,
+    // so only a final open relative to that descriptor can still reach the
+    // retained file (MAJOR 12).
+    await expect(observeLocalFile(localPath, new Date().toISOString(), {
+      root,
+      afterPin: (pinned: string) => {
+        if (pinned !== parent) return;
+        renameSync(parent, `${parent}-moved`);
+        symlinkSync(decoyRoot, parent);
+      },
+    })).rejects.toThrow(/changed while hashing/iu);
+  });
+
+  it('closes every pinned descriptor when confinement refuses the final component', async () => {
+    const root = await makeTemp('sa-l1-fd-leak-');
+    const nested = join(root, 'nested');
+    await mkdir(nested);
+    const outside = await makeTemp('sa-l1-fd-leak-outside-');
+    const secret = join(outside, 'secret.bin');
+    await writeFile(secret, 'not evidence');
+    await symlink(secret, join(nested, 'link.tar.zst'));
+    await mkdir(join(nested, 'directory.tar.zst'));
+    const descriptorsInRoot = (): number => readdirSync('/proc/self/fd')
+      .filter((entry) => { try { return readlinkSync(`/proc/self/fd/${entry}`).startsWith(root); } catch { return false; } })
+      .length;
+    expect(descriptorsInRoot()).toBe(0);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await expect(observeLocalFile(join(nested, 'link.tar.zst'), new Date().toISOString(), { root }))
+        .rejects.toThrow(/symlink/iu);
+      await expect(observeLocalFile(join(nested, 'directory.tar.zst'), new Date().toISOString(), { root }))
+        .rejects.toThrow(/not a regular file/iu);
+    }
+    // Neither refusal may keep a descriptor pointing inside the root: repeated
+    // refused registrations would otherwise exhaust the descriptor table (R4-3).
+    expect(descriptorsInRoot()).toBe(0);
+  });
 });
 
 describe('local observation freshness (MAJOR 11)', () => {
@@ -502,6 +549,43 @@ describe('local observation freshness (MAJOR 11)', () => {
       { field: 'local.path', operatorReported: localPath, localObserved: 'missing' },
     ]);
     expect(ledgerProbe(stateDir)).toHaveLength(1);
+  });
+
+  it('records a directory that disappears between inspection and pinning as missing', async () => {
+    const root = await makeTemp('sa-l1-parent-race-');
+    const parent = join(root, 'nested');
+    await mkdir(parent);
+    const localPath = join(parent, 'archive.tar.zst');
+    await writeFile(localPath, 'first-content');
+    await assertConfinedLocalPath(localPath, { root });
+    // Deterministic race: the directory disappears once the root descriptor is
+    // pinned, so the walk itself meets the vanished component.
+    const observed = await observeLocalFile(localPath, new Date().toISOString(), {
+      root,
+      afterPin: (pinned: string) => { if (pinned === root) rmSync(parent, { recursive: true }); },
+    });
+    // A genuine disappearance is missing evidence, not a refusal that would
+    // leave the previous observation alive (MAJOR 11).
+    expect(observed.observation).toBeNull();
+    expect(observed.missing).toBe(true);
+  });
+
+  it('refuses a directory replaced by a symlink instead of reporting it missing', async () => {
+    const root = await makeTemp('sa-l1-parent-swap-');
+    const parent = join(root, 'nested');
+    await mkdir(parent);
+    const localPath = join(parent, 'archive.tar.zst');
+    await writeFile(localPath, 'first-content');
+    const outside = await makeTemp('sa-l1-parent-swap-outside-');
+    await assertConfinedLocalPath(localPath, { root });
+    await expect(observeLocalFile(localPath, new Date().toISOString(), {
+      root,
+      afterPin: (pinned: string) => {
+        if (pinned !== root) return;
+        renameSync(parent, `${parent}-moved`);
+        symlinkSync(outside, parent);
+      },
+    })).rejects.toThrow(/symlinked directory/iu);
   });
 });
 
