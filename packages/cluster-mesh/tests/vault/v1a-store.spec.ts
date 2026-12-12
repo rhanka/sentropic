@@ -3,7 +3,9 @@
 // configurable with the DEFAULT LOCKED AT STARTUP, so a restart always comes
 // up locked whatever the desktop keyring state. Only synthetic identifiers,
 // key material and byte patterns appear here; no real secret ever does.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -40,6 +42,14 @@ const editContainer = (mutate: (document: Record<string, unknown>) => void): voi
   const document = JSON.parse(readContainer()) as Record<string, unknown>;
   mutate(document);
   writeFileSync(containerPath(), JSON.stringify(document));
+};
+
+/** Serialize a tampered copy without writing it: one file write per case
+ * instead of a restore followed by an edit. */
+const tamperedContainer = (original: string, mutate: (document: Record<string, unknown>) => void): string => {
+  const document = JSON.parse(original) as Record<string, unknown>;
+  mutate(document);
+  return JSON.stringify(document);
 };
 
 describe('V1a vault storage locked at startup', () => {
@@ -170,9 +180,12 @@ describe('V1a vault storage locked at startup', () => {
   it('refuses a container larger than the complete-state ceiling', () => {
     const created = createContainer('vault-synthetic-7');
     if (created.ok) created.store.close();
-    const document = JSON.parse(readContainer()) as Record<string, unknown>;
-    document.padding = 'a'.repeat(VAULT_MAX_SNAPSHOT_BYTES);
-    writeFileSync(containerPath(), JSON.stringify(document));
+    // A sparse file one byte over the ceiling: the gate is the byte count, so
+    // no fixture megabyte is written or deleted here.
+    const descriptor = openSync(containerPath(), 'w');
+    ftruncateSync(descriptor, VAULT_MAX_SNAPSHOT_BYTES + 1);
+    closeSync(descriptor);
+    expect(statSync(containerPath()).size).toBe(VAULT_MAX_SNAPSHOT_BYTES + 1);
     expect(openVaultStore({ filePath: containerPath() })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
   });
 });
@@ -238,8 +251,7 @@ describe('V1a vault storage unlock', () => {
       (document: Record<string, unknown>) => { document.hostGeneration = 2; },
       (document: Record<string, unknown>) => { document.vaultId = 'vault-smuggled'; },
     ]) {
-      writeFileSync(containerPath(), original);
-      editContainer(tamper);
+      writeFileSync(containerPath(), tamperedContainer(original, tamper));
       const opened = openVaultStore({ filePath: containerPath(), startup: { keyringPresent: true } });
       // Structure still parses, so open succeeds but the store stays locked;
       // the tamper is refused where the key is available, at unlock.
@@ -262,7 +274,8 @@ describe('V1a sealed secret versions', () => {
   const SYNTHETIC_MARKER = 'SYNTHETIC-VAULT-PLAINTEXT-MARKER';
   const syntheticValue = (length: number): Uint8Array => {
     const bytes = new Uint8Array(length).fill(0x61);
-    bytes.set(Buffer.from(SYNTHETIC_MARKER, 'utf8'), 0);
+    const marker = Buffer.from(SYNTHETIC_MARKER, 'utf8');
+    bytes.set(marker.subarray(0, Math.min(marker.length, length)), 0);
     return bytes;
   };
 
@@ -362,8 +375,7 @@ describe('V1a sealed secret versions', () => {
         versions[0].ciphertext = bytes.toString('base64url');
       },
     ]) {
-      writeFileSync(containerPath(), original);
-      editContainer(tamper);
+      writeFileSync(containerPath(), tamperedContainer(original, tamper));
       const opened = openVaultStore({ filePath: containerPath() });
       if (!opened.ok) throw new Error('tampered container did not open');
       expect(opened.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
