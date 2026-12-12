@@ -11,7 +11,7 @@ import {
 import {
   TRACE_CHANNELS, assertTraceInvariants, createTraceModel, expectTraceInbound,
   mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal,
-  reconnectTraceGeneration, settleTraceHead, termInSyncRecord, termOpenRecord,
+  queueTraceEmission, reconnectTraceGeneration, settleTraceHead, termInSyncRecord, termOpenRecord,
   terminateTraceEvent, terminateTraceModel, type TraceAllocation, type TraceModel, type TraceSlice,
 } from './link-trace-model.js';
 
@@ -67,7 +67,7 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       const expected = [termOpenRecord(ch, model.emitted, input.sid, input)];
       if (epoch !== null) expected.push(termInSyncRecord(ch, model.emitted + 1, input));
       expect(translated.records).toEqual(expected);
-      model.emitted += expected.length;
+      for (const record of expected) queueTraceEmission(model, record);
       model.allocations.set(ch, {
         ch, sid: `sess-${ch}`, nodeId: NODE, state: 'PENDING', handle: translated.handle,
       });
@@ -84,7 +84,7 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
         mode: 'observe', afterSeq: 40, receivedSegBytes: 12, cols: 120, rows: 40,
       });
       expect(reopened.record).toEqual(expected);
-      model.emitted += 1;
+      queueTraceEmission(model, expected);
       model.coverage.add('reopen');
     };
 
@@ -198,16 +198,19 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
           model.coverage.add('term-inbound-refusal');
         });
         events.push(() => {
+          const xferId = `x-${model.emitted}`;
           const result = expectTraceInbound(model, {
             v: 1, t: 'prop.push', ch: 0, s: model.inboundObserved,
-            xferId: `x-${model.emitted}`, fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
+            xferId, fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
             fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId, fromEnrolmentRef: 'er-2',
             resourceKind: 'session', resourceId: 'res-1', meta: {},
           }, { ok: true, observed: true });
           if (!result.ok) throw new Error('expected prop.push admission');
-          expect(result.emitted).toHaveLength(1);
-          expect(result.emitted[0]).toMatchObject({ t: 'prop.ack', s: model.emitted });
-          model.emitted += 1;
+          const ack = {
+            v: 1, t: 'prop.ack', ch: 0, s: model.emitted, xferId, status: 'accepted', reason: '',
+          };
+          expect(result.emitted).toEqual([ack]);
+          queueTraceEmission(model, ack);
           model.coverage.add('prop-push');
         });
       }

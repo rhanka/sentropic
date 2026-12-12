@@ -10,8 +10,9 @@ import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink, terminalCapFor } from './li
 import {
   TRACE_CHANNELS, applyTraceGrant, assertTraceInvariants, createTraceModel, expectTraceInbound,
   expectTraceOutboundRefusal, installTraceCredit, jcsBytesOf, mulberry32, nodeHandshakeSteps,
-  nodeRefreshSteps, reconnectTraceGeneration, settleTraceHead, terminateTraceEvent,
-  terminateTraceModel, traceGrant, type TraceAllocation, type TraceCredit, type TraceModel,
+  nodeRefreshSteps, queueTraceEmission, reconnectTraceGeneration, settleTraceHead,
+  terminateTraceEvent, terminateTraceModel, traceGrant,
+  type TraceAllocation, type TraceCredit, type TraceModel,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -74,7 +75,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       credit.cumulativeBytes += jcsBytesOf(expected);
       credit.nextOrdinal += 1;
       credit.cumulativeRecords += 1;
-      model.emitted += 1;
+      queueTraceEmission(model, expected);
       model.coverage.add('cat-delta');
     };
 
@@ -95,8 +96,12 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       if (allocation === undefined) throw new Error('no pending allocation');
       const opened = link.openTerminal(terminalCapFor(link), allocation.handle, terminalPayload);
       if (!opened.ok) throw new Error(`expected term.opened: ${opened.code}`);
-      expect(opened.record).toMatchObject({ t: 'term.opened', ch: allocation.ch, s: model.emitted });
-      model.emitted += 1;
+      const expected = {
+        v: 1, t: 'term.opened', ch: allocation.ch, s: model.emitted,
+        sid: allocation.sid, ...terminalPayload,
+      };
+      expect(opened.record).toEqual(expected);
+      queueTraceEmission(model, expected);
       allocation.state = 'OPEN';
       model.coverage.add('term-opened');
     };
@@ -119,7 +124,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       credit.nextOrdinal += 1;
       credit.cumulativeRecords += 1;
       credit.cumulativeBytes += 1;
-      model.emitted += 1;
+      queueTraceEmission(model, expected);
       model.coverage.add('term-out');
     };
 
@@ -171,7 +176,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       credit.cumulativeBytes += jcsBytesOf(expected);
       credit.nextOrdinal += 1;
       credit.cumulativeRecords += 1;
-      model.emitted += 1;
+      queueTraceEmission(model, expected);
       pendingPub.index += 1;
       if (pendingPub.index >= pendingPub.records.length) {
         pendingPub = null;
