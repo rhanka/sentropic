@@ -15,7 +15,8 @@ import {
   type VaultContainerDocument, type VaultStoreMetadata,
 } from './container.js';
 import {
-  isVaultPlainRecord, padVaultPlaintext, resolveVaultStartupState, unpadVaultPlaintext, VAULT_MAX_SNAPSHOT_BYTES,
+  applyVaultMutationChecked, isVaultPlainRecord, padVaultPlaintext, resolveVaultStartupState, unpadVaultPlaintext,
+  VAULT_MAX_SNAPSHOT_BYTES,
 } from './core.js';
 import {
   deriveVaultKek, openVaultBytes, sealVaultBytes, VAULT_KEK_CHECK_PLAINTEXT, VAULT_KEY_BYTES, vaultKekCheckAad,
@@ -274,6 +275,25 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
             versions: Object.freeze([...document.versions, record]),
           });
           const serialized = serializeVaultContainer(next);
+          // Every V1 ceiling is enforced on the prospective state BEFORE the
+          // atomic replace (erratum r4 section 3): a refused write never
+          // touches the file and never mutates the in-memory document.
+          const currentBytes = Buffer.byteLength(text, 'utf8');
+          const nextBytes = Buffer.byteLength(serialized, 'utf8');
+          const applied = applyVaultMutationChecked(
+            {
+              wallets: document.wallets.map((stored) => stored.walletId),
+              retainedVersions: document.versions.length,
+              snapshotBytes: currentBytes,
+            },
+            {
+              addWallet: wallet === undefined ? walletId : undefined,
+              addRetainedVersions: 1,
+              addSnapshotBytes: nextBytes - currentBytes,
+              secretValueBytes: value.byteLength,
+            },
+          );
+          if (!applied.ok) return { ok: false, code: applied.code, reason: applied.reason };
           try {
             writeVaultContainerFile(filePath, serialized);
           } catch {
@@ -281,7 +301,7 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
           }
           document = next;
           text = serialized;
-          return { ok: true, metadata: vaultContainerMetadata(next, Buffer.byteLength(serialized, 'utf8')) };
+          return { ok: true, metadata: vaultContainerMetadata(next, nextBytes) };
         } finally {
           dek.fill(0);
         }
