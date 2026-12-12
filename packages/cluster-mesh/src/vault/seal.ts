@@ -50,3 +50,17 @@ export const deriveVaultKek = (vmk: Uint8Array, salt: Uint8Array): Uint8Array =>
  * and host generation, so an edited identity refuses where the key is known. */
 export const vaultKekCheckAad = (vaultId: string, hostGeneration: number): string =>
   JSON.stringify([VAULT_KEK_CHECK_PLAINTEXT, VAULT_CONTAINER_SCHEMA, vaultId, hostGeneration]);
+
+/** AAD of a wallet WEK envelope: the wallet identity and vault. */
+export const vaultWalletWekAad = (vaultId: string, walletId: string): string =>
+  JSON.stringify(['cm-vault/wallet-wek/v1', VAULT_CONTAINER_SCHEMA, vaultId, walletId]);
+
+/** AAD of a version DEK envelope: the exact immutable version identity. */
+export const vaultVersionDekAad = (vaultId: string, walletId: string, secretId: string, version: number): string =>
+  JSON.stringify(['cm-vault/version-dek/v1', VAULT_CONTAINER_SCHEMA, vaultId, walletId, secretId, version]);
+
+/** AAD of a sealed value: the immutable identity fields design r3 section 5.2
+ * requires the secret ciphertext to authenticate (schema, vault, wallet, secret
+ * and version), so a moved or renamed record never opens. */
+export const vaultSecretRecordAad = (vaultId: string, walletId: string, secretId: string, version: number): string =>
+  JSON.stringify(['cm-vault/secret/v1', VAULT_CONTAINER_SCHEMA, vaultId, walletId, secretId, version]);
