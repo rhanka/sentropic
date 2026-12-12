@@ -335,6 +335,24 @@ const directionOf = (role: TrunkLinkRole): {
   ? { inbound: 'app-to-node', outbound: 'node-to-app' }
   : { inbound: 'node-to-app', outbound: 'app-to-node' });
 
+/** §7.2: the exact image identity an acknowledgement or activation must match. */
+interface TrunkSyncTuple {
+  readonly syncGeneration: number;
+  readonly stateRevision: number;
+  readonly imageSha256: string;
+}
+
+const tupleOf = (fields: TrunkSyncTuple): TrunkSyncTuple => ({
+  syncGeneration: fields.syncGeneration,
+  stateRevision: fields.stateRevision,
+  imageSha256: fields.imageSha256,
+});
+
+const matchesTuple = (fields: Record<string, unknown>, tuple: TrunkSyncTuple): boolean =>
+  fields.syncGeneration === tuple.syncGeneration
+  && fields.stateRevision === tuple.stateRevision
+  && fields.imageSha256 === tuple.imageSha256;
+
 export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkOwner {
   const attachment = copyScope(options?.attachment);
   const nodes = copyNodes(options.authorizedNodes);
@@ -353,6 +371,15 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   let deadlineAt: number | null = null;
   let syncGeneration: number | null = null;
   let terminated: TrunkLinkTermination | null = null;
+  // §7.2 synchronization substates (review F3/F4/F6): the handshake must
+  // complete before ready, a begin is admitted only as the next monotonic
+  // attempt, and activation needs the peer acknowledgement for the exact
+  // staged image — never the acknowledgement alone, never the image alone.
+  let helloSeen = false;
+  let lastBeginGeneration: number | null = null;
+  let syncInFlight = false;
+  let peerAck: TrunkSyncTuple | null = null;
+  let appliedEmitted: TrunkSyncTuple | null = null;
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -422,6 +449,33 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   const authority: TrunkAuthorityStaging = createTrunkAuthorityStaging({
     activationGate: { assertOpen },
   });
+
+  // §7.2/F6/F7: validate a successor begin against explicit monotonic state
+  // and the staging peek before resetting anything; only a staged attempt
+  // commits the trackers. Phase and deadline are committed by the caller.
+  const admitBegin = (
+    fields: Record<string, unknown>,
+  ): { ok: true; enteringRefresh: boolean } | { ok: false } => {
+    const gen = fields.syncGeneration as number;
+    if (lastBeginGeneration !== null) {
+      if (gen <= lastBeginGeneration) return { ok: false };
+    } else if (syncGeneration !== null && gen < syncGeneration) {
+      return { ok: false };
+    }
+    if (!authority.peekBegin(fields).ok) return { ok: false };
+    const enteringRefresh = phase === 'ACTIVE';
+    if (syncInFlight || enteringRefresh) authority.reset();
+    if (!authority.stage(fields).ok) {
+      syncInFlight = false;
+      return { ok: false };
+    }
+    syncInFlight = true;
+    lastBeginGeneration = gen;
+    syncGeneration = gen;
+    peerAck = null;
+    appliedEmitted = null;
+    return { ok: true, enteringRefresh };
+  };
 
   const isCurrentTransport = (transport: TrunkTransport | undefined): boolean =>
     transport !== undefined
