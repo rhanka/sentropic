@@ -3,6 +3,7 @@ import type { TransferKeys } from './keys.js';
 import {
   MANIFEST_FRAME_SEQ,
   frameNonce,
+  manifestBindingOf,
   sealDroplet,
   sealManifest,
   type DropletFrame,
@@ -21,7 +22,7 @@ export class TransferSealer {
   private readonly keys: TransferKeys;
   private readonly frames = new Map<number, Uint8Array>();
   private readonly nonces = new Set<string>();
-  private manifestSealed = false;
+  private manifest: Uint8Array | null = null;
 
   constructor(keys: TransferKeys) {
     this.keys = keys;
@@ -32,25 +33,33 @@ export class TransferSealer {
     return this.frames.size;
   }
 
+  /** The manifest binding every droplet of this transfer is sealed against. */
+  get binding(): Uint8Array {
+    if (!this.manifest) {
+      throw new QrKvmError('bad-manifest-binding', 'no authenticated manifest in this transfer');
+    }
+    return manifestBindingOf(this.manifest);
+  }
+
   /** Seal the authenticated manifest once, at `frameSeq 0`, and open droplet admission. */
   sealManifest(manifest: Manifest): Uint8Array {
     this.claim(MANIFEST_FRAME_SEQ);
     const frame = sealManifest(this.keys, manifest);
     this.frames.set(MANIFEST_FRAME_SEQ, frame);
-    this.manifestSealed = true;
+    this.manifest = frame;
     return frame;
   }
 
-  /** Seal one droplet under its own sequence; the manifest context must exist first. */
+  /** Seal one droplet under its own sequence, bound to the manifest of this transfer. */
   sealDroplet(droplet: DropletFrame): Uint8Array {
-    if (!this.manifestSealed) {
+    if (!this.manifest) {
       throw new QrKvmError(
         'bad-manifest-binding',
         'seal the authenticated manifest before any droplet',
       );
     }
     this.claim(droplet.frameSeq);
-    const frame = sealDroplet(this.keys, droplet);
+    const frame = sealDroplet(this.keys, droplet, this.binding);
     this.frames.set(droplet.frameSeq, frame);
     return frame;
   }

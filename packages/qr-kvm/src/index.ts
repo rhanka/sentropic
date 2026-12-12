@@ -31,9 +31,11 @@ export {
   FRAME_TYPE_MANIFEST,
   GCM_TAG_BYTES,
   MAGIC_VERSION,
+  MANIFEST_BINDING_BYTES,
   MANIFEST_FRAME_SEQ,
   MANIFEST_HEADER_BYTES,
   frameNonce,
+  manifestBindingOf,
   openDroplet,
   openManifest,
 } from './frames.js';
