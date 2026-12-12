@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { assertBatchInvariants, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { assertRetainedKey, decryptBlob, encryptBlob, loadOrCreateKey, type LedgerKey } from './ledger-crypto.js';
-import { anchoredName, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, captureLedgerBinding, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
+import { anchoredName, assertConnectionDatabase, assertHeldHandles, assertLedgerBinding, bindingOf, assertConnectionDescriptor, bindConnectionDescriptor, captureLedgerBinding, connectionDescriptors, createExclusiveFile, descriptorName, holdLedgerHandles, releaseLedgerHandles, SESSION_ARCHIVE_LEDGER_FILE, type HeldFile, type LedgerBinding, type LedgerHandles } from './ledger-files.js';
 import type { ArchiveRow } from './ledger-types.js';
 import { assertValidLegacyAdoptionManifest } from './manifest.js';
 import { assertArchivePreparation } from './register.js';
@@ -83,6 +83,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
   // Provenance of the database file: only an exclusive creation by this open
   // may fulfil a preparation that observed an absent ledger.
   let databaseCreatedHere = false;
+  // The descriptors live before the synchronous SQLite construction, and the
+  // one the connection binds to the held inode (R4-4).
+  let descriptorsBefore: ReadonlyMap<number, string> = new Map();
+  let connectionBound: number | undefined;
   let key!: LedgerKey;
   let connected!: LedgerBinding;
   let db!: DatabaseSync;
@@ -118,7 +122,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     key = loadOrCreateKey(directory, create);
     connected = bindingOf(handles);
     // SQLite is handed the descriptor, so it opens the inode this ledger
-    // verified — never whatever the pathname now names.
+    // verified — never whatever the pathname now names. The descriptor set
+    // is captured immediately before that synchronous construction so the
+    // connection's own descriptor can be bound to the held inode (R4-4).
+    descriptorsBefore = connectionDescriptors();
     db = new DatabaseSync(descriptorName(database), { readOnly: !create });
   } catch (error) {
     if (owns) releaseLedgerHandles(handles);
@@ -146,9 +153,16 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     return main.file;
   };
   const assertConnected = (): void => {
-    // The connection answers for the database it opened (R4-4), the key must
-    // still be the key beside it (R7-1), and the operator's pathname must
-    // still name the held directory, so a later reopen lands on this object.
+    // The connection is bound to the held database descriptor first (R4-4):
+    // binding is what lets a pathname restored after a substitution be told
+    // apart from one that was never substituted. The connection's own report
+    // and the anchored entry must then agree, the key must still be the key
+    // beside it (R7-1), and the operator's pathname must still name the held
+    // directory, so a later reopen lands on this object.
+    if (connectionBound === undefined) {
+      connectionBound = bindConnectionDescriptor(descriptorsBefore, database, stateDir);
+    }
+    assertConnectionDescriptor(connectionBound, database, stateDir);
     assertConnectionDatabase(mainDatabaseName(), handles, database);
     assertRetainedKey(directory, key);
     assertLedgerBinding(connected, captureLedgerBinding(stateDir));
