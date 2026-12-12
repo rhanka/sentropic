@@ -69,8 +69,15 @@ test('a ~4 MB body injects with a bounded heap delta', () => {
 
 test('publishedIcon finds the head icon without parsing the large body', async () => {
   const big = Buffer.from(`<head><link rel="icon" href="/favicon.svg"></head><body>${'<p>x</p>'.repeat(512 * 1024)}</body>`); const svg = Buffer.from('<svg/>');
-  const icon = await publishedIcon({ getFile: async (_id, _rel, path) => path === 'index.html' ? { contentType: 'text/html', bytes: big } : path === 'favicon.svg' ? { contentType: 'image/svg+xml', bytes: svg } : null }, { id: 'x', releaseId: 'y' }, 'https://example.test');
+  const reads: { path: string; cap: number; truncate: boolean }[] = [];
+  const icon = await publishedIcon(async (path, read) => {
+    reads.push({ path, ...read });
+    if (path === 'index.html') return big.subarray(0, read.cap);
+    return path === 'favicon.svg' ? svg : null;
+  }, 'https://example.test');
   assert.deepEqual(icon, { type: 'image/svg+xml', bytes: svg });
+  assert.deepEqual(reads, [{ path: 'index.html', cap: 1024 * 1024, truncate: true },
+    { path: 'favicon.svg', cap: 256 * 1024, truncate: false }]);
 });
 
 test('consecutive scripts and styles in head terminate and match the full parse', { timeout: 10_000 }, () => {
@@ -87,11 +94,11 @@ test('no head close beyond the 1 MiB cap uses the defined prefix fallback', { ti
 
 test('publishedIcon precedence is the last resolvable head icon; body-only icons are not discovered', async () => {
   const svgA = Buffer.from('<svg>a</svg>'), svgB = Buffer.from('<svg>b</svg>');
-  const reader = (html: string, icons: Record<string, Buffer>) => ({ getFile: async (_id: string, _rel: string, path: string) => path === 'index.html' ? { contentType: 'text/html', bytes: Buffer.from(html) } : icons[path] ? { contentType: 'image/svg+xml', bytes: icons[path] } : null });
+  const reader = (html: string, icons: Record<string, Buffer>) => async (path: string) => path === 'index.html' ? Buffer.from(html) : icons[path]?.byteLength ? icons[path] : null;
   const twoIcons = '<head><link rel="icon" href="/a.svg"><link rel="icon" href="/b.svg"></head><p>x</p>';
-  const page = { id: 'x', releaseId: 'y' }, origin = 'https://example.test';
-  assert.deepEqual(await publishedIcon(reader(twoIcons, { 'a.svg': svgA, 'b.svg': svgB }), page, origin), { type: 'image/svg+xml', bytes: svgB });
-  assert.deepEqual(await publishedIcon(reader(twoIcons, { 'a.svg': svgA }), page, origin), { type: 'image/svg+xml', bytes: svgA });
+  const origin = 'https://example.test';
+  assert.deepEqual(await publishedIcon(reader(twoIcons, { 'a.svg': svgA, 'b.svg': svgB }), origin), { type: 'image/svg+xml', bytes: svgB });
+  assert.deepEqual(await publishedIcon(reader(twoIcons, { 'a.svg': svgA }), origin), { type: 'image/svg+xml', bytes: svgA });
   const bodyOnly = `<head><title>t</title></head><body><link rel="icon" href="/a.svg">${'<p>x</p>'.repeat(1024)}</body>`;
-  assert.equal(await publishedIcon(reader(bodyOnly, { 'a.svg': svgA }), page, origin), undefined);
+  assert.equal(await publishedIcon(reader(bodyOnly, { 'a.svg': svgA }), origin), undefined);
 });

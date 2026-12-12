@@ -1,6 +1,6 @@
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { assetMime } from '../core/src/ports/profile.ts';
-import type { PageMetadata, ReleaseReaderPort } from './ports.ts';
+import type { PageMetadata, PinnedReleaseReaderPort } from './ports.ts';
 import { parseHeadPrefix } from './head-prefix.ts';
 
 const imageTypes = new Set(['image/png', 'image/svg+xml', 'image/x-icon', 'image/vnd.microsoft.icon']);
@@ -9,6 +9,9 @@ const INDEX_PREFIX_BYTES = 1024 * 1024;
 const ICON_CAP_BYTES = 256 * 1024;
 
 type IconPage = Pick<PageMetadata, 'id' | 'releaseId'> & Partial<Pick<PageMetadata, 'files'>>;
+
+/** At most `cap` bytes of one published file; `null` when the release publishes none. */
+export type IconFileReader = (path: string, read: { cap: number; truncate: boolean }) => Promise<Uint8Array | null>;
 
 const collect = async (stream: AsyncIterable<Uint8Array>, cap: number): Promise<Buffer> => {
   const chunks: Uint8Array[] = [];
@@ -23,25 +26,25 @@ const collect = async (stream: AsyncIterable<Uint8Array>, cap: number): Promise<
   return Buffer.concat(chunks);
 };
 
+/** At most `cap` bytes of a published stream: one icon never pulls a whole object. */
+export const collectIconBytes = collect;
+
 /**
- * Reads at most `cap` bytes of one release file. When the page records the
- * published version, the read is pinned and ranged; `truncate` marks the head
- * prefix, where a partial read is the intended input.
+ * Site reader over one release. A file is only read through the version the
+ * page published and only within the requested cap: an unpinned file has no
+ * bytes here, because the latest object behind the key is never a substitute.
  */
-async function readFile(reader: ReleaseReaderPort, page: IconPage, path: string, cap: number,
-  truncate: boolean): Promise<Uint8Array | null> {
-  const asset = page.files?.find((entry) => entry.path === path);
-  const open = reader.openFile;
-  if (open && asset?.versionId) {
+export function pinnedIconReader(reader: PinnedReleaseReaderPort, page: IconPage): IconFileReader {
+  return async (path, { cap, truncate }) => {
+    const asset = page.files?.find((entry) => entry.path === path);
+    if (!asset?.versionId) return null;
     if (asset.size === 0) return new Uint8Array(0);
     if (!truncate && asset.size > cap) return null;
     const length = Math.min(cap, asset.size);
-    const file = await open.call(reader, page.id, page.releaseId, path,
+    const file = await reader.openFile(page.id, page.releaseId, path,
       { versionId: asset.versionId, range: { start: 0, endInclusive: length - 1 } });
     return file ? collect(file.stream, cap) : null;
-  }
-  const found = await reader.getFile(page.id, page.releaseId, path);
-  return found?.bytes ?? null;
+  };
 }
 
 function iconLinks(html: string): string[] {
@@ -63,8 +66,8 @@ function iconLinks(html: string): string[] {
   return links.reverse();
 }
 
-export async function publishedIcon(reader: ReleaseReaderPort, page: IconPage, origin: string) {
-  const index = await readFile(reader, page, 'index.html', INDEX_PREFIX_BYTES, true);
+export async function publishedIcon(open: IconFileReader, origin: string) {
+  const index = await open('index.html', { cap: INDEX_PREFIX_BYTES, truncate: true });
   if (!index) return;
   for (const href of iconLinks(new TextDecoder().decode(index))) {
     if (/^data:/i.test(href)) {
@@ -90,8 +93,8 @@ export async function publishedIcon(reader: ReleaseReaderPort, page: IconPage, o
       continue;
     }
     const type = assetMime(path);
-    if (!imageTypes.has(type) || (page.files && !page.files.some((asset) => asset.path === path))) continue;
-    const file = await readFile(reader, page, path, ICON_CAP_BYTES, false);
+    if (!imageTypes.has(type)) continue;
+    const file = await open(path, { cap: ICON_CAP_BYTES, truncate: false });
     if (file) return { type, bytes: Buffer.from(file) };
   }
 }
