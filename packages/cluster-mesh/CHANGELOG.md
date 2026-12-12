@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.32.0
+## 0.30.11
 
 - Replay guard (R24, RG1-RG4): `@sentropic/cluster-mesh/replay-guard`
   adds the shared PostgreSQL-backed single-use proof consumption
