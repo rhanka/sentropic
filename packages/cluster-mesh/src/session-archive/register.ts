@@ -6,7 +6,7 @@
 // calls the remote-client boundary.
 import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
-import { archiveRowSnapshot, assertIssuedBatch, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from './archive-writes.js';
+import { archiveRowSnapshot, assertIssuedBatch, effectiveEntry, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from './archive-writes.js';
 import { assertConfinedLocalPath, absentLocalEvidence, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
@@ -87,29 +87,6 @@ const assertSameReceipt = (incoming: LegacyAdoptionEntry, stored: LegacyAdoption
   conflictIfBoth(key, 'compressedSha256Excerpt', incoming.plaintext.compressedSha256Excerpt, stored.plaintext.compressedSha256Excerpt);
   conflictIfBoth(key, 'kid', incoming.crypto.kid, stored.crypto.kid);
 };
-
-/** Merge the incoming entry with what is already registered, field by field.
- * The identity is the incoming entry's: a manifest that names no version never
- * inherits the final identity it was never registered under (R3-1). */
-const effectiveEntry = (entry: LegacyAdoptionEntry, prior: LegacyAdoptionEntry | undefined): LegacyAdoptionEntry => ({
-  ...entry,
-  remoteReceipt: {
-    versionId: entry.remoteReceipt.versionId,
-    etag: entry.remoteReceipt.etag ?? prior?.remoteReceipt.etag ?? null,
-    ciphertextSizeBytes: entry.remoteReceipt.ciphertextSizeBytes ?? prior?.remoteReceipt.ciphertextSizeBytes ?? null,
-    ciphertextSha256: entry.remoteReceipt.ciphertextSha256 ?? prior?.remoteReceipt.ciphertextSha256 ?? null,
-    ciphertextSha256Excerpt: entry.remoteReceipt.ciphertextSha256Excerpt ?? prior?.remoteReceipt.ciphertextSha256Excerpt ?? null,
-    retentionMode: entry.remoteReceipt.retentionMode ?? prior?.remoteReceipt.retentionMode ?? null,
-    retentionUntil: entry.remoteReceipt.retentionUntil ?? prior?.remoteReceipt.retentionUntil ?? null,
-  },
-  plaintext: {
-    compressedSizeBytes: entry.plaintext.compressedSizeBytes ?? prior?.plaintext.compressedSizeBytes ?? null,
-    compressedSha256: entry.plaintext.compressedSha256 ?? prior?.plaintext.compressedSha256 ?? null,
-    compressedSha256Excerpt: entry.plaintext.compressedSha256Excerpt ?? prior?.plaintext.compressedSha256Excerpt ?? null,
-  },
-  local: { path: entry.local.path ?? prior?.local.path ?? null },
-  completeness: deriveCompleteness(entry.provenance.evidenceLevels),
-});
 
 /**
  * Merging two evidence sources can create a digest pair neither source had, so
@@ -220,7 +197,7 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
         observation: local.provenance,
       });
     }
-    return { batch: issueArchiveBatch(input.stateDir, writes) };
+    return { batch: issueArchiveBatch({ stateDir: input.stateDir, manifest, writes }) };
   } finally {
     ledger.close();
   }

@@ -9,7 +9,8 @@ import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { canonicalStringify } from './json.js';
 import { legacyArchiveId, type ArchiveRow, type ArchiveUpsert } from './ledger-types.js';
-import { assertObservationProvenance, type LocalObservationResult, type ObservationProvenance } from './local-hash.js';
+import { assertObservationProvenance, OBSERVATION_PROVENANCE, type LocalObservationResult, type ObservationProvenance } from './local-hash.js';
+import { assertValidLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf } from './register-report.js';
 
 /** One prepared write: the upsert plus the rows it was prepared against. */
@@ -24,15 +25,43 @@ export interface ArchiveWrite {
 /** Writes issued together for one target ledger. */
 export interface ArchiveBatch {
   readonly stateDir: string;
+  /** The phase-A manifest these writes were validated against. */
+  readonly manifest: LegacyAdoptionManifest;
+  readonly writes: readonly ArchiveWrite[];
+}
+
+/** What a caller must present to obtain a batch: never only writes. */
+export interface ArchiveBatchInput {
+  readonly stateDir: string;
+  readonly manifest: LegacyAdoptionManifest;
   readonly writes: readonly ArchiveWrite[];
 }
 
 const ISSUED = new WeakSet<object>();
 
-const deepFreeze = (value: unknown): void => {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return;
+/** An opaque capability is preserved by identity; everything else is copied. */
+const isCapability = (value: object): boolean => Object.prototype.hasOwnProperty.call(value, OBSERVATION_PROVENANCE);
+
+/** Defensive copy, so the caller keeps no handle on the issued data (R3-2). */
+const copyOf = <T>(value: T): T => {
+  if (value === null || typeof value !== 'object') return value;
+  if (isCapability(value)) return value;
+  if (Array.isArray(value)) return value.map((item) => copyOf(item)) as unknown as T;
+  const copy: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) copy[key] = copyOf(item);
+  return copy as T;
+};
+
+/**
+ * Freeze every reachable object, including the descendants of an object the
+ * caller had already frozen: skipping those left mutable children inside an
+ * "issued" batch (R3-2).
+ */
+const freezeAll = (value: unknown, seen: Set<object> = new Set()): void => {
+  if (value === null || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
   Object.freeze(value);
-  for (const item of Object.values(value as Record<string, unknown>)) deepFreeze(item);
+  for (const item of Object.values(value as Record<string, unknown>)) freezeAll(item, seen);
 };
 
 const digestOf = (value: unknown): string => createHash('sha256').update(canonicalStringify(value)).digest('hex');
@@ -47,13 +76,63 @@ const rowDigest = (row: ArchiveRow): string => digestOf({
 /** The snapshot a preparation records and the transaction re-checks (N1). */
 export const archiveRowSnapshot = (rows: readonly ArchiveRow[]): string[] => rows.map(rowDigest);
 
-/** Issue a batch: frozen, bound to its ledger, and registered as issued. */
-export const issueArchiveBatch = (stateDir: string, writes: readonly ArchiveWrite[]): ArchiveBatch => {
-  const batch: ArchiveBatch = {
-    stateDir,
-    writes: writes.map((write) => ({ upsert: write.upsert, observed: [...write.observed], observation: write.observation })),
-  };
-  deepFreeze(batch);
+/**
+ * Merge the incoming entry with what is already registered, field by field.
+ * The identity is the incoming entry's: a manifest that names no version never
+ * inherits the final identity it was never registered under (R3-1). Preparation
+ * and the write transaction derive the persisted entry from the same function,
+ * so the ledger can re-derive instead of trusting the write (R3-2).
+ */
+export const effectiveEntry = (entry: LegacyAdoptionEntry, prior: LegacyAdoptionEntry | undefined): LegacyAdoptionEntry => ({
+  ...entry,
+  remoteReceipt: {
+    versionId: entry.remoteReceipt.versionId,
+    etag: entry.remoteReceipt.etag ?? prior?.remoteReceipt.etag ?? null,
+    ciphertextSizeBytes: entry.remoteReceipt.ciphertextSizeBytes ?? prior?.remoteReceipt.ciphertextSizeBytes ?? null,
+    ciphertextSha256: entry.remoteReceipt.ciphertextSha256 ?? prior?.remoteReceipt.ciphertextSha256 ?? null,
+    ciphertextSha256Excerpt: entry.remoteReceipt.ciphertextSha256Excerpt ?? prior?.remoteReceipt.ciphertextSha256Excerpt ?? null,
+    retentionMode: entry.remoteReceipt.retentionMode ?? prior?.remoteReceipt.retentionMode ?? null,
+    retentionUntil: entry.remoteReceipt.retentionUntil ?? prior?.remoteReceipt.retentionUntil ?? null,
+  },
+  plaintext: {
+    compressedSizeBytes: entry.plaintext.compressedSizeBytes ?? prior?.plaintext.compressedSizeBytes ?? null,
+    compressedSha256: entry.plaintext.compressedSha256 ?? prior?.plaintext.compressedSha256 ?? null,
+    compressedSha256Excerpt: entry.plaintext.compressedSha256Excerpt ?? prior?.plaintext.compressedSha256Excerpt ?? null,
+  },
+  local: { path: entry.local.path ?? prior?.local.path ?? null },
+  completeness: deriveCompleteness(entry.provenance.evidenceLevels),
+});
+
+/** The entry the validated manifest prepares for one object key. */
+const preparedEntry = (manifest: LegacyAdoptionManifest, objectKey: string): LegacyAdoptionEntry => {
+  const entry = manifest.entries.find((candidate) => candidate.objectKey === objectKey);
+  if (entry === undefined) throw new SessionArchiveLedgerError(`preparation never described ${objectKey}; it cannot be issued`);
+  return entry;
+};
+
+/**
+ * Issue a batch. Issuance is exclusive to validated preparation: the manifest
+ * is validated as a whole, every write must be one identity that manifest
+ * prepares, and every observation must carry the hashing provenance. The data
+ * is copied and frozen at every level (R3-2, N6).
+ */
+export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
+  const manifest = assertValidLegacyAdoptionManifest(input.manifest);
+  const writes = input.writes.map((write) => copyOf(write));
+  for (const write of writes) {
+    const entry = preparedEntry(manifest, write.upsert.objectKey);
+    const prepared = legacyArchiveId({
+      namespaceId: manifest.namespace.namespaceId, objectKey: entry.objectKey, versionId: entry.remoteReceipt.versionId,
+    });
+    if (write.upsert.archiveId !== prepared || write.upsert.namespaceId !== manifest.namespace.namespaceId
+      || write.upsert.bucket !== manifest.namespace.bucket || write.upsert.prefix !== manifest.namespace.prefix
+      || write.upsert.versionId !== entry.remoteReceipt.versionId || write.upsert.kid !== entry.crypto.kid) {
+      throw new SessionArchiveLedgerError(`${write.upsert.objectKey} is not the identity preparation validated`);
+    }
+    assertObservationProvenance(write.observation, write.upsert.metadata.localObserved);
+  }
+  const batch: ArchiveBatch = { stateDir: input.stateDir, manifest: copyOf(manifest), writes };
+  freezeAll(batch);
   ISSUED.add(batch);
   return batch;
 };
@@ -114,11 +193,12 @@ const assertReceiptPreserved = (item: ArchiveUpsert, stored: ArchiveUpsert['meta
 };
 
 /**
- * Transactional invariants for one write: identity, evidence, lifecycle and
- * receipt preservation. Called by the ledger inside `BEGIN IMMEDIATE`; it must
- * not depend on anything the caller can choose (R3-2).
+ * Transactional invariants for one write: identity, evidence, lifecycle,
+ * receipt preservation and the phase-A entry its manifest prepares. Called by
+ * the ledger inside `BEGIN IMMEDIATE`; it must not depend on anything the
+ * caller can choose (R3-2).
  */
-export const assertWriteInvariants = (write: ArchiveWrite, current: readonly ArchiveRow[]): void => {
+export const assertWriteInvariants = (write: ArchiveWrite, current: readonly ArchiveRow[], manifest: LegacyAdoptionManifest): void => {
   const item = write.upsert;
   const entry = item.metadata.entry;
   const objectKey = item.objectKey;
@@ -190,4 +270,17 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
   // provenance does, so it is checked last and refuses a hand-built observation
   // whatever its derived fields claim (R3-2, N6).
   assertObservationProvenance(write.observation, item.metadata.localObserved);
+  // Complete phase-A validation, at persistence: the stored entry must still be
+  // an entry phase A accepts, and the very entry preparation derives from the
+  // manifest and the rows this transaction can see (R3-2, N6).
+  const validated = assertValidLegacyAdoptionManifest({
+    schema: 'legacy-adoption-v1',
+    namespace: { namespaceId: item.namespaceId, bucket: item.bucket, prefix: item.prefix },
+    entries: [entry],
+  });
+  const prior = current.find((row) => row.status !== 'SUPERSEDED');
+  const derived = effectiveEntry(preparedEntry(manifest, objectKey), prior?.metadata.entry);
+  if (canonicalStringify(validated.entries[0]) !== canonicalStringify(derived)) {
+    throw new SessionArchiveConflictError(`${objectKey} is not the phase-A entry its manifest prepares`);
+  }
 };

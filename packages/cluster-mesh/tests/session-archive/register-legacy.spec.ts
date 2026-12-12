@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
-import { archiveRowSnapshot, issueArchiveBatch, type ArchiveWrite } from '../../src/session-archive/archive-writes.js';
+import { archiveRowSnapshot, issueArchiveBatch, type ArchiveBatch, type ArchiveWrite } from '../../src/session-archive/archive-writes.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import type { ArchiveUpsert, StoredLocalObservation } from '../../src/session-archive/ledger.js';
-import { absentLocalEvidence, OBSERVATION_PROVENANCE, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
+import { absentLocalEvidence, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
 import { parseLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from '../../src/session-archive/manifest.js';
 import { discrepanciesOf, missingFieldsOf } from '../../src/session-archive/register-report.js';
 import { installSessionArchiveRemoteClientFactory } from '../../src/session-archive/remote-boundary.js';
@@ -118,12 +118,15 @@ const upsertOf = (manifest: LegacyAdoptionManifest, entryOverride: LegacyAdoptio
     },
   };
 };
+/** Issue writes for one validated manifest, the way preparation does. */
+const issue = (manifest: LegacyAdoptionManifest, stateDir: string, writes: readonly ArchiveWrite[]): ArchiveBatch =>
+  issueArchiveBatch({ manifest, stateDir, writes });
 /** Write through the ledger as a concurrent process already did, then close. */
-const concurrentWrite = (stateDir: string, upsert: ArchiveUpsert): void => {
+const concurrentWrite = (stateDir: string, manifest: LegacyAdoptionManifest, upsert: ArchiveUpsert): void => {
   const ledger = openSessionArchiveLedger(stateDir);
   try {
     const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
-    ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString());
+    ledger.applyArchives(issue(manifest, stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString());
   } finally { ledger.close(); }
 };
 const cliJson = async (argv: readonly string[]): Promise<{ code: number; body: Record<string, unknown>; stderr: string }> => {
@@ -354,7 +357,7 @@ describe('ledger privacy and schema (MAJOR 9)', () => {
     await registerLegacyArchives({ manifest, stateDir });
     const ledger = openSessionArchiveLedger(stateDir);
     try {
-      concurrentWrite(stateDir, upsertOf(manifest, manifest.entries[0]!));
+      concurrentWrite(stateDir, manifest, upsertOf(manifest, manifest.entries[0]!));
       const dbPath = join(stateDir, SESSION_ARCHIVE_LEDGER_FILE);
       expect(statSync(dbPath).mode & 0o777).toBe(0o600);
       for (const suffix of ['-wal', '-shm']) {
@@ -602,9 +605,9 @@ describe('prepared-write boundary (R3-2)', () => {
   it('refuses a batch preparation did not issue', async () => {
     const stateDir = await freshStateDir();
     const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
-    const { writes } = prepared.batch;
+    const { writes, manifest } = prepared.batch;
     // A structurally identical batch is not the issued one.
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, writes } } }))
+    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, manifest, writes } } }))
       .toThrow(/issued by preparation/iu);
     expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { ...prepared.batch } } }))
       .toThrow(/issued by preparation/iu);
@@ -622,11 +625,12 @@ describe('prepared-write boundary (R3-2)', () => {
 
   it('refuses a batch that repeats an object key or an identity', async () => {
     const stateDir = await freshStateDir();
-    const prepared = await prepareLegacyRegistration({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const prepared = await prepareLegacyRegistration({ manifest, stateDir });
     const write = prepared.batch.writes[0]!;
     const ledger = openSessionArchiveLedger(stateDir);
     try {
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write, write]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(manifest, stateDir, [write, write]), new Date().toISOString()))
         .toThrow(/two writes/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
@@ -641,11 +645,14 @@ describe('prepared-write boundary (R3-2)', () => {
     };
     const manifest = manifestOf([entry(KEYS[0]!, { remoteReceipt: receipt })]);
     await registerLegacyArchives({ manifest, stateDir });
-    const forged = upsertOf(manifest, { ...manifest.entries[0]!, remoteReceipt: { ...receipt, etag: '"def"' } });
+    // A second writer whose own manifest carries the contradicting receipt: the
+    // ledger re-reads what it already holds instead of trusting the write.
+    const forgedManifest = manifestOf([entry(KEYS[0]!, { remoteReceipt: { ...receipt, etag: '"def"' } })]);
+    const forged = upsertOf(forgedManifest, forgedManifest.entries[0]!);
     const ledger = openSessionArchiveLedger(stateDir);
     try {
       const observed = archiveRowSnapshot(ledger.findArchives(forged.namespaceId, forged.objectKey));
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert: forged, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(forgedManifest, stateDir, [{ upsert: forged, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
         .toThrow(/etag differs from the registered receipt/iu);
     } finally { ledger.close(); }
     expect(storedEntry(stateDir, PREFIX + KEYS[0]!)?.remoteReceipt.etag).toBe('"abc"');
@@ -653,25 +660,34 @@ describe('prepared-write boundary (R3-2)', () => {
 
   it('refuses a write whose declared observation contradicts its evidence', async () => {
     const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-retained-');
+    const path = join(root, 'archive.tar.zst');
+    await writeFile(path, 'an archive');
+    // Only hashing mints evidence, so the contradicting observation is a real
+    // one: the file hashes to its own digest, the receipt claims b…, and the
+    // write records no discrepancy (R3-2).
+    const hashed = await observeLocalFile(path, new Date().toISOString(), { root });
+    const localObserved = hashed.observation;
+    expect(localObserved).not.toBeNull();
     const manifest = manifestOf([entry(KEYS[0]!)]);
-    const localObserved: StoredLocalObservation = {
-      path: '/retained/archive.tar.zst', sizeBytes: 5, sha256: 'a'.repeat(64),
-      dev: '1', ino: '2', mode: 0o644, mtimeNs: '1', ctimeNs: '1', observedAt: new Date().toISOString(),
-    };
     const declared: LegacyAdoptionEntry = {
       ...manifest.entries[0]!,
-      plaintext: { compressedSizeBytes: 5, compressedSha256: 'b'.repeat(64), compressedSha256Excerpt: null },
-      local: { path: localObserved.path },
+      plaintext: { compressedSizeBytes: localObserved!.sizeBytes, compressedSha256: 'b'.repeat(64), compressedSha256Excerpt: null },
+      local: { path },
       provenance: { receiptRefs: ['operator'], evidenceLevels: ['OPERATOR_REPORTED', 'LOCAL_OBSERVED'] },
     };
     const upsert = upsertOf(manifest, declared);
-    // The observation hashes to a…, the receipt claims b…, and the write records
-    // no discrepancy: the ledger re-derives it from the observation and refuses
-    // a declaration its own hashing does not support.
     const ledger = openSessionArchiveLedger(stateDir);
     try {
-      const write = { upsert: { ...upsert, metadata: { ...upsert.metadata, localObserved } }, observed: [], observation: absentLocalEvidence() };
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
+      const write: ArchiveWrite = {
+        upsert: {
+          ...upsert,
+          metadata: { ...upsert.metadata, localObserved, discrepancies: [], missingFields: missingFieldsOf(declared, localObserved) },
+        },
+        observed: [],
+        observation: hashed.provenance,
+      };
+      expect(() => ledger.applyArchives(issue(manifestOf([declared]), stateDir, [write]), new Date().toISOString()))
         .toThrow(/discrepancies/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
@@ -705,7 +721,7 @@ describe('prepared-write boundary (R3-2)', () => {
     };
     const ledger = openSessionArchiveLedger(stateDir);
     try {
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(manifestOf([declared]), stateDir, [write]), new Date().toISOString()))
         .toThrow(/hashed/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
@@ -724,7 +740,7 @@ describe('prepared-write boundary (R3-2)', () => {
     const ledger = openSessionArchiveLedger(stateDir);
     try {
       const write: ArchiveWrite = { upsert: upsertOf(manifest, manifest.entries[0]!), observed: [], observation: copied };
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(manifest, stateDir, [write]), new Date().toISOString()))
         .toThrow(/hashed/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
@@ -736,7 +752,7 @@ describe('prepared-write boundary (R3-2)', () => {
     const ledger = openSessionArchiveLedger(stateDir);
     try {
       const write = { upsert: upsertOf(manifest, manifest.entries[0]!, 'CLEANUP_FENCED'), observed: [], observation: absentLocalEvidence() };
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [write]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(manifest, stateDir, [write]), new Date().toISOString()))
         .toThrow(/lifecycle state CLEANUP_FENCED/iu);
     } finally { ledger.close(); }
     expect(listExistingArchives(stateDir)).toEqual([]);
@@ -751,7 +767,7 @@ describe('adoption eligibility (N2)', () => {
     ledgerExec(stateDir, 'UPDATE holds SET deletion_eligible = 1');
     // Defence in depth: even a direct ledger write cannot persist the
     // contradictory pair status = ADOPTION_PENDING, deletion_eligible = 1.
-    expect(() => concurrentWrite(stateDir, upsertOf(manifest, manifest.entries[0]!)))
+    expect(() => concurrentWrite(stateDir, manifest, upsertOf(manifest, manifest.entries[0]!)))
       .toThrow(/ADOPTION_PENDING while it is deletion-eligible/iu);
     expect(ledgerProbe(stateDir)[0]?.deletion_eligible).toBe(1);
   });
@@ -860,7 +876,7 @@ describe('identity transitions (MAJOR 7)', () => {
     // provisional one would leave two active rows for one object key: the
     // ledger refuses it instead of leaving the active identity ambiguous, and
     // the destination never inherits records it did not create (R3-1).
-    expect(() => concurrentWrite(stateDir, upsertOf(finalManifest, finalManifest.entries[0]!)))
+    expect(() => concurrentWrite(stateDir, finalManifest, upsertOf(finalManifest, finalManifest.entries[0]!)))
       .toThrow(/active provisional identity/iu);
     const rows = ledgerProbe(stateDir);
     expect(rows).toHaveLength(1);
@@ -924,11 +940,12 @@ describe('identity transitions (MAJOR 7)', () => {
     await registerLegacyArchives({ stateDir, manifest: manifestOf([entry(KEYS[2]!, { remoteReceipt: { ...RECEIPT_V2 } })]) });
     const retired = listExistingArchives(stateDir).find((row) => row.status === 'SUPERSEDED')!;
     expect(retired.archiveId).toBe(provisional.archives[0]!.archiveId);
-    const upsert = upsertOf(manifestOf([entry(KEYS[2]!)]), retired.metadata.entry);
+    const manifest = manifestOf([entry(KEYS[2]!)]);
+    const upsert = upsertOf(manifest, retired.metadata.entry);
     const ledger = openSessionArchiveLedger(stateDir);
     try {
       const observed = archiveRowSnapshot(ledger.findArchives(upsert.namespaceId, upsert.objectKey));
-      expect(() => ledger.applyArchives(issueArchiveBatch(stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
+      expect(() => ledger.applyArchives(issue(manifest, stateDir, [{ upsert, observed, observation: absentLocalEvidence() }]), new Date().toISOString()))
         .toThrow(/superseded/iu);
     } finally { ledger.close(); }
     expect(ledgerProbe(stateDir).map((row) => row.status)).toEqual(['ADOPTION_PENDING', 'SUPERSEDED']);
@@ -1058,7 +1075,7 @@ describe('public entry points validate the manifest (N6, MAJOR 10)', () => {
     expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: { stateDir, writes: [write] } } }))
       .toThrow(/issued by preparation/iu);
     // ... and even an issued write cannot persist phase-B evidence (N6, R3-2).
-    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: issueArchiveBatch(stateDir, [write]) } }))
+    expect(() => commitPreparedRegistration({ stateDir, prepared: { batch: issue(manifest, stateDir, [write]) } }))
       .toThrow(/REMOTE_VERIFIED/iu);
     // Refused before anything is persisted.
     expect(listExistingArchives(stateDir)).toEqual([]);

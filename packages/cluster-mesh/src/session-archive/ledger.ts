@@ -8,6 +8,7 @@ import { assertBatchInvariants, assertIssuedBatch, assertWriteInvariants, archiv
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
 import type { ArchiveRow } from './ledger-types.js';
+import { assertValidLegacyAdoptionManifest } from './manifest.js';
 
 export { SESSION_ARCHIVE_LEDGER_KEY_FILE, SESSION_ARCHIVE_SCHEMA } from './ledger-crypto.js';
 export * from './ledger-types.js';
@@ -125,6 +126,10 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
         throw new SessionArchiveLedgerError(`this preparation was issued for ${batch.stateDir}, not ${stateDir}`);
       }
       assertBatchInvariants(batch);
+      // Complete phase-A manifest validation is repeated at persistence, so the
+      // ledger never relies on issuance having been the author of its input
+      // (R3-2, N6).
+      assertValidLegacyAdoptionManifest(batch.manifest);
       if (!schemaReady) {
         // First write to a fresh ledger: switch to WAL (its own header sync),
         // then schema + data commit together below in one transaction.
@@ -151,7 +156,7 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
           }
           // Identity, evidence, lifecycle and receipt invariants are enforced
           // here, inside the transaction, never by the caller (R3-2).
-          assertWriteInvariants(write, current);
+          assertWriteInvariants(write, current, batch.manifest);
           // A namespace is an S3 location: reusing its id at another
           // bucket/prefix would silently write archives to a new place
           // (MAJOR 8).
