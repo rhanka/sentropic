@@ -271,7 +271,10 @@ export interface TrunkCatalogueStagingOptions {
  */
 export type TrunkCatalogueStagingResult =
   | { ok: true }
-  | { ok: false; code: string; closesLink: true; preAdmission: boolean };
+  | { ok: false; code: string; closesLink: true; preAdmission: boolean }
+  // F11: a previous-generation staging refuses locally — it closes nothing
+  // in the replacement link and its holder must not act as if it did.
+  | { ok: false; code: string; closesLink: false; preAdmission: boolean };
 
 interface OpenSnapshot {
   snapId: string;
@@ -320,13 +323,19 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     }
   }
   const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
-  const sequencer: TrunkSequencePort = link === undefined
-    ? options.sSequencer as TrunkSequencePort
+  // F11: the link-bound adapter is fenced by its own generation-bound
+  // capability and lifecycle token, captured at creation. It never
+  // observes, gates or terminates through the owner's current state.
+  const boundCapability = link === undefined
+    ? undefined
     : link.issueCapability({ purpose: 'catalogue-staging', direction: 'node-to-app' });
+  const boundToken = link === undefined ? undefined : link.lifecycleToken();
+  const boundGeneration = link === undefined ? undefined : link.generation();
+  const sequencer: TrunkSequencePort = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
-  const active = (): boolean => (link === undefined
+  const active = (): boolean => (link === undefined || boundCapability === undefined
     ? (standaloneGate as TrunkActivationPredicate).assertOpen().ok
-    : link.assertActive().ok);
+    : boundCapability.assertActive().ok);
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
@@ -339,15 +348,26 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   // channels, so continuity is judged by the shared receiver sequencer
   // (a fresh generation pins the first record at s = 0), never by a
   // channel-1 private counter.
-  const observeS = (record: Record<string, unknown>): boolean =>
-    typeof record.s === 'number' && Number.isInteger(record.s) && sequencer.observe(record.s);
+  // F11: a link-bound staging observes through the owner's dispatcher
+  // step, never through a sequence-mutating capability.
+  const observeS = (record: Record<string, unknown>): boolean => {
+    if (typeof record.s !== 'number' || !Number.isInteger(record.s)) return false;
+    return link === undefined ? sequencer.observe(record.s) : link.observeInboundRecord(record);
+  };
   // Every refusal discards the node's open staging and closes the
   // connection (§7.3 rule 4); the last fully applied slice is preserved. A
   // pre-admission rejection is named as such: the record never entered the
   // pipeline, so it consumed no `s` slot and no catSeq.
   const close = (code: string, preAdmission: boolean, nodeId?: string): TrunkCatalogueStagingResult => {
     if (nodeId !== undefined) open.delete(nodeId);
-    link?.terminate(code, { preAdmission });
+    if (link !== undefined && boundToken !== undefined) {
+      try {
+        link.terminate(code, { preAdmission, lifecycleToken: boundToken });
+      } catch {
+        // A stale lifecycle token closes nothing in the replacement link.
+        return { ok: false, code, closesLink: false, preAdmission };
+      }
+    }
     return { ok: false, code, closesLink: true, preAdmission };
   };
   const refuse = (code: string, nodeId?: string): TrunkCatalogueStagingResult => close(code, false, nodeId);
@@ -356,6 +376,11 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
   };
 
   const stage = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
+    // F11: a staging of a previous generation refuses locally — before any
+    // gate check, observation or termination attempt on the new link.
+    if (link !== undefined && boundGeneration !== link.generation()) {
+      return { ok: false, code: 'sync-state-invalid', closesLink: false, preAdmission: false };
+    }
     // §7.2: watch/catalogue stay closed until state.active. A catalogue
     // record arriving here was never admitted: it consumes no `s` slot and
     // no catSeq, discards no slice, and terminates the link before any
