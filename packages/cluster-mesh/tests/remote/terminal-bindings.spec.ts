@@ -148,3 +148,58 @@ describe('RM-C terminal confirmation (term.opened)', () => {
     expect(link.binding(3)).toBeNull();
   });
 });
+
+describe('RM-C terminal identity across a live and a reallocated channel (I12–I14)', () => {
+  it('refuses a conflicting allocation while open and every use of a retired handle', () => {
+    const link = openLink('node');
+    const first = link.bindTerminal(
+      link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }),
+      { attachment: ATTACHMENT, sid: 's-1', nodeId: 'node-1' },
+    );
+    if (!first.ok) throw new Error(`expected a binding: ${first.code}`);
+    const toApp = link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' });
+    expect(link.openTerminal(toApp, first.handle, openedPayload)).toMatchObject({ ok: true });
+    expect(link.binding(2)).toMatchObject({ sid: 's-1', state: 'OPEN' });
+    expect(link.creditLedger(2, 'node-to-app')).not.toBeNull();
+
+    // §4.1/I12: an independently obtained capability cannot take the channel
+    // another session holds while that binding is OPEN, and the refusal
+    // rewrites neither the binding nor its ledger.
+    expect(link.bindTerminal(
+      link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }),
+      { attachment: ATTACHMENT, sid: 's-2', nodeId: 'node-1' },
+    )).toEqual({ ok: false, code: 'terminal-channel-mismatch' });
+    expect(link.binding(2)).toMatchObject({ sid: 's-1', state: 'OPEN', incarnation: 7 });
+    expect(link.bindingForSid('s-2')).toBeNull();
+    expect(link.creditLedger(2, 'node-to-app')).not.toBeNull();
+
+    // §4.2/I13: closing retires the handle — no operational entry accepts it.
+    expect(link.closeTerminal(toApp, first.handle)).toMatchObject({ ok: true, ch: 2 });
+    expect(link.binding(2)).toBeNull();
+    expect(link.creditLedger(2, 'node-to-app')).toBeNull();
+    expect(first.handle.isCurrent()).toBe(false);
+    expect(first.handle.channel()).toBeNull();
+    for (const use of [
+      () => link.openTerminal(toApp, first.handle, openedPayload),
+      () => link.closeTerminal(toApp, first.handle),
+    ]) {
+      expect(use()).toEqual({ ok: false, code: 'terminal-unauthorized' });
+    }
+
+    // §4.1: the channel is free again, and its new allocation is a new
+    // identity — the retired handle never becomes current, on any channel.
+    const second = link.bindTerminal(
+      link.issueCapability({ purpose: 'terminal', direction: 'node-to-app' }),
+      { attachment: ATTACHMENT, sid: 's-3', nodeId: 'node-1' },
+    );
+    if (!second.ok) throw new Error(`expected a reallocation: ${second.code}`);
+    expect(second.handle).not.toBe(first.handle);
+    expect(second.handle.isCurrent()).toBe(true);
+    expect(second.handle.state()).toBe('PENDING');
+    expect(first.handle.isCurrent()).toBe(false);
+    expect(link.binding(2)).toMatchObject({ sid: 's-3', state: 'PENDING' });
+    expect(link.closeTerminal(toApp, first.handle))
+      .toEqual({ ok: false, code: 'terminal-unauthorized' });
+    expect(link.bindingForSid('s-1')).toBeNull();
+  });
+});
