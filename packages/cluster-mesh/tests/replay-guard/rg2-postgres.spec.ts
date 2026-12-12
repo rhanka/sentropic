@@ -444,6 +444,44 @@ describe('RG2 replay-guard on PostgreSQL', () => {
     }
   });
 
+  it.each([
+    'withTransaction', 'assertReady', 'applySchema',
+  ] as const)('refuses %s when BEGIN lacks a command tag', async (operation) => {
+    const env = await makeReplayEnv();
+    const statements: string[] = [];
+    const releases: unknown[] = [];
+    const pool: ReplayPgPool = {
+      query: (text, values) => env.pool.query(text, values),
+      end: () => env.pool.end(),
+      connect: async () => {
+        const client = await env.pool.connect();
+        return {
+          release: (error) => { releases.push(error); client.release(error); },
+          query: async (statement, values) => {
+            const text = typeof statement === 'string' ? statement : statement.text;
+            statements.push(text);
+            const result = await client.query(statement, values);
+            return text === 'BEGIN' ? { ...result, command: undefined } : result;
+          },
+        };
+      },
+    };
+    try {
+      const guard = createPostgresReplayGuard({ pool, schema: env.schema });
+      let callbackRan = false;
+      const result = operation === 'withTransaction'
+        ? guard.withTransaction(async () => { callbackRan = true; })
+        : guard[operation]();
+      await expect(result).rejects.toThrow(/begin not confirmed/);
+      expect(callbackRan).toBe(false);
+      expect(statements).toEqual(['BEGIN']);
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toBeInstanceOf(Error);
+    } finally {
+      await env.teardown();
+    }
+  });
+
   it('treats a missing COMMIT command tag as a failure and discards the connection', async () => {
     const env = await makeReplayEnv();
     const realPool = newPgPool();
