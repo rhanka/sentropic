@@ -15,8 +15,10 @@ import { Buffer } from 'node:buffer';
 import {
   createTrunkCatalogueReducer,
   type TrunkAttachmentScope,
+  type TrunkCatalogueSlice,
   type TrunkCatalogueStaging,
   type TrunkCatalogueStagingOptions,
+  type TrunkCatalogueTruncationAudit,
 } from './catalogue.js';
 import type { TrunkVerifyAuthResult } from './handshake.js';
 import {
@@ -371,6 +373,10 @@ export interface TrunkLinkOwner {
   dispatchOutbound(capability: TrunkLinkCapability, candidate: unknown): TrunkOutboundResult;
   /** Install a catalogue reducer for this generation and capture its admission handle. */
   attachCatalogue(options: Pick<TrunkCatalogueStagingOptions, 'nodeId' | 'snapshotMaxJcsBytes' | 'onTruncatedRows'>): TrunkCatalogueStaging;
+  /** §4.3/I16: the committed catalogue slice of a node, read from the owner. */
+  catalogueSlice(nodeId: string): TrunkCatalogueSlice | null;
+  /** §7.2: a slice is only ever readable inside the authenticated attachment. */
+  catalogueSliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null;
   /**
    * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
    * exact generation and synchronization-attempt tokens may expire the
@@ -528,7 +534,19 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   let admittedBytes = 0;
   let statePageQueued = false;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-  let catalogue: ReturnType<typeof createTrunkCatalogueReducer> | null = null;
+  // §4.3/I16: the owner holds the only catalogue reducer of this connection.
+  // It exists from the first generation — a receiver attaches a surface to it
+  // instead of installing a second sequence space — and a generation
+  // transition retires it in place, so committed slices stay readable as
+  // stale history.
+  const catalogueConfiguration: {
+    readonly attachment: TrunkAttachmentScope;
+    nodeId?: string;
+    snapshotMaxJcsBytes?: number;
+    onTruncatedRows?: (event: TrunkCatalogueTruncationAudit) => void;
+  } = { attachment };
+  const catalogue = createTrunkCatalogueReducer(catalogueConfiguration);
+  let catalogueAttached = false;
 
   // §7.1: `s` increases by exactly one per direction across every channel
   // and record type of the link, so both counters live here and nowhere else.
@@ -735,7 +753,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     phase = 'TERMINATED';
     clearDeadline();
     if (!flush) clearOutbound();
-    catalogue?.discardPending();
+    catalogue.discardPending();
     syncInFlight = false;
     peerAck = null;
     appliedEmitted = null;
@@ -1189,7 +1207,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       peerAck = tupleOf(applied);
       return { ok: true, observed: true, emitted: [] };
     }
-    if (isCatalogueRecord(type) && catalogue !== null) {
+    if (isCatalogueRecord(type)) {
+      // §7.2/I18: staging only ever runs for a node this attachment authorizes.
       if (!authorized.has(fields.nodeId as string)) return refusal('catalogue-node-mismatch');
       const staged = catalogue.stageAdmitted(fields);
       if (!staged.ok) return refusal(staged.code);
@@ -1541,8 +1560,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       peerAck = null;
       appliedEmitted = null;
       clearOutbound();
-      catalogue?.discardPending();
-      catalogue = null;
+      // §4.3/I17: the replacement generation restarts the catalogue sequence
+      // space and discards an interrupted snapshot; retained slices become
+      // stale history. The receiver surface of the previous generation is
+      // gone (its transport is stale), so a new one may attach.
+      catalogue.retire();
+      catalogueAttached = false;
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
@@ -1719,12 +1742,18 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     dispatchInbound,
     dispatchOutbound,
     attachCatalogue(configuration) {
-      if (inCommand || catalogue !== null || role !== 'app' || terminated !== null) {
+      if (inCommand || catalogueAttached || role !== 'app' || terminated !== null) {
         throw new RangeError('catalogue requires one current app link receiver');
       }
+      // §4.3/I16: the receiver configures the owner-held reducer — it never
+      // installs a second catalogue sequence space and never owns the slices.
+      catalogueConfiguration.nodeId = configuration.nodeId;
+      catalogueConfiguration.snapshotMaxJcsBytes = configuration.snapshotMaxJcsBytes;
+      catalogueConfiguration.onTruncatedRows = configuration.onTruncatedRows;
+      catalogueAttached = true;
+      // The surface stages through the current transport: after a generation
+      // transition its submissions are stale and mutate nothing (F11).
       const transport = transportToken;
-      const receiver = createTrunkCatalogueReducer({ ...configuration, attachment });
-      catalogue = receiver;
       return {
         stage(record) {
           if (!isCatalogueRecord(record.t)) {
@@ -1739,13 +1768,18 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
             preAdmission: result.preAdmission,
           };
         },
-        slice: receiver.slice,
-        sliceFor: receiver.sliceFor,
+        slice: (nodeId: string) => catalogue.slice(nodeId),
+        sliceFor: (scope: TrunkAttachmentScope, nodeId: string) => catalogue.sliceFor(scope, nodeId),
+        retire() {
+          throw new TypeError('catalogue retirement belongs to the trunk link (§4.3)');
+        },
         reset() {
           throw new TypeError('catalogue reset belongs to the trunk link (§7.5)');
         },
       };
     },
+    catalogueSlice: (nodeId) => catalogue.slice(nodeId),
+    catalogueSliceFor: (scope, nodeId) => catalogue.sliceFor(scope, nodeId),
     admittedOutbound: () => Object.freeze([...admitted]),
     settleOutbound(transport, record, delivered) {
       if (inCommand || !isCurrentTransport(transport) || admitted[0] !== record) return false;

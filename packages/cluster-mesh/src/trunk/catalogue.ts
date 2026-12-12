@@ -7,6 +7,11 @@
 // part and the end record; receiver staging refuses bad order, counts,
 // interleaving, trunk node mismatch and budget breaches while retaining the
 // last fully applied slice.
+//
+// DESIGN-state-model.md §4.3 (I16/I17): the catalogue generation is the
+// link generation. Retiring a generation restarts catSeq at 1 and discards an
+// interrupted snapshot, while every committed slice is kept as stale history
+// that can never source a delta — only a snapshot commits a fresh baseline.
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
 import { validateTrunkRecord } from './records.js';
@@ -31,6 +36,12 @@ export interface TrunkCatalogueSlice {
   snapId: string;
   rows: TrunkCatalogueSourceRow[];
   truncatedRows: number;
+  /**
+   * §4.3: true while this slice is the committed baseline of the current
+   * catalogue generation. A slice retained across a generation transition is
+   * history — it stays readable but can never source a steady-state delta.
+   */
+  fresh: boolean;
 }
 
 export interface TrunkCatalogueProjection {
@@ -287,6 +298,8 @@ export interface TrunkCatalogueStaging {
   stage(record: Record<string, unknown>): TrunkCatalogueStagingResult;
   slice(nodeId: string): TrunkCatalogueSlice | null;
   sliceFor(scope: TrunkAttachmentScope, nodeId: string): TrunkCatalogueSlice | null;
+  /** §4.3/I17: start a new catalogue generation — catSeq at 1, nothing staged. */
+  retire(): void;
   reset(): void;
 }
 
@@ -323,18 +336,20 @@ export function createTrunkCatalogueStaging(options: TrunkCatalogueStagingOption
     }
   }
   if (link !== undefined) return link.attachCatalogue(options);
-  const { stage, slice, sliceFor, reset } = createTrunkCatalogueReducer(options);
-  return { stage, slice, sliceFor, reset };
+  const { stage, slice, sliceFor, retire, reset } = createTrunkCatalogueReducer(options);
+  return { stage, slice, sliceFor, retire, reset };
 }
 
 /** Connection-local catalogue state. The owner holds the only live trunk reducer. */
 export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingOptions, 'link'>) {
-  const maxBytes = options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
   const scope = options.attachment;
-  const expectedNode = options.nodeId;
-  const audit = options.onTruncatedRows;
   const sequencer: TrunkSequencePort = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
+  // §4.3: the owner holds one reducer for the connection and configures the
+  // receiver on it after installation, so the node filter, the byte ceiling
+  // and the audit sink are read from the live options at each call.
+  const maxBytes = (): number => options.snapshotMaxJcsBytes ?? TRUNK_SNAPSHOT_MAX_JCS_BYTES;
+  const auditOf = (): TrunkCatalogueStagingOptions['onTruncatedRows'] => options.onTruncatedRows;
   let lastCatSeq: number | null = null;
   const open = new Map<string, OpenSnapshot>();
   const slices = new Map<string, TrunkCatalogueSlice>();
@@ -381,7 +396,7 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
     ) {
       return refuse('catalogue-unknown-record', nodeKey);
     }
-    if (expectedNode !== undefined && record.nodeId !== expectedNode) {
+    if (options.nodeId !== undefined && record.nodeId !== options.nodeId) {
       // §7.3 rule 4: wrong link nodeId discards staging and closes the connection.
       return refuse('catalogue-node-mismatch');
     }
@@ -398,7 +413,7 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
       if (!catSeqContinues(record.catSeq as number)) return refuse('catalogue-cat-seq', nodeId);
       if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
       const bytes = jcsBytes(record);
-      if ((current?.bytes ?? 0) + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
+      if ((current?.bytes ?? 0) + bytes > maxBytes()) return refuse('catalogue-too-large', nodeId);
       const rows = record.rows as TrunkCatalogueSourceRow[];
       const staging = current ?? { snapId, parts: [], rows: 0, bytes: 0 };
       staging.parts.push(rows);
@@ -430,12 +445,14 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
         return refuse('catalogue-truncated-inconsistent', nodeId);
       }
       const bytes = jcsBytes(record);
-      if (current.bytes + bytes > maxBytes) return refuse('catalogue-too-large', nodeId);
+      if (current.bytes + bytes > maxBytes()) return refuse('catalogue-too-large', nodeId);
       const previousTruncated = slices.get(nodeId)?.truncatedRows ?? 0;
       slices.set(nodeId, {
         snapId: current.snapId,
         rows: flat,
         truncatedRows: record.truncatedRows as number,
+        // One end commits the replacement in a single step (§4.3).
+        fresh: true,
       });
       open.delete(nodeId);
       advance(record);
@@ -443,7 +460,7 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
         // N1/I8: the slice is committed; an audit sink failure must not
         // escape into the dispatcher and void its defined admission result.
         try {
-          audit?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
+          auditOf()?.({ nodeId: record.nodeId as string, previous: previousTruncated, truncatedRows: record.truncatedRows as number });
         } catch {
           // Audit notification is best-effort beside committed state.
         }
@@ -456,6 +473,9 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
     if (!sObserved) return refuse('catalogue-s-sequence', nodeId);
     const slice = slices.get(nodeId);
     if (!slice) return refuse('catalogue-unknown-slice');
+    // §4.3/I17: a slice retained from a previous generation is history — a
+    // delta may only refine the baseline a snapshot committed in this one.
+    if (!slice.fresh) return refuse('catalogue-stale-slice', nodeId);
     const bySidMap = new Map(slice.rows.map((row) => [row.sid, row]));
     for (const upsert of record.upserts as TrunkCatalogueSourceRow[]) bySidMap.set(upsert.sid, upsert);
     for (const sid of record.removes as string[]) bySidMap.delete(sid);
@@ -465,7 +485,13 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
   };
 
   const stageStandalone = (record: Record<string, unknown>): TrunkCatalogueStagingResult => {
-    if (!(standaloneGate as TrunkActivationPredicate).assertOpen().ok) return close('sync-state-invalid', true);
+    if (standaloneGate === undefined) {
+      // §7.5: only the link owner observes the direction's `s` and holds the
+      // gate for a reducer it created; a standalone reducer without them has
+      // no one to judge the record and must say so instead of crashing.
+      throw new TypeError('trunk catalogue staging outside its link requires the sSequencer and gate of a standalone receiver (§7.5)');
+    }
+    if (!standaloneGate.assertOpen().ok) return close('sync-state-invalid', true);
     return stageDomain(record, record !== null && typeof record === 'object' && observeS(record));
   };
   const fetchSlice = (nodeId: string): TrunkCatalogueSlice | null => {
@@ -483,6 +509,16 @@ export function createTrunkCatalogueReducer(options: Omit<TrunkCatalogueStagingO
         return null;
       }
       return fetchSlice(nodeId);
+    },
+    retire(): void {
+      // §4.3/I17: a replacement generation owns a fresh catalogue sequence
+      // space, so catSeq restarts at 1 and an interrupted snapshot is gone
+      // rather than resumed. Committed slices are retained as history
+      // (§7.2 "preserving the last fully applied slice") but lose freshness,
+      // so no delta can refine them in the new generation.
+      open.clear();
+      lastCatSeq = null;
+      for (const [nodeId, value] of slices) slices.set(nodeId, { ...value, fresh: false });
     },
     reset(): void {
       open.clear();
