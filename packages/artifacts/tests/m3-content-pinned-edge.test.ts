@@ -193,6 +193,26 @@ describe('the recorded cutover limits compatibility', () => {
     expect(pinned.status).toBe(404);
     expect(reads).toEqual([]);
   });
+
+  it('refuses a release whose publication instant is not canonical UTC', async () => {
+    // N11 — the boundary is only as strict as the release instant it compares
+    // against. Publication always emits `toISOString()`, so a merely parseable
+    // form can only come from external or migrated state and must not license
+    // the compatibility path: `Date.parse` alone would accept every one of
+    // these as historical.
+    for (const publishedAt of ['2026-01-01T00:00:00Z', '2026-01-01T00:00:00.000+00:00',
+      '2026-01-01', '2026-01-01T00:00:00.000z', ' 2026-01-01T00:00:00.000Z']) {
+      const { blobs } = streamingBlobs(TEXT);
+      const response = await handlerFor({ entry: { versionId: undefined }, references: historical,
+        allowLegacyReads: true, publishedAt, blobs })();
+      expect(response.status, `publishedAt ${JSON.stringify(publishedAt)}`).toBe(404);
+      expect(response.stream).toBeUndefined();
+    }
+    // The canonical form publication emits keeps licensing the same release.
+    const canonical = await handlerFor({ entry: { versionId: undefined }, references: historical,
+      allowLegacyReads: true, publishedAt: HISTORICAL, blobs: streamingBlobs(TEXT).blobs })();
+    expect(canonical.status).toBe(200);
+  });
 });
 /** A compatibility store that only streams: it records ranges and releases. */
 function streamingBlobs(text: string, options: { byteLength?: number } = {}) {
