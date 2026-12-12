@@ -1,4 +1,5 @@
 // Lot 1 RED 1.1, 1.2, 1.4 and the ledger half of 1.5 (DESIGN-r4-clean §13).
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -1093,6 +1094,16 @@ describe('concurrent registration (N1)', () => {
     await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
       .rejects.toThrow(/busy.*cannot be read/iu);
     expect(statSync(lockPath).isDirectory()).toBe(true);
+  });
+
+  it('returns busy promptly for a FIFO lock entry instead of blocking on it (N12-3)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const lockPath = join(stateDir, 'ledger.sqlite3.lock');
+    execFileSync('mkfifo', [lockPath]);
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir }))
+      .rejects.toThrow(/busy.*cannot be read/iu);
+    expect(statSync(lockPath).isFIFO()).toBe(true);
   });
 
   it('never reclaims a lock left by a dead pid and recovers offline only (item 2)', async () => {
