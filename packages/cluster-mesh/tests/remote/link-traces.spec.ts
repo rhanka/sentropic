@@ -922,8 +922,10 @@ describe('RM-C Lot F app-hop trace and teardown (§2.2, §4.1, §7.2)', () => {
     link.terminate('bye', { lifecycleToken: link.lifecycleToken() });
     expect(current.slice(NODE)).toBeNull();
     expect(current.sliceFor(TRUNK_TEST_ATTACHMENT, NODE)).toBeNull();
-    // Historical reads stay on the owner API (§4.3).
-    expect(link.catalogueSlice(NODE)).toMatchObject({ snapId: 'snap-2', fresh: false });
+    // Historical reads stay on the owner API (§4.3) and termination preserves
+    // the last fully applied slice verbatim (§7.2): only a replacement
+    // generation revokes freshness, because only it can refine the slice.
+    expect(link.catalogueSlice(NODE)).toMatchObject({ snapId: 'snap-2', fresh: true });
   });
 
   it('tears the app-side resume mapping down with its binding, its close and its generation', () => {
