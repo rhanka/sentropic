@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { createShell } from '../shell/svelte/host.ts';
 import { createRawRouter, createSiteRouter } from '../server/router.ts';
-import type { SiteActor } from '../server/ports.ts';
+import type { PageMetadata, ReleaseFileStream, SiteActor } from '../server/ports.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
 const PAGE = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
@@ -234,9 +234,21 @@ test('control: legacy-only site dispatch reaches the legacy page store', async (
 
 test('control: legacy-only raw dispatch redeems and serves through legacy ports', async () => {
   const legacySeen: string[] = [];
+  const page = { id: PAGE, releaseId: RELEASE, title: 'Page', ownerIss: actor.iss, ownerSub: actor.sub,
+    ownerEmail: actor.email, ownerName: actor.name, createdAt: '2026-01-01T00:00:00.000Z',
+    files: [{ path: 'index.html', mime: 'text/html', size: 5, versionId: 'v1' }] };
   const route = createRawRouter(site, {
     commentsEnabled: false, log: () => undefined,
-    reader: { getFile: async () => { legacySeen.push('reader.getFile'); return { contentType: 'text/html', bytes: Buffer.from('hello') }; } },
+    // M3: the legacy raw path serves pinned versions only; `getFile` stays a
+    // tripwire so a whole-object read cannot come back through this route.
+    reader: { getFile: async () => { throw new Error('whole-object read reached in the legacy control'); },
+      openFile: async (_id: string, _release: string, path: string, input: { versionId: string }):
+      Promise<ReleaseFileStream | null> => {
+        legacySeen.push(`reader.openFile:${path}:${input.versionId}`);
+        return { contentType: 'text/html', size: 5, versionId: input.versionId,
+          stream: (async function* () { yield Buffer.from('hello'); })() };
+      } },
+    page: async () => page as unknown as PageMetadata,
     verifier: {
       redeem: () => { legacySeen.push('verifier.redeem'); return { value: 'legacy-grant', releaseId: RELEASE, accessGrantId: null }; },
       verifyGrant: () => { legacySeen.push('verifier.verifyGrant'); return { releaseId: RELEASE, accessGrantId: null }; },
@@ -262,5 +274,5 @@ test('control: legacy-only raw dispatch redeems and serves through legacy ports'
   rawReq.headersDistinct = { 'sec-fetch-dest': ['iframe'] };
   const served = await route({ req: rawReq, target: '/index.html', path: '/index.html', origin: RAW_ORIGIN }, PAGE);
   assert.deepEqual([served.status, await served.text()], [200, 'hello']);
-  assert.ok(legacySeen.includes('verifier.redeem') && legacySeen.includes('reader.getFile'), legacySeen.join(','));
+  assert.ok(legacySeen.includes('verifier.redeem') && legacySeen.includes('reader.openFile:index.html:v1'), legacySeen.join(','));
 });
