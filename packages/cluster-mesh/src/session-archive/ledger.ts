@@ -4,7 +4,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { assertBatchInvariants, assertIssuedBatch, assertWriteInvariants, archiveRowSnapshot, type ArchiveBatch } from './archive-writes.js';
+import { assertBatchInvariants, assertIssuedBatch, assertWriteInvariants, archiveRowSnapshot, preparationOf, type ArchiveBatch } from './archive-writes.js';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from './ledger-crypto.js';
 import type { ArchiveRow } from './ledger-types.js';
@@ -125,6 +125,10 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
       if (batch.stateDir !== stateDir) {
         throw new SessionArchiveLedgerError(`this preparation was issued for ${batch.stateDir}, not ${stateDir}`);
       }
+      const issued = preparationOf(batch);
+      if (issued === undefined) {
+        throw new SessionArchiveLedgerError('an archive write batch must be issued by preparation, never constructed by hand');
+      }
       assertBatchInvariants(batch);
       // Complete phase-A manifest validation is repeated at persistence, so the
       // ledger never relies on issuance having been the author of its input
@@ -156,7 +160,7 @@ const openLedger = (stateDir: string, create: boolean, options: SessionArchiveLe
           }
           // Identity, evidence, lifecycle and receipt invariants are enforced
           // here, inside the transaction, never by the caller (R3-2).
-          assertWriteInvariants(write, current, batch.manifest);
+          assertWriteInvariants(write, current, batch.manifest, issued);
           // A namespace is an S3 location: reusing its id at another
           // bucket/prefix would silently write archives to a new place
           // (MAJOR 8).

@@ -6,10 +6,15 @@
 // transaction, so correctness never depends on a caller-supplied callback.
 // Issuance stays internal: the public subpath (`index.ts`) does not export it.
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { SessionArchiveConflictError, SessionArchiveLedgerError } from './errors.js';
 import { canonicalStringify } from './json.js';
 import { legacyArchiveId, type ArchiveRow, type ArchiveUpsert } from './ledger-types.js';
-import { assertObservationProvenance, isObservationProvenance, type LocalObservationResult, type ObservationProvenance } from './local-hash.js';
+import {
+  assertObservationProvenance, isObservationProvenance, OBSERVATION_PROVENANCE,
+  observationConfinement, observationPreparation,
+  type LocalObservationResult, type ObservationConfinement, type ObservationProvenance,
+} from './local-hash.js';
 import { assertValidLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
 import { deriveCompleteness, discrepanciesOf, evidenceLevelsOf, missingFieldsOf } from './register-report.js';
 
@@ -35,7 +40,40 @@ export interface ArchiveBatchInput {
   readonly stateDir: string;
   readonly manifest: LegacyAdoptionManifest;
   readonly writes: readonly ArchiveWrite[];
+  /** The genuine preparation these writes were observed under (R3-2, N6). */
+  readonly preparation: ArchivePreparation;
 }
+
+/**
+ * One validated preparation, identified by an object only preparation can
+ * create: tokens minted outside it, under another preparation, or under a
+ * different confinement policy are not this preparation's observations.
+ */
+export type ArchivePreparation = object;
+
+export interface ArchivePreparationContext {
+  readonly confinement: ObservationConfinement;
+}
+
+/** What issuance bound a batch to; persistence re-checks every write against it. */
+export interface IssuedPreparation {
+  readonly preparation: ArchivePreparation;
+  readonly confinement: ObservationConfinement;
+}
+
+const PREPARATIONS = new WeakMap<object, ArchivePreparationContext>();
+const BATCH_PREPARATION = new WeakMap<object, IssuedPreparation>();
+
+/** Begin one preparation. Only validated preparation calls this. */
+export const beginArchivePreparation = (context: ArchivePreparationContext): ArchivePreparation => {
+  const preparation: ArchivePreparation = {};
+  PREPARATIONS.set(preparation, context);
+  return preparation;
+};
+
+/** The preparation and confinement an issued batch is bound to, when genuine. */
+export const preparationOf = (batch: ArchiveBatch): IssuedPreparation | undefined =>
+  BATCH_PREPARATION.get(batch);
 
 const ISSUED = new WeakSet<object>();
 
@@ -127,12 +165,54 @@ const preparedEntry = (manifest: LegacyAdoptionManifest, objectKey: string): Leg
 };
 
 /**
+ * Bind one write's observation to this preparation: the token must be the
+ * exact observation the write records, minted by the hashing this
+ * preparation ran, under the confinement this preparation validated, for the
+ * retained archive the effective entry declares. An entry declaring no local
+ * archive accepts only the absent token; a required local observation is
+ * never satisfied by absent evidence, by a token replayed from another
+ * preparation, or by one hashed under another root or forbidden set (R3-2,
+ * N6, MAJOR 10). The proven missing flag is returned for its caller to use,
+ * never recomputed from the declared observation.
+ */
+const assertProvenanceBinding = (write: ArchiveWrite, issued: IssuedPreparation): LocalObservationResult => {
+  const item = write.upsert;
+  const token = write.observation;
+  const proven = assertObservationProvenance(token, item.metadata.localObserved);
+  if (item.metadata.entry.local.path === null) {
+    if (token[OBSERVATION_PROVENANCE] !== 'absent') {
+      throw new SessionArchiveLedgerError(`${item.objectKey} records a hashed observation its entry does not declare`);
+    }
+    return proven;
+  }
+  if (observationPreparation(token) !== issued.preparation) {
+    throw new SessionArchiveLedgerError(`${item.objectKey} has no hashed observation from this preparation`);
+  }
+  if (token.path !== item.metadata.entry.local.path) {
+    throw new SessionArchiveLedgerError(`${item.objectKey} observation is not for the retained archive its entry declares`);
+  }
+  const confinement = observationConfinement(token);
+  const expected = issued.confinement;
+  if (confinement === null || confinement.root !== expected.root
+    || confinement.forbid.length !== expected.forbid.length
+    || confinement.forbid.some((dir, index) => dir !== expected.forbid[index])) {
+    throw new SessionArchiveLedgerError(`${item.objectKey} observation was hashed under a different confinement policy`);
+  }
+  return proven;
+};
+
+/**
  * Issue a batch. Issuance is exclusive to validated preparation: the manifest
  * is validated as a whole, every write must be one identity that manifest
- * prepares, and every observation must carry the hashing provenance. The data
- * is copied and frozen at every level (R3-2, N6).
+ * prepares, and every observation must carry this preparation's hashing
+ * provenance. The data is copied and frozen at every level (R3-2, N6).
  */
 export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
+  const context = PREPARATIONS.get(input.preparation);
+  if (context === undefined) {
+    throw new SessionArchiveLedgerError('archive writes can only be issued by a genuine preparation');
+  }
+  const issued: IssuedPreparation = { preparation: input.preparation, confinement: context.confinement };
   const manifest = assertValidLegacyAdoptionManifest(input.manifest);
   const writes = input.writes.map((write) => copyOf(write));
   for (const write of writes) {
@@ -145,11 +225,12 @@ export const issueArchiveBatch = (input: ArchiveBatchInput): ArchiveBatch => {
       || write.upsert.versionId !== entry.remoteReceipt.versionId || write.upsert.kid !== entry.crypto.kid) {
       throw new SessionArchiveLedgerError(`${write.upsert.objectKey} is not the identity preparation validated`);
     }
-    assertObservationProvenance(write.observation, write.upsert.metadata.localObserved);
+    assertProvenanceBinding(write, issued);
   }
   const batch: ArchiveBatch = { stateDir: input.stateDir, manifest: copyOf(manifest), writes };
   freezeAll(batch);
   ISSUED.add(batch);
+  BATCH_PREPARATION.set(batch, issued);
   return batch;
 };
 
@@ -214,7 +295,7 @@ const assertReceiptPreserved = (item: ArchiveUpsert, stored: ArchiveUpsert['meta
  * the ledger inside `BEGIN IMMEDIATE`; it must not depend on anything the
  * caller can choose (R3-2).
  */
-export const assertWriteInvariants = (write: ArchiveWrite, current: readonly ArchiveRow[], manifest: LegacyAdoptionManifest): void => {
+export const assertWriteInvariants = (write: ArchiveWrite, current: readonly ArchiveRow[], manifest: LegacyAdoptionManifest, issued: IssuedPreparation): void => {
   const item = write.upsert;
   const entry = item.metadata.entry;
   const objectKey = item.objectKey;
@@ -226,12 +307,24 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
     || entry.crypto.kid !== item.kid || entry.remoteReceipt.ciphertextSizeBytes !== item.ciphertextSizeBytes) {
     throw new SessionArchiveConflictError(`${objectKey} identity columns and metadata disagree`);
   }
-  // The declared observation must be the one the hashing produced: the ledger
-  // recomputes every derived field instead of trusting the write.
-  const local: LocalObservationResult = {
-    observation: item.metadata.localObserved,
-    missing: entry.local.path !== null && item.metadata.localObserved === null,
-  };
+  // The declared observation must be the one this preparation's hashing
+  // produced, under this preparation's confinement, for this entry's retained
+  // archive: the proven result (missing flag included) drives every derived
+  // field below, never a recomputation from the declared observation.
+  const proven = assertProvenanceBinding(write, issued);
+  const local: LocalObservationResult = { observation: proven.observation, missing: proven.missing };
+  // A hashed token is stale when the retained file no longer matches it
+  // exactly: replaying genuine evidence after the file changed is refused
+  // here, inside the write transaction (R3-2, N6).
+  if (proven.observation !== null) {
+    const recorded = proven.observation;
+    const now = lstatSync(recorded.path, { bigint: true, throwIfNoEntry: false });
+    if (now === undefined || String(now.dev) !== recorded.dev || String(now.ino) !== recorded.ino
+      || now.size !== BigInt(recorded.sizeBytes) || String(now.mtimeNs) !== recorded.mtimeNs
+      || String(now.ctimeNs) !== recorded.ctimeNs || Number(now.mode & 0o7777n) !== recorded.mode) {
+      throw new SessionArchiveConflictError(`${objectKey} retained archive changed after preparation`);
+    }
+  }
   const declared = evidenceLevelsOf(item.metadata.localObserved);
   const levels = entry.provenance.evidenceLevels;
   if (levels.some((level) => !declared.includes(level))) {
@@ -298,10 +391,7 @@ export const assertWriteInvariants = (write: ArchiveWrite, current: readonly Arc
   // provisional it retires both keep every field already registered (R4-2).
   if (target !== undefined) assertReceiptPreserved(item, target.metadata.entry);
   if (previous !== undefined && previous !== target) assertReceiptPreserved(item, previous.metadata.entry);
-  // Nothing above proves where the observation came from: only the minted
-  // provenance does, so it is checked last and refuses a hand-built observation
-  // whatever its derived fields claim (R3-2, N6).
-  assertObservationProvenance(write.observation, item.metadata.localObserved);
+  // Provenance was bound above, before any derived field was trusted.
   // Complete phase-A validation, at persistence: the stored entry must still be
   // an entry phase A accepts, and the very entry preparation derives from the
   // manifest and the rows this transaction can see (R3-2, N6).
