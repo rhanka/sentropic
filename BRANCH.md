@@ -124,7 +124,7 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] R1 MAJOR short `writeSync` results: RED.
   - [x] R1 MAJOR short `writeSync` results: GREEN.
   - [x] R2 MAJOR single-writer ownership in and across processes: RED.
-  - [ ] R2 MAJOR single-writer ownership in and across processes: GREEN.
+  - [x] R2 MAJOR single-writer ownership in and across processes: GREEN.
   - [x] R3 MAJOR enrollment no-overwrite is atomic: RED.
   - [x] R3 MAJOR enrollment no-overwrite is atomic: GREEN.
   - [ ] R4 MAJOR closed-format wallet refusal is discriminating: RED.

@@ -4,8 +4,8 @@
 // encrypted state ceiling is measured on these exact bytes, so the key order is
 // fixed here. No secret value enters this module.
 import { randomBytes } from 'node:crypto';
-import { closeSync, fsyncSync, linkSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { closeSync, fsyncSync, linkSync, openSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isVaultPlainRecord, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES } from './core.js';
 
 export const VAULT_CONTAINER_FORMAT = 'cm-vault-container/v1';
@@ -178,6 +178,23 @@ export const vaultContainerMetadata = (document: VaultContainerDocument, bytes: 
 /** One filesystem refusal, by its POSIX error code. */
 export const isVaultFileError = (error: unknown, code: string): boolean =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
+
+/** Directory of a container, canonically: the exclusive claim of a container
+ * is per real directory, so another spelling of the same path cannot take
+ * ownership of a file that is already owned. */
+const canonicalContainerDirectory = (filePath: string): string => {
+  const directory = dirname(resolve(filePath));
+  try {
+    return realpathSync(directory);
+  } catch {
+    return directory;
+  }
+};
+
+/** Exclusive ownership marker of one container: a sidecar file in the
+ * container's own directory, so the claim and the data share a filesystem. */
+export const vaultContainerLockPath = (filePath: string): string =>
+  join(canonicalContainerDirectory(filePath), `.${basename(filePath)}.lock`);
 
 /** Fault-injection seam of the atomic write. Production callers pass nothing
  * and get the real primitives; a fault-injection test uses it to prove that a
