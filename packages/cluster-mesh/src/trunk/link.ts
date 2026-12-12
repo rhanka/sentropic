@@ -304,6 +304,12 @@ export interface TrunkLinkOwner {
   /** §3.3: the one outbound entry; a refused candidate consumes no `s`. */
   dispatchOutbound(capability: TrunkLinkCapability, candidate: unknown): TrunkOutboundResult;
   /**
+   * The dispatcher's inbound observation step (envelope admission plus
+   * exactly-once observation, no lifecycle effects), exposed for the
+   * interim catalogue adapter until Lot E wires it behind dispatchInbound.
+   */
+  observeInboundRecord(record: unknown): boolean;
+  /**
    * §2.2/I4: fenced deadline expiration for timer callbacks. Only the
    * exact generation and synchronization-attempt tokens may expire the
    * link; a stale timer is a no-op. Returns true when it terminated.
@@ -388,6 +394,12 @@ const matchesTuple = (fields: Record<string, unknown>, tuple: TrunkSyncTuple): b
   fields.syncGeneration === tuple.syncGeneration
   && fields.stateRevision === tuple.stateRevision
   && fields.imageSha256 === tuple.imageSha256;
+
+/** A validated candidate without its prospective `s`, for dispatcher admission. */
+const stripSequence = (record: Record<string, unknown>): Record<string, unknown> => {
+  const { s: _ignored, ...rest } = record;
+  return rest;
+};
 
 /** §3.3: an admitted record is detached from the candidate and deep-frozen. */
 const freezeAdmittedRecord = (record: Record<string, unknown>): Record<string, unknown> => {
@@ -638,9 +650,15 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     capability: TrunkLinkCapability,
     handle: TrunkTerminalHandle,
     input: { readonly sid?: string; readonly nodeId?: string; readonly ch?: number },
+    requiredDirection: TrunkLinkDirection,
   ): { ok: true; channel: TrunkTerminalChannel } | { ok: false; code: string } => {
     if (!capabilityCurrent(capability) || terminated !== null || !assertOpen().ok) {
       return { ok: false, code: 'sync-state-invalid' };
+    }
+    // F8: the capability must be bound to the record's own direction, not
+    // merely to the local outbound direction of this hop.
+    if (capabilityTokens.get(capability)?.direction !== requiredDirection) {
+      return { ok: false, code: 'terminal-unauthorized' };
     }
     if (!issuedHandles.has(handle) || handle.generation !== generation) {
       return { ok: false, code: 'terminal-unauthorized' };
@@ -958,9 +976,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     };
     const schema = validateTrunkRecord(prospective);
     if (!schema.ok) return { ok: false, code: schema.code };
-    if (!isTrunkLifecycleRecord(type)) {
-      return { ok: false, code: 'record-not-admitted' };
-    }
+    // Operational families (catalogue, terminal, credit, …) are admitted
+    // outbound through the same validation, direction and deadline checks
+    // as lifecycle records (F8/F11); the matrix above already refused any
+    // record travelling the wrong way on this hop.
     if (type === 'ready') {
       // F4: readiness only after the completed handshake, for this generation.
       if (!helloSeen || prospective.linkGeneration !== generation) {
@@ -1021,6 +1040,17 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const record = freezeAdmittedRecord(prospective);
     admitted.push(record);
     return { ok: true, record, s };
+  };
+
+  const observeInboundRecord: TrunkLinkOwner['observeInboundRecord'] = (record) => {
+    if (inCommand) return false;
+    enterCommand();
+    try {
+      if (!validateTrunkEnvelope(record).ok) return false;
+      return sequences[directions.inbound].observe((record as Record<string, unknown>).s as number);
+    } finally {
+      exitCommand();
+    }
   };
 
   const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (capability, candidate) => {
@@ -1093,7 +1123,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (role !== 'node' || capability?.direction !== directions.outbound) {
         return { ok: false, code: 'terminal-unauthorized' };
       }
-      const bound = requireBinding(capability, handle, input);
+      const bound = requireBinding(capability, handle, input, 'node-to-app');
       if (!bound.ok) return bound;
       // §3.3/§4.1: the prospective record is validated first, so a refused
       // confirmation consumes neither `s` nor the binding's state.
@@ -1137,7 +1167,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (role !== 'app' || capability?.direction !== directions.outbound) {
         return { ok: false, code: 'terminal-unauthorized' };
       }
-      const bound = requireBinding(capability, handle, input);
+      const bound = requireBinding(capability, handle, input, 'app-to-node');
       if (!bound.ok) return bound;
       const built = buildTrunkTermOpen(
         {
@@ -1233,6 +1263,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     assertActive,
     dispatchInbound,
     dispatchOutbound,
+    observeInboundRecord,
     admittedOutbound: () => Object.freeze([...admitted]),
     expireIfDue(expected) {
       if (inCommand) return false;
