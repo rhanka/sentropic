@@ -691,6 +691,12 @@ export interface TrunkTerminalTable {
     readonly incarnation: number;
   }): TrunkTerminalConfirmation;
   updateRecovery(ch: number, afterSeq: number | null, receivedSegBytes: number): TrunkTerminalChannel;
+  /**
+   * §4.2: close one binding. The channel becomes UNALLOCATED again, so a
+   * retained handle reports CLOSED and every lookup returns null; the ledger
+   * of the channel is the owner's and dies with the binding.
+   */
+  close(ch: number): boolean;
   binding(ch: number): TrunkTerminalChannel | null;
   bindingForSid(sid: string): TrunkTerminalChannel | null;
   bindings(): readonly TrunkTerminalChannel[];
@@ -761,11 +767,13 @@ export function createTrunkTerminalTable(generation: number): TrunkTerminalTable
       channels.set(ch, binding);
       return copy(binding);
     },
+    close(ch) {
+      return channels.delete(ch);
+    },
     binding(ch) {
       const existing = channels.get(ch);
       return existing === undefined ? null : copy(existing);
-    },
-    bindingForSid(sid) {
+    },    bindingForSid(sid) {
       for (const binding of channels.values()) {
         if (binding.sid === sid) return copy(binding);
       }

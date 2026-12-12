@@ -188,5 +188,29 @@ export function createRemoteChannelCreditWindow(options: {
     retainedBoundaryCount(): number {
       return recordEnds.length;
     },
+    // Read-only ledger state for the owner that holds this window: the §7.4
+    // accounting units (record ordinal and bytes) and the absolute grant
+    // limits a refusal must never move.
+    cumulativeRecords(): number {
+      return nextSeq - 1;
+    },
+    cumulativeBytes(): number {
+      return sentBytes;
+    },
+    creditState(): {
+      creditRevision: number;
+      receivedThroughSeq: number;
+      receivedThroughBytes: number;
+      sendLimitSeq: number;
+      sendLimitBytes: number;
+    } {
+      return {
+        creditRevision,
+        receivedThroughSeq,
+        receivedThroughBytes,
+        sendLimitSeq,
+        sendLimitBytes,
+      };
+    },
   };
 }
