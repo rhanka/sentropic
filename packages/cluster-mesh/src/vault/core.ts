@@ -267,9 +267,11 @@ export type VaultUnpaddedPlaintext =
   | { readonly ok: true; readonly payload: Uint8Array }
   | { readonly ok: false; readonly code: 'PADDING_INVALID'; readonly reason: string };
 
-/** Reverse `padVaultPlaintext`: the input must be exactly one bucket,
- * its internal length must fit the frame, and every padding byte must
- * be zero. Any deviation refuses instead of guessing a plaintext. */
+/** Reverse `padVaultPlaintext`: the input must be exactly one bucket, its
+ * internal length must fit the frame and classify to that same bucket, and
+ * every padding byte must be zero. Any deviation refuses instead of
+ * guessing a plaintext; a larger-than-canonical bucket is refused so bucket
+ * metadata can never be inflated over the real secret size. */
 export function unpadVaultPlaintext(padded: Uint8Array): VaultUnpaddedPlaintext {
   const refuse = (reason: string): VaultUnpaddedPlaintext => ({ ok: false, code: 'PADDING_INVALID', reason });
   if (!(padded instanceof Uint8Array) ||
@@ -282,6 +284,10 @@ export function unpadVaultPlaintext(padded: Uint8Array): VaultUnpaddedPlaintext 
   if (payloadBytes > VAULT_MAX_SECRET_VALUE_BYTES ||
     VAULT_INTERNAL_LENGTH_BYTES + payloadBytes > padded.length) {
     return refuse('internal length field does not fit the bucket');
+  }
+  const classified = classifyVaultPadding(payloadBytes);
+  if (!classified.ok || classified.bucketBytes !== padded.length) {
+    return refuse('padded input is not the canonical smallest bucket for its payload');
   }
   const padding = padded.subarray(VAULT_INTERNAL_LENGTH_BYTES + payloadBytes);
   if (padding.some((byte) => byte !== 0)) {

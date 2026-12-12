@@ -87,7 +87,7 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] R1 BLOCKER `scopeEscalation` is a closed record: RED.
   - [x] R1 BLOCKER `scopeEscalation` is a closed record: GREEN.
   - [x] R2 MAJOR `unpadVaultPlaintext` accepts only the canonical smallest bucket: RED.
-  - [ ] R2 MAJOR `unpadVaultPlaintext` accepts only the canonical smallest bucket: GREEN.
+  - [x] R2 MAJOR `unpadVaultPlaintext` accepts only the canonical smallest bucket: GREEN.
   - [ ] R3 MAJOR padding classification exposes the bucket size only: RED.
   - [ ] R3 MAJOR padding classification exposes the bucket size only: GREEN.
   - [ ] R4 MAJOR `isCoreState` enforces the V1 state ceilings and plain records: RED.
