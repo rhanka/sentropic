@@ -182,14 +182,21 @@ export interface PinCutoverMarker {
   readonly cutoverAt: string;
 }
 
-/** Fail-closed parse of a persisted marker; `undefined` means "not a marker". */
+const CANONICAL_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * Fail-closed parse of a persisted marker; `undefined` means "not a marker".
+ * Only the canonical UTC form publication emits (`toISOString()`) is
+ * accepted: a merely parseable timestamp may depend on timezone or locale
+ * rules, so it never licenses or moves the boundary.
+ */
 export function parsePinCutoverMarker(value: unknown): PinCutoverMarker | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { cutoverAt } = value as { cutoverAt?: unknown };
-  if (typeof cutoverAt !== 'string') return undefined;
+  if (typeof cutoverAt !== 'string' || !CANONICAL_UTC.test(cutoverAt)) return undefined;
   const at = Date.parse(cutoverAt);
-  if (!Number.isFinite(at)) return undefined;
-  return { cutoverAt: new Date(at).toISOString() };
+  if (!Number.isFinite(at) || new Date(at).toISOString() !== cutoverAt) return undefined;
+  return { cutoverAt };
 }
 
 /** One streaming SHA-256 pass: no concatenation, one chunk held at a time. */
