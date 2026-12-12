@@ -4,8 +4,10 @@ Sentropic Pages product: publication flow, reader shell, and artifacts v1
 serving. M1 (mechanical relocation, design r2 section 6) moved the active
 implementation from `sentropic-apps` `apps/pages` at commit `176512a`
 byte-identically. The evidence is executable: `equivalence.json` pins the
-SHA-256 of every relocated file and `tests/relocation-equivalence.test.ts`
-fails on any drift, addition or removal under the relocated roots.
+SHA-256 of every file under the relocated roots and names the files added after
+the move, and `tests/relocation-equivalence.test.ts` fails on any drift,
+addition or removal, so a functional change to a relocated file re-authors the
+manifest in the commit that makes it.
 
 ## Layout (preserved from `apps/pages`)
 
@@ -14,9 +16,10 @@ fails on any drift, addition or removal under the relocated roots.
   comments integration, and applied SQL migrations (`server/v1/migrations/`).
 - `shell/svelte/` — browser shell, host, and entry point (`serve.ts`).
 - `tests/` — `node --test` suites ported from `apps/pages/tests`.
-- `deploy/` and `Dockerfile` — byte-identical copies kept for the
-  deployment-coupled tests; canonical deployment remains in `sentropic-apps`
-  until the M7 cutover decides the final home.
+- `deploy/` and `Dockerfile` — copies of the moved originals kept for the
+  deployment-coupled tests; the `Dockerfile` diverged once to install the
+  workspace `@sentropic/artifacts` dependency. Canonical deployment remains in
+  `sentropic-apps` until the M7 cutover decides the final home.
 
 Production mode is artifacts v1 (`PAGES_ARTIFACTS=on`, `PAGES_COMMENTS=on`).
 Legacy v0 runtime branches inside preserved dual-mode files are retired by
