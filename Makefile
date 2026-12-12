@@ -2156,9 +2156,15 @@ lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV
 # dists built by the prerequisites, instead of the standalone image lock. Uses
 # the lock-root Node 24 image: npm 10 in the pages image crashes reading the
 # root graph (edgesOut), npm 11 authors and installs it.
+#
+# Review N4: the install never touches the host tree. The repository is mounted
+# read-only and `packages/pages/scripts/workspace-scratch.sh` materializes the
+# working copy inside the container, so `npm ci` writes only there and nothing
+# removes a host dependency directory — a pre-existing node_modules (or its
+# absence) cannot be affected by running this gate.
 .PHONY: test-pages-workspace
-test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages token suites against the real workspace install (hoisted jose 5 + nested pages jose 6; ENV inert, no compose stack)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e PAGES_WORKSPACE_TOPOLOGY=1 -v "$(CURDIR):/workspace" -w /workspace node:24-alpine sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; trap "rm -rf /workspace/node_modules /workspace/packages/*/node_modules /workspace/apps/*/node_modules /workspace/api/node_modules /workspace/ui/node_modules" EXIT; npm ci --prefix /workspace --no-audit --no-fund --ignore-scripts; cd /workspace/packages/pages; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test tests/mcp-token-verification.test.ts tests/oidc-token-verification.test.ts tests/jose-boundary.test.ts; fi'
+test-pages-workspace: build-oauth-verify build-mcp-auth ## Run @sentropic/pages token suites against a scratch workspace install (hoisted jose 5 + nested pages jose 6; read-only source mount, ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e PAGES_WORKSPACE_TOPOLOGY=1 -v "$(CURDIR):/src:ro" -w /tmp node:24-alpine sh -lc 'set -eu; exec sh /src/packages/pages/scripts/workspace-scratch.sh /src /tmp/ws sh -ec '\''set -eu; rm -rf packages/pages/dist; npm ci --no-audit --no-fund --ignore-scripts; cd packages/pages; scope="$(SCOPE)"; scope="$${scope#packages/pages/}"; if [ -n "$$scope" ]; then node --disable-warning=ExperimentalWarning --test "$$scope"; else node --disable-warning=ExperimentalWarning --test tests/mcp-token-verification.test.ts tests/oidc-token-verification.test.ts tests/jose-boundary.test.ts; fi'\'''
 
 # Database suites (review fix 6): disposable compose Postgres for ENV, reached
 # over the compose network. Runs as container root so the mounted docker
