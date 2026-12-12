@@ -3,7 +3,9 @@
 Sentropic Pages product: publication flow, reader shell, and artifacts v1
 serving. M1 (mechanical relocation, design r2 section 6) moved the active
 implementation from `sentropic-apps` `apps/pages` at commit `176512a`
-byte-identically; see `EQUIVALENCE.md` evidence for the relocation lot.
+byte-identically. The evidence is executable: `equivalence.json` pins the
+SHA-256 of every relocated file and `tests/relocation-equivalence.test.ts`
+fails on any drift, addition or removal under the relocated roots.
 
 ## Layout (preserved from `apps/pages`)
 

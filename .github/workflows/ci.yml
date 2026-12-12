@@ -330,6 +330,7 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      pages: ${{ steps.filter.outputs.pages }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
       harness_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.harness_publish }}
       local_scheduler_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.local_scheduler_publish }}
@@ -732,6 +733,12 @@ jobs:
               - 'package.json'
               - 'package-lock.json'
               - 'packages/local-scheduler/**'
+              - '.github/workflows/ci.yml'
+            pages:
+              - 'Makefile'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'packages/pages/**'
               - '.github/workflows/ci.yml'
             live_speech:
               - 'package.json'
@@ -1805,6 +1812,39 @@ jobs:
         uses: docker/setup-buildx-action@v4
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
+
+  # Pages gates (review fix 6): the package had no CI member, so its static,
+  # workspace-topology and database gates were ad-hoc. Every lane is a make
+  # target on this branch; the database lane addresses its own disposable
+  # namespace (ENV=test-ci-pages -> test-ci-pages-pages-db, review N3) and tears
+  # that namespace down afterwards, leaving the shared project untouched.
+  validate-pages:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: static
+          - lane: workspace
+          - lane: database
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@v4
+      - name: Typecheck, lint and unit-test Pages
+        if: matrix.lane == 'static'
+        run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
+      - name: Test the workspace jose topology of Pages
+        if: matrix.lane == 'workspace'
+        run: make test-pages-workspace ENV=test-ci-pages
+      - name: Test Pages against a disposable Postgres
+        if: matrix.lane == 'database'
+        run: make test-pages-db ENV=test-ci-pages
+      - name: Remove the Pages database stack
+        if: always() && matrix.lane == 'database'
+        run: make down-pages-db ENV=test-ci-pages
 
   # Build API Docker image (independent from API tests)
   build-api-image:
@@ -3953,6 +3993,7 @@ jobs:
       - artifacts-qualification
       - validate-harness
       - validate-local-scheduler
+      - validate-pages
       - validate-live-speech
       - build-api-image
       - api-image-guards
@@ -4059,7 +4100,7 @@ jobs:
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
       validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-skills, validate-flow,
-      validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
+      validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, validate-pages, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
       publish-api-image, publish-ui-image, deploy-preprod, publish-cluster-mesh,

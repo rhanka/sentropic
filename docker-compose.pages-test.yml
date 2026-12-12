@@ -1,0 +1,23 @@
+# Standalone stack for `make test-pages-db`: the Postgres volume is
+# disposable (recreated per run), so durability tuning is off. Without this,
+# checkpoint fsync stalls on a loaded host disk surface as client-side
+# connection timeouts (PostgresStorageError unavailable/outcome_unknown) in
+# the comments suites.
+services:
+  postgres:
+    image: postgres:17-alpine
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+volumes:
+  pg_data:
