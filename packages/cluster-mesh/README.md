@@ -399,12 +399,24 @@ registers per-domain policies and durably consumes verified proofs
 caller's transaction for protected mutations), failing closed when the
 ledger is unavailable. Callers build verified proofs from authenticated
 claims through their trusted verification adapter. The R22 enrolment
-integration calls `runReplayGuardConformance` to qualify its wiring.
-Freshness is evaluated against the database clock only (the
-`testNowMs` construction option is a test seam and must never be set in
-production); namespace policies are stored in the database and enforced
-identically by every replica; `consumeInTransaction` accepts only a
-transaction issued by the guard's own `withTransaction`.
+integration calls `runReplayGuardConformance` as a wiring smoke test.
+It supplies independent replica clients and a factory that opens a fresh
+client after the primary pool closes. Production qualification exercises
+separate deployed processes and database recovery.
+
+Freshness and purge use the database timestamp. The guard qualifies each
+observation against the durable high-water mark and an independent clock
+reference anchored at process startup. Keep replica and database clocks
+synchronized within five seconds. The guard persists the exact qualified
+timestamp while holding the singleton row lock through transaction
+completion. A missing clock row in an existing schema requires operator
+recovery under the durability gate below.
+
+Namespace policies are stored in the database and enforced identically by
+every replica. `consumeInTransaction` accepts a session issued by the
+guard's own `withTransaction`. Await all session operations before returning
+from the callback. The session accepts a single PostgreSQL statement per
+call, and the guard owns transaction control.
 
 ### Durability qualification — release gate
 
@@ -435,21 +447,20 @@ stored row refuses every protected call with
 `ReplayGuardUnavailableError`. A policy edit is therefore a deployment
 of its own, never a rolling restart:
 
-1. Take the domain out of protected paths and stop writers. Do not
-   update the row while old replicas still serve it — they fail closed
-   on every call, which turns a configuration change into an outage.
-2. Wait until every live ledger entry has passed its maximum validity
-   horizon (`signed_at + window + safety_margin`), or invalidate those
-   entries. A proof must never be judged under two different windows.
-3. Widen before you retain: raise `windowSec`/`safetyMarginSec` and let
-   replicas apply it before any purge runs with the wider setting. A
-   purge driven by the old, shorter horizon deletes evidence the new
-   horizon still needs, opening a replay hole.
-4. Deploy replicas carrying the new policy, then update the stored row.
-   A replica deployed out of step fails closed rather than admitting
-   proofs under a mixed rule.
-5. `assertReady()` on every replica after cutover. A stored/registered
-   mismatch surfaces there as a startup failure, not as silent traffic.
+1. Disable protected traffic and old-policy issuance for the domain.
+   Drain its in-flight requests and pause all manual and scheduled purge
+   workers before changing the stored row.
+2. Reject all old-policy proofs at the verification boundary using a
+   signed policy generation or retired signing credentials. If you can
+   establish when old-policy issuance ended, you can instead keep the domain
+   disabled until strictly after the latest possible old-policy signed
+   timestamp plus the **new** `windowSec`. Include any future timestamp skew
+   allowed at issuance. Both procedures cover proofs whose ledger rows have
+   already been purged.
+3. Update the stored policy and start replicas with the matching policy.
+   Run `assertReady()` on each replica before enabling protected traffic
+   and resuming purge. Keep the verification boundary in place for
+   retired proofs.
 
 ### Metrics and purge accounting
 
@@ -459,8 +470,10 @@ can never be mistaken for slow protected calls:
 `purgeDurationBucketsMs`, `purgeRuns` and `purgeFailures` cover
 `purgeExpired`/`startPeriodicPurge` only, and `purgeFailures` counts
 runs that ended in error since start-up. `startPeriodicPurge` accepts
-`intervalMs` in 100 ms .. 24 h, keeps at most one purge in flight, and
-records failures instead of throwing them out of the timer.
+`intervalMs` in 100 ms .. 24 h. All timer handles and manual calls on the
+same guard share one in-flight slot. A timer skips a busy slot and a
+manual call receives an unavailable error. A transaction that aborts
+after attempting consumption records unavailable for that attempt.
 `ready` reflects reachability, schema shape, namespace policies and
 clock state; it does not prove writability — only `assertReady()` runs
 the rolled-back write probe, so readiness must not be gated on

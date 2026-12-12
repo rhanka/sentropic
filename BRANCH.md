@@ -126,8 +126,14 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] RED-A: rg2 transaction ownership and commit verification (transaction-control SQL, released and rollback-only sessions, swallowed freshness recheck, missing COMMIT tag, failed ROLLBACK, ambiguous-commit accounting).
   - [x] GREEN-A: clock-state initialisation and forward-continuity qualification, freshness refusal forcing rollback, branded transaction boundary, strict COMMIT tag, public clock override removed (test seam lives in `postgres-test.ts`).
   - [x] RED-B: rg1 clock seam and policy divergence, rg3 clock continuity, purge bounds, single flight, failure count, histogram separation.
-  - [x] GREEN-B: single-statement clock qualification (no transaction-long lock on the clock row), purge bounds + single flight + failure accounting, purge histogram separated from consumption.
+  - [x] GREEN-B: clock qualification with a transaction-long lock on the clock row, purge bounds + single flight + failure accounting, purge histogram separated from consumption.
   - [x] GREEN-C: readiness write probe in a rolled-back transaction, strict schema verification (types, nullability, every primary key, index, version), `applySchema` releases failed clients, conformance requires distinct replicas.
   - [x] Test harness: rg2 schema warm-up hook, rg1 read-only role privilege for catalogue visibility, fixture cleanup always closes its pool and upserts the clock row.
   - [x] Docs: namespace-policy migration procedure and separated metrics/purge accounting in the README.
   - [ ] Lot gate: typecheck PASS, `check-no-python` PASS, PG lane not reproducible green on this host (foreign load 18-40 on 32 CPUs, WAL fsync waits) — every residual failure is a 5000ms timeout in transaction-heavy specs; no timeout raised, no assertion weakened. Evidence in `tmp/rg-report.md`.
+
+- [x] **Lot FIX3 — Review r3 closure**
+  - [x] PostgreSQL RED regressions cover clock reconstruction, session finalization, rollback tags, readiness, purge scheduling, fixture isolation and conformance.
+  - [x] Qualified clock samples, owned transaction boundaries, accurate abort and purge accounting, durable readiness, isolated fixtures and post-closure reconstruction.
+  - [x] Documented policy cutover for already-purged proofs and the production qualification gate for RG4.
+  - [x] Typecheck, scoped PostgreSQL suite (64/64) and zero-Python gate (13/13) passed.
