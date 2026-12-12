@@ -331,17 +331,19 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
       if (!result) return notFound();
       const headers = new Headers(result.headers);
       let bytes = result.bytes && Buffer.from(result.bytes);
+      let stream = result.stream;
       if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
         headers.delete('X-Frame-Options');
         headers.set('Content-Security-Policy', rawCsp(site));
         if (agent && result.status === 200) {
           headers.delete('Content-Length');
           if (bytes) bytes = injectReaderAgent(bytes);
+          if (stream) stream = injectReaderAgentStream(stream);
         }
       }
       if (method === 'HEAD') return new Response(null, { status: result.status, headers });
       if (result.body !== undefined) return Response.json(result.body, { status: result.status, headers });
-      return new Response(bytes, { status: result.status, headers });
+      return new Response(stream ? webStreamFrom(stream) : bytes, { status: result.status, headers });
     }
     if (!legacy || (!legacy.readOnly && method !== 'GET')) return notFound();
     if (legacy.readOnly && route.path === '/') {

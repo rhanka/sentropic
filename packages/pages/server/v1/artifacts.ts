@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { S3Client } from '@aws-sdk/client-s3';
 import {
   createPostgresArtifactStore, createPostgresLegacyArtifactRecords,
@@ -9,6 +8,7 @@ import { createPostgresCommitExecutor } from '@sentropic/artifacts/adapters/post
 import { createPostgresReaderConsentStore } from '@sentropic/artifacts/adapters/postgres-reader-consent';
 import { createPostgresUploadPageStore, createPostgresUploadSessionStore } from '@sentropic/artifacts/adapters/postgres-uploads';
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
+import { createS3VersionedBlobStore, createS3VersionedReferences } from '@sentropic/artifacts/adapters/s3-versioned';
 import { createS3StagingStore, createS3UploadSigner } from '@sentropic/artifacts/adapters/s3-uploads';
 import { isArtifactId } from '@sentropic/artifacts/contracts';
 import { projectArtifactHttpOutcome, type ArtifactApp, type HttpRequest } from '@sentropic/artifacts/http';
@@ -86,11 +86,7 @@ export const artifactStorageEnv = {
 } as const;
 
 export function pagesBrowserUploadEnabled(value: string | undefined) {
-  if (value !== 'on') return false;
-  // Require the corrected renderer and the explicit switch. The pinned package
-  // version is also present in the runtime image's package.json.
-  const { dependencies } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  return dependencies['@sentropic/artifacts'] === '0.2.30';
+  return value === 'on';
 }
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
@@ -134,6 +130,10 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   const reader = new S3Client({ ...s3Config, credentials: readerCredentials });
   const blobs = createS3BlobStore({ client: writer, bucket });
   const rawBlobs = createS3BlobStore({ client: reader, bucket });
+  const writeVersions = createS3VersionedBlobStore({ client: writer, bucket });
+  const readVersions = createS3VersionedBlobStore({ client: reader, bucket });
+  const writeReferences = createS3VersionedReferences({ client: writer, bucket, scopeId: storageScopeId });
+  const readReferences = createS3VersionedReferences({ client: reader, bucket, scopeId: storageScopeId });
   const staging = createS3StagingStore({ client: writer, bucket });
   const signer = createS3UploadSigner({ client: writer, bucket });
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 2000 });
@@ -222,13 +222,15 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
       },
     },
   });
-  const publication = createPublicationService({ state: store, intents: store, blobs });
+  const publication = createPublicationService({ state: store, intents: store, blobs,
+    versions: writeVersions, references: writeReferences });
   const lifecycle = createLifecycleService(store, undefined, store);
   const lock = (table: string, column: string) => async (client: FinalizeTxClient) => {
     await client.query(`SELECT ${column} FROM artifacts.${table} WHERE ${column} = $1 FOR UPDATE`, [invocation.getStore()?.artifactId]);
   };
   const publicationPorts = {
     blobs, intents: store, refs, createUnitWriter: createPostgresPublicationUnitWriter,
+    versions: writeVersions, references: writeReferences,
     getCurrent: publication.getCurrent, getRelease: publication.getRelease, listReleases: publication.listReleases,
     locks: { 'artifact-lifecycle': [lock('artifacts', 'id')], acl: [lock('artifact_access', 'artifact_id')],
       'current-pointer': [lock('artifact_current', 'artifact_id')] },
@@ -330,7 +332,8 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   };
   const readerHost: PagesArtifactsReaderHost = {
     pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest,
-    content: { acls: store, lifecycle, publication, blobs: rawReader }, recordSignIn,
+    content: { acls: store, lifecycle, publication, blobs: rawReader, versions: readVersions, references: readReferences,
+      allowLegacyReads: (env.PAGES_V1_REQUIRE_RELEASE_PINS ?? 'off') === 'off' }, recordSignIn,
     async approved(principalId, tx) {
       const { rows } = await (tx ?? db).query<{ approved: boolean }>(`SELECT approved FROM pages_app.artifact_principals
         WHERE storage_scope_id = $1 AND actor_id = $2 ${tx ? 'FOR SHARE' : ''}`, [storageScopeId, principalId]);

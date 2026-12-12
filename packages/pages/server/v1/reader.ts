@@ -77,7 +77,7 @@ export function pageDisplayTitle(title: string, importedTitle?: string | null) {
 }
 
 export type PagesReaderOptions = PagesSharingOptions & {
-  content: Pick<ContentHandlerDeps, 'acls' | 'publication' | 'lifecycle'> & {
+  content: Pick<ContentHandlerDeps, 'acls' | 'publication' | 'lifecycle' | 'versions' | 'references' | 'allowLegacyReads'> & {
     blobs: Pick<ContentHandlerDeps['blobs'], 'getBlob' | 'getBlobRange'>;
   };
   profileDigest: string;
@@ -306,7 +306,13 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       };
       if (!await permitted()) return;
       const result = await raw.handle(request);
-      if (await permitted()) return result;
+      let allowed = false;
+      try {
+        allowed = await permitted();
+        if (allowed) return result;
+      } finally {
+        if (!allowed && result.stream) await closeIconStream(result.stream);
+      }
     },
   };
 }

@@ -14,7 +14,8 @@ type IconPage = Pick<PageMetadata, 'id' | 'releaseId'> & Partial<Pick<PageMetada
 export type IconFileReader = (path: string, read: { cap: number; truncate: boolean }) => Promise<Uint8Array | null>;
 
 /** Releases the pinned response behind a stream nobody is going to read. */
-export const closeIconStream = async (stream: AsyncIterable<Uint8Array>): Promise<void> => {
+export const closeIconStream = async (stream: AsyncIterable<Uint8Array> & { cancel?(): Promise<void> }): Promise<void> => {
+  if (stream.cancel) return stream.cancel();
   await stream[Symbol.asyncIterator]().return?.();
 };
 
