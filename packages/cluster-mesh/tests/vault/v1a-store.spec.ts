@@ -5,8 +5,8 @@
 // key material and byte patterns appear here; no real secret ever does.
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
-  rmSync, statSync, symlinkSync, writeFileSync,
+  closeSync, existsSync, ftruncateSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -637,6 +637,45 @@ describe('V1a single-writer ownership', () => {
     expect(openVaultStore({ filePath: join(directory, 'self', 'vault.container') }))
       .toMatchObject({ ok: false, code: 'CONTAINER_IN_USE' });
     first.store.close();
+  });
+
+  it('refuses a container reached through a final-component symlink', () => {
+    const first = createContainer('vault-synthetic-22');
+    if (!first.ok) throw new Error('container creation failed');
+    // The directory is already canonical, so only the last component differs
+    // here: a file-level symlink names the same encrypted document under a
+    // second path, which would take a sidecar of its own and diverge from the
+    // real container on the next atomic replace.
+    const alias = join(directory, 'alias.container');
+    symlinkSync(containerPath(), alias);
+    expect(openVaultStore({ filePath: alias })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
+    // The refused alias takes no claim of its own: the owner keeps writing and
+    // the container reopens once the owner releases it.
+    expect(first.store.unlock({ vmk: SYNTHETIC_VMK })).toEqual({ ok: true, locked: false });
+    expect(first.store.writeSecretVersion({
+      walletId: 'wallet-a', secretId: 'secret-a', version: 1, value: syntheticValue(32),
+    })).toMatchObject({ ok: true });
+    first.store.close();
+    const reopened = openVaultStore({ filePath: containerPath() });
+    expect(reopened).toMatchObject({ ok: true, locked: true });
+    if (reopened.ok) reopened.store.close();
+  });
+
+  it('refuses a container that shares its file with a second hard link', () => {
+    const created = createContainer('vault-synthetic-23');
+    if (!created.ok) throw new Error('container creation failed');
+    created.store.close();
+    const second = join(directory, 'second.container');
+    linkSync(containerPath(), second);
+    expect(statSync(second).nlink).toBe(2);
+    // A hard link cannot be told apart from the container by resolving paths:
+    // two names for one file would each take their own claim and each replace
+    // the path it was opened through, so a shared file is refused instead.
+    expect(openVaultStore({ filePath: second })).toMatchObject({ ok: false, code: 'CONTAINER_INVALID' });
+    rmSync(second);
+    const reopened = openVaultStore({ filePath: containerPath() });
+    expect(reopened).toMatchObject({ ok: true, locked: true });
+    if (reopened.ok) reopened.store.close();
   });
 
   it('refuses a container another process holds and never takes its lock', () => {
