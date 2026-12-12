@@ -1000,6 +1000,103 @@ describe('prepared-write boundary (R3-2)', () => {
   });
 });
 
+describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
+  const declaredFor = (base: LegacyAdoptionEntry, path: string, observed: StoredLocalObservation | null): LegacyAdoptionEntry => ({
+    ...base,
+    plaintext: observed === null
+      ? base.plaintext
+      : { compressedSizeBytes: observed.sizeBytes, compressedSha256: observed.sha256, compressedSha256Excerpt: null },
+    local: { path },
+    provenance: {
+      receiptRefs: ['operator'],
+      evidenceLevels: observed === null ? ['OPERATOR_REPORTED'] : ['OPERATOR_REPORTED', 'LOCAL_OBSERVED'],
+    },
+  });
+  const writeFor = (manifest: LegacyAdoptionManifest, declared: LegacyAdoptionEntry, observed: StoredLocalObservation | null, token: ObservationProvenance): ArchiveWrite => {
+    const upsert = upsertOf(manifest, declared);
+    return {
+      upsert: {
+        ...upsert,
+        metadata: {
+          ...upsert.metadata, localObserved: observed,
+          discrepancies: discrepanciesOf(declared, { observation: observed, missing: observed === null }),
+          missingFields: missingFieldsOf(declared, observed),
+        },
+      },
+      observed: [], observation: token,
+    };
+  };
+
+  it('refuses absent evidence for a required local observation', async () => {
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-absent-');
+    const path = join(root, 'archive.tar.zst');
+    await writeFile(path, 'an archive');
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const declared = declaredFor(manifest.entries[0]!, path, null);
+    const write = writeFor(manifest, declared, null, absentLocalEvidence());
+    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []) });
+    // The absent token proves nothing was hashed, yet the entry requires a
+    // retained archive: only this preparation's hashing can satisfy it.
+    expect(() => issue(manifestOf([declared]), stateDir, [write], preparation))
+      .toThrow(/no hashed observation from this preparation/iu);
+  });
+
+  it('refuses a genuine token replayed from another preparation after the file changed', async () => {
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-replay-');
+    const path = join(root, 'archive.tar.zst');
+    await writeFile(path, 'first-content');
+    const first = beginArchivePreparation({ confinement: await confinementContext(root, []) });
+    const hashed = await observeLocalFile(path, new Date().toISOString(), { root, preparation: first });
+    expect(hashed.observation).not.toBeNull();
+    await writeFile(path, 'second-content-with-another-length');
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const declared = declaredFor(manifest.entries[0]!, path, hashed.observation);
+    const write = writeFor(manifest, declared, hashed.observation, hashed.provenance);
+    const second = beginArchivePreparation({ confinement: await confinementContext(root, []) });
+    expect(() => issue(manifestOf([declared]), stateDir, [write], second))
+      .toThrow(/no hashed observation from this preparation/iu);
+  });
+
+  it('refuses a token hashed under a different confinement policy', async () => {
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-policy-');
+    const otherRoot = await makeTemp('sa-l1-policy-other-');
+    const path = join(otherRoot, 'archive.tar.zst');
+    await writeFile(path, 'an archive');
+    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []) });
+    // Hashed under the other root, where this preparation's forbidden set
+    // does not apply: the token is genuine but not this confinement's.
+    const hashed = await observeLocalFile(path, new Date().toISOString(), { root: otherRoot, preparation });
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const declared = declaredFor(manifest.entries[0]!, path, hashed.observation);
+    const write = writeFor(manifest, declared, hashed.observation, hashed.provenance);
+    expect(() => issue(manifestOf([declared]), stateDir, [write], preparation))
+      .toThrow(/different confinement policy/iu);
+  });
+
+  it('refuses persistence when the retained file changed after preparation', async () => {
+    const stateDir = await freshStateDir();
+    const root = await makeTemp('sa-l1-stale-file-');
+    const path = join(root, 'archive.tar.zst');
+    await writeFile(path, 'first-content');
+    const preparation = beginArchivePreparation({ confinement: await confinementContext(root, []) });
+    const hashed = await observeLocalFile(path, new Date().toISOString(), { root, preparation });
+    const manifest = manifestOf([entry(KEYS[0]!)]);
+    const declared = declaredFor(manifest.entries[0]!, path, hashed.observation);
+    const write = writeFor(manifest, declared, hashed.observation, hashed.provenance);
+    const batch = issue(manifestOf([declared]), stateDir, [write], preparation);
+    await writeFile(path, 'changed-content-with-another-length');
+    const ledger = openSessionArchiveLedger(stateDir);
+    try {
+      expect(() => ledger.applyArchives(batch, new Date().toISOString()))
+        .toThrow(/changed after preparation/iu);
+    } finally { ledger.close(); }
+    expect(listExistingArchives(stateDir)).toEqual([]);
+  });
+});
+
 describe('defensive copying (R5-1, N5)', () => {
   const preparation = (): ArchivePreparation => beginArchivePreparation({ confinement: { root: '', forbid: [] } });
   const genuine = async (): Promise<{ stateDir: string; manifest: LegacyAdoptionManifest; write: ArchiveWrite }> => {
