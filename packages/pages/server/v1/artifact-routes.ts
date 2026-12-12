@@ -191,8 +191,33 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     return { kind: 'published', result };
   }
 
-  async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>) {
-    const message = await read();
+  /**
+   * MCP entry with the streaming seam: when a body stream is offered, the
+   * request is walked (and inline publish contents staged) before dispatch;
+   * the walked document then flows through the unchanged envelope handling.
+   * Without a stream this is exactly the previous parsed-body behaviour.
+   */
+  async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>,
+    stream?: () => AsyncIterable<Uint8Array>) {
+    if (stream === undefined || !seamActive) return mcpDispatch(request, actor, await read(), undefined);
+    let walked: Awaited<ReturnType<typeof ingestStaged>>;
+    try {
+      walked = await ingestStaged(stream());
+    } catch (failure) {
+      if (isJsonFailure(failure)) return error(400, 'invalid_json');
+      const projected = seamFailure('artifacts_publish', failure);
+      return Response.json({ jsonrpc: '2.0', id: null, result: { isError: true,
+        structuredContent: projected.body, content: [{ type: 'text', text: JSON.stringify(projected.body) }] } });
+    }
+    try {
+      return await mcpDispatch(request, actor, isRecord(walked.document) ? walked.document : {}, walked.staged);
+    } finally {
+      await staged!.publication.discard(walked.staged);
+    }
+  }
+
+  async function mcpDispatch(request: Request, actor: Actor, message: Record<string, unknown>,
+    preStaged: readonly StagedContent[] | undefined) {
     const id = message.id;
     const failure = (code: number, message: string) => Response.json({
       jsonrpc: '2.0', id: typeof id === 'string' || typeof id === 'number' ? id : null, error: { code, message },
@@ -229,6 +254,21 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         }
         if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
         if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
+        if (preStaged !== undefined && PUBLISH_TOOLS.has(name) && isRecord(args.arguments ?? {})) {
+          const seamArgs = args.arguments as Record<string, unknown>;
+          const outcome = await seamPublish(name, seamArgs, preStaged, actor);
+          if (outcome.kind !== 'fallback') {
+            const projected = outcome.kind === 'published'
+              ? projectArtifactHttpOutcome(outcome.result, true).body : seamFailure(name, outcome.cause).body;
+            return reply({ isError: outcome.kind === 'failure' ? true : !outcome.result.ok, structuredContent: projected,
+              content: [{ type: 'text', text: JSON.stringify(projected) }] });
+          }
+          const restored = await restoreArgs(seamArgs, preStaged);
+          const restoredResult = await host.invoke(name, restored, actor);
+          const restoredProjected = projectArtifactHttpOutcome(restoredResult, true).body;
+          return reply({ isError: !restoredResult.ok, structuredContent: restoredProjected,
+            content: [{ type: 'text', text: JSON.stringify(restoredProjected) }] });
+        }
         const result = await host.invoke(name, args.arguments ?? {}, actor);
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
@@ -352,14 +392,14 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
           'Missing required scope.', { requiredScopes: [readScope] }));
       }
-      return mcp(request, actor, read);
+      return mcp(request, actor, read, stream);
     }
     const actor = await host.actor(request);
     if (!actor) return path === pagesMcpPath
       ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
     if (path === pagesMcpPath) {
       if (!actor.scopes.some((scope) => scope === readScope || scope === writeScope)) return error(403, 'insufficient_scope');
-      return mcp(request, actor, read);
+      return mcp(request, actor, read, stream);
     }
     if (uploadMatch || confirmationMatch) {
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
