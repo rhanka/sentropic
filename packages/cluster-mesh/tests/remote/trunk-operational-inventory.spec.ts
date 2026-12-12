@@ -170,7 +170,7 @@ const OWNER_SURFACE = [
   'authorizedNodes', 'beginGeneration', 'bindTerminal', 'binding', 'bindingForSid',
   'catalogueSlice', 'catalogueSliceFor', 'closeTerminal', 'creditLedger', 'deadlineAt',
   'dispatchInbound', 'dispatchOutbound', 'expireIfDue', 'generation', 'instanceNonce',
-  'instanceStatus', 'issueCapability', 'isNodeAuthorized', 'lifecycleToken', 'openTerminal',
+  'instanceStatus', 'isNodeAuthorized', 'issueCapability', 'lifecycleToken', 'openTerminal',
   'operations', 'phase', 'propagationAck', 'propagationFence', 'reopenTerminal', 'role',
   'settleOutbound', 'snapshot', 'syncGeneration', 'terminate', 'termination', 'translateResume',
   'transport', 'watching',
