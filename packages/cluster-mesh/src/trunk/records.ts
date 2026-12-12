@@ -651,6 +651,25 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   },
 };
 
+/**
+ * §3.2 envelope admission: the checks that make wire data trustworthy
+ * enough to observe its `s` — plain object, `v: 1`, a known (or x-*)
+ * record type, and present safe-integer `ch`/`s`. Domain payload checks
+ * run after observation and refuse with the slot already consumed.
+ */
+export function validateTrunkEnvelope(record: unknown): TrunkRecordValidation {
+  if (!isPlainObject(record)) return { ok: false, code: 'trunk_schema_not_object' };
+  if (record.v !== 1) return { ok: false, code: 'trunk_schema_bad_version', field: 'v' };
+  if (typeof record.t !== 'string' || record.t === '') {
+    return { ok: false, code: 'trunk_schema_bad_type', field: 't' };
+  }
+  if (!RECORD_SCHEMAS[record.t] && !record.t.startsWith('x-')) {
+    return { ok: false, code: 'trunk_schema_unknown_type', field: 't' };
+  }
+  const failure = envelopeRest(record);
+  return failure ?? { ok: true };
+}
+
 // Validates one trunk record against the closed §7.2 schemas. The envelope
 // { v, t, ch, s } is checked first; x-* forward-compat records pass with the
 // envelope alone.

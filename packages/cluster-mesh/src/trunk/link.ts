@@ -34,7 +34,7 @@ import {
   type TrunkTerminalChannelState,
   type TrunkTerminalTable,
 } from './terminal.js';
-import { validateTrunkRecord } from './records.js';
+import { validateTrunkEnvelope, validateTrunkRecord } from './records.js';
 import {
   isTrunkLifecycleRecord,
   trunkInboundVerdict,
@@ -660,12 +660,13 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         ok: false, code: 'stale-transport', observed: false, terminated: false, preAdmission: false,
       };
     }
-    const schema = validateTrunkRecord(record);
-    if (!schema.ok) {
-      // §3.2: wire data without a trustworthy envelope never reaches observation.
-      terminateNow(schema.code, true);
+    // §3.2: envelope admission first — only a trustworthy envelope may
+    // consume its sequence slot; domain validation runs after observation.
+    const envelope = validateTrunkEnvelope(record);
+    if (!envelope.ok) {
+      terminateNow(envelope.code, true);
       return {
-        ok: false, code: schema.code, observed: false, terminated: true, preAdmission: true,
+        ok: false, code: envelope.code, observed: false, terminated: true, preAdmission: true,
       };
     }
     const type = (record as Record<string, unknown>).t as string;
@@ -713,6 +714,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         ok: false, code, observed: true, terminated: true, preAdmission: false,
       };
     };
+    // 5. Domain validation: the slot is already consumed exactly once, so
+    // an invalid payload terminates as an admitted refusal, never silently.
+    const schema = validateTrunkRecord(record);
+    if (!schema.ok) return refusal(schema.code);
     const fields = record as Record<string, unknown>;
     // 6. Commit: the phase transitions of §2.2, with the authority image
     // staged inside the same aggregate.
