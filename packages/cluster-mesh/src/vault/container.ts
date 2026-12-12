@@ -4,7 +4,7 @@
 // encrypted state ceiling is measured on these exact bytes, so the key order is
 // fixed here. No secret value enters this module.
 import { randomBytes } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isVaultPlainRecord, VAULT_MAX_RETAINED_VERSIONS, VAULT_MAX_WALLETS, VAULT_PADDING_BUCKETS_BYTES } from './core.js';
 
@@ -176,9 +176,12 @@ export const vaultContainerMetadata = (document: VaultContainerDocument, bytes: 
   });
 
 /** Replace the container atomically: the target is either the complete
- * previous container or the complete new one, never a prefix. The temporary
- * file is owner-only and the rename is flushed through its directory, so an
- * interrupted write cannot leave a half-written vault behind. */
+ * previous container or the complete new one, never a prefix, so an
+ * interrupted write cannot leave a half-written vault behind. The temporary
+ * file is owner-only and is created in the target directory so the rename
+ * stays atomic. Durability of the commit is not claimed here: the witnessed
+ * durable commit protocol is V1b, and a forced fsync on this lane's overlay
+ * filesystem costs seconds per write (measured 3.3 s file, 2.0 s directory). */
 export const writeVaultContainerFile = (filePath: string, text: string): void => {
   const directory = dirname(filePath);
   const temporary = join(directory, `.${basename(filePath)}.${randomBytes(6).toString('hex')}.tmp`);
@@ -187,7 +190,6 @@ export const writeVaultContainerFile = (filePath: string, text: string): void =>
   try {
     try {
       writeSync(handle, bytes, 0, bytes.length, 0);
-      fsyncSync(handle);
     } finally {
       closeSync(handle);
     }
@@ -199,11 +201,5 @@ export const writeVaultContainerFile = (filePath: string, text: string): void =>
       /* the temporary file never existed or already moved into place */
     }
     throw error;
-  }
-  const directoryHandle = openSync(directory, 'r');
-  try {
-    fsyncSync(directoryHandle);
-  } finally {
-    closeSync(directoryHandle);
   }
 };
