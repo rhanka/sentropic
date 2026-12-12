@@ -1,0 +1,117 @@
+import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
+import { FitAddon } from '@xterm/addon-fit/lib/addon-fit.mjs';
+
+export interface TerminalCallbacks {
+  key(data: string): void;
+  paste(data: string): void;
+}
+
+export interface TerminalSurface {
+  readonly cols: number;
+  readonly rows: number;
+  write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
+  reset(): void;
+  setInputEnabled(enabled: boolean): void;
+  focus(): void;
+  dispose(): void;
+}
+
+export type MountTerminal = (host: HTMLElement, callbacks: TerminalCallbacks) => TerminalSurface;
+
+export function installOutputPolicy(terminal: Pick<Terminal, 'parser'>, reply: (data: string) => void) {
+  terminal.parser.registerOscHandler(52, () => true);
+  terminal.parser.registerCsiHandler({ final: 'n' }, (params) => {
+    if (params.length === 1 && params[0] === 5) reply('\x1b[0n');
+    return true;
+  });
+  terminal.parser.registerCsiHandler({ final: 'c' }, (params) => {
+    if (params.length === 1 && params[0] === 0) reply('\x1b[?1;2c');
+    return true;
+  });
+}
+
+export const createXterm: MountTerminal = (host, callbacks) => {
+  const terminal = new Terminal({
+    cols: 40, rows: 18, scrollback: 2000, fontSize: 13, disableStdin: true,
+    theme: { background: '#101824', foreground: '#e7eef9', cursor: '#87d8c7' },
+    linkHandler: { activate() {} },
+  });
+  const fit = new FitAddon();
+  terminal.loadAddon(fit);
+  let replyToOutput: ((data: string) => void) | undefined;
+  installOutputPolicy(terminal, (data) => replyToOutput?.(data));
+  terminal.open(host);
+  fit.fit();
+  const resize = new ResizeObserver(() => fit.fit());
+  resize.observe(host);
+
+  // onData also carries device responses. Only source input from DOM events.
+  terminal.onKey(({ key, domEvent }) => {
+    if (!domEvent.isTrusted) return;
+    domEvent.preventDefault();
+    callbacks.key(key);
+  });
+  const events = new AbortController();
+  const textarea = terminal.textarea!;
+  textarea.setAttribute('aria-label', 'Terminal keyboard');
+  textarea.autocomplete = 'off';
+  textarea.addEventListener('compositionend', (event) => {
+    if (event.isTrusted && event.data) {
+      callbacks.key(event.data);
+      textarea.value = '';
+    }
+  }, { signal: events.signal });
+  textarea.addEventListener('input', (event) => {
+    const input = event as InputEvent;
+    if (!input.isTrusted || input.isComposing) return;
+    if (input.inputType === 'insertText' && input.data) callbacks.key(input.data);
+    textarea.value = '';
+  }, { capture: true, signal: events.signal });
+  host.addEventListener('paste', (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.isTrusted) callbacks.paste(event.clipboardData?.getData('text/plain') ?? '');
+  }, { capture: true, signal: events.signal });
+
+  // Serialize writes so an asynchronous parser never inherits a later chunk's policy.
+  const queue: { bytes: Uint8Array; reply?: (data: string) => void; done?: () => void }[] = [];
+  let writing = false;
+  function drain() {
+    if (writing) return;
+    const item = queue.shift();
+    if (!item) return;
+    writing = true;
+    replyToOutput = item.reply;
+    terminal.write(item.bytes, () => {
+      writing = false;
+      replyToOutput = undefined;
+      item.done?.();
+      drain();
+    });
+  }
+  return {
+    get cols() { return terminal.cols; },
+    get rows() { return terminal.rows; },
+    write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
+    reset() {
+      // CAN cancels a partial escape sequence before RIS resets the display.
+      replyToOutput = undefined;
+      for (const item of queue) item.reply = undefined;
+      queue.push({ bytes: Uint8Array.of(0x18, 0x1b, 0x63) });
+      drain();
+    },
+    setInputEnabled(enabled) {
+      textarea.readOnly = !enabled;
+      if (!enabled) textarea.value = '';
+    },
+    focus() { terminal.focus(); },
+    dispose() {
+      events.abort();
+      resize.disconnect();
+      replyToOutput = undefined;
+      queue.length = 0;
+      terminal.dispose();
+      host.replaceChildren();
+    },
+  };
+};
