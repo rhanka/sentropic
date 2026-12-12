@@ -12,10 +12,12 @@ export type QrKvmErrorCode =
   | 'bad-transfer-id'
   | 'bad-frame-seq'
   | 'bad-manifest'
+  | 'bad-manifest-binding'
   | 'bad-droplet'
   | 'bad-padding'
   | 'incomplete'
   | 'integrity'
+  | 'nonce-reuse'
   | 'auth-failed';
 
 /** Base class of every codec rejection: a frame is never partially accepted. */

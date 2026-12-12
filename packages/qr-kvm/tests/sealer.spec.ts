@@ -109,7 +109,7 @@ describe('single-use sealing context', () => {
     const sealer = new TransferSealer(keys);
     const frames = [sealer.sealManifest(MANIFEST)];
     const { droplets } = buildDroplets({ data: bufferOf(2048, 41), blockSize: 256 });
-    for (const droplet of droplets) frames.push(sealer.sealDroplet(droplet));
+    for (const droplet of droplets) frames.push(sealer.sealDroplet({ ...droplet, flags: 0 }));
     expect(frames).toHaveLength(droplets.length + 1);
     expect(sealer.frameCount).toBe(frames.length);
     const nonces = frames.map((frame) => hexOf(frameNonce(keys, frameSeqOf(frame))));
