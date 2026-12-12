@@ -6,7 +6,7 @@
 // calls the remote-client boundary.
 import { createHash } from 'node:crypto';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
-import { archiveRowSnapshot, assertIssuedBatch, beginArchivePreparation, effectiveEntry, issueArchiveBatch, type ArchiveBatch, type ArchivePreparation, type ArchiveWrite } from './archive-writes.js';
+import { archiveRowSnapshot, assertIssuedBatch, beginArchivePreparation, captureLedgerBinding, effectiveEntry, issueArchiveBatch, preparationOf, type ArchiveBatch, type ArchivePreparation, type ArchiveWrite } from './archive-writes.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
@@ -139,9 +139,13 @@ export const prepareLegacyRegistration = async (input: SessionArchiveRegistratio
   const now = input.now ?? (() => new Date().toISOString());
   const manifest = assertValidLegacyAdoptionManifest(input.manifest);
   const digest = manifestDigestOf(manifest);
-  // The preparation identity and its confinement exist before any hashing:
-  // only observations minted under them can be issued or persisted (R3-2, N6).
-  const preparation = beginArchivePreparation({ confinement: await confinementContext(input.retainedRoot, forbiddenDirs(input)) });
+  // The preparation identity, its confinement and the ledger location exist
+  // before any hashing: only observations minted under them can be issued or
+  // persisted (R3-2, N6), and only at the ledger captured here (R4-4).
+  const preparation = beginArchivePreparation({
+    confinement: await confinementContext(input.retainedRoot, forbiddenDirs(input)),
+    ledger: captureLedgerBinding(input.stateDir),
+  });
   await assertLocalEvidence(manifest, input);
   // Preparation is genuinely read-only: it hashes the retained files and reads
   // the ledger, so a refused or abandoned preparation leaves no state directory,
@@ -213,8 +217,20 @@ export const commitPreparedRegistration = (input: { readonly stateDir: string; r
   // the ledger it was prepared for: a structurally built write is refused
   // before the ledger opens (R3-2).
   const batch = assertIssuedBatch(input.prepared.batch);
-  if (batch.stateDir !== input.stateDir) {
-    throw new SessionArchiveLedgerError(`this preparation was issued for ${batch.stateDir}, not ${input.stateDir}`);
+  const issued = preparationOf(batch);
+  if (issued === undefined) {
+    throw new SessionArchiveLedgerError('an archive write batch must be issued by preparation, never constructed by hand');
+  }
+  // Stable ledger identity, checked before the ledger opens: a relative
+  // state directory resolves where preparation captured it, a replaced
+  // directory or a ledger that appeared since preparation is a stale
+  // snapshot, never the ledger this batch was issued for (R4-4).
+  const binding = captureLedgerBinding(input.stateDir);
+  if (binding.stateDir !== issued.ledger.stateDir) {
+    throw new SessionArchiveLedgerError(`this preparation was issued for ${issued.ledger.stateDir}, not ${binding.stateDir}`);
+  }
+  if (binding.directoryId !== issued.ledger.directoryId || binding.ledgerId !== issued.ledger.ledgerId) {
+    throw new SessionArchiveLedgerError(`stale snapshot: the ledger at ${binding.stateDir} changed identity after preparation`);
   }
   const ledger: SessionArchiveLedger = openSessionArchiveLedger(input.stateDir);
   try {
