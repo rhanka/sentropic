@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
 import type { AtomicUnit } from '../../src/storage/atomic.js';
-import type { ScopeGrant } from '../../src/storage/root-facade.js';
+import type { ScopeGrant } from '../../src/storage/authority.js';
+import type { KernelTransaction } from '../../src/storage/scope-runtime.js';
 import { StorageCasConflictError, StorageDeniedError, StorageInvalidCommandError,
   StorageUnavailableError } from '../../src/storage/errors.js';
 import {
@@ -33,6 +34,7 @@ import { validateDreamingQueryInput } from '../../src/engram-memory/dreaming-que
 import {
   createDreamingLocalStore, dreamingExtinctionMarkerDigest, dreamingOutboxSegmentKey, dreamingOutboxSegmentRecord,
   dreamingPassIdempotencyKey, DREAMING_LOCAL_QUIESCENCE_MS, isDreamingLocalQuiescent, type DreamingAdmissionAuthorityV1,
+  type DreamingBoundRuntime,
   type DreamingDeterministicPortV1,
   type DreamingExecutionInputV1, type DreamingLlmPortV1, type DreamingOutboxBatchV1,
   type DreamingPassResultV1, type DreamingStageProposalV1, type DreamingSynthesisAdapterV1,
@@ -46,21 +48,9 @@ const grant = (overrides: Partial<ScopeGrant<unknown>> = {}): ScopeGrant<unknown
   ...overrides,
 });
 const llmDouble = (available: boolean): DreamingLlmPortV1 => ({ modelSynthesisAvailable: available });
-// Every adapter double declares the two capabilities the store compares before
-// it may recover an interrupted pass (B1/N1). A double that only names a
-// digest is completed with the canonical synthesis batch whose sha256 is
-// SYNTH_DIGEST (R4-M1); a double returning explicit bytes is passed through.
-type SynthesisDouble = (input: DreamingExecutionInputV1) => Promise<{ readonly batchDigest: string;
-  readonly canonicalBatchBytes?: string }>;
-const adapterDouble = (synthesise: SynthesisDouble,
+const adapterDouble = (synthesise: DreamingSynthesisAdapterV1['synthesise'],
   overrides: Partial<DreamingSynthesisAdapterV1> = {}): DreamingSynthesisAdapterV1 =>
-  ({ idempotentOnRecovery: false, idempotencyDomain: 'llm-mesh:synthesis-v1',
-    synthesise: async (input) => {
-      const returned = await synthesise(input);
-      return returned.canonicalBatchBytes === undefined
-        ? { batchDigest: SYNTH_DIGEST, canonicalBatchBytes: SYNTH_BATCH_BYTES }
-        : { batchDigest: returned.batchDigest, canonicalBatchBytes: returned.canonicalBatchBytes };
-    }, ...overrides });
+  ({ idempotentOnRecovery: false, idempotencyDomain: 'llm-mesh:synthesis-v1', synthesise, ...overrides });
 const deterministicDouble = (report: (input: DreamingExecutionInputV1) => string): DreamingDeterministicPortV1 =>
   ({ process: async (input) => ({ throughCursor: report(input) }) });
 // The admission authority bound at store creation (M3): the host/scheduler
@@ -83,10 +73,12 @@ const passTuple = {
 const PASS_KEY_VECTOR = 'idem:dream:v1:' + sha256('{"canonical_window_id":"window-1","from_journal_cursor":"0",'
   + `"module_id":"engram-memory","policy_digest":${JSON.stringify(DIGEST)},"tenant_id":"tenant-dream",`
   + '"through_journal_cursor":"7","trigger_kind":"nightly","workspace_id":"workspace-dream"}').slice('sha256:'.length);
-// The canonical synthesis batch every digest-only double publishes (R4-M1):
-// keys already in JCS order, digest computed independently with node:crypto.
+// Keys are already in JCS order. Hash the bytes independently of the store.
 const SYNTH_BATCH_BYTES = '{"entries":["window-1"],"schema":"dreaming-synthesis-batch-v1"}';
 const SYNTH_DIGEST = sha256(SYNTH_BATCH_BYTES);
+const SYNTH_BATCH = { batchDigest: SYNTH_DIGEST, canonicalBatchBytes: SYNTH_BATCH_BYTES };
+const OTHER_BATCH_BYTES = '{"entries":["other-output"],"schema":"dreaming-synthesis-batch-v1"}';
+const OTHER_BATCH = { batchDigest: sha256(OTHER_BATCH_BYTES), canonicalBatchBytes: OTHER_BATCH_BYTES };
 // Admitted local pass: local plane, quiescent scope (>= 900_000 ms idle).
 const admission = { plane: 'local' as const, nowMs: 1_000_000, lastActivityMs: 0 };
 const boostRow = (boostRowId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -102,6 +94,21 @@ const boostRow = (boostRowId: string, overrides: Record<string, unknown> = {}): 
 const fastDir = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
 const openKernel = (dir: string): SqliteKernel =>
   createSqliteKernel({ path: join(dir, 'dream.db'), moduleId: 'engram-memory', cursorSecret: 'dream-secret' });
+const observeAppliedUnits = (kernel: SqliteKernel, observe: (unit: AtomicUnit) => void): SqliteKernel => ({
+  ...kernel,
+  bindNew: (scopeGrant) => {
+    const bound = kernel.bindNew(scopeGrant) as DreamingBoundRuntime;
+    return {
+      readRecord: bound.readRecord.bind(bound), readAggregate: bound.readAggregate.bind(bound),
+      indexGet: bound.indexGet.bind(bound),
+      transact: <T>(options: Readonly<Record<string, unknown>>, operation: (tx: KernelTransaction) => Promise<T>) =>
+        bound.transact(options, (tx) => operation({ ...tx, apply: (unit) => {
+          observe(unit);
+          return tx.apply(unit);
+        } })),
+    } satisfies DreamingBoundRuntime;
+  },
+});
 
 describe('dreaming registration under memory-binding-v2', () => {
   it('registers dreaming kinds and queries in the canonical registries', () => {
@@ -473,7 +480,7 @@ describe('dreaming local store on SqliteKernel', () => {
         deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       const first = await store.runPass(passTuple, admission, adapter());
       const second = await store.runPass(passTuple, admission, adapter());
       expect(calls).toBe(1);
@@ -529,7 +536,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const reservationCommitted = new Promise<void>((resolve) => { reserved = resolve; });
       const gate = new Promise<void>((resolve) => { openGate = resolve; });
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; reserved(); await gate; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; reserved(); await gate; return SYNTH_BATCH; });
       running = writer.runPass(passTuple, admission, adapter());
       // The writer is parked inside synthesis; its reservation is committed.
       await reservationCommitted;
@@ -577,7 +584,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const adapter: DreamingSynthesisAdapterV1 = adapterDouble(async (input) => { parked(); await gate;
         expect(input.tuple.canonicalWindowId).toBe('window-1');
         expect(input.passIdempotencyKey).toBe(PASS_KEY_VECTOR);
-        return { batchDigest: DIGEST }; });
+        return SYNTH_BATCH; });
       running = store.runPass(tuple, admitted, adapter);
       await parkedInSynthesis;
       tuple.canonicalWindowId = 'window-mutated';
@@ -620,7 +627,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const gate = new Promise<void>((resolve) => { openGate = resolve; });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(async () => {
-        calls += 1; parked(); await gate; return { batchDigest: DIGEST };
+        calls += 1; parked(); await gate; return SYNTH_BATCH;
       });
       running = store.runPass({ ...passTuple }, admission, adapter());
       await parkedInSynthesis;
@@ -715,10 +722,10 @@ describe('dreaming local store on SqliteKernel', () => {
           return { throughCursor: '7' }; } }, admissionAuthority: authorityDouble() });
       let calls = 0;
       parked = parkedStore.runPass(passTuple, admission, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; }));
+        async () => { calls += 1; return SYNTH_BATCH; }));
       await staging;
       const peerOutcome = await peerStore.runPass(passTuple, admission, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; }))
+        async () => { calls += 1; return SYNTH_BATCH; }))
         .then(() => 'resolved', (error: unknown) => error);
       expect(peerOutcome).toMatchObject({ name: 'DreamingPassRefusal', code: 'PASS_IN_FLIGHT' });
       expect(peerStages).toBe(0);
@@ -733,16 +740,54 @@ describe('dreaming local store on SqliteKernel', () => {
       // Replay through the peer binding: settled receipt returned unchanged,
       // with zero additional deterministic or model effects.
       const replayed = await peerStore.runPass(passTuple, admission, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; }));
+        async () => { calls += 1; return SYNTH_BATCH; }));
       expect(replayed.kind).toBe('receipt');
       if (replayed.kind !== 'receipt') throw new Error('expected a settled receipt');
       expect(replayed.synthesised).toBe(false);
+      expect(replayed.passIdempotencyKey).toBe(settled.passIdempotencyKey);
       expect(replayed.receiptDigest).toBe(settled.receiptDigest);
       expect(peerStages).toBe(0);
       expect(calls).toBe(1);
     } finally {
       openGate?.();
       await parked?.catch(() => undefined);
+      kernel.close(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('replays a receipt found during reservation without applying a unit', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    let releaseAttestation!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseAttestation = resolve; });
+    let reachedAttestation!: () => void;
+    const attesting = new Promise<void>((resolve) => { reachedAttestation = resolve; });
+    let running: Promise<DreamingPassResultV1> | undefined;
+    try {
+      let stages = 0;
+      let calls = 0;
+      const units: AtomicUnit[] = [];
+      const waiter = createDreamingLocalStore({ kernel: observeAppliedUnits(kernel, (unit) => units.push(unit)),
+        grant: grant(), llm: llmDouble(true), deterministic: deterministicDouble(() => { stages++; return '7'; }),
+        admissionAuthority: { attest: async () => { reachedAttestation(); await gate; return true; } } });
+      const peer = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-reservation-peer' }),
+        llm: llmDouble(true), deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
+      running = waiter.runPass(passTuple, admission, adapterDouble(async () => { calls++; return SYNTH_BATCH; }));
+      await attesting;
+      const settled = await peer.runPass(passTuple, admission, adapterDouble(async () => SYNTH_BATCH));
+      if (settled.kind !== 'receipt') throw new Error('expected a settled receipt');
+      expect(settled.synthesised).toBe(true);
+      releaseAttestation();
+      const replayed = await running;
+      if (replayed.kind !== 'receipt') throw new Error('expected a replayed receipt');
+      expect(replayed.synthesised).toBe(false);
+      expect(replayed.passIdempotencyKey).toBe(settled.passIdempotencyKey);
+      expect(replayed.receiptDigest).toBe(settled.receiptDigest);
+      expect([stages, calls]).toEqual([0, 0]);
+      expect(units).toHaveLength(0);
+    } finally {
+      releaseAttestation();
+      await running?.catch(() => undefined);
       kernel.close(); rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -764,7 +809,7 @@ describe('dreaming local store on SqliteKernel', () => {
       (port as unknown as { process: DreamingDeterministicPortV1['process'] }).process =
         async () => { replacementStages += 1; return { throughCursor: '5' }; };
       const settled = await store.runPass(passTuple, admission, adapterDouble(
-        async () => ({ batchDigest: DIGEST })));
+        async () => SYNTH_BATCH));
       expect(settled.kind).toBe('receipt');
       expect(honestStages).toBe(1);
       expect(replacementStages).toBe(0);
@@ -783,8 +828,10 @@ describe('dreaming local store on SqliteKernel', () => {
     try {
       const leaseMs = 1_000;
       const leased = { ...admission, reservationLeaseMs: leaseMs };
-      const original = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
-        deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
+      const units: AtomicUnit[] = [];
+      const original = createDreamingLocalStore({ kernel: observeAppliedUnits(kernel, (unit) => units.push(unit)),
+        grant: grant(), llm: llmDouble(true), deterministic: deterministicDouble(() => '7'),
+        admissionAuthority: authorityDouble() });
       const replacement = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-peer' }),
         llm: llmDouble(true), deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
       let parked!: () => void;
@@ -793,17 +840,18 @@ describe('dreaming local store on SqliteKernel', () => {
       let originalCalls = 0;
       let replacementCalls = 0;
       running = original.runPass(passTuple, leased, adapterDouble(async () => {
-        originalCalls += 1; parked(); await gate; return { batchDigest: DIGEST };
+        originalCalls += 1; parked(); await gate; return SYNTH_BATCH;
       }, { idempotentOnRecovery: true }));
       await parkedInSynthesis;
       const expired = { ...leased, nowMs: admission.nowMs + leaseMs + 1 };
       const settled = await replacement.runPass(passTuple, expired, adapterDouble(async () => {
-        replacementCalls += 1; return { batchDigest: DIGEST };
+        replacementCalls += 1; return SYNTH_BATCH;
       }, { idempotentOnRecovery: true }));
       expect(settled.kind).toBe('receipt');
       if (settled.kind !== 'receipt') throw new Error('expected a settled receipt');
       expect(settled.synthesised).toBe(true);
       expect(replacementCalls).toBe(1);
+      const unitsBeforeSettlement = units.length;
       openGate?.();
       const raced = await running;
       expect(raced.kind).toBe('receipt');
@@ -812,6 +860,7 @@ describe('dreaming local store on SqliteKernel', () => {
       expect(raced.receiptDigest).toBe(settled.receiptDigest);
       expect(raced.passIdempotencyKey).toBe(settled.passIdempotencyKey);
       expect(originalCalls).toBe(1);
+      expect(units).toHaveLength(unitsBeforeSettlement);
       expect((await replacement.findPassReceipt(PASS_KEY_VECTOR))?.receiptDigest).toBe(settled.receiptDigest);
     } finally {
       openGate?.();
@@ -835,7 +884,7 @@ describe('dreaming local store on SqliteKernel', () => {
       await expect(store.runPass(passTuple, leased, failing())).rejects.toThrow('llm-mesh route timeout');
       expect(calls).toBe(1);
       const healthy = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       // Inside the lease the reservation is still owned.
       await expect(store.runPass(passTuple, leased, healthy()))
         .rejects.toMatchObject({ code: 'PASS_IN_FLIGHT' });
@@ -904,11 +953,11 @@ describe('dreaming local store on SqliteKernel', () => {
       const expired = { ...leased, nowMs: admission.nowMs + leaseMs + 1 };
       // The persisted domain still fences a replacement from another domain.
       await expect(reopened.runPass(passTuple, expired, adapterDouble(
-        async () => ({ batchDigest: DIGEST }),
+        async () => SYNTH_BATCH,
         { idempotentOnRecovery: true, idempotencyDomain: 'llm-mesh:synthesis-v2' })))
         .rejects.toMatchObject({ code: 'PASS_EFFECT_UNKNOWN' });
       const recovered = await reopened.runPass(passTuple, expired, adapterDouble(
-        async () => ({ batchDigest: DIGEST }), { idempotentOnRecovery: true }));
+        async () => SYNTH_BATCH, { idempotentOnRecovery: true }));
       expect(recovered.kind).toBe('receipt');
       if (recovered.kind !== 'receipt') throw new Error('expected a settled receipt');
       expect(recovered.synthesised).toBe(true);
@@ -923,7 +972,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       // B4: the whole tuple is checked against the binding and the registry.
       await expect(store.runPass({ ...passTuple, tenantId: 'tenant-other' }, admission, adapter()))
         .rejects.toMatchObject({ name: 'StorageDeniedError' });
@@ -983,7 +1032,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true) });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       // M3/N7: the reservation entry persists a 15-digit millisecond expiry, so
       // a fractional clock, a fractional activity stamp and an expiry wider
       // than that field are refused instead of rounded or truncated.
@@ -1013,7 +1062,7 @@ describe('dreaming local store on SqliteKernel', () => {
         llm: llmDouble(false), deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       const result = await degraded.runPass(passTuple, admission, adapter());
       expect(result.kind).toBe('deterministic_only');
       expect(result.kind === 'deterministic_only' && result.degradedDeterministicOnly).toBe(true);
@@ -1043,7 +1092,7 @@ describe('dreaming local store on SqliteKernel', () => {
         admissionAuthority: authorityDouble() });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       const partial = await store.runPass(passTuple, admission, adapter());
       expect(partial.kind).toBe('deterministic_only');
       if (partial.kind !== 'deterministic_only') throw new Error('expected an incomplete deterministic pass');
@@ -1115,7 +1164,7 @@ describe('dreaming local store on SqliteKernel', () => {
     const kernel = openKernel(dir);
     let calls = 0;
     const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-      async () => { calls += 1; return { batchDigest: DIGEST }; });
+      async () => { calls += 1; return SYNTH_BATCH; });
     try {
       let failStage = true;
       const failing = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
@@ -1181,7 +1230,7 @@ describe('dreaming local store on SqliteKernel', () => {
       await expect(store.findPassReceipt(key)).rejects.toMatchObject({ name: 'StorageUnavailableError' });
       let calls = 0;
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       await expect(store.runPass(passTuple, admission, adapter()))
         .rejects.toMatchObject({ name: 'StorageUnavailableError' });
       expect(calls).toBe(0);
@@ -1202,7 +1251,7 @@ describe('dreaming local store on SqliteKernel', () => {
         createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
           deterministic: { process: async () => { stages += 1; return { throughCursor: '7' }; } }, ...extra });
       const adapter = (): DreamingSynthesisAdapterV1 => adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; });
+        async () => { calls += 1; return SYNTH_BATCH; });
       const denyingAuthority = authorityDouble(false);
       const denied = counting({ admissionAuthority: denyingAuthority });
       // Replacing attest after bind cannot redirect the bound authority.
@@ -1337,7 +1386,7 @@ describe('dreaming local store on SqliteKernel', () => {
           .toMatchObject({ name: 'StorageUnavailableError' });
         let calls = 0;
         await expect(store.runPass(passTuple, admission, adapterDouble(
-          async () => { calls += 1; return { batchDigest: DIGEST }; })), round.name)
+          async () => { calls += 1; return SYNTH_BATCH; })), round.name)
           .rejects.toMatchObject({ name: 'StorageUnavailableError' });
         expect(calls, round.name).toBe(0);
       } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -1516,7 +1565,7 @@ describe('dreaming local store on SqliteKernel', () => {
       const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
         deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
       const result = await store.runPass(passTuple, admission, adapterDouble(
-        async () => ({ batchDigest: DIGEST })));
+        async () => SYNTH_BATCH));
       if (result.kind !== 'receipt') throw new Error('expected a settled receipt');
       expect(result.synthesised).toBe(true);
       kernel.close();
@@ -1558,6 +1607,7 @@ describe('dreaming local store on SqliteKernel', () => {
       // reservation held, so reusing one tuple would read PASS_IN_FLIGHT.
       const firstTuple = { ...passTuple, canonicalWindowId: 'window-lying-1' };
       const secondTuple = { ...passTuple, canonicalWindowId: 'window-lying-2' };
+      const digestOnlyTuple = { ...passTuple, canonicalWindowId: 'window-digest-only' };
       await expect(store.runPass(firstTuple, admission,
         lying(DIGEST, canonicalizeMemoryJcs({ tampered: 'batch' }))))
         .rejects.toBeInstanceOf(StorageInvalidCommandError);
@@ -1565,8 +1615,13 @@ describe('dreaming local store on SqliteKernel', () => {
       await expect(store.runPass(secondTuple, admission,
         lying(sha256(canonicalizeMemoryJcs({ entries: [], schema: 'dreaming-synthesis-batch-v1' })), pretty)))
         .rejects.toBeInstanceOf(StorageInvalidCommandError);
+      const digestOnly = { batchDigest: SYNTH_DIGEST } as typeof SYNTH_BATCH;
+      await expect(store.runPass(digestOnlyTuple, admission, adapterDouble(async () => digestOnly)))
+        .rejects.toMatchObject({ name: 'StorageInvalidCommandError',
+          message: 'dreaming synthesis adapter requires bounded canonical batch bytes' });
       expect(await store.findPassReceipt(dreamingPassIdempotencyKey(firstTuple))).toBeNull();
       expect(await store.findPassReceipt(dreamingPassIdempotencyKey(secondTuple))).toBeNull();
+      expect(await store.findPassReceipt(dreamingPassIdempotencyKey(digestOnlyTuple))).toBeNull();
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
