@@ -716,38 +716,66 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const fields = record as Record<string, unknown>;
     // 6. Commit: the phase transitions of §2.2, with the authority image
     // staged inside the same aggregate.
-    if (type === 'ready') {
+    if (type === 'hello') {
       if (phase !== 'HANDSHAKING') return refusal('sync-state-invalid');
+      helloSeen = true;
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'ready') {
+      // F4: readiness is bound to a completed handshake and to this
+      // connection generation; an uncorrelated ready terminates the link.
+      if (phase !== 'HANDSHAKING' || !helloSeen || fields.linkGeneration !== generation) {
+        return refusal('sync-state-invalid');
+      }
       syncGeneration = fields.syncGeneration as number;
+      lastBeginGeneration = null;
+      syncInFlight = false;
+      peerAck = null;
+      appliedEmitted = null;
       deadlineAt = now() + deadlineMs;
       phase = 'INITIAL_SYNC';
       return { ok: true, observed: true, emitted: [] };
     }
-    if (type === 'state.begin' || type === 'state.part' || type === 'state.end') {
-      // §2.2: an authority change on an operational link re-opens
-      // synchronization without touching the connection generation, the
-      // terminal bindings, the catalogue counters or the credit ledgers.
-      const enteringRefresh = type === 'state.begin' && phase === 'ACTIVE';
-      if (enteringRefresh) {
+    if (type === 'revoked' || type === 'superseded' || type === 'kill' || type === 'bye') {
+      // §7.5: closure on the current transport ends this generation.
+      return refusal(type);
+    }
+    if (type === 'enrol.lifecycle') {
+      if (fields.kind === 'hard-expired') return refusal('hard-expired');
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'err' && fields.code === 'enrolment-refresh-expired') {
+      terminateNow('enrolment-refresh-expired', true);
+      return {
+        ok: false, code: 'enrolment-refresh-expired', observed: true, terminated: true, preAdmission: true,
+      };
+    }
+    if (type === 'state.begin') {
+      const admitted = admitBegin(fields);
+      if (!admitted.ok) return refusal('sync-state-invalid');
+      if (admitted.enteringRefresh) {
         phase = 'REFRESHING';
         if (deadlineAt === null) deadlineAt = now() + deadlineMs;
-        authority.reset();
       }
-      let staged = authority.stage(record);
-      if (!staged.ok && type === 'state.begin' && !enteringRefresh) {
-        // §2.2: a newer image restarts synchronization with the next
-        // syncGeneration and preserves the original activation deadline.
-        authority.reset();
-        staged = authority.stage(record);
+      return { ok: true, observed: true, emitted: [] };
+    }
+    if (type === 'state.part' || type === 'state.end') {
+      if (!syncInFlight || fields.syncGeneration !== lastBeginGeneration) {
+        syncInFlight = false;
+        return refusal('sync-state-invalid');
       }
-      if (!staged.ok) return refusal('sync-state-invalid');
-      if (type === 'state.begin') syncGeneration = fields.syncGeneration as number;
+      if (!authority.stage(record).ok) {
+        syncInFlight = false;
+        return refusal('sync-state-invalid');
+      }
       const emitted: Record<string, unknown>[] = [];
       if (type === 'state.end') {
+        syncInFlight = false;
         const applied = authority.activeImage();
         if (applied === null) return refusal('sync-state-invalid');
         syncGeneration = applied.syncGeneration;
         if (role === 'node') {
+          appliedEmitted = tupleOf(applied);
           emitted.push(buildTrunkStateApplied(applied, sequences['node-to-app'].next()));
         }
       }
@@ -755,22 +783,29 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
     if (type === 'state.active') {
       const applied = authority.activeImage();
-      if (applied === null) return refusal('sync-state-invalid');
-      if (
-        fields.syncGeneration !== applied.syncGeneration
-        || fields.stateRevision !== applied.stateRevision
-        || fields.imageSha256 !== applied.imageSha256
-      ) {
+      if (applied === null || appliedEmitted === null) return refusal('sync-state-invalid');
+      if (!matchesTuple(fields, appliedEmitted) || !matchesTuple(fields, applied)) {
         return refusal('sync-state-invalid');
       }
       phase = 'ACTIVE';
       deadlineAt = null;
+      peerAck = null;
+      appliedEmitted = null;
       return { ok: true, observed: true, emitted: [] };
     }
     if (type === 'state.applied') {
-      // §7.2/§7.5: the node's acknowledgement completes the app-side refresh.
-      phase = 'ACTIVE';
-      deadlineAt = null;
+      // §7.2: the acknowledgement validates the staged image on the app hop
+      // and arms outbound state.active; it never activates by itself (F3).
+      const applied = authority.activeImage();
+      if (
+        phase === 'ACTIVE'
+        || applied === null
+        || peerAck !== null
+        || !matchesTuple(fields, applied)
+      ) {
+        return refusal('sync-state-invalid');
+      }
+      peerAck = tupleOf(applied);
       return { ok: true, observed: true, emitted: [] };
     }
     if (!isTrunkLifecycleRecord(type)) {
@@ -805,42 +840,60 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (!isTrunkLifecycleRecord(type)) {
       return { ok: false, code: 'record-not-admitted' };
     }
+    if (type === 'ready') {
+      // F4: readiness only after the completed handshake, for this generation.
+      if (!helloSeen || prospective.linkGeneration !== generation) {
+        return { ok: false, code: 'sync-state-invalid' };
+      }
+    }
     if (type === 'state.begin') {
-      if (phase === 'ACTIVE') {
+      // F7: admission validates before any phase, deadline or staging reset.
+      const admitted = admitBegin(prospective);
+      if (!admitted.ok) return { ok: false, code: 'sync-state-invalid' };
+      if (admitted.enteringRefresh) {
         phase = 'REFRESHING';
         if (deadlineAt === null) deadlineAt = now() + deadlineMs;
-        authority.reset();
       }
-      if (!authority.stage(prospective).ok) return { ok: false, code: 'sync-state-invalid' };
-      syncGeneration = prospective.syncGeneration as number;
     } else if (type === 'state.part' || type === 'state.end') {
-      if (!authority.stage(prospective).ok) return { ok: false, code: 'sync-state-invalid' };
+      if (!syncInFlight || prospective.syncGeneration !== lastBeginGeneration) {
+        return { ok: false, code: 'sync-state-invalid' };
+      }
+      if (!authority.stage(prospective).ok) {
+        syncInFlight = false;
+        return { ok: false, code: 'sync-state-invalid' };
+      }
       if (type === 'state.end') {
+        syncInFlight = false;
         const applied = authority.activeImage();
         if (applied === null) return { ok: false, code: 'sync-state-invalid' };
         syncGeneration = applied.syncGeneration;
       }
     } else if (type === 'state.active') {
+      // §7.2/F3: activation requires the staged image AND the matching peer
+      // acknowledgement, both still current.
       const applied = authority.activeImage();
-      if (applied === null) return { ok: false, code: 'sync-state-invalid' };
-      if (
-        prospective.syncGeneration !== applied.syncGeneration
-        || prospective.stateRevision !== applied.stateRevision
-        || prospective.imageSha256 !== applied.imageSha256
-      ) {
+      if (applied === null || peerAck === null) return { ok: false, code: 'sync-state-invalid' };
+      if (!matchesTuple(prospective, applied) || !matchesTuple(prospective, peerAck)) {
         return { ok: false, code: 'sync-state-invalid' };
       }
     }
     const s = sequences[directions.outbound].next();
+    if (type === 'hello') helloSeen = true;
     if (type === 'ready') {
       // §2.2/§7.2: the node's readiness starts the activation deadline.
       syncGeneration = prospective.syncGeneration as number;
+      lastBeginGeneration = null;
+      syncInFlight = false;
+      peerAck = null;
+      appliedEmitted = null;
       deadlineAt = now() + deadlineMs;
       phase = 'INITIAL_SYNC';
     }
     if (type === 'state.active') {
       phase = 'ACTIVE';
       deadlineAt = null;
+      peerAck = null;
+      appliedEmitted = null;
     }
     return { ok: true, record: Object.freeze(prospective), s };
   };
@@ -868,6 +921,11 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       deadlineAt = null;
       syncGeneration = null;
       terminated = null;
+      helloSeen = false;
+      lastBeginGeneration = null;
+      syncInFlight = false;
+      peerAck = null;
+      appliedEmitted = null;
       sequences['node-to-app'].reset(nextGeneration);
       sequences['app-to-node'].reset(nextGeneration);
       authority.reset();
