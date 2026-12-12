@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { createReleaseReader, type FetchFn, type S3StoreConfig } from '../server/adapters/s3.ts';
+import type { PageMetadata } from '../server/ports.ts';
+import { createRawRouter } from '../server/router.ts';
 
 // M1 — a ranged pinned read is only trusted when storage answers a partial
 // response whose Content-Range matches the bytes that were asked for. Any
@@ -10,6 +14,7 @@ import { createReleaseReader, type FetchFn, type S3StoreConfig } from '../server
 
 const PAGE = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const RELEASE = 'b2c46f6c-1f4a-4a2b-9f36-3f1c2f5f9f11';
+const RAW_SITE = 'https://page.example.test';
 const BODY = Buffer.from('0123456789');
 const STORE = {
   endpoint: 'https://s3.test', region: 'bhs', bucket: 'bucket', prefix: 'preprod',
@@ -105,4 +110,86 @@ test('serves a whole pinned version from its content length', async () => {
   assert.ok(file);
   assert.deepEqual([file.size, file.versionId], [BODY.length, 'v7']);
   assert.deepEqual(seen, [{ versionId: 'v7', range: null }]);
+});
+
+test('refuses a whole-version read whose response carries no content length', async () => {
+  const { reader } = readerFor(() => new Response(BODY, {
+    status: 200, headers: { 'content-type': 'text/html' },
+  }));
+  await assert.rejects(
+    reader.openFile(PAGE, RELEASE, 'index.html', { versionId: 'v1' }),
+    (error: Error & { code?: string }) => error.code === 'pinned_range_unverified',
+  );
+});
+
+test('refuses a whole-version read whose content length is blank', async () => {
+  const { reader } = readerFor(() => new Response(BODY, {
+    status: 200, headers: { 'content-type': 'text/html', 'content-length': '' },
+  }));
+  await assert.rejects(
+    reader.openFile(PAGE, RELEASE, 'index.html', { versionId: 'v1' }),
+    (error: Error & { code?: string }) => error.code === 'pinned_range_unverified',
+  );
+});
+
+test('refuses a Content-Range whose lengths are not safe integers', async () => {
+  const { reader } = readerFor(() => new Response(BODY.subarray(0, 5), {
+    status: 206, headers: { 'content-type': 'text/html', 'content-range': 'bytes 0-4/99999999999999999999' },
+  }));
+  await assert.rejects(
+    reader.openFile(PAGE, RELEASE, 'index.html', { versionId: 'v1', range: { start: 0, endInclusive: 4 } }),
+    (error: Error & { code?: string }) => error.code === 'pinned_range_unverified',
+  );
+});
+
+test('refuses a partial response whose content length disagrees with the requested span', async () => {
+  const { reader } = readerFor(() => new Response(BODY.subarray(2, 7), {
+    status: 206,
+    headers: { 'content-type': 'text/html', 'content-range': `bytes 2-6/${BODY.length}`, 'content-length': '2' },
+  }));
+  await assert.rejects(
+    reader.openFile(PAGE, RELEASE, 'index.html', { versionId: 'v1', range: { start: 2, endInclusive: 6 } }),
+    (error: Error & { code?: string }) => error.code === 'pinned_range_unverified',
+  );
+});
+
+test('never streams past the requested span', async () => {
+  // A broken upstream answers the requested span but streams extra bytes after it.
+  const { reader } = readerFor(() => new Response(Buffer.concat([BODY.subarray(2, 7), Buffer.from('EXTRA')]), {
+    status: 206, headers: { 'content-type': 'text/html', 'content-range': `bytes 2-6/${BODY.length}` },
+  }));
+  const file = await reader.openFile(PAGE, RELEASE, 'index.html',
+    { versionId: 'v1', range: { start: 2, endInclusive: 6 } });
+  assert.ok(file);
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of file.stream) chunks.push(chunk);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from('23456'));
+});
+
+test('the raw host answers an unsatisfiable range with 416 and reads nothing', async () => {
+  const asked: Array<{ versionId: string; range?: { start: number; endInclusive: number } }> = [];
+  const route = createRawRouter(RAW_SITE, {
+    commentsEnabled: false, log: () => undefined, readOnly: true,
+    currentReleaseId: async () => RELEASE,
+    page: async () => ({ id: PAGE, releaseId: RELEASE, files: [
+      { path: 'index.html', mime: 'text/html', size: BODY.length, versionId: 'v1' },
+    ] }) as unknown as PageMetadata,
+    verifier: { verifyGrant: () => ({ releaseId: RELEASE, accessGrantId: 'access-1' }) } as never,
+    access: { hasReaderGrant: async () => true } as never,
+    reader: {
+      async openFile(_id: string, _release: string, _path: string, input: { versionId: string;
+        range?: { start: number; endInclusive: number } }) {
+        asked.push({ versionId: input.versionId, ...(input.range === undefined ? {} : { range: input.range }) });
+        return null;
+      },
+    } as never,
+  });
+  const req = new IncomingMessage(new Socket());
+  req.method = 'GET';
+  req.headers = { cookie: '__Host-artifacts_grant=grant', range: `bytes=${BODY.length}-` };
+  req.headersDistinct = { 'sec-fetch-dest': ['iframe'] };
+  const response = await route({ req, target: '/index.html', path: '/index.html', origin: RAW_SITE }, PAGE);
+  assert.equal(response.status, 416);
+  assert.equal(response.headers.get('content-range'), `bytes */${BODY.length}`);
+  assert.deepEqual(asked, [], 'an unsatisfiable range never reaches storage');
 });
