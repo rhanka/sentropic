@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import { archiveRowSnapshot, assertPreparedWrites, effectiveEntry, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from './archive-writes.js';
-import { captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
+import { bindingOf, captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
@@ -151,26 +151,39 @@ interface PreparedRegistration {
  */
 const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<PreparedRegistration> => {
   const now = input.now ?? (() => new Date().toISOString());
-  const ledgerBinding = captureLedgerBinding(input.stateDir);
+  // The ledger objects are held before the first asynchronous step, and the
+  // initial binding is derived from those descriptors: while they are held
+  // the kernel cannot free their inodes, so no replacement can borrow the
+  // recorded identity during preparation (R4-4). An absent directory has no
+  // object to hold; only then is the binding captured from the location.
+  const retained = holdLedgerHandles(input.stateDir, false);
+  const ledgerBinding = retained !== null ? bindingOf(retained) : captureLedgerBinding(input.stateDir);
   const retainedRoot = input.retainedRoot === undefined ? undefined : resolve(input.retainedRoot);
-  const manifest = immutableArchiveData(assertValidLegacyAdoptionManifest(immutableArchiveData(input.manifest)));
+  let manifest: ReturnType<typeof assertValidLegacyAdoptionManifest>;
+  let authority: IssuedPreparation;
+  let location: { manifest: ReturnType<typeof assertValidLegacyAdoptionManifest>; stateDir: string; retainedRoot: string | undefined };
+  try {
+    manifest = immutableArchiveData(assertValidLegacyAdoptionManifest(immutableArchiveData(input.manifest)));
+    // The preparation identity, its confinement and the ledger location exist
+    // before any hashing: only observations minted under them can be issued or
+    // persisted (R3-2, N6), and only at the ledger held here (R4-4).
+    authority = Object.freeze({
+      preparation: Object.freeze({}),
+      manifest,
+      confinement: immutableArchiveData(await confinementContext(retainedRoot, [ledgerBinding.stateDir])),
+      ledger: ledgerBinding,
+    });
+    location = { manifest, stateDir: ledgerBinding.stateDir, retainedRoot: retainedRoot === undefined ? undefined : authority.confinement.root };
+    await assertLocalEvidence(manifest, location);
+  } catch (error) {
+    releaseLedgerHandles(retained);
+    throw error;
+  }
   const digest = manifestDigestOf(manifest);
-  // The preparation identity, its confinement and the ledger location exist
-  // before any hashing: only observations minted under them can be issued or
-  // persisted (R3-2, N6), and only at the ledger captured here (R4-4).
-  const authority: IssuedPreparation = Object.freeze({
-    preparation: Object.freeze({}),
-    manifest,
-    confinement: immutableArchiveData(await confinementContext(retainedRoot, [ledgerBinding.stateDir])),
-    ledger: ledgerBinding,
-  });
-  const location = { manifest, stateDir: ledgerBinding.stateDir, retainedRoot: retainedRoot === undefined ? undefined : authority.confinement.root };
-  await assertLocalEvidence(manifest, location);
   // Preparation is genuinely read-only: it hashes the retained files and reads
   // the ledger, so a refused or abandoned preparation leaves no state directory,
-  // key or database behind (R3-3). The objects it does verify stay held until
+  // key or database behind (R3-3). The objects it verified stay held until
   // persistence, so identity is never re-derived from a pathname (R4-4).
-  const retained = holdLedgerHandles(ledgerBinding.stateDir, false);
   let ledger: SessionArchiveLedger;
   try {
     ledger = openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding, retained ?? undefined);
