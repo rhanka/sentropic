@@ -55,6 +55,19 @@ const LITERALS: Record<string, unknown> = { trueValue: true, falseValue: false, 
 export async function walkJson<T>(input: {
   bytes: AsyncIterable<Uint8Array>;
   field?: (key: string) => FieldStream<T> | undefined;
+  /**
+   * M4 wiring — declared array-of-bytes fields (the artifacts profile's
+   * `bytes` file content): numbers stream one by one to the hook instead of
+   * being assembled, so a large integer array never materializes either.
+   */
+  arrayField?: (key: string) => FieldStream<number> | undefined;
+  /**
+   * M4 wiring — when true, a streamed field leaves a `{ $staged: index }`
+   * marker in the document (index into `streamed`, in encounter order) so the
+   * caller can bind each staged result to its exact containing object,
+   * whatever order the object's fields arrived in. Default: field omitted.
+   */
+  placeholders?: boolean;
   limits?: Partial<WalkLimits>;
 }): Promise<WalkResult<T>> {
   const limits = { ...WALK_LIMITS, ...input.limits };
@@ -115,9 +128,10 @@ export async function walkJson<T>(input: {
     const streamer = key === undefined ? undefined : input.field?.(key);
     if (streamer) {
       const state = { whole: false };
+      const index = streamed.length;
       streamed.push(await streamer(fieldChunks(state)));
       if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
-      return undefined;
+      return input.placeholders === true ? { $staged: index } : undefined;
     }
     let text = '';
     for (;;) {
@@ -133,13 +147,13 @@ export async function walkJson<T>(input: {
     }
   };
 
-  const readNumber = async (): Promise<number> => {
+  const readNumber = async (chargeMeta = true): Promise<number> => {
     let text = '';
     for (;;) {
       const token = await pull();
       if (token.name === 'numberChunk') {
         const piece = String(token.value ?? '');
-        charge(piece.length);
+        if (chargeMeta) charge(piece.length);
         text += piece;
         continue;
       }
@@ -179,6 +193,32 @@ export async function walkJson<T>(input: {
     if (token.name === 'startNumber') return readNumber();
     if (token.name in LITERALS) return LITERALS[token.name];
     if (token.name === 'startArray') {
+      const arrayStreamer = key === undefined ? undefined : input.arrayField?.(key);
+      if (arrayStreamer) {
+        const state = { whole: false };
+        const index = streamed.length;
+        const numbers = async function* numbers() {
+          for (;;) {
+            const next = await peek();
+            if (next === undefined) throw new Error('JSON request ended before the document was complete');
+            if (next.name === 'endArray') {
+              await pull();
+              state.whole = true;
+              return;
+            }
+            const head = await pull();
+            if (head.name !== 'startNumber') throw new Error(`unexpected ${head.name} inside a streamed byte array`);
+            const value = await readNumber(false);
+            if (!Number.isInteger(value) || value < 0 || value > 255) {
+              throw new Error(`byte array value ${value} is not a byte`);
+            }
+            yield value;
+          }
+        };
+        streamed.push(await arrayStreamer(numbers()) as T);
+        if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
+        return input.placeholders === true ? { $staged: index } : undefined;
+      }
       const items: unknown[] = [];
       for (;;) {
         const next = await peek();

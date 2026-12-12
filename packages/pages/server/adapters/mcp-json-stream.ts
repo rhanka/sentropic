@@ -16,7 +16,7 @@ import { createBase64Decoder, createUtf8Encoder } from './content-codec.ts';
 import { walkJson } from './json-token-walker.ts';
 
 /** A publication parameter whose bytes are staged instead of assembled. */
-export type ContentFieldSpec = { name: string; encoding: 'base64' | 'utf8' };
+export type ContentFieldSpec = { name: string; encoding: 'base64' | 'utf8' | 'byteArray' };
 
 /** Consumes one content field's decoded bytes; resolves to whatever it staged. */
 export type ContentSink<T> = (field: ContentFieldSpec, bytes: AsyncIterable<Uint8Array>) => Promise<T>;
@@ -39,13 +39,25 @@ export async function ingestJsonStream<T>(input: {
   contentFields: readonly ContentFieldSpec[];
   sink: ContentSink<T>;
   limits?: JsonIngestLimits;
+  /** Leave `{ $staged: index }` markers in the document (see the walker). */
+  placeholders?: boolean;
 }): Promise<{ document: unknown; staged: T[] }> {
   const maxContentBytes = input.limits?.maxContentBytes ?? JSON_INGEST_LIMITS.maxContentBytes;
   const fields = new Map(input.contentFields.map((field) => [field.name, field]));
   let contentBytes = 0;
 
+  /** Counts aggregate decoded content across every field of the document. */
+  const bound = (out: Uint8Array): Uint8Array => {
+    contentBytes += out.byteLength;
+    if (contentBytes > maxContentBytes) {
+      throw new Error(`decoded content exceeds its ${maxContentBytes}-byte bound`);
+    }
+    return out;
+  };
+
   const result = await walkJson<T>({
     bytes: input.bytes,
+    placeholders: input.placeholders,
     limits: {
       maxDepth: input.limits?.maxDepth,
       maxKeyChars: input.limits?.maxKeyChars,
@@ -53,27 +65,41 @@ export async function ingestJsonStream<T>(input: {
     },
     field: (key) => {
       const field = fields.get(key);
-      if (!field) return undefined;
+      if (!field || field.encoding === 'byteArray') return undefined;
       return async (chunks) => input.sink(field, decoded(field, chunks));
+    },
+    arrayField: (key) => {
+      const field = fields.get(key);
+      if (!field || field.encoding !== 'byteArray') return undefined;
+      return async (chunks) => input.sink(field, byteArrayChunks(chunks));
     },
   });
 
-  /** Decodes one field's chunks, counting the aggregate decoded content. */
+  /** Decodes one string field's chunks through its incremental decoder. */
   async function* decoded(field: ContentFieldSpec, chunks: AsyncIterable<string>): AsyncIterable<Uint8Array> {
     const decoder = field.encoding === 'base64' ? createBase64Decoder() : createUtf8Encoder();
-    const bound = (out: Uint8Array): Uint8Array => {
-      contentBytes += out.byteLength;
-      if (contentBytes > maxContentBytes) {
-        throw new Error(`decoded content exceeds its ${maxContentBytes}-byte bound`);
-      }
-      return out;
-    };
     for await (const chunk of chunks) {
       const out = bound(decoder.write(chunk));
       if (out.byteLength > 0) yield out;
     }
     const tail = bound(decoder.end());
     if (tail.byteLength > 0) yield tail;
+  }
+
+  /** Packs streamed byte-array numbers into bounded batches for the sink. */
+  async function* byteArrayChunks(chunks: AsyncIterable<number>): AsyncIterable<Uint8Array> {
+    let batch = new Uint8Array(64 * 1024);
+    let filled = 0;
+    for await (const value of chunks) {
+      if (filled === batch.byteLength) {
+        yield bound(batch);
+        batch = new Uint8Array(64 * 1024);
+        filled = 0;
+      }
+      batch[filled] = value;
+      filled += 1;
+    }
+    if (filled > 0) yield bound(batch.subarray(0, filled));
   }
 
   return { document: result.document, staged: result.streamed };
