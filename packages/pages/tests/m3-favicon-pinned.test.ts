@@ -99,3 +99,57 @@ test('keeps data URIs and cross-origin hrefs off the storage path', async () => 
     { type: 'image/svg+xml', bytes: data });
   assert.deepEqual(opened.map(({ path }) => path), ['index.html']);
 });
+
+test('closes the index prefix read at the cap', async () => {
+  // A 2 MiB index served as 64 KiB chunks: the reader stops at the prefix cap
+  // and closes the pinned body instead of abandoning it mid-stream.
+  const chunk = Buffer.alloc(64 * 1024, 0x20);
+  const chunks = Array.from({ length: 32 }, () => new Uint8Array(chunk));
+  const probe = { returned: 0, served: 0 };
+  const stream: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      let index = 0;
+      return {
+        async next() {
+          if (index >= chunks.length) return { done: true, value: undefined };
+          probe.served += chunks[index].byteLength;
+          return { done: false, value: chunks[index++] };
+        },
+        async return() {
+          probe.returned += 1;
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+  const reader = {
+    async getFile(): Promise<never> {
+      throw new Error('whole-object read attempted');
+    },
+    async openFile() {
+      return { contentType: 'text/html', size: chunks.length * chunk.byteLength, versionId: 'v-index', stream };
+    },
+  };
+  const files = { 'index.html': Buffer.alloc(2 * 1024 * 1024, 0x20) };
+  const versions = { 'index.html': 'v-index' };
+  assert.equal(await publishedIcon(pinnedIconReader(reader, iconPage(files, versions)), 'https://page.example.test'),
+    undefined);
+  assert.equal(probe.returned, 1, 'the truncated prefix read is closed');
+  assert.equal(probe.served, 1024 * 1024, 'the prefix read never asks for a byte past the cap');
+});
+
+test('refuses an icon whose stream is shorter than the pinned length', async () => {
+  const files = { 'index.html': html(), 'favicon.svg': svg };
+  const versions = { 'index.html': 'v-index', 'favicon.svg': 'v-icon' };
+  const reader = {
+    async getFile(): Promise<never> {
+      throw new Error('whole-object read attempted');
+    },
+    async openFile(_page: string, _release: string, _path: string, input: { versionId: string }) {
+      return { contentType: 'image/svg+xml', size: svg.length, versionId: input.versionId,
+        stream: (async function* () { yield svg.subarray(0, 3); })() };
+    },
+  };
+  assert.equal(await publishedIcon(pinnedIconReader(reader, iconPage(files, versions)), 'https://page.example.test'),
+    undefined, 'a short stream never becomes the published icon');
+});

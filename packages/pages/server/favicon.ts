@@ -13,15 +13,28 @@ type IconPage = Pick<PageMetadata, 'id' | 'releaseId'> & Partial<Pick<PageMetada
 /** At most `cap` bytes of one published file; `null` when the release publishes none. */
 export type IconFileReader = (path: string, read: { cap: number; truncate: boolean }) => Promise<Uint8Array | null>;
 
+/** Releases the pinned response behind a stream nobody is going to read. */
+export const closeIconStream = async (stream: AsyncIterable<Uint8Array>): Promise<void> => {
+  await stream[Symbol.asyncIterator]().return?.();
+};
+
 const collect = async (stream: AsyncIterable<Uint8Array>, cap: number): Promise<Buffer> => {
+  const iterator = stream[Symbol.asyncIterator]();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for await (const chunk of stream) {
-    const room = cap - total;
-    if (room <= 0) break;
-    const slice = chunk.byteLength > room ? chunk.subarray(0, room) : chunk;
-    chunks.push(slice);
-    total += slice.byteLength;
+  try {
+    // The cap is tested before asking for a chunk, so a bounded read never
+    // pulls a byte past it, and the finally releases the rest either way.
+    while (total < cap) {
+      const { done, value } = await iterator.next();
+      if (done) break;
+      const room = cap - total;
+      const slice = value.byteLength > room ? value.subarray(0, room) : value;
+      chunks.push(slice);
+      total += slice.byteLength;
+    }
+  } finally {
+    await iterator.return?.();
   }
   return Buffer.concat(chunks);
 };
@@ -43,7 +56,12 @@ export function pinnedIconReader(reader: PinnedReleaseReaderPort, page: IconPage
     const length = Math.min(cap, asset.size);
     const file = await reader.openFile(page.id, page.releaseId, path,
       { versionId: asset.versionId, range: { start: 0, endInclusive: length - 1 } });
-    return file ? collect(file.stream, cap) : null;
+    if (!file) return null;
+    const collected = await collect(file.stream, cap);
+    // The published size is the contract: a shorter body is a truncated icon,
+    // not a smaller one. A prefix read is allowed to stop at the cap.
+    if (!truncate && collected.byteLength !== length) return null;
+    return collected;
   };
 }
 
