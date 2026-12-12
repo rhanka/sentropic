@@ -99,7 +99,7 @@ export async function walkJson<T>(input: {
    * (`id` at depth 1, `params.name` at depth 2) from here, before the content
    * it will stage and before any failure can need an answer.
    */
-  observe?: (key: string, value: unknown, depth: number) => void;
+  observe?: (key: string, value: unknown, depth: number, container: string | undefined) => void;
   limits?: Partial<WalkLimits>;
 }): Promise<WalkResult<T>> {
   // One `??` per bound: a caller that omits a limit — or forwards it as
@@ -333,6 +333,9 @@ export async function walkJson<T>(input: {
       }
     }
     if (token.name === 'startObject') {
+      // The key this object was read under: what its members are observed
+      // against (`params.name` is a member of the object named `params`).
+      const container = key;
       const object: Record<string, unknown> = {};
       const seen = new Set<string>();
       for (;;) {
@@ -359,7 +362,7 @@ export async function walkJson<T>(input: {
         if (value !== undefined) {
           Object.defineProperty(object, key, { value, enumerable: true, configurable: true, writable: true });
         }
-        input.observe?.(key, value, depth + 1);
+        input.observe?.(key, value, depth + 1, container);
       }
     }
     throw new Error(`unexpected ${token.name} in a JSON value`);

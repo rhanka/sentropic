@@ -87,8 +87,26 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const SEAM_MAX_ARRAY_ITEMS = 4096;
   const SEAM_MAX_STAGED_FIELDS = 256;
   const seamActive = staged !== undefined && host.publishStaged !== undefined;
-  /** What the walker learned about the call before its content arrived. */
-  type SeamIdentity = { id?: unknown; tool?: string };
+  /** What the walk learned about the call before its content arrived. */
+  type SeamIdentity = { id?: unknown; tool?: string; streaming?: boolean };
+  /**
+   * M3 — what a call may do, decided from its name alone. The walk consults
+   * this the instant it sees `params.name`, before the content that follows can
+   * be staged: a call is never streamed (and never staged) on the strength of
+   * arguments whose authorization has not been decided yet.
+   */
+  type SeamVerdict = { kind: 'stream' } | { kind: 'parsed' }
+    | { kind: 'unknown' } | { kind: 'forbidden'; scope: string }
+    | { kind: 'read_only' } | { kind: 'unavailable' };
+  /** Control flow inside a walk: this call is decided, stop staging it. */
+  class SealedCall extends Error {
+    readonly verdict: SeamVerdict;
+    constructor(verdict: SeamVerdict) {
+      super('walk sealed');
+      this.name = 'SealedCall';
+      this.verdict = verdict;
+    }
+  }
   type SeamOutcome = { kind: 'published'; result: Awaited<ReturnType<ArtifactApp['execute']>> }
     | { kind: 'failure'; cause: unknown };
   const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -122,7 +140,36 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     isRecord(value) && (value as Record<symbol, unknown>)[STAGED_MARKER] === true &&
       typeof value.$staged === 'number' ? value.$staged : undefined;
 
-  async function ingestStaged(bytes: AsyncIterable<Uint8Array>, identity: SeamIdentity) {
+  /** The one authority decision for an MCP call, used by the walk and the dispatch. */
+  const verdictFor = (name: unknown, actor: Actor): SeamVerdict => {
+    const tool = typeof name === 'string' && tools.has(name as ArtifactsToolName)
+      ? name as ArtifactsToolName : undefined;
+    if (tool === undefined) return { kind: 'unknown' };
+    const scope = scopeFor(tool);
+    if (!actor.scopes.includes(scope)) return { kind: 'forbidden', scope };
+    if (readOnly && !allowedDuringCutover(tool)) return { kind: 'read_only' };
+    if (!uploadPageEnabled(tool)) return { kind: 'unavailable' };
+    return PUBLISH_TOOLS.has(tool) ? { kind: 'stream' } : { kind: 'parsed' };
+  };
+  /** The transport answer for a verdict that refuses the call, in its shape. */
+  const refuseVerdict = (verdict: SeamVerdict, id: unknown): Response | undefined => {
+    const failure = (code: number, message: string) => Response.json({ jsonrpc: '2.0',
+      id: typeof id === 'string' || typeof id === 'number' ? id : null, error: { code, message } });
+    switch (verdict.kind) {
+      case 'unknown': return failure(-32602, 'Unknown tool');
+      case 'forbidden':
+        return mcpAuth
+          ? mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
+            `Missing required scope: ${verdict.scope}.`, { requiredScopes: [verdict.scope] }))
+          : error(403, 'insufficient_scope');
+      case 'read_only': return error(503, 'pages_read_only');
+      case 'unavailable': return error(503, 'browser_upload_unavailable');
+      default: return undefined;
+    }
+  };
+
+  async function ingestStaged(bytes: AsyncIterable<Uint8Array>, identity: SeamIdentity,
+    seal: (tool: string) => SeamVerdict) {
     const publication = staged!.publication;
     const attemptId = randomUUID();
     const done: StagedContent[] = [];
@@ -139,15 +186,30 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     };
     try {
       const result = await ingestJsonStream<StagedContent>({ bytes: counted(), contentFields: CONTENT_FIELDS,
-        placeholders: true,
-        observe: (key, value, depth) => {
+        placeholders: true, active: () => identity.streaming !== false,
+        observe: (key, value, depth, container) => {
           // The identity of the call is learned before its content: the id at
           // depth 1 and the tool name at depth 2 are what a failure has to
           // answer with (M5) and what authorizes the staging that follows (M3).
-          if (depth === 1 && key === 'id' && (typeof value === 'string' || typeof value === 'number')) {
+          // Both are addressed exactly — a top-level `id`, a `params.name` — so
+          // a same-named member elsewhere in the document decides nothing.
+          if (depth === 1 && container === undefined && key === 'id' &&
+              (typeof value === 'string' || typeof value === 'number')) {
             identity.id = value;
           }
-          if (depth === 2 && key === 'name' && typeof value === 'string') identity.tool = value;
+          // Content staging is on by default and turned off by the seal: a
+          // publication streams its content, an ordinary call keeps it as the
+          // ordinary value it is (M3).
+          if (depth === 2 && container === 'params' && key === 'name') {
+            if (typeof value === 'string') identity.tool = value;
+            const verdict = seal(typeof value === 'string' ? value : '');
+            // The seal is the walk's authorization gate: a refusal stops the
+            // walk before a byte is staged, and anything that is not a
+            // publication leaves the document with no content fields at all —
+            // an ordinary call is never staged, only read.
+            identity.streaming = verdict.kind === 'stream';
+            if (verdict.kind !== 'stream' && verdict.kind !== 'parsed') throw new SealedCall(verdict);
+          }
         },
         limits: { maxDepth: 32, maxKeyChars: 1024, maxMetadataChars: SEAM_METADATA_CHARS,
           // Two different budgets, deliberately: the walker bounds what one body
@@ -279,8 +341,14 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     const identity: SeamIdentity = {};
     let walked: Awaited<ReturnType<typeof ingestStaged>>;
     try {
-      walked = await ingestStaged(stream(), identity);
+      walked = await ingestStaged(stream(), identity, (tool) => verdictFor(tool, actor));
     } catch (failure) {
+      // The name decided the call, so the walk stopped before its content: a
+      // refused call answers its own refusal, having staged nothing (M3).
+      if (failure instanceof SealedCall) {
+        const refused = refuseVerdict(failure.verdict, identity.id);
+        if (refused !== undefined) return refused;
+      }
       // A request the walk could not turn into a call was never a call: it
       // answers the body contract, not an envelope about a request that does
       // not exist. A failure raised after the identity was walked keeps the
@@ -325,16 +393,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         actor.scopes.includes(scopeFor(name)) && (!readOnly || allowedDuringCutover(name)) && uploadPageEnabled(name)) });
       case 'tools/call': {
         const name = args.name as ArtifactsToolName;
-        if (!tools.has(name)) return failure(-32602, 'Unknown tool');
-        if (!actor.scopes.includes(scopeFor(name))) {
-          if (mcpAuth) {
-            return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
-              `Missing required scope: ${scopeFor(name)}.`, { requiredScopes: [scopeFor(name)] }));
-          }
-          return error(403, 'insufficient_scope');
-        }
-        if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
-        if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
+        // One authority decision, shared with the walk that may already have
+        // consulted it: the dispatch never decides differently from the seal.
+        const refused = refuseVerdict(verdictFor(name, actor), id);
+        if (refused !== undefined) return refused;
         // One normalization, applied to one value: a missing or null
         // `arguments` becomes `{}` here, and that exact value then reaches the
         // profile, the seam and the invocation. A value the profile cannot
@@ -521,7 +583,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       const identity: SeamIdentity = {};
       let walked: Awaited<ReturnType<typeof ingestStaged>>;
       try {
-        walked = await ingestStaged(stream(), identity);
+        // The tool is fixed by the path here, and already authorized above:
+        // the walk has nothing left to decide, only content to stage.
+        walked = await ingestStaged(stream(), identity, () => ({ kind: 'stream' }));
       } catch (failure) {
         const rejected = seamRejection(failure);
         if (rejected !== undefined) return rejected;

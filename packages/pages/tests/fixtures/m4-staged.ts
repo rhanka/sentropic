@@ -22,6 +22,7 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
   const discarded: string[] = [];
   let versions = 0;
   let largestAppend = 0;
+  let appends = 0;
   const whole = (key: string, versionId: string) => {
     const found = objects.get(key);
     if (!found || found.versionId !== versionId) throw new Error(`no sealed staging object ${key}@${versionId}`);
@@ -35,6 +36,7 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
       const parts: Uint8Array[] = [];
       return {
         async append(chunk) {
+          appends += 1;
           largestAppend = Math.max(largestAppend, chunk.byteLength);
           onAppend?.(chunk);
           parts.push(new Uint8Array(chunk));
@@ -54,7 +56,7 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
     },
     async discard({ key }) { discarded.push(key); objects.delete(key); },
   };
-  return { port, objects, discarded, largestAppend: () => largestAppend };
+  return { port, objects, discarded, appends: () => appends, largestAppend: () => largestAppend };
 }
 
 export type Published = { page: PageMetadata; files: readonly StagedReleaseFile[] };
