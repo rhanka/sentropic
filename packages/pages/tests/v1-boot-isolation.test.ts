@@ -91,13 +91,45 @@ test('control: legacy readiness fails when the injected S3 fetch throws (tripwir
 // poisoned to throw on any use; the control above proves the spy is live.
 const testDatabaseUrl = process.env.DATABASE_URL;
 
-async function healthyBoot(t: TestContext, mode: 'on' | 'readonly') {
+function registerBootCleanup(t: TestContext) {
+  const cleanups: Array<() => Promise<unknown>> = [];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.reverse()) {
+      try {
+        await cleanup();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Could not release Pages boot test resources');
+  });
+  return (cleanup: () => Promise<unknown>) => cleanups.push(cleanup);
+}
+
+async function bootDatabase(onCleanup: ReturnType<typeof registerBootCleanup>, prefix: 'pb1' | 'pb2') {
   assert.ok(testDatabaseUrl);
   const admin = new pg.Pool({ connectionString: testDatabaseUrl });
-  const name = 'pb1_' + randomUUID().replaceAll('-', '');
+  onCleanup(() => admin.end());
+  const name = `${prefix}_${randomUUID().replaceAll('-', '')}`;
   await admin.query(`CREATE DATABASE ${name}`);
+  onCleanup(() => admin.query(`DROP DATABASE ${name}`));
   const dbUrl = new URL('/' + name, testDatabaseUrl).href;
   const pool = new pg.Pool({ connectionString: dbUrl });
+  onCleanup(() => pool.end());
+  return { dbUrl, pool };
+}
+
+function closeServer(server: ReturnType<typeof createPagesServer>) {
+  return new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+}
+
+async function healthyBoot(t: TestContext, mode: 'on' | 'readonly') {
+  const onCleanup = registerBootCleanup(t);
+  const { dbUrl, pool } = await bootDatabase(onCleanup, 'pb1');
   const importEnv = await importEmptyPreprod(pool);
   let legacyCalls = 0;
   const s3Fetch = (async () => {
@@ -113,12 +145,7 @@ async function healthyBoot(t: TestContext, mode: 'on' | 'readonly') {
     S3_WRITER_ACCESS_KEY: 'writer', S3_WRITER_SECRET_KEY: 'test-writer-secret',
     S3_READER_ACCESS_KEY: 'reader', S3_READER_SECRET_KEY: 'test-reader-secret',
   }, s3Fetch, log: () => undefined });
-  t.after(async () => {
-    await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
-    await pool.end();
-    await admin.query(`DROP DATABASE ${name}`);
-    await admin.end();
-  });
+  onCleanup(() => closeServer(server));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -175,14 +202,10 @@ test('healthy PAGES_ARTIFACTS=readonly boot dispatches v1 routes and never reach
 // without it is an observable lifecycle counter proving the legacy adapters
 // were never constructed; the control at the end proves that tripwire fires
 // when the legacy branch is the selected one.
-async function authenticatedBoot(t: TestContext, mode: 'on' | 'readonly') {
-  assert.ok(testDatabaseUrl);
-  const admin = new pg.Pool({ connectionString: testDatabaseUrl });
-  const name = 'pb2_' + randomUUID().replaceAll('-', '');
-  await admin.query(`CREATE DATABASE ${name}`);
-  const dbUrl = new URL('/' + name, testDatabaseUrl).href;
-  const pool = new pg.Pool({ connectionString: dbUrl });
-  const importEnv = await importEmptyPreprod(pool);
+async function authenticatedBoot(t: TestContext, mode: 'on' | 'readonly', importPreprod = importEmptyPreprod) {
+  const onCleanup = registerBootCleanup(t);
+  const { dbUrl, pool } = await bootDatabase(onCleanup, 'pb2');
+  const importEnv = await importPreprod(pool);
   const idp = await startFakeIdp(t, site);
   let legacyCalls = 0;
   const s3Fetch = (async () => {
@@ -198,12 +221,7 @@ async function authenticatedBoot(t: TestContext, mode: 'on' | 'readonly') {
     PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'test-writer-secret',
     PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'test-reader-secret',
   }, s3Fetch, log: () => undefined });
-  t.after(async () => {
-    await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
-    await pool.end();
-    await admin.query(`DROP DATABASE ${name}`);
-    await admin.end();
-  });
+  onCleanup(() => closeServer(server));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -242,6 +260,29 @@ test('authenticated PAGES_ARTIFACTS=readonly dispatch reaches v1 without constru
   skip: !testDatabaseUrl && 'Run test-pages-db',
 }, async (t) => {
   await probeAuthenticatedV1(t, 'readonly');
+});
+
+test('a failed authenticated import releases the pool and drops the test database', {
+  skip: !testDatabaseUrl && 'Run test-pages-db',
+}, async (t) => {
+  let imported: { pool: pg.Pool; name: string } | undefined;
+  await t.test('fail after the new database is reachable', async (setup) => {
+    await assert.rejects(authenticatedBoot(setup, 'on', async (pool) => {
+      const { rows } = await pool.query<{ name: string }>('SELECT current_database() AS name');
+      imported = { pool, name: rows[0].name };
+      throw new Error('import tripwire');
+    }), /import tripwire/);
+  });
+  assert.ok(imported);
+  assert.ok(testDatabaseUrl);
+  const admin = new pg.Pool({ connectionString: testDatabaseUrl });
+  try {
+    const result = await admin.query('SELECT datname FROM pg_database WHERE datname = $1', [imported.name]);
+    assert.deepEqual(result.rows, []);
+    await assert.rejects(imported.pool.query('SELECT 1'), /Cannot use a pool after calling end/);
+  } finally {
+    await admin.end();
+  }
 });
 
 test('control: the missing-S3 construction tripwire fires when the legacy branch is selected', () => {
