@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, test } from 'node:test';
@@ -16,11 +16,11 @@ const makefile = fileURLToPath(new URL('../../../Makefile', import.meta.url));
 
 const sandbox = mkdtempSync(join(tmpdir(), 'pages-workspace-scratch-'));
 
-function run(args: string[]): { status: number; output: string } {
+function run(args: string[], env = process.env): { status: number; output: string } {
   try {
     const output = execFileSync('sh', [guard, ...args], {
       encoding: 'utf8',
-      env: { ...process.env },
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: 0, output };
@@ -64,13 +64,15 @@ function snapshot(root: string): string[] {
 
 test('the command runs in a scratch copy that excludes host dependency and git state', () => {
   const source = fixture('copy');
-  const scratch = join(sandbox, 'scratch-copy');
+  const scratch = mkdtempSync(join(sandbox, 'scratch-copy-'));
+  writeFileSync(join(scratch, 'unrelated'), 'preserve\n');
   const report = join(sandbox, 'report-copy.txt');
   const before = snapshot(source);
   const result = run([source, scratch, 'sh', '-ec', `pwd -P > "${report}"; find . -mindepth 1 | sort >> "${report}"`]);
   assert.equal(result.status, 0, result.output);
   const [cwd, ...entries] = readFileSync(report, 'utf8').trimEnd().split('\n');
-  assert.equal(cwd, join(realpathSync(sandbox), 'scratch-copy'), 'the command must run in the scratch copy');
+  assert.match(relative(realpathSync(scratch), cwd), /^pages-workspace\.[^/]+\/workspace$/,
+    'the command must run in a fresh directory under the scratch parent');
   assert.deepEqual(entries, ['./package.json', './packages', './packages/pages', './packages/pages/keep.txt'],
     'the copy must hold the tracked sources only');
   assert.deepEqual(snapshot(source), before, 'the source tree must not be created, written or removed');
@@ -78,25 +80,41 @@ test('the command runs in a scratch copy that excludes host dependency and git s
     'a pre-existing host dependency directory must survive the gate');
   assert.ok(existsSync(join(source, 'packages/pages/node_modules/inner/index.js')),
     'a pre-existing nested host dependency directory must survive the gate');
-  assert.ok(!existsSync(scratch), 'the scratch copy must be removed on exit');
+  assert.deepEqual(readdirSync(scratch), ['unrelated'], 'remove only the scratch copy on exit');
+  assert.equal(readFileSync(join(scratch, 'unrelated'), 'utf8'), 'preserve\n');
 });
 
 test('a failing command fails the gate and still removes the scratch copy', () => {
   const source = fixture('fail');
-  const scratch = join(sandbox, 'scratch-fail');
+  const scratch = mkdtempSync(join(sandbox, 'scratch-fail-'));
   const result = run([source, scratch, 'sh', '-ec', 'exit 3']);
   assert.equal(result.status, 3, result.output);
-  assert.ok(!existsSync(scratch), 'a failed gate must not leave its scratch copy behind');
+  assert.deepEqual(readdirSync(scratch), [], 'a failed gate must not leave its scratch copy behind');
   assert.ok(existsSync(join(source, 'packages/pages/keep.txt')), 'a failed gate must not touch the source tree');
 });
 
 test('refuses a scratch directory inside the source tree', () => {
   const source = fixture('inside');
+  mkdirSync(join(source, 'scratch'));
+  const alias = join(sandbox, 'inside-alias');
+  symlinkSync(join(source, 'scratch'), alias);
   const before = snapshot(source);
-  const result = run([source, join(source, 'scratch'), 'sh', '-ec', 'true']);
-  assert.equal(result.status, 1);
-  assert.match(result.output, /would be written inside the source tree/);
+  for (const parent of [join(source, 'scratch'), alias]) {
+    const result = run([source, parent, 'sh', '-ec', 'true']);
+    assert.equal(result.status, 1);
+    assert.match(result.output, /would be written inside the source tree/);
+  }
   assert.deepEqual(snapshot(source), before, 'a refused run must not create anything');
+});
+
+test('an archive creation failure skips extraction and execution and cleans up', () => {
+  const source = fixture('archive-fail');
+  const scratch = mkdtempSync(join(sandbox, 'scratch-archive-fail-'));
+  const tools = mkdtempSync(join(sandbox, 'tools-'));
+  writeFileSync(join(tools, 'tar'), '#!/bin/sh\n[ "$1" = cf ] && exit 7\nexit 8\n', { mode: 0o755 });
+  const result = run([source, scratch, 'sh', '-ec', 'exit 9'], { ...process.env, PATH: `${tools}:${process.env.PATH}` });
+  assert.equal(result.status, 7, result.output);
+  assert.deepEqual(readdirSync(scratch), []);
 });
 
 test('refuses a relative path, a missing source or a missing command', () => {
@@ -126,11 +144,16 @@ function recipe(target: string): string {
 
 test('the workspace gate mounts the repository read-only and installs in the scratch copy', () => {
   const body = recipe('test-pages-workspace');
+  const declaration = readFileSync(makefile, 'utf8').split('\n').find((line) => line.startsWith('test-pages-workspace:'));
+  assert.match(declaration ?? '', /^test-pages-workspace:[ \t]*##/,
+    'no Make prerequisite may run outside the scratch copy');
   assert.match(body, /-v "\$\(CURDIR\):\/src:ro"/, 'the repository must be mounted read-only');
   assert.doesNotMatch(body, /\$\(CURDIR\):\/workspace/, 'the gate must not mount the repository read-write');
   assert.match(body, /-w \/tmp/, 'the gate must work outside the mounted source');
   assert.match(body, /packages\/pages\/scripts\/workspace-scratch\.sh/, 'the gate must use the scratch guard');
   assert.match(body, /npm ci/, 'the install must still run');
+  assert.match(body, /workspace-scratch\.sh.*npm ci.*npm run build --workspace @sentropic\/oauth-verify.*npm run build --workspace @sentropic\/mcp-auth/,
+    'build both dependencies after installing in the scratch copy');
   assert.doesNotMatch(body, /rm -rf[^\n]*\$\(CURDIR\)/, 'no gate step may remove a host path');
   assert.doesNotMatch(body, /rm -rf[^\n]*\/src\b/, 'no gate step may remove a path inside the mounted source');
 });
