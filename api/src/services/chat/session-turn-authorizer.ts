@@ -65,8 +65,8 @@ export interface SessionTurnAuthorizerInput {
    */
   readonly workspaceAccess: (principalId: string, workspaceId: string) => Promise<boolean>;
   readonly binding: (sessionId: string) => Promise<SessionWorkspaceBinding | null>;
-  /** The generation this host currently serves. */
-  readonly generation: () => { generationId: string; status: string };
+  /** The generation this host currently serves, with the instant it started serving it. */
+  readonly generation: () => { generationId: string; status: string; createdAt: string };
   /** Lease lifetime anchored on the binding write, in seconds. */
   readonly leaseSeconds?: number;
   readonly now?: () => number;
@@ -162,12 +162,18 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
       || session.workspaceId !== turn.workspaceId || session.tenantId !== membership.tenantId
       || session.principalId !== verified.principalId) return refuse('binding_refused', tenant);
     const generation = input.generation();
-    const expiresAt = Date.parse(session.updatedAt) + leaseSeconds * 1000;
+    const renewedAt = Date.parse(session.updatedAt);
+    const generationStartedAt = Date.parse(generation.createdAt);
     const detail = { ...tenant, generationId: turn.generationId };
     if (generation.status !== 'active' || generation.generationId !== turn.generationId) {
       return refuse('generation_stale', detail);
     }
-    if (!Number.isFinite(expiresAt) || expiresAt <= now()) return refuse('lease_expired', detail);
+    // The binding write is the persisted lease authority, and it only counts for the generation it
+    // was renewed in: a renewal made before this generation started is stale until renewed again.
+    if (!Number.isFinite(renewedAt) || !Number.isFinite(generationStartedAt)
+      || renewedAt < generationStartedAt) return refuse('generation_stale', detail);
+    const expiresAt = renewedAt + leaseSeconds * 1000;
+    if (expiresAt <= now()) return refuse('lease_expired', detail);
     input.audit({ event: 'session.turn.authorize', outcome: 'accepted', requestId, operation, ...detail,
       sessionId: turn.sessionId, turnId: turn.turnId, latencyMs: now() - startedAt });
     return {
@@ -179,7 +185,8 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
       },
       binding: session,
       generation: { generationId: generation.generationId, status: 'active' },
-      lease: { sessionRef: { sessionId: turn.sessionId }, generationId: turn.generationId, expiresAt },
+      // The lease names the generation that granted it, never the generation the caller claimed.
+      lease: { sessionRef: { sessionId: turn.sessionId }, generationId: generation.generationId, expiresAt },
     };
   };
   return { authorize };

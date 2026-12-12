@@ -42,6 +42,8 @@ const authorizeWith = async (options: {
   membership?: { tenantId: string } | null; session?: SessionWorkspaceBinding | null;
   /** `false` models an approved tenant member with no role on this workspace. */
   workspaceAccess?: boolean;
+  /** When the active generation started; the lease authority is fenced against it. */
+  generationStartedAt?: string;
   /** `null` omits the override so the deployment resource resolver answers (the production shape). */
   resource?: string | null;
   /** The origin the request is served from; deployment configuration is independent of it. */
@@ -54,7 +56,8 @@ const authorizeWith = async (options: {
     membership: async () => options.membership === undefined ? { tenantId } : options.membership,
     workspaceAccess: async () => options.workspaceAccess ?? true,
     binding: async () => options.session === undefined ? binding() : options.session,
-    generation: () => ({ generationId: options.activeGenerationId ?? generationId, status: 'active' as const }),
+    generation: () => ({ createdAt: options.generationStartedAt ?? new Date(NOW - 120_000).toISOString(),
+      generationId: options.activeGenerationId ?? generationId, status: 'active' as const }),
     leaseSeconds, now: () => NOW, audit: record => records.push(record as AuditRecord),
   });
   const request = new Request(`https://${options.origin ?? 'sentropic.sent-tech.ca'}${turn(options.operation ?? 'submit').path}`, {
@@ -140,11 +143,27 @@ it('lets the submit scope stop its own turn', async () => {
   expect(records[0]).toMatchObject({ outcome: 'accepted', operation: 'cancel' });
 });
 
+it('fences the lease on the active generation, not only on the binding write', async () => {
+  // Renewed inside the active generation: the lease carries that generation and its deadline.
+  const inside = await authorizeWith({ token: submitToken, generationStartedAt: new Date(NOW - 120_000).toISOString() });
+  expect(inside.authority).toMatchObject({
+    lease: { sessionRef: { sessionId }, generationId, expiresAt: NOW - 60_000 + leaseSeconds * 1000 },
+  });
+  expect(inside.records[0]).toMatchObject({ outcome: 'accepted', operation: 'submit' });
+
+  // The same unexpired binding, renewed before the generation that now serves the turn started: a
+  // cutover invalidates it until the client renews explicitly.
+  const crossed = await authorizeWith({ token: submitToken, generationStartedAt: new Date(NOW - 30_000).toISOString() });
+  expect(crossed.authority).toBeNull();
+  expect(crossed.records[0]).toMatchObject({ outcome: 'refused', reasonCode: 'generation_stale' });
+});
+
 it('refuses a stale generation, an expired lease, a non-member and a foreign binding', async () => {
   const cases = [
     [{ token: submitToken, turnGenerationId: 'generation-0' }, 'generation_stale'],
     [{ token: submitToken, activeGenerationId: 'generation-2' }, 'generation_stale'],
-    [{ token: submitToken, session: binding({ updatedAt: new Date(NOW - leaseSeconds * 1000).toISOString() }) }, 'lease_expired'],
+    [{ token: submitToken, session: binding({ updatedAt: new Date(NOW - leaseSeconds * 1000).toISOString() }),
+      generationStartedAt: new Date(NOW - 3_600_000).toISOString() }, 'lease_expired'],
     [{ token: submitToken, membership: null }, 'non_member'],
     [{ token: submitToken, session: binding({ principalId: 'actor-2' }) }, 'binding_refused'],
     [{ token: submitToken, session: binding({ status: 'detached' }) }, 'binding_refused'],
@@ -176,7 +195,7 @@ it('records audit entries that carry no token and no task plaintext', async () =
     issuer: ISSUER, resource: RESOURCE, keySource, leaseSeconds, now: () => NOW,
     membership: async () => ({ tenantId }), workspaceAccess: async () => true,
     binding: async () => binding(),
-    generation: () => ({ generationId, status: 'active' }),
+    generation: () => ({ createdAt: new Date(NOW - 120_000).toISOString(), generationId, status: 'active' }),
     audit: record => records.push(record as AuditRecord),
   });
   const request = new Request(`https://sentropic.sent-tech.ca/api/v1/auth/session/turn/v1/submit`, {
