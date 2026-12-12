@@ -6,7 +6,9 @@
 import { describe, expect, it } from 'vitest';
 import type { TrunkCatalogueSourceRow } from '../../src/trunk/catalogue.js';
 import { createTrunkCreditLane, type TrunkCreditLane } from '../../src/trunk/credit.js';
-import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink, terminalCapFor } from './link-testkit.js';
+import {
+  TRUNK_TEST_ATTACHMENT, createTrunkTestLink, outboundCapFor, terminalCapFor,
+} from './link-testkit.js';
 import {
   TRACE_CHANNELS, applyTraceGrant, assertTraceInvariants, createTraceModel, expectTraceInbound,
   expectTraceOutboundRefusal, installTraceCredit, jcsBytesOf, mulberry32, nodeHandshakeSteps,
@@ -57,8 +59,23 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       assertTraceInvariants(model);
       clock.t += 20;
     };
-    const runSteps = (steps: (() => void)[]): void => {
-      for (const fn of steps) step(fn);
+    // §6/N2-5: synchronization records are not an uninterrupted scripted
+    // block. After every lifecycle or refresh record the trace draws one
+    // outbound-space event from its own eligible set, so a delta, a terminal
+    // send, a grant or a settlement really lands between state.begin, its
+    // parts and state.end — on the other sequence space, so the image's own
+    // `s` chain stays consecutive.
+    const runInterleaved = (steps: (() => void)[]): void => {
+      for (const fn of steps) {
+        step(fn);
+        const events = outboundInterludes();
+        const chosen = events[Math.floor(random() * events.length)] as () => void;
+        if (model.phase === 'REFRESHING' && chosen !== foreignExpiry) {
+          model.coverage.add('interleaved-refresh');
+        }
+        step(chosen);
+      }
+      model.coverage.add('interleaved-sync');
     };
 
     const delta = (): void => {
@@ -207,6 +224,15 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       model.coverage.add('prop-ack');
     };
 
+    // §2.2/I4: a timer callback of another synchronization attempt is a no-op
+    // in every phase, which makes it the one safe interleaving anywhere.
+    const foreignExpiry = (): void => {
+      expect(link.expireIfDue({
+        generation: model.generation, syncGeneration: (model.syncGeneration ?? 0) + 99,
+      })).toBe(false);
+      model.coverage.add('foreign-expiry');
+    };
+
     const eligible = (): (() => void)[] => {
       const events: (() => void)[] = [];
       const live = model.phase === 'ACTIVE' || model.phase === 'REFRESHING';
@@ -256,12 +282,34 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
           model.coverage.add('duplicate-settle');
         });
       }
-      events.push(() => {
-        expect(link.expireIfDue({
-          generation: model.generation, syncGeneration: (model.syncGeneration ?? 0) + 99,
-        })).toBe(false);
-        model.coverage.add('foreign-expiry');
-      });
+      events.push(foreignExpiry);
+      return events;
+    };
+
+    /**
+     * §7.2/§6: the events that may cross the node hop's outbound space while
+     * an authority image is staging — nothing here touches the inbound `s`
+     * chain the image occupies. Before activation only the closed gate can be
+     * probed; from REFRESHING on, established data traffic is admitted.
+     */
+    const outboundInterludes = (): (() => void)[] => {
+      const events: (() => void)[] = [];
+      if (model.phase === 'INITIAL_SYNC') {
+        events.push(() => {
+          expectTraceOutboundRefusal(model, outboundCapFor(link), {
+            v: 1, t: 'cat.delta', ch: 1, nodeId: NODE, upserts: [], removes: [],
+          }, 'sync-state-invalid');
+          model.coverage.add('closed-gate');
+        });
+      }
+      if (model.phase === 'ACTIVE' || model.phase === 'REFRESHING') {
+        if (pendingPub === null) events.push(delta);
+        if (model.emitted > model.settled) events.push(() => { lastSettled = settleTraceHead(model); });
+        if ([...model.allocations.values()].some((a) => a.state === 'OPEN')) events.push(emitOut);
+        const grantChannels = [1, ...model.allocations.keys()];
+        events.push(() => grantOn(grantChannels[Math.floor(random() * grantChannels.length)] as number));
+      }
+      events.push(foreignExpiry);
       return events;
     };
 
@@ -289,7 +337,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     };
 
     assertTraceInvariants(model);
-    runSteps(nodeHandshakeSteps(model));
+    runInterleaved(nodeHandshakeSteps(model));
     filler(12);
 
     // Mandatory outcomes the seeded draw must never decide on its own: the
@@ -317,7 +365,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
     step(snapshotStart);
     step(snapshotPull);
     step(snapshotPull);
-    runSteps(nodeRefreshSteps(model));
+    runInterleaved(nodeRefreshSteps(model));
     step(() => {
       const revision = model.nextRevision - 1;
       expectTraceInbound(model, {
@@ -326,7 +374,12 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       model.propagationFence = revision;
       model.coverage.add('prop-grant');
     });
-    runSteps(nodeRefreshSteps(model));
+    runInterleaved(nodeRefreshSteps(model));
+
+    // §4.2/I14: the seeded draw must not decide whether a close was exercised
+    // — closing destroys the channel ledger and retires the handle.
+    if (model.allocations.size === 0) step(allocate);
+    step(close);
 
     // Unsuccessful outcome inside the alphabet: a duplicated inbound `s`.
     step(() => {
@@ -337,11 +390,11 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       model.coverage.add('duplicate-inbound');
     });
     step(reconnect);
-    runSteps(nodeHandshakeSteps(model));
+    runInterleaved(nodeHandshakeSteps(model));
     filler(10);
     step(() => terminateTraceEvent(model, 'bye'));
     step(reconnect);
-    runSteps(nodeHandshakeSteps(model));
+    runInterleaved(nodeHandshakeSteps(model));
     filler(6);
 
     const mandatory = [
@@ -350,7 +403,7 @@ describe('RM-C Lot F node-hop trace (independent model, §6)', () => {
       'close', 'snapshot-begin', 'snapshot-complete', 'refresh-begin', 'refresh-part', 'prop-ack',
       'refresh-complete', 'watch', 'instance-bound', 'prop-grant', 'settle',
       'duplicate-settle', 'foreign-expiry', 'unauthorized-publish', 'ping', 'termination',
-      'reconnect', 'duplicate-inbound',
+      'reconnect', 'duplicate-inbound', 'interleaved-sync', 'interleaved-refresh', 'closed-gate',
     ];
     expect(mandatory.filter((name) => !model.coverage.has(name))).toEqual([]);
   });
