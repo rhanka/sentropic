@@ -100,6 +100,14 @@
       "types": "./dist/compose/comments.d.ts",
       "import": "./dist/compose/comments.js"
     },
+    "./memory": {
+      "types": "./dist/memory/access-port.d.ts",
+      "import": "./dist/memory/access-port.js"
+    },
+    "./compose/memory": {
+      "types": "./dist/compose/memory.d.ts",
+      "import": "./dist/compose/memory.js"
+    },
     "./notifications": {
       "types": "./dist/notifications/index.d.ts",
       "import": "./dist/notifications/index.js"
