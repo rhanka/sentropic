@@ -71,8 +71,14 @@ export interface TraceAuthoritySpec {
 
 const TRACE_REVOKED_AT = '2026-12-11T00:00:00.000Z';
 
-/** §7.2: successive images carry different revocations, never just a counter. */
-export const traceAuthoritySpec = (attempt: number): TraceAuthoritySpec => {
+/**
+ * §7.2: successive images carry different contents, so the trace can tell an
+ * applied image from one that merely advanced a counter: the first refresh
+ * revokes the generation-1 instance and adds a second grant, the next drops
+ * the session grant the app pushes under, and the third carries no grant at
+ * all while revoking an instance that never bound on this connection.
+ */
+export const traceAuthoritySpec = (attempt: number, role: 'node' | 'app'): TraceAuthoritySpec => {
   const scope = TRUNK_TEST_ATTACHMENT;
   const revoke = (instanceId: string) => ({ instanceId, revokedAt: TRACE_REVOKED_AT, revokedBy: 'user' });
   const session: TraceAuthorityGrant = {
@@ -82,9 +88,13 @@ export const traceAuthoritySpec = (attempt: number): TraceAuthoritySpec => {
     fromMeshId: scope.meshId, fromTenantId: `${scope.tenantId}-b`, resourceKinds: ['artifact'],
   };
   switch (attempt % 4) {
-    case 1: return { revocations: [revoke('inst-1')], grants: [session] };
-    case 2: return { revocations: [], grants: [session] };
-    case 3: return { revocations: [revoke('inst-x')], grants: [session] };
+    // The app emits one page at a time from its own queue, so its images stay
+    // single-part; the node receives them and can stage both kinds.
+    case 1: return role === 'node'
+      ? { revocations: [revoke('inst-1')], grants: [session, artifact] }
+      : { revocations: [revoke('inst-1')], grants: [] };
+    case 2: return { revocations: [], grants: [artifact] };
+    case 3: return { revocations: [revoke('inst-x')], grants: [] };
     default: return { revocations: [], grants: [session] };
   }
 };
@@ -676,11 +686,6 @@ export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
   return head;
 };
 
-/** §3.3: the transport delivers everything queued, in order. */
-export const drainTraceQueue = (model: TraceModel): void => {
-  while (model.emitted > model.settled) settleTraceHead(model);
-};
-
 /**
  * §7.2: the node answers one applied image on its own space. The model builds
  * the whole record — tuple and slot — from the image it staged.
@@ -732,9 +737,13 @@ export const reconnectTraceGeneration = (model: TraceModel): TrunkTransport => {
   return stale;
 };
 
-/** §7.2: each attempt stages its own contents, remembered until state.end. */
+/**
+ * §7.2: each sync attempt stages its own image contents. The begin counters
+ * and the part chain are derived from that spec, and the model remembers the
+ * spec it is staging so the applied authority is known once state.end lands.
+ */
 const buildImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
-  const spec = traceAuthoritySpec(model.syncAttempt);
+  const spec = traceAuthoritySpec(model.syncAttempt, model.role);
   model.syncAttempt += 1;
   // §7.2: entering a sync attempt resets the applied authority, so nothing
   // is granted until this image's end lands.
@@ -753,6 +762,7 @@ const buildImage = (model: TraceModel, firstS: number): TrunkAuthorityImage => {
     grantCount: spec.grants.length,
     partCount: image.partCount,
   });
+  expect(image.records).toHaveLength(2 + image.partCount);
   image.records.slice(1, -1).forEach((record, index) => {
     expect(record).toMatchObject({ t: 'state.part', part: index });
   });
@@ -881,8 +891,6 @@ export const appHandshakeSteps = (
       const records = (image as TrunkAuthorityImage).records;
       for (const record of records.slice(1, -1)) {
         expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
-        // One state.part at a time: deliver each page before emitting the next.
-        drainTraceQueue(model);
         model.coverage.add('state-part');
       }
     },
@@ -984,7 +992,6 @@ export const appRefreshSteps = (
     () => {
       for (const record of arts().records.slice(1, -1)) {
         expectTraceOutbound(model, outboundCapFor(link), withoutS(record));
-        drainTraceQueue(model);
         model.coverage.add('refresh-part');
       }
     },

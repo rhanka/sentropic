@@ -12,7 +12,7 @@ import {
   TRACE_CHANNELS, assertTraceInvariants, createTraceModel, expectTraceInbound,
   mulberry32, appHandshakeSteps, appRefreshSteps, expectTraceOutboundRefusal,
   queueTraceEmission, reconnectTraceGeneration, settleTraceHead, termInSyncRecord, termOpenRecord,
-  terminateTraceEvent, terminateTraceModel, type TraceAllocation, type TraceModel, type TraceSlice,
+  terminateTraceEvent, tracePropagationDecision, terminateTraceModel, type TraceAllocation, type TraceModel, type TraceSlice,
 } from './link-trace-model.js';
 
 const NODE = 'node-1';
@@ -164,6 +164,33 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       model.coverage.add('unauthorized-catalogue');
     };
 
+    // §7.2: the push is answered from the image this connection holds, so the
+    // trace's expectation is derived from the model's committed contents — an
+    // image that revokes the instance, one that withholds the session grant,
+    // and one that is still staging each answer differently.
+    const propPush = (): void => {
+      const xferId = `x-${model.generation}-${model.inboundObserved}`;
+      const fields = {
+        instanceId: 'inst-1',
+        fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
+        fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId,
+        resourceKind: 'session',
+      };
+      const decision = tracePropagationDecision(model, fields);
+      const result = expectTraceInbound(model, {
+        v: 1, t: 'prop.push', ch: 0, s: model.inboundObserved,
+        xferId, ...fields, fromEnrolmentRef: 'er-2', resourceId: 'res-1', meta: {},
+      }, { ok: true, observed: true });
+      if (!result.ok) throw new Error('expected prop.push admission');
+      const ack = {
+        v: 1, t: 'prop.ack', ch: 0, s: model.emitted, xferId,
+        status: decision.status, reason: decision.reason,
+      };
+      expect(result.emitted).toEqual([ack]);
+      queueTraceEmission(model, ack);
+      model.coverage.add('prop-push');
+    };
+
     const eligible = (): (() => void)[] => {
       const events: (() => void)[] = [];
       const live = model.phase === 'ACTIVE' || model.phase === 'REFRESHING';
@@ -197,22 +224,7 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
           }, { ok: false, code: 'record-not-admitted', observed: true, terminated: false });
           model.coverage.add('term-inbound-refusal');
         });
-        events.push(() => {
-          const xferId = `x-${model.emitted}`;
-          const result = expectTraceInbound(model, {
-            v: 1, t: 'prop.push', ch: 0, s: model.inboundObserved,
-            xferId, fromMeshId: TRUNK_TEST_ATTACHMENT.meshId,
-            fromTenantId: TRUNK_TEST_ATTACHMENT.tenantId, fromEnrolmentRef: 'er-2',
-            resourceKind: 'session', resourceId: 'res-1', meta: {},
-          }, { ok: true, observed: true });
-          if (!result.ok) throw new Error('expected prop.push admission');
-          const ack = {
-            v: 1, t: 'prop.ack', ch: 0, s: model.emitted, xferId, status: 'accepted', reason: '',
-          };
-          expect(result.emitted).toEqual([ack]);
-          queueTraceEmission(model, ack);
-          model.coverage.add('prop-push');
-        });
+        events.push(propPush);
       }
       if (model.emitted > model.settled) {
         events.push(() => { lastSettled = settleTraceHead(model); });
@@ -249,6 +261,8 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     runSteps(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(10);
+    // Plan 0 carries the session grant: the push is accepted.
+    step(propPush);
 
     if (model.allocations.size === 0) step(resume);
     step(reopen);
@@ -264,6 +278,9 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
       step(() => { lastSettled = settleTraceHead(model); });
     }
     runSteps(appRefreshSteps(model, authority, true));
+    // Plan 1 revokes the generation-1 instance: the image outranks the
+    // connection-local binding, so the same push is refused for that reason.
+    step(propPush);
 
     // Incomplete staging, then an unauthorized record: the committed slice
     // must survive both verbatim, and the link terminates on the refusal.
@@ -273,6 +290,8 @@ describe('RM-C Lot F app-hop trace (independent model, §6)', () => {
     runSteps(appHandshakeSteps(model, authority));
     step(attachSurface);
     filler(10);
+    // Plan 2 withholds the session grant: the same push is refused, not granted.
+    step(propPush);
     step(() => terminateTraceEvent(model, 'bye'));
     step(reconnect);
     runSteps(appHandshakeSteps(model, authority));
