@@ -552,6 +552,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // reusable (I13), and authorizes every entry the table only records.
   let table: TrunkTerminalTable = createTrunkTerminalTable(generation);
   const handles = new Map<number, TrunkTerminalHandle>();
+  const pendingResumes = new Map<number, {
+    readonly capability: TrunkLinkCapability;
+    readonly generation: number;
+    readonly incarnation: number;
+    readonly epoch: number | null;
+  }>();
   // §1.2: only handles this owner issued are handles (unforgeable through the API).
   const issuedHandles = new WeakSet<object>();
 
@@ -771,7 +777,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
     // F8: the capability must be bound to the record's own direction, not
     // merely to the local outbound direction of this hop.
-    if (capabilityTokens.get(capability)?.direction !== requiredDirection) {
+    const token = capabilityTokens.get(capability);
+    if (token?.direction !== requiredDirection || token.purpose !== 'terminal') {
       return { ok: false, code: 'terminal-unauthorized' };
     }
     if (!issuedHandles.has(handle) || handle.generation !== generation) {
@@ -799,8 +806,16 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
 
   // §4.1: the only allocation entry. The owner authorizes the request, the
   // table records it, and the handle revalidates on every later use.
-  const bindTerminalInner = (request: TrunkLinkTerminalBindRequest): TrunkLinkTerminalBind => {
-    if (terminated !== null || !assertOpen().ok) return { ok: false, code: 'sync-state-invalid' };
+  const bindTerminalEntry = (
+    capability: TrunkLinkCapability,
+    request: TrunkLinkTerminalBindRequest,
+    resume?: Pick<TrunkLinkTerminalResume, 'generation' | 'incarnation' | 'epoch'>,
+  ): TrunkLinkTerminalBind => {
+    const token = capabilityTokens.get(capability);
+    if (
+      !capabilityCurrent(capability) || !assertOpen().ok
+      || token?.direction !== directions.outbound || token.purpose !== 'terminal'
+    ) return { ok: false, code: 'sync-state-invalid' };
     if (!request?.attachment || !sameAttachment(request.attachment)) {
       return { ok: false, code: 'terminal-cross-attachment' };
     }
@@ -815,9 +830,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const ch = request.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
     if (!isTrunkTerminalChannelNumber(ch)) return { ok: false, code: 'terminal-channel-invalid' };
     // §7.5: only a resume carries a recovery pair; an open starts at zero.
-    const afterSeq = mode === 'resume' ? (request.afterSeq ?? 0) : 0;
+    const afterSeq = mode === 'resume' && request.afterSeq !== undefined ? request.afterSeq : 0;
     const receivedSegBytes = mode === 'resume' ? (request.receivedSegBytes ?? 0) : 0;
-    if (!Number.isInteger(afterSeq) || afterSeq < 0) {
+    if (afterSeq !== null && (!Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
       return { ok: false, code: 'terminal-channel-invalid' };
     }
     if (
@@ -830,8 +845,18 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     // §4.1: one session keeps one binding; another node or channel is a
     // mismatch, never a silent rebind.
     const existing = table.bindingForSid(request.sid);
-    if (existing !== null && (existing.nodeId !== nodeId || existing.ch !== ch)) {
-      return { ok: false, code: 'terminal-channel-mismatch' };
+    if (existing !== null) {
+      if (existing.nodeId !== nodeId || existing.ch !== ch) {
+        return { ok: false, code: 'terminal-channel-mismatch' };
+      }
+      if (resume !== undefined) {
+        const pending = pendingResumes.get(ch);
+        if (
+          existing.mode !== 'resume' || existing.state !== 'PENDING' || pending?.capability !== capability
+          || pending.generation !== resume.generation || pending.incarnation !== resume.incarnation
+          || pending.epoch !== resume.epoch
+        ) return { ok: false, code: 'terminal-channel-mismatch' };
+      }
     }
     const allocated = table.allocate({
       sid: request.sid,
@@ -842,20 +867,15 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       receivedSegBytes,
     });
     if (!allocated.ok) return { ok: false, code: 'terminal-channel-mismatch' };
+    if (resume !== undefined) pendingResumes.set(ch, { capability, ...resume });
     return { ok: true, handle: handleFor(allocated.binding), channel: allocated.binding };
   };
 
-  const bindTerminalEntry: TrunkLinkOwner['bindTerminal'] = (capability, request) => {
+  const bindTerminalCommand: TrunkLinkOwner['bindTerminal'] = (capability, request) => {
     if (inCommand) return { ok: false, code: 'sync-state-invalid' };
-    if (
-      !capabilityCurrent(capability)
-      || capabilityTokens.get(capability)?.direction !== directions.outbound
-    ) {
-      return { ok: false, code: 'sync-state-invalid' };
-    }
     enterCommand();
     try {
-      return bindTerminalInner(request);
+      return bindTerminalEntry(capability, request);
     } finally {
       exitCommand();
     }
@@ -1223,7 +1243,8 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   ): TrunkLinkTerminalTranslation => {
     // §7.2: `resume` is browser→app, so only the app translates it, app→node.
     if (role !== 'app') return { ok: false, code: 'terminal-unauthorized' };
-    if (capabilityTokens.get(capability)?.direction !== 'app-to-node') {
+    const token = capabilityTokens.get(capability);
+    if (token?.direction !== 'app-to-node' || token.purpose !== 'terminal') {
       return { ok: false, code: 'terminal-unauthorized' };
     }
     if (!capabilityCurrent(capability) || terminated !== null || !assertOpen().ok) {
@@ -1235,14 +1256,6 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (!authorized.has(input.nodeId)) return { ok: false, code: 'terminal-node-mismatch' };
     const ch = input.ch ?? TRUNK_TERM_DEFAULT_CHANNEL;
     if (!isTrunkTerminalChannelNumber(ch)) return { ok: false, code: 'terminal-channel-invalid' };
-    // §7.2: `lastAckedInSeq` is 0 whenever `epoch` is null.
-    if (input.epoch === null && input.lastAckedInSeq !== 0) {
-      return { ok: false, code: 'trunk_schema_bad_field' };
-    }
-    const existing = table.bindingForSid(input.sid);
-    if (existing !== null && (existing.nodeId !== input.nodeId || existing.ch !== ch)) {
-      return { ok: false, code: 'terminal-channel-mismatch' };
-    }
     // §3.3: both prospective records are validated before any `s` is consumed.
     const prospective = capability.peek();
     const open = buildTrunkTermOpen(
@@ -1274,37 +1287,35 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         ch,
       );
     if (sync !== null && !sync.ok) return sync;
+    const browserResume = validateTrunkRecord({
+      v: 1, t: 'resume', ch, s: 0, sid: input.sid, nodeId: input.nodeId,
+      afterSeq: input.afterSeq, receivedSegBytes: input.receivedSegBytes,
+      generation: input.generation, incarnation: input.incarnation,
+      epoch: input.epoch, lastAckedInSeq: input.lastAckedInSeq,
+    });
+    if (!browserResume.ok) return { ok: false, code: browserResume.code };
+    const first = prepareOutbound(stripSequence(open.record));
+    if (!first.ok) return first;
+    const second = sync === null ? null : prepareOutbound(stripSequence(sync.record), prospective + 1, first.bytes);
+    if (second !== null && !second.ok) return second;
     // §4.1: the resume creates a new connection-local binding from the
     // authorized recovery pair — it never resurrects the previous one.
-    const allocated = table.allocate({
+    const allocated = bindTerminalEntry(capability, {
+      attachment,
       sid: input.sid,
       nodeId: input.nodeId,
       ch,
       mode: 'resume',
-      afterSeq: input.afterSeq ?? 0,
+      afterSeq: input.afterSeq,
       receivedSegBytes: input.receivedSegBytes,
-    });
-    if (!allocated.ok) return { ok: false, code: 'terminal-channel-mismatch' };
-    // F8: allocation is the dispatcher's, never the capability's. A failure
-    // after the irrevocable allocation fails closed (§3.3).
-    const first = admitOutbound(stripSequence(open.record));
-    if (!first.ok) {
-      terminateNow('sync-state-invalid');
-      return { ok: false, code: 'sync-state-invalid' };
-    }
-    const records: Record<string, unknown>[] = [first.record];
-    if (sync !== null) {
-      const second = admitOutbound(stripSequence(sync.record));
-      if (!second.ok) {
-        terminateNow('sync-state-invalid');
-        return { ok: false, code: 'sync-state-invalid' };
-      }
-      records.push(second.record);
-    }
+    }, { generation: input.generation, incarnation: input.incarnation, epoch: input.epoch });
+    if (!allocated.ok) return allocated;
+    const records = [commitOutbound(first).record];
+    if (second !== null) records.push(commitOutbound(second).record);
     return {
       ok: true,
-      handle: handleFor(allocated.binding),
-      channel: allocated.binding,
+      handle: allocated.handle,
+      channel: allocated.channel,
       records: Object.freeze(records),
     };
   };
@@ -1393,13 +1404,15 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           bound.channel.ch,
         );
         if (!built.ok) return built;
+        const prepared = prepareOutbound(stripSequence(built.record));
+        if (!prepared.ok) return prepared;
         // §7.2: term.opened confirms the pending allocation — it never allocates.
         const confirmed = table.confirm({
           ch: bound.channel.ch,
           sid: bound.channel.sid,
           nodeId: bound.channel.nodeId,
-          hostGeneration: input.generation,
-          incarnation: input.incarnation,
+          hostGeneration: prepared.record.generation as number,
+          incarnation: prepared.record.incarnation as number,
         });
         if (!confirmed.ok) {
           return {
@@ -1407,12 +1420,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
             code: confirmed.reason === 'unallocated' ? 'terminal-unauthorized' : 'terminal-channel-mismatch',
           };
         }
-        const admitted = admitOutbound(stripSequence(built.record));
-        if (!admitted.ok) {
-          // Confirmation is irrevocable local state; fail closed (§3.3).
-          terminateNow('sync-state-invalid');
-          return { ok: false, code: 'sync-state-invalid' };
-        }
+        const admitted = commitOutbound(prepared);
         return { ok: true, record: admitted.record, channel: confirmed.binding };
       } finally {
         exitCommand();
@@ -1441,9 +1449,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           bound.channel.ch,
         );
         if (!built.ok) return built;
-        const admitted = admitOutbound(stripSequence(built.record));
-        if (!admitted.ok) return { ok: false, code: 'sync-state-invalid' };
-        return { ok: true, record: admitted.record, channel: bound.channel };
+        const prepared = prepareOutbound(stripSequence(built.record));
+        if (!prepared.ok) return prepared;
+        const channel = table.updateRecovery(
+          bound.channel.ch, prepared.record.afterSeq as number | null, prepared.record.receivedSegBytes as number,
+        );
+        return { ok: true, record: commitOutbound(prepared).record, channel };
       } finally {
         exitCommand();
       }
