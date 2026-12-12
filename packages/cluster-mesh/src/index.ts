@@ -35,6 +35,8 @@ export * from './runtime/session-cutover.js';
 export * from './vault/qualification.js';
 export * from './vault/core.js';
 export * from './vault/container.js';
+export * from './vault/seal.js';
+export * from './vault/store.js';
 export * from './sessions/workspace-binding.js';
 export * from './sessions/content-policy.js';
 export * from './sessions/registry.js';
