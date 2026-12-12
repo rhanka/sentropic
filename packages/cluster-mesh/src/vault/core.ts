@@ -65,3 +65,58 @@ export function resolveVaultStartupState(input?: unknown): VaultStartupResolutio
     },
   };
 }
+
+/** The one cryptographic unlock configuration of a V1 vault instance. */
+export interface VaultUnlockConfiguration {
+  readonly unlockDomain: 'instance';
+  readonly cryptographicIsolationByScope: false;
+}
+
+export type VaultUnlockConfigurationResolution =
+  | { readonly ok: true; readonly configuration: VaultUnlockConfiguration }
+  | { readonly ok: false; readonly code: 'SCOPE_UNLOCK_REFUSED' | 'UNLOCK_CONFIG_INVALID'; readonly reason: string };
+
+const SCOPE_UNLOCK_KEYS = new Set([
+  'scopeUnlock', 'scopes', 'perScopeUnlock', 'workspaceUnlock', 'projectUnlock',
+  'secretUnlock', 'scopeStartupMode', 'unlockByScope',
+]);
+const SCOPE_DOMAINS = new Set(['scope', 'per-scope', 'scope-specific']);
+const ESCALATION_MODES = new Set(['single-operation', 'bounded-lease', 'operation-set']);
+const UNLOCK_CONFIG_KEYS = new Set(['unlockDomain', 'scopeEscalation']);
+
+/** Validate unlock-domain configuration. V1 has exactly one cryptographic
+ * unlock domain per vault instance, protected by one VMK (erratum r4
+ * section 3): independent scope-specific unlocking is deferred until
+ * separate domain keys exist, so any scope-specific unlock configuration
+ * is refused rather than pretended. Scope-specific ESCALATION stays
+ * supported and never implies cryptographic isolation inside the already
+ * unlocked instance domain (`cryptographicIsolationByScope` is always
+ * false). Unknown shapes refuse instead of inventing a domain. */
+export function validateVaultUnlockConfiguration(input?: unknown): VaultUnlockConfigurationResolution {
+  const accepted: VaultUnlockConfigurationResolution = {
+    ok: true, configuration: { unlockDomain: 'instance', cryptographicIsolationByScope: false },
+  };
+  if (input === undefined) return accepted;
+  if (!isRecord(input)) {
+    return { ok: false, code: 'UNLOCK_CONFIG_INVALID', reason: 'unlock configuration is not a closed record' };
+  }
+  if (Object.keys(input).some((key) => SCOPE_UNLOCK_KEYS.has(key)) ||
+    (typeof input.unlockDomain === 'string' && SCOPE_DOMAINS.has(input.unlockDomain))) {
+    return {
+      ok: false, code: 'SCOPE_UNLOCK_REFUSED',
+      reason: 'V1 has one instance unlock domain; independent scope-specific unlocking is not implemented',
+    };
+  }
+  if (!Object.keys(input).every((key) => UNLOCK_CONFIG_KEYS.has(key)) ||
+    (input.unlockDomain !== undefined && input.unlockDomain !== 'instance')) {
+    return { ok: false, code: 'UNLOCK_CONFIG_INVALID', reason: 'unknown unlock domain or configuration key' };
+  }
+  if (input.scopeEscalation !== undefined) {
+    const escalation = input.scopeEscalation;
+    if (!isRecord(escalation) || typeof escalation.scope !== 'string' || escalation.scope.length === 0 ||
+      typeof escalation.mode !== 'string' || !ESCALATION_MODES.has(escalation.mode)) {
+      return { ok: false, code: 'UNLOCK_CONFIG_INVALID', reason: 'scope escalation must name a scope and a known mode' };
+    }
+  }
+  return accepted;
+}
