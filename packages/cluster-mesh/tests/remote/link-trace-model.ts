@@ -310,8 +310,11 @@ export const assertTraceInvariants = (model: TraceModel): void => {
       expect(live.handle.state()).toBe(live.state);
       expect(live.handle.channel()).toMatchObject({ sid: live.sid, nodeId: live.nodeId });
     }
+    // I13 — a retired handle never becomes current again, and no retired
+    // allocation may share its handle with the live one: identity reuse is
+    // exactly what the invariant prohibits, so there is no exception here.
     for (const entry of dead) {
-      if (live?.sid === entry.sid && entry.handle === live.handle) continue;
+      expect(entry.handle).not.toBe(live?.handle);
       expect(entry.handle.isCurrent()).toBe(false);
       expect(entry.handle.state()).toBe('CLOSED');
       expect(entry.handle.channel()).toBeNull();
@@ -323,15 +326,24 @@ export const assertTraceInvariants = (model: TraceModel): void => {
     }
   }
 
-  // I14/I15 — a ledger exists exactly while the model holds one, counters exact.
+  // I14/I15 — a ledger exists exactly while the model holds one, in the
+  // credited outbound direction of this hop, and never in the other.
   for (const ch of [1, ...TRACE_CHANNELS]) {
-    const expected = model.role === 'node' ? model.credit.get(ch) : undefined;
-    const actual = link.creditLedger(ch, 'node-to-app');
+    // §7.4: credit is owed to the sender of node-to-app data, so an app hop
+    // owns no ledger at all — in either direction, on any channel.
+    if (model.role === 'app') {
+      expect(link.creditLedger(ch, 'node-to-app')).toBeNull();
+      expect(link.creditLedger(ch, 'app-to-node')).toBeNull();
+      continue;
+    }
+    const expected = model.credit.get(ch);
+    const actual = link.creditLedger(ch, model.direction);
     if (expected === undefined) {
       expect(actual).toBeNull();
     } else {
       expect(actual).toMatchObject({
         ch,
+        direction: model.direction,
         generation: model.generation,
         allocationId: expected.allocationId,
         nextOrdinal: expected.nextOrdinal,
@@ -344,7 +356,7 @@ export const assertTraceInvariants = (model: TraceModel): void => {
         sendLimitBytes: expected.sendLimitBytes,
       });
     }
-    if (model.role === 'app') expect(link.creditLedger(ch, 'app-to-node')).toBeNull();
+    expect(link.creditLedger(ch, model.inboundDirection)).toBeNull();
   }
 
   // I16/I17/I18 — committed slices hold the exact staged rows; node-9 never.
