@@ -270,7 +270,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       }
     }
   };
-  const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get() as { tables: number }).tables);
+  // Only the literal prefix `sqlite_` marks an internal table: LIKE reads the
+  // underscore as a wildcard, which would hide a user table such as
+  // `sqliteData` and make its database look unformatted (N13-1).
+  const tableCount = (): number => Number((db.prepare("SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table' AND lower(substr(name, 1, 7)) <> 'sqlite_'").get() as { tables: number }).tables);
   let schemaReady = false;
   // The format state this ledger object confirmed at open, and updates after
   // its own initialization commits: the write transaction compares against
