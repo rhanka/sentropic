@@ -7,6 +7,8 @@ import {
   DROPLET_HEADER_BYTES,
   FRAME_TYPE_MANIFEST,
   frameNonce,
+  manifestBindingOf,
+  openDroplet,
   type DropletFrame,
   type Manifest,
 } from '../src/frames.js';
@@ -124,5 +126,19 @@ describe('single-use sealing context', () => {
     expect(sealer.resend(0)).toEqual(manifestFrame);
     expect(sealer.resend(4)).toEqual(dropletFrame);
     expect(errorOf(() => sealer.resend(5)).code).toBe('bad-frame-seq');
+  });
+
+  it('only opens a droplet inside the manifest that sealed it', async () => {
+    const keys = await fixtureKeys();
+    const transfer = new TransferSealer(keys);
+    const manifestFrame = transfer.sealManifest(MANIFEST);
+    const dropletFrame = transfer.sealDroplet(dropletOf(1));
+    const binding = manifestBindingOf(manifestFrame);
+    expect(binding).toEqual(transfer.binding);
+    expect(openDroplet(keys, dropletFrame, binding)).toEqual(dropletOf(1));
+    const foreign = new TransferSealer(keys);
+    const foreignManifest = foreign.sealManifest({ ...MANIFEST, fileSize: 4096 });
+    const foreignBinding = manifestBindingOf(foreignManifest);
+    expect(errorOf(() => openDroplet(keys, dropletFrame, foreignBinding)).code).toBe('auth-failed');
   });
 });

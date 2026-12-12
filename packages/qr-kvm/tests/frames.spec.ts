@@ -14,8 +14,10 @@ import {
   FRAME_TYPE_MANIFEST,
   GCM_TAG_BYTES,
   MAGIC_VERSION,
+  MANIFEST_BINDING_BYTES,
   MANIFEST_HEADER_BYTES,
   frameNonce,
+  manifestBindingOf,
   openDroplet,
   openManifest,
   sealDroplet,
@@ -40,6 +42,14 @@ const MANIFEST: Manifest = {
 };
 
 const BLOCK = new Uint8Array(512).map((_, index) => (index * 31 + 11) & 0xff);
+
+/** A second transfer manifest: same key, different authenticated body, hence a different tag. */
+const OTHER_MANIFEST: Manifest = {
+  ...MANIFEST,
+  fileSize: 4096,
+  sha256: new Uint8Array(32).fill(0xab),
+  basename: 'other.csv',
+};
 
 function errorOf(action: () => unknown): QrKvmError {
   try {
@@ -133,21 +143,28 @@ describe('manifest frame', () => {
 describe('droplet frame', () => {
   it('round-trips an authenticated droplet', async () => {
     const keys = await fixtureKeys();
+    const binding = manifestBindingOf(sealManifest(keys, MANIFEST));
     const droplet = { frameSeq: 7, flags: 0, ltSeed: 0xdeadbeef, ltDegree: 3, block: BLOCK };
-    const frame = sealDroplet(keys, droplet);
+    const frame = sealDroplet(keys, droplet, binding);
     expect(frame.length).toBe(DROPLET_HEADER_BYTES + 6 + BLOCK.length + GCM_TAG_BYTES);
-    expect(openDroplet(keys, frame)).toEqual(droplet);
+    expect(binding).toHaveLength(MANIFEST_BINDING_BYTES);
+    expect(openDroplet(keys, frame, binding)).toEqual(droplet);
   });
 
   it('lays out the 14-byte clear AAD header', async () => {
     const keys = await fixtureKeys();
-    const frame = sealDroplet(keys, {
-      frameSeq: 0x01020304,
-      flags: 1,
-      ltSeed: 1,
-      ltDegree: 2,
-      block: BLOCK,
-    });
+    const binding = manifestBindingOf(sealManifest(keys, MANIFEST));
+    const frame = sealDroplet(
+      keys,
+      {
+        frameSeq: 0x01020304,
+        flags: 1,
+        ltSeed: 1,
+        ltDegree: 2,
+        block: BLOCK,
+      },
+      binding,
+    );
     const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
     expect(view.getUint16(0)).toBe(MAGIC_VERSION);
     expect(frame[2]).toBe(FRAME_TYPE_DROPLET);
@@ -158,25 +175,69 @@ describe('droplet frame', () => {
 
   it('rejects tampered ciphertext and tampered AAD', async () => {
     const keys = await fixtureKeys();
+    const binding = manifestBindingOf(sealManifest(keys, MANIFEST));
     const droplet = { frameSeq: 9, flags: 0, ltSeed: 1, ltDegree: 2, block: BLOCK };
-    const frame = sealDroplet(keys, droplet);
-    expect(errorOf(() => openDroplet(keys, flipped(frame, frame.length - 1))).code).toBe(
+    const frame = sealDroplet(keys, droplet, binding);
+    expect(errorOf(() => openDroplet(keys, flipped(frame, frame.length - 1), binding)).code).toBe(
       'auth-failed',
     );
-    expect(errorOf(() => openDroplet(keys, flipped(frame, 3))).code).toBe('auth-failed');
-    expect(errorOf(() => openDroplet(keys, flipped(frame, 13))).code).toBe('auth-failed');
-    expect(errorOf(() => openDroplet(keys, flipped(frame, 4))).code).toBe('bad-transfer-id');
+    expect(errorOf(() => openDroplet(keys, flipped(frame, 3), binding)).code).toBe('auth-failed');
+    expect(errorOf(() => openDroplet(keys, flipped(frame, 13), binding)).code).toBe('auth-failed');
+    expect(errorOf(() => openDroplet(keys, flipped(frame, 4), binding)).code).toBe(
+      'bad-transfer-id',
+    );
   });
 
   it('rejects a wrong key', async () => {
     const keys = await fixtureKeys();
-    const frame = sealDroplet(keys, { frameSeq: 1, flags: 0, ltSeed: 1, ltDegree: 1, block: BLOCK });
+    const binding = manifestBindingOf(sealManifest(keys, MANIFEST));
+    const frame = sealDroplet(
+      keys,
+      { frameSeq: 1, flags: 0, ltSeed: 1, ltDegree: 1, block: BLOCK },
+      binding,
+    );
     const otherKey = await deriveTransferKey({
       kdfId: KDF_PSK,
       psk: OTHER_PSK,
       salt: keys.salt,
     });
-    expect(errorOf(() => openDroplet({ ...keys, key: otherKey }, frame)).code).toBe('auth-failed');
+    expect(errorOf(() => openDroplet({ ...keys, key: otherKey }, frame, binding)).code).toBe(
+      'auth-failed',
+    );
+  });
+});
+
+describe('manifest binding', () => {
+  it('derives the binding from the sealed manifest tag', async () => {
+    const keys = await fixtureKeys();
+    const frame = sealManifest(keys, MANIFEST);
+    const binding = manifestBindingOf(frame);
+    expect(binding).toHaveLength(MANIFEST_BINDING_BYTES);
+    expect(binding).toEqual(frame.subarray(frame.length - GCM_TAG_BYTES));
+    expect(errorOf(() => manifestBindingOf(frame.subarray(0, 40))).code).toBe('truncated');
+  });
+
+  it('rejects a droplet validated against a different manifest', async () => {
+    const keys = await fixtureKeys();
+    const droplet = { frameSeq: 7, flags: 0, ltSeed: 1, ltDegree: 2, block: BLOCK };
+    const frame = sealDroplet(keys, droplet, manifestBindingOf(sealManifest(keys, MANIFEST)));
+    const otherBinding = manifestBindingOf(sealManifest(keys, OTHER_MANIFEST));
+    expect(otherBinding).not.toEqual(manifestBindingOf(sealManifest(keys, MANIFEST)));
+    expect(errorOf(() => openDroplet(keys, frame, otherBinding)).code).toBe('auth-failed');
+  });
+
+  it('rejects a tampered binding and refuses a malformed one', async () => {
+    const keys = await fixtureKeys();
+    const binding = manifestBindingOf(sealManifest(keys, MANIFEST));
+    const droplet = { frameSeq: 7, flags: 0, ltSeed: 1, ltDegree: 2, block: BLOCK };
+    const frame = sealDroplet(keys, droplet, binding);
+    expect(errorOf(() => openDroplet(keys, frame, flipped(binding, 0))).code).toBe('auth-failed');
+    expect(errorOf(() => openDroplet(keys, frame, binding.subarray(0, 8))).code).toBe(
+      'bad-manifest-binding',
+    );
+    expect(errorOf(() => openDroplet(keys, frame, new Uint8Array(0))).code).toBe(
+      'bad-manifest-binding',
+    );
   });
 });
 
