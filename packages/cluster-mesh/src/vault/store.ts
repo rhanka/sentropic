@@ -7,12 +7,12 @@
 // key release) are absent here on purpose. Only identifiers, sizes and sealed
 // blobs appear in this module: a value enters a call and never a log.
 import { randomBytes } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
 import {
   createVaultContainerFile, decodeVaultBase64, encodeVaultBase64, isVaultFileError, isVaultHostGeneration,
-  isVaultIdentifier, isVaultVersionNumber,
-  parseVaultContainer, serializeVaultContainer, vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES,
-  VAULT_SEALED_MAX_BYTES, VAULT_SEALED_MIN_BYTES,
+  isVaultIdentifier, isVaultVersionNumber, parseVaultContainer, serializeVaultContainer, vaultContainerLockPath,
+  vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES, VAULT_SEALED_MAX_BYTES,
+  VAULT_SEALED_MIN_BYTES,
   type VaultContainerDocument, type VaultStoreMetadata,
 } from './container.js';
 import {
@@ -25,7 +25,7 @@ import {
 } from './seal.js';
 
 export type VaultStoreOpenRefusalCode =
-  | 'OPEN_INVALID' | 'CONTAINER_NOT_FOUND' | 'CONTAINER_EXISTS' | 'CONTAINER_INVALID'
+  | 'OPEN_INVALID' | 'CONTAINER_NOT_FOUND' | 'CONTAINER_EXISTS' | 'CONTAINER_INVALID' | 'CONTAINER_IN_USE'
   | 'STARTUP_INVALID' | 'STARTUP_AUTHORIZATION_REQUIRED' | 'STORE_UNAVAILABLE' | 'STORE_CLOSED';
 
 /** One open container handle. It is born locked and only an explicit release of
@@ -146,6 +146,49 @@ const readVaultContainerText = (filePath: string): VaultContainerRead => {
   }
 };
 
+/** One exclusive owner per canonical container path in this process. A second
+ * handle would serve its own cached document and silently drop the versions
+ * the other one writes, so ownership lasts until `close()`. */
+const containerOwners = new Map<string, object>();
+
+type VaultStoreOwnership =
+  | { readonly ok: true; readonly lockPath: string; readonly token: object }
+  | { readonly ok: false; readonly code: 'CONTAINER_IN_USE' | 'STORE_UNAVAILABLE'; readonly reason: string };
+
+/** Claim one container: the in-process registry first, then the on-disk
+ * exclusive claim. Neither step reads the container itself. */
+const claimVaultStoreOwnership = (filePath: string): VaultStoreOwnership => {
+  const lockPath = vaultContainerLockPath(filePath);
+  if (containerOwners.has(lockPath)) {
+    return { ok: false, code: 'CONTAINER_IN_USE', reason: 'this process already holds a handle on this container' };
+  }
+  let handle: number;
+  try {
+    handle = openSync(lockPath, 'wx', 0o600);
+  } catch (error) {
+    return isVaultFileError(error, 'EEXIST')
+      ? { ok: false, code: 'CONTAINER_IN_USE', reason: 'another process holds the exclusive lock on this container' }
+      : { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container lock could not be taken' };
+  }
+  closeSync(handle);
+  const token: object = Object.freeze({});
+  containerOwners.set(lockPath, token);
+  return { ok: true, lockPath, token };
+};
+
+/** Drop one claim, best effort. Only the holder that took it may drop it, so
+ * a late `close()` of an already closed handle can never release the claim of
+ * a newer one. */
+const releaseVaultStoreOwnership = (ownership: { readonly lockPath: string; readonly token: object }): void => {
+  if (containerOwners.get(ownership.lockPath) !== ownership.token) return;
+  containerOwners.delete(ownership.lockPath);
+  try {
+    unlinkSync(ownership.lockPath);
+  } catch {
+    /* the claim file is already gone */
+  }
+};
+
 /** Enrol a new container: a fresh salt and a verifier sealed under the KEK
  * derived from the released VMK. The VMK is never stored. */
 const createDocument = (input: { vaultId: string; hostGeneration: number; vmk: Uint8Array }): VaultContainerDocument => {
@@ -176,6 +219,32 @@ const enrollmentRecord = (value: unknown): { vaultId: string; hostGeneration?: n
   return { vaultId, hostGeneration, vmk };
 };
 
+type VaultContainerResolution =
+  | { readonly ok: true; readonly document: VaultContainerDocument; readonly text: string }
+  | { readonly ok: false; readonly code: VaultStoreOpenRefusalCode; readonly reason: string };
+
+/** Resolve the document an open will serve: a fresh enrollment document, or
+ * the container read back through one descriptor. Neither path writes. */
+const resolveVaultContainer = (
+  filePath: string, create: { vaultId: string; hostGeneration?: number; vmk: Uint8Array } | undefined,
+): VaultContainerResolution => {
+  if (create !== undefined) {
+    const document = createDocument({
+      vaultId: create.vaultId,
+      hostGeneration: create.hostGeneration === undefined ? 1 : create.hostGeneration,
+      vmk: create.vmk,
+    });
+    return { ok: true, document, text: serializeVaultContainer(document) };
+  }
+  const read = readVaultContainerText(filePath);
+  if (!read.ok) return { ok: false, code: read.code, reason: read.reason };
+  const parsed = parseVaultContainer(read.text);
+  if (parsed === undefined) {
+    return { ok: false, code: 'CONTAINER_INVALID', reason: 'container is outside the closed format' };
+  }
+  return { ok: true, document: parsed, text: read.text };
+};
+
 /** Open, or enrol, one vault container. Every successful result is locked: the
  * resolved startup mode is reported, never applied as an unlock. */
 export function openVaultStore(input: unknown): VaultStoreOpenResult {
@@ -192,30 +261,26 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
     return refuseOpen('OPEN_INVALID', 'create input is not a closed enrollment record');
   }
 
-  let document: VaultContainerDocument;
-  let text: string;
-  if (create !== undefined) {
-    document = createDocument({
-      vaultId: create.vaultId,
-      hostGeneration: create.hostGeneration === undefined ? 1 : create.hostGeneration,
-      vmk: create.vmk,
-    });
-    text = serializeVaultContainer(document);
-  } else {
-    const read = readVaultContainerText(filePath);
-    if (!read.ok) return refuseOpen(read.code, read.reason);
-    const parsed = parseVaultContainer(read.text);
-    if (parsed === undefined) return refuseOpen('CONTAINER_INVALID', 'container is outside the closed format');
-    document = parsed;
-    text = read.text;
+  const ownership = claimVaultStoreOwnership(filePath);
+  if (!ownership.ok) return refuseOpen(ownership.code, ownership.reason);
+
+  const resolved = resolveVaultContainer(filePath, create);
+  if (!resolved.ok) {
+    releaseVaultStoreOwnership(ownership);
+    return refuseOpen(resolved.code, resolved.reason);
   }
+  let { document, text } = resolved;
   const snapshotBytes = Buffer.byteLength(text, 'utf8');
   if (snapshotBytes > VAULT_MAX_SNAPSHOT_BYTES) {
+    releaseVaultStoreOwnership(ownership);
     return refuseOpen('CONTAINER_INVALID', 'container exceeds the complete encrypted state ceiling');
   }
   if (create !== undefined) {
     const created = createVaultContainerFile(filePath, text);
-    if (!created.ok) return refuseOpen(created.code, created.reason);
+    if (!created.ok) {
+      releaseVaultStoreOwnership(ownership);
+      return refuseOpen(created.code, created.reason);
+    }
   }
 
   const state: { closed: boolean; kek: Uint8Array | undefined } = { closed: false, kek: undefined };
@@ -406,6 +471,7 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
     close: () => {
       releaseKey();
       state.closed = true;
+      releaseVaultStoreOwnership(ownership);
     },
   };
   return {
