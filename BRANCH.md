@@ -121,3 +121,13 @@ Build the native cluster-mesh `replay-guard` capability backed by the existing t
   - [x] GREEN: deterministic contention tests, restart after pool close, ambiguous commit both branches, strengthened conformance helper.
   - [x] Docs: durability qualification release gate in README; drop fetch_retries mitigation.
   - [x] Lot gate: typecheck, PG replay-guard tests, check-no-python.
+
+- [ ] **Lot FIX2 — Review r2 closure (5 BLOCKER, 4 MAJOR, review §1 PARTIAL rows)**
+  - [x] RED-A: rg2 transaction ownership and commit verification (transaction-control SQL, released and rollback-only sessions, swallowed freshness recheck, missing COMMIT tag, failed ROLLBACK, ambiguous-commit accounting).
+  - [x] GREEN-A: clock-state initialisation and forward-continuity qualification, freshness refusal forcing rollback, branded transaction boundary, strict COMMIT tag, public clock override removed (test seam lives in `postgres-test.ts`).
+  - [x] RED-B: rg1 clock seam and policy divergence, rg3 clock continuity, purge bounds, single flight, failure count, histogram separation.
+  - [x] GREEN-B: single-statement clock qualification (no transaction-long lock on the clock row), purge bounds + single flight + failure accounting, purge histogram separated from consumption.
+  - [x] GREEN-C: readiness write probe in a rolled-back transaction, strict schema verification (types, nullability, every primary key, index, version), `applySchema` releases failed clients, conformance requires distinct replicas.
+  - [x] Test harness: rg2 schema warm-up hook, rg1 read-only role privilege for catalogue visibility, fixture cleanup always closes its pool and upserts the clock row.
+  - [x] Docs: namespace-policy migration procedure and separated metrics/purge accounting in the README.
+  - [ ] Lot gate: typecheck PASS, `check-no-python` PASS, PG lane not reproducible green on this host (foreign load 18-40 on 32 CPUs, WAL fsync waits) — every residual failure is a 5000ms timeout in transaction-heavy specs; no timeout raised, no assertion weakened. Evidence in `tmp/rg-report.md`.
