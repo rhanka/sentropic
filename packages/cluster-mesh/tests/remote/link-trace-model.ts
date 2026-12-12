@@ -235,3 +235,154 @@ export const jcsBytesOf = (record: unknown): number =>
   new TextEncoder().encode(jcsCanonicalize(record)).length;
 
 export { outboundCapFor, validateTrunkRecord };
+
+/** I1–I18 against the model's own expectations, after every event. */
+export const assertTraceInvariants = (model: TraceModel): void => {
+  const { link } = model;
+  const snapshot = link.snapshot();
+  const admitted = link.admittedOutbound();
+  const terminated = link.termination();
+
+  // I2/I4/I5/I16 — one coherent aggregate, deadline and authority as modelled.
+  expect(snapshot.generation).toBe(model.generation);
+  expect(snapshot.role).toBe(model.role);
+  expect(snapshot.phase).toBe(model.phase);
+  expect(snapshot.syncGeneration).toBe(model.syncGeneration);
+  expect(snapshot.activationDeadlineAt).toBe(model.deadlineAt);
+  expect(snapshot.authorityActive).toBe(model.authorityActive);
+  expect(snapshot.authorityPending).toBe(model.authorityPending);
+  expect(snapshot.sequences[model.direction]).toBe(model.emitted);
+  expect(snapshot.sequences[model.inboundDirection]).toBe(model.inboundObserved);
+  expect(Object.isFrozen(snapshot)).toBe(true);
+  expect(Object.isFrozen(snapshot.sequences)).toBe(true);
+  if (model.terminatedCode === null) {
+    expect(terminated).toBeNull();
+  } else {
+    expect(terminated).toMatchObject({ code: model.terminatedCode });
+    expect(snapshot.phase).toBe('TERMINATED');
+    expect(admitted).toHaveLength(0);
+  }
+
+  // I7 — the authenticated identity of the generation never moves.
+  expect(snapshot.attachment).toEqual(TRUNK_TEST_ATTACHMENT);
+  expect(link.attachment()).toEqual(TRUNK_TEST_ATTACHMENT);
+  expect(snapshot.authorizedNodes).toEqual(model.authorized);
+  expect(link.authorizedNodes()).toEqual(model.authorized);
+  expect(Object.isFrozen(link.authorizedNodes())).toBe(true);
+  expect(link.isNodeAuthorized('node-9')).toBe(false);
+  expect(link.isNodeAuthorized('node-1')).toBe(true);
+
+  // I1 — capabilities of previous generations stay refused on every use.
+  for (const capability of model.retiredCapabilities) {
+    expect(() => capability.peek()).toThrow(RangeError);
+    expect(capability.assertOpen()).toEqual({ ok: false, code: 'sync-state-invalid' });
+  }
+
+  // I9/I11 — the queue is exactly the model's unsettled window, schema-valid.
+  if (terminated === null) {
+    expect(admitted).toHaveLength(model.emitted - model.settled);
+    admitted.forEach((record, index) => {
+      expect(record.s).toBe(model.settled + index);
+      expect(validateTrunkRecord(record).ok).toBe(true);
+    });
+  }
+
+  // I12/I13 — bindings correspond exactly to the model's allocations.
+  for (const ch of TRACE_CHANNELS) {
+    const live = model.allocations.get(ch);
+    const dead = model.retiredAllocations.filter((entry) => entry.ch === ch);
+    if (live === undefined) {
+      expect(link.binding(ch)).toBeNull();
+    } else {
+      const binding = link.binding(ch);
+      expect(binding).not.toBeNull();
+      expect(binding).toMatchObject({ ch, sid: live.sid, nodeId: live.nodeId, state: live.state });
+      expect(link.bindingForSid(live.sid)?.ch).toBe(ch);
+      expect(live.handle.isCurrent()).toBe(true);
+      expect(live.handle.state()).toBe(live.state);
+      expect(live.handle.channel()).toMatchObject({ sid: live.sid, nodeId: live.nodeId });
+    }
+    for (const entry of dead) {
+      if (live?.sid === entry.sid && entry.handle === live.handle) continue;
+      expect(entry.handle.isCurrent()).toBe(false);
+      expect(entry.handle.state()).toBe('CLOSED');
+      expect(entry.handle.channel()).toBeNull();
+    }
+    for (const entry of dead) {
+      if (model.allocations.get(ch)?.sid !== entry.sid) {
+        expect(link.bindingForSid(entry.sid)).toBeNull();
+      }
+    }
+  }
+
+  // I14/I15 — a ledger exists exactly while the model holds one, counters exact.
+  for (const ch of [1, ...TRACE_CHANNELS]) {
+    const expected = model.role === 'node' ? model.credit.get(ch) : undefined;
+    const actual = link.creditLedger(ch, 'node-to-app');
+    if (expected === undefined) {
+      expect(actual).toBeNull();
+    } else {
+      expect(actual).toMatchObject({
+        ch,
+        generation: model.generation,
+        allocationId: expected.allocationId,
+        nextOrdinal: expected.nextOrdinal,
+        cumulativeRecords: expected.cumulativeRecords,
+        cumulativeBytes: expected.cumulativeBytes,
+        creditRevision: expected.creditRevision,
+        receivedThroughSeq: expected.receivedThroughSeq,
+        receivedThroughBytes: expected.receivedThroughBytes,
+        sendLimitSeq: expected.sendLimitSeq,
+        sendLimitBytes: expected.sendLimitBytes,
+      });
+    }
+    if (model.role === 'app') expect(link.creditLedger(ch, 'app-to-node')).toBeNull();
+  }
+
+  // I16/I17/I18 — committed slices hold the exact staged rows; node-9 never.
+  for (const nodeId of [...TRACE_NODES, 'node-9']) {
+    const expected = model.slices.get(nodeId);
+    const actual = link.catalogueSlice(nodeId);
+    if (expected === undefined) {
+      expect(actual).toBeNull();
+    } else {
+      expect(actual).not.toBeNull();
+      expect(actual?.snapId).toBe(expected.snapId);
+      expect(actual?.fresh).toBe(expected.fresh);
+      expect(actual?.truncatedRows).toBe(expected.truncatedRows);
+      expect(actual?.rows).toEqual(expected.rows);
+    }
+    expect(link.catalogueSliceFor(TRUNK_TEST_ATTACHMENT, nodeId)?.snapId ?? null)
+      .toBe(expected?.snapId ?? null);
+  }
+
+  // Watch, instance and propagation state are the model's, exactly.
+  expect(link.watching()).toBe(model.watching);
+  expect(link.instanceNonce()).toBe(model.instanceNonce);
+  expect(link.propagationFence()).toBe(model.propagationFence);
+  for (const [instanceId, status] of model.instanceStatus) {
+    expect(link.instanceStatus(instanceId)).toBe(status);
+  }
+
+  // Receiver surfaces: the current one mirrors committed slices, retired
+  // ones (terminated or replaced generation) observe nothing.
+  if (model.surface !== null && terminated === null) {
+    for (const nodeId of TRACE_NODES) {
+      const expected = model.slices.get(nodeId);
+      const seen = model.surface.slice(nodeId);
+      if (expected === undefined) expect(seen).toBeNull();
+      else expect(seen?.rows).toEqual(expected.rows);
+    }
+  }
+  for (const surface of model.retiredSurfaces) {
+    expect(surface.slice('node-1')).toBeNull();
+    expect(surface.sliceFor(TRUNK_TEST_ATTACHMENT, 'node-1')).toBeNull();
+  }
+
+  // I3 — termination closes the operational gate of the generation.
+  if (terminated !== null) {
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+  }
+};
+
+/** One inbound event: the model predicts observation before dispatch. */
