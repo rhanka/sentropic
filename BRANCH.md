@@ -130,7 +130,7 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [ ] R4 MAJOR closed-format wallet refusal is discriminating: RED.
   - [ ] R4 MAJOR closed-format wallet refusal is discriminating: GREEN.
   - [x] R5 MAJOR size and bounded read through one descriptor: RED.
-  - [ ] R5 MAJOR size and bounded read through one descriptor: GREEN.
+  - [x] R5 MAJOR size and bounded read through one descriptor: GREEN.
   - [ ] R6 MINOR exact envelope widths: RED.
   - [ ] R6 MINOR exact envelope widths: GREEN.
   - [ ] R7 MINOR temporary frame clearing: RED.
