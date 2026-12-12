@@ -145,7 +145,7 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] R5 MAJOR nonregular container paths opened without blocking: GREEN.
   - [x] N1 MAJOR ownership released on every unsuccessful open: RED.
   - [x] N1 MAJOR ownership released on every unsuccessful open: GREEN.
-  - [ ] N2 MINOR impossible write count refused: RED.
+  - [x] N2 MINOR impossible write count refused: RED.
   - [ ] N2 MINOR impossible write count refused: GREEN.
   - [ ] Lot gate: `make typecheck-cluster-mesh`, scoped vault tests, `make check-no-python` (`ENV=test-vault-v1a`).
   - [ ] fix2 section appended to `.tmp/rv/vault-v1a/REPORT-s2.md`; everything committed; no push.
