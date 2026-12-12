@@ -23,8 +23,8 @@ import {
 } from '../../src/trunk/catalogue.js';
 import { TRUNK_CAT_ROW_MAX_JCS_BYTES } from '../../src/trunk/records.js';
 import { createTrunkLinkSequencer } from '../../src/trunk/seq.js';
-import { createTrunkLinkOwner } from '../../src/trunk/link.js';
 import { createTrunkActivationGate } from '../../src/trunk/state-sync.js';
+import { createTrunkTestLink } from './link-testkit.js';
 import { activateTrunkApp } from './link-testkit.js';
 
 // §7.2: the activation gate is mandatory on every trunk runtime surface, so
@@ -542,7 +542,7 @@ describe('trunk catalogue refusal ownership against the trunk link', () => {
   const LINK_ATTACHMENT = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: 'er-test' } as const;
 
   // The staging under test is the app side: it observes node→app (§7.2).
-  const openReceiver = () => createTrunkLinkOwner({
+  const openReceiver = () => createTrunkTestLink({
     attachment: LINK_ATTACHMENT,
     authorizedNodes: ['node-1'],
     role: 'app',
@@ -561,29 +561,29 @@ describe('trunk catalogue refusal ownership against the trunk link', () => {
     } as never)).toThrow(TypeError);
   });
 
-  it('treats a closed-gate catalogue record as pre-admission: no slot, then the link closes', () => {
+  it('observes a closed-gate catalogue record once and closes the link', () => {
     const link = openReceiver();
     const staging = createTrunkCatalogueStagingRaw({ attachment: LINK_ATTACHMENT, link });
     const built = buildTrunkCatalogueSnapshot({ nodeId: 'node-1', snapId: 'snap-1', rows: rows(1), catSeq: 1, s: 0 });
     if (!built.ok) throw new Error('expected build');
     expect(staging.stage(built.records[0]!)).toEqual({
-      ok: false, code: 'sync-state-invalid', closesLink: true, preAdmission: true,
+      ok: false, code: 'sync-state-invalid', closesLink: true, preAdmission: false,
     });
-    // A pre-admission rejection consumes no `s` slot and stages nothing.
+    // The complete current envelope consumes one slot and stages nothing.
     // The counters outlive the link (I1: every capability died with it), so
     // the slot accounting is read from the frozen aggregate snapshot.
-    expect(link.snapshot().sequences['node-to-app']).toBe(0);
+    expect(link.snapshot().sequences['node-to-app']).toBe(1);
     expect(staging.slice('node-1')).toBeNull();
     // §7.2/§7.3 rule 4: catalogue traffic before state.active closes the
     // connection, so the link is terminated, not merely refused here.
-    expect(link.termination()).toEqual({ code: 'sync-state-invalid', preAdmission: true });
+    expect(link.termination()).toEqual({ code: 'sync-state-invalid', preAdmission: false });
     expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
   });
 
   it('observes the slot of a received catalogue record before closing the link on refusal', () => {
     const link = openReceiver();
     // §7.2 app side: the receiver is operational once its own activation
-    // completed, so `ready` (s = 0) and the `state.applied` acknowledgement
+    // completed, so `auth` (s = 0) and the `state.applied` acknowledgement
     // (s = 1) already occupy node→app slots.
     activateTrunkApp(link, LINK_ATTACHMENT);
     const staging = createTrunkCatalogueStagingRaw({ attachment: LINK_ATTACHMENT, link });
