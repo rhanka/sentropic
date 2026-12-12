@@ -6,8 +6,11 @@
 // generation-scoped mutators are resolved to their declaration symbols and
 // their referrers are the files that reference those symbols, and the live
 // owner is inspected with `Reflect.ownKeys` while it is active and while it is
-// refreshing authority.
-import { readFileSync } from 'node:fs';
+// refreshing authority. The dependency closure is paired with the consumer
+// inventory: every production module outside trunk/ that imports a trunk
+// module is pinned exactly, so an independent operational consumer cannot
+// appear outside the reviewed entry points.
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -53,6 +56,17 @@ const TRUNK_MODULES = [
   'catalogue.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
   'link.ts', 'records.ts', 'seq.ts', 'state-sync.ts', 'terminal.ts', 'wire.ts',
 ] as const;
+
+/**
+ * §8: the production consumers of the trunk surface, one `file -> module#name`
+ * line per imported name, pinned exactly. Today the set is empty — no
+ * production module consumes the trunk yet — so a new consumer fails here
+ * until it is reviewed into this table, and a reviewed entry may import the
+ * two entry points only: the standalone bounded-algorithm factories stay
+ * reachable from trunk-internal and test code, never from a second
+ * operational surface in production.
+ */
+const PINNED_CONSUMERS: readonly string[] = [];
 
 /**
  * Every exported symbol of each trunk module, pinned exactly. A new export is
@@ -139,6 +153,60 @@ const closureFrom = (entries: readonly string[]): string[] => {
     }
   }
   return [...seen].sort();
+};
+
+/** Every .ts file under a directory, recursively, sorted by path. */
+const srcFilesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
+  .flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return srcFilesUnder(path);
+    return entry.isFile() && entry.name.endsWith('.ts') ? [path] : [];
+  })
+  .sort();
+
+/** The names one import or re-export clause binds: '*', 'default', or named. */
+const importedNames = (statement: ts.ImportDeclaration | ts.ExportDeclaration): string[] => {
+  if (ts.isExportDeclaration(statement)) {
+    if (statement.exportClause === undefined) return ['*'];
+    if (ts.isNamespaceExport(statement.exportClause)) return ['*'];
+    return statement.exportClause.elements.map((element) => element.propertyName?.text ?? element.name.text);
+  }
+  const clause = statement.importClause;
+  if (clause === undefined) return ['<side-effect>'];
+  const names: string[] = [];
+  if (clause.name !== undefined) names.push('default');
+  if (clause.namedBindings !== undefined) {
+    if (ts.isNamespaceImport(clause.namedBindings)) names.push('*');
+    else names.push(...clause.namedBindings.elements.map(
+      (element) => element.propertyName?.text ?? element.name.text,
+    ));
+  }
+  return names;
+};
+
+/**
+ * §8: the consumer inventory — every file under src/ outside trunk/ that
+ * imports or re-exports a trunk module, from the syntax trees. This is the
+ * reverse edge of the dependency closure: a module the trunk never imports
+ * is invisible to the closure, so consumption is enumerated from the
+ * consumers' own imports instead.
+ */
+const trunkConsumers = (): string[] => {
+  const lines: string[] = [];
+  for (const file of srcFilesUnder(SRC)) {
+    const relativeFile = relative(SRC, file);
+    if (relativeFile.startsWith('trunk/')) continue;
+    for (const statement of parse(file).statements) {
+      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
+      const specifier = statement.moduleSpecifier;
+      if (specifier === undefined || !ts.isStringLiteral(specifier)) continue;
+      if (!specifier.text.startsWith('.')) continue;
+      const target = resolveModule(relativeFile, specifier.text);
+      if (!target.startsWith('trunk/')) continue;
+      for (const name of importedNames(statement)) lines.push(`${relativeFile} -> ${target}#${name}`);
+    }
+  }
+  return lines.sort();
 };
 
 /** Every name a module exports, read from its declaration and export clauses. */
@@ -320,6 +388,22 @@ describe('RM-C §8 operational source inventory', () => {
     expect(closure.filter((module) => module.startsWith('trunk/'))).toEqual(
       TRUNK_MODULES.map((module) => `trunk/${module}`),
     );
+    // An orphan module inside trunk/ is in neither inventory above: the
+    // directory itself is enumerated, so a new file fails until reviewed.
+    expect(readdirSync(TRUNK).filter((name) => name.endsWith('.ts')).sort()).toEqual(
+      [...TRUNK_MODULES],
+    );
+  });
+
+  it('pins every production consumer of the trunk surface to the entry points', () => {
+    const consumers = trunkConsumers();
+    expect(consumers).toEqual([...PINNED_CONSUMERS]);
+    // Independent of the table: no consumer may reach a trunk-internal
+    // module directly, whatever the table says.
+    for (const line of consumers) {
+      const target = (line.split(' -> ')[1] as string).split('#')[0] as string;
+      expect(ENTRY_POINTS.map((entry) => `trunk/${entry}`), line).toContain(target);
+    }
   });
 
   it('enumerates exactly the trunk modules and exports no unreviewed surface', () => {
