@@ -947,6 +947,21 @@ describe('prepared-write boundary (R3-2)', () => {
     expect(() => applyCapturedRegistration({ stateDir, prepared })).toThrow(/stale snapshot/iu);
   });
 
+  it('refuses a directory that appears after initial descriptor acquisition found it absent (R4-4)', async () => {
+    const stateDir = join(await makeTemp('sa-l1-appear-'), 'state');
+    const hold = ledgerFiles.holdLedgerHandles;
+    const acquisition = vi.spyOn(ledgerFiles, 'holdLedgerHandles').mockImplementationOnce((dir, create) => {
+      const handles = hold(dir, create);
+      expect(handles).toBeNull();
+      mkdirSync(stateDir);
+      return handles;
+    });
+    try {
+      await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir })).rejects.toThrow(/stale snapshot/iu);
+      expect(readdirSync(stateDir)).toEqual([]);
+    } finally { acquisition.mockRestore(); }
+  });
+
   it('rejects a disappeared ledger at the direct write boundary even if the new ledger is empty', async () => {
     const stateDir = await freshStateDir();
     openSessionArchiveLedger(stateDir).close();
