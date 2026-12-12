@@ -86,6 +86,27 @@ describe('V1a scope-specific unlock configuration refused', () => {
     })).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
   });
 
+  it('refuses smuggled keys inside scope escalation instead of passing them through', () => {
+    // Review s1 BLOCKER: `scopeEscalation` is a closed record, so an
+    // unvalidated per-scope unlock can never ride along with an escalation.
+    for (const escalation of [
+      { scope: 'project-1', mode: 'single-operation', startupMode: 'unattended' },
+      { scope: 'project-1', mode: 'bounded-lease', unlock: true },
+      { scope: 'project-1', mode: 'operation-set', scopeUnlock: { scope: 'project-1' } },
+    ]) {
+      expect(validateVaultUnlockConfiguration({ scopeEscalation: escalation }))
+        .toMatchObject({ ok: false, code: 'SCOPE_UNLOCK_REFUSED' });
+    }
+    // Lease parameters are deferred: only `scope` and `mode` are accepted.
+    for (const escalation of [
+      { scope: 'project-1', mode: 'single-operation', extra: 1 },
+      { scope: 'project-1', mode: 'bounded-lease', leaseSeconds: 3600 },
+    ]) {
+      expect(validateVaultUnlockConfiguration({ scopeEscalation: escalation }))
+        .toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
+    }
+  });
+
   it('refuses unknown unlock configuration instead of inventing a domain', () => {
     expect(validateVaultUnlockConfiguration('instance')).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });
     expect(validateVaultUnlockConfiguration({ unlockDomain: 'magic' })).toMatchObject({ ok: false, code: 'UNLOCK_CONFIG_INVALID' });

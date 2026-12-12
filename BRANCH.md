@@ -82,3 +82,16 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
   - [x] `make check-no-python ENV=test-vault-v1a`
   - [x] Bump `packages/cluster-mesh/package.json` (semver) with a CHANGELOG entry for the new `src/vault/core.ts` surface.
   - [x] Report written to `tmp/v1a-s1-report.md`; everything committed; no push.
+
+- [ ] **Lot R — Review s1 CHANGES-REQUIRED (fix1)**
+  - [x] R1 BLOCKER `scopeEscalation` is a closed record: RED.
+  - [ ] R1 BLOCKER `scopeEscalation` is a closed record: GREEN.
+  - [ ] R2 MAJOR `unpadVaultPlaintext` accepts only the canonical smallest bucket: RED.
+  - [ ] R2 MAJOR `unpadVaultPlaintext` accepts only the canonical smallest bucket: GREEN.
+  - [ ] R3 MAJOR padding classification exposes the bucket size only: RED.
+  - [ ] R3 MAJOR padding classification exposes the bucket size only: GREEN.
+  - [ ] R4 MAJOR `isCoreState` enforces the V1 state ceilings and plain records: RED.
+  - [ ] R4 MAJOR `isCoreState` enforces the V1 state ceilings and plain records: GREEN.
+  - [ ] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: RED.
+  - [ ] R5 MINOR constant-time padding check, safe-integer counts, refusal coverage: GREEN.
+  - [ ] Lot gate: `make typecheck-cluster-mesh`, scoped vault tests, `make check-no-python` (`ENV=test-vault-v1a`).
