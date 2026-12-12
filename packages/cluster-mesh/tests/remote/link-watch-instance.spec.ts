@@ -412,6 +412,30 @@ describe('RM-C Lot E instance handlers', () => {
     expect(node.instanceNonce()).toBeNull();
   });
 
+  // NEW-2 (REVIEW-f): the rotation is committed only with the emitted
+  // instance.bound, never before bound.ok — a concurrent reader during the
+  // bind (here the enrolled-key lookup) still sees the current challenge.
+  it('rotates instanceNonce only after the bound record is admitted', () => {
+    let app!: TrunkLinkOwner;
+    let observedDuringBind: string | null | undefined;
+    app = instanceApp(() => {
+      observedDuringBind = app.instanceNonce();
+      return instanceRaw;
+    });
+    const staleTransport = app.transport();
+    expect(app.instanceNonce()).toBe(TRUNK_TEST_NONCE);
+    const result = dispatch(app, instanceBind(app, 'inst-1', TRUNK_TEST_NONCE));
+    if (!result.ok) throw new Error(`expected admission: ${result.code}`);
+    const bound = emittedOnly(result.emitted);
+    expect(observedDuringBind).toBe(TRUNK_TEST_NONCE);
+    expect(app.instanceNonce()).toBe(bound.bindNonce);
+    // A delayed completion of that pending bound settles nothing after the
+    // generation it was emitted on has been replaced.
+    app.beginGeneration(2, app.lifecycleToken());
+    expect(app.settleOutbound(staleTransport, bound, true)).toBe(false);
+    expect(app.instanceNonce()).toBeNull();
+  });
+
   it('records the instance outcomes pushed by the app and refuses its next act', () => {
     const link = nodeLink();
     expect(dispatch(link, {
