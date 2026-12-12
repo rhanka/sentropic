@@ -47,7 +47,7 @@ export interface ContentResponse {
   bytes?: Uint8Array;
   body?: unknown;
   /** Single-pass body served from a version-pinned reference, never a whole object. */
-  stream?: AsyncIterable<Uint8Array>;
+  stream?: AsyncIterable<Uint8Array> & { cancel?(): Promise<void> };
 }
 
 export interface ContentHandlerDeps {
@@ -59,7 +59,7 @@ export interface ContentHandlerDeps {
   versions?: VersionedBlobReader;
   /**
    * Verified references per release (create-only sidecar). When present, pinned
-   * serving reads the sidecar only and never falls back to manifest pins.
+   * serving requires a valid sidecar when one exists.
    */
   references?: VersionReferencesPort;
   /**
@@ -67,6 +67,8 @@ export interface ContentHandlerDeps {
    * pins. Never applies to a release whose sidecar exists but is unusable.
    */
   allowLegacyPins?: boolean;
+  /** Until backfill completes, content with no sidecar can use the legacy reader. */
+  allowLegacyReads?: boolean;
   grants: GrantSigner;
   tickets: TicketService;
   baseDomain: string;
@@ -189,13 +191,15 @@ export function createContentHandler(deps: ContentHandlerDeps) {
    * consumer never reads a first chunk (a disconnected reader).
    */
   function pinnedBody(iterator: AsyncIterator<Uint8Array>, size: number,
-    first?: Uint8Array): AsyncIterable<Uint8Array> {
+    first?: Uint8Array, cancel?: () => Promise<void>): NonNullable<ContentResponse['stream']> {
     let head = first;
     let served = 0;
     let closed = false;
     const close = async (): Promise<void> => {
       if (closed) return;
       closed = true;
+      head = undefined;
+      await cancel?.().catch(() => undefined);
       await iterator.return?.(undefined).catch(() => undefined);
     };
     const body: AsyncIterator<Uint8Array> = {
@@ -230,7 +234,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         throw error;
       },
     };
-    return { [Symbol.asyncIterator]: () => body };
+    return { [Symbol.asyncIterator]: () => body, cancel: close };
   }
 
   async function servePinned(
@@ -242,7 +246,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     rangeHeader: string | undefined,
     accept: string | undefined,
     head: boolean,
-  ): Promise<ContentResponse> {
+  ): Promise<ContentResponse | undefined> {
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return fail(404);
     if (acl.storageScopeId === undefined) return fail(500);
@@ -268,8 +272,8 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       const stored = await deps.references.read(releaseId).catch(() => null);
       if (stored === null) return fail(404);
       if (stored === undefined) {
-        if (deps.allowLegacyPins !== true) return fail(404);
-        ref = pinnedRefFor(key, file);
+        if (deps.allowLegacyPins === true) ref = pinnedRefFor(key, file);
+        if (ref === undefined && deps.allowLegacyReads === true) return undefined;
       } else {
         const sidecar = parseVersionedReferenceDocument(stored);
         if (sidecar === undefined || sidecar.releaseId !== releaseId) return fail(404);
@@ -324,7 +328,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
         : { status: 206, headers: rangedHeaders() };
     }
-    if (size === 0) {
+    if (size === 0 && versions.openVersionBody === undefined) {
       // An empty pinned file is a served file, not a missing one.
       emitRange(range === undefined ? 'full' : '206');
       return range === undefined
@@ -333,15 +337,22 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         : { status: 206, headers: rangedHeaders(),
           stream: pinnedBody({ next: async () => ({ done: true, value: undefined }) }, 0) };
     }
-    const primed = await prime(versions.openVersionStream(ref, range));
-    if (primed === undefined) return fail(404);
+    let stream: NonNullable<ContentResponse['stream']>;
+    const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    if (versions.openVersionBody !== undefined) {
+      const opened = await versions.openVersionBody(ref, range).catch(() => undefined);
+      if (opened === undefined) return fail(404);
+      stream = pinnedBody(opened.stream[Symbol.asyncIterator](), length, undefined, () => opened.cancel());
+    } else {
+      const primed = await prime(versions.openVersionStream(ref, range));
+      if (primed === undefined) return fail(404);
+      stream = pinnedBody(primed.iterator, length, primed.first);
+    }
     if (range !== undefined) {
       emitRange('206');
-      return { status: 206, headers: rangedHeaders(),
-        stream: pinnedBody(primed.iterator, range.endInclusive - range.start + 1, primed.first) };
+      return { status: 206, headers: rangedHeaders(), stream };
     }
-    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' },
-      stream: pinnedBody(primed.iterator, size, primed.first) };
+    return { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' }, stream };
   }
 
   async function serveFile(
@@ -354,7 +365,8 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     head = false,
   ): Promise<ContentResponse> {
     if (deps.versions !== undefined) {
-      return servePinned(deps.versions, artifactId, releaseId, manifest, filePath, rangeHeader, accept, head);
+      const pinned = await servePinned(deps.versions, artifactId, releaseId, manifest, filePath, rangeHeader, accept, head);
+      if (pinned !== undefined) return pinned;
     }
     const acl = await deps.acls.getArtifactAcl(artifactId);
     if (acl === undefined) return fail(404);
