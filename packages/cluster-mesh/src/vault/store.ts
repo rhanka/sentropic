@@ -7,7 +7,7 @@
 // key release) are absent here on purpose. Only identifiers, sizes and sealed
 // blobs appear in this module: a value enters a call and never a log.
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import {
   decodeVaultBase64, encodeVaultBase64, isVaultHostGeneration, isVaultIdentifier, isVaultVersionNumber,
   parseVaultContainer, serializeVaultContainer, vaultContainerMetadata, writeVaultContainerFile, VAULT_KEK_SALT_BYTES,
@@ -97,6 +97,59 @@ const REFERENCE_KEYS = new Set(['walletId', 'secretId', 'version']);
 const refuseOpen = (code: VaultStoreOpenRefusalCode, reason: string): VaultStoreOpenResult =>
   ({ ok: false, code, reason });
 
+/** One filesystem refusal, by its POSIX error code: the open path maps a
+ * missing file and an occupied one without leaking a path or a message. */
+const isVaultFileError = (error: unknown, code: string): boolean =>
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
+
+type VaultContainerRead =
+  | { readonly ok: true; readonly text: string }
+  | {
+    readonly ok: false;
+    readonly code: 'CONTAINER_NOT_FOUND' | 'CONTAINER_INVALID' | 'STORE_UNAVAILABLE';
+    readonly reason: string;
+  };
+
+/** Read one container through a single descriptor: the regular-file check, the
+ * size gate and the bytes all come from the opened file, and the read is
+ * bounded to one byte past the measured size. A path that grew, shrank or was
+ * swapped between the measurement and the read refuses instead of being
+ * trusted, and nothing else is ever read from the path. */
+const readVaultContainerText = (filePath: string): VaultContainerRead => {
+  let handle: number;
+  try {
+    handle = openSync(filePath, 'r');
+  } catch (error) {
+    return isVaultFileError(error, 'ENOENT')
+      ? { ok: false, code: 'CONTAINER_NOT_FOUND', reason: 'no container exists at this path' }
+      : { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container is unreadable' };
+  }
+  try {
+    const stats = fstatSync(handle);
+    if (!stats.isFile()) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container path is not a regular file' };
+    }
+    if (stats.size > VAULT_MAX_SNAPSHOT_BYTES) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container exceeds the complete encrypted state ceiling' };
+    }
+    const buffer = Buffer.alloc(stats.size + 1);
+    let read = 0;
+    while (read < buffer.length) {
+      const chunk = readSync(handle, buffer, read, buffer.length - read, read);
+      if (chunk === 0) break;
+      read += chunk;
+    }
+    if (read !== stats.size) {
+      return { ok: false, code: 'CONTAINER_INVALID', reason: 'container changed while it was opened' };
+    }
+    return { ok: true, text: buffer.toString('utf8', 0, read) };
+  } catch {
+    return { ok: false, code: 'STORE_UNAVAILABLE', reason: 'container is unreadable' };
+  } finally {
+    closeSync(handle);
+  }
+};
+
 /** Enrol a new container: a fresh salt and a verifier sealed under the KEK
  * derived from the released VMK. The VMK is never stored. */
 const createDocument = (input: { vaultId: string; hostGeneration: number; vmk: Uint8Array }): VaultContainerDocument => {
@@ -161,17 +214,12 @@ export function openVaultStore(input: unknown): VaultStoreOpenResult {
     });
     text = serializeVaultContainer(document);
   } else {
-    try {
-      if (statSync(filePath).size > VAULT_MAX_SNAPSHOT_BYTES) {
-        return refuseOpen('CONTAINER_INVALID', 'container exceeds the complete encrypted state ceiling');
-      }
-      text = readFileSync(filePath, 'utf8');
-    } catch {
-      return refuseOpen('STORE_UNAVAILABLE', 'container is unreadable');
-    }
-    const parsed = parseVaultContainer(text);
+    const read = readVaultContainerText(filePath);
+    if (!read.ok) return refuseOpen(read.code, read.reason);
+    const parsed = parseVaultContainer(read.text);
     if (parsed === undefined) return refuseOpen('CONTAINER_INVALID', 'container is outside the closed format');
     document = parsed;
+    text = read.text;
   }
   const snapshotBytes = Buffer.byteLength(text, 'utf8');
   if (snapshotBytes > VAULT_MAX_SNAPSHOT_BYTES) {
