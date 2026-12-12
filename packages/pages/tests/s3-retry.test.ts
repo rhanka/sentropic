@@ -536,6 +536,7 @@ test('createPageStore defaults indexRetries to 1 outer put attempt and keeps the
         }
       },
       copyPinned: async () => ({ versionId: 'v-dest-1' }),
+      deleteVersion: async () => {},
       openPinned: async () => ({ contentType: 'text/html', size: 2,
         stream: (async function* () { yield encoder.encode('hi'); })() }),
     };
