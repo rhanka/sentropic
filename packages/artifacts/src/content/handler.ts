@@ -279,6 +279,9 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     // An unverified historical reference is an integrity failure, not a licence
     // to serve whatever the key currently holds.
     if (ref === undefined) return fail(404);
+    // A manifest that promises one length while its verified reference pins
+    // another describes two different files: neither length is trustworthy.
+    if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
     const mimeType = typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream';
     const size = ref.byteLength;
     const scriptHashes = mode === 'application' ? deps.getScriptHashes?.(servedPath) : undefined;

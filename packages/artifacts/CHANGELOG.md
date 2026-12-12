@@ -13,7 +13,8 @@
   reads answer `206` with the verified total, HEAD never opens a body, an empty pinned file is a
   served file, and an abandoned read closes its iterator. The reference sidecar (`deps.references`)
   is the only licence to serve bytes; a release without one fails closed unless the host opts into
-  `allowLegacyPins`.
+  `allowLegacyPins`. A manifest entry that declares a length its verified reference contradicts is
+  refused (`404`) before any byte or version is opened.
 - Store verified references before a pinned release commits: a release never becomes readable in a
   state where its bytes cannot be re-verified.
 - Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`); the `0.3.0` minor waits for the release lot

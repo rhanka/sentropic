@@ -48,7 +48,7 @@ function versionedStore(options: { versionId?: string; chunkBytes?: number; miss
 }
 
 function handlerFor(input: { entry?: Record<string, unknown>; versions?: VersionedBlobReader;
-  readable?: boolean } = {}) {
+  readable?: boolean; references?: NonNullable<ContentHandlerDeps['references']> } = {}) {
   const signer = createHmacGrantSigner({ secret: SECRET });
   const forbiddenRead = () => { throw new Error('whole-blob read on the active reader path'); };
   const handler = createContentHandler({
@@ -62,6 +62,7 @@ function handlerFor(input: { entry?: Record<string, unknown>; versions?: Version
     },
     blobs: { getBlob: forbiddenRead, getBlobRange: forbiddenRead } as unknown as ContentHandlerDeps['blobs'],
     versions: input.versions ?? versionedStore(),
+    ...(input.references === undefined ? {} : { references: input.references }),
     grants: signer,
     tickets: { issue: async () => ({ ticketId: 't', expiresAt: 'x' }), redeem: async () => ({}) } as unknown as ContentHandlerDeps['tickets'],
     baseDomain: BASE,
@@ -141,5 +142,20 @@ describe('pinned single-pass serving', () => {
     const activated = await handlerFor().get('/index.html', { ticket: 'ticket', cookie: '', actorId: 'reader' });
     expect(activated.status).toBe(200);
     expect(activated.body).toEqual({ activated: true, artifactId: ARTIFACT, releaseId: RELEASE });
+  });
+
+  it('refuses a manifest length its verified reference contradicts', async () => {
+    let opened = 0;
+    const versions = versionedStore({ onRange: () => { opened += 1; } });
+    // Only a sidecar can disagree with the manifest: without one the reference
+    // is built from the manifest entry itself.
+    for (const byteLength of [bytes.byteLength + 1, bytes.byteLength - 1]) {
+      const references = { read: async () => ({ releaseId: RELEASE,
+        refs: { 'index.html': { versionId: 'v1', sha256: `sha256:${hex}`, byteLength } } }) };
+      const response = await handlerFor({ entry: { versionId: 'v1' }, versions, references }).get();
+      expect(response.status).toBe(404);
+      expect(response.stream).toBeUndefined();
+    }
+    expect(opened).toBe(0);
   });
 });
