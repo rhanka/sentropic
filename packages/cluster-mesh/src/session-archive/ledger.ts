@@ -116,8 +116,11 @@ const checkpoint = (db: DatabaseSync, journalMode: string): void => {
  * some recovery protocol has to put back (ruling 11.1, N11-3, N11-4).
  * `application_id` is never written here: it is the fixed ledger format magic,
  * so a file another module formatted is refused rather than rewritten.
+ * Eligibility is re-read inside this transaction and before the nonce write, so
+ * a format that changed after opening never receives another committed nonce
+ * (N12-1).
  */
-const confirmHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string): void => {
+const confirmHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: string, assertEligibleFormat: () => void): void => {
   const header = Buffer.alloc(4);
   const heldNonce = (): number | undefined =>
     readSync(database.handle, header, 0, header.length, USER_VERSION_OFFSET) === header.length
@@ -133,6 +136,10 @@ const confirmHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: s
   do { nonce = randomBytes(4).readInt32BE(); } while (nonce === 0 || nonce === connectionValue || nonce === heldValue);
   db.exec('BEGIN IMMEDIATE');
   try {
+    // The format this transaction writes into is re-read here, before the
+    // nonce: a database that changed format after this ledger opened is
+    // refused while its header is still untouched (N12-1).
+    assertEligibleFormat();
     db.exec(`PRAGMA main.user_version = ${nonce}`);
     db.exec('COMMIT');
   } catch (error) {
@@ -147,13 +154,18 @@ const confirmHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: s
  * Confirm a write connection writes the held database file, failing closed
  * with a stale-snapshot error — or a distinct busy error when the confirmation
  * could not complete — before anything is read or written through the
- * connection (N10-2).
+ * connection (N10-2). A format that became ineligible is refused as itself,
+ * inside the transaction and before the nonce (N12-1).
  */
-const verifyWriteConnection = (db: DatabaseSync, database: HeldFile, stateDir: string): void => {
+const verifyWriteConnection = (db: DatabaseSync, database: HeldFile, stateDir: string, assertEligibleFormat: () => void): void => {
   const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
   try {
-    confirmHeaderWrite(db, database, mode);
+    confirmHeaderWrite(db, database, mode, assertEligibleFormat);
   } catch (error) {
+    // A format refusal is the authoritative reason and is reported as it is;
+    // only a confirmation that could not complete is a stale snapshot or a
+    // busy ledger (N12-1).
+    if (error instanceof SessionArchiveLedgerError) throw error;
     throw String(error).includes('checkpoint was busy')
       ? new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: ${String(error)}`)
       : new SessionArchiveLedgerError(`stale snapshot: could not verify SQLite header write at ${stateDir}: ${String(error)}`);
@@ -270,6 +282,13 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} carries tables but no ledger format magic`);
     }
   };
+  /**
+   * Eligibility of the format this connection writes into, read through the
+   * connection itself: only that read sees a page 1 still pending in the WAL.
+   * Refusal-only, and read again inside every confirmation transaction, so it
+   * authorizes no write by itself (N12-1).
+   */
+  const assertEligibleFormat = (): void => refuseIneligibleFormat(headerField(db, 'application_id'), tableCount());
   let sqliteClosed = false;
   const close = (): void => {
     if (sqliteClosed) return;
@@ -329,7 +348,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
     // file nobody wrote yet; the first write transaction confirms it there
     // instead.
     if (create && Number(fstatSync(database.handle, { bigint: true }).size) > 0) {
-      refuseIneligibleFormat(headerField(db, 'application_id'), tableCount());
+      assertEligibleFormat();
       // The confirmation sequence itself is serialized: held for the whole
       // registration when lockOnOpen took the lock, otherwise under a
       // temporary lock released as soon as the confirmation value is
@@ -337,7 +356,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       const temporary = lock === undefined;
       if (temporary) lock = acquireLedgerLock(directory, stateDir);
       try {
-        verifyWriteConnection(db, database, stateDir);
+        verifyWriteConnection(db, database, stateDir, assertEligibleFormat);
       } finally {
         if (temporary) releaseLock();
       }
@@ -403,7 +422,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       assertValidLegacyAdoptionManifest(issued.manifest);
       const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
       try {
-        verifyWriteConnection(db, database, stateDir);
+        verifyWriteConnection(db, database, stateDir, assertEligibleFormat);
       } catch (error) {
         // The verification failure stays primary, and a close failure on the
         // way out is reported with it instead of being discarded (N12-6).
@@ -416,7 +435,7 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       // Early refusal only: an ineligible format is turned away before the
       // WAL switch below writes anything. The authoritative comparison is
       // the one inside the transaction (N12-2).
-      refuseIneligibleFormat(headerField(db, 'application_id'), tableCount());
+      assertEligibleFormat();
       if (!schemaReady) {
         // First write to a fresh ledger: switch to WAL (its own header sync),
         // then schema + data commit together below in one transaction.
