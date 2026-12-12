@@ -29,6 +29,13 @@ export const WALK_LIMITS: WalkLimits = { maxDepth: 8, maxKeyChars: 128, maxMetad
 /** Consumes one field's string chunks; the walker waits for it per field. */
 export type FieldStream<T> = (chunks: AsyncIterable<string>) => Promise<T>;
 
+/**
+ * Brand carried by every placeholder marker (see `placeholders` below).
+ * A module-local symbol cannot be produced by caller JSON, so a marker the
+ * seam accepts was necessarily minted by this walker for this request.
+ */
+export const STAGED_MARKER = Symbol('pages.staged-marker');
+
 export type WalkResult<T> = {
   /** The document with streamed fields removed. */
   document: unknown;
@@ -62,7 +69,7 @@ export async function walkJson<T>(input: {
    */
   arrayField?: (key: string) => FieldStream<number> | undefined;
   /**
-   * M4 wiring — when true, a streamed field leaves a `{ $staged: index }`
+   * M4 wiring — when true, a streamed field leaves a `{ $staged: index, [STAGED_MARKER]: true }`
    * marker in the document (index into `streamed`, in encounter order) so the
    * caller can bind each staged result to its exact containing object,
    * whatever order the object's fields arrived in. Default: field omitted.
@@ -131,7 +138,7 @@ export async function walkJson<T>(input: {
       const index = streamed.length;
       streamed.push(await streamer(fieldChunks(state)));
       if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
-      return input.placeholders === true ? { $staged: index } : undefined;
+      return input.placeholders === true ? { $staged: index, [STAGED_MARKER]: true } : undefined;
     }
     let text = '';
     for (;;) {
@@ -217,7 +224,7 @@ export async function walkJson<T>(input: {
         };
         streamed.push(await arrayStreamer(numbers()) as T);
         if (!state.whole) throw new Error(`field ${key} was not consumed whole`);
-        return input.placeholders === true ? { $staged: index } : undefined;
+        return input.placeholders === true ? { $staged: index, [STAGED_MARKER]: true } : undefined;
       }
       const items: unknown[] = [];
       for (;;) {
