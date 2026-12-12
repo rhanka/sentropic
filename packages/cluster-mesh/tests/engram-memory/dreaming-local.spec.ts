@@ -912,6 +912,83 @@ describe('dreaming local store on SqliteKernel', () => {
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('blocks deterministic writes and synthesis by an owner that lost its lease during the stage', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    let resumeStage!: () => void;
+    const gate = new Promise<void>((resolve) => { resumeStage = resolve; });
+    let reachedStage!: () => void;
+    const staging = new Promise<void>((resolve) => { reachedStage = resolve; });
+    let running: Promise<DreamingPassResultV1> | undefined;
+    try {
+      const leased = { ...admission, reservationLeaseMs: 10 };
+      const expired = { ...leased, nowMs: leased.nowMs + 10 };
+      const units: AtomicUnit[] = [];
+      let obsoleteCalls = 0;
+      let replacementCalls = 0;
+      const obsolete = createDreamingLocalStore({
+        kernel: observeAppliedUnits(kernel, (unit) => units.push(unit)), grant: grant(), llm: llmDouble(true),
+        deterministic: { process: async () => { reachedStage(); await gate; return { throughCursor: '7' }; } },
+        admissionAuthority: authorityDouble(),
+      });
+      const replacement = createDreamingLocalStore({ kernel, grant: grant({ token: 'token-pre-effect-replacement' }),
+        llm: llmDouble(true), deterministic: deterministicDouble(() => '5'), admissionAuthority: authorityDouble() });
+      running = obsolete.runPass(passTuple, leased, adapterDouble(async () => { obsoleteCalls++; return SYNTH_BATCH; }));
+      await staging;
+      const partial = await replacement.runPass(passTuple, expired, adapterDouble(
+        async () => { replacementCalls++; return SYNTH_BATCH; }, { idempotencyDomain: 'llm-mesh:synthesis-v2' }));
+      expect(partial).toMatchObject({ kind: 'deterministic_only', deterministicComplete: false,
+        deterministicThroughCursor: '5', modelSynthesisThroughCursor: '0' });
+      const unitsBeforeResume = units.length;
+      resumeStage();
+      await expect(running).rejects.toMatchObject({ code: 'PASS_OWNERSHIP_LOST' });
+      expect([obsoleteCalls, replacementCalls]).toEqual([0, 0]);
+      expect(await replacement.readWatermark(scope, 'nightly')).toMatchObject({
+        deterministicThroughCursor: '5', modelSynthesisThroughCursor: '0' });
+      expect(await replacement.findPassReceipt(PASS_KEY_VECTOR)).toBeNull();
+      expect(units).toHaveLength(unitsBeforeResume);
+    } finally {
+      resumeStage();
+      await running?.catch(() => undefined);
+      kernel.close(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves an unknown effect when a replacement releases after deterministic failure', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const bind = (token: string, deterministic = deterministicDouble(() => '7')) =>
+        createDreamingLocalStore({ kernel, grant: grant({ token }), llm: llmDouble(true),
+          deterministic, admissionAuthority: authorityDouble() });
+      const original = bind('token-effect-original');
+      const recovering = bind('token-effect-recovery', deterministicDouble(() => { throw new Error('stage failed'); }));
+      const peer = bind('token-effect-peer');
+      const leased = { ...admission, reservationLeaseMs: 10 };
+      const expired = { ...leased, nowMs: leased.nowMs + 10 };
+      let externalEffects = 0;
+      let recoveringCalls = 0;
+      let peerCalls = 0;
+      await expect(original.runPass(passTuple, leased, adapterDouble(async () => {
+        externalEffects += 1;
+        throw new Error('response lost after effect');
+      }, { idempotentOnRecovery: true }))).rejects.toThrow('response lost after effect');
+      await expect(recovering.runPass(passTuple, expired, adapterDouble(async () => {
+        recoveringCalls += 1;
+        return SYNTH_BATCH;
+      }, { idempotentOnRecovery: true }))).rejects.toThrow('stage failed');
+      await expect(peer.runPass(passTuple, expired, adapterDouble(async () => {
+        peerCalls += 1;
+        return SYNTH_BATCH;
+      }, { idempotencyDomain: 'llm-mesh:synthesis-v2' }))).rejects.toMatchObject({ code: 'PASS_EFFECT_UNKNOWN' });
+      expect([externalEffects, recoveringCalls, peerCalls]).toEqual([1, 0, 0]);
+      expect(await peer.findPassReceipt(PASS_KEY_VECTOR)).toBeNull();
+      const settled = await peer.runPass(passTuple, expired, adapterDouble(async () => SYNTH_BATCH,
+        { idempotentOnRecovery: true }));
+      expect(settled).toMatchObject({ kind: 'receipt', synthesised: true, batchDigest: SYNTH_DIGEST });
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('refuses recovery when the interrupted adapter never declared idempotency', async () => {
     const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
     const kernel = openKernel(dir);
@@ -928,10 +1005,40 @@ describe('dreaming local store on SqliteKernel', () => {
         .rejects.toThrow('llm-mesh route timeout');
       const expired = { ...leased, nowMs: admission.nowMs + leaseMs + 1 };
       await expect(store.runPass(passTuple, expired, adapterDouble(
-        async () => { calls += 1; return { batchDigest: DIGEST }; }, { idempotentOnRecovery: true })))
+        async () => { calls += 1; return SYNTH_BATCH; }, { idempotentOnRecovery: true })))
         .rejects.toMatchObject({ code: 'PASS_EFFECT_UNKNOWN' });
       expect(calls).toBe(1);
       expect(await store.findPassReceipt(dreamingPassIdempotencyKey(passTuple))).toBeNull();
+    } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('preserves the recovery fence of reservations written before phase tracking', async () => {
+    const dir = mkdtempSync(join(fastDir, 'cm-dream-'));
+    const kernel = openKernel(dir);
+    try {
+      const runtime = kernel.bindNew(grant({ token: 'seed-legacy-reservations' })) as DreamingBoundRuntime;
+      const held = { ...passTuple, canonicalWindowId: 'legacy-held' };
+      const released = { ...passTuple, canonicalWindowId: 'legacy-released' };
+      const token = sha256('legacy-owner');
+      const legacyDomain = sha256('llm-mesh:synthesis-v1');
+      await runtime.transact({}, async (tx) => {
+        await tx.apply({ guards: [], records: [], appends: [], updates: [], relationships: [], barriers: [],
+          purgeIntents: [], indexWrites: [
+            { key: dreamingPassIdempotencyKey(held).replace('idem:dream:', 'idem:dream-reserve:'),
+              digest: 'dreaming-pass-reservation-v1', resultIds: [],
+              resultHash: `held:v1:${token}:${admission.nowMs}:${legacyDomain}:1` },
+            { key: dreamingPassIdempotencyKey(released).replace('idem:dream:', 'idem:dream-reserve:'),
+              digest: 'dreaming-pass-reservation-v1', resultIds: [], resultHash: `released:v1:${token}` },
+          ] });
+      });
+      const store = createDreamingLocalStore({ kernel, grant: grant(), llm: llmDouble(true),
+        deterministic: deterministicDouble(() => '7'), admissionAuthority: authorityDouble() });
+      const originalDomain = adapterDouble(async () => SYNTH_BATCH, { idempotentOnRecovery: true });
+      const otherDomain = adapterDouble(async () => OTHER_BATCH,
+        { idempotencyDomain: 'llm-mesh:synthesis-v2', idempotentOnRecovery: true });
+      await expect(store.runPass(held, admission, otherDomain)).rejects.toMatchObject({ code: 'PASS_EFFECT_UNKNOWN' });
+      await expect(store.runPass(released, admission, originalDomain)).rejects.toMatchObject({ code: 'PASS_EFFECT_UNKNOWN' });
+      await expect(store.runPass(held, admission, originalDomain)).resolves.toMatchObject({ kind: 'receipt', synthesised: true });
     } finally { kernel.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
