@@ -87,8 +87,8 @@ Deliver the sentropic side of the owner's custom CLI `stp`: a resource-scoped Be
   - [ ] Lot gate: scoped API test run.
 
 - [ ] **Lot S5 — Production host wiring, real quota and budget**
-  - [ ] RED test: product turns are wired (no `503 session_turn_unavailable`), `auth-idp` stays `404`, quota and budget limits are real.
-  - [ ] Implement `api/src/services/chat/session-turn-wiring.ts` and mount it on `product`.
+  - [x] RED test: product turns are wired (no `503 session_turn_unavailable`), `auth-idp` stays `404`, quota and budget limits are real.
+  - [x] Implement `api/src/services/chat/session-turn-wiring.ts` and mount it on `product`.
   - [ ] Lot gate: scoped API test run.
 
 - [ ] **Lot S6 — Session list endpoint**

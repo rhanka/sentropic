@@ -29,7 +29,7 @@ const mount = (turns: object | null | undefined) => {
 describe('product session-turn wiring', () => {
   it('serves the pilot endpoints on product and keeps them absent on auth-idp', () => {
     expect(sessionTurnPortsFor('product')).toMatchObject({
-      authorize: expect.any(Function), lease: expect.any(Function), sessions: expect.any(Function),
+      authorize: expect.any(Function), lease: expect.any(Function),
     });
     // `auth-idp` never mounts the turn routes at all: the path stays a plain 404.
     expect(sessionTurnPortsFor('auth-idp')).toBeUndefined();

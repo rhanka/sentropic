@@ -61,7 +61,7 @@ export interface SessionTurnAuthorizerInput {
   readonly membership: (principalId: string, workspaceId: string) => Promise<{ tenantId: string } | null>;
   readonly binding: (sessionId: string) => Promise<SessionWorkspaceBinding | null>;
   /** The generation this host currently serves. */
-  readonly generation: () => { generationId: string; status: 'active' };
+  readonly generation: () => { generationId: string; status: string };
   /** Lease lifetime anchored on the binding write, in seconds. */
   readonly leaseSeconds?: number;
   readonly now?: () => number;
@@ -79,10 +79,20 @@ const operationOf = (pathname: string): keyof typeof sessionTurnPaths | undefine
 const requiredScope = (operation: keyof typeof sessionTurnPaths): string =>
   operation === 'stream' ? SESSION_TURN_SCOPES.read : SESSION_TURN_SCOPES.submit;
 
-export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): { authorize: SessionTurnRoutePorts['authorize'] } {
-  const now = input.now ?? Date.now;
-  const leaseSeconds = input.leaseSeconds ?? 1800;
-  // One verifier per resource: construction does no IO, the key source stays lazy.
+/** What the pilot endpoints need from a token: who the caller is and what it may do. */
+export interface SessionTurnTokenVerifier {
+  verify(request: Request): Promise<{ principalId: string; scopes: string[]; tokenJti?: string } | null>;
+}
+
+/**
+ * The turn resource verifier, shared by the turn authorizer and the pilot endpoints so both enforce
+ * the same audience, issuer and key source. Construction does no IO; the key source stays lazy.
+ */
+export function createSessionTurnTokenVerifier(input: {
+  readonly issuer: string;
+  readonly keySource: TokenKeySource;
+  readonly resource?: string | ((request: Request) => string);
+}): SessionTurnTokenVerifier {
   const verifiers = new Map<string, McpAuth>();
   const verifierFor = (resource: string): McpAuth => {
     let verifier = verifiers.get(resource);
@@ -99,6 +109,30 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
     }
     return verifier;
   };
+  return {
+    async verify(request) {
+      try {
+        const resource = typeof input.resource === 'function'
+          ? input.resource(request)
+          : input.resource ?? sessionTurnResource(new URL(request.url).origin);
+        const verified = await verifierFor(resource).verify(request);
+        return {
+          principalId: verified.sub,
+          scopes: [...verified.scopes],
+          tokenJti: typeof verified.claims.jti === "string" ? verified.claims.jti : undefined,
+        };
+      } catch {
+        // A missing, expired, forged or wrong-audience token is one refusal: no oracle for the caller.
+        return null;
+      }
+    },
+  };
+}
+
+export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): { authorize: SessionTurnRoutePorts['authorize'] } {
+  const now = input.now ?? Date.now;
+  const leaseSeconds = input.leaseSeconds ?? 1800;
+  const tokens = createSessionTurnTokenVerifier(input);
 
   const authorize: SessionTurnRoutePorts['authorize'] = async (request, turn: TurnAddress) => {
     const startedAt = now();
@@ -111,28 +145,20 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
     };
 
     if (!operation) return refuse('path_refused');
-    let verified;
-    try {
-      const resource = typeof input.resource === 'function'
-        ? input.resource(request)
-        : input.resource ?? sessionTurnResource(new URL(request.url).origin);
-      verified = await verifierFor(resource).verify(request);
-    } catch {
-      // A missing, expired, forged or wrong-audience token is one refusal: no oracle for the caller.
-      return refuse('token_refused');
-    }
+    const verified = await tokens.verify(request);
+    if (!verified) return refuse('token_refused');
     const principal = {
-      principalId: verified.sub,
-      tokenJti: typeof verified.claims.jti === 'string' ? verified.claims.jti : undefined,
+      principalId: verified.principalId,
+      tokenJti: verified.tokenJti,
     };
     if (!verified.scopes.includes(requiredScope(operation))) return refuse('scope_refused', principal);
-    const membership = await input.membership(verified.sub, turn.workspaceId);
+    const membership = await input.membership(verified.principalId, turn.workspaceId);
     if (!membership) return refuse('non_member', principal);
     const tenant = { ...principal, tenantId: membership.tenantId, workspaceId: turn.workspaceId };
     const session = await input.binding(turn.sessionId);
     if (!session || session.status !== 'attached' || session.sessionId !== turn.sessionId
       || session.workspaceId !== turn.workspaceId || session.tenantId !== membership.tenantId
-      || session.principalId !== verified.sub) return refuse('binding_refused', tenant);
+      || session.principalId !== verified.principalId) return refuse('binding_refused', tenant);
     const generation = input.generation();
     const expiresAt = Date.parse(session.updatedAt) + leaseSeconds * 1000;
     const detail = { ...tenant, generationId: turn.generationId };
@@ -146,7 +172,7 @@ export function createSessionTurnAuthorizer(input: SessionTurnAuthorizerInput): 
       tenantId: membership.tenantId,
       context: {
         generationId: turn.generationId,
-        principal: { principalId: verified.sub },
+        principal: { principalId: verified.principalId },
         workspace: { workspaceId: turn.workspaceId },
       },
       binding: session,

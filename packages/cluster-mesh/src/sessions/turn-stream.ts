@@ -64,13 +64,15 @@ const request = z.discriminatedUnion('operation', [
 ]);
 
 export function mountSessionTurnRoutes(
-  router: Hono, ports: (SessionTurnRoutePorts & Partial<SessionTurnPreflightPort> & SessionTurnPilotPort) | null,
+  router: Hono,
+  ports: (Partial<SessionTurnRoutePorts> & Partial<SessionTurnPreflightPort> & SessionTurnPilotPort) | null,
   ensureAuthor: MiddlewareHandler, generationId: string,
 ): void {
   for (const operation of ['submit', 'stream', 'cancel'] as const) router.post(sessionTurnPaths[operation], ensureAuthor, async c => {
     // The served path, not the handler, names the operation: a rewritten path cannot borrow another one's semantics.
     if (sessionTurnOperationForPath(c.req.path) !== operation) return c.json({ error: 'invalid_session_turn' }, 400);
-    if (!ports) return c.json({ error: 'session_turn_unavailable' }, 503);
+    // One frozen refusal for every operation this host does not serve, before any authentication.
+    if (!ports?.authorize || !ports[operation]) return c.json({ error: 'session_turn_unavailable' }, 503);
     const parsed = request.safeParse({ operation, turn: await c.req.json().catch(() => null) });
     if (!parsed.success) return c.json({ error: 'invalid_session_turn' }, 400);
     const { operation: action, turn } = parsed.data;
@@ -79,19 +81,27 @@ export function mountSessionTurnRoutes(
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
     if (action === 'submit') {
+      const submit = ports.submit;
+      if (!submit) return c.json({ error: 'session_turn_unavailable' }, 503);
       if (sessionTurnPayloadDigest(turn.task) !== turn.payloadDigest) return c.json({ error: 'session_turn_payload_mismatch' }, 400);
-      const receipt = await ports.submit(turn, authority);
+      const receipt = await submit(turn, authority);
       return receipt ? c.json(receipt) : c.json({ error: 'session_turn_conflict' }, 409);
     }
-    if (action === 'cancel') return (await ports.cancel(turn, authority)) ? c.body(null, 204) : c.notFound();
+    if (action === 'cancel') {
+      const cancel = ports.cancel;
+      if (!cancel) return c.json({ error: 'session_turn_unavailable' }, 503);
+      return (await cancel(turn, authority)) ? c.body(null, 204) : c.notFound();
+    }
     // The ownership answer is host knowledge and lands before the SSE body commits a 200.
+    const refuseStream = ports.stream;
+    if (!refuseStream) return c.json({ error: 'session_turn_unavailable' }, 503);
     const refusal = await ports.preflight?.(turn, authority);
     if (refusal) return c.json({ error: refusal.error }, refusal.status);
     return streamSSE(c, async stream => {
       const reader = new AbortController();
       stream.onAbort(() => reader.abort());
       c.req.raw.signal.addEventListener('abort', () => reader.abort(), { once: true });
-      for await (const event of ports.stream(turn, authority, reader.signal)) {
+      for await (const event of refuseStream(turn, authority, reader.signal)) {
         await stream.writeSSE({ id: String(event.sequence), data: JSON.stringify(event) });
         if (event.type === 'terminal') break;
       }
