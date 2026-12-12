@@ -22,7 +22,14 @@
   publishes through an atomic no-replace link, so an occupied path is never
   overwritten. Envelopes admit exactly one width, the container is measured
   and read through a single opened descriptor that must be a regular file, and
-  temporary plaintext frames are cleared on every exit.
+  temporary plaintext frames are cleared on every exit. That descriptor is
+  opened without following a final-component symlink and without waiting for a
+  peer, so a FIFO cannot block the store; a path that is a symlink or that
+  shares its file with a second hard link is refused instead of being served
+  under a second claim. Ownership is withdrawn on every unsuccessful open,
+  including an exception thrown after the claim was taken, and a write that
+  reports more bytes than it was handed is refused rather than ending the
+  write loop early.
 
 ## 0.32.0
 
