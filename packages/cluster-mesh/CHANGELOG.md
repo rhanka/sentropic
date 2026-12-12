@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.33.0
+
+- CM-VAULT V1a second slice (`src/vault/container.ts`, `src/vault/seal.ts`,
+  `src/vault/store.ts`, exported from the package index): the local encrypted
+  store. One container file per vault, opened always locked, unlocked only by
+  an already-released 32-byte VMK (key release stays V1c) and relocked
+  explicitly. A per-version DEK is wrapped under the wallet WEK, the WEK under
+  the VMK-derived KEK; values are sealed as AES-256-GCM frames padded to the
+  fixed buckets, and every AAD is bound to the closed identity (schema,
+  vault, wallet, secret, version), so a moved, renamed or edited record
+  refuses instead of opening. A write whose prospective container would cross
+  a V1 ceiling is refused whole and the file is replaced by temp file plus
+  atomic rename, so a refused write leaves the container byte-identical; the
+  complete state stays capped at 16 MiB of container bytes. No fsync is
+  issued and no durability is claimed: durable, witnessed commits are V1b.
+
 ## 0.32.0
 
 - CM-VAULT V1a first slice (`src/vault/core.ts`, exported from the package
