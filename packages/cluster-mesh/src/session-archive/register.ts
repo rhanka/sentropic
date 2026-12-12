@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { SessionArchiveConflictError, SessionArchiveLedgerError, SessionArchiveManifestError } from './errors.js';
 import { archiveRowSnapshot, assertPreparedWrites, effectiveEntry, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from './archive-writes.js';
-import { captureLedgerBinding } from './ledger-files.js';
+import { captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from './ledger-files.js';
 import { assertConfinedLocalPath, absentLocalEvidence, confinementContext, observeLocalFile, type HashedObservation } from './local-hash.js';
 import { legacyArchiveId, openSessionArchiveLedger, openSessionArchiveLedgerForRead, type ArchiveRow, type SessionArchiveLedger } from './ledger.js';
 import { assertConsistentDigestPair, assertValidLegacyAdoptionManifest, canonicalLegacyAdoptionManifest, type LegacyAdoptionEntry, type LegacyAdoptionManifest } from './manifest.js';
@@ -136,13 +136,20 @@ export const planLegacyRegistration = async (input: SessionArchiveRegistrationIn
   return { dryRun: true, persisted: false, networkCalls: 0, archives };
 };
 
+/** What preparation hands persistence: the issued batch and the objects it
+ * verified, still held (R4-4). */
+interface PreparedRegistration {
+  readonly batch: ArchiveBatch;
+  readonly retained: LedgerHandles | null;
+}
+
 /**
  * Read the ledger and hash the retained files, without writing. Hashing is
  * slow enough for another registration to commit in between, so preparation
  * also records the archive ids it observed: the write transaction re-reads the
  * rows, re-runs the receipt checks and refuses a stale snapshot (N1).
  */
-const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<ArchiveBatch> => {
+const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<PreparedRegistration> => {
   const now = input.now ?? (() => new Date().toISOString());
   const ledgerBinding = captureLedgerBinding(input.stateDir);
   const retainedRoot = input.retainedRoot === undefined ? undefined : resolve(input.retainedRoot);
@@ -161,8 +168,16 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
   await assertLocalEvidence(manifest, location);
   // Preparation is genuinely read-only: it hashes the retained files and reads
   // the ledger, so a refused or abandoned preparation leaves no state directory,
-  // key or database behind (R3-3).
-  const ledger: SessionArchiveLedger = openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding);
+  // key or database behind (R3-3). The objects it does verify stay held until
+  // persistence, so identity is never re-derived from a pathname (R4-4).
+  const retained = holdLedgerHandles(ledgerBinding.stateDir, false);
+  let ledger: SessionArchiveLedger;
+  try {
+    ledger = openSessionArchiveLedgerForRead(ledgerBinding.stateDir, ledgerBinding, retained ?? undefined);
+  } catch (error) {
+    releaseLedgerHandles(retained);
+    throw error;
+  }
   try {
     const writes: ArchiveWrite[] = [];
     for (const entry of manifest.entries) {
@@ -220,21 +235,29 @@ const prepareLegacyRegistration = async (input: SessionArchiveRegistrationInput 
     assertPreparedWrites(preparedWrites, authority);
     const batch = Object.freeze({ stateDir: ledgerBinding.stateDir, manifest, writes: preparedWrites });
     ISSUED_BATCHES.set(batch, authority);
-    return batch;
+    return { batch, retained };
+  } catch (error) {
+    releaseLedgerHandles(retained);
+    throw error;
   } finally {
     ledger.close();
   }
 };
 
 /** Persist a prepared registration in one write transaction. */
-const commitPreparedRegistration = (batch: ArchiveBatch, now: string): RegisterReport => {
-  const { ledger: binding } = assertArchivePreparation(batch);
-  const ledger: SessionArchiveLedger = openSessionArchiveLedger(binding.stateDir, { expectedBinding: binding });
+const commitPreparedRegistration = (prepared: PreparedRegistration, now: string): RegisterReport => {
+  const { ledger: binding } = assertArchivePreparation(prepared.batch);
+  const ledger: SessionArchiveLedger = openSessionArchiveLedger(binding.stateDir, {
+    expectedBinding: binding,
+    // The verified objects are re-checked through the descriptors preparation
+    // held, not through the pathname that may now name something else (R4-4).
+    handles: prepared.retained ?? undefined,
+  });
   try {
-    ledger.applyArchives(batch, now);
+    ledger.applyArchives(prepared.batch, now);
     // Reports are read back from the ledger: status and deletion eligibility
     // are persisted state, never a constant (BLOCKER 2).
-    const archives = batch.writes.map((write) => {
+    const archives = prepared.batch.writes.map((write) => {
       const row = ledger.findArchives(write.upsert.namespaceId, write.upsert.objectKey)
         .find((item) => item.archiveId === write.upsert.archiveId);
       if (row === undefined) throw new SessionArchiveLedgerError(`registered archive ${write.upsert.archiveId} is missing from the ledger`);
@@ -250,6 +273,12 @@ const commitPreparedRegistration = (batch: ArchiveBatch, now: string): RegisterR
  * imports no network client and never calls the remote-client boundary. */
 export const registerLegacyArchives = async (input: SessionArchiveRegistrationInput & { readonly stateDir: string }): Promise<RegisterReport> => {
   const now = input.now ?? (() => new Date().toISOString());
-  const batch = await prepareLegacyRegistration({ ...input, now });
-  return commitPreparedRegistration(batch, now());
+  const prepared = await prepareLegacyRegistration({ ...input, now });
+  try {
+    return commitPreparedRegistration(prepared, now());
+  } finally {
+    // One owner for the lifetime of the verified objects: preparation hands
+    // them over, persistence uses them, this call releases them.
+    releaseLedgerHandles(prepared.retained);
+  }
 };

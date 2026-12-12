@@ -13,7 +13,7 @@ import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-arc
 import * as ledgerCrypto from '../../src/session-archive/ledger-crypto.js';
 import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import * as ledgerModule from '../../src/session-archive/ledger.js';
-import { anchoredName, captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles } from '../../src/session-archive/ledger-files.js';
+import { anchoredName, captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from '../../src/session-archive/ledger-files.js';
 import * as ledgerFiles from '../../src/session-archive/ledger-files.js';
 import type { ArchiveUpsert, StoredDiscrepancy, StoredLocalObservation } from '../../src/session-archive/ledger.js';
 import { absentLocalEvidence, assertConfinedLocalPath, confinementContext, OBSERVATION_PROVENANCE, observeLocalFile, type ObservationProvenance } from '../../src/session-archive/local-hash.js';
@@ -1266,6 +1266,32 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
     } finally { releaseLedgerHandles(handles); }
   });
 
+  it('holds one verified descriptor set from preparation until persistence (R4-4)', async () => {
+    const stateDir = await freshStateDir();
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir });
+    const acquisitions: Array<{ create: boolean; handles: LedgerHandles | null }> = [];
+    const hold = ledgerFiles.holdLedgerHandles;
+    vi.spyOn(ledgerFiles, 'holdLedgerHandles').mockImplementation((dir, create) => {
+      const handles = hold(dir, create);
+      acquisitions.push({ create, handles });
+      return handles;
+    });
+    const keyHandles: number[] = [];
+    const acquire = ledgerCrypto.loadOrCreateKey;
+    vi.spyOn(ledgerCrypto, 'loadOrCreateKey').mockImplementation((...args) => {
+      keyHandles.push((args[0] as unknown as { handle: number }).handle);
+      return acquire(...args);
+    });
+    await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir });
+    // One acquisition serves both phases: preparation retains the descriptors
+    // and persistence re-verifies them instead of resolving the pathname again,
+    // so every key acquisition happens through the same held directory.
+    expect(acquisitions).toHaveLength(1);
+    expect(acquisitions[0]).toMatchObject({ create: false });
+    expect(keyHandles.length).toBeGreaterThan(0);
+    expect(keyHandles.every((handle) => handle === acquisitions[0]!.handles!.directory.handle)).toBe(true);
+    expect(listExistingArchives(stateDir)).toHaveLength(2);
+  });
 });
 
 describe('provenance binding (R3-2, N6, MAJOR 10)', () => {
