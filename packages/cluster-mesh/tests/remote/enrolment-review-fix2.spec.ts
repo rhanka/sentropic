@@ -19,6 +19,8 @@ import {
   createEnrolmentStore,
   createPostgresEnrolmentAdapter,
   createSqliteEnrolmentAdapter,
+  enrolRevokeInstanceTargetId,
+  enrolRevokeTargetId,
   signEnrolmentPayload,
 } from '../../src/node-enrolment/index.js';
 
@@ -158,7 +160,6 @@ describe('RM-E review fixes round 2: anomaly clear state', () => {
         proof: await mintProof(fixture, {
           purpose: 'anomaly-step-up',
           targetId: `${record.enrolmentRef}:${pending?.stepUpChallengeId}`,
-          stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
         }),
       });
       expect(confirmed.ok).toBe(true);
@@ -216,7 +217,11 @@ describe('RM-E review fixes round 2: authority sync image detail', () => {
       const enrolmentRef = approved.enrolment.enrolmentRef;
       const revokedAt = fixture.clock.nowIso();
       expect((await fixture.authority.revokeInstance({
-        enrolmentRef, instanceId: 'inst-img', actorUserId: USER_ID,
+        enrolmentRef, instanceId: 'inst-img', actorUserId: USER_ID, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke',
+          targetId: enrolRevokeInstanceTargetId(enrolmentRef, 'inst-img'),
+        }),
       })).ok).toBe(true);
       const image = await fixture.authority.buildAuthoritySyncImage({
         tenantId: 'sentropic', userId: USER_ID,
@@ -228,7 +233,10 @@ describe('RM-E review fixes round 2: authority sync image detail', () => {
         instanceId: 'inst-img', status: 'revoked', revokedAt, revokedBy: 'user',
       }]);
       expect((await fixture.authority.revokeRecord({
-        enrolmentRef, actorUserId: USER_ID,
+        enrolmentRef, actorUserId: USER_ID, session: SESSION,
+        proof: await mintProof(fixture, {
+          purpose: 'enrol-revoke', targetId: enrolRevokeTargetId(enrolmentRef),
+        }),
       })).ok).toBe(true);
       const fresh = await fixture.authority.buildAuthoritySyncImage({
         tenantId: 'sentropic', userId: USER_ID,
@@ -427,7 +435,6 @@ describe('RM-E review fixes round 2: step-up release contract (spec pin)', () =>
       proof: await mintProof(fixture, {
         purpose: 'anomaly-step-up',
         targetId: `${enrolmentRef}:${pending?.stepUpChallengeId}`,
-        stepUpIssuedAt: new Date(Date.parse(pending?.stepUpSetAt ?? '') + 1000).toISOString(),
       }),
     });
   };
