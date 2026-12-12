@@ -3,10 +3,14 @@ import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { classifyArtifactFailure, ArtifactOperationError } from '@sentropic/artifacts/server/outcome-contract';
 import { createStagedPublication } from '../server/adapters/staged-publication.ts';
 import { createPagesArtifactRoutes } from '../server/v1/artifact-routes.ts';
 import type { StagedReleaseFile } from '../server/ports.ts';
 import { MiB, actor, fakeStaging } from './fixtures/m4-staged.ts';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // M4 wiring — the MCP dispatch seam (design r2 §4.6): a publication tools/call
 // is walked as it arrives, its inline file contents are decoded straight into
@@ -31,6 +35,7 @@ function fixture() {
   const staging = fakeStaging();
   const stagedCalls: StagedCall[] = [];
   const invoked: string[] = [];
+  const calls: Array<{ tool: string; args: unknown }> = [];
   let reads = 0;
   const profile = compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE,
     rules: { ...RADAR_ARTIFACTS_PROFILE.rules,
@@ -41,8 +46,27 @@ function fixture() {
   const host = {
     profile, confirmation: {}, upload: {}, storageScopeId: 'pages-preprod',
     actor: async () => ({ ...actor, scopes: ['pages:artifacts:read', 'pages:artifacts:write'] }),
-    invoke: async (tool: string) => { invoked.push(tool);
-      return { ok: true, result: { status: 200, body: { artifactId: ARTIFACT } } }; },
+    // The production host validates the invocation arguments against the same
+    // compiled profile: a value the profile cannot read is refused with the
+    // profile's `invalid_request` envelope, exactly as before the seam.
+    invoke: async (tool: string, args: unknown) => {
+      invoked.push(tool);
+      calls.push({ tool, args });
+      try {
+        profile.validate(tool, args, isRecord(args) && typeof args.idempotencyKey === 'string'
+          ? args.idempotencyKey : undefined);
+      } catch (cause) {
+        // The host maps a profile refusal the way the artifacts app does, so
+        // the envelope carries the profile's own public code.
+        return { ok: false, failure: classifyArtifactFailure(cause,
+          { invocationId: 'inv-1', operation: tool.slice('artifacts_'.length), phase: 'entry',
+            commitState: 'not_committed' }, (error) => error instanceof Error && 'category' in error &&
+          typeof error.category === 'string'
+          ? new ArtifactOperationError(error.category as 'invalid_request',
+            { publicDetails: (error as { details?: Record<string, unknown> }).details }) : undefined) };
+      }
+      return { ok: true, result: { status: 200, body: { artifactId: ARTIFACT } } };
+    },
     publishStaged: async (input: StagedCall) => { stagedCalls.push(input);
       return { ok: true, result: { status: 201, body: { artifactId: ARTIFACT, releaseId: 'r-1' } } }; },
   } as never;
@@ -53,7 +77,7 @@ function fixture() {
     headers: { 'content-type': 'application/json', origin: new URL(url).origin,
       'sec-fetch-site': 'same-origin', authorization: 'Bearer test-token' } }), read,
     () => slices(body));
-  return { call, staging, stagedCalls, invoked, reads: () => reads };
+  return { call, staging, stagedCalls, invoked, calls, reads: () => reads };
 }
 
 test('streams a maximum-size MCP publish into staged references without materializing the body', async () => {
@@ -164,4 +188,30 @@ test('answers a refused publication variant with an error envelope, never a resu
   assert.ok(payload.result.structuredContent.error?.code, JSON.stringify(payload.result.structuredContent));
   assert.equal(f.stagedCalls.length, 0);
   assert.equal(f.staging.objects.size, 0, 'a refused variant left its staged archive behind');
+});
+
+test('normalizes the call arguments once and keeps the profile refusal for a malformed value', async () => {
+  // M4 — one normalization: a missing or null `arguments` becomes `{}` and
+  // that exact value reaches the invocation; a value the profile cannot read
+  // is handed to it unchanged, so the pre-seam refusal contract is preserved
+  // instead of silently becoming an empty argument object.
+  const f = fixture();
+  const call = (id: number, args?: unknown) => f.call('https://site.test/api/v1/mcp/apps/pages',
+    JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+      params: { name: 'artifacts_get', ...(args === undefined ? {} : { arguments: args }) } }));
+  const nulled = await call(31, null);
+  assert.ok(nulled);
+  assert.deepEqual(f.calls.at(-1), { tool: 'artifacts_get', args: {} }, 'null arguments must normalize to {}');
+  const missing = await call(32);
+  assert.ok(missing);
+  assert.deepEqual(f.calls.at(-1), { tool: 'artifacts_get', args: {} }, 'missing arguments must normalize to {}');
+  const malformed = await call(33, 'not-an-object');
+  assert.ok(malformed);
+  assert.deepEqual(f.calls.at(-1), { tool: 'artifacts_get', args: 'not-an-object' },
+    'a malformed argument value must reach the profile unchanged');
+  const payload = await malformed.json() as { id: number;
+    result: { isError: boolean; structuredContent: { ok: boolean; error?: { code?: string } } } };
+  assert.equal(payload.id, 33);
+  assert.equal(payload.result.isError, true, 'the profile must refuse the malformed value');
+  assert.equal(payload.result.structuredContent.error?.code, 'invalid_request', JSON.stringify(payload));
 });
