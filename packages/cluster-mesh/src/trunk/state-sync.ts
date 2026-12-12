@@ -174,6 +174,12 @@ export type TrunkAuthorityStageResult = { ok: true } | { ok: false; code: 'sync-
 
 export interface TrunkAuthorityStaging {
   stage(record: unknown): TrunkAuthorityStageResult;
+  /**
+   * Non-mutating `state.begin` admission check, mirroring `stageBegin`:
+   * the link owner validates a successor attempt against it before it
+   * resets staging or commits any lifecycle transition (review F6/F7).
+   */
+  peekBegin(record: unknown): TrunkAuthorityStageResult;
   appliedRevision(): number | null;
   activeGeneration(): number | null;
   activeImage(): TrunkAppliedAuthority | null;
@@ -225,17 +231,35 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
     return { ok: false, code: 'sync-state-invalid' };
   };
 
+  // Generation monotonicity is scoped to this link: reset() clears the
+  // applied image, so generation 1 of a new link is accepted. Revision
+  // monotonicity is enforced at end against the durable floor.
+  const beginCountsValid = (record: Record<string, unknown>): boolean => {
+    const revocationCount = record.revocationCount as number;
+    const grantCount = record.grantCount as number;
+    const partCount = record.partCount as number;
+    return partCount === partsFor(revocationCount, TRUNK_STATE_PART_MAX_ENTRIES) + partsFor(grantCount, TRUNK_STATE_PART_MAX_ENTRIES);
+  };
+
+  const peekBegin = (record: unknown): TrunkAuthorityStageResult => {
+    if (!validateTrunkRecord(record).ok) return { ok: false, code: 'sync-state-invalid' };
+    const begin = record as Record<string, unknown>;
+    if ((begin.t as string) !== 'state.begin') return { ok: false, code: 'sync-state-invalid' };
+    const generation = begin.syncGeneration as number;
+    if (applied && generation <= applied.syncGeneration) return { ok: false, code: 'sync-state-invalid' };
+    if (pending && generation <= pending.syncGeneration) return { ok: false, code: 'sync-state-invalid' };
+    if (!beginCountsValid(begin)) return { ok: false, code: 'sync-state-invalid' };
+    return { ok: true };
+  };
+
   const stageBegin = (record: Record<string, unknown>): TrunkAuthorityStageResult => {
     const generation = record.syncGeneration as number;
-    // Generation monotonicity is scoped to this link: reset() clears the
-    // applied image, so generation 1 of a new link is accepted. Revision
-    // monotonicity is enforced at end against the durable floor.
     if (applied && generation <= applied.syncGeneration) return invalid();
     if (pending && generation <= pending.syncGeneration) return invalid();
     const revocationCount = record.revocationCount as number;
     const grantCount = record.grantCount as number;
     const partCount = record.partCount as number;
-    if (partCount !== partsFor(revocationCount, TRUNK_STATE_PART_MAX_ENTRIES) + partsFor(grantCount, TRUNK_STATE_PART_MAX_ENTRIES)) {
+    if (!beginCountsValid(record)) {
       return invalid();
     }
     const hash = createHash('sha256');
@@ -325,6 +349,7 @@ export function createTrunkAuthorityStaging(options: TrunkAuthorityStagingOption
   };
 
   return {
+    peekBegin,
     stage(record: unknown): TrunkAuthorityStageResult {
       const check = validateTrunkRecord(record);
       if (!check.ok) return invalid();
