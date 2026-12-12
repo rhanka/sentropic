@@ -63,8 +63,8 @@ First slice of V1a "core human vault" (design r3 section 11, erratum r4 section 
 
 - [ ] **Lot 1b — Scope-specific unlock configuration refused**
   - [x] RED: scope-specific unlock configuration refused with a distinct code; instance domain and scope escalation remain accepted without claiming cryptographic isolation.
-  - [ ] GREEN: unlock-configuration validation in `src/vault/core.ts` (one cryptographic unlock domain per vault instance, erratum section 3).
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
+  - [x] GREEN: unlock-configuration validation in `src/vault/core.ts` (one cryptographic unlock domain per vault instance, erratum section 3).
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault/v1a-core.spec.ts ENV=test-vault-v1a`
 
 - [ ] **Lot 1c — Size-limit atomicity**
   - [ ] RED: each V1 ceiling (16 KiB secret, 32 wallets, 512 retained versions, 16 MiB snapshot) enforced at and beyond its boundary; a refused multi-part mutation leaves prior state unchanged.
