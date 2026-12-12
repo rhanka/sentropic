@@ -28,6 +28,25 @@ import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText }
 
 let beforeSqliteWriteOpen: ((path: string) => () => void) | undefined;
 let sqliteOpens: boolean[] | undefined;
+// Fault seams for the ledger lock (item 3): a lock whose initialization or
+// release fails must not leave an entry that blocks every later registration.
+const fileFaults = vi.hoisted(() => ({ lockFsyncFailure: false }));
+vi.mock('node:fs', async (load) => {
+  const fs = await load<typeof import('node:fs')>();
+  return {
+    ...fs,
+    fsyncSync: (fd: number) => {
+      if (fileFaults.lockFsyncFailure) {
+        let target = '';
+        try { target = fs.readlinkSync(`/proc/self/fd/${fd}`); } catch { target = ''; }
+        if (target.endsWith('ledger.sqlite3.lock')) {
+          throw Object.assign(new Error('EIO: simulated lock fsync failure'), { code: 'EIO' });
+        }
+      }
+      return fs.fsyncSync(fd);
+    },
+  };
+});
 vi.mock('node:sqlite', async (load) => {
   const sqlite = await load<typeof import('node:sqlite')>();
   return {
@@ -237,6 +256,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  fileFaults.lockFsyncFailure = false;
   for (const key of Object.keys(process.env)) if (key.startsWith('SESSION_ARCHIVE_S3_')) delete process.env[key];
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -1032,6 +1052,38 @@ describe('concurrent registration (N1)', () => {
     // Reclamation by liveness was deleted, not disabled: no signal probe and no
     // liveness helper remain in the module.
     expect(sessionArchiveSources()).not.toMatch(/processAlive|process\.kill/u);
+  });
+
+  it('removes the lock entry it created when initialization fails (item 3)', async () => {
+    const stateDir = await freshStateDir();
+    fileFaults.lockFsyncFailure = true;
+    try {
+      await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir }))
+        .rejects.toThrow(/simulated lock fsync failure/u);
+    } finally { fileFaults.lockFsyncFailure = false; }
+    // The failed initialization left no entry behind, so it cannot block the
+    // process that created it.
+    expect(existsSync(join(stateDir, 'ledger.sqlite3.lock'))).toBe(false);
+    await expect(registerLegacyArchives({ manifest: manifestOf([entry(KEYS[0]!)]), stateDir })).resolves.toMatchObject({ persisted: true });
+  });
+
+  it('surfaces an unlink failure when releasing the lock (item 3)', async () => {
+    const stateDir = await freshStateDir();
+    const handles = holdLedgerHandles(stateDir, true)!;
+    const lock = ledgerFiles.acquireLedgerLock(handles.directory, stateDir);
+    try {
+      // The entry vanished under its holder: release can no longer prove it
+      // removed what it created, so it reports that instead of swallowing it.
+      unlinkSync(join(stateDir, 'ledger.sqlite3.lock'));
+      expect(() => ledgerFiles.releaseLedgerLock(lock)).toThrow(/cannot release the session archive ledger lock/u);
+      // The descriptor is closed exactly once, whatever the unlink did.
+      expect(() => fstatSync(lock.handle)).toThrow(/EBADF/u);
+      // A second release is a no-op: no descriptor number is closed twice.
+      expect(() => ledgerFiles.releaseLedgerLock(lock)).not.toThrow();
+    } finally {
+      ledgerFiles.releaseLedgerLock(lock);
+      releaseLedgerHandles(handles);
+    }
   });
 
   it('reports an incomplete WAL checkpoint as busy, not as a marker mismatch (N10-3)', async () => {
