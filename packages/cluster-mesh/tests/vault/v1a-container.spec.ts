@@ -52,6 +52,17 @@ describe('V1a container atomic write', () => {
     expect(temporaryFiles()).toEqual([]);
   });
 
+  it('refuses a write that claims more bytes than it was given', () => {
+    writeFileSync(containerPath(), PREVIOUS);
+    // A writer cannot accept more than the bytes it was handed: trusting such
+    // a count would end the loop early and publish a container that was never
+    // written.
+    expect(() => writeVaultContainerFile(containerPath(), NEXT, { write: (handle, buffer, offset, length) => length + 1 }))
+      .toThrow();
+    expect(readFileSync(containerPath(), 'utf8')).toBe(PREVIOUS);
+    expect(temporaryFiles()).toEqual([]);
+  });
+
   it('never publishes a container whose bytes were not flushed first', () => {
     writeFileSync(containerPath(), PREVIOUS);
     let flushes = 0;
