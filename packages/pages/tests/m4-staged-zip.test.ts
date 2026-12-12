@@ -76,3 +76,19 @@ test('refuses a malformed archive with the existing invalid_bundle contract', as
   assert.deepEqual([response.status, await response.json()], [400, { code: 'invalid_bundle' }]);
   assert.equal(published.length, 0);
 });
+
+test('withdraws the archive it staged when the bundle is refused before extraction', async () => {
+  // M9 — an archive with no entry point is refused on its own metadata, after
+  // the archive itself was staged. The refusal must withdraw that version: a
+  // refused upload leaves no sealed object and no entry in staging.
+  const staging = fakeStaging();
+  const { router, published } = legacyRouter(staging.port);
+  const body = buildZip([{ path: 'pad0.png', data: new Uint8Array(1024).fill(7) }]);
+  const response = await router(uploadReq('/upload/publish?title=NoEntry', body, 'application/zip'));
+  assert.deepEqual([response.status, await response.json()], [400, { code: 'invalid_bundle' }]);
+  assert.equal(published.length, 0);
+  assert.deepEqual(staging.discarded.map((key) => key.split('/').at(-1)), ['archive.zip'],
+    'the refused archive must be withdrawn as soon as it is refused');
+  assert.equal(staging.objects.size, 0, 'a refused bundle left a sealed staging version behind');
+  assert.deepEqual([...staging.objects.keys()], []);
+});
