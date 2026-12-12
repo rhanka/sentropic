@@ -102,16 +102,23 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       const result = await ingestJsonStream<StagedContent>({ bytes: counted(), contentFields: CONTENT_FIELDS,
         placeholders: true,
         limits: { maxDepth: 32, maxKeyChars: 1024, maxMetadataChars: SEAM_METADATA_CHARS,
-          maxContentBytes: maxFileBytes, maxTokens: SEAM_MAX_TOKENS,
+          // Two different budgets, deliberately: the walker bounds what one body
+          // may decode to, which is never more than the wire bound below, while
+          // the release budget is the one enforced on the staged bytes in the
+          // sink — where a refusal can still withdraw what it has sealed.
+          maxContentBytes: SEAM_BODY_LIMIT, maxTokens: SEAM_MAX_TOKENS,
           maxArrayItems: SEAM_MAX_ARRAY_ITEMS, maxStagedFields: SEAM_MAX_STAGED_FIELDS,
           maxNumberChars: 64 },
         sink: async (field, chunks) => {
           const content = await publication.stageField({ field, bytes: chunks, attemptId, index: done.length });
+          // The sealed version is registered before anything can refuse the
+          // attempt: a reference the cleanup list does not hold is a version no
+          // failure path can withdraw (N4).
+          done.push(content);
           // The staged bytes are what the publication will reference, so their
           // aggregate — not the wire size — is the retained budget.
           stagedBytes += content.byteLength;
           if (stagedBytes > maxReleaseBytes) throw new Error('publication content exceeds its size bound');
-          done.push(content);
           return content;
         } });
       return { document: result.document, staged: result.staged };
@@ -277,9 +284,16 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         const callArgs: Record<string, unknown> = isRecord(args.arguments) ? args.arguments : {};
         if (preStaged !== undefined && PUBLISH_TOOLS.has(name)) {
           const outcome = await seamPublish(name, callArgs, preStaged, actor);
-          const projected = outcome.kind === 'published'
-            ? projectArtifactHttpOutcome(outcome.result, true).body : seamFailure(name, outcome.cause).body;
-          return reply({ isError: outcome.kind === 'failure' ? true : !outcome.result.ok, structuredContent: projected,
+          // The failure arm is projected explicitly: a refused variant answers
+          // an error envelope, never a dereference of a result it does not
+          // carry (N5).
+          if (outcome.kind === 'failure') {
+            const failure = seamFailure(name, outcome.cause).body;
+            return reply({ isError: true, structuredContent: failure,
+              content: [{ type: 'text', text: JSON.stringify(failure) }] });
+          }
+          const projected = projectArtifactHttpOutcome(outcome.result, true).body;
+          return reply({ isError: !outcome.result.ok, structuredContent: projected,
             content: [{ type: 'text', text: JSON.stringify(projected) }] });
         }
         const result = await host.invoke(name, callArgs, actor);

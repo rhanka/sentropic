@@ -125,3 +125,43 @@ test('streams the HTTP publish route through the same seam', async () => {
   assert.equal(f.reads(), 0);
   assert.equal(f.stagedCalls.length, 1);
 });
+
+test('withdraws every sealed reference when the aggregate content bound refuses', async () => {
+  // N4: the fifth 4 MiB file pushes the attempt past its 16 MiB aggregate
+  // budget. The version it just sealed must already be registered for
+  // cleanup, or the refused attempt leaves one object nobody can reach.
+  const f = fixture();
+  const text = 'z'.repeat(4 * MiB);
+  const files = [0, 1, 2, 3, 4].map((n) => ({ path: `pad${n}.html`, mimeType: 'text/html', text }));
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  const payload = await response.json() as { id: number; result: { isError: boolean } };
+  assert.equal(payload.result.isError, true, 'an over-budget attempt must fail, not publish');
+  assert.equal(f.stagedCalls.length, 0);
+  assert.equal(f.staging.objects.size, 0, 'a refused attempt left a sealed staging version behind');
+  assert.equal(f.staging.discarded.length, 5, 'every sealed field must be withdrawn, the last one included');
+});
+
+test('answers a refused publication variant with an error envelope, never a result', async () => {
+  // N5: the failure arm of the seam outcome carries no result. A variant the
+  // staged path cannot serve (here: edits) must answer an isError envelope
+  // that keeps the JSON-RPC id, and must not dereference a result.
+  const f = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: {
+    name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, edits: [{ path: 'index.html', oldStr: 'a', newStr: 'b' }] } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { id: number;
+    result: { isError: boolean; structuredContent: { ok: boolean; error?: { code?: string } } } };
+  assert.equal(payload.id, 12, 'the JSON-RPC id must survive a refusal');
+  assert.equal(payload.result.isError, true);
+  assert.equal(payload.result.structuredContent.ok, false);
+  assert.ok(payload.result.structuredContent.error?.code, JSON.stringify(payload.result.structuredContent));
+  assert.equal(f.stagedCalls.length, 0);
+  assert.equal(f.staging.objects.size, 0, 'a refused variant left its staged archive behind');
+});
