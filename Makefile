@@ -2117,17 +2117,25 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 PAGES_PLAYWRIGHT_MOUNT = $(if $(wildcard $(HOME)/.cache/ms-playwright),-v "$(HOME)/.cache/ms-playwright:/ms-playwright:ro" -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright)
 PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
 
+# Pages gates consume the workspace @sentropic/artifacts (dist built from this
+# tree) instead of the last published tarball: the pinned content contract pages
+# compiles against only exists in the workspace package. The scratch copy keeps
+# the package inside the gate's own node_modules so its runtime imports resolve
+# from the same tree as pages.
+PAGES_ARTIFACTS_MOUNT = -v "$(CURDIR)/packages/artifacts:/workspace-artifacts:ro"
+PAGES_ARTIFACTS_LINK = rm -rf node_modules/@sentropic/artifacts; cp -a /tmp/artifacts node_modules/@sentropic/artifacts
+
 .PHONY: build-pages
-build-pages: ## Build @sentropic/pages shell bundle (standalone lock, container scratch copy)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
+build-pages: build-artifacts ## Build @sentropic/pages shell bundle (standalone lock, workspace artifacts)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app /tmp/artifacts; cp -a /work /tmp/pages-app; cp -a /workspace-artifacts /tmp/artifacts; rm -rf /tmp/pages-app/dist /tmp/artifacts/node_modules; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); $(PAGES_ARTIFACTS_LINK); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
 
 .PHONY: typecheck-pages
-typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lock, container scratch copy)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run typecheck'
+typecheck-pages: build-artifacts ## Run @sentropic/pages svelte-check type checks (standalone lock, workspace artifacts)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/pages-app /tmp/artifacts; cp -a /work /tmp/pages-app; cp -a /workspace-artifacts /tmp/artifacts; rm -rf /tmp/pages-app/dist /tmp/artifacts/node_modules; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); $(PAGES_ARTIFACTS_LINK); npm run typecheck'
 
 .PHONY: test-pages
-test-pages: ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; node --disable-warning=ExperimentalWarning --test $(or $(SCOPE),tests/*.test.ts)'
+test-pages: build-artifacts ## Run @sentropic/pages node --test suites (DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_PLAYWRIGHT_MOUNT) $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" $(PAGES_ARTIFACTS_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; rm -rf /tmp/ws /tmp/artifacts; mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp -a /workspace-artifacts /tmp/artifacts; cp /repo/Makefile /tmp/ws/Makefile; rm -rf /tmp/ws/packages/pages/dist /tmp/artifacts/node_modules; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund); $(PAGES_ARTIFACTS_LINK); npm run build; eval "$$(node scripts/prepare-chromium.mjs)"; node --disable-warning=ExperimentalWarning --test $(or $(SCOPE),tests/*.test.ts)'
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)

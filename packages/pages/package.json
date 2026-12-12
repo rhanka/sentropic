@@ -21,7 +21,7 @@
     "@aws-sdk/client-s3": "3.1053.0",
     "@aws-sdk/s3-request-presigner": "3.1053.0",
     "@hono/node-server": "^2.1.6",
-    "@sentropic/artifacts": "0.2.30",
+    "@sentropic/artifacts": "^0.2.30",
     "@sentropic/cluster-mesh": ">=0.30.5 <0.31.0",
     "@sentropic/design-system-review-core": "0.2.2",
     "@sentropic/design-system-svelte": "0.73.0",
