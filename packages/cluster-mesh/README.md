@@ -564,3 +564,12 @@ const module = await createLlmMeshNamespaceModule(createClusterMeshModules(), {
 ### Correlation & Receipt Neutrality
 
 In test environments (such as lot 1.23 integration tests), the registration gate validates generation policy (`generationId`). Refusals produce stage `verified` with `decision: 'refused'` and code-derived `reason: 'generation_mismatch'` without emitting an `acted` stage. Invocation receipts correlate via `effectRef` convention (`receipt:${callId}:metadata`), strictly preserving verdict privacy without exposing `pass`, `score`, or `noul` values (production routing and effectRef derivation remain assigned to future host lot 2.08).
+
+## Session-archive ledger (Lot 1)
+
+Registration reads and writes the local SQLite ledger through one write
+connection whose identity is confirmed by a header write check before any
+read, and re-confirmed inside the write transaction, which re-reads every
+row it writes from. The read-only connection behind `status` /
+`listExistingArchives` is non-authoritative reporting only: it never feeds
+a registration decision (conflict, idempotency, existing-row comparison).

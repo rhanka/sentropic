@@ -11,7 +11,7 @@ import { runSessionArchiveCli } from '../../src/session-archive/cli.js';
 import { archiveRowSnapshot, assertPreparedWrites, immutableArchiveData, type ArchiveBatch, type ArchiveWrite, type IssuedPreparation } from '../../src/session-archive/archive-writes.js';
 import { decryptBlob, encryptBlob, loadOrCreateKey } from '../../src/session-archive/ledger-crypto.js';
 import * as ledgerCrypto from '../../src/session-archive/ledger-crypto.js';
-import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
+import { legacyArchiveId, listExistingArchives, openSessionArchiveLedger, openSessionArchiveLedgerForRead, SESSION_ARCHIVE_LEDGER_FILE } from '../../src/session-archive/ledger.js';
 import * as ledgerModule from '../../src/session-archive/ledger.js';
 import { anchoredName, captureLedgerBinding, holdLedgerHandles, releaseLedgerHandles, type LedgerHandles } from '../../src/session-archive/ledger-files.js';
 import * as ledgerFiles from '../../src/session-archive/ledger-files.js';
@@ -27,12 +27,14 @@ import { installNetworkDeny, networkSpecifiersIn, sessionArchiveGraph, sessionAr
 import { RUNBOOK_PREFIX, RUNBOOK_UPLOADS, runbookManifest, runbookManifestText } from './runbook-fixture.js';
 
 let beforeSqliteWriteOpen: ((path: string) => () => void) | undefined;
+let sqliteOpens: boolean[] | undefined;
 vi.mock('node:sqlite', async (load) => {
   const sqlite = await load<typeof import('node:sqlite')>();
   return {
     ...sqlite,
     DatabaseSync: class extends sqlite.DatabaseSync {
       constructor(path: ConstructorParameters<typeof DatabaseSync>[0], options: ConstructorParameters<typeof DatabaseSync>[1] = {}) {
+        sqliteOpens?.push(options.readOnly === true);
         if (beforeSqliteWriteOpen === undefined || options.readOnly) {
           super(path, options);
         } else {
@@ -180,10 +182,22 @@ const issue = (
 const captureRegistration = async (input: SessionArchiveRegistrationInput & { stateDir: string }): Promise<{ batch: ArchiveBatch }> => {
   let captured: ArchiveBatch | undefined;
   const stopped = new Error('captured registration before persistence');
-  const opener = vi.spyOn(ledgerModule, 'openSessionArchiveLedger').mockImplementation((stateDir) => ({
-    stateDir, findArchives: () => [], listArchives: () => [], close: () => undefined,
-    applyArchives: (batch) => { captured = batch; throw stopped; },
-  }));
+  // Preparation reads through the connection this mock supplies, so the
+  // fake delegates reads to the real (absent-safe) read ledger: captures
+  // observe the same snapshots a real preparation would (N10-2).
+  const opener = vi.spyOn(ledgerModule, 'openSessionArchiveLedger').mockImplementation((stateDir) => {
+    const readThrough = <T>(read: (ledger: ReturnType<typeof openSessionArchiveLedgerForRead>) => T): T => {
+      const ledger = openSessionArchiveLedgerForRead(stateDir);
+      try { return read(ledger); } finally { ledger.close(); }
+    };
+    return {
+      stateDir,
+      findArchives: (namespaceId: string, objectKey: string) => readThrough((ledger) => ledger.findArchives(namespaceId, objectKey)),
+      listArchives: () => readThrough((ledger) => ledger.listArchives()),
+      close: () => undefined,
+      applyArchives: (batch: ArchiveBatch) => { captured = batch; throw stopped; },
+    };
+  });
   try {
     await expect(registerLegacyArchives(input)).rejects.toBe(stopped);
     if (captured === undefined) throw new Error('registration did not supply a batch');
@@ -223,6 +237,18 @@ afterEach(async () => {
 });
 
 describe('registration (RED 1.1)', () => {
+  it('uses only the verified write connection to register against an existing ledger', async () => {
+    const stateDir = await freshStateDir();
+    const input = { manifest: manifestOf([entry(KEYS[0]!)]), stateDir };
+    await registerLegacyArchives(input);
+    const opens: boolean[] = [];
+    sqliteOpens = opens;
+    try {
+      await expect(registerLegacyArchives(input)).resolves.toMatchObject({ persisted: true });
+      expect(opens).toEqual([false]);
+    } finally { sqliteOpens = undefined; }
+  });
+
   it('registers the four runbook uploads with zero network construction', async () => {
     const deny = installNetworkDeny();
     const constructed: string[] = [];
@@ -1434,10 +1460,11 @@ describe('ledger identity anchors (R4-4, R7-1)', () => {
     await registerLegacyArchives({ manifest: manifestOf([entry(KEYS[1]!)]), stateDir });
     // One acquisition serves both phases: preparation retains the descriptors
     // and persistence re-verifies them instead of resolving the pathname again,
-    // so the two key reads — one per phase — open the same held directory.
+    // so the single key read — one connection for preparation and persistence
+    // (N10-2) — opens the same held directory.
     expect(acquisitions).toHaveLength(1);
     expect(acquisitions[0]).toMatchObject({ create: false });
-    expect(keyHandles).toHaveLength(2);
+    expect(keyHandles).toHaveLength(1);
     expect(keyHandles.every((handle) => handle === acquisitions[0]!.handles!.directory.handle)).toBe(true);
     expect(listExistingArchives(stateDir)).toHaveLength(2);
   });

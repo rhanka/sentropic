@@ -102,6 +102,7 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
     const { busy } = db.prepare('PRAGMA main.wal_checkpoint(FULL)').get() as { busy: number };
     if (busy !== 0) throw new Error('the WAL checkpoint was busy');
   };
+  // (Checkpoint completeness is tightened under N10-3 below.)
   try {
     checkpoint();
     if (heldApplicationId() !== token) throw new Error('the held database header did not contain the marker');
@@ -116,6 +117,23 @@ const verifyHeaderWrite = (db: DatabaseSync, database: HeldFile, journalMode: st
     throw error;
   }
   restore();
+};
+
+/**
+ * Confirm a write connection writes the held database file, failing closed
+ * with a stale-snapshot error — or a distinct busy error when a WAL
+ * checkpoint could not complete — before anything is read or written
+ * through the connection (N10-2).
+ */
+const verifyWriteConnection = (db: DatabaseSync, database: HeldFile, stateDir: string): void => {
+  const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
+  try {
+    verifyHeaderWrite(db, database, mode);
+  } catch (error) {
+    throw String(error).includes('checkpoint was busy')
+      ? new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: ${String(error)}`)
+      : new SessionArchiveLedgerError(`stale snapshot: could not verify SQLite header write at ${stateDir}: ${String(error)}`);
+  }
 };
 
 const openLedger = (requestedDir: string, create: boolean, options: SessionArchiveLedgerOptions = {}): SessionArchiveLedger => {
@@ -244,6 +262,17 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       throw new SessionArchiveLedgerError('ledger database carries an unversioned schema');
     }
     schemaReady = version === SESSION_ARCHIVE_LEDGER_VERSION;
+    // A write connection is confirmed before the caller may read through it:
+    // every registration decision is then made on the connection whose
+    // header write landed on the held file, and the write transaction
+    // re-confirms it under the ledger lock (N10-2). A database with no
+    // schema yet reads as empty regardless of the connection, so confirming
+    // it at open would only write a header into a file nobody wrote yet;
+    // the first write transaction confirms it there instead.
+    if (create && schemaReady) {
+      verifyWriteConnection(db, database, stateDir);
+      assertConnected();
+    }
   } catch (error) {
     // A refused connection closes its database and, when this call opened the
     // handles, releases them too: a caller never inherits a leak (R4-4). A
@@ -293,10 +322,10 @@ const openLedger = (requestedDir: string, create: boolean, options: SessionArchi
       assertValidLegacyAdoptionManifest(issued.manifest);
       const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
       try {
-        verifyHeaderWrite(db, database, mode);
+        verifyWriteConnection(db, database, stateDir);
       } catch (error) {
         try { close(); } catch { /* report the verification failure */ }
-        throw new SessionArchiveLedgerError(`stale snapshot: could not verify SQLite header write at ${stateDir}: ${String(error)}`);
+        throw error;
       }
       assertConnected();
       if (!schemaReady) {
@@ -391,9 +420,13 @@ export const openSessionArchiveLedger = (stateDir: string, options: SessionArchi
   openLedger(stateDir, true, options);
 
 /**
- * Read-only ledger for preparation: an absent ledger reads as empty and
- * nothing is initialized — no state directory, no key, no database (R3-3).
- * Handles the caller already verified are used as given, and stay theirs.
+ * NON-AUTHORITATIVE read-only ledger (N10-2): its identity is never
+ * confirmed by a header write, so its result may only feed status display.
+ * It must never feed a registration decision; preparation reads through
+ * the verified write connection instead. An absent ledger reads as empty
+ * and nothing is initialized — no state directory, no key, no database
+ * (R3-3). Handles the caller already verified are used as given, and
+ * stay theirs.
  */
 export const openSessionArchiveLedgerForRead = (stateDir: string, expectedBinding?: LedgerBinding, retained?: LedgerHandles): SessionArchiveLedger => {
   if (retained !== undefined) {
@@ -407,7 +440,10 @@ export const openSessionArchiveLedgerForRead = (stateDir: string, expectedBindin
   return openLedger(binding.stateDir, false, { expectedBinding: binding });
 };
 
-/** Read-only status: never initializes a missing ledger (section 8.3). */
+/**
+ * Read-only status display: non-authoritative reporting only (N10-2),
+ * never a registration input. Never initializes a missing ledger (8.3).
+ */
 export const listExistingArchives = (stateDir: string): ArchiveRow[] => {
   const ledger = openSessionArchiveLedgerForRead(stateDir);
   try { return ledger.listArchives(); } finally { ledger.close(); }
