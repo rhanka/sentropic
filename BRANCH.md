@@ -113,9 +113,9 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] GREEN: prospective-size gate before the atomic replace (temp file and atomic rename; durability is V1b) in `src/vault/store.ts`.
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
 
-- [ ] **Lot S2N — Final validation**
-  - [ ] `make typecheck-cluster-mesh ENV=test-vault-v1a`
-  - [ ] `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
-  - [ ] `make check-no-python ENV=test-vault-v1a`
-  - [ ] Bump `packages/cluster-mesh/package.json` (semver) with a CHANGELOG entry for the new `src/vault/store.ts` surface.
-  - [ ] Report written to `.tmp/rv/vault-v1a/REPORT-s2.md`; everything committed; no push.
+- [x] **Lot S2N — Final validation**
+  - [x] `make typecheck-cluster-mesh ENV=test-vault-v1a`
+  - [x] `make test-cluster-mesh SCOPE=tests/vault ENV=test-vault-v1a`
+  - [x] `make check-no-python ENV=test-vault-v1a`
+  - [x] Bump `packages/cluster-mesh/package.json` (semver) with a CHANGELOG entry for the new `src/vault/store.ts` surface.
+  - [x] Report written to `.tmp/rv/vault-v1a/REPORT-s2.md`; everything committed; no push.
