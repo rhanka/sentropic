@@ -324,90 +324,92 @@ export const assertConnectionDatabase = (reported: string, handles: LedgerHandle
 export interface HeldLock {
   readonly directory: HeldDirectory;
   readonly handle: number;
-  readonly identity: string;
   /** Set once released; release is idempotent and happens exactly once. */
   released?: boolean;
 }
 
-const processAlive = (pid: number): boolean => {
+/** The record an entry carries: who created it and when. */
+const readLockRecord = (path: string): string[] | null => {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    const lines = readFileSync(path, 'utf8').split('\n').map((line) => line.trim());
+    const pid = Number(lines[0]);
+    const createdAt = lines[1] ?? '';
+    if (!Number.isInteger(pid) || pid <= 0 || createdAt === '') return null;
+    return [String(pid), createdAt];
+  } catch {
+    return null;
   }
 };
 
 /**
  * Acquire the exclusive ledger lock inside the held directory (N10-1):
- * create-exclusive, descriptor-relative, private. A live holder fails
- * busy at once — never a false identity error. Stale handling: a lock
- * whose recorded pid is provably dead (and is not this process) is removed
- * by inode identity and retried once; anything else (live pid, our own
- * pid, a symlink, unparseable content, a changed inode) stays busy. A pid
- * reused by an unrelated live process therefore blocks until that process
- * exits or an operator removes `ledger.sqlite3.lock` while no writer is
- * running — the documented manual recovery after a crash in another pid
- * namespace, where liveness cannot be probed.
+ * create-exclusive, descriptor-relative, private, recording the holder's pid
+ * and creation time. A present entry always yields a busy error naming its
+ * path and record: this module never reclaims a lock by itself (ruling 11.2,
+ * N11-1), because no liveness probe is authoritative across pid namespaces and
+ * an inode check followed by an unlink is not atomic. The documented offline
+ * recovery is the operator action: confirm that no registration is running,
+ * then remove `ledger.sqlite3.lock`.
  */
 export const acquireLedgerLock = (directory: HeldDirectory, stateDir: string): HeldLock => {
-  const busy = (): never => {
-    throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: another registration holds the ledger lock`);
+  const path = join(stateDir, SESSION_ARCHIVE_LEDGER_LOCK_FILE);
+  const anchored = anchoredName(directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE);
+  const busy = (detail: string): never => {
+    throw new SessionArchiveLedgerError(`session archive ledger at ${stateDir} is busy: ${detail}`);
   };
-  const path = anchoredName(directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE);
-  const attempt = (): HeldLock | null => {
-    let handle: number;
-    try {
-      handle = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+  let handle: number;
+  try {
+    handle = openSync(anchored, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
       throw new SessionArchiveLedgerError(`cannot acquire the session archive ledger lock at ${stateDir}: ${String(error)}`);
     }
+    const record = readLockRecord(anchored);
+    return busy(record === null
+      ? `${path} exists and its holder record cannot be read; remove it only when no registration is running`
+      : `${path} is held by pid ${record[0]} since ${record[1]}; remove it only when no registration is running`);
+  }
+  try {
+    fchmodSync(handle, 0o600);
+    writeSync(handle, `${process.pid}\n${new Date().toISOString()}\n${randomBytes(8).toString('hex')}\n`);
+    fsyncSync(handle);
+    return { directory, handle, released: false };
+  } catch (error) {
+    // A failed initialization removes the entry it created — before closing
+    // its descriptor — so it can never block a later registration (N11-2).
     try {
-      fchmodSync(handle, 0o600);
-      writeSync(handle, `${process.pid}\n${randomBytes(8).toString('hex')}\n`);
-      fsyncSync(handle);
-      return { directory, handle, identity: fileIdentity(fstatSync(handle, { bigint: true })), released: false };
-    } catch (error) {
+      unlinkSync(anchored);
+    } catch (cleanupError) {
       closeSync(handle);
-      throw error;
+      throw new SessionArchiveLedgerError(`cannot remove the session archive ledger lock ${path} after a failed initialization: ${String(cleanupError)}`);
     }
-  };
-  const acquired = attempt();
-  if (acquired !== null) return acquired;
-  let holderIdentity = '';
-  let holderPid = 0;
-  try {
-    const info = lstatSync(path, { bigint: true });
-    if (!info.isFile()) busy();
-    holderIdentity = fileIdentity(info);
-    holderPid = Number(readFileSync(path, 'utf8').split('\n')[0]);
-  } catch (error) {
-    if (error instanceof SessionArchiveLedgerError) throw error;
-    busy();
+    closeSync(handle);
+    throw error;
   }
-  if (!Number.isInteger(holderPid) || holderPid <= 0 || holderPid === process.pid || processAlive(holderPid)) busy();
-  try {
-    if (fileIdentity(lstatSync(path, { bigint: true })) !== holderIdentity) busy();
-    unlinkSync(path);
-  } catch (error) {
-    if (error instanceof SessionArchiveLedgerError) throw error;
-    busy();
-  }
-  return attempt() ?? busy();
 };
 
 /**
- * Release the ledger lock exactly once: unlink only while the entry still
- * names the inode this lock created, then close. Must run while the held
- * directory descriptor is still open (before the handles are released).
+ * Release the ledger lock exactly once: unlink the entry this lock created,
+ * then close its descriptor, which stays a single closure. An unlink failure
+ * is surfaced, never swallowed: an entry outliving its holder blocks every
+ * later registration (N11-2). Must run while the held directory descriptor is
+ * still open.
  */
 export const releaseLedgerLock = (lock: HeldLock | undefined): void => {
   if (lock === undefined || lock.released === true) return;
   lock.released = true;
+  let failure: unknown;
   try {
-    const path = anchoredName(lock.directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE);
-    if (fileIdentity(lstatSync(path, { bigint: true })) === lock.identity) unlinkSync(path);
-  } catch { /* the lock entry is already gone or unreachable */ }
-  try { closeSync(lock.handle); } catch { /* release is best-effort once unlinked */ }
+    unlinkSync(anchoredName(lock.directory, SESSION_ARCHIVE_LEDGER_LOCK_FILE));
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    closeSync(lock.handle);
+  } catch (error) {
+    failure ??= error;
+  }
+  if (failure !== undefined) {
+    throw new SessionArchiveLedgerError(`cannot release the session archive ledger lock at ${lock.directory.stateDir}: ${String(failure)}`);
+  }
 };
