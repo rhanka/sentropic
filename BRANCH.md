@@ -143,7 +143,7 @@ V1a "core human vault" (design r3 section 11, erratum r4 section 3-4; owner ruli
   - [x] R2 MAJOR final-component aliases (symlink, hard link) refused: GREEN.
   - [x] R5 MAJOR nonregular container paths opened without blocking: RED.
   - [x] R5 MAJOR nonregular container paths opened without blocking: GREEN.
-  - [ ] N1 MAJOR ownership released on every unsuccessful open: RED.
+  - [x] N1 MAJOR ownership released on every unsuccessful open: RED.
   - [ ] N1 MAJOR ownership released on every unsuccessful open: GREEN.
   - [ ] N2 MINOR impossible write count refused: RED.
   - [ ] N2 MINOR impossible write count refused: GREEN.
