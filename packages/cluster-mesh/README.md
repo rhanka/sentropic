@@ -653,3 +653,30 @@ const module = await createLlmMeshNamespaceModule(createClusterMeshModules(), {
 ### Correlation & Receipt Neutrality
 
 In test environments (such as lot 1.23 integration tests), the registration gate validates generation policy (`generationId`). Refusals produce stage `verified` with `decision: 'refused'` and code-derived `reason: 'generation_mismatch'` without emitting an `acted` stage. Invocation receipts correlate via `effectRef` convention (`receipt:${callId}:metadata`), strictly preserving verdict privacy without exposing `pass`, `score`, or `noul` values (production routing and effectRef derivation remain assigned to future host lot 2.08).
+
+## Session-archive ledger (Lot 1)
+
+Registration reads and writes the local SQLite ledger through one write
+connection whose identity is confirmed by a header write check before any
+read, and re-confirmed inside the write transaction, which re-reads every
+row it writes from. The read-only connection behind `status` /
+`listExistingArchives` is non-authoritative reporting only: it never feeds
+a registration decision (conflict, idempotency, existing-row comparison).
+
+The module owns page 1 of its own database. `application_id` carries a fixed
+ledger format magic, written when the ledger is created and checked on every
+open: a ledger this module did not format is refused and never rewritten.
+`user_version` carries the confirmation nonce — the value a write connection
+commits to prove that the file it writes is the file the module holds open —
+and it is never restored, so it simply stays at the last confirmation. There
+is no sidecar, no recovery record and no restore path: a crash during a
+confirmation leaves a stale nonce that the next registration replaces.
+
+Registrations hold an exclusive create-exclusive lock file
+(`ledger.sqlite3.lock`) in the ledger directory for the whole confirmation
+and registration sequence, recording the holder's pid and its creation time.
+A present lock always fails busy, naming that path, the recorded pid and the
+creation time; the module never reclaims one by itself, because no liveness
+probe is authoritative across pid namespaces. Offline recovery is an
+operator action: confirm that no registration is running, then remove
+`ledger.sqlite3.lock`; the next registration proceeds normally.

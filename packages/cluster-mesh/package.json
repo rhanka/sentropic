@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.30.11",
+  "version": "0.30.12",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -47,6 +47,10 @@
     "./speech": {
       "types": "./dist/speech/index.d.ts",
       "import": "./dist/speech/index.js"
+    },
+    "./session-archive": {
+      "types": "./dist/session-archive/index.d.ts",
+      "import": "./dist/session-archive/index.js"
     },
     ".": {
       "types": "./dist/index.d.ts",
@@ -275,6 +279,12 @@
   "publishConfig": {
     "provenance": true,
     "access": "public"
+  },
+  "bin": {
+    "session-archive": "./dist/session-archive/bin.js"
+  },
+  "engines": {
+    "node": ">=22.13.0 <23.0.0 || >=23.4.0"
   },
   "sideEffects": [
     "./ui/*.svelte",
