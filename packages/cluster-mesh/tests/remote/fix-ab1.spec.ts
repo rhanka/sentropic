@@ -6,6 +6,7 @@ import { createTrunkLinkOwner, type TrunkLinkOwner } from '../../src/trunk/link.
 import { buildTrunkAuthorityImage } from '../../src/trunk/state-sync.js';
 import {
   TRUNK_TEST_ATTACHMENT,
+  activateTrunkApp,
   activateTrunkLink,
   trunkTestHello,
   trunkTestReady,
@@ -80,3 +81,108 @@ describe('review F5 (predicates) — the refresh-open predicate honors the deadl
       .toEqual({ ok: false, code: 'sync-state-invalid' });
   });
 });
+
+const openApp = (now?: () => number): TrunkLinkOwner =>
+  createTrunkLinkOwner({
+    attachment: TRUNK_TEST_ATTACHMENT,
+    authorizedNodes: ['node-1'],
+    role: 'app',
+    ...(now === undefined ? {} : { now }),
+  });
+
+const appliedRecord = (built: ReturnType<typeof image>, s: number): Record<string, unknown> => {
+  const head = built.records[0] as Record<string, unknown>;
+  return {
+    v: 1,
+    t: 'state.applied',
+    ch: 0,
+    s,
+    syncGeneration: head.syncGeneration,
+    stateRevision: head.stateRevision,
+    imageSha256: built.imageSha256,
+  };
+};
+
+const activeRecord = (built: ReturnType<typeof image>, s: number): Record<string, unknown> => {
+  const head = built.records[0] as Record<string, unknown>;
+  return {
+    v: 1,
+    t: 'state.active',
+    ch: 0,
+    s,
+    syncGeneration: head.syncGeneration,
+    stateRevision: head.stateRevision,
+    imageSha256: built.imageSha256,
+  };
+};
+
+/** App hop up to a staged image: hello out, ready in, begin+end out. */
+const appStaged = (link: TrunkLinkOwner, built: ReturnType<typeof image>): void => {
+  const transport = link.transport();
+  expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+  expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
+  for (const record of built.records) {
+    expect(link.dispatchOutbound(withoutS(record)).ok).toBe(true);
+  }
+};
+
+describe('review F3 — acknowledgement and activation substates', () => {
+  it('refuses state.applied with no staged image and never activates on it', () => {
+    const link = openApp();
+    const transport = link.transport();
+    expect(link.dispatchOutbound(withoutS(trunkTestHello(0))).ok).toBe(true);
+    expect(link.dispatchInbound(transport, trunkTestReady(0)).ok).toBe(true);
+    expect(link.dispatchInbound(transport, appliedRecord(image(1), 1)))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+    expect(link.phase()).toBe('TERMINATED');
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+  });
+
+  it('keeps the app syncing on the acknowledgement and activates only on state.active', () => {
+    const link = openApp();
+    const transport = link.transport();
+    const built = image(1);
+    appStaged(link, built);
+    expect(link.dispatchInbound(transport, appliedRecord(built, 1)).ok).toBe(true);
+    // §7.2: the acknowledgement alone never opens the gate.
+    expect(link.phase()).toBe('INITIAL_SYNC');
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    const active = link.dispatchOutbound(withoutS(activeRecord(built, 0)));
+    if (!active.ok) throw new Error(`expected state.active: ${active.code}`);
+    expect(active.record.s).toBe(3);
+    expect(link.phase()).toBe('ACTIVE');
+    expect(link.snapshot().sequences).toEqual({ 'node-to-app': 2, 'app-to-node': 4 });
+  });
+
+  it('refuses outbound state.active before the peer acknowledgement, consuming no s', () => {
+    const link = openApp();
+    const built = image(1);
+    appStaged(link, built);
+    expect(link.dispatchOutbound(withoutS(activeRecord(built, 0))))
+      .toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.phase()).toBe('INITIAL_SYNC');
+    expect(link.snapshot().sequences['app-to-node']).toBe(3);
+  });
+
+  it('terminates on an acknowledgement whose image identity does not match', () => {
+    const link = openApp();
+    const transport = link.transport();
+    const built = image(1);
+    appStaged(link, built);
+    const forged = { ...appliedRecord(built, 1), imageSha256: '0'.repeat(64) };
+    expect(link.dispatchInbound(transport, forged))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+    expect(link.phase()).toBe('TERMINATED');
+  });
+
+  it('terminates on a duplicate acknowledgement', () => {
+    const link = openApp();
+    const transport = link.transport();
+    const built = image(1);
+    appStaged(link, built);
+    expect(link.dispatchInbound(transport, appliedRecord(built, 1)).ok).toBe(true);
+    expect(link.dispatchInbound(transport, appliedRecord(built, 2)))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid', observed: true, terminated: true });
+  });
+});
+
