@@ -70,6 +70,8 @@ export interface TraceModel {
   generation: number;
   phase: TracePhase;
   terminatedCode: string | null;
+  /** I3: whether the record that closed the link was ever admitted (§7.2). */
+  terminatedPreAdmission: boolean;
   syncGeneration: number | null;
   nextSyncGeneration: number;
   nextRevision: number;
@@ -112,6 +114,7 @@ export const createTraceModel = (link: TrunkLinkOwner, role: 'node' | 'app'): Tr
   generation: 1,
   phase: 'HANDSHAKING',
   terminatedCode: null,
+  terminatedPreAdmission: false,
   syncGeneration: null,
   nextSyncGeneration: 1,
   nextRevision: 1,
@@ -168,6 +171,7 @@ export const resetTraceGeneration = (model: TraceModel, generation: number): voi
   model.generation = generation;
   model.phase = 'HANDSHAKING';
   model.terminatedCode = null;
+  model.terminatedPreAdmission = false;
   model.syncGeneration = null;
   model.nextSyncGeneration = 1;
   // nextRevision is deliberately not reset: the durable authority revision
@@ -188,16 +192,25 @@ export const resetTraceGeneration = (model: TraceModel, generation: number): voi
 };
 
 /** I3: the model's own termination transition, applied by termination events. */
-export const terminateTraceModel = (model: TraceModel, code: string): void => {
+export const terminateTraceModel = (
+  model: TraceModel,
+  code: string,
+  preAdmission = false,
+): void => {
   for (const allocation of model.allocations.values()) model.retiredAllocations.push(allocation);
   model.allocations.clear();
   model.credit.clear();
   model.phase = 'TERMINATED';
   model.terminatedCode = code;
+  model.terminatedPreAdmission = preAdmission;
   model.deadlineAt = null;
   model.authorityActive = false;
   model.authorityPending = false;
   model.openStaging = null;
+  // §2.2: termination retires the receiver surface exactly as a replacement
+  // does, so its read surfaces observe nothing from here on (I3/I17).
+  if (model.surface !== null) model.retiredSurfaces.push(model.surface);
+  model.surface = null;
   retireConnectionLocalState(model);
   model.coverage.add('termination');
 };
@@ -292,9 +305,31 @@ export const assertTraceInvariants = (model: TraceModel): void => {
   if (model.terminatedCode === null) {
     expect(terminated).toBeNull();
   } else {
-    expect(terminated).toMatchObject({ code: model.terminatedCode });
+    expect(terminated).toMatchObject({
+      code: model.terminatedCode,
+      preAdmission: model.terminatedPreAdmission,
+    });
     expect(snapshot.phase).toBe('TERMINATED');
     expect(admitted).toHaveLength(0);
+    // I3 — nothing of a terminated generation operates again: the gate, the
+    // outbound entry, the inbound entry, the timer and settlement all refuse,
+    // and none of them spends an `s` or observes a record.
+    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
+    expect(link.dispatchOutbound(outboundCapFor(link), { v: 1, t: 'ping', ch: 0 }))
+      .toMatchObject({ ok: false, code: 'sync-state-invalid' });
+    expect(link.dispatchInbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 0 }))
+      .toMatchObject({
+        ok: false,
+        code: 'link-terminated',
+        observed: false,
+        preAdmission: model.terminatedPreAdmission,
+      });
+    expect(link.expireIfDue({ generation: model.generation, syncGeneration: null })).toBe(false);
+    expect(link.settleOutbound(link.transport(), { v: 1, t: 'ping', ch: 0, s: 1 }, true)).toBe(false);
+    const after = link.snapshot();
+    expect(after.sequences[model.direction]).toBe(model.emitted);
+    expect(after.sequences[model.inboundDirection]).toBe(model.inboundObserved);
+    expect(after.termination).toEqual(terminated);
   }
 
   // I7 — the authenticated identity of the generation never moves.
@@ -432,11 +467,6 @@ export const assertTraceInvariants = (model: TraceModel): void => {
     expect(surface.slice('node-1')).toBeNull();
     expect(surface.sliceFor(TRUNK_TEST_ATTACHMENT, 'node-1')).toBeNull();
   }
-
-  // I3 — termination closes the operational gate of the generation.
-  if (terminated !== null) {
-    expect(link.assertActive()).toEqual({ ok: false, code: 'sync-state-invalid' });
-  }
 };
 
 /** One inbound event: the model predicts observation before dispatch. */
@@ -492,9 +522,12 @@ export const settleTraceHead = (model: TraceModel): Record<string, unknown> => {
 };
 
 /** Termination as one alphabet event, committed by model and owner together. */
-export const terminateTraceEvent = (model: TraceModel, code = 'bye'): void => {
-  model.link.terminate(code, { lifecycleToken: model.link.lifecycleToken() });
-  terminateTraceModel(model, code);
+export const terminateTraceEvent = (model: TraceModel, code = 'bye', preAdmission = false): void => {
+  model.link.terminate(code, {
+    lifecycleToken: model.link.lifecycleToken(),
+    ...(preAdmission ? { preAdmission: true } : {}),
+  });
+  terminateTraceModel(model, code, preAdmission);
 };
 
 /** Reconnect as one alphabet event: retire surfaces, replace the generation. */

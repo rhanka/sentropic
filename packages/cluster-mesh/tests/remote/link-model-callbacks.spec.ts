@@ -93,11 +93,52 @@ describe('RM-C Lot F delayed callbacks and deadlines (I1, I4, I10)', () => {
 
     // I3 — termination retires the current surface; the committed slice
     // stays verbatim on the owner read (freshness is generation-scoped).
-    model.surface = link.attachCatalogue({ nodeId: NODE });
+    const current = link.attachCatalogue({ nodeId: NODE });
+    model.surface = current;
     link.terminate('bye', { lifecycleToken: link.lifecycleToken() });
     terminateTraceModel(model, 'bye');
-    expect(model.surface.slice(NODE)).toBeNull();
-    expect(model.surface.sliceFor(TRUNK_TEST_ATTACHMENT, NODE)).toBeNull();
+    expect(current.slice(NODE)).toBeNull();
+    expect(current.sliceFor(TRUNK_TEST_ATTACHMENT, NODE)).toBeNull();
+    assertTraceInvariants(model);
+    expect(link.catalogueSlice(NODE)?.rows).toEqual(rows);
+  });
+
+  it('terminates before admission on an untrustworthy envelope and retires the receiver', () => {
+    const clock = { t: 8_000_000 };
+    const { model } = activatedApp(clock);
+    const { link } = model;
+    const surface = link.attachCatalogue({ nodeId: NODE });
+    model.surface = surface;
+    const rows = [catRow('s-00'), catRow('s-01')];
+    const part = {
+      v: 1, t: 'cat.snapshot.part', ch: 1, s: model.inboundObserved,
+      catSeq: model.catSeqNext, nodeId: NODE, snapId: 'snap-1', part: 0, rows,
+    };
+    expect(surface.stage(part)).toEqual({ ok: true });
+    model.inboundObserved += 1;
+    model.catSeqNext += 1;
+    const end = {
+      v: 1, t: 'cat.snapshot.end', ch: 1, s: model.inboundObserved, catSeq: model.catSeqNext,
+      nodeId: NODE, snapId: 'snap-1', partCount: 1, totalRows: rows.length, truncatedRows: 0,
+    };
+    expect(surface.stage(end)).toEqual({ ok: true });
+    model.inboundObserved += 1;
+    model.catSeqNext += 1;
+    model.slices.set(NODE, { snapId: 'snap-1', rows, truncatedRows: 0, fresh: true });
+    assertTraceInvariants(model);
+
+    // §7.2: an envelope the link cannot trust closes it before any slot is
+    // observed, and the termination says the record was never admitted.
+    model.clock = clock.t;
+    expectTraceInbound(model, { v: 1, t: 'not-a-trunk-record', ch: 0 }, {
+      ok: false, code: 'trunk_schema_unknown_type', observed: false, terminated: true,
+    });
+    terminateTraceModel(model, 'trunk_schema_unknown_type', true);
+    expect(link.termination()).toEqual({ code: 'trunk_schema_unknown_type', preAdmission: true });
+    // I3 — the retired receiver reads nothing, while the owner keeps the last
+    // fully applied slice as history (§4.3).
+    expect(surface.slice(NODE)).toBeNull();
+    expect(surface.sliceFor(TRUNK_TEST_ATTACHMENT, NODE)).toBeNull();
     assertTraceInvariants(model);
     expect(link.catalogueSlice(NODE)?.rows).toEqual(rows);
   });
