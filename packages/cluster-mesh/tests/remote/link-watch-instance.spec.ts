@@ -105,6 +105,37 @@ describe('RM-C Lot E watch handler', () => {
     expect(link.watching()).toBe(false);
   });
 
+  it('retires watch, instance and propagation state at termination', () => {
+    const link = nodeLink();
+    const inbound = () => link.snapshot().sequences['app-to-node'];
+    expect(dispatch(link, watch(link, 'start')).ok).toBe(true);
+    expect(dispatch(link, {
+      v: 1, t: 'instance.bound', ch: 0, s: inbound(), instanceId: 'inst-1',
+      status: 'live', reason: '', bindNonce: FRESH_NONCE,
+    }).ok).toBe(true);
+    expect(dispatch(link, {
+      v: 1, t: 'prop.grant', ch: 0, s: inbound(), stateRevision: 2,
+    }).ok).toBe(true);
+    expect(dispatch(link, {
+      v: 1, t: 'prop.ack', ch: 0, s: inbound(), xferId: 'x-1', status: 'accepted', reason: '',
+    }).ok).toBe(true);
+    expect(link.watching()).toBe(true);
+    expect(link.instanceStatus('inst-1')).toBe('live');
+    expect(link.instanceNonce()).toBe(FRESH_NONCE);
+    expect(link.propagationFence()).toBe(2);
+    expect(link.propagationAck('x-1')).toEqual({ status: 'accepted', reason: '' });
+
+    link.terminate('revoked', { lifecycleToken: link.lifecycleToken() });
+    expect(link.termination()).toEqual({ code: 'revoked', preAdmission: false });
+    // Termination retires exactly the state generation replacement retires:
+    // nothing operational survives into a retained read.
+    expect(link.watching()).toBe(false);
+    expect(link.instanceStatus('inst-1')).toBeNull();
+    expect(link.instanceNonce()).toBeNull();
+    expect(link.propagationFence()).toBeNull();
+    expect(link.propagationAck('x-1')).toBeNull();
+  });
+
   it('closes the link when a subscription arrives before activation', () => {
     const link = createTrunkTestLink({ attachment: SCOPE, authorizedNodes: ['node-1'], role: 'node' });
     startTrunkSync(link);
