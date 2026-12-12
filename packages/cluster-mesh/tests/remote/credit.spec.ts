@@ -542,20 +542,23 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
     const pulled = lane.pull();
     if (!pulled) throw new Error('expected send');
     expect(pulled.s).toBe(1);
-    // §7.5/§8: moving one lane's generation is the link owner's act, so a lane
-    // whose link generation ran ahead of the shared sequencer refuses to pull
-    // instead of stamping an `s` from a foreign generation's sequence space.
-    lane.reconnect(2);
+    // §7.5/§8: a lane never moves its own generation. The standalone surface
+    // refuses reconnect outright, so no lane can rebind its window while the
+    // shared sequencer and gate stay on the old generation.
+    expect(() => lane.reconnect(2)).toThrow(TypeError);
+    expect(lane.linkGeneration()).toBe(1);
     expect(seq.peek()).toBe(2);
     expect(seq.generation()).toBe(1);
     expect(gate.assertOpen()).toEqual({ ok: true });
-    lane.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-01'] });
-    expect(() => lane.pull()).toThrow(RangeError);
-    expect(seq.peek()).toBe(2);
-    // The owner's coherent transition — one sequencer reset for the generation
-    // plus the rearmed gate — lets the lane restart at the new first slot.
+    // The coherent transition belongs to the sequencer's owner: reset the
+    // shared sequencer once, then install a fresh lane for the generation.
     seq.reset(2);
-    expect(lane.pull()?.s).toBe(0);
+    const next = createTrunkCreditLane({
+      hopId: 'browser-sock-1', direction: 'app-to-browser', ch: 1, linkGeneration: 2,
+      sSequencer: seq, activationGate: gate,
+    });
+    next.push('node-1', { v: 1, t: 'cat.delta', ch: 1, s: 0, catSeq: 0, nodeId: 'node-1', upserts: [], removes: ['a-01'] });
+    expect(next.pull()?.s).toBe(0);
   });
 
   it('requires the trunk activation gate and holds the queue untouched while the link is closed', () => {
