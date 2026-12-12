@@ -40,7 +40,11 @@ import {
   type TrunkTerminalTable,
 } from './terminal.js';
 import { validateTrunkEnvelope, validateTrunkRecord } from './records.js';
-import { trunkRecordJcsBytes } from './wire.js';
+import { TRUNK_RECORD_MAX_BYTES, trunkRecordJcsBytes } from './wire.js';
+import {
+  createRemoteChannelCreditWindow,
+  REMOTE_CATALOGUE_RECORD_MAX_BYTES,
+} from '../remote/credit-baseline.js';
 import {
   isTrunkLifecycleRecord,
   trunkInboundVerdict,
@@ -263,6 +267,26 @@ export type TrunkOutboundResult =
   | { readonly ok: true; readonly record: Record<string, unknown>; readonly s: number }
   | { readonly ok: false; readonly code: string };
 
+/**
+ * §4.2: the immutable state of one credit ledger — a subordinate entry of the
+ * owner's channel table, keyed by channel and credited data direction. The
+ * §7.4 units are the record ordinal and the raw UTF-8 bytes on a terminal
+ * channel, `catSeq` and the encoded JCS bytes on the catalogue channel.
+ */
+export interface TrunkLinkCreditLedger {
+  readonly ch: number;
+  readonly direction: TrunkLinkDirection;
+  readonly generation: number;
+  readonly creditRevision: number;
+  readonly nextOrdinal: number;
+  readonly cumulativeRecords: number;
+  readonly cumulativeBytes: number;
+  readonly receivedThroughSeq: number;
+  readonly receivedThroughBytes: number;
+  readonly sendLimitSeq: number;
+  readonly sendLimitBytes: number;
+}
+
 export interface TrunkLinkOwner {
   /** Pass this view and a dedicated capability to operational surfaces. */
   operations(): TrunkLinkOperations;
@@ -306,6 +330,8 @@ export interface TrunkLinkOwner {
     handle: TrunkTerminalHandle,
     input: TrunkLinkTerminalReopen,
   ): TrunkLinkTerminalDispatch;
+  /** §4.2: the ledger of one channel and credited data direction, or null. */
+  creditLedger(ch: number, direction: TrunkLinkDirection): TrunkLinkCreditLedger | null;
   /**
    * §7.2/§7.5: translate a browser `resume` into the prescribed trunk records —
    * `term.open` always, `term.in.sync` when the resume carries an epoch — on a
@@ -561,6 +587,53 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   // §1.2: only handles this owner issued are handles (unforgeable through the API).
   const issuedHandles = new WeakSet<object>();
 
+  // §4.2: credit ledgers are subordinate entries of this generation's channel
+  // table, keyed by channel and credited data direction. Only the trunk's
+  // sending hop keeps one: the app grants the node's window (§7.4 rule 2), so
+  // an app link has no sender ledger at all.
+  const creditDirection = (): TrunkLinkDirection | null =>
+    (directions.outbound === 'node-to-app' ? 'node-to-app' : null);
+  const ledgerKey = (ch: number, direction: TrunkLinkDirection): string => `${ch}\u0000${direction}`;
+  interface CreditLedgerEntry {
+    readonly ch: number;
+    readonly hopId: string;
+    readonly direction: TrunkLinkDirection;
+    readonly window: ReturnType<typeof createRemoteChannelCreditWindow>;
+  }
+  const ledgers = new Map<string, CreditLedgerEntry>();
+  const ledgerFor = (ch: number): CreditLedgerEntry | null => {
+    const direction = creditDirection();
+    return direction === null ? null : (ledgers.get(ledgerKey(ch, direction)) ?? null);
+  };
+  // §7.4: the encoded cap is per channel class — 8 192 bytes on ch = 1 and the
+  // full 32 768-byte trunk bound on an allocated terminal channel.
+  const creditBytesCap = (ch: number): number =>
+    (isTrunkTerminalChannelNumber(ch) ? TRUNK_RECORD_MAX_BYTES : REMOTE_CATALOGUE_RECORD_MAX_BYTES);
+  const installLedger = (ch: number): void => {
+    const direction = creditDirection();
+    if (direction === null) return;
+    const key = ledgerKey(ch, direction);
+    if (ledgers.has(key)) return;
+    const hopId = `trunk:${attachment.enrolmentRef}`;
+    ledgers.set(key, {
+      ch,
+      hopId,
+      direction,
+      window: createRemoteChannelCreditWindow({
+        hopId,
+        direction: 'node-to-app',
+        ch,
+        linkGeneration: generation,
+        maxRecordBytes: creditBytesCap(ch),
+      }),
+    });
+  };
+  // §7.1: channel 1 is pre-allocated at handshake, so the catalogue ledger
+  // exists from the first generation; a terminal ledger appears only with an
+  // allocation (§4.2).
+  installLedger(1);
+
+
   // §1.2: an opaque binding handle whose every use rechecks the owner.
   const handleFor = (binding: TrunkTerminalChannel): TrunkTerminalHandle => {
     const cached = handles.get(binding.ch);
@@ -644,6 +717,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     syncInFlight = false;
     peerAck = null;
     appliedEmitted = null;
+    // §4.2/I3: a terminated generation never sends again, so every ledger of
+    // this generation dies with it.
+    ledgers.clear();
     // §2.2: termination discards incomplete (and applied) authority staging;
     // the durable revision floor inside staging survives (§7.5).
     authority.reset();
@@ -869,6 +945,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       receivedSegBytes,
     });
     if (!allocated.ok) return { ok: false, code: 'terminal-channel-mismatch' };
+    // §4.2: the allocation opens its channel's ledger for this generation, so
+    // a lane may be wired to it and close destroys it with the binding.
+    installLedger(ch);
     if (resume !== undefined) pendingResumes.set(ch, { capability, ...resume });
     return { ok: true, handle: handleFor(allocated.binding), channel: allocated.binding };
   };
@@ -1052,6 +1131,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return refusal('sync-state-invalid');
       }
       phase = 'ACTIVE';
+      // §4.2/§7.4: the catalogue channel is pre-allocated for this generation
+      // as it becomes active; no ledger outlives the generation it belonged to.
+      installLedger(1);
       clearDeadline();
       peerAck = null;
       appliedEmitted = null;
@@ -1212,6 +1294,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       if (type === 'state.end') syncInFlight = false;
     } else if (type === 'state.active') {
       phase = 'ACTIVE';
+      // §4.2/§7.4: the catalogue channel is pre-allocated for this generation
+      // as it becomes active — no ledger survives the generation it belonged to.
+      installLedger(1);
       clearDeadline();
       peerAck = null;
       appliedEmitted = null;
@@ -1371,6 +1456,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       table = createTrunkTerminalTable(generation);
       handles.clear();
       pendingResumes.clear();
+      // §4.2: a generation replacement destroys every ledger of the previous
+      // generation; the catalogue one is pre-allocated only once this
+      // generation becomes active, never by the transition itself.
+      ledgers.clear();
       return currentTransport();
     },
     issueCapability,
@@ -1469,6 +1558,20 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       } finally {
         exitCommand();
       }
+    },
+    creditLedger(ch, direction) {
+      const ledger = ledgers.get(ledgerKey(ch, direction));
+      if (ledger === undefined) return null;
+      const state = ledger.window.creditState();
+      return Object.freeze({
+        ch: ledger.ch,
+        direction: ledger.direction,
+        generation,
+        nextOrdinal: ledger.window.nextSequence(),
+        cumulativeRecords: ledger.window.cumulativeRecords(),
+        cumulativeBytes: ledger.window.cumulativeBytes(),
+        ...state,
+      });
     },
     assertActive,
     dispatchInbound,
