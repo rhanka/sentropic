@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.30.12
+
+- Session-archive Lot 1 (`./session-archive`): register the four existing
+  archive files in a local SQLite ledger from a closed `legacy-adoption-v1`
+  adoption manifest, through `register-legacy`, `status` and `plan` on the
+  `session-archive` bin. Registration hashes the files it finds locally and
+  compares them with the manifest: no network call, no decoder, no extraction
+  and no deletion of any original, and a mismatch or missing evidence keeps an
+  archive adoption-pending under a hold instead of verified. The module owns
+  its ledger header — `application_id` is a fixed format magic checked on
+  every open and `user_version` stays at the last confirmation nonce — and the
+  whole registration runs under one create-exclusive `ledger.sqlite3.lock`
+  that fails busy with its path, pid and creation time rather than reclaiming
+  itself; offline recovery is an operator action documented in the README.
+
 ## 0.30.9
 
 - RM-E2 enrolment closures (`./node-enrolment`): every owner act — approve,
