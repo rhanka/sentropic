@@ -437,6 +437,25 @@ describe('V1a sealed secret versions', () => {
     writeFileSync(containerPath(), original);
   });
 
+  it('clears only its own temporary frames, never the caller bytes or a handed-out value', () => {
+    const store = unlockedStore();
+    const value = syntheticValue(64);
+    const expected = Buffer.from(value).toString('hex');
+    expect(store.writeSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1, value }))
+      .toMatchObject({ ok: true });
+    // Clearing happens inside the store: the caller's bytes stay as they were.
+    expect(Buffer.from(value).toString('hex')).toBe(expected);
+    const first = store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1 });
+    if (!first.ok) throw new Error('unseal failed');
+    expect(Buffer.from(first.value).toString('hex')).toBe(expected);
+    // A second unseal clears its own frame and leaves the payload already
+    // handed out intact.
+    expect(store.unsealSecretVersion({ walletId: 'wallet-a', secretId: 'secret-a', version: 1 }))
+      .toMatchObject({ ok: true });
+    expect(Buffer.from(first.value).toString('hex')).toBe(expected);
+    store.close();
+  });
+
   it('refuses a malformed record instead of sealing it', () => {
     const store = unlockedStore();
     for (const record of [
