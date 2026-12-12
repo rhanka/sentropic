@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { buildDroplets, type Droplet } from '../src/droplets.js';
+import { buildDroplets, dropletIndices, type Droplet } from '../src/droplets.js';
 import { Xoshiro128 } from '../src/prng.js';
-import { LtDecoder } from '../src/decoder.js';
+import { LtDecoder, type LtDroplet } from '../src/decoder.js';
 import {
   PAD_BUCKET_BYTES,
   padToBuckets,
@@ -147,5 +147,51 @@ describe('LT decoder', () => {
     }
     expect(recovered).not.toBeNull();
     expect(() => verifySha256(recovered as Uint8Array, sha256(original))).toThrowError(/SHA-256/);
+  });
+});
+
+describe('LT decoder finalization', () => {
+  const BLOCKS = 16;
+  const SIZE = 4;
+  const FIRST_REPAIR_SEQ = BLOCKS + 1;
+
+  /** A repair droplet whose derived neighbours are exactly `target`, found by seeded search. */
+  function repairDroplet(target: number[], frameSeq: number): LtDroplet {
+    for (let ltSeed = 1; ltSeed < 1_000_000; ltSeed++) {
+      const indices = dropletIndices(BLOCKS, target.length, ltSeed);
+      if (indices.every((value, slot) => value === target[slot])) {
+        const block = new Uint8Array(SIZE).fill(frameSeq & 0xff);
+        return { frameSeq, ltSeed, ltDegree: target.length, block };
+      }
+    }
+    throw new Error(`no repair seed reproduces the neighbours ${target.join(',')}`);
+  }
+
+  /**
+   * Stall the peeling on the even-parity hyperplane: 15 independent rows plus one dependent
+   * copy, so the elimination pass proves rank 15 of 16 and publishes nothing.
+   */
+  function seedRankDeficientStall(decoder: LtDecoder): void {
+    let frameSeq = FIRST_REPAIR_SEQ;
+    for (let neighbour = 1; neighbour < BLOCKS; neighbour++) {
+      decoder.addDroplet(repairDroplet([0, neighbour], frameSeq++));
+    }
+    decoder.addDroplet(repairDroplet([1, 2], frameSeq++));
+  }
+
+  it('finalizes a full-rank residual system the elimination throttle deferred', () => {
+    const decoder = new LtDecoder({ blockCount: BLOCKS, blockSize: SIZE });
+    seedRankDeficientStall(decoder);
+    decoder.addDroplet(repairDroplet([0, 1, 2], FIRST_REPAIR_SEQ + BLOCKS));
+    expect(decoder.isSolved).toBe(false);
+    expect(decoder.solvedCount).toBeLessThan(BLOCKS);
+    expect(decoder.solve()).toHaveLength(BLOCKS * SIZE);
+  });
+
+  it('still fails closed when the residual system stays rank-deficient', () => {
+    const decoder = new LtDecoder({ blockCount: BLOCKS, blockSize: SIZE });
+    seedRankDeficientStall(decoder);
+    expect(decoder.isSolved).toBe(false);
+    expect(() => decoder.solve()).toThrowError(/unsolved/);
   });
 });
