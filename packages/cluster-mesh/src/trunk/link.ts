@@ -1929,17 +1929,19 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         || token.allocationId !== ledger.allocationId
         || !assertOpen().ok
       ) return 'relay_frame_conflict';
-      // §7.4/I14: the grant belongs to exactly this ledger — its channel, its
-      // credited data direction and this connection generation.
+      // §7.4/I14: the grant belongs to exactly this ledger — its hop, its
+      // channel, its credited data direction and this connection generation.
+      // The submitted hop identity is validated as-is, never overwritten.
       if (
         grant?.ch !== ledger.ch
+        || grant.hopId !== ledger.hopId
         || grant.direction !== ledger.direction
         || grant.linkGeneration !== generation
       ) return 'relay_frame_conflict';
       enterCommand();
       try {
         return ledger.window.applyCredit({
-          hopId: ledger.hopId,
+          hopId: grant.hopId,
           direction: ledger.direction,
           ch: ledger.ch,
           linkGeneration: generation,

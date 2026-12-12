@@ -84,7 +84,7 @@ describe('RM-C Lot D credit ownership: closure and reconnect', () => {
     lane.push('node-2', termOut());
     expect(lane.pull()).not.toBeNull();
     expect(link.applyCredit(credit, {
-      hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1,
+      hopId: 'trunk:er-1', direction: 'node-to-app', ch: 2, linkGeneration: 1,
       creditRevision: 2, receivedThroughSeq: 1, receivedThroughBytes: 1,
       sendLimitSeq: 9, sendLimitBytes: 131073,
     })).toBe('allow');

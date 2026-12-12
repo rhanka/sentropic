@@ -51,7 +51,7 @@ const grantOn = (
   link: TrunkLinkOwner,
   over: Partial<RemoteCreditGrant> = {},
 ): RemoteCreditGrant => ({
-  hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: link.generation(),
+  hopId: `trunk:${TRUNK_TEST_ATTACHMENT.enrolmentRef}`, direction: 'node-to-app', ch: 2, linkGeneration: link.generation(),
   creditRevision: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
   sendLimitSeq: 8, sendLimitBytes: 131072, ...over,
 });
