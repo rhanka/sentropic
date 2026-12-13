@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { claimStagedIndex } from '../server/adapters/json-token-walker.ts';
 import { ingestJsonStream, type ContentFieldSpec } from '../server/adapters/mcp-json-stream.ts';
 
 // M4 — incremental MCP JSON ingestion through stream-json (design r2 §4.6,
@@ -254,9 +255,15 @@ test('issues each staged index at most once across streamed fields (R4)', async 
     sink, placeholders: true });
   assert.equal(calls.length, 3);
   assert.equal(result.staged.length, 3);
-  const documentRecord = result.document as { params: Record<string, { $staged: number }> };
-  const indices = [documentRecord.params.first, documentRecord.params.second,
-    documentRecord.params.third].map((marker) => marker.$staged);
+  const documentRecord = result.document as { params: Record<string, Record<string, { $staged: number }>> };
+  const indices = [documentRecord.params.first!.content, documentRecord.params.second!.html,
+    documentRecord.params.third!.content].map((marker) => marker.$staged);
   assert.deepEqual(indices, [0, 1, 2], 'staged indices are issued exactly once, in order');
   assert.equal(new Set(indices).size, indices.length, 'no staged index is ever issued twice');
+});
+
+test('rejects duplicate staged indices in the walker (R4)', () => {
+  const issued = new Set<number>();
+  assert.equal(claimStagedIndex(issued, 0, 8), 0);
+  assert.throws(() => claimStagedIndex(issued, 0, 8), /duplicate staged index 0/i);
 });
