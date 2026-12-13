@@ -17,12 +17,26 @@ const origin = 'https://preprod.remote.sent-tech.ca';
 const cookieName = '__Host-remote_session';
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
 
+// The shared account authority answers with one verified invocation.
+const verifiedInvocation = {
+  invocationId: 'invocation-1',
+  correlationId: 'correlation-1',
+  generationId: 'generation-1',
+  principal: { principalId: 'owner-sub', kind: 'human', verifierId: 'auth-hono' },
+  workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
+  scopes: ['remote.control'],
+  policyRevision: 'policy-1',
+  issuedAt: '2026-01-01T00:00:00.000Z',
+};
+
 const runtime = () => createClusterMeshRuntime({
   generationId: 'remote-mesh-feature',
   config: { capacity: { poolSize: 1 } },
-  context: { verify: refused('cluster invocation context') },
+  // The feature admits through the shared authority; these tests exercise
+  // mounting, not admission, so the context admits and records nothing.
+  context: { verify: async () => verifiedInvocation },
   registration: { authorize: refused('cluster registration') },
-  receipts: { append: refused('cluster invocation receipt') },
+  receipts: { append: async () => undefined },
 });
 
 const audit = () => new BrokerAudit({
