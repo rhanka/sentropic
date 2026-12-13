@@ -452,6 +452,48 @@ describe('staged publication content', () => {
     expect(copied, 'the edit path must not copy the whole base file').toEqual([]);
   });
 
+  it('withdraws every edited result staged earlier when a later edit fails (N6)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const files = [
+      { path: 'a.html', mimeType: 'text/html', text: '<p>one</p>' },
+      { path: 'b.html', mimeType: 'text/html', text: '<p>two</p>' },
+      { path: 'c.html', mimeType: 'text/html', text: '<p>three</p>' }];
+    const releaseId = await seed(world, 'release-1', files);
+    // Manifest entries are sorted by canonical bytes (digest first), so the
+    // failing edit must target the file whose digest sorts last: every other
+    // edit is staged before it is reached, in any manifest order.
+    const failing = [...files].sort((a, b) => sha(encoder.encode(a.text)) <
+      sha(encoder.encode(b.text)) ? -1 : 1).at(-1)!;
+    const seen = instrument(world);
+    const recorded: string[] = [];
+    const record = world.intents.record.bind(world.intents);
+    world.intents.record = async (kind, payload) => {
+      const intent = await record(kind, payload);
+      recorded.push(intent.intentId);
+      return intent;
+    };
+    const failure = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [...files.filter((file) => file !== failing)
+        .map((file) => ({ path: file.path,
+          oldStr: file.text.replace('<p>', '').replace('</p>', ''), newStr: 'edited' })),
+      { path: failing.path, oldStr: 'absent', newStr: 'x' }] }), world.invocation())
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(ArtifactOperationError);
+    expect((failure as ArtifactOperationError).kind).toBe('edit_mismatch');
+    expect(seen.writes.length).toBeGreaterThan(0,
+      'earlier edits were staged before the failure');
+    for (const write of seen.writes) {
+      expect(await world.blobs.statBlob?.(write.key),
+        `the staged edit ${write.key} must be withdrawn when a later edit fails`).toBeUndefined();
+    }
+    expect(recorded.length).toBeGreaterThan(0, 'edit staging registers an intent before writing');
+    for (const intentId of recorded) {
+      expect((await world.intents.get(intentId))?.state).toBe('failed');
+    }
+    expect(await world.intents.listPending()).toEqual([]);
+  });
+
   it('refuses a staged set combined with edits: one publication has one source', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
