@@ -64,12 +64,19 @@ function assertProvenance(source: Baseline['source']) {
     'the baseline repository must be the canonical owner/repository');
   assert.match(source.commit, /^[0-9a-f]{40}$/,
     'the baseline commit must be a full 40-character lowercase hex SHA');
+  // N4 (round 2): shape is not provenance — the pinned digests belong to
+  // exactly this commit, so any other well-formed SHA is rejected too.
+  assert.equal(source.commit, 'b0a2fcc534a182ca622a661878f7ec73e8800fbb',
+    'the baseline commit must be the exact relocated sentropic-apps commit');
   assert.equal(source.prefix, 'apps/remote/',
     'the baseline prefix must be the relocated apps/remote directory');
 }
 
 test('baseline names the exact sentropic-apps provenance', () => {
   assertProvenance(baseline.source);
+  // N4 (round 2): provenance is the exact relocated commit, not any
+  // well-formed SHA — the digests were pinned against this tree.
+  assert.equal(baseline.source.commit, 'b0a2fcc534a182ca622a661878f7ec73e8800fbb');
 });
 
 test('the provenance check rejects an empty, truncated, uppercase or foreign source', () => {
@@ -83,6 +90,7 @@ test('the provenance check rejects an empty, truncated, uppercase or foreign sou
     ['over-long commit', { ...source, commit: `${source.commit}0` }],
     ['short repository', { ...source, repository: 'sentropic-apps' }],
     ['foreign repository', { ...source, repository: 'other/sentropic-apps' }],
+    ['foreign commit of the right shape', { ...source, commit: '0'.repeat(40) }],
     ['wrong prefix', { ...source, prefix: 'apps/rtc/' }],
     ['prefix without trailing slash', { ...source, prefix: 'apps/remote' }],
   ];
