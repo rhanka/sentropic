@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
+import { createServer, request as httpRequest, type Server } from 'node:http';
 import { test } from 'node:test';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
@@ -204,4 +204,89 @@ test('the namespace prefix never becomes public on a root mount', async (t) => {
     const { port } = await listen(t, plugin);
     assert.equal((await fetch(`http://127.0.0.1:${port}/apps/auth/callback`)).status, 404, `${name}: /apps stays private`);
   }
+});
+
+function rawGet(port: number, rawPath: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path: rawPath, method: 'GET', agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('claims with overlapping normalised forms and encoded separators are rejected', () => {
+  const handler = createRemoteNodeHandler(new Hono());
+  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
+  for (const claims of [
+    ['/auth', '/./auth'],
+    ['/auth', '/x/../auth'],
+    ['/auth', '//auth'],
+    ['/auth', '/%61uth'],
+  ] as const) {
+    assert.throws(
+      () => createRemoteMeshRouterFromHandler(handler, [...claims], authority),
+      /overlapping|normalized|encoded/,
+      `${claims.join(' vs ')} must be rejected`,
+    );
+  }
+  for (const bad of ['/auth%2Fcallback', '/auth%5Ccallback', '/auth%252Fcallback', '/auth\\callback', '/x/..']) {
+    assert.throws(
+      () => createRemoteMeshRouterFromHandler(handler, [bad], authority),
+      /unrestricted|encoded|separator|backslash|canonical/i,
+      `non-canonical or encoded claim ${bad} must be rejected`,
+    );
+  }
+});
+
+test('path rewriting supports mounts containing the claim and refuses encoded separators, dot segments and repeated slashes', async (t) => {
+  for (const mount of ['/auth', '/remote/auth'] as const) {
+    const hits = { count: 0 };
+    const module = createRemoteFeatureModule({
+      enabled: true,
+      createHandler: () => createRemoteNodeHandler(new Hono()
+        .get('/auth/callback', (c) => {
+          hits.count += 1;
+          return c.json({ path: c.req.path, probe: c.req.query('probe') ?? null });
+        })),
+    });
+    const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module], mounts: { '/apps': mount } });
+    const { port } = await listen(t, plugin);
+    const ok = await rawGet(port, `${mount}/auth/callback?probe=kept`);
+    assert.equal(ok.status, 200, `mount ${mount} serves ${mount}/auth/callback`);
+    assert.deepEqual(JSON.parse(ok.body), { path: '/auth/callback', probe: 'kept' });
+    assert.equal((await rawGet(port, '/auth/callback')).status, mount === '/auth' ? 404 : 404);
+  }
+
+  const hits = { count: 0 };
+  const module = createRemoteFeatureModule({
+    enabled: true,
+    createHandler: () => createRemoteNodeHandler(new Hono()
+      .all('*', (c) => { hits.count += 1; return c.json({ path: c.req.path }); })),
+  });
+  const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module] });
+  const { port } = await listen(t, plugin);
+  const unsafePaths = [
+    '/apps/auth%2Fcallback',
+    '/apps/auth/sub%2Fcallback',
+    '/apps/auth/sub%5Ccallback',
+    '/apps/auth/sub\\callback',
+    '/apps/auth/sub%252Fcallback',
+    '/apps/auth/sub%255Ccallback',
+    '/apps/auth/./callback',
+    '/apps/auth/sub/../callback',
+    '/apps/auth/../secret',
+    '/apps/auth/%2e/callback',
+    '/apps/auth/%2e%2e/secret',
+    '/apps//auth/callback',
+    '/apps/auth//callback',
+  ];
+  for (const unsafe of unsafePaths) {
+    const res = await rawGet(port, unsafe);
+    assert.ok(res.status === 400 || res.status === 404, `unsafe path ${unsafe} must be refused (got ${res.status})`);
+  }
+  assert.equal(hits.count, 0, 'none of the unsafe paths may reach the native handler');
 });
