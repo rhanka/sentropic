@@ -966,6 +966,68 @@ describe('session adoption workspace binding', () => {
     }
   });
 
+  // N12: reconciliation is fair — a bounded batch, per-record failure isolation and a scheduled
+  // retry, so persistently failing records never block the ones behind them.
+  it('makes progress over more records than one batch when most of them keep failing', async () => {
+    const { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_BATCH, SESSION_TURN_ADOPTION_MAX_BACKOFF_MS }
+      = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const healthy = Array.from({ length: 8 }, (_, index) => `sess-adopt-fair-healthy-${index}`);
+    const failures = Array.from({ length: SESSION_TURN_ADOPTION_BATCH }, (_, index) => `sess-adopt-fair-${index}`);
+    const recovery = createSessionTurnAdoptionStore(db, {
+      beforeCompareAndSet: async current => {
+        if (current && !current.sessionId.includes('-healthy-')) throw new Error('connection terminated');
+      },
+    });
+    const at = new Date(Date.now() + 120_000);
+    const later = new Date(at.getTime() + SESSION_TURN_ADOPTION_MAX_BACKOFF_MS + 1_000);
+    try {
+      for (const sessionId of [...failures, ...healthy]) {
+        await service.adoptWithResult({ sessionId, tenantId: TENANT_A, principalId: user.id, workspaceId },
+          recovery.record);
+      }
+      // Every record is due, the batch window is smaller than the backlog, and the failing majority
+      // waits longest: a window that stops at the first failures never reaches a healthy record.
+      await db.execute(sql`UPDATE control.session_turn_adoptions
+        SET next_attempt_at = now() - interval '1 hour'
+        WHERE workspace_id = ${workspaceId} AND session_id NOT LIKE '%-healthy-%'`);
+      await db.execute(sql`UPDATE control.session_turn_adoptions
+        SET next_attempt_at = now() - interval '30 minutes'
+        WHERE workspace_id = ${workspaceId} AND session_id LIKE '%-healthy-%'`);
+      await recovery.reconcile(undefined, at);
+      // The failed attempts paid their retry: they are scheduled after the window they occupied.
+      const firstSweep = await db.execute(sql`SELECT session_id, attempts, next_attempt_at
+        FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+      const survivors = firstSweep.rows as unknown as Array<{ session_id: string; attempts: number;
+        next_attempt_at: Date }>;
+      expect(survivors.filter(row => row.attempts === 0).map(row => row.session_id).sort())
+        .toEqual([...healthy].sort());
+      expect(survivors.filter(row => row.attempts === 1)).toHaveLength(SESSION_TURN_ADOPTION_BATCH);
+      for (const survivor of survivors.filter(row => row.attempts === 1)) {
+        const scheduled = new Date(survivor.next_attempt_at).getTime();
+        expect(scheduled).toBeGreaterThan(at.getTime());
+        expect(scheduled).toBeLessThanOrEqual(at.getTime() + SESSION_TURN_ADOPTION_MAX_BACKOFF_MS + 1_000);
+      }
+      // One more sweep is enough to reach every record the window skipped, healthy ones included:
+      // the failing majority never starves the rest of the backlog.
+      await recovery.reconcile(undefined, later);
+      for (const sessionId of healthy) {
+        await expect(createDrizzleBindingStore(db).findBySession(sessionId)).resolves.toMatchObject({
+          status: 'detached',
+        });
+      }
+      const secondSweep = await db.execute(sql`SELECT session_id, attempts FROM control.session_turn_adoptions
+        WHERE workspace_id = ${workspaceId}`);
+      const retried = secondSweep.rows as unknown as Array<{ session_id: string; attempts: number }>;
+      expect(retried).toHaveLength(failures.length);
+      expect(retried.every(row => failures.includes(row.session_id))).toBe(true);
+      expect(retried.filter(row => row.attempts === 2)).toHaveLength(failures.length - healthy.length);
+      expect(retried.filter(row => row.attempts === 1)).toHaveLength(healthy.length);
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
   it('should reject a stale compareAndSet that differs only by status', async () => {
     // Mutation record: removing `eq(sessionWorkspaceBindings.status, …)`
     // from the store WHERE lets this write through (returns true).
