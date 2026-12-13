@@ -9,9 +9,10 @@ import { createGuardedEnsureService, type GuardedEnsureHost } from './server/ser
 import { assertArtifactReplayMigration, type IdempotencyStore } from './server/idempotency.js';
 import { combineSharingPolicy, maskEmailHint, resolveSharingPolicy, UNKNOWN_USER_REF, type KvPort,
   type PrincipalDirectoryPort, type SharingPolicy, type SharingPolicyPort } from './server/ports.js';
-import { createGuardedPublicationService,
+import { blobDigestOfKey, createGuardedPublicationService,
   type GuardedPublicationDeps, type PublicationFileInput, type PublicationService,
   type StagedPublicationRef } from './server/publication.js';
+import { isImmutableVersionId } from './content/versioned-ref.js';
 import { SERVER_MAX_FILE_BYTES, SERVER_MAX_SOURCE_FILES, SERVER_MAX_SOURCE_INLINE_BYTES,
   SERVER_MAX_SOURCE_TOTAL_BYTES, SERVER_MAX_UPLOAD_SESSIONS_PER_PRINCIPAL } from './server/publication-limits.js';
 import { releaseBudget } from './profile/validation.js';
@@ -475,19 +476,37 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     return { fail, check, spend, checkRead };
   }
 
-  /** Pins the current immutable version of one CAS blob by metadata only. */
+  /**
+   * Pins the current immutable version of one CAS blob by metadata only.
+   * N8 — the reference's digest is derived from the digest-addressed key and
+   * checked against the declared digest, never echoed from the request: a
+   * declared digest that does not name the key is refused outright. When the
+   * store answers trusted verified metadata for the pinned version (its
+   * recorded digest or stored checksum), it must agree with the key digest;
+   * when it cannot, the guarded service's copy-and-verify publication
+   * carries the binding instead (length equality alone never does).
+   */
   async function pinnedCasRef(invocation: ArtifactInvocationContext, path: string, digest: string,
     declaredSize: number, fail: (path: string, reason: string) => never,
     missingReason = 'blob missing'): Promise<StagedPublicationRef> {
     const key = blobKey(invocation.storageScopeId, digest);
+    const derived = ((): string => {
+      try { return blobDigestOfKey(key); } catch { fail(path, 'size/digest mismatch'); }
+    })();
+    if (derived !== digest) fail(path, 'size/digest mismatch');
     if (deps.publication.blobs.statBlob === undefined) {
       throw new Error('publication blob store cannot pin references');
     }
     const stat = await deps.publication.blobs.statBlob(key) ?? fail(path, missingReason);
     stat.byteLength === declaredSize || fail(path, 'size/digest mismatch');
+    if (stat.sha256 !== undefined && stat.sha256 !== derived) {
+      fail(path, 'size/digest mismatch');
+    }
     const versionId = stat.versionId;
-    if (versionId === undefined) throw new Error('publication blob store cannot pin references');
-    return { key, versionId, sha256: digest, byteLength: declaredSize };
+    if (!isImmutableVersionId(versionId)) {
+      throw new Error('publication blob store cannot pin references');
+    }
+    return { key, versionId, sha256: derived, byteLength: declaredSize };
   }
 
   /** Copy/carry manifest metadata for the reference resolver (no blob read). */

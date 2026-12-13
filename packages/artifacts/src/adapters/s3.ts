@@ -113,10 +113,14 @@ export function createS3BlobStore(options: S3BlobStoreOptions): S3BlobStore {
     async putBlob(key: string, bytes: Uint8Array): Promise<void> {
       // CR-1: clone before verification, then verify before any I/O.
       const snapshot = cloneBlobBytes(bytes);
-      verifyBytesForKey(key, snapshot);
+      const verified = verifyBytesForKey(key, snapshot);
       try {
         await options.client.send(
-          new PutObjectCommand({ Bucket: options.bucket, Key: key, Body: snapshot, IfNoneMatch: '*' }),
+          // N8 — the verified full-content checksum is stored as object
+          // metadata, so a later stat can bind digest to the pinned version
+          // from trusted storage metadata without reading the object.
+          new PutObjectCommand({ Bucket: options.bucket, Key: key, Body: snapshot, IfNoneMatch: '*',
+            ChecksumSHA256: Buffer.from(verified.slice(7), 'hex').toString('base64') }),
         );
       } catch (error) {
         // Create-only: the key already exists. Settle by read-back — identical
@@ -164,8 +168,16 @@ export function createS3BlobStore(options: S3BlobStoreOptions): S3BlobStore {
         // Only an immutable version identity pins a reference; a suspended-
         // versioning `null` version answers length only and the caller fails
         // closed instead of pinning a mutable version.
+        // N8 — a stored SHA-256 checksum answer binds the digest to this
+        // version from trusted storage metadata; a malformed answer is
+        // dropped, never repaired into a digest.
+        const checksum = typeof out.ChecksumSHA256 === 'string' &&
+          /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(out.ChecksumSHA256)
+          ? `sha256:${Buffer.from(out.ChecksumSHA256, 'base64').toString('hex')}` : undefined;
         return { byteLength: out.ContentLength as number,
-          ...(isImmutableVersionId(out.VersionId) ? { versionId: out.VersionId } : {}) };
+          ...(isImmutableVersionId(out.VersionId) ? { versionId: out.VersionId } : {}),
+          ...(checksum !== undefined && /^sha256:[0-9a-f]{64}$/.test(checksum)
+            ? { sha256: checksum } : {}) };
       } catch (error) {
         if (typeof error === 'object' && error !== null && 'name' in error) {
           const name = (error as { name?: unknown }).name;

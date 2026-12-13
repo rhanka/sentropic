@@ -87,7 +87,12 @@ export interface PublicationBlobStore {
    * the current version. Absent means the store cannot pin a reference, so
    * reference-based resolution fails closed instead of reading the blob.
    */
-  statBlob?(key: string): Promise<{ readonly byteLength: number; readonly versionId?: string } | undefined>;
+  statBlob?(key: string): Promise<{ readonly byteLength: number; readonly versionId?: string;
+    /** N8 — trusted, adapter-verified digest of the pinned current version
+     * (storage metadata, e.g. an S3 checksum), when the store can vouch for
+     * it. Absent means the store cannot bind digest to version by metadata,
+     * and the guarded copy verification downstream carries the binding. */
+    readonly sha256?: string } | undefined>;
   /**
    * Files parity LOT 2 §B.4: byte-range read (inclusive bounds). Optional:
    * the content handler falls back to getBlob + in-memory slicing.
@@ -172,20 +177,25 @@ export function createMemoryBlobStore(): PublicationBlobStore {
   // One version identity per write, mirroring a versioned bucket: a later
   // overwrite of a key never reuses the version a reference already pinned.
   const versions = new Map<string, string>();
+  // N8 — the digest this store verified for the bytes it accepted at write
+  // time, answered as trusted stat metadata for the pinned current version.
+  const digests = new Map<string, string>();
   let sequence = 0;
   const store: PublicationBlobStore = {
     putBlob(key: string, bytes: Uint8Array): Promise<void> {
       blobs.set(key, bytes);
       versions.set(key, `v-${++sequence}`);
+      digests.set(key, `sha256:${shaHex(bytes)}`);
       return Promise.resolve();
     },
     getBlob(key: string): Promise<Uint8Array | undefined> {
       return Promise.resolve(blobs.get(key));
     },
-    statBlob(key: string): Promise<{ readonly byteLength: number; readonly versionId: string } | undefined> {
+    statBlob(key: string): Promise<{ readonly byteLength: number; readonly versionId: string;
+      readonly sha256: string } | undefined> {
       const bytes = blobs.get(key);
       return Promise.resolve(bytes === undefined ? undefined
-        : { byteLength: bytes.byteLength, versionId: versions.get(key)! });
+        : { byteLength: bytes.byteLength, versionId: versions.get(key)!, sha256: digests.get(key)! });
     },
     getBlobRange(key: string, start: number, endInclusive: number): Promise<Uint8Array | undefined> {
       const bytes = blobs.get(key);
@@ -211,6 +221,7 @@ export function createMemoryBlobStore(): PublicationBlobStore {
       if (!blobs.has(key)) throw new Error(`unknown blob: ${key}`);
       blobs.delete(key);
       versions.delete(key);
+      digests.delete(key);
       return Promise.resolve();
     },
   };
