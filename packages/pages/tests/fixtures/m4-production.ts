@@ -6,7 +6,7 @@ import { createMemoryAclStore } from '@sentropic/artifacts/server/access';
 import { createArtifactCommitCoordinator } from '@sentropic/artifacts/server/commit-contract';
 import type { CommitExecutor, FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import type { BlobVersionStore } from '@sentropic/artifacts/content/versioned-ref';
-import { createMemoryRefcountStore } from '@sentropic/artifacts/server/gc';
+import { createClaimGuardedRefs, createMemoryDeletionClaimStore, createMemoryRefcountStore } from '@sentropic/artifacts/server/gc';
 import { createMemoryIntentStore } from '@sentropic/artifacts/server/object-intents';
 import { createGuardedPublicationService, createMemoryBlobStore } from '@sentropic/artifacts/server/publication';
 import type { ReleaseRecord } from '@sentropic/artifacts/server/publication';
@@ -122,7 +122,8 @@ export function createProductionComposition() {
     async ensureCutover(at: string) { return at; } };
   const acls = createMemoryAclStore();
   const intents = createMemoryIntentStore();
-  const refs = createMemoryRefcountStore();
+  const claims = createMemoryDeletionClaimStore();
+  const refs = createClaimGuardedRefs(createMemoryRefcountStore(), claims);
   const lifecycle = {
     async stateOf() { return 'active' as const; },
     canRead() { return true; },
@@ -166,7 +167,7 @@ export function createProductionComposition() {
     ensureHost: { async readPolicyRevision() { return policyRevision; }, async lockBinding() {},
       async abandonAttempt() {},
       async resolveBinding() { throw new Error('binding resolution is not used here'); } },
-    publication: { blobs, versions, references, intents, refs, createUnitWriter: unitWriter,
+    publication: { blobs, versions, references, intents, refs, claims, createUnitWriter: unitWriter,
       getRelease: async (releaseId: string) => releases.get(releaseId),
       async getCurrent(target: string) {
         const releaseId = current.get(target);
