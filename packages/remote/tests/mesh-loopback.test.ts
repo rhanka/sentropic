@@ -38,7 +38,13 @@ interface LoopbackSeen {
 
 async function loopbackStack(
   t: { after: (fn: () => void) => void },
-  flags: { receiptFails: boolean },
+  flags: {
+    receiptFails: boolean;
+    verifyGate?: Promise<void>;
+    onVerify?: () => void;
+    maxPendingUpgradeAdmissions?: number;
+    upgradeAdmissionTimeoutMs?: number;
+  },
 ): Promise<{ port: number; seen: LoopbackSeen }> {
   const seen: LoopbackSeen = {
     browserAdmissions: 0,
@@ -55,16 +61,20 @@ async function loopbackStack(
     generationId: 'remote-mesh-loopback',
     config: { capacity: { poolSize: 1 } },
     context: {
-      verify: async (input) => ({
-        invocationId: input.invocationId,
-        correlationId: input.correlationId,
-        generationId: 'generation-verified',
-        principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
-        workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
-        scopes: ['remote.control'],
-        policyRevision: 'policy-1',
-        issuedAt: '2026-01-01T00:00:00.000Z',
-      }),
+      verify: async (input) => {
+        flags.onVerify?.();
+        if (flags.verifyGate) await flags.verifyGate;
+        return {
+          invocationId: input.invocationId,
+          correlationId: input.correlationId,
+          generationId: 'generation-verified',
+          principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
+          workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
+          scopes: ['remote.control'],
+          policyRevision: 'policy-1',
+          issuedAt: '2026-01-01T00:00:00.000Z',
+        };
+      },
     },
     registration: { authorize: refused('cluster registration') },
     receipts: {
@@ -104,6 +114,8 @@ async function loopbackStack(
   const feature = createRemoteFeatureModule({
     enabled: true,
     generationId: runtime.generation.generationId,
+    maxPendingUpgradeAdmissions: flags.maxPendingUpgradeAdmissions,
+    upgradeAdmissionTimeoutMs: flags.upgradeAdmissionTimeoutMs,
     claims: ['/enrolment/v1'],
     createHandler: () => createRemoteNodeHandler(new Hono()
       .get('/enrolment/v1/start', (c) => c.json({ route: 'enrolment-start' }))),
@@ -237,4 +249,93 @@ test('refusals traverse the bridge: wrong origin, tainted trunk, unavailable rec
   assert.equal(httpDown.status, 503, 'HTTP refuses too when the shared receipts port is unavailable');
   assert.equal(seen.browserAdmissions, 0, 'no browser admission without a receipt');
   assert.equal(seen.trunkDials, 0, 'no trunk dial without a receipt');
+});
+
+test('concurrent stalled authority verifications hit the bounded reservation and recover after timeout', async (t) => {
+  let releaseGate!: () => void;
+  const verifyGate = new Promise<void>((resolve) => { releaseGate = resolve; });
+  let verifyCalls = 0;
+  const flags = {
+    receiptFails: false,
+    verifyGate,
+    onVerify: () => { verifyCalls += 1; },
+    maxPendingUpgradeAdmissions: 2,
+    upgradeAdmissionTimeoutMs: 120,
+  };
+  const { port, seen } = await loopbackStack(t, flags);
+
+  const stalled1 = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    handshakeTimeout: 1_000,
+    headers: { origin, cookie: `${cookieName}=valid-token`, 'x-invocation-id': 'inv-stall-1' },
+  });
+  const stalled2 = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, {
+    handshakeTimeout: 1_000,
+    headers: { 'x-invocation-id': 'inv-stall-2' },
+  });
+  t.after(() => { stalled1.terminate(); stalled2.terminate(); });
+  const stalled1Result = wsOpened(stalled1);
+  const stalled2Result = wsOpened(stalled2);
+  stalled1Result.catch(() => undefined);
+  stalled2Result.catch(() => undefined);
+
+  await until(() => verifyCalls === 2, 'two concurrent stalled authority verifications');
+  assert.equal(seen.browserAdmissions, 0, 'no browser admission before authority verification');
+  assert.equal(seen.trunkDials, 0, 'no trunk dial before authority verification');
+
+  // A third valid upgrade arriving while the bound is saturated must be
+  // refused immediately with 503 without calling the authority.
+  const overflow = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    handshakeTimeout: 1_000,
+    headers: { origin, cookie: `${cookieName}=valid-token`, 'x-invocation-id': 'inv-overflow' },
+  });
+  t.after(() => overflow.terminate());
+  await assert.rejects(wsOpened(overflow), /status 503/, 'upgrade beyond pending admission bound is refused 503');
+  assert.equal(verifyCalls, 2, 'overflow upgrade never reaches the authority');
+
+  // Invalid-origin and tainted-trunk requests are also rejected at preflight
+  // without reaching the authority or consuming a reservation.
+  const wrongOrigin = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin: 'https://evil.sent-tech.ca', cookie: `${cookieName}=valid-token` },
+  });
+  t.after(() => wrongOrigin.terminate());
+  await assert.rejects(wsOpened(wrongOrigin), /status 400/);
+  const taintedTrunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, {
+    headers: { cookie: `${cookieName}=valid-token` },
+  });
+  t.after(() => taintedTrunk.terminate());
+  await assert.rejects(wsOpened(taintedTrunk), /status 400/);
+  assert.equal(verifyCalls, 2, 'invalid-origin and tainted-trunk upgrades never reach the authority');
+
+  // Both stalled verifications time out with 503 and release their slots.
+  await assert.rejects(stalled1Result, /status 503/, 'stalled browser verification times out with 503');
+  await assert.rejects(stalled2Result, /status 503/, 'stalled trunk verification times out with 503');
+  assert.equal(seen.browserAdmissions, 0, 'timed-out browser upgrade never reaches browser admission');
+  assert.equal(seen.trunkDials, 0, 'timed-out trunk upgrade never dials trunk');
+  assert.equal(seen.receipts.length, 0);
+
+  // Release the authority gate and verify subsequent upgrades recover cleanly.
+  flags.verifyGate = undefined;
+  releaseGate();
+  const recovered = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin, cookie: `${cookieName}=valid-token`, 'x-invocation-id': 'inv-recovered' },
+  });
+  t.after(() => recovered.terminate());
+  await wsOpened(recovered);
+  await until(() => seen.browserAdmissions === 1, 'recovered browser admission');
+  assert.equal(seen.receipts.length, 1);
+  assert.equal(seen.receipts[0].invocationId, 'inv-recovered');
+
+  // Receipt-unavailable refusal also releases its admission slot so the next
+  // valid upgrade still succeeds.
+  flags.receiptFails = true;
+  const unreceiptable1 = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: { 'x-invocation-id': 'inv-unrec-1' } });
+  const unreceiptable2 = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: { 'x-invocation-id': 'inv-unrec-2' } });
+  t.after(() => { unreceiptable1.terminate(); unreceiptable2.terminate(); });
+  await assert.rejects(wsOpened(unreceiptable1), /status 503/);
+  await assert.rejects(wsOpened(unreceiptable2), /status 503/);
+  flags.receiptFails = false;
+  const afterRefusals = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: { 'x-invocation-id': 'inv-after-refusals' } });
+  t.after(() => afterRefusals.terminate());
+  await wsOpened(afterRefusals);
+  await until(() => seen.trunkDials === 1, 'trunk dial after released refusal slots');
 });
