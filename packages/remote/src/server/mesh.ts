@@ -248,6 +248,27 @@ const unsafeEncodedPattern = /%(?:2f|5c|25|00)/i;
 // segment is not equal to the dot segment, passes the dot check, and would then
 // resolve as a plain parent-relative segment outside the invoked claim.
 const controlCharacter = /[\u0000-\u001f\u007f]/;
+// The same parser also strips leading and trailing C0 controls and U+0020
+// space from its whole input (R5-1, round 5): a dot segment padded with an
+// encoded space is not equal to the dot segment, so a plain dot check lets it
+// through and the parser then resolves it as a parent escape outside the claim.
+const leadingUrlEdgeCharacter = /^[\u0000-\u0020]+/;
+const trailingUrlEdgeCharacter = /[\u0000-\u0020]+$/;
+
+function withoutUrlEdgeCharacters(value: string): string {
+  return value.replace(leadingUrlEdgeCharacter, '').replace(trailingUrlEdgeCharacter, '');
+}
+
+function isDotSegment(decoded: string): boolean {
+  const trimmed = withoutUrlEdgeCharacters(decoded);
+  return trimmed === '.' || trimmed === '..';
+}
+
+// A leading or trailing U+0020 is stripped before dot resolution, so the path
+// the handler routes is not the path admitted and receipted (R5-1).
+function hasEdgeSpace(path: string): boolean {
+  return path.startsWith(' ') || path.endsWith(' ');
+}
 
 function hasDotOrRepeatedSlash(rawPath: string): boolean {
   if (rawPath.includes('//') || rawPath.includes('\\') || rawPath.includes('\0')) return true;
@@ -259,7 +280,7 @@ function hasDotOrRepeatedSlash(rawPath: string): boolean {
       return true;
     }
     if (controlCharacter.test(decoded)) return true;
-    if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
+    if (isDotSegment(decoded) || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
       return true;
     }
   }
@@ -267,7 +288,33 @@ function hasDotOrRepeatedSlash(rawPath: string): boolean {
 }
 
 function isUnsafeRequestPath(rawPath: string): boolean {
-  return !rawPath.startsWith('/') || controlCharacter.test(rawPath) || unsafeEncodedPattern.test(rawPath) || hasDotOrRepeatedSlash(rawPath);
+  return !rawPath.startsWith('/') || controlCharacter.test(rawPath) || hasEdgeSpace(rawPath) || unsafeEncodedPattern.test(rawPath) || hasDotOrRepeatedSlash(rawPath);
+}
+
+function decodedSegmentsOf(path: string): string[] {
+  return path.split('/').map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+}
+
+// The admitted path is receipted and handed to the native handler, which
+// re-parses it through the URL constructor before Hono routes it; that parse
+// strips edge whitespace and resolves dot segments (R5-1, round 5). Whatever
+// character produced the drift, verify the re-parse names the same segments as
+// the path admitted and receipted and stays inside the claim, instead of
+// enumerating the characters the parser drops.
+function hasDotResolutionDrift(rewritten: string, admitted: string, claim: string): boolean {
+  const pathname = new URL(rewritten, 'http://remote.invalid').pathname;
+  const claimPrefix = new URL(claim, 'http://remote.invalid').pathname;
+  if (pathname !== claimPrefix && !pathname.startsWith(`${claimPrefix}/`)) return true;
+  const admittedSegments = decodedSegmentsOf(admitted);
+  const resolvedSegments = decodedSegmentsOf(pathname);
+  return admittedSegments.length !== resolvedSegments.length
+    || admittedSegments.some((segment, index) => segment !== resolvedSegments[index]);
 }
 
 function normalizeClaim(claim: string): string {
@@ -373,7 +420,13 @@ export function createRemoteMeshRouterFromHandler(
     if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
       return Response.json({ error: 'invalid_path' }, { status: 400 });
     }
-    incoming.url = relativePath + (queryAt >= 0 ? rawUrl.slice(queryAt) : '');
+    // The native handler re-parses this target before routing it: refuse any
+    // target whose re-parse drifts from the path admitted and receipted here.
+    const rewritten = relativePath + (queryAt >= 0 ? rawUrl.slice(queryAt) : '');
+    if (hasDotResolutionDrift(rewritten, relativePath, claim)) {
+      return Response.json({ error: 'invalid_path' }, { status: 400 });
+    }
+    incoming.url = rewritten;
     // The remote namespace shares the instance's account authority with the
     // other namespaces (Pages): the same context admits the invocation and the
     // same receipts port records the decision before the handler acts (B5).
