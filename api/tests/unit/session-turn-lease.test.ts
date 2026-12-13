@@ -42,8 +42,11 @@ const harness = (options: {
   reboundPrincipalId?: string;
   /** `false` models an approved tenant member with no role on this workspace. */
   workspaceAccess?: boolean;
+  /** Runs on every binding read with its 1-based index: a cutover can land inside the confirmation. */
+  onBindingRead?: (read: number) => void;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
+  let bindingReads = 0;
   const attach = vi.fn(async (input: { sessionId: string; workspaceId: string; tenantId: string; principalId: string }) => {
     if (options.attachRefusal) throw new SessionTurnAttachError(options.attachRefusal);
     current = binding({ ...input, ...(options.reboundPrincipalId && { principalId: options.reboundPrincipalId }),
@@ -59,7 +62,11 @@ const harness = (options: {
   const routes = createSessionTurnPilotRoutes({
     attach,
     audit: record => records.push(record as AuditRecord),
-    binding: vi.fn(async () => current),
+    binding: vi.fn(async () => {
+      bindingReads += 1;
+      options.onBindingRead?.(bindingReads);
+      return current;
+    }),
     generation: options.generation ?? (() => ({ createdAt: new Date(NOW - 120_000).toISOString(),
       generationId: GENERATION_ID, status: options.generationStatus ?? 'active' })),
     leaseSeconds: 1800,
@@ -236,6 +243,30 @@ describe('session turn lease endpoint', () => {
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+  });
+
+  it('refuses a lease when the generation cuts over while the binding confirmation is in flight', async () => {
+    // The confirmation read is asynchronous and it is the last thing the answer depends on: a cutover
+    // that lands inside it leaves the write older than the generation that now serves it. Reading the
+    // generation before that read would answer a lease stamped with the generation the host no longer
+    // serves — stale authority, which the client would resume a turn on.
+    let cutover = false;
+    const { lease, records } = harness({
+      existing: binding(), scopes: ['session:turn:submit'],
+      // The first read resolves the current binding; the second confirms the renewal it wrote.
+      onBindingRead: read => { if (read === 2) cutover = true; },
+      generation: () => cutover
+        ? { createdAt: new Date(NOW + 1_000).toISOString(), generationId: 'gen-next', status: 'active' }
+        : { createdAt: new Date(NOW - 120_000).toISOString(), generationId: GENERATION_ID, status: 'active' },
+    });
+    const response = await lease();
+
+    // Refused, not stale: no lease body names a generation the host has stopped serving.
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'binding_refused', operation: 'lease', sessionId: 'session-1',
+    })]);
   });
 
   it('refuses to lease while the generation is not active', async () => {
