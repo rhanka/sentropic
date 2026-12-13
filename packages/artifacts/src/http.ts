@@ -10,7 +10,8 @@ import { assertArtifactReplayMigration, type IdempotencyStore } from './server/i
 import { combineSharingPolicy, maskEmailHint, resolveSharingPolicy, UNKNOWN_USER_REF, type KvPort,
   type PrincipalDirectoryPort, type SharingPolicy, type SharingPolicyPort } from './server/ports.js';
 import { createGuardedPublicationService,
-  type GuardedPublicationDeps, type PublicationService } from './server/publication.js';
+  type GuardedPublicationDeps, type PublicationFileInput, type PublicationService,
+  type StagedPublicationRef } from './server/publication.js';
 import { SERVER_MAX_FILE_BYTES, SERVER_MAX_SOURCE_FILES, SERVER_MAX_SOURCE_INLINE_BYTES,
   SERVER_MAX_SOURCE_TOTAL_BYTES, SERVER_MAX_UPLOAD_SESSIONS_PER_PRINCIPAL } from './server/publication-limits.js';
 import { releaseBudget } from './profile/validation.js';
@@ -124,6 +125,40 @@ export interface ArtifactApp {
   readonly profileDigest: string;
   execute(request: HttpRequest, invocation: ArtifactInvocationContext): Promise<ArtifactOutcome<HttpResponse>>;
   handle(request: HttpRequest, invocation: ArtifactInvocationContext): Promise<HttpResponse>;
+  /**
+   * M4 wiring — resolve one publication's content, staged references included,
+   * without committing anything. A host whose transport streamed the inline
+   * content into its own staging store hands the verified references here and
+   * receives the complete file set (the carried, copied, uploaded and edited
+   * content is materialised from storage within the release budget) ready for
+   * the guarded publication service. This is the same resolution the parsed
+   * publish paths run; exposing it keeps one implementation of it.
+   */
+  preparePublicationContent(input: PublicationContentRequest,
+    invocation: ArtifactInvocationContext): Promise<PublicationContent>;
+}
+
+/** Files the host already staged, keyed by the path the request declared. */
+export type StagedContentEntry = { path: string; mimeType: string; staged: StagedPublicationRef };
+
+/** A publication whose content the transport did not carry inline. */
+export interface PublicationContentRequest {
+  artifactId: string;
+  operation: 'publish' | 'publish_bundle' | 'publish_bundle_v2';
+  /** Inline files, already staged and verified by the transport. */
+  staged: readonly StagedContentEntry[];
+  /** Assets resolved from storage (upload, CAS digest, copy, or carry). */
+  assets: readonly Record<string, JsonValue>[];
+  /** Small old/new text edits on the pinned release; exclusive with `files`. */
+  edits?: readonly EditOperation[];
+  keepUnmodifiedPaths: boolean;
+  expectedCurrentReleaseId: string | null | undefined;
+}
+
+export interface PublicationContent {
+  files: PublicationFileInput[];
+  origins: Record<string, string>;
+  uploadPins: { digest: string; uploadId: string }[];
 }
 
 /** Retained for consumers describing canonical textual publication inputs. */
@@ -252,11 +287,10 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
    * keep-unmodified carry of the expected current release.
    */
   async function resolveBundleAssets(invocation: ArtifactInvocationContext, artifactId: string,
-    entries: { files: Record<string, JsonValue>[]; assets: Record<string, JsonValue>[] },
+    entries: { files: Record<string, JsonValue>[]; assets: Record<string, JsonValue>[];
+      staged?: readonly StagedContentEntry[] },
     options: { allowExtendedForms: boolean; keepUnmodifiedPaths: boolean;
-      expectedCurrentReleaseId: string | null }): Promise<{ files: { path: string; mimeType: string;
-        bytes: Uint8Array }[]; origins: Record<string, string>; uploadPins: { digest: string;
-          uploadId: string }[] }> {
+      expectedCurrentReleaseId: string | null }): Promise<PublicationContent> {
     const fail = (path: string, reason: string): never => {
       throw new ArtifactOperationError('verification_failed',
         { publicDetails: { asset: { path, reason } } });
@@ -274,9 +308,20 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       }
       return bytes;
     };
-    const files: { path: string; mimeType: string; bytes: Uint8Array }[] = [];
+    const files: PublicationFileInput[] = [];
     const origins: Record<string, string> = {};
     const uploadPins: { digest: string; uploadId: string }[] = [];
+    // M4 wiring — a file the transport streamed and verified stays a staged
+    // reference: its bytes were never in this process, so they are pinned by
+    // their digest exactly as inline bytes are, and the retained path set
+    // below skips it because the request already supplied that path.
+    for (const entry of entries.staged ?? []) {
+      if (!profile.rules.mimeTypes.includes(entry.mimeType)) {
+        fail(entry.path, 'MIME type not allowed by profile');
+      }
+      files.push({ path: entry.path, mimeType: entry.mimeType, staged: entry.staged });
+      origins[entry.path] = 'inline';
+    }
     for (const file of entries.files) {
       const bytes = Uint8Array.from(file.bytes as number[]);
       checkBytes(file.path as string, file.mimeType as string, bytes);
@@ -386,6 +431,38 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const { mimeType, bytes } = await readManifestFile(artifactId, carryFromReleaseId,
       asset.sourcePath as string | undefined);
     return { mimeType, bytes, origin: `carry:${carryFromReleaseId}` };
+  }
+
+  /**
+   * M4 wiring — one publication's content, resolved for a transport that
+   * streamed its inline files into staging. Three forms converge here and none
+   * is re-inlined: the staged references stand for the bytes the request
+   * carried, an edit set is resolved from the pinned release it names, and the
+   * assets and the retained paths are materialised from storage — each file
+   * under its own budget, the union under the release budget enforced by the
+   * guarded publication service. A form that cannot be resolved fails the
+   * whole publication and commits nothing, as it does on the parsed paths.
+   */
+  async function preparePublicationContent(input: PublicationContentRequest,
+    invocation: ArtifactInvocationContext): Promise<PublicationContent> {
+    if (input.edits === undefined) {
+      return resolveBundleAssets(invocation, input.artifactId,
+        { files: [], assets: [...input.assets], staged: input.staged },
+        { allowExtendedForms: input.operation === 'publish_bundle_v2',
+          keepUnmodifiedPaths: input.keepUnmodifiedPaths,
+          expectedCurrentReleaseId: input.expectedCurrentReleaseId ?? null });
+    }
+    if (input.staged.length > 0 || input.assets.length > 0) {
+      // Edits carry their own content and apply to the pinned release: a
+      // request that also staged files would have to be resolved against two
+      // sources, which the profile already refuses on the parsed paths.
+      throw new ArtifactProfileInputError();
+    }
+    const files = await editedFiles(input.artifactId, invocation, input.edits,
+      input.expectedCurrentReleaseId);
+    return { files: files.map(({ path, mimeType, bytes }) => ({ path, mimeType, bytes })),
+      origins: Object.fromEntries(files.map(({ path }) => [path, `edit:${input.expectedCurrentReleaseId ?? 'current'}`])),
+      uploadPins: [] };
   }
 
   /**
@@ -596,6 +673,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
   const app: ArtifactApp = {
     selectedCapabilities: profile.selectedCapabilities,
     profileDigest: profile.profileDigest,
+    preparePublicationContent: (input, invocation) => preparePublicationContent(input, invocation),
     async execute(request, supplied) {
       let operation = 'unsupported';
       let phase = 'selection';
