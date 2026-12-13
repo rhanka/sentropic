@@ -77,6 +77,30 @@ export interface SessionTurnPilotRoutes {
   readonly sessions: Handler;
 }
 
+/**
+ * The attachment failures the route answers itself, and the status each one carries. Provisioning
+ * authority is a decision: an attachment that cannot establish the binding is refused in the same
+ * taxonomy as every other lease decision, never as a host fault the caller cannot act on.
+ */
+export type SessionTurnAttachRefusal =
+  | 'session_turn_authority_refused'
+  | 'session_turn_conflict'
+  | 'session_turn_unavailable';
+
+const ATTACH_STATUS: Readonly<Record<SessionTurnAttachRefusal, 403 | 409 | 503>> = {
+  session_turn_authority_refused: 403,
+  session_turn_conflict: 409,
+  session_turn_unavailable: 503,
+};
+
+/** A refusal the host already classified; its message is the wire error, never a payload. */
+export class SessionTurnAttachError extends Error {
+  constructor(readonly refusal: SessionTurnAttachRefusal) {
+    super(refusal);
+    this.name = 'SessionTurnAttachError';
+  }
+}
+
 const leaseRequest = z.strictObject({
   sessionId: z.string().trim().min(1).max(128),
   workspaceId: z.string().trim().min(1).max(128),
@@ -105,6 +129,20 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
   };
   const refusal = (reasonCode: SessionTurnRefusalCode, detail: Partial<SessionTurnAuthorizeRecord> = {}) =>
     ({ reasonCode, ...detail });
+
+  // Provisioning answers in the same taxonomy as every other lease decision: an attachment the host
+  // classified becomes a refusal, and an unclassified fault stays a host fault the route never
+  // disguises as authority.
+  const attachBound = async (
+    authority: Parameters<SessionTurnPilotDeps['attach']>[0],
+  ): Promise<{ binding: SessionWorkspaceBinding } | { refusal: SessionTurnAttachRefusal }> => {
+    try {
+      return { binding: await deps.attach(authority) };
+    } catch (error) {
+      if (!(error instanceof SessionTurnAttachError)) throw error;
+      return { refusal: error.refusal };
+    }
+  };
 
   const lease: Handler = async (c) => {
     const record = recorder('lease', c.req.header('x-request-id') ?? undefined);
@@ -145,7 +183,12 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     const existing = await deps.binding(sessionId);
     let bound: SessionWorkspaceBinding;
     if (!existing) {
-      bound = await deps.attach(authority);
+      const created = await attachBound(authority);
+      if ('refusal' in created) {
+        record('refused', refusal('binding_refused', authority));
+        return c.json({ error: created.refusal }, ATTACH_STATUS[created.refusal]);
+      }
+      bound = created.binding;
     } else {
       // One uniform refusal for a foreign tenant and a foreign principal: no existence oracle.
       if (existing.tenantId !== membership.tenantId || existing.principalId !== principal.principalId) {
@@ -155,7 +198,12 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       if (existing.status !== 'attached') {
         // `ended` keeps its workspace history and `detached` is re-attached, never re-leased here.
         if (existing.status === 'detached' && existing.workspaceId === workspaceId) {
-          bound = await deps.attach(authority);
+          const reattached = await attachBound(authority);
+          if ('refusal' in reattached) {
+            record('refused', refusal('binding_refused', authority));
+            return c.json({ error: reattached.refusal }, ATTACH_STATUS[reattached.refusal]);
+          }
+          bound = reattached.binding;
         } else {
           record('refused', refusal('binding_refused', { ...authority, tenantId: existing.tenantId }));
           return c.json({ error: 'session_turn_conflict' }, 409);
@@ -185,10 +233,19 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       return c.json({ error: 'session_turn_unavailable' }, 503);
     }
     const confirmed = await deps.binding(sessionId);
-    const renewedAt = confirmed ? Date.parse(confirmed.updatedAt) : Number.NaN;
-    if (!confirmed || confirmed.status !== 'attached' || confirmed.version !== bound.version
-      || confirmed.updatedAt !== bound.updatedAt || !Number.isFinite(renewedAt)
-      || renewedAt < Date.parse(served.createdAt)) {
+    // Ownership is re-proved on the binding that actually landed: a writer that rebound the session
+    // to another principal (or another workspace) must not hand this caller a lease on it.
+    const owned = confirmed !== null && confirmed.status === 'attached' && confirmed.sessionId === sessionId
+      && confirmed.workspaceId === workspaceId && confirmed.tenantId === membership.tenantId
+      && confirmed.principalId === principal.principalId;
+    if (!confirmed || !owned) {
+      record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
+      return c.json({ error: 'session_turn_authority_refused' }, 403);
+    }
+    // The state is then the one this request wrote: a lost write is a conflict, not authority.
+    const renewedAt = Date.parse(confirmed.updatedAt);
+    if (confirmed.version !== bound.version || confirmed.updatedAt !== bound.updatedAt
+      || !Number.isFinite(renewedAt) || renewedAt < Date.parse(served.createdAt)) {
       record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
       return c.json({ error: 'session_turn_conflict' }, 409);
     }

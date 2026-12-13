@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
-import { createSessionTurnPilotRoutes, SESSION_TURN_PILOT_PATHS } from '../../src/routes/namespaces/session-turn-lease';
+import { createSessionTurnPilotRoutes, SESSION_TURN_PILOT_PATHS, SessionTurnAttachError }
+  from '../../src/routes/namespaces/session-turn-lease';
 
 const NOW = Date.parse('2026-12-12T12:00:00.000Z');
 const GENERATION_ID = 'gen-active';
@@ -35,12 +36,18 @@ const harness = (options: {
   generation?: () => { generationId: string; status: string; createdAt: string };
   casWins?: boolean;
   attaches?: boolean;
+  /** An attachment the host classified, answered as a refusal instead of a host fault. */
+  attachRefusal?: 'session_turn_authority_refused' | 'session_turn_conflict' | 'session_turn_unavailable';
+  /** A concurrent writer rebinding the session to another principal while the attach runs. */
+  reboundPrincipalId?: string;
   /** `false` models an approved tenant member with no role on this workspace. */
   workspaceAccess?: boolean;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
   const attach = vi.fn(async (input: { sessionId: string; workspaceId: string; tenantId: string; principalId: string }) => {
-    current = binding({ ...input, updatedAt: new Date(NOW).toISOString(), version: 1 });
+    if (options.attachRefusal) throw new SessionTurnAttachError(options.attachRefusal);
+    current = binding({ ...input, ...(options.reboundPrincipalId && { principalId: options.reboundPrincipalId }),
+      updatedAt: new Date(NOW).toISOString(), version: 1 });
     return current;
   });
   const renew = vi.fn(async (_from: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
@@ -248,5 +255,36 @@ describe('session turn lease endpoint', () => {
     await expect(response.json()).resolves.toEqual({ error: 'invalid_session_turn' });
     expect(attach).not.toHaveBeenCalled();
     expect(renew).not.toHaveBeenCalled();
+  });
+
+  it('answers a classified attachment failure instead of a host fault', async () => {
+    const cases = [
+      ['session_turn_authority_refused', 403],
+      ['session_turn_conflict', 409],
+      ['session_turn_unavailable', 503],
+    ] as const;
+    for (const [refusal, status] of cases) {
+      const { attach, lease, records } = harness({ attachRefusal: refusal, scopes: ['session:turn:submit'] });
+      const response = await lease();
+
+      expect(response.status).toBe(status);
+      await expect(response.json()).resolves.toEqual({ error: refusal });
+      // The failure is a decision like any other: recorded once, refused, without a payload.
+      expect(records).toEqual([expect.objectContaining({
+        event: 'session.turn.authorize', outcome: 'refused', reasonCode: 'binding_refused',
+        operation: 'lease', sessionId: 'session-1', workspaceId: 'workspace-1',
+      })]);
+      expect(attach).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('re-proves ownership on the binding that landed, not on the one it asked for', async () => {
+    // A concurrent writer rebound the session to another principal while the attach ran.
+    const { lease } = harness({ existing: null, reboundPrincipalId: 'principal-2', scopes: ['session:turn:submit'] });
+
+    const response = await lease();
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
   });
 });
