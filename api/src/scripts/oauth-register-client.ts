@@ -41,6 +41,11 @@
 //                                three MCP scopes + offline_access). Requires OAUTH_CLIENT_RESOURCE_INDICATORS
 //                                (the MCP_RESOURCE_URI of the target environment); any other OAUTH_CLIENT_*
 //                                variable overrides the preset.
+//                                'pages-mcp': the same connector shape for the Pages MCP resource server
+//                                (public, PKCE, refresh, claude.ai + claude.com callbacks, three MCP scopes +
+//                                the Pages artifact scopes + offline_access). Requires
+//                                OAUTH_CLIENT_RESOURCE_INDICATORS (the Pages MCP resource URI of the target
+//                                environment, e.g. https://pages.sent-tech.ca/api/v1/mcp/apps/pages).
 //                                'h2a-cli': the owner-delegated h2a CLI (public, PKCE, refresh, RFC 8252
 //                                port-less loopback redirect http://127.0.0.1/callback, MCP + artifact scopes +
 //                                offline_access). Requires OAUTH_CLIENT_RESOURCE_INDICATORS and
@@ -100,6 +105,9 @@ export const BEARER_ACR = 'urn:sentropic:loa:bearer';
 /** The Remote Control browser site (SPEC_EVOL_REMOTE_FASTLANE §5.5: client id = ID-token audience). */
 export const REMOTE_CLIENT_ID = 'remote' as const;
 
+/** The Pages claude.ai-connector client id (the Pages MCP resource server's registered client). */
+export const PAGES_CLIENT_ID = 'pages-mcp' as const;
+
 /**
  * Site (mesh/environment) names that are NEVER a tenant id (WET-2.2 clause 1: the shared tenant of the
  * Remote and Pages sites is `sentropic`). Mirrors `RESERVED_NON_TENANT_NAMES` of
@@ -158,6 +166,21 @@ export const SENTROPIC_MCP_PRESET: Readonly<Record<string, string>> = Object.fre
   OAUTH_CLIENT_SCOPES: 'mcp:discover,mcp:resources:read,mcp:tools:invoke,offline_access',
 });
 
+/**
+ * The Pages connector of the claude.ai MCP client (public, PKCE, refresh, claude.ai + claude.com
+ * callbacks, the three MCP scopes + the Pages artifact scopes + offline_access). Same shape as
+ * `sentropic-mcp`: the resource indicator carries the audience, so the preset binds no tenant.
+ */
+export const PAGES_MCP_PRESET: Readonly<Record<string, string>> = Object.freeze({
+  OAUTH_CLIENT_ID: PAGES_CLIENT_ID,
+  OAUTH_CLIENT_NAME: 'Sentropic Pages (claude.ai)',
+  OAUTH_CLIENT_REDIRECT_URIS: 'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback',
+  OAUTH_CLIENT_TOKEN_AUTH: 'none',
+  OAUTH_CLIENT_GRANT_TYPES: 'authorization_code,refresh_token',
+  OAUTH_CLIENT_SCOPES: 'mcp:discover,mcp:resources:read,mcp:tools:invoke,' +
+    'pages:artifacts:read,pages:artifacts:write,offline_access',
+});
+
 export const H2A_CLI_PRESET: Readonly<Record<string, string>> = Object.freeze({
   OAUTH_CLIENT_ID: H2A_CLI_CLIENT_ID,
   OAUTH_CLIENT_NAME: 'h2a CLI (owner-delegated)',
@@ -188,6 +211,7 @@ export const REMOTE_CLIENT_PRESET: Readonly<Record<string, string>> = Object.fre
 
 const PRESETS: Readonly<Record<string, { values: Readonly<Record<string, string>>; required: readonly string[] }>> = {
   [SENTROPIC_MCP_CLIENT_ID]: { values: SENTROPIC_MCP_PRESET, required: ['OAUTH_CLIENT_RESOURCE_INDICATORS'] },
+  [PAGES_CLIENT_ID]: { values: PAGES_MCP_PRESET, required: ['OAUTH_CLIENT_RESOURCE_INDICATORS'] },
   [H2A_CLI_CLIENT_ID]: {
     values: H2A_CLI_PRESET, required: ['OAUTH_CLIENT_RESOURCE_INDICATORS', 'OAUTH_CLIENT_ALLOWED_USER_IDS'],
   },
