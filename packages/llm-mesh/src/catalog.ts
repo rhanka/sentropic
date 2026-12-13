@@ -326,6 +326,7 @@ export const MUSE_REASONING_EFFORTS: Readonly<Record<string, readonly ReasoningE
   'muse-wonder-1.0': MUSE_LOW_TO_MAX,
   'muse-wonder-full-1.0': MUSE_LOW_TO_MAX,
   'muse-ember-1.0': MUSE_LOW_TO_MAX,
+  'muse-ember-1.1': MUSE_LOW_TO_MAX,
   'muse-spark-1.2': MUSE_LOW_TO_XHIGH,
   'muse-spark-1.2-contributor': MUSE_LOW_TO_XHIGH,
 };
@@ -410,6 +411,19 @@ export const modelProfiles = [
     providerId: 'openai',
     modelId: 'gpt-6.2-astra',
     label: 'GPT-6.2-Astra',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured', 'summary'],
+    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+  },
+  // Owner request (2026-12-13): GPT-6.3-Astra is a directly requestable id on
+  // the same OpenAI Codex account transport as gpt-6.2-astra. The repository
+  // holds no primary vendor evidence for 6.3, so the profile inherits the
+  // gpt-6.2-astra capabilities (unverified) and declares no context window /
+  // max output / effort ladder (unknown) rather than inventing numbers.
+  {
+    providerId: 'openai',
+    modelId: 'gpt-6.3-astra',
+    label: 'GPT-6.3-Astra',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
     capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
@@ -887,6 +901,21 @@ export const modelProfiles = [
       ...museModelCapabilities('muse-ember-1.0'),
       contextWindowTokens: 1_000_000,
 
+    },
+  },
+  {
+    // Owner request 2026-12-10: `muse-ember-1.1` is listed (visible) next to
+    // muse-ember-1.0 in the local Muse provider catalog cache (schema 3,
+    // `provider_catalog`, profile `tbh`) with the same context limit and the
+    // same effort variants; muse-ember-1.0 stays a valid id.
+    providerId: 'muse',
+    modelId: 'muse-ember-1.1',
+    label: 'Muse Ember 1.1',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured', 'summary'],
+    capabilities: {
+      ...museModelCapabilities('muse-ember-1.1'),
+      contextWindowTokens: 1_000_000,
     },
   },
   {

@@ -2,7 +2,9 @@ import { modelProfiles, type ModelProfile } from './catalog.js';
 import { modelSupportsCapability, type ModelEquivalenceCouncil } from './equivalence-council.js';
 import { transportSupportsExecutionFeatures, type ExecutionFeature } from './execution-features.js';
 import type { EligibleAccountDescriptor, PlannedRouteTarget, RoutePlanInput } from './routing-contracts.js';
-import { resolveRouteStrategy, type RoutePolicy, type RouteSelector } from './routing-policy.js';
+import {
+  resolveRouteStrategy, RoutePolicyError, type RoutePolicy, type RouteSelector,
+} from './routing-policy.js';
 import {
   createCanonicalTargetCandidatesResolver,
   GATEWAY_ALIAS_ONLY_CLAUDE_MODEL_IDS,
@@ -291,6 +293,18 @@ export const selectRouteCandidates = (input: {
     candidates = candidates.filter((candidate) =>
       selectorMatches(input.request.explicit!, candidate, input.request.requestedModel));
   }
+  const priorityMode = input.policy.accountFailover === 'priority';
+  if (priorityMode) {
+    for (const candidate of candidates) {
+      const { priority } = candidate.account;
+      if (priority !== undefined && !Number.isSafeInteger(priority)) {
+        throw new RoutePolicyError([
+          `invalid account priority for ${candidate.account.diagnosticAccountRef}: `
+          + 'priority must be a finite safe integer',
+        ]);
+      }
+    }
+  }
   const strategy = resolveRouteStrategy(input.policy, input.request);
   const preferredExactTransport = candidates
     .filter((candidate) => candidate.target.reason !== 'equivalent')
@@ -322,6 +336,10 @@ export const selectRouteCandidates = (input: {
       return rank < 0 ? Number.MAX_SAFE_INTEGER : rank;
     };
     if (transportRank(left) !== transportRank(right)) return transportRank(left) - transportRank(right);
+    if (priorityMode) {
+      const priorityOrder = (right.account.priority ?? 0) - (left.account.priority ?? 0);
+      if (priorityOrder !== 0) return priorityOrder;
+    }
     return Date.parse(right.account.enrollmentCompletedAt)
       - Date.parse(left.account.enrollmentCompletedAt)
       || left.account.diagnosticAccountRef.localeCompare(right.account.diagnosticAccountRef);

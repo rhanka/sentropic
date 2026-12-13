@@ -23,14 +23,14 @@ const kernelModules = (): ClusterMeshModules =>
 
 const MANIFEST = {
   appId: 'probe-app',
-  providerId: 'immo',
+  providerId: 'acme',
   version: '0.0.0',
-  displayName: 'Probe immo',
+  displayName: 'Probe Acme',
   resources: [],
   tools: [
     {
       kind: 'tool',
-      name: 'immo_search',
+      name: 'acme_search',
       description: 'Synthetic.',
       requiredScopes: ['probe:use'],
       requiredClaims: [],
@@ -74,20 +74,20 @@ async function compiledRegistry() {
     adapter: { appId: 'probe-app', connectorId: 'probe' },
     parameterSchema: { properties: {}, required: [] },
     handlers: {
-      'immo_search-handler': {
-        handlerId: 'immo_search-handler',
-        capabilityRef: 'immo_search',
+      'acme_search-handler': {
+        handlerId: 'acme_search-handler',
+        capabilityRef: 'acme_search',
         configSchema: LIMIT_SCHEMA,
       },
     },
     requiredPorts: [],
     provenance: { approvalRef: 'a', revision: 'r', manifestDigest: 'm', reviewedBy: ['probe-owner'] },
-    toolValues: { immo_search: { handlerId: 'immo_search-handler', values: { limit: 20 } } },
+    toolValues: { acme_search: { handlerId: 'acme_search-handler', values: { limit: 20 } } },
   } as never);
-  facade.select(['immo']);
+  facade.select(['acme']);
   const compiled = await facade.compile({
     bindings: {},
-    compatibility: { immo: { manifestDigest: computeManifestDigest(MANIFEST) } },
+    compatibility: { acme: { manifestDigest: computeManifestDigest(MANIFEST) } },
   });
   if (!compiled.ok) throw new Error('fixture must compile');
   return compiled.registry;
@@ -134,7 +134,7 @@ describe('stdio leaf surface', () => {
     const stdout = new PassThrough();
     const session = await openSession({
       registry: await compiledRegistry(),
-      tools: [{ name: 'immo_search', description: 'Synthetic', schema: SCHEMA }],
+      tools: [{ name: 'acme_search', description: 'Synthetic', schema: SCHEMA }],
       runner: {
         run: async (_tool, args, identity) => {
           seen.push(identity);
@@ -166,12 +166,12 @@ describe('stdio leaf surface', () => {
       method: 'tools/list',
       params: {},
     })) as { result: { tools: Array<{ name: string }> } };
-    expect(listed.result.tools.map((tool) => tool.name)).toEqual(['immo_search']);
+    expect(listed.result.tools.map((tool) => tool.name)).toEqual(['acme_search']);
     const called = (await send(session, {
       jsonrpc: '2.0',
       id: 'call-1',
       method: 'tools/call',
-      params: { name: 'immo_search', arguments: { surface: 80 } },
+      params: { name: 'acme_search', arguments: { surface: 80 } },
     })) as { result: { isError: boolean; content: Array<{ text: string }> } };
     expect(called.result.isError).toBe(false);
     expect(called.result.content[0]?.text).toBe('{"echo":{"surface":80}}');
