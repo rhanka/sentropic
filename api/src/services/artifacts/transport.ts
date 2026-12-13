@@ -2,7 +2,9 @@ import { authorizeDispatch } from '@sentropic/mcp-platform/transport/dispatch';
 import type { HttpRequest, HttpResponse } from '@sentropic/artifacts/http';
 import { ArtifactProfileInputError } from '@sentropic/artifacts/mcp-core';
 import { ArtifactOperationError } from '@sentropic/artifacts/server/outcome-contract';
-import { APP_P1_MANIFEST_DIGEST, compileAppMcpRegistry } from '../mcp/cluster-registry';
+import type { CompiledMcpRegistry, RegistryDefinition } from '@sentropic/cluster-mesh/mcp/registry';
+import { APP_P1_MANIFEST_DIGEST, MEMORY_CATALOG_SOURCE_ID, MEMORY_CONNECTOR_ID, MEMORY_PROVIDER_ID,
+  compileAppMcpRegistry, memoryOptedIn, type AppMcpRegistryOptions, type MemoryOptIn } from '../mcp/cluster-registry';
 import type { createArtifactHost } from './composition';
 import type { ArtifactHostIdentity } from './authorization';
 import { isToolPermitted } from '../mcp/client-policy';
@@ -10,15 +12,30 @@ import { isToolPermitted } from '../mcp/client-policy';
 type Host = Pick<ReturnType<typeof createArtifactHost>, 'profile' | 'bind'>;
 const refused = (status: number): HttpResponse => ({ status, body: { error: status === 400 ? 'invalid_request' : 'access_denied' } });
 
+/** Host extensions of the one compiled plan; omitted fields keep today's artifacts-only plan. */
+export interface ArtifactTransportCompileOptions {
+  /** The Engram memory builtin; materialized only when `selection` names its provider. */
+  readonly memory?: AppMcpRegistryOptions['memory'];
+  readonly registrations?: readonly RegistryDefinition[];
+  readonly selection?: readonly string[];
+  readonly configurations?: Record<string, Record<string, unknown>>;
+  readonly compatibility?: AppMcpRegistryOptions['compatibility'];
+  readonly bindings?: AppMcpRegistryOptions['bindings'];
+}
+
 /** One startup plan; both transports delegate effects to the same W1 service. */
-export function createArtifactTransport(host: Host) {
+export function createArtifactTransport(host: Host, options: ArtifactTransportCompileOptions = {}) {
   const { profile } = host;
   const ready = compileAppMcpRegistry({
     artifacts: { profile, app: { profileDigest: profile.profileDigest, selectedCapabilities: profile.selectedCapabilities,
       execute: async () => { throw new Error('Registry compilation cannot execute an artifact'); } },
     createInvocation: () => { throw new Error('Registry compilation cannot bind a credential'); } },
-    selection: ['sentropic.artifacts'], configurations: { 'sentropic.artifacts': {} }, bindings: {},
-    compatibility: { 'sentropic.artifacts': {
+    memory: options.memory,
+    registrations: options.registrations,
+    selection: [...(options.selection ?? ['sentropic.artifacts'])],
+    configurations: options.configurations ?? { 'sentropic.artifacts': {} },
+    bindings: options.bindings ?? {},
+    compatibility: options.compatibility ?? { 'sentropic.artifacts': {
       manifestDigest: APP_P1_MANIFEST_DIGEST } },
   }).then(result => {
     if (!result.ok) throw new Error(`App registry compilation refused: ${JSON.stringify(result.diagnostics)}`);
@@ -47,7 +64,8 @@ export function createArtifactTransport(host: Host) {
       if (!isToolPermitted(identity.clientId, tool)) return refused(403);
       const registry = await ready;
       const decision = authorizeDispatch({ registry, toolName: tool,
-        principal: { sub: identity.subject, clientId: identity.clientId, scopes: [...scopes], claims: [] } });
+        principal: { sub: identity.subject, clientId: identity.clientId, scopes: [...scopes],
+          claims: ['sub', 'tid'] } });
       if (!decision.allowed) return refused(decision.code === 'unknown_tool' ? 404 : 403);
       try {
         profile.validate(tool, args);
@@ -66,3 +84,104 @@ export function createArtifactTransport(host: Host) {
   };
 }
 export type ArtifactTransport = ReturnType<typeof createArtifactTransport>;
+
+/**
+ * The one host transport seam: artifacts discovery/invocation plus the optional memory
+ * connector. `ArtifactTransport` satisfies it unchanged, so every existing caller keeps working
+ * and an unconfigured host simply answers no memory tool.
+ */
+export interface HostToolDispatchPort {
+  readonly ready: Promise<CompiledMcpRegistry>;
+  discover(identity: ArtifactHostIdentity, workspaceId: string, scopes: readonly string[],
+    optIn?: MemoryOptIn): Promise<Array<{ name: string; inputSchema: unknown }>>;
+  invoke(identity: ArtifactHostIdentity, workspaceId: string, scopes: readonly string[], tool: string,
+    args: unknown, optIn?: MemoryOptIn): Promise<HttpResponse>;
+}
+
+/** Verified, server-owned facts of one memory invocation; no request or model JSON may fill them. */
+export interface HostMemoryInvocation {
+  readonly identity: ArtifactHostIdentity;
+  readonly workspaceId: string;
+  readonly scopes: readonly string[];
+  /** The authoritative tenant, never a workspace id (spec 6A §3.3.2). */
+  readonly tenantId: string;
+  readonly providerId: string;
+  readonly connectorId: string;
+  readonly sourceId: string;
+  readonly claims: readonly string[];
+}
+
+/** The compiled memory dispatch (`CompiledMemoryDispatch` with a `StpConnectorContext`). */
+export interface HostMemoryConnector {
+  invoke(tool: string, args: unknown, invocation: HostMemoryInvocation & { readonly optIn: Required<MemoryOptIn> })
+    : Promise<HttpResponse>;
+}
+
+/** A hosted provider runner (`sentropic.h2a`, `sentropic.track`) keyed by its compiled providerId. */
+export interface HostProviderRunner {
+  invoke(tool: string, args: unknown, invocation: HostMemoryInvocation): Promise<HttpResponse>;
+}
+
+export interface McpHostTransportDispatcher extends HostToolDispatchPort {}
+
+const claimsFor = (): readonly string[] => ['sub', 'tid'];
+const verifiedOptIn: Required<MemoryOptIn> = { tenantEnabled: true, agentEnabled: true };
+
+/** The closed projection the memory and hosted runners receive; never assembled from request JSON. */
+const hostInvocation = (identity: ArtifactHostIdentity, workspaceId: string, scopes: readonly string[],
+  providerId: string, connectorId: string, sourceId: string): HostMemoryInvocation => ({
+  identity, workspaceId, scopes, tenantId: identity.tenantId, providerId, connectorId, sourceId,
+  claims: claimsFor(),
+});
+
+/**
+ * One dispatcher above `ArtifactTransport` (spec 6A §3.3.3). Every permitted call is routed by the
+ * `decision.providerId` of the single compiled plan — never by the tool name or the connector the
+ * caller claims — and a memory call needs the persisted tenant **and** agent opt-in first.
+ */
+export function createMcpHostTransportDispatcher(ports: {
+  /** The one compiled plan, shared with discovery, dispatch and the catalogue projection. */
+  registry: Promise<CompiledMcpRegistry>;
+  artifacts: Pick<HostToolDispatchPort, 'discover' | 'invoke'>;
+  memory?: HostMemoryConnector;
+  providers?: Readonly<Record<string, HostProviderRunner>>;
+}): McpHostTransportDispatcher {
+  const memoryAvailable = async (): Promise<boolean> => (await ports.registry).providers.has(MEMORY_PROVIDER_ID);
+  return {
+    ready: ports.registry,
+    async discover(identity, workspaceId, scopes, optIn) {
+      const published = await ports.artifacts.discover(identity, workspaceId, scopes, optIn);
+      if (!scopes.includes('mcp:discover') || !memoryOptedIn(optIn) || !await memoryAvailable()) return published;
+      const registry = await ports.registry;
+      const memory = [...registry.tools].flatMap(([name, resolution]) => {
+        if (resolution.providerId !== MEMORY_PROVIDER_ID) return [];
+        if (!isToolPermitted(identity.clientId, name)) return [];
+        const decision = authorizeDispatch({ registry, toolName: name, principal: {
+          sub: identity.subject, clientId: identity.clientId, scopes: [...scopes], claims: [...claimsFor()] } });
+        return decision.allowed ? [{ name, inputSchema: resolution.inputSchema }] : [];
+      });
+      return [...published, ...memory];
+    },
+    async invoke(identity, workspaceId, scopes, tool, args, optIn) {
+      if (!isToolPermitted(identity.clientId, tool)) return refused(403);
+      const registry = await ports.registry;
+      const decision = authorizeDispatch({ registry, toolName: tool, principal: {
+        sub: identity.subject, clientId: identity.clientId, scopes: [...scopes], claims: [...claimsFor()] } });
+      // An unknown name, a missing scope or a missing verified claim never reaches a provider.
+      if (!decision.allowed) return refused(decision.code === 'unknown_tool' ? 404 : 403);
+      if (decision.providerId === MEMORY_PROVIDER_ID) {
+        if (!memoryOptedIn(optIn)) return refused(403);
+        if (!ports.memory) return { status: 503, body: { error: 'memory_unavailable' } };
+        return ports.memory.invoke(tool, args, { ...hostInvocation(identity, workspaceId, scopes,
+          MEMORY_PROVIDER_ID, MEMORY_CONNECTOR_ID, MEMORY_CATALOG_SOURCE_ID), optIn: verifiedOptIn });
+      }
+      if (decision.providerId === 'sentropic.artifacts') {
+        return ports.artifacts.invoke(identity, workspaceId, scopes, tool, args, optIn);
+      }
+      const runner = ports.providers?.[decision.providerId];
+      if (!runner) return refused(404);
+      return runner.invoke(tool, args, hostInvocation(identity, workspaceId, scopes, decision.providerId,
+        decision.providerId, decision.providerId));
+    },
+  };
+}
