@@ -192,7 +192,7 @@ export function createProductionComposition() {
     reads.length = 0;
     return 'release-1';
   }
-  return { ports, ctx, seedBase, reads, unpinned, receipts, releases,
+  return { ports, ctx, seedBase, reads, unpinned, receipts, releases, blobs, versions,
     retire: () => { sourceRetired = true; } };
 }
 

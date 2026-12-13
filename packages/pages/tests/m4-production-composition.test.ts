@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseManifest } from '@sentropic/artifacts/codecs';
 import { publishStagedPublication } from '../server/v1/artifacts.ts';
-import { blobKeyOf, createProductionComposition, editSubmission, shaOf } from './fixtures/m4-production.ts';
+import { blobKeyOf, createProductionComposition, editSubmission, productionArtifactId, shaOf } from './fixtures/m4-production.ts';
 
 // M7 (round-3 review) — one publication run end to end over the composition
 // that actually ships: the production content resolver, the production commit
@@ -65,6 +65,39 @@ test('replays after its source retired, and refuses a changed submission (R3, M7
   assert.equal(changed.ok, false, 'a changed command under the same key must be refused');
   assert.equal((changed as { failure: { publicCode: string } }).failure.publicCode, 'conflict');
   assert.equal(f.receipts.size, 1, 'a refused command never records a receipt');
+});
+
+test('the staged-copy double copies and verifies the source bytes (N8)', async () => {
+  const f = createProductionComposition();
+  const declared = encoder.encode('declared-content');
+  const key = blobKeyOf(shaOf(declared));
+  const source = { key, versionId: 'v-1', sha256: shaOf(declared), byteLength: declared.byteLength };
+  // Same length, wrong content under the digest's key: the copy must refuse,
+  // not echo the submitted digest back as if it had verified anything.
+  await f.blobs.putBlob(key, encoder.encode('x'.repeat(declared.byteLength)));
+  await assert.rejects(() => f.versions.putVerifiedStagedBlob(key, source),
+    'a staged copy whose source bytes do not verify must be refused');
+  await f.blobs.putBlob(key, declared);
+  const ref = await f.versions.putVerifiedStagedBlob(key, source);
+  assert.equal(ref.sha256, shaOf(declared));
+  assert.deepEqual(await f.blobs.getBlob(key), declared,
+    'the published destination carries the copied bytes');
+});
+
+test('refuses a CAS asset whose stored bytes do not verify, and commits nothing (N8)', async () => {
+  const f = createProductionComposition();
+  const base = await f.seedBase();
+  const declared = encoder.encode('declared-content');
+  await f.blobs.putBlob(blobKeyOf(shaOf(declared)),
+    encoder.encode('x'.repeat(declared.byteLength)));
+  const outcome = await publishStagedPublication(f.ports, {
+    tool: 'artifacts_publish_bundle_v2', artifactId: productionArtifactId,
+    idempotencyKey: 'key-cas', expectedCurrentReleaseId: base, files: [],
+    assets: [{ path: 'pixel.png', digest: shaOf(declared), size: declared.byteLength,
+      mimeType: 'image/png' }],
+  }, f.ctx).then((value) => value, (error: unknown) => ({ ok: false as const, failure: error }));
+  assert.equal(outcome.ok, false, 'an unverifiable CAS asset must refuse the publication');
+  assert.equal(f.receipts.size, 0, 'a refused publication commits nothing');
 });
 
 test('refuses a publication the caller does not own before resolving content (M3)', async () => {
