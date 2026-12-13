@@ -197,6 +197,46 @@ test('the canonical identity binds the submission, not the resolved bytes', () =
     'an edit set is a different canonical submission than the staged file');
 });
 
+test('the canonical identity does not depend on JSON property order anywhere (N7)', () => {
+  const digest = sha(Uint8Array.from([1, 2, 3]));
+  const base = { storageScopeId: scope, actorId: owner, operation: 'publish_bundle_v2',
+    artifactId, idempotencyKey: 'key-1', expectedCurrentReleaseId: 'release-0',
+    profile: { b: { d: 4, c: 3 }, a: 1 },
+    metadata: { title: 'Page', extra: { y: 2, x: 1 } } };
+  const first = canonicalSubmissionIdentity({ ...base,
+    assets: [{ path: 'pixel.png', digest, size: 3, mimeType: 'image/png', attrs: { w: 1, h: 2 } }] });
+  // Every component written with genuinely reordered properties, including
+  // nested objects — not a spread, which would preserve the original order.
+  const reordered = canonicalSubmissionIdentity({ storageScopeId: scope, actorId: owner,
+    operation: 'publish_bundle_v2', artifactId, idempotencyKey: 'key-1',
+    expectedCurrentReleaseId: 'release-0',
+    profile: { a: 1, b: { c: 3, d: 4 } },
+    metadata: { extra: { x: 1, y: 2 }, title: 'Page' },
+    assets: [{ attrs: { h: 2, w: 1 }, mimeType: 'image/png', size: 3, digest, path: 'pixel.png' }] });
+  assert.equal(reordered.commandHash, first.commandHash,
+    'profile, metadata and asset property order must not change the command');
+  assert.equal(reordered.internalKey, first.internalKey);
+});
+
+test('a recorded pre-M4 receipt shape is not matched by the canonical identity (N7)', () => {
+  const input = { storageScopeId: scope, actorId: owner, operation: 'publish',
+    artifactId, idempotencyKey: 'key-legacy', expectedCurrentReleaseId: 'release-0',
+    profile: { b: 1, a: 2 }, metadata: { title: 'Page' },
+    files: [{ path: 'index.html', mimeType: 'text/html',
+      digest: sha(new TextEncoder().encode('<p>a</p>')), byteLength: 8 }] };
+  // The pre-M4 encoding, replicated: the command hash over the raw,
+  // order-preserving JSON of the expected release, profile, metadata and
+  // file tuples. A receipt recorded under that shape must never replay as
+  // the canonical submission (M2 ruling).
+  const legacyEntries = input.files.map(({ path, mimeType, digest, byteLength }) =>
+    ['file', path, mimeType, digest, byteLength]);
+  const legacyHash = createHash('sha256')
+    .update(JSON.stringify([input.expectedCurrentReleaseId, input.profile, input.metadata, legacyEntries]))
+    .digest('hex');
+  assert.notEqual(canonicalSubmissionIdentity(input).commandHash, legacyHash,
+    'a pre-M4 receipt must not be matched as the same command');
+});
+
 test('refuses a publication the caller does not own, before resolving content', async () => {
   const f = world();
   await assert.rejects(() => publishStagedPublication(f.ports, submission(), { ...ctx, actorId: 'other' }),
