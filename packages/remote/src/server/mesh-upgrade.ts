@@ -136,6 +136,9 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
   const trunkServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: options.maxPayload ?? maxPayloadBytes });
   const peers = new Set<WebSocket>();
   const browserPeers = new Set<WebSocket>();
+  // Browser admissions still in flight: close() drains this set before it
+  // resolves, so a late admission is disconnected first (M1, round 2).
+  const admissions = new Set<Promise<void>>();
   let browserUpgrade: BrowserUpgrade | undefined;
   let accepting = true;
   let preAuth = 0;
@@ -230,7 +233,13 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
     peer.on('close', () => { terminate(1000); });
 
     const previousId = new URL(request.url).searchParams.get('previousConnectionId') ?? undefined;
-    void upgrade(request, channel, previousId).then((admitted) => {
+    let admission: Promise<BrowserConnection | undefined>;
+    try {
+      admission = Promise.resolve(upgrade(request, channel, previousId));
+    } catch (error) {
+      admission = Promise.reject(error);
+    }
+    const tracked = admission.then((admitted) => {
       if (!admitted) {
         terminate(1008);
         return;
@@ -246,6 +255,8 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
         connection.receive(record);
       }
     }, () => { terminate(1011); });
+    admissions.add(tracked);
+    void tracked.finally(() => { admissions.delete(tracked); });
   }
 
   return {
@@ -325,6 +336,11 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
           peer.once('close', () => resolve());
           closeSocket(peer, code);
         })));
+        // Outstanding admissions settle against the now-closed peers: a late
+        // admission disconnects its connection before closure resolves.
+        while (admissions.size > 0) {
+          await Promise.allSettled([...admissions]);
+        }
         await Promise.all([closeServer(browserServer), closeServer(trunkServer)]);
         peers.clear();
         browserPeers.clear();
