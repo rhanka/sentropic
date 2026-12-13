@@ -98,3 +98,37 @@ test('close reports closure only once the transport and the broker connection ar
   await upgrade.close(1001);
   assert.equal(seen.disconnects, 1, 'a second close is idempotent');
 });
+
+// M1 (round 2): closure must also wait for browser admissions that are still
+// in flight. A late admission is disconnected before close() resolves, never
+// after it.
+test('close awaits an outstanding browser admission and disconnects the late connection', async (t) => {
+  const seen = { started: false, disconnects: 0 };
+  let releaseAdmission: (connection: { connectionId: string; receive: () => void; disconnect: () => void }) => void = () => undefined;
+  const upgrade = createRemoteMeshUpgrade({ origin, cookieName, audit: audit(), trunk: { dial: () => undefined } });
+  upgrade.browserPort.install('/ws/v1', async () => {
+    seen.started = true;
+    return new Promise((resolve) => { releaseAdmission = resolve; });
+  });
+  const { server, port } = await listen(t, featurePlugin());
+  attach(server, upgrade);
+  const peer = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, { headers: { origin, cookie: `${cookieName}=valid-token` } });
+  t.after(() => peer.terminate());
+  await opened(peer);
+  await until(() => seen.started, 'browser admission to start');
+
+  let closed = false;
+  const closing = upgrade.close(1001).then(() => { closed = true; });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(closed, false, 'close must not resolve while an admission is outstanding');
+  assert.equal(seen.disconnects, 0, 'nothing was admitted yet, so nothing is disconnected yet');
+
+  releaseAdmission({
+    connectionId: 'connection-late',
+    receive: () => undefined,
+    disconnect: () => { seen.disconnects += 1; },
+  });
+  await closing;
+  assert.equal(seen.disconnects, 1, 'the late admission is disconnected before close resolves');
+  assert.equal(upgrade.bufferedBytes(), 0, 'no buffer accounting survives closure');
+});
