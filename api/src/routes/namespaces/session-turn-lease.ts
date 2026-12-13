@@ -5,6 +5,8 @@ import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
 import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached, type SessionTurnRelease }
   from '../../services/chat/session-turn-adoption';
+import type { SessionTurnAdoptionState, SessionTurnSettleInput, SessionTurnSettleOutcome }
+  from '../../services/chat/session-turn-adoption-store';
 import { SESSION_TURN_SCOPES, type SessionTurnAuthorizeRecord, type SessionTurnRefusalCode }
   from '../../services/chat/session-turn-authorizer';
 import type { SessionWorkspaceAdoption } from '../../services/cluster-mesh/session-workspace';
@@ -48,8 +50,18 @@ export interface SessionTurnPilotDeps {
   }): Promise<SessionWorkspaceAdoption>;
   /** Version-bumping renewal of `updatedAt`, the anchor of the derived lease. */
   renew(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
-  /** Settle the marker after a successful confirmation, or verify a retained binding is settled. */
-  complete(binding: SessionWorkspaceBinding, transitioned: boolean): Promise<boolean>;
+  /**
+   * Settle the adoption after a successful confirmation. The final generation fence is evaluated
+   * INSIDE the settlement transaction, so a cutover that lands during settlement refuses the lease
+   * while the marker stays and the attachment remains recoverable by the sweep.
+   */
+  settle(input: SessionTurnSettleInput): Promise<SessionTurnSettleOutcome>;
+  /**
+   * The settlement state of one adoption, from one consistent database snapshot. It resolves an
+   * ambiguous settlement against persisted state: a marker that is merely absent never proves the
+   * adoption was settled, and a settled adoption is never compensated.
+   */
+  adoptionState(binding: SessionWorkspaceBinding): Promise<SessionTurnAdoptionState>;
   release: SessionTurnRelease;
   /** The generation this host serves, with the instant it started serving it. */
   generation(): { generationId: string; status: string; createdAt: string } | undefined;
@@ -239,8 +251,12 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       }
     }
 
+    // Compensation only undoes a PENDING adoption: a marker that is merely absent never proves the
+    // adoption was cleaned up, and a settled adoption is authority this request must not detach.
     const detachAdoption = async (): Promise<void> => {
       if (adoption?.transitioned !== true || !isOwnAttached(bound, authority)) return;
+      const state = await deps.adoptionState(bound).catch(() => null);
+      if (state !== 'pending') return;
       await compensateSessionTurnAdoption(bound, deps.release, now);
     };
 
@@ -290,13 +306,42 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     }
 
     if (adoption) {
-      const completed = await deps.complete(bound, adoption.transitioned).catch(() => null);
-      if (!completed) {
-        await detachAdoption();
-        record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
-        return completed === null ? c.json({ error: 'session_turn_unavailable' }, 503)
-          : c.json({ error: 'session_turn_conflict' }, 409);
+      // Settlement is synchronous with the final generation fence: the store evaluates the fence
+      // again after the last write it can still refuse and keeps the marker when it fails, so a
+      // cutover inside settlement refuses this lease while its adoption stays recoverable.
+      const fence = (): boolean => {
+        const current = deps.generation();
+        return !!current && current.status === 'active' && current.generationId === entryGenerationId;
+      };
+      let settlement: SessionTurnSettleOutcome | SessionTurnAdoptionState | 'unresolved';
+      try {
+        settlement = await deps.settle({ binding: bound, transitioned: adoption.transitioned, fence });
+      } catch {
+        // A settlement whose commit acknowledgement was lost is resolved against persisted state:
+        // a committed settlement reads back as settled and is answered, a surviving marker reads
+        // back as pending and is refused, never the other way round.
+        settlement = await deps.adoptionState(bound).catch(() => 'unresolved' as const);
       }
+      if (settlement !== 'settled') {
+        await detachAdoption();
+        const refusedGeneration = deps.generation();
+        record('refused', refusal(settlement === 'stale_generation' ? 'generation_stale' : 'binding_refused',
+          refusedGeneration ? { ...authority, generationId: refusedGeneration.generationId } : authority));
+        if (settlement === 'superseded') return c.json({ error: 'session_turn_conflict' }, 409);
+        if (settlement === 'stale_generation' && refusedGeneration?.status === 'active') {
+          return c.json({ error: 'session_turn_conflict' }, 409);
+        }
+        return c.json({ error: 'session_turn_unavailable' }, 503);
+      }
+    }
+
+    // The settlement is the last asynchronous boundary of the success path: the generation is read
+    // once more, synchronously, so the answer never names a generation that retired meanwhile. A
+    // settled adoption is left attached — it is the caller's binding, not a pending recovery.
+    const answered = deps.generation();
+    if (!answered || answered.status !== 'active' || answered.generationId !== entryGenerationId) {
+      record('refused', refusal('generation_stale', authority));
+      return c.json({ error: 'session_turn_unavailable' }, 503);
     }
 
     record('accepted', { ...authority, generationId: served.generationId, sessionId: confirmed.sessionId,
