@@ -242,6 +242,12 @@ async function admit(
 
 const honoPatternSyntax = /[:?{}()+\\]/;
 const unsafeEncodedPattern = /%(?:2f|5c|25|00)/i;
+// C0 controls and DEL are refused in raw and decoded form (R4-1, round 4): the
+// URL constructor that parses the rewritten target strips tabs, CR and LF
+// before resolving, so a percent-encoded control character wrapped around a dot
+// segment is not equal to the dot segment, passes the dot check, and would then
+// resolve as a plain parent-relative segment outside the invoked claim.
+const controlCharacter = /[\u0000-\u001f\u007f]/;
 
 function hasDotOrRepeatedSlash(rawPath: string): boolean {
   if (rawPath.includes('//') || rawPath.includes('\\') || rawPath.includes('\0')) return true;
@@ -252,6 +258,7 @@ function hasDotOrRepeatedSlash(rawPath: string): boolean {
     } catch {
       return true;
     }
+    if (controlCharacter.test(decoded)) return true;
     if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
       return true;
     }
@@ -260,7 +267,7 @@ function hasDotOrRepeatedSlash(rawPath: string): boolean {
 }
 
 function isUnsafeRequestPath(rawPath: string): boolean {
-  return !rawPath.startsWith('/') || unsafeEncodedPattern.test(rawPath) || hasDotOrRepeatedSlash(rawPath);
+  return !rawPath.startsWith('/') || controlCharacter.test(rawPath) || unsafeEncodedPattern.test(rawPath) || hasDotOrRepeatedSlash(rawPath);
 }
 
 function normalizeClaim(claim: string): string {
