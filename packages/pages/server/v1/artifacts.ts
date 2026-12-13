@@ -10,7 +10,7 @@ import { createPostgresUploadPageStore, createPostgresUploadSessionStore } from 
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
 import { createS3VersionedBlobStore, createS3VersionedReferences } from '@sentropic/artifacts/adapters/s3-versioned';
 import { createS3StagingStore, createS3UploadSigner } from '@sentropic/artifacts/adapters/s3-uploads';
-import { isArtifactId } from '@sentropic/artifacts/contracts';
+import { isArtifactId, type JsonValue } from '@sentropic/artifacts/contracts';
 import { projectArtifactHttpOutcome, type ArtifactApp, type HttpRequest } from '@sentropic/artifacts/http';
 import {
   ARTIFACTS_TOOL_DEFINITIONS, compileArtifactsProfile, createRadarKeyDerivation, RADAR_ARTIFACTS_PROFILE,
@@ -22,7 +22,8 @@ import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import { UNKNOWN_USER_REF, type PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
 import { canonicalManifest, manifestDigest, parseManifest } from '@sentropic/artifacts/codecs';
-import { createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService } from '@sentropic/artifacts/server/publication';
+import { createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService,
+  type FinalizeResult, type GuardedPublishInput } from '@sentropic/artifacts/server/publication';
 import pg from 'pg';
 import { normalizeEmail } from '../../core/src/email.ts';
 import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegments } from '../../core/src/ports/profile.ts';
@@ -35,6 +36,7 @@ import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
 import type { PagesReaderOptions } from './reader.ts';
 import { createPagesManagementUnit, finalizeClient, principalOf, transaction } from './sharing.ts';
+import { stagedCommandIdentity } from './staged-command.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
   recordSignIn(session: SiteSession): Promise<void>;
@@ -52,7 +54,14 @@ export type StagedPublishInput = {
   expectedCurrentReleaseId: string | null;
   profile?: Record<string, unknown>;
   metadata?: { title?: string; description?: string; icon?: string | null };
+  /** Inline files the transport streamed into staging, in declaration order. */
   files: readonly StagedReleaseFile[];
+  /** B1 — small old/new edits applied to the pinned release (no inline files). */
+  edits?: readonly { path: string; oldStr: string; newStr: string }[];
+  /** B1 — assets resolved from storage: a staged upload, a CAS digest, a copy, a carry. */
+  assets?: readonly Record<string, JsonValue>[];
+  /** B1 — carry every path of the expected release the request did not supply. */
+  keepUnmodifiedPaths?: boolean;
 };
 
 const baseProfile = compileArtifactsProfile({
@@ -104,6 +113,100 @@ export const artifactStorageEnv = {
 
 export function pagesBrowserUploadEnabled(value: string | undefined) {
   return value === 'on';
+}
+
+/**
+ * M4 wiring — the ports one staged publication needs: the content resolver, the
+ * artifact ACL, the preparation pins, the principal directory, the guarded
+ * commit service and the URL projection of the host. Kept apart from the
+ * database wiring so the publication composition can be exercised on its own.
+ */
+export type StagedPublisherPorts = {
+  app: Pick<ArtifactApp, 'preparePublicationContent'>;
+  store: { getArtifactAcl(artifactId: string): Promise<{ ownerId: string; storageScopeId: string } | undefined> };
+  refs: { unpin(digest: string, owner: string): Promise<void> };
+  directory: { describePrincipal(storageScopeId: string, actorId: string):
+    Promise<{ userRef: string } | undefined> };
+  filePublication: { publishFinalized(input: GuardedPublishInput): Promise<FinalizeResult> };
+  urls(artifactId: string, releaseId: string): { stableUrl: string; versionUrl: string };
+  storageScopeId: string;
+  policyRevision: string;
+};
+
+/**
+ * M4 wiring — publishes one publication through the same guarded commit
+ * service and DB transaction as every other mechanism, with the receipt body
+ * the artifacts http publish path returns (manifest projected to the caller's
+ * userRef, digest, stable/version URLs, metadata). Its content is resolved
+ * first: staged references stay references, while edits, assets and retained
+ * paths are resolved from storage (B1) under the release budget.
+ */
+export async function publishStagedPublication(ports: StagedPublisherPorts,
+  input: StagedPublishInput,
+  ctx: Parameters<ArtifactApp['execute']>[1]): Promise<Awaited<ReturnType<ArtifactApp['execute']>>> {
+  const acl = await ports.store.getArtifactAcl(input.artifactId);
+  if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== ports.storageScopeId) {
+    throw new RequestError(403, 'forbidden');
+  }
+  const content = await ports.app.preparePublicationContent({
+    artifactId: input.artifactId,
+    operation: input.tool.slice('artifacts_'.length) as 'publish' | 'publish_bundle' | 'publish_bundle_v2',
+    staged: input.files.map(({ path, mime, staged }) => ({ path, mimeType: mime, staged: { ...staged } })),
+    assets: input.assets ?? [],
+    ...(input.edits === undefined ? {} : { edits: input.edits }),
+    keepUnmodifiedPaths: input.keepUnmodifiedPaths === true,
+    expectedCurrentReleaseId: input.expectedCurrentReleaseId,
+  }, ctx);
+  const hash = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  const identity = stagedCommandIdentity({
+    storageScopeId: ports.storageScopeId, actorId: ctx.actorId,
+    operation: input.tool.slice('artifacts_'.length), artifactId: input.artifactId,
+    idempotencyKey: input.idempotencyKey, expectedCurrentReleaseId: input.expectedCurrentReleaseId,
+    profile: input.profile ?? {}, metadata: input.metadata,
+    files: content.files.map((file) => file.staged === undefined
+      ? { path: file.path, mimeType: file.mimeType, digest: hash(file.bytes!), byteLength: file.bytes!.length }
+      : { path: file.path, mimeType: file.mimeType, digest: file.staged.sha256,
+        byteLength: file.staged.byteLength }),
+  });
+  const result = await ports.filePublication.publishFinalized({
+    ...ctx, ownerId: ctx.actorId, artifactId: input.artifactId,
+    expectedCurrentReleaseId: input.expectedCurrentReleaseId, policyRevision: ports.policyRevision,
+    ...(input.metadata && { metadata: input.metadata }),
+    identity: { ...identity, internalKey: identity.internalKey as FinalizeRequest['internalKey'] },
+    profile: (input.profile ?? {}) as never, source: { kind: 'inline-original' },
+    files: content.files,
+  });
+  // M2 — a consumed upload pin leaves with the release it fed; the release
+  // ref keeps the blob alive (the sweeper is the backstop).
+  if (result.ok) {
+    for (const pin of content.uploadPins) {
+      await ports.refs.unpin(pin.digest, `upload:${pin.uploadId}`).catch(() => undefined);
+    }
+  }
+  if (!result.ok) return { ok: false, failure: { ...result.failure, kind: 'operational' } };
+  const receipt = (result.result as { receipt: {
+    releaseId: string; manifest: string; previousReleaseId?: string | null;
+    updatedAt?: string | null; revertedFromReleaseId?: string | null;
+    metadata?: Record<string, unknown>;
+  } }).receipt;
+  let manifest = receipt.manifest;
+  const parsed = parseManifest(manifest);
+  const rawOwner = parsed.ownerId;
+  if (typeof rawOwner === 'string') {
+    const projected = (await ports.directory.describePrincipal(ports.storageScopeId, rawOwner))?.userRef ?? UNKNOWN_USER_REF;
+    if (projected !== rawOwner) {
+      const { digest: _drop, ...body } = parsed;
+      manifest = canonicalManifest({ ...body, ownerId: projected,
+        digest: manifestDigest({ ...body, ownerId: projected }) });
+    }
+  }
+  return { ...result, result: { status: 201, body: {
+    artifactId: input.artifactId, releaseId: receipt.releaseId, manifest,
+    previousReleaseId: receipt.previousReleaseId ?? null, updatedAt: receipt.updatedAt ?? null,
+    ...(receipt.revertedFromReleaseId ? { revertedFromReleaseId: receipt.revertedFromReleaseId } : {}),
+    digest: parseManifest(manifest).digest,
+    ...ports.urls(input.artifactId, receipt.releaseId), ...(receipt.metadata ?? {}),
+  } } };
 }
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
@@ -432,22 +535,23 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   function publishUploadedFiles(artifactId: string, key: string, files: readonly StagedReleaseFile[], actor: ArtifactActor,
     expectedCurrentReleaseId: string | null, title?: string) {
     // M4 wiring — the browser form arrives staged and verified; the commit
-    // service copies each exact staged version to its CAS key. The identity
-    // derivation is unchanged (entries carry the same content digests), so
-    // an idempotency key replayed across this change still replays.
+    // service copies each exact staged version to its CAS key. It carries the
+    // same M4 command identity as the MCP seam (see stagedCommandIdentity), so
+    // one publication is one command whichever surface carried it.
     return dispatch('artifacts_publish_bundle_v2', { artifactId }, actor, async (ctx) => {
       const acl = await store.getArtifactAcl(artifactId);
       if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== storageScopeId) {
         throw new RequestError(403, 'forbidden');
       }
-      const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-      const entries = files.map(({ path, mime, staged }) =>
-        [path, mime, staged.sha256.slice('sha256:'.length)]).sort(([a], [b]) => a.localeCompare(b));
-      const internalKey = hash(['pages-file-upload/v1', storageScopeId, ctx.actorId, artifactId, key]) as FinalizeRequest['internalKey'];
+      const identity = stagedCommandIdentity({ storageScopeId, actorId: ctx.actorId,
+        operation: 'publish_bundle_v2', artifactId, idempotencyKey: key, expectedCurrentReleaseId,
+        profile: {}, metadata: title === undefined ? undefined : { title },
+        files: files.map(({ path, mime, staged }) => ({ path, mimeType: mime,
+          digest: staged.sha256, byteLength: staged.byteLength })) });
       const result = await filePublication.publishFinalized({
         ...ctx, ownerId: ctx.actorId, artifactId, expectedCurrentReleaseId, policyRevision,
         ...(title && { metadata: { title } }),
-        identity: { internalKey, commandHash: hash([expectedCurrentReleaseId, title ?? null, entries]), codecVersion: 'artifacts-command/v1' },
+        identity: { ...identity, internalKey: identity.internalKey as FinalizeRequest['internalKey'] },
         profile: {}, source: { kind: 'inline-original' },
         files: files.map(({ path, mime, staged }) => ({ path, mimeType: mime, staged: { ...staged } })),
       });
@@ -456,61 +560,12 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     });
   }
 
-  /**
-   * M4 wiring — publishes seam-staged inline files through the same guarded
-   * commit service and DB transaction as every other mechanism, with the
-   * receipt body the artifacts http publish path returns (manifest projected
-   * to the caller's userRef, digest, stable/version URLs, metadata).
-   */
+  /** The staged publication of this host, dispatched under its own tool. */
   function publishStaged(input: StagedPublishInput, actor: ArtifactActor) {
-    return dispatch(input.tool, { artifactId: input.artifactId }, actor, async (ctx) => {
-      const acl = await store.getArtifactAcl(input.artifactId);
-      if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== storageScopeId) {
-        throw new RequestError(403, 'forbidden');
-      }
-      const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-      const entries: Array<[string, string, string, number]> = input.files.map(
-        ({ path, mime, staged }): [string, string, string, number] =>
-          [path, mime, staged.sha256, staged.byteLength]).sort(([a], [b]) => a.localeCompare(b));
-      const internalKey = hash(['pages-staged-publish/v1', storageScopeId, ctx.actorId, input.tool,
-        input.artifactId, input.idempotencyKey]) as FinalizeRequest['internalKey'];
-      const result = await filePublication.publishFinalized({
-        ...ctx, ownerId: ctx.actorId, artifactId: input.artifactId,
-        expectedCurrentReleaseId: input.expectedCurrentReleaseId, policyRevision,
-        ...(input.metadata && { metadata: input.metadata }),
-        identity: { internalKey,
-          commandHash: hash([input.expectedCurrentReleaseId, input.profile ?? {}, input.metadata ?? null, entries]),
-          codecVersion: 'artifacts-command/v1' },
-        profile: (input.profile ?? {}) as never, source: { kind: 'inline-original' },
-        files: input.files.map(({ path, mime, staged }) => ({ path, mimeType: mime, staged: { ...staged } })),
-      });
-      if (!result.ok) return { ok: false, failure: { ...result.failure, kind: 'operational' } };
-      const receipt = (result.result as { receipt: {
-        releaseId: string; manifest: string; previousReleaseId?: string | null;
-        updatedAt?: string | null; revertedFromReleaseId?: string | null;
-        metadata?: Record<string, unknown>;
-      } }).receipt;
-      let manifest = receipt.manifest;
-      const parsed = parseManifest(manifest);
-      const rawOwner = parsed.ownerId;
-      if (typeof rawOwner === 'string') {
-        const projected = (await directory.describePrincipal(storageScopeId, rawOwner))?.userRef ?? UNKNOWN_USER_REF;
-        if (projected !== rawOwner) {
-          const { digest: _drop, ...body } = parsed;
-          manifest = canonicalManifest({ ...body, ownerId: projected,
-            digest: manifestDigest({ ...body, ownerId: projected }) });
-        }
-      }
-      return { ...result, result: { status: 201, body: {
-        artifactId: input.artifactId, releaseId: receipt.releaseId, manifest,
-        previousReleaseId: receipt.previousReleaseId ?? null, updatedAt: receipt.updatedAt ?? null,
-        ...(receipt.revertedFromReleaseId ? { revertedFromReleaseId: receipt.revertedFromReleaseId } : {}),
-        digest: parseManifest(manifest).digest,
-        ...publicationUrls(input.artifactId, receipt.releaseId), ...(receipt.metadata ?? {}),
-      } } };
-    });
+    return dispatch(input.tool, { artifactId: input.artifactId }, actor, (ctx) =>
+      publishStagedPublication({ app, store, refs, directory, filePublication, urls: publicationUrls,
+        storageScopeId, policyRevision }, input, ctx));
   }
-
   return {
     ready, storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages,
     publishUploadedFiles, publishStaged, stagingPort, browserUpload,
