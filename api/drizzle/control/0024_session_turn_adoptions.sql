@@ -11,6 +11,11 @@
 -- control.session_workspace_bindings, outside that sweep. A queue-stored marker could therefore
 -- disappear while its attachment survived. control rows are only removed by this module.
 --
+-- Nothing is copied from public.job_queue because no queue-backed marker was ever deployed: that
+-- variant exists only in commits of the unmerged feat/stp-session-turn-auth branch (no remote
+-- branch and no tag contains them), so there is no stored marker this migration could miss and a
+-- later reader could mistake for a settled adoption.
+--
 -- Drift policy: plain CREATE TABLE / CREATE INDEX (no IF NOT EXISTS) so a pre-existing
 -- incompatible schema fails loudly instead of being validated silently. Soft references only
 -- (control-namespace rule: no FK).
