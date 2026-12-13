@@ -42,6 +42,8 @@ const OAUTH_ADDITIONAL_SCOPES_SUPPORTED: readonly string[] = [
   'immo:artifacts:read',
   'immo:artifacts:write',
   'immo:signals:write',
+  'pages:artifacts:read',
+  'pages:artifacts:write',
 ];
 
 const OAUTH_AUDIT_SCOPES_SUPPORTED: readonly string[] = [
