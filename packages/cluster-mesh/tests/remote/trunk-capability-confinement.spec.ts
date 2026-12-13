@@ -146,6 +146,24 @@ const moduleScope = trunkModules().map((module) => ({ module, file: parse(join(T
 const declared = declaredOwnerMembers();
 const declaredNames = declared.map((member) => member.name).sort();
 
+const mutationViolations = (
+  handout: unknown,
+  state: () => unknown,
+  read?: () => unknown,
+): string[] => {
+  const stateBefore = fingerprint(state());
+  const readBefore = read === undefined ? undefined : fingerprint(read());
+  attemptMutation(handout);
+  const failures: string[] = [];
+  if (fingerprint(state()) !== stateBefore) {
+    failures.push('mutating the handout moved sampled owner state');
+  }
+  if (read !== undefined && fingerprint(read()) !== readBefore) {
+    failures.push("the member's next read differs after mutating its handout");
+  }
+  return failures;
+};
+
 describe('RM-C §8 owner confinement contract', () => {
   it('pins the declared interface, the contract table and the runtime surface together', () => {
     expect(declaredNames.length).toBeGreaterThan(0);
@@ -194,6 +212,16 @@ describe('RM-C §8 owner confinement contract', () => {
     expect(nested.sid).not.toBe('s-1');
   });
 
+  it('detects a nested alias shared with both comparison reads', () => {
+    const liveRow = { sid: 'sess-1' };
+    const leak = () => Object.freeze({ row: liveRow });
+    const state = () => ({ catalogue: { row: liveRow } });
+    expect(mutationViolations(leak(), state, leak)).toEqual([
+      'mutating the handout moved sampled owner state',
+      "the member's next read differs after mutating its handout",
+    ]);
+  });
+
   it('never hands out the live credit ledger (link.ts ledgerFor stays internal)', () => {
     const fixture = prepareOwner('node');
     const owner = fixture.owner;
@@ -201,8 +229,11 @@ describe('RM-C §8 owner confinement contract', () => {
     expect(ledger).not.toBeNull();
     expect(contractViolations(ledger)).toEqual([]);
     // The first read is already a copy: writing into it cannot reach the window.
+    const stateBefore = fingerprint(ownerStateView(owner));
+    const readBefore = fingerprint(ledger);
     attemptMutation(ledger);
-    expect(fingerprint(owner.creditLedger(1, 'node-to-app'))).toBe(fingerprint(ledger));
+    expect(fingerprint(ownerStateView(owner))).toBe(stateBefore);
+    expect(fingerprint(owner.creditLedger(1, 'node-to-app'))).toBe(readBefore);
     // The live window still holds its own limits and accepts the caller's grant.
     expect(owner.applyCredit(fixture.creditCapability, fixture.grant)).toBe('allow');
     expect(owner.creditLedger(1, 'node-to-app')).toMatchObject({
@@ -240,17 +271,9 @@ describe('RM-C §8 owner confinement contract', () => {
           continue;
         }
         failures.push(...contractViolations(handout).map((violation) => `${role}.${member.name}: ${violation}`));
-        // The comparison reads are taken BEFORE the mutation of the handout.
-        const stateBefore = ownerStateView(owner);
-        const readBefore = contract.repeatable ? invoke() : undefined;
-        attemptMutation(handout);
-        if (fingerprint(ownerStateView(owner)) !== fingerprint(stateBefore)) {
-          failures.push(`${role}.${member.name}: mutating the handout moved generation state`);
-          continue;
-        }
-        if (contract.repeatable && fingerprint(invoke()) !== fingerprint(readBefore)) {
-          failures.push(`${role}.${member.name}: the member's next read differs after mutating its handout`);
-        }
+        failures.push(...mutationViolations(
+          handout, () => ownerStateView(owner), contract.repeatable ? invoke : undefined,
+        ).map((violation) => `${role}.${member.name}: ${violation}`));
       }
       expect(failures).toEqual([]);
     });
