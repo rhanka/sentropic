@@ -102,6 +102,59 @@ export interface SessionTurnAttachPorts {
   release(current: SessionWorkspaceBinding, detached: SessionWorkspaceBinding): Promise<boolean>;
 }
 
+const isOwnAttached = (
+  binding: SessionWorkspaceBinding | null,
+  input: SessionTurnAttachInput,
+): binding is SessionWorkspaceBinding => !!binding && binding.status === 'attached'
+  && binding.sessionId === input.sessionId && binding.principalId === input.principalId
+  && binding.tenantId === input.tenantId && binding.workspaceId === input.workspaceId;
+
+/**
+ * The refusal a confirmation that landed on somebody else's terms carries: a foreign identity is
+ * authority, an ended own binding is a conflict, and anything else the adoption cannot answer for
+ * is unavailable. Never the binding itself: it is not this call's to answer with, nor to undo.
+ */
+const refusalOfConfirmed = (
+  binding: SessionWorkspaceBinding,
+  input: SessionTurnAttachInput,
+): SessionTurnAttachRefusal => (binding.sessionId !== input.sessionId
+  || binding.principalId !== input.principalId || binding.tenantId !== input.tenantId
+  || binding.workspaceId !== input.workspaceId
+  ? 'session_turn_authority_refused'
+  : binding.status === 'ended' ? 'session_turn_conflict' : 'session_turn_unavailable');
+
+/** The committed identity the adoption answers with: binding and version, when it carries them. */
+interface AdoptedIdentity {
+  readonly bindingId?: string;
+  readonly version?: number;
+}
+
+const adoptedIdentityOf = (raw: unknown): AdoptedIdentity => {
+  if (!raw || typeof raw !== 'object') return {};
+  const record = raw as { bindingId?: unknown; version?: unknown };
+  return {
+    ...(typeof record.bindingId === 'string' ? { bindingId: record.bindingId } : {}),
+    ...(typeof record.version === 'number' ? { version: record.version } : {}),
+  };
+};
+
+/** The secret-free identity of a fault worth logging: its code or name, never its message. */
+const compensationErrorCode = (error: unknown): string => {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && code) return code;
+  return error instanceof Error ? error.name : 'unknown';
+};
+
+/**
+ * A stranded binding stays observable without leaking anything: session and workspace identity and
+ * the fault's code or name only — never a token, a message or a payload byte.
+ */
+const logCompensationFailure = (input: SessionTurnAttachInput, errorCode: string): void => {
+  const record = { errorCode, event: 'session_turn_attach_compensation_failed',
+    sessionId: input.sessionId, workspaceId: input.workspaceId };
+  logger.warn(record, record.event);
+};
+
 /**
  * The attach port of the pilot surface, the one place a lease is provisioned. An adoption the
  * workspace service classified is answered in the lease refusal taxonomy; an unclassified fault
@@ -111,44 +164,70 @@ export interface SessionTurnAttachPorts {
  * session bound with no lease the caller ever received. Such an adoption is undone instead: the
  * binding returns to `detached` — the one state a later attach re-claims — and the caller is
  * answered the classified refusal. A lease therefore never names a binding this request did not
- * establish, and a failed attach never leaves a half-bound session behind.
+ * establish, and a failed attach never leaves a half-bound session behind. The prior state is read
+ * before adopting: only a call that transitioned an absent or detached binding may undo anything,
+ * and only the exact row its adoption committed.
  */
 export const createSessionTurnAttach = (
   ports: SessionTurnAttachPorts,
 ): ((input: SessionTurnAttachInput) => Promise<SessionWorkspaceBinding>) => async input => {
+  let prior: SessionWorkspaceBinding | null;
   try {
-    await ports.adopt(input);
+    prior = await ports.find(input.sessionId);
+  } catch {
+    // Without the prior state this call cannot prove what it would establish, so it adopts nothing:
+    // no half-bound binding is possible and the refusal stays classified, never a raw fault.
+    throw new SessionTurnAttachError('session_turn_unavailable');
+  }
+  const established = !isOwnAttached(prior, input);
+  let adoptedRaw: unknown;
+  try {
+    adoptedRaw = await ports.adopt(input);
   } catch (error) {
     if (!(error instanceof SessionWorkspaceError)) throw error;
     throw new SessionTurnAttachError(attachRefusalOf(error.code));
   }
-  const binding = await ports.find(input.sessionId).catch(() => null);
-  if (binding) return binding;
-  await releaseAdopted(ports, input);
-  throw new SessionTurnAttachError('session_turn_unavailable');
+  let confirmed: SessionWorkspaceBinding | null = null;
+  let confirmationFaulted = false;
+  try {
+    confirmed = await ports.find(input.sessionId);
+  } catch {
+    confirmationFaulted = true;
+  }
+  if (isOwnAttached(confirmed, input)) return confirmed;
+  await releaseAdopted(ports, input, established, adoptedIdentityOf(adoptedRaw));
+  throw new SessionTurnAttachError(confirmationFaulted || !confirmed
+    ? 'session_turn_unavailable'
+    : refusalOfConfirmed(confirmed, input));
 };
 
 /**
- * The undo of an adoption that could not be confirmed. Only the caller's own attached binding is
- * released: a binding a concurrent writer rebound is not this request's to undo. A failing undo is
- * never reported — the refusal is already classified and carries neither identity nor payload —
- * because the caller's answer must not depend on the bookkeeping of a cleanup it cannot observe.
+ * The undo of an adoption that could not be confirmed. Only the exact row this call established is
+ * released: a binding this call merely retained, a row a concurrent writer rebound or renewed past
+ * the adoption, and a foreign binding are never this call's to undo. A failing undo never changes
+ * the refusal — that answer is already classified — but it is logged, secret-free, so the stranded
+ * binding stays observable instead of silent.
  */
 const releaseAdopted = async (
   ports: SessionTurnAttachPorts,
   input: SessionTurnAttachInput,
+  established: boolean,
+  adopted: AdoptedIdentity,
 ): Promise<void> => {
+  if (!established) return;
   try {
-    const binding = await ports.find(input.sessionId);
-    if (!binding || binding.status !== 'attached' || binding.principalId !== input.principalId
-      || binding.tenantId !== input.tenantId || binding.workspaceId !== input.workspaceId) return;
+    const current = await ports.find(input.sessionId);
+    if (!isOwnAttached(current, input)) return;
+    if ((adopted.bindingId !== undefined && current.bindingId !== adopted.bindingId)
+      || (adopted.version !== undefined && current.version !== adopted.version)) return;
     const timestamp = new Date().toISOString();
-    await ports.release(binding, {
-      ...binding, detachedAt: timestamp, status: 'detached', updatedAt: timestamp,
-      version: binding.version + 1,
+    const applied = await ports.release(current, {
+      ...current, detachedAt: timestamp, status: 'detached', updatedAt: timestamp,
+      version: current.version + 1,
     });
-  } catch {
-    // Refused either way: a cleanup that fails must not turn a classified refusal into a host fault.
+    if (!applied) logCompensationFailure(input, 'cas_conflict');
+  } catch (error) {
+    logCompensationFailure(input, compensationErrorCode(error));
   }
 };
 
