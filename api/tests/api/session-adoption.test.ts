@@ -20,6 +20,7 @@ import {
   createDrizzleBindingStore,
   SessionWorkspaceService,
 } from '../../src/services/cluster-mesh/session-workspace';
+import { listWorkspaceSessions } from '../../src/services/chat/session-turn-wiring';
 import { cleanupAuthData, createAuthenticatedUser, type TestUser } from '../utils/auth-helper';
 
 const TENANT_A = 'sess-adopt-tenant-a';
@@ -740,9 +741,35 @@ describe('session adoption workspace binding', () => {
       const bindings = createDrizzleBindingStore(db);
       await expect(fresh.isPending(binding)).resolves.toBe(true);
       await expect(bindings.findBySession(sessionId)).resolves.toMatchObject({ status: 'attached', version: 1 });
+      await fresh.reconcile(sessionId, new Date(0));
+      await expect(fresh.isPending(binding)).resolves.toBe(true);
       await fresh.reconcile(sessionId, new Date(Date.now() + 120_000));
       await expect(fresh.isPending(binding)).resolves.toBe(false);
       await expect(bindings.findBySession(sessionId)).resolves.toMatchObject({ status: 'detached', version: 2 });
+    } finally {
+      await db.delete(jobQueue).where(eq(jobQueue.workspaceId, workspaceId));
+    }
+  });
+
+  it('keeps a committed pending adoption out of discovery until its owner settles it', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const recovery = createSessionTurnAdoptionStore(db);
+    const service = new SessionWorkspaceService();
+    const input = { sessionId: 'sess-adopt-30', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    const listed = () => listWorkspaceSessions(pool, { ...input, limit: 20 },
+      () => ({ generationId: 'generation-test', status: 'active' }));
+    try {
+      await expect(service.adoptWithResult(input, async () => { throw new Error('marker write failed'); }))
+        .rejects.toThrow('marker write failed');
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId)).resolves.toBeNull();
+      const adopted = await service.adoptWithResult(input, recovery.record);
+      const retained = await service.adoptWithResult(input, recovery.record);
+      expect(retained).toEqual({ binding: adopted.binding, transitioned: false });
+      await expect(recovery.complete(retained.binding, retained.transitioned)).resolves.toBe(false);
+      await expect(listed()).resolves.toEqual([]);
+      await expect(recovery.complete(adopted.binding, adopted.transitioned)).resolves.toBe(true);
+      await expect(recovery.isPending(adopted.binding)).resolves.toBe(false);
+      await expect(listed()).resolves.toEqual([expect.objectContaining({ sessionId: input.sessionId })]);
     } finally {
       await db.delete(jobQueue).where(eq(jobQueue.workspaceId, workspaceId));
     }
