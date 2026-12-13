@@ -280,6 +280,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       }
       files.push({ path: entry.path, mime: entry.mimeType, size: content.byteLength, staged: content });
     }
+    // R4 — exhaustive accounting: a staged reference no file entry consumed
+    // is refused, never silently discarded around a publication.
+    if (used.size !== stagedList.length) return undefined;
     return files;
   }
 
@@ -312,6 +315,11 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     // it completes. None of those bytes ever travel on the wire, so none of
     // them is re-inlined to be served.
     const inline = Array.isArray(args.files);
+    // R4 — the no-files branch accounts staged references too: content the
+    // walk staged must belong to a file entry, on either branch.
+    if (!inline && stagedList.length > 0) {
+      return refuseVariant(tool, 'staged content was supplied but the request carries no inline files to consume it');
+    }
     const files = inline ? stagedFilesFromArgs(args, stagedList) : [];
     if (files === undefined) {
       return refuseVariant(tool, 'its file entries do not map one-to-one onto the staged content of the request');
