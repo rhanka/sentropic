@@ -34,13 +34,6 @@ export interface RemoteFeatureOptions {
 // mount map the rest of the composition uses.
 const rootClaims = [remoteMounts.siteLogin.path, '/ws/v1', remoteMounts.trunk] as const;
 
-// The mesh hands the same `{ context, receipts }` ports to every namespace.
-// The published mesh build types its receipts with a branded idempotency key
-// the remote mirror cannot name (BR2-EX1), so the ports are taken structurally
-// here: one cast, at the boundary the deviation already documents.
-const sharedAuthority = (input: RemoteFeatureInput): RemoteSharedAuthority =>
-  input as unknown as RemoteSharedAuthority;
-
 export function createRemoteFeatureModule(options: RemoteFeatureOptions): RemoteFeatureModule {
   const namespace = Object.keys(remoteMounts.clusterMesh.mounts)[0] as '/apps';
   if (!options.enabled) {
@@ -62,7 +55,11 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
     enabled: true,
     createRouter: (input) => {
       handler ??= options.createHandler(input);
-      return createRemoteMeshRouterFromHandler(handler, claims, sharedAuthority(input));
+      // The ports pass through under the mesh's own typed contract: the
+      // compiler proves the published module input is the shared authority
+      // this router enforces (B5, round 2 — no cast).
+      const authority: RemoteSharedAuthority = input;
+      return createRemoteMeshRouterFromHandler(handler, claims, authority);
     },
     createUpgrade: options.createUpgrade
       ? (input) => {
