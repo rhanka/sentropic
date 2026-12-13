@@ -494,6 +494,23 @@ describe('staged publication content', () => {
     expect(await world.intents.listPending()).toEqual([]);
   });
 
+  it('refuses a CAS asset whose stored bytes do not verify against its digest (N8)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const declared = encoder.encode('<p>declared</p>');
+    // Same length, different content: length equality alone must never pin a
+    // reference — the digest has to bind to the pinned version's bytes.
+    await world.blobs.putBlob(blobKey(sha(declared)), encoder.encode('x'.repeat(declared.byteLength)));
+    const failure = await world.app.preparePublicationContent(content(artifactId, {
+      operation: 'publish_bundle_v2',
+      assets: [{ path: 'pixel.png', digest: sha(declared), size: declared.byteLength,
+        mimeType: 'image/png' }] }), world.invocation())
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(ArtifactOperationError);
+    expect((failure as ArtifactOperationError).kind).toBe('verification_failed');
+    expect(JSON.stringify((failure as ArtifactOperationError).details))
+      .toContain('size/digest mismatch');
+  });
+
   it('refuses a staged set combined with edits: one publication has one source', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
