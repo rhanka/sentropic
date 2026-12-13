@@ -18,7 +18,8 @@ import {
 } from '@sentropic/artifacts/mcp-core';
 import { createArtifactCommitCoordinator, type AuthorizeCommit, type FinalizeRequest, type FinalizeResult,
   type FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
-import { createPostgresClaimGuardedRefs, createUploadSweeper } from '@sentropic/artifacts/server/gc';
+import { createPostgresClaimGuardedRefs, createPostgresExecutorDeletionClaimStore,
+  createUploadSweeper } from '@sentropic/artifacts/server/gc';
 import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import { UNKNOWN_USER_REF, type PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
@@ -372,7 +373,8 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     await client.query(`SELECT ${column} FROM artifacts.${table} WHERE ${column} = $1 FOR UPDATE`, [invocation.getStore()?.artifactId]);
   };
   const publicationPorts = {
-    blobs, intents: store, refs, createUnitWriter: createPostgresPublicationUnitWriter,
+    blobs, intents: store, refs, claims: createPostgresExecutorDeletionClaimStore(executor),
+    createUnitWriter: createPostgresPublicationUnitWriter,
     versions: writeVersions, references: writeReferences,
     getCurrent: publication.getCurrent, getRelease: publication.getRelease, listReleases: publication.listReleases,
     locks: { 'artifact-lifecycle': [lock('artifacts', 'id')], acl: [lock('artifact_access', 'artifact_id')],
