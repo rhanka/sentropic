@@ -145,11 +145,17 @@ test('trunk frames written while the peer is stalled arrive in order after it dr
   assert.ok(accepted > 0, 'frames below the bound are accepted, never dropped');
   assert.ok(upgrade.bufferedBytes() >= highWaterMark, 'the stalled peer shows real pressure');
   resumeReader(peer);
-  await until(() => frames.length >= accepted, 'in-order delivery after drain');
-  // M4 (round 2): exact delivery cardinality — once every accepted frame has
-  // arrived and the stream settles, no surplus trailing frame may exist. A
-  // prefix slice cannot prove that; the full received sequence must match.
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  // M4 (round 3): deterministic transport-quiescence barrier — flush the
+  // server-side writer, confirm the send buffer drained to zero, and close the
+  // server cleanly so the WebSocket close handshake drains every in-flight
+  // frame before asserting exact cardinality and order (no arbitrary sleep).
+  await seen.transport!.flush();
+  await until(() => upgrade.bufferedBytes() === 0, 'server transport buffer drained');
+  const peerClosed = new Promise<void>((resolve, reject) => {
+    peer.once('close', () => resolve());
+    peer.once('error', reject);
+  });
+  await Promise.all([upgrade.close(1000), peerClosed]);
   assert.equal(frames.length, accepted, 'exactly the accepted frames arrive, with no surplus');
   assert.deepEqual(frames, Array.from({ length: accepted }, (_unused, index) => index));
 });
