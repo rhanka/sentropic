@@ -13,7 +13,7 @@ import type { ArtifactInvocationContext, CommitExecutor, FinalizeConnection,
   FinalizeTxClient, StoredCommitReceipt } from '../../src/server/commit/types.js';
 import { accessModeOf, applyModeTransition, createMemoryAclStore,
   PLATFORM_PRINCIPAL, PUBLIC_PRINCIPAL, type AccessEvent } from '../../src/server/access.js';
-import { createMemoryRefcountStore } from '../../src/server/gc.js';
+import { createClaimGuardedRefs, createMemoryDeletionClaimStore, createMemoryRefcountStore } from '../../src/server/gc.js';
 import { createLifecycleService, createMemoryLifecycleStore } from '../../src/server/lifecycle.js';
 import { createMemoryIntentStore } from '../../src/server/object-intents.js';
 import { createMemoryKv, type PrincipalDirectoryPort, type SharingPolicyPort } from '../../src/server/ports.js';
@@ -85,7 +85,8 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
   };
   const references = { async create() { return true; },
     async ensureCutover(at: string) { return at; } };
-  const refs = createMemoryRefcountStore();
+  const claims = createMemoryDeletionClaimStore();
+  const refs = createClaimGuardedRefs(createMemoryRefcountStore(), claims);
   const legacyRecords = createMemoryKv();
   const intents = createMemoryIntentStore();
   // Files parity LOT 1: memory upload ports (session ledger, staging, signer, idempotency).
@@ -217,7 +218,7 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
       },
     },
     publication: {
-      blobs, versions, references, intents, refs, getCurrent: publication.getCurrent,
+      blobs, versions, references, intents, refs, claims, getCurrent: publication.getCurrent,
       getRelease: publication.getRelease, listReleases: publication.listReleases,
       createUnitWriter: (client) => ({
         async lockCurrent(artifactId) {
@@ -257,7 +258,7 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
   const http = (path: string, body: unknown, context = invocation()) => app.execute({
     method: 'POST', path, body, actorId: context.actorId, storageScopeId: context.storageScopeId,
   }, context);
-  return { app, mcp, http, invocation, receipts, releases, bindings, profile, publication, acls, lifecycle, lifecycleStore, state, blobs, intents, refs, legacyRecords, quotaReservations,
+  return { app, mcp, http, invocation, receipts, releases, bindings, profile, publication, acls, lifecycle, lifecycleStore, state, blobs, intents, refs, claims, legacyRecords, quotaReservations,
     accessEvents, uploadSessions, uploadStaging, uploadSigner, uploadIdempotency, uploadPages,
     withProfile: (input: ArtifactProviderProfile) => createHttpArtifactApp({ ...appDeps, profile: compileArtifactsProfile(input) }),
     approveConfirmation: (ref: string) => { const proof = confirmations.get(ref); if (proof) proof.approved = true; },
