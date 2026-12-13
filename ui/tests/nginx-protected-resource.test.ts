@@ -29,3 +29,24 @@ describe('nginx RFC 9728 protected resource metadata location', () => {
     expect(prm).toContain('limit_except GET HEAD OPTIONS { deny all; }');
   });
 });
+
+describe('nginx /memory root-mount location', () => {
+  // The product API serves the memory projection at the origin root, outside
+  // /api. Without this location the SPA answers /memory/* and no browser
+  // client ever reaches the API root mount. The contract lives here because
+  // this suite runs where ui/nginx is in the tree; the api suite reads no ui
+  // file.
+  const locationLine = 'location ~ "^/memory(/|$)"';
+  const memory = block(/location ~ "\^\/memory\(\/\|/);
+
+  it('proxies the origin root mount to the api service', () => {
+    expect(conf.split(locationLine)).toHaveLength(2);
+    expect(memory).toContain('proxy_pass http://api:8787;');
+  });
+
+  it('keeps the same single proxy hop provenance as /api/v1/', () => {
+    expect(memory).toContain('proxy_set_header X-Real-IP $remote_addr;');
+    expect(memory).toContain('proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;');
+    expect(memory).toContain('proxy_set_header X-Forwarded-Proto $scheme;');
+  });
+});
