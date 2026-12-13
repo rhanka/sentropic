@@ -5,7 +5,7 @@ import { logger } from '../../logger';
 import type { db } from '../../db/client';
 import { createDrizzleBindingStore, toBinding, type DrizzleBindingStoreHooks }
   from '../cluster-mesh/session-workspace';
-import { compensateSessionTurnAdoption, compensationErrorCode, hasSameBindingIdentity }
+import { compensateSessionTurnAdoption, compensationErrorCode, hasSameBindingIdentity, isOwnAttached }
   from './session-turn-adoption';
 
 /** One marker per outstanding adoption, keyed by the exact binding identity it protects. */
@@ -47,6 +47,18 @@ export interface SessionTurnSettleInput {
 type SqlClient = Pick<typeof db, 'execute'>;
 type RowBinding = Parameters<typeof toBinding>[0];
 
+/** Raw SQL hands a timestamp column back in the driver's form; the domain row wants a date. */
+const asDate = (value: Date | string): Date => (value instanceof Date ? value : new Date(value));
+
+/** One binding row read through raw SQL, in the shape every helper here maps from. */
+const toRawBinding = (row: RowBinding): SessionWorkspaceBinding => toBinding({
+  ...row,
+  createdAt: asDate(row.createdAt),
+  detachedAt: row.detachedAt ? asDate(row.detachedAt) : null,
+  endedAt: row.endedAt ? asDate(row.endedAt) : null,
+  updatedAt: asDate(row.updatedAt),
+});
+
 /** The decision columns: the binding row plus whether its exact adoption is still pending. */
 const DECISION_SQL = sql`SELECT b.binding_id AS "bindingId", b.session_id AS "sessionId",
     b.workspace_id AS "workspaceId", b.tenant_id AS "tenantId", b.principal_id AS "principalId",
@@ -62,7 +74,7 @@ const readDecision = async (
 ): Promise<{ binding: SessionWorkspaceBinding; pending: boolean } | null> => {
   const { rows } = await client.execute(sql`${DECISION_SQL} WHERE b.session_id = ${sessionId}`);
   const [row] = rows as unknown as Array<RowBinding & { pending: boolean }>;
-  return row ? { binding: toBinding(row), pending: row.pending === true } : null;
+  return row ? { binding: toRawBinding(row), pending: row.pending === true } : null;
 };
 
 /** One record of the sweep: the marker and, when the exact adoption still exists, its row. */
@@ -77,7 +89,9 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
   const stateWith = async (client: SqlClient,
     expected: SessionWorkspaceBinding): Promise<SessionTurnAdoptionState> => {
     const decision = await readDecision(client, expected.sessionId);
-    if (!decision || decision.binding.status !== 'attached'
+    // The exact adoption, not just the row: a binding that moved workspace, tenant or principal is
+    // somebody else's write, so this request must never read its own marker out of it.
+    if (!decision || !isOwnAttached(decision.binding, expected)
       || !hasSameBindingIdentity(decision.binding, expected)) return 'superseded';
     return decision.pending ? 'pending' : 'settled';
   };
@@ -128,7 +142,7 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
         b.status, b.version, b.created_at AS "createdAt", b.updated_at AS "updatedAt",
         b.detached_at AS "detachedAt", b.ended_at AS "endedAt"`);
     const [row] = rows as unknown as Array<RowBinding>;
-    return row ? toBinding(row) : null;
+    return row ? toRawBinding(row) : null;
   };
 
   /**
@@ -206,7 +220,7 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
       return;
     }
     if (!await claim(record, at)) return;
-    await compensateSessionTurnAdoption(toBinding(record.binding), release);
+    await compensateSessionTurnAdoption(toRawBinding(record.binding), release);
   };
 
   const reconcile = async (sessionId?: string, at?: Date): Promise<void> => {
