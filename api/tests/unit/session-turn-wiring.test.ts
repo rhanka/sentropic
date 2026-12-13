@@ -5,7 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createClusterMeshRuntime, createSessionNamespaceModule } from '@sentropic/cluster-mesh';
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
+import { logger } from '../../src/logger';
 import { SessionTurnAttachError } from '../../src/routes/namespaces/session-turn-lease';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../src/logger', () => ({ logger: { warn, info: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 import { SessionWorkspaceError } from '../../src/services/cluster-mesh/session-workspace';
 import {
   attachRefusalOf, createSessionTurnAttach, createSessionTurnCapacity, listWorkspaceSessions,
@@ -274,26 +278,38 @@ const attachFailure = async (attach: (input: typeof attachInput) => Promise<unkn
   }
 };
 
+const adoptedRecord = (overrides: object = {}) => ({
+  bindingId: 'binding-1', principalId: 'principal-1', sessionId: 'session-1', status: 'attached',
+  tenantId: 'tenant-1', version: 1, workspaceId: 'workspace-1', ...overrides,
+});
+
 describe('session turn lease attach port', () => {
   it('answers the binding the adoption durably landed', async () => {
     const written = attachedBinding();
-    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find: vi.fn(async () => written) });
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(written);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
 
     await expect(attach(attachInput)).resolves.toBe(written);
+    expect(release).not.toHaveBeenCalled();
   });
 
   it('answers a classified workspace refusal without confirming a binding', async () => {
     const find = vi.fn(async () => null);
+    const release = vi.fn(async () => true);
     const attach = createSessionTurnAttach({
       adopt: vi.fn(async () => { throw new SessionWorkspaceError('workspace_rights_refused', 'no role'); }),
       find,
+      release,
     });
 
     const failure = await attachFailure(attach);
 
     expect(failure).toBeInstanceOf(SessionTurnAttachError);
     expect(failure?.refusal).toBe('session_turn_authority_refused');
-    expect(find).not.toHaveBeenCalled();
+    // Only the pre-adoption read ran: no confirmation and no release after a classified refusal.
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
   });
 
   it('releases the binding it adopted when the confirmation read faults', async () => {
@@ -301,10 +317,11 @@ describe('session turn lease attach port', () => {
     // the session bound with no lease: a half-bound attach the caller can neither see nor undo.
     const written = attachedBinding();
     const find = vi.fn()
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error('connection terminated'))
       .mockResolvedValueOnce(written);
     const release = vi.fn(async () => true);
-    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
 
     const failure = await attachFailure(attach);
 
@@ -315,9 +332,9 @@ describe('session turn lease attach port', () => {
 
   it('releases the binding it adopted when the confirmation reads no binding', async () => {
     const written = attachedBinding();
-    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(written);
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(written);
     const release = vi.fn(async () => true);
-    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
 
     const failure = await attachFailure(attach);
 
@@ -325,25 +342,39 @@ describe('session turn lease attach port', () => {
     expect(release).toHaveBeenCalledWith(written, expect.objectContaining({ status: 'detached' }));
   });
 
-  it('answers the classified refusal even when the release itself faults', async () => {
-    const find = vi.fn().mockRejectedValue(new Error('connection terminated'));
-    const release = vi.fn(async () => true);
-    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+  it('answers the classified refusal even when the release itself faults, and logs the stranded binding', async () => {
+    // The confirmation faults, the undo read succeeds and the release itself rejects: the release is
+    // genuinely reached here, the refusal stays classified, and the stranded binding is logged
+    // secret-free (session, workspace and error name only — never the error message).
+    warn.mockClear();
+    const written = attachedBinding();
+    const find = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('connection terminated'))
+      .mockResolvedValueOnce(written);
+    const release = vi.fn(async () => { throw new Error('connection terminated'); });
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
 
     const failure = await attachFailure(attach);
 
-    // A failed undo is not a decision the caller can act on: the attach stays refused, never a fault.
     expect(failure).toBeInstanceOf(SessionTurnAttachError);
     expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(release).toHaveBeenCalledWith(written, expect.objectContaining({ status: 'detached' }));
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({
+      errorCode: 'Error', event: 'session_turn_attach_compensation_failed',
+      sessionId: 'session-1', workspaceId: 'workspace-1',
+    }), 'session_turn_attach_compensation_failed');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('connection terminated');
   });
 
   it('never releases a binding another writer rebound while it confirmed', async () => {
     const foreign = attachedBinding({ principalId: 'principal-2' });
     const find = vi.fn()
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error('connection terminated'))
       .mockResolvedValueOnce(foreign);
     const release = vi.fn(async () => true);
-    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
 
     await attachFailure(attach);
 
