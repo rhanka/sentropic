@@ -83,6 +83,22 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
   }
   let handler: RemoteRequestHandler | undefined;
   let upgrade: RemoteMeshUpgradeSurface | undefined;
+  // Single-runtime ownership (N2, round 2): the cached handler and upgrade
+  // capture the authority of the runtime that first mounted this module.
+  // Presenting a different generation's ports is a hard error, never a
+  // silent reuse of the stale binding; create one module per runtime.
+  let boundAuthority: RemoteSharedAuthority | undefined;
+  const bindAuthority = (input: RemoteFeatureInput): RemoteSharedAuthority => {
+    const authority: RemoteSharedAuthority = input;
+    if (!boundAuthority) {
+      boundAuthority = authority;
+      return authority;
+    }
+    if (boundAuthority.context !== authority.context || boundAuthority.receipts !== authority.receipts) {
+      throw new Error('Remote feature module is bound to a single runtime authority: create one module per Cluster Mesh runtime generation');
+    }
+    return boundAuthority;
+  };
   // Ownership is validated at preparation: an unrestricted or overlapping
   // claim fails before the mesh ever mounts the namespace (B4, round 2).
   const claims = assertUnambiguousClaims([...rootClaims, ...(options.claims ?? [])]);
@@ -90,18 +106,18 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
     namespace,
     enabled: true,
     createRouter: (input) => {
-      handler ??= options.createHandler(input);
       // The ports pass through under the mesh's own typed contract: the
       // compiler proves the published module input is the shared authority
       // this router enforces (B5, round 2 — no cast).
-      const authority: RemoteSharedAuthority = input;
+      const authority = bindAuthority(input);
+      handler ??= options.createHandler(input);
       return createRemoteMeshRouterFromHandler(handler, claims, authority);
     },
     createUpgrade: options.createUpgrade
       ? (input) => {
+        const authority = bindAuthority(input);
         if (!upgrade) {
           const surface = options.createUpgrade?.(input);
-          const authority: RemoteSharedAuthority = input;
           upgrade = surface ? withAuthorityAdmission(surface, authority) : undefined;
         }
         return upgrade;
