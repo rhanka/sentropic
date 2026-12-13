@@ -77,7 +77,7 @@ CREATE INDEX IF NOT EXISTS uploads_by_state ON uploads (state);
 
 CREATE TABLE IF NOT EXISTS object_intents (
   id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('commit-release', 'delete-blob', 'promote-release')),
+  kind TEXT NOT NULL CHECK (kind IN ('commit-release', 'delete-blob', 'promote-release', 'stage-blob')),
   state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'failed')),
   payload TEXT NOT NULL DEFAULT '{}',
   error TEXT,
