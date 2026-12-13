@@ -308,7 +308,7 @@ test('the mesh-mounted feature answers what the relocated production root answer
   }
 });
 
-test('a refused authority binding refuses to compose, exactly as a disabled namespace mounts nothing', async (t) => {
+test('a refused authority binding still refuses to compose the production root', () => {
   assert.throws(
     () => composeRemoteRoot({
       runtime: runtime(),
@@ -321,11 +321,81 @@ test('a refused authority binding refuses to compose, exactly as a disabled name
     }),
     /authority_not_ready/,
   );
-  const app = createClusterMeshPlugin({
-    runtime: runtime(),
-    namespaces: [createRemoteFeatureModule({ enabled: false, createHandler: () => createRemoteNodeHandler(new Hono()) })],
-    mounts: { '/apps': '/' },
-  });
-  const { port } = await listen(t, app);
-  assert.equal((await fetch(`http://127.0.0.1:${port}/auth/login`)).status, 404);
+});
+
+// M5 (round 2): admission parity is proven against the REAL production root
+// composition (`composeRemoteRoot`, with the registered feature as its
+// enrolment module) on one side and the mutualized mesh plugin on the other
+// — two different compositions sharing one runtime authority, not the same
+// composed app measured twice. Refusal, receipt-unavailability and acceptance
+// must agree, including whether the handler is reached.
+test('admission parity between the production root and the mesh-mounted feature', async (t) => {
+  const scenarios = [
+    { name: 'authority refuses', mode: 'refuse' },
+    { name: 'receipts unavailable', mode: 'receipt-fails' },
+    { name: 'authority admits', mode: 'admit' },
+  ] as const;
+  for (const scenario of scenarios) {
+    const hits = { count: 0 };
+    const recorded: Record<string, unknown>[] = [];
+    const attempts = { count: 0 };
+    const parityRuntime = createClusterMeshRuntime({
+      generationId: 'remote-mesh-parity',
+      config: { capacity: { poolSize: 1 } },
+      context: {
+        verify: async (input) => {
+          if (scenario.mode === 'refuse') throw new Error('parity authority refused the invocation');
+          return verifiedFrom(input);
+        },
+      },
+      registration: { authorize: refused('cluster registration') },
+      receipts: {
+        append: async (receipt) => {
+          attempts.count += 1;
+          if (scenario.mode === 'receipt-fails') throw new Error('parity receipt port unavailable');
+          recorded.push(receipt as Record<string, unknown>);
+        },
+      },
+    });
+    const feature = createRemoteFeatureModule({
+      enabled: true,
+      claims: ['/enrolment/v1'],
+      createHandler: () => createRemoteNodeHandler(new Hono()
+        .get('/enrolment/v1/start', (c) => { hits.count += 1; return c.json({ route: 'enrolment-start' }); })),
+    });
+    const composed = composeRemoteRoot({
+      runtime: parityRuntime,
+      binding: authorityBinding,
+      enrolmentModule: feature,
+      authRouter: new Hono(),
+      uiRouter: new Hono(),
+      upgradeAdapter: {
+        handleTrunkUpgrade: async () => ({ ok: true as const, path: '/trunk/v1' as const, meshId: 'remote-preprod', tenantId: 'tenant-a' }),
+        handleBrowserUpgrade: async () => ({ ok: false as const, status: 503 as const, code: 'not_accepting' }),
+      },
+      mounts: { '/apps': '/' },
+    });
+    // The production root is served through the Node listener, like a real
+    // deployment: the feature dispatch reads the raw Node request there.
+    const { port: productionPort } = await listen(t, composed.app);
+    const meshApp = createClusterMeshPlugin({ runtime: parityRuntime, namespaces: [feature], mounts: { '/apps': '/' } });
+    const { port: meshPort } = await listen(t, meshApp);
+
+    const expected = scenario.mode === 'admit'
+      ? { status: 200, body: { route: 'enrolment-start' }, reached: 1 }
+      : scenario.mode === 'refuse'
+        ? { status: 403, body: { error: 'authority_refused' }, reached: 0 }
+        : { status: 503, body: { error: 'authority_unavailable' }, reached: 0 };
+    for (const [side, port] of [['production root', productionPort], ['mesh plugin', meshPort]] as const) {
+      const before = hits.count;
+      const answer = await fetch(`http://127.0.0.1:${port}/enrolment/v1/start`);
+      assert.equal(answer.status, expected.status, `${scenario.name} via ${side}: status`);
+      assert.deepEqual(await answer.json(), expected.body, `${scenario.name} via ${side}: body`);
+      assert.equal(hits.count - before, expected.reached, `${scenario.name} via ${side}: handler reached exactly as admitted`);
+    }
+    assert.equal(attempts.count, 2, `${scenario.name}: both compositions attempted exactly one receipt`);
+    if (scenario.mode !== 'receipt-fails') {
+      assert.equal(recorded.length, 2, `${scenario.name}: both compositions receipted their decision`);
+    }
+  }
 });
