@@ -290,6 +290,7 @@ export const sessionTurnPortsFor = (
     generation,
     list: input => listWorkspaceSessions(pool, input, generation),
     membership: membershipOf,
+    release: (current, next) => store.compareAndSet(current, next),
     renew: (current, next) => store.compareAndSet(current, next),
     verify: request => tokens.verify(request),
     workspaceAccess: workspaceAccessOf,

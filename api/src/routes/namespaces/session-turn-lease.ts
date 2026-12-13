@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
+import { logger } from '../../logger';
 import { SESSION_TURN_SCOPES, type SessionTurnAuthorizeRecord, type SessionTurnRefusalCode }
   from '../../services/chat/session-turn-authorizer';
 
@@ -45,6 +46,11 @@ export interface SessionTurnPilotDeps {
   }): Promise<SessionWorkspaceBinding>;
   /** Version-bumping renewal of `updatedAt`, the anchor of the derived lease. */
   renew(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
+  /**
+   * CAS detach undoing a new adoption of this request when a post-write check refuses it, so a
+   * failed lease never leaves the session bound with no lease issued. Absent: no undo port.
+   */
+  release?(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
   /** The generation this host serves, with the instant it started serving it. */
   generation(): { generationId: string; status: string; createdAt: string } | undefined;
   /**
@@ -107,6 +113,13 @@ const leaseRequest = z.strictObject({
 });
 
 const id = (value: string): string => value;
+
+/** The secret-free identity of a fault worth logging: its code or name, never its message. */
+const compensationErrorCode = (error: unknown): string => {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && code) return code;
+  return error instanceof Error ? error.name : 'unknown';
+};
 
 const sessionsQuery = z.object({
   workspaceId: z.string().trim().min(1).max(128),
@@ -173,15 +186,21 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       sessionId, workspaceId };
 
     // A lease is only meaningful on the generation this host serves: the client re-leases after a
-    // cutover instead of resuming a turn the new generation cannot claim.
+    // cutover instead of resuming a turn the new generation cannot claim. The identity sampled here
+    // fences the whole request: the generation read again after the confirmation must be this one,
+    // even when a cutover lands inside the same millisecond and no timestamp can tell them apart.
     const generation = deps.generation();
     if (!generation || generation.status !== 'active') {
       record('refused', refusal('generation_stale', authority));
       return c.json({ error: 'session_turn_unavailable' }, 503);
     }
+    const entryGenerationId = generation.generationId;
 
     const existing = await deps.binding(sessionId);
     let bound: SessionWorkspaceBinding;
+    // Only an adoption this request transitions from absent or detached is its to undo: a renewed
+    // pre-existing binding is never detached by a refusal of this request.
+    let adoptedByThisRequest = false;
     if (!existing) {
       const created = await attachBound(authority);
       if ('refusal' in created) {
@@ -189,6 +208,7 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
         return c.json({ error: created.refusal }, ATTACH_STATUS[created.refusal]);
       }
       bound = created.binding;
+      adoptedByThisRequest = true;
     } else {
       // One uniform refusal for a foreign tenant and a foreign principal: no existence oracle.
       if (existing.tenantId !== membership.tenantId || existing.principalId !== principal.principalId) {
@@ -204,6 +224,7 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
             return c.json({ error: reattached.refusal }, ATTACH_STATUS[reattached.refusal]);
           }
           bound = reattached.binding;
+          adoptedByThisRequest = true;
         } else {
           record('refused', refusal('binding_refused', { ...authority, tenantId: existing.tenantId }));
           return c.json({ error: 'session_turn_conflict' }, 409);
@@ -225,15 +246,55 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       }
     }
 
-    const confirmed = await deps.binding(sessionId);
+    // Undo of a post-write refusal: only the adoption this request made, and only while the row is
+    // still the caller's own attached binding. A binding another writer rebound is never detached.
+    // A compensation that itself fails is logged secret-free and never changes the refusal.
+    const detachAdoption = async (candidate: SessionWorkspaceBinding | null): Promise<void> => {
+      if (!adoptedByThisRequest || !deps.release || !candidate) return;
+      if (candidate.status !== 'attached' || candidate.sessionId !== sessionId
+        || candidate.workspaceId !== workspaceId || candidate.tenantId !== membership.tenantId
+        || candidate.principalId !== principal.principalId) return;
+      const timestamp = new Date(now()).toISOString();
+      const failure = { errorCode: 'cas_conflict', event: 'session_turn_attach_compensation_failed',
+        sessionId, workspaceId };
+      try {
+        if (!await deps.release(candidate, { ...candidate, detachedAt: timestamp,
+          status: 'detached', updatedAt: timestamp, version: candidate.version + 1 })) {
+          logger.warn(failure, failure.event);
+        }
+      } catch (error) {
+        logger.warn({ ...failure, errorCode: compensationErrorCode(error) }, failure.event);
+      }
+    };
+
     // The confirmation is asynchronous and the answer depends on it, so the generation is read only
-    // once it has settled: a cutover that lands inside that read can no longer leave this lease
-    // naming a generation the host stopped serving. The state check below then proves the write is
-    // not older than the generation that serves it.
+    // once it has settled — on the happy path, on a fault and on a timeout alike: a cutover that
+    // lands inside that read can no longer leave this lease naming a retired generation. A faulting
+    // confirmation is a classified refusal with an audit record, never an unhandled host fault, and
+    // the adoption it could not confirm is detached again instead of left half-bound.
+    let confirmed: SessionWorkspaceBinding | null = null;
+    let confirmationFaulted = false;
+    try {
+      confirmed = await deps.binding(sessionId);
+    } catch {
+      confirmationFaulted = true;
+    }
     const served = deps.generation();
+    if (confirmationFaulted) {
+      await detachAdoption(bound);
+      record('refused', refusal('binding_refused',
+        served ? { ...authority, generationId: served.generationId } : authority));
+      return c.json({ error: 'session_turn_unavailable' }, 503);
+    }
     if (!served || served.status !== 'active') {
+      await detachAdoption(confirmed);
       record('refused', refusal('generation_stale', authority));
       return c.json({ error: 'session_turn_unavailable' }, 503);
+    }
+    if (served.generationId !== entryGenerationId) {
+      await detachAdoption(confirmed);
+      record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
+      return c.json({ error: 'session_turn_conflict' }, 409);
     }
     // Ownership is re-proved on the binding that actually landed: a writer that rebound the session
     // to another principal (or another workspace) must not hand this caller a lease on it.
@@ -241,6 +302,7 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       && confirmed.workspaceId === workspaceId && confirmed.tenantId === membership.tenantId
       && confirmed.principalId === principal.principalId;
     if (!confirmed || !owned) {
+      await detachAdoption(confirmed);
       record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
@@ -248,6 +310,7 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     const renewedAt = Date.parse(confirmed.updatedAt);
     if (confirmed.version !== bound.version || confirmed.updatedAt !== bound.updatedAt
       || !Number.isFinite(renewedAt) || renewedAt < Date.parse(served.createdAt)) {
+      await detachAdoption(confirmed);
       record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
       return c.json({ error: 'session_turn_conflict' }, 409);
     }
