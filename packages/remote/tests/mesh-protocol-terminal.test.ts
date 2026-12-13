@@ -132,7 +132,7 @@ test('a protocol failure during asynchronous admission is terminal and replays n
   upgrade.browserPort.install('/ws/v1', () => pending);
   const app = createClusterMeshPlugin({
     runtime: runtime(),
-    namespaces: [createRemoteFeatureModule({ enabled: true, createHandler: () => createRemoteNodeHandler(new Hono()) })],
+    namespaces: [createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-terminal', createHandler: () => createRemoteNodeHandler(new Hono()) })],
     mounts: { '/apps': '/' },
   });
   const { server, port } = await listen(t, app);

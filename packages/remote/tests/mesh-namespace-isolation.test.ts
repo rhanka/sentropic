@@ -47,6 +47,7 @@ async function listen(
 // `composeRemoteRoot` and the Pages deployment mount them on one instance.
 const remoteModule = (): ClusterMeshHonoNamespaceModule => createRemoteFeatureModule({
   enabled: true,
+  generationId: 'remote-mesh-isolation',
   claims: ['/remote-ui'],
   createHandler: () => createRemoteNodeHandler(new Hono()
     .get('/auth/callback', (c) => c.json({ route: 'remote-auth' }))
@@ -183,6 +184,7 @@ test('the native handler receives the namespace-relative path under every mount'
   for (const [name, mounts, publicPath] of cases) {
     const module = createRemoteFeatureModule({
       enabled: true,
+      generationId: 'remote-mesh-isolation',
       createHandler: () => createRemoteNodeHandler(new Hono()
         .get('/auth/callback', (c) => c.json({ path: c.req.path, probe: c.req.query('probe') ?? null }))),
     });
@@ -247,6 +249,7 @@ test('path rewriting supports mounts containing the claim and refuses encoded se
     const hits = { count: 0 };
     const module = createRemoteFeatureModule({
       enabled: true,
+      generationId: 'remote-mesh-isolation',
       createHandler: () => createRemoteNodeHandler(new Hono()
         .get('/auth/callback', (c) => {
           hits.count += 1;
@@ -264,6 +267,7 @@ test('path rewriting supports mounts containing the claim and refuses encoded se
   const hits = { count: 0 };
   const module = createRemoteFeatureModule({
     enabled: true,
+    generationId: 'remote-mesh-isolation',
     createHandler: () => createRemoteNodeHandler(new Hono()
       .all('*', (c) => { hits.count += 1; return c.json({ path: c.req.path }); })),
   });

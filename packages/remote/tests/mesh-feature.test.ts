@@ -109,6 +109,7 @@ test('registered remote feature mounts its HTTP routes through the cluster-mesh 
     .get('/status', (c) => c.json({ route: 'remote-ui' }));
   const module = createRemoteFeatureModule({
     enabled: true,
+    generationId: 'remote-mesh-feature',
     createHandler: () => { calls.created += 1; return createRemoteNodeHandler(root); },
   });
   assert.equal(module.namespace, '/apps');
@@ -144,7 +145,7 @@ test('disabled remote feature mounts nothing and exposes no upgrade surface', as
 test('the browser websocket connects, receives and sends through the mesh surface', async (t) => {
   const app = createClusterMeshPlugin({
     runtime: runtime(),
-    namespaces: [createRemoteFeatureModule({ enabled: true, createHandler: () => createRemoteNodeHandler(new Hono()) })],
+    namespaces: [createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-feature', createHandler: () => createRemoteNodeHandler(new Hono()) })],
     mounts: { '/apps': '/' },
   });
   const seen: { records: unknown[]; previousId?: string; socket?: BrowserSocket } = { records: [] };
@@ -174,7 +175,7 @@ test('the browser websocket connects, receives and sends through the mesh surfac
 test('the trunk websocket dials through the mesh surface and carries binary frames', async (t) => {
   const app = createClusterMeshPlugin({
     runtime: runtime(),
-    namespaces: [createRemoteFeatureModule({ enabled: true, createHandler: () => createRemoteNodeHandler(new Hono()) })],
+    namespaces: [createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-feature', createHandler: () => createRemoteNodeHandler(new Hono()) })],
     mounts: { '/apps': '/' },
   });
   const seen: { dialed: number; wrote: boolean; received: number[] } = { dialed: 0, wrote: false, received: [] };
@@ -209,7 +210,7 @@ test('the trunk websocket dials through the mesh surface and carries binary fram
 test('an upgrade on a path the feature does not declare is refused with 404', async (t) => {
   const app = createClusterMeshPlugin({
     runtime: runtime(),
-    namespaces: [createRemoteFeatureModule({ enabled: true, createHandler: () => createRemoteNodeHandler(new Hono()) })],
+    namespaces: [createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-feature', createHandler: () => createRemoteNodeHandler(new Hono()) })],
     mounts: { '/apps': '/' },
   });
   const installed: string[] = [];
@@ -281,6 +282,7 @@ test('the mesh-mounted feature answers what the relocated production root answer
     runtime: runtime(),
     namespaces: [createRemoteFeatureModule({
       enabled: true,
+      generationId: 'remote-mesh-feature',
       claims: ['/enrolment/v1', '/remote-ui'],
       createHandler: () => createRemoteNodeHandler(composed.app),
     })],
@@ -338,6 +340,7 @@ test('admission parity between the production root and the mesh-mounted feature'
   for (const scenario of scenarios) {
     const hits = { count: 0 };
     const recorded: Record<string, unknown>[] = [];
+    const unverifiedRefusals: Record<string, unknown>[] = [];
     const attempts = { count: 0 };
     const parityRuntime = createClusterMeshRuntime({
       generationId: 'remote-mesh-parity',
@@ -359,7 +362,9 @@ test('admission parity between the production root and the mesh-mounted feature'
     });
     const feature = createRemoteFeatureModule({
       enabled: true,
+      generationId: 'remote-mesh-parity',
       claims: ['/enrolment/v1'],
+      unverifiedRefusals: { record: (refusal) => { unverifiedRefusals.push(refusal as unknown as Record<string, unknown>); } },
       createHandler: () => createRemoteNodeHandler(new Hono()
         .get('/enrolment/v1/start', (c) => { hits.count += 1; return c.json({ route: 'enrolment-start' }); })),
     });
@@ -393,9 +398,14 @@ test('admission parity between the production root and the mesh-mounted feature'
       assert.deepEqual(await answer.json(), expected.body, `${scenario.name} via ${side}: body`);
       assert.equal(hits.count - before, expected.reached, `${scenario.name} via ${side}: handler reached exactly as admitted`);
     }
-    assert.equal(attempts.count, 2, `${scenario.name}: both compositions attempted exactly one receipt`);
-    if (scenario.mode !== 'receipt-fails') {
-      assert.equal(recorded.length, 2, `${scenario.name}: both compositions receipted their decision`);
+    if (scenario.mode === 'refuse') {
+      assert.equal(attempts.count, 0, 'authority refuses: zero verified receipts attempted');
+      assert.equal(unverifiedRefusals.length, 2, 'authority refuses: both compositions recorded an unverified refusal');
+    } else {
+      assert.equal(attempts.count, 2, `${scenario.name}: both compositions attempted exactly one receipt`);
+      if (scenario.mode === 'admit') {
+        assert.equal(recorded.length, 2, `${scenario.name}: both compositions receipted their decision`);
+      }
     }
   }
 });
