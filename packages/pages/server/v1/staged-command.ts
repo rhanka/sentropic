@@ -60,7 +60,8 @@ export type StagedCommandIdentity = {
   codecVersion: 'artifacts-command/v1';
 };
 
-function identityOver(input: StagedCommandInput, entries: readonly unknown[]): StagedCommandIdentity {
+function identityOver(input: Omit<StagedCommandInput, 'files'>,
+  entries: readonly unknown[]): StagedCommandIdentity {
   const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
   const sorted = [...entries].sort((left, right) => {
     const a = JSON.stringify(left);
