@@ -40,6 +40,7 @@ async function loopbackStack(
   t: { after: (fn: () => void) => void },
   flags: {
     receiptFails: boolean;
+    receiptGate?: Promise<void>;
     verifyGate?: Promise<void>;
     onVerify?: () => void;
     maxPendingUpgradeAdmissions?: number;
@@ -80,6 +81,7 @@ async function loopbackStack(
     receipts: {
       append: async (receipt) => {
         if (flags.receiptFails) throw new Error('loopback receipt port unavailable');
+        if (flags.receiptGate) await flags.receiptGate;
         seen.receipts.push(receipt as Record<string, unknown>);
       },
     },
@@ -338,4 +340,36 @@ test('concurrent stalled authority verifications hit the bounded reservation and
   t.after(() => afterRefusals.terminate());
   await wsOpened(afterRefusals);
   await until(() => seen.trunkDials === 1, 'trunk dial after released refusal slots');
+});
+
+// R4-2 (round 4): the admission timer bounds socket service, not authority
+// work. The abort is checked before the accepted receipt append but the append
+// itself is awaited, so a timeout that fires while it is pending refuses the
+// upgrade (503) without recalling the append: the receipt is still written when
+// the port settles, and an accepted receipt can therefore exist for an upgrade
+// that was never served. No handshake, browser admission or trunk dial happens
+// first, so the drift is audit-only. This test documents that behaviour; the
+// authority-side bound stays a deployment item.
+test('a timeout during the accepted receipt append refuses the upgrade and still records the receipt', async (t) => {
+  let releaseReceipt!: () => void;
+  const receiptGate = new Promise<void>((resolve) => { releaseReceipt = resolve; });
+  const flags = { receiptFails: false, receiptGate, upgradeAdmissionTimeoutMs: 120 };
+  const { port, seen } = await loopbackStack(t, flags);
+
+  const stalled = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    handshakeTimeout: 1_000,
+    headers: { origin, cookie: `${cookieName}=valid-token`, 'x-invocation-id': 'inv-slow-append' },
+  });
+  t.after(() => stalled.terminate());
+  await assert.rejects(wsOpened(stalled), /status 503/, 'the timed-out admission refuses the upgrade');
+  assert.equal(seen.receipts.length, 0, 'the accepted receipt is still pending when the upgrade is refused');
+  assert.equal(seen.browserAdmissions, 0, 'the refused upgrade is never admitted');
+
+  // The append was entered before the abort signalled; settling it now shows the
+  // accepted receipt the refused upgrade leaves behind.
+  releaseReceipt();
+  await until(() => seen.receipts.length === 1, 'the stalled accepted receipt append');
+  assert.equal(seen.receipts[0].invocationId, 'inv-slow-append');
+  assert.equal(seen.receipts[0].decision, 'accepted', 'an accepted receipt exists for an upgrade that was never served');
+  assert.equal(seen.browserAdmissions, 0, 'the receipt never turns into a served upgrade');
 });
