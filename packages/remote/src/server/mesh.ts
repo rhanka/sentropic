@@ -178,14 +178,24 @@ export class AuthorityRefusalError extends Error {
 export async function admitInvocation(
   authority: RemoteSharedAuthority,
   invocation: RemoteInvocationRequest,
+  signal?: AbortSignal,
 ): Promise<VerifiedInvocationContext> {
+  if (signal?.aborted) {
+    throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
+  }
   let verified: VerifiedInvocationContext;
   try {
     verified = await authority.context.verify(invocation);
   } catch (error) {
+    if (signal?.aborted) {
+      throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
+    }
     const reason = error instanceof Error ? error.message : 'invocation refused';
     await Promise.resolve(authority.unverifiedRefusals?.record(unverifiedRefusalOf(invocation, reason))).catch(() => undefined);
     throw new AuthorityRefusalError(403, 'authority_refused', reason);
+  }
+  if (signal?.aborted) {
+    throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
   }
   if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {
     const reason = 'verified invocation context does not match the invocation';

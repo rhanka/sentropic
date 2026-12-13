@@ -40,6 +40,8 @@ export interface RemoteMeshUpgradeSocket {
 
 export interface RemoteMeshUpgradeSurface {
   readonly paths: readonly string[];
+  /** Optional synchronous pre-auth check (never completes a handshake or dials). */
+  preflight?(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket): boolean;
   handle(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket): void | Promise<void>;
 }
 
@@ -259,6 +261,34 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
     void tracked.finally(() => { admissions.delete(tracked); });
   }
 
+  function preflightUpgrade(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket): boolean {
+    const raw = socket.request;
+    if (!accepting) {
+      rejectUpgrade(socket.socket, '503 Service Unavailable');
+      return false;
+    }
+    if (request.route === browserUpgradePath) {
+      const originOk = headerValue(raw.headers, 'origin') === options.origin;
+      const cookieOk = cookieCount(headerValue(raw.headers, 'cookie'), options.cookieName) === 1;
+      if (!browserUpgrade || !isUpgradeRequest(request.method, raw.headers) || !originOk || !cookieOk) {
+        options.audit.record('upgrade-refused');
+        rejectUpgrade(socket.socket, '400 Bad Request');
+        return false;
+      }
+      return true;
+    }
+    if (request.route === trunkUpgradePath) {
+      const cleanTrunk = !raw.headers.origin && !raw.headers.cookie;
+      if (!isUpgradeRequest(request.method, raw.headers) || !cleanTrunk || preAuth >= preAuthSockets) {
+        rejectUpgrade(socket.socket, '400 Bad Request');
+        return false;
+      }
+      return true;
+    }
+    rejectUpgrade(socket.socket, '404 Not Found');
+    return false;
+  }
+
   return {
     browserPort: {
       install(path, upgrade) {
@@ -269,27 +299,17 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
 
     upgrade: {
       paths: [browserUpgradePath, trunkUpgradePath],
+      preflight: preflightUpgrade,
       handle(request, socket) {
+        if (!preflightUpgrade(request, socket)) return;
         const raw = socket.request;
-        const upgrade = browserUpgrade;
-        if (!accepting) return rejectUpgrade(socket.socket, '503 Service Unavailable');
         if (request.route === browserUpgradePath) {
-          const originOk = headerValue(raw.headers, 'origin') === options.origin;
-          const cookieOk = cookieCount(headerValue(raw.headers, 'cookie'), options.cookieName) === 1;
-          if (!upgrade || !isUpgradeRequest(request.method, raw.headers) || !originOk || !cookieOk) {
-            options.audit.record('upgrade-refused');
-            return rejectUpgrade(socket.socket, '400 Bad Request');
-          }
-          const action = upgrade;
+          const action = browserUpgrade!;
           return browserServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
             wireBrowserPeer(peer, requestFromUpgrade(raw), action);
           });
         }
         if (request.route === trunkUpgradePath) {
-          const cleanTrunk = !raw.headers.origin && !raw.headers.cookie;
-          if (!isUpgradeRequest(request.method, raw.headers) || !cleanTrunk || preAuth >= preAuthSockets) {
-            return rejectUpgrade(socket.socket, '400 Bad Request');
-          }
           preAuth += 1;
           // The reservation is released on exactly one terminal outcome: the
           // peer is upgraded, the handshake is aborted, the socket errors, or
@@ -313,7 +333,6 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
             throw error;
           }
         }
-        return rejectUpgrade(socket.socket, '404 Not Found');
       },
     },
 
