@@ -193,7 +193,11 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     };
     try {
       const result = await ingestJsonStream<StagedContent>({ bytes: counted(), contentFields: CONTENT_FIELDS,
-        placeholders: true, active: () => identity.streaming !== false,
+        // M3 — staging starts only once the seal has decided that this call
+        // is a publication it may stream. Content that arrives before the
+        // call's own name is therefore never staged: a request cannot
+        // authorize the work it asks for by the order of its members.
+        placeholders: true, active: () => identity.streaming === true,
         observe: (key, value, depth, container) => {
           // The identity of the call is learned before its content: the id at
           // depth 1 and the tool name at depth 2 are what a failure has to
@@ -301,11 +305,14 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
    */
   async function seamPublish(tool: ArtifactsToolName, args: Record<string, unknown>,
     stagedList: readonly StagedContent[], actor: Actor, signal?: AbortSignal): Promise<SeamOutcome> {
-    if (args.edits !== undefined || (Array.isArray(args.assets) && args.assets.length > 0) ||
-      args.keepUnmodifiedPaths === true) {
-      return refuseVariant(tool, 'its edits, assets or retained paths need content that staging no longer holds inline');
-    }
-    const files = stagedFilesFromArgs(args, stagedList);
+    // B1 — a publication form whose content the request does not carry is
+    // resolved from storage by the host, never refused here: an edit set names
+    // the release it applies to, an asset names a pinned blob, an upload
+    // session, a copy or a carry, and the retained path set names the release
+    // it completes. None of those bytes ever travel on the wire, so none of
+    // them is re-inlined to be served.
+    const inline = Array.isArray(args.files);
+    const files = inline ? stagedFilesFromArgs(args, stagedList) : [];
     if (files === undefined) {
       return refuseVariant(tool, 'its file entries do not map one-to-one onto the staged content of the request');
     }
@@ -313,8 +320,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     // entry keeps the keys it carried, and only its content representation is
     // replaced by an empty value of that same representation, because the
     // content itself is staged here and never inline. Synthesizing a fresh
-    // entry instead would publish a submission the profile refuses.
-    const descriptors = (Array.isArray(args.files) ? args.files : []).map((entry) => {
+    // entry instead would publish a submission the profile refuses. An edit
+    // publication declares no file set at all: injecting one would let the
+    // profile read two exclusive content sources at once.
+    const descriptors = (inline ? args.files as unknown[] : []).map((entry) => {
       if (!isRecord(entry)) return entry;
       const copy: Record<string, unknown> = { ...entry };
       if (stagedIndexOf(entry.text) !== undefined) copy.text = '';
@@ -322,7 +331,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       return copy;
     });
     try {
-      host.profile.validate(tool, { ...args, files: descriptors },
+      host.profile.validate(tool, inline ? { ...args, files: descriptors } : args,
         typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined);
     } catch (cause) {
       return { kind: 'failure', cause };
@@ -344,6 +353,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       expectedCurrentReleaseId: (args.expectedCurrentReleaseId as string | null | undefined) ?? null,
       ...(isRecord(args.profile) ? { profile: args.profile } : {}),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+      ...(Array.isArray(args.edits) ? { edits: args.edits as NonNullable<StagedPublishInput['edits']> } : {}),
+      ...(Array.isArray(args.assets) ? { assets: args.assets as NonNullable<StagedPublishInput['assets']> } : {}),
+      ...(args.keepUnmodifiedPaths === true ? { keepUnmodifiedPaths: true } : {}),
       files,
     }, actor);
     return { kind: 'published', result };
@@ -600,11 +612,12 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
     if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
     if (stream !== undefined && seamActive && method === 'POST' && PUBLISH_TOOLS.has(name)) {
-      const identity: SeamIdentity = {};
+      // M3 — the seal ran above: authorization, then the walk. The walk is
+      // told that it may stream because that decision has already been made.
+      const identity: SeamIdentity = { streaming: true };
       let walked: Awaited<ReturnType<typeof ingestStaged>>;
       try {
-        // The tool is fixed by the path here, and already authorized above:
-        // the walk has nothing left to decide, only content to stage.
+        // The tool is fixed by the path, so the walk decides nothing.
         walked = await ingestStaged(stream(), identity, () => ({ kind: 'stream' }), request.signal);
       } catch (failure) {
         const rejected = seamRejection(failure);
