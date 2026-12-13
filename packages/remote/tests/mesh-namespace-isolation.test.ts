@@ -6,7 +6,7 @@ import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { createRemoteFeatureModule } from '../src/server/feature.ts';
-import { createRemoteMeshRouterFromHandler, createRemoteNodeHandler } from '../src/server/mesh.ts';
+import { createRemoteMeshRouterFromHandler, createRemoteNodeHandler, hasDotResolutionDrift } from '../src/server/mesh.ts';
 
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
 
@@ -311,4 +311,54 @@ test('path rewriting supports mounts containing the claim and refuses encoded se
     assert.ok(res.status === 400 || res.status === 404, `unsafe path ${unsafe} must be refused (got ${res.status})`);
   }
   assert.equal(hits.count, 0, 'none of the unsafe paths may reach the native handler');
+});
+
+// R6-1 (round 6): every vector above is refused by the dot, edge-space and
+// control-character checks before the structural guard runs, so the guard and
+// the non-ASCII claim round-trip had no direct coverage.
+test('the drift guard refuses a target its own re-parse would not name', () => {
+  // A raw `#` fragment is the case only this layer refuses: the parser
+  // truncates the pathname at `#` while the path admitted and receipted keeps
+  // it, so the handler would route a path no receipt names.
+  assert.equal(hasDotResolutionDrift('/auth/callback#frag', '/auth/callback#frag', '/auth'), true, 'a raw fragment drifts');
+  // A parent escape, were it ever to reach this layer.
+  assert.equal(hasDotResolutionDrift('/auth/../secret', '/auth/../secret', '/auth'), true, 'a resolved parent escape leaves the claim');
+});
+
+test('the drift guard admits encoded segments under a non-ASCII claim', async (t) => {
+  // Legitimate targets: the claim prefix is compared in encoded form and the
+  // segments are compared decoded, so neither a non-ASCII claim nor an
+  // encoded character inside a segment is a drift.
+  for (const [rewritten, admitted, claimPrefix] of [
+    ['/caf%C3%A9/statut', '/café/statut', '/caf%C3%A9'],
+    ['/auth/a%20b', '/auth/a%20b', '/auth'],
+    ['/auth/file%2Etxt', '/auth/file%2Etxt', '/auth'],
+    ['/auth/a%3Fb', '/auth/a%3Fb', '/auth'],
+    ['/auth/callback?probe=kept', '/auth/callback', '/auth'],
+  ] as const) {
+    assert.equal(hasDotResolutionDrift(rewritten, admitted, claimPrefix), false, `${rewritten} must not drift`);
+  }
+  // The same targets through the dispatch that calls the guard: each one
+  // reaches the native handler with its own path.
+  const hits: string[] = [];
+  const module = createRemoteFeatureModule({
+    enabled: true,
+    generationId: 'remote-mesh-isolation',
+    claims: ['/café'],
+    createHandler: () => createRemoteNodeHandler(new Hono()
+      .all('*', (c) => { hits.push(c.req.path); return c.json({ path: c.req.path }); })),
+  });
+  const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module] });
+  const { port } = await listen(t, plugin);
+  for (const [probe, path] of [
+    ['/apps/caf%C3%A9/statut', '/café/statut'],
+    ['/apps/auth/a%20b', '/auth/a b'],
+    ['/apps/auth/file%2Etxt', '/auth/file.txt'],
+    ['/apps/auth/a%3Fb', '/auth/a%3Fb'],
+  ] as const) {
+    const res = await rawGet(port, probe);
+    assert.equal(res.status, 200, `${probe} must be admitted (got ${res.status})`);
+    assert.deepEqual(JSON.parse(res.body), { path }, `${probe} reaches the handler with its own path`);
+  }
+  assert.deepEqual(hits, ['/café/statut', '/auth/a b', '/auth/file.txt', '/auth/a%3Fb'], 'the guard refuses none of them');
 });
