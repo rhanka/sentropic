@@ -37,7 +37,13 @@ export interface RemoteFeatureOptions {
   readonly createUpgrade?: (authority: RemoteFeatureInput) => RemoteMeshUpgradeSurface | undefined;
   // Records unverified invocation refusals without promoting caller claims.
   readonly unverifiedRefusals?: UnverifiedRefusalPort;
+  // Bounded upgrade admission reservation and timeout before awaiting authority.
+  readonly maxPendingUpgradeAdmissions?: number;
+  readonly upgradeAdmissionTimeoutMs?: number;
 }
+
+const defaultMaxPendingUpgradeAdmissions = 64;
+const defaultUpgradeAdmissionTimeoutMs = 5_000;
 
 // The paths the relocated Remote root answers by itself, taken from the same
 // mount map the rest of the composition uses.
@@ -50,30 +56,66 @@ function refuseUpgrade(socket: RemoteMeshUpgradeSocket, status: 403 | 503): void
   raw.end(`HTTP/1.1 ${line}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
-// Upgrade admission is the same shared-authority gate as HTTP (B5, round 2):
-// the invocation is verified and receipted against the verified context
-// BEFORE the namespace surface sees the socket, and a refusal answers the
-// handshake instead of upgrading it.
+// Upgrade admission is the same shared-authority gate as HTTP (B5, round 2)
+// with bounded pre-auth admission reservation and timeout before awaiting the
+// authority (N5, round 3): invalid protocol/origin requests are rejected at
+// preflight without reaching the authority, concurrent pending verifications
+// are capped and timed out with guaranteed release on every outcome, and no
+// handshake, browser admission or trunk dial happens before verification and
+// receipt persistence succeed.
 function withAuthorityAdmission(
   surface: RemoteMeshUpgradeSurface,
   authority: RemoteSharedAuthority,
+  limits: { readonly maxPendingAdmissions: number; readonly admissionTimeoutMs: number },
 ): RemoteMeshUpgradeSurface {
+  let pendingAdmissions = 0;
   return {
     paths: surface.paths,
+    ...(surface.preflight ? { preflight: surface.preflight.bind(surface) } : {}),
     async handle(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket) {
+      if (socket.socket.destroyed) return;
+      if (surface.preflight && !surface.preflight(request, socket)) return;
+      if (pendingAdmissions >= limits.maxPendingAdmissions) {
+        refuseUpgrade(socket, 503);
+        return;
+      }
+      pendingAdmissions += 1;
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          pendingAdmissions -= 1;
+        }
+      };
       const invocation = invocationFrom(request.method, request.route, (name) => {
         const value = request.headers[name] ?? request.headers[name.toLowerCase()];
         return Array.isArray(value) ? value[0] : value;
       });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const abort = new AbortController();
+      const admission = admitInvocation(authority, invocation, abort.signal);
+      admission.catch(() => undefined);
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          abort.abort();
+          reject(new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification timed out'));
+        }, limits.admissionTimeoutMs);
+      });
       try {
-        await admitInvocation(authority, invocation);
+        await Promise.race([admission, timeout]);
       } catch (error) {
         if (error instanceof AuthorityRefusalError) {
           refuseUpgrade(socket, error.status);
           return;
         }
         throw error;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        release();
       }
+      if (timedOut || socket.socket.destroyed) return;
       return surface.handle(request, socket);
     },
   };
@@ -89,6 +131,14 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
         throw new Error(`Cluster Mesh namespace ${namespace} is disabled`);
       },
     };
+  }
+  const maxPendingAdmissions = options.maxPendingUpgradeAdmissions ?? defaultMaxPendingUpgradeAdmissions;
+  if (!Number.isSafeInteger(maxPendingAdmissions) || maxPendingAdmissions < 1) {
+    throw new Error('Remote feature maxPendingUpgradeAdmissions must be a positive integer');
+  }
+  const admissionTimeoutMs = options.upgradeAdmissionTimeoutMs ?? defaultUpgradeAdmissionTimeoutMs;
+  if (!Number.isFinite(admissionTimeoutMs) || admissionTimeoutMs <= 0) {
+    throw new Error('Remote feature upgradeAdmissionTimeoutMs must be a positive number');
   }
   let handler: RemoteRequestHandler | undefined;
   let upgrade: RemoteMeshUpgradeSurface | undefined;
@@ -144,7 +194,7 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
         const authority = bindAuthority(input);
         if (!upgrade) {
           const surface = options.createUpgrade?.(input);
-          upgrade = surface ? withAuthorityAdmission(surface, authority) : undefined;
+          upgrade = surface ? withAuthorityAdmission(surface, authority, { maxPendingAdmissions, admissionTimeoutMs }) : undefined;
         }
         return upgrade;
       }
