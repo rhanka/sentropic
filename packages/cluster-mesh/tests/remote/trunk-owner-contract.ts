@@ -67,7 +67,7 @@ const MUTANT = 'mutated-by-the-contract-probe';
 /** The shape of one declared member, as the source declares it. */
 export interface DeclaredMember {
   readonly name: string;
-  /** Parameters a caller must supply: no `?`, no initializer, and not a rest parameter. */
+  /** Length of the positional prefix through the last required parameter. */
   readonly required: number;
   readonly rest: boolean;
 }
@@ -78,9 +78,9 @@ export interface DeclaredMember {
  * signature or a call signature would be a state handout outside the method
  * surface.
  */
-export const declaredOwnerMembers = (): DeclaredMember[] => {
+export const declaredOwnerMembers = (source = readFileSync(LINK_SOURCE, 'utf8')): DeclaredMember[] => {
   const file = ts.createSourceFile(
-    LINK_SOURCE, readFileSync(LINK_SOURCE, 'utf8'), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS,
+    LINK_SOURCE, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS,
   );
   for (const statement of file.statements) {
     if (!ts.isInterfaceDeclaration(statement) || statement.name.text !== 'TrunkLinkOwner') continue;
@@ -89,15 +89,18 @@ export const declaredOwnerMembers = (): DeclaredMember[] => {
         throw new Error(`unclassified TrunkLinkOwner member: ${member.getText(file)}`);
       }
       const rest = member.parameters.some((parameter) => parameter.dotDotDotToken !== undefined);
-      const required = member.parameters.filter((parameter) =>
+      const required = member.parameters.reduce((length, parameter, index) =>
         parameter.dotDotDotToken === undefined
         && parameter.questionToken === undefined
-        && parameter.initializer === undefined).length;
+        && parameter.initializer === undefined ? index + 1 : length, 0);
       return { name: member.name.getText(file), required, rest };
     });
   }
   throw new Error('TrunkLinkOwner interface not found in trunk/link.ts');
 };
+
+export const hasRequiredArguments = (member: DeclaredMember, args: readonly unknown[]): boolean =>
+  args.length >= member.required;
 
 /** One member's contract: how to invoke it, and whether the call is repeatable. */
 export interface MemberContract {
@@ -148,6 +151,14 @@ const catalogueRow = (sid: string): TrunkCatalogueSourceRow => ({
 export const nextInbound = (owner: TrunkLinkOwner): number =>
   owner.snapshot().sequences[owner.role() === 'node' ? 'app-to-node' : 'node-to-app'];
 
+export const catalogueRecords = (owner: TrunkLinkOwner): readonly Record<string, unknown>[] => {
+  const built = buildTrunkCatalogueSnapshot({
+    nodeId: 'node-1', snapId: 'snap-1', rows: [catalogueRow('sess-1')], catSeq: 1, s: nextInbound(owner),
+  });
+  if (!built.ok) throw new Error(`expected a catalogue snapshot: ${built.code}`);
+  return built.records;
+};
+
 /**
  * An activated owner of one role, with the ambient state every representative
  * argument needs: a committed catalogue slice on the app hop, a confirmed-free
@@ -165,13 +176,21 @@ export const prepareOwner = (role: Role, options: { readonly attachReceiver?: bo
   });
   if (role === 'node') activateTrunkLink(owner); else activateTrunkApp(owner);
   const outbound = role === 'node' ? 'node-to-app' : 'app-to-node';
+  if (role === 'node') {
+    const ack = owner.dispatchInbound(owner.transport(), {
+      v: 1, t: 'prop.ack', ch: 0, s: nextInbound(owner), xferId: 'xfer-1', status: 'accepted', reason: '',
+    });
+    if (!ack.ok) throw new Error(`expected a propagation acknowledgement: ${ack.code}`);
+  }
   if (role === 'app' && options.attachReceiver !== false) {
     owner.attachCatalogue({ nodeId: 'node-1' });
-    const built = buildTrunkCatalogueSnapshot({
-      nodeId: 'node-1', snapId: 'snap-1', rows: [catalogueRow('sess-1')], catSeq: 1, s: nextInbound(owner),
-    });
-    if (!built.ok) throw new Error(`expected a catalogue snapshot: ${built.code}`);
-    for (const record of built.records) owner.dispatchInbound(owner.transport(), record);
+    for (const record of catalogueRecords(owner)) {
+      const staged = owner.dispatchInbound(owner.transport(), record);
+      if (!staged.ok) throw new Error(`expected catalogue initialization: ${staged.code}`);
+    }
+    if (owner.catalogueSlice('node-1')?.rows[0]?.sid !== 'sess-1') {
+      throw new Error('expected a populated catalogue slice');
+    }
   }
   const terminalCapability = owner.issueCapability({ purpose: 'terminal', direction: outbound });
   const bound = owner.bindTerminal(terminalCapability, {

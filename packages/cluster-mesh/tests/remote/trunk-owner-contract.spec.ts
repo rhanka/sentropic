@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { contractViolations, fingerprint } from './trunk-owner-contract.js';
+import {
+  contractViolations, declaredOwnerMembers, fingerprint, hasRequiredArguments, prepareOwner,
+} from './trunk-owner-contract.js';
 
 describe('RM-C §8 handout checker', () => {
   it('reports a cycle at its own path and permits repeated references in acyclic data', () => {
@@ -31,5 +33,23 @@ describe('RM-C §8 handout checker', () => {
     expect(fingerprint({ other: () => 'sess-2', read })).not.toBe(before);
     expect(fingerprint({ read })).toBe(before);
     expect(fingerprint({ read: () => 'sess-1' })).not.toBe(before);
+  });
+});
+
+describe('RM-C §8 representative fixtures', () => {
+  it('requires the positional prefix even when the member has a rest parameter', () => {
+    const [member] = declaredOwnerMembers(`interface TrunkLinkOwner {
+      example(required: string, ...extras: string[]): void;
+    }`);
+    expect(member).toEqual({ name: 'example', required: 1, rest: true });
+    expect(hasRequiredArguments(member, [])).toBe(false);
+    expect(hasRequiredArguments(member, ['required'])).toBe(true);
+    expect(hasRequiredArguments(member, ['required', 'rest'])).toBe(true);
+  });
+
+  it('prepares a populated acknowledgement lookup on the node', () => {
+    expect(prepareOwner('node').owner.propagationAck('xfer-1'))
+      .toEqual({ status: 'accepted', reason: '' });
+    expect(prepareOwner('app').owner.propagationAck('xfer-1')).toBeNull();
   });
 });
