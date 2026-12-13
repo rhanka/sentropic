@@ -24,13 +24,40 @@ sql_failure() {
   elif grep -Eq "$(classify 'canceling statement due to lock timeout')" /work/import-error.log; then code=lock_timeout
   fi
   # SQLSTATE of the first error, exactly five [0-9A-Z] characters; empty when
-  # the log carries none. Only the code and this SQLSTATE ever leave the log:
-  # never the message text, DETAIL or row values it may hold.
+  # the log carries none.
   sqlstate=$(sed -n 's/^.*ERROR:  \([0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\): .*/\1/p' /work/import-error.log | head -1)
+  # Locator: the FIRST psql-located ERROR line only (psql -f prefixes script
+  # errors with psql:<file>:<line>). The emptyDir holding import-error.log
+  # dies with the pod, so that single line is republished to stderr and the
+  # termination JSON as file basename, line number and the line's own
+  # SQLSTATE and message. DETAIL, HINT, CONTEXT, LINE and QUERY lines are
+  # NEVER republished, to either surface: they can carry row values.
+  locator_line=$(grep -E '^psql:[^:]+:[0-9]+: ERROR:' /work/import-error.log | head -1)
   extra=
   if [ "$code" = sql_error ] && [ -n "$sqlstate" ]; then
     printf 'sql_error sqlstate=%s\n' "$sqlstate" >&2
     extra=",\"sqlstate\":\"$sqlstate\""
+  fi
+  if [ -n "$locator_line" ]; then
+    printf 'sql_error_locator %s\n' "$(printf '%s' "$locator_line" | head -c 300)" >&2
+    loc_path=${locator_line#psql:}
+    loc_file=${loc_path%%:*}
+    loc_file=${loc_file##*/}
+    loc_rest=${loc_path#*:}
+    loc_num=${loc_rest%%:*}
+    loc_msg=${loc_rest#*: ERROR:  }
+    # JSON-escape the locator and cap it at 200 bytes: when the cap splits a
+    # \" or \\ escape the trailing backslash dangles, so drop it and keep
+    # the termination JSON parseable.
+    locator=$(printf '%s:%s %s' "$loc_file" "$loc_num" "$loc_msg" \
+      | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    if [ "$(printf '%s' "$locator" | head -c 201)" != "$locator" ]; then
+      locator=$(printf '%s' "$locator" | head -c 200)
+      case $locator in
+        *\\) locator=${locator%\\} ;;
+      esac
+    fi
+    extra="$extra,\"locator\":\"$locator\""
   fi
   fail "$code" "$extra"
 }

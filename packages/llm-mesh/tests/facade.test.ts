@@ -386,6 +386,24 @@ describe('createLlmMesh', () => {
     );
   });
 
+  it('exposes GPT-6.3-Astra with the GPT-6.2-Astra profile and no invented limits', () => {
+    const profile = getModelProfile('openai', 'gpt-6.3-astra');
+    const base = getModelProfile('openai', 'gpt-6.2-astra');
+    expect(base).toBeDefined();
+    expect(profile).toMatchObject({
+      providerId: 'openai',
+      modelId: 'gpt-6.3-astra',
+      label: 'GPT-6.3-Astra',
+      reasoningTier: 'advanced',
+      defaultTaskHints: ['chat', 'structured', 'summary'],
+    });
+    // Limits and effort ladder stay exactly as declared for GPT-6.2-Astra:
+    // the repository holds no verified 6.3 value, so none is invented.
+    expect(profile?.capabilities).toEqual(base?.capabilities);
+    expect(profile?.capabilities.contextWindowTokens).toBeUndefined();
+    expect(profile?.capabilities.maxOutputTokens).toBeUndefined();
+  });
+
   it.each(['sol', 'luna'])('exposes GPT-6 %s with explicitly inherited capabilities', (family) => {
     const profile = getModelProfile('openai', `gpt-6-${family}`);
     const base = getModelProfile('openai', `gpt-5.6-${family}`);

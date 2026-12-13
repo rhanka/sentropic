@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- 0.26.4: Accept the directly requested `gpt-6.3-astra` id. The gateway holds
+  no model table, so the new route arrives through the `@sentropic/llm-mesh`
+  re-export: `gpt-6.3-astra` resolves to the `openai` provider on the `codex`
+  account transport for every requested reasoning rung, which stays a
+  generation control on that one target. No `claude-fable-5-2` alias moves:
+  its Codex candidate remains `gpt-6.2-astra`. Requires `@sentropic/llm-mesh`
+  0.38.18.
+- 0.26.3: A mesh `rate-limited` route diagnostic now maps to HTTP 429 with
+  `Retry-After` on both wires (`rate_limit_error` / `rate_limit_exceeded`)
+  instead of the generic known-model no-route 503, so standard SDK clients
+  back off. The header is the ceiling of the diagnostic `retryAfter` wire
+  seconds (or `retryAfterMs`/1000), never floored below 1s, and omitted when
+  the diagnostic carries no valid delay; the mesh-authored diagnostic message
+  wins over the frozen `rate limit exceeded` fallback.
 - 0.26.2: Accept `@sentropic/auth-hono` `^0.19.0` in the peer dependency range
   (the `site-login` subpath with request-bound step-up). Peer-range-only
   change; no source or API change. Bumped so the publishable-manifest guard

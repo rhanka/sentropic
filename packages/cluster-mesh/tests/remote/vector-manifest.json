@@ -1,0 +1,71 @@
+{
+  "manifestVersion": "trunk-vectors/1-draft",
+  "wet2TextHash": "54d975b19305d2837e31d40f783731248e3fd8e4ac397c9b9330815022a28bc3",
+  "note": "Draft freeze: wet2TextHash is the SHA-256 of the LF-normalized section 6 slice (from its ## 6. heading to before ## 7.) of the frozen spec as read for this lane. The countersigned RM-0 (g) freeze/publication is still pending (spec section 6 preamble and section 6.9 closing paragraph); regenerate and re-pin this manifest when it lands.",
+  "suites": ["1", "2", "3", "4", "5", "6", "7"],
+  "entries": [
+    {
+      "suite": "1",
+      "name": "hello",
+      "jcs": "{\"ch\":0,\"endpoint\":\"wss://remote.sent-tech.ca/trunk/v1\",\"meshId\":\"remote-prod\",\"nonce\":\"abcdefghijklmnopqrstuv\",\"protocolVersions\":[\"trunk/1\"],\"s\":0,\"serverTime\":\"2025-06-01T12:00:00Z\",\"t\":\"hello\",\"tenantId\":\"sentropic\",\"v\":1}",
+      "sha256": "ae2a2ca0cdeb7e230ab4fc97d7a9f5ddb31c04cabc34a3fe6ab03efec64115a1",
+      "bytes": 226
+    },
+    {
+      "suite": "1",
+      "name": "term-out",
+      "jcs": "{\"ch\":2,\"dataB64\":\"aGk=\",\"firstSeq\":1,\"incarnation\":1,\"lastSeq\":1,\"s\":7,\"seg\":0,\"segLast\":true,\"sid\":\"s1\",\"t\":\"term.out\",\"v\":1}",
+      "sha256": "e6c0c091f7689291d3d42e8ca132c72ad100f4bc5258d7ac0a1ce6caf45a5072",
+      "bytes": 127
+    },
+    {
+      "suite": "2",
+      "name": "cat-snapshot-end",
+      "jcs": "{\"catSeq\":3,\"ch\":1,\"nodeId\":\"node-1\",\"partCount\":2,\"s\":2,\"snapId\":\"snap-1\",\"t\":\"cat.snapshot.end\",\"totalRows\":17,\"truncatedRows\":0,\"v\":1}",
+      "sha256": "c9edad3b4e815d80a291ad608287facda59f5f0a8cc2d4e10fb1f2dfdca81739",
+      "bytes": 137
+    },
+    {
+      "suite": "3",
+      "name": "cat-delta",
+      "jcs": "{\"catSeq\":4,\"ch\":1,\"nodeId\":\"node-1\",\"removes\":[\"s-1\"],\"s\":3,\"t\":\"cat.delta\",\"upserts\":[],\"v\":1}",
+      "sha256": "0f9fe4a3564eefd407578a9b7259c648e89936e8e5b6d39252bfbf87232305ec",
+      "bytes": 96
+    },
+    {
+      "suite": "4",
+      "name": "cat-snapshot-part",
+      "jcs": "{\"catSeq\":1,\"ch\":1,\"nodeId\":\"node-1\",\"part\":0,\"rows\":[{\"cliHost\":\"cli\",\"name\":\"n\",\"sid\":\"s-0\",\"startedAt\":\"2025-06-01T12:00:00Z\",\"terminalHost\":\"ws-01\",\"workStatus\":\"running\",\"workspaceLabel\":\"w\"}],\"s\":0,\"snapId\":\"snap-1\",\"t\":\"cat.snapshot.part\",\"v\":1}",
+      "sha256": "ff5b3730f5d909f864ef6412250d23f84de02e83a5d913a732a5f9a764161c3f",
+      "bytes": 252
+    },
+    {
+      "suite": "5",
+      "name": "resume",
+      "jcs": "{\"afterSeq\":9,\"ch\":2,\"epoch\":7,\"generation\":2,\"incarnation\":3,\"lastAckedInSeq\":5,\"nodeId\":\"node-1\",\"receivedSegBytes\":0,\"s\":8,\"sid\":\"sess-1\",\"t\":\"resume\",\"v\":1}",
+      "sha256": "6f29b89f0262219a3d0f34ada0b659f8296fff1024a8d983dfacbbfed4e8795c",
+      "bytes": 160
+    },
+    {
+      "suite": "6",
+      "name": "state-begin",
+      "jcs": "{\"ch\":0,\"grantCount\":0,\"partCount\":1,\"revocationCount\":1,\"s\":1,\"stateRevision\":7,\"syncGeneration\":1,\"t\":\"state.begin\",\"v\":1}",
+      "sha256": "733f4746b047c557a7fe88e0c4abf02446b40f755e7e630588e90b39584f65da",
+      "bytes": 124
+    },
+    {
+      "suite": "7",
+      "name": "ping-probe",
+      "jcs": "{\"ch\":0,\"probeId\":\"abcdefghijklmnopqrstuv\",\"s\":5,\"t\":\"ping\",\"v\":1}",
+      "sha256": "8effc203322a16e915ce4b926ef607873a2be908faa32b3e45658613a31b6817",
+      "bytes": 66
+    },
+    {
+      "suite": "7",
+      "name": "enrol-lifecycle",
+      "jcs": "{\"ch\":0,\"hardExpiresAt\":\"2025-08-30T12:00:00.000Z\",\"kind\":\"expiry-warning\",\"s\":6,\"t\":\"enrol.lifecycle\",\"v\":1}",
+      "sha256": "4c92144eb0432d1bb5640f328d7236374633bdb23a781dc21c2b5244ca190359",
+      "bytes": 109
+    }
+  ]
+}

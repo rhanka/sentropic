@@ -176,6 +176,16 @@ export async function runTests(load, bundles) {
     assert.deepEqual(failureSummary('{"outcome":"failed","code":"sql_error","sqlstate":"23505"}'), { outcome: 'failed', code: 'sql_error', sqlstate: '23505' });
     assert.equal(failureVerdict('synthetic', () => pod('{"outcome":"failed","code":"sql_error","sqlstate":"23505"}')), 'job/synthetic failed: sql_error');
     for (const sqlstate of ['2350', '235055', '2350a', '23505\n', 23505, null, '']) assert.throws(() => failureSummary(JSON.stringify({ outcome: 'failed', code: 'sql_error', sqlstate })), { message: 'invalid import failure message' });
+    // A classified psql failure may carry a locator: the first psql-located
+    // ERROR line as file basename, line, SQLSTATE and message, escaped by
+    // the importer, at most 200 characters and free of control characters.
+    // DETAIL, HINT and CONTEXT text never leaves the dying emptyDir.
+    const locator = 'import-preprod.sql:42 42P01: relation "oauth_clients" does not exist';
+    const located = JSON.stringify({ outcome: 'failed', code: 'sql_error', sqlstate: '42P01', locator });
+    assert.deepEqual(failureSummary(located), { outcome: 'failed', code: 'sql_error', sqlstate: '42P01', locator });
+    assert.equal(failureVerdict('synthetic', () => pod(located)), 'job/synthetic failed: sql_error');
+    assert.deepEqual(failureSummary(JSON.stringify({ outcome: 'failed', code: 'lock_timeout', locator: 'import-preprod.sql:42 55P03: canceling statement due to lock timeout' })), { outcome: 'failed', code: 'lock_timeout', locator: 'import-preprod.sql:42 55P03: canceling statement due to lock timeout' });
+    for (const bad of ['', 'x'.repeat(201), 'line\nbreak', 'tab\tchar', 42, null]) assert.throws(() => failureSummary(JSON.stringify({ outcome: 'failed', code: 'sql_error', locator: bad })), { message: 'invalid import failure message' });
     assert.equal(failureVerdict('synthetic', () => pod('{"outcome":"failed","code":"workload_credential_invalid"}')), 'job/synthetic failed: workload_credential_invalid');
     const pair2 = '00000000-0000-4000-8000-000000000003>00000000-0000-4000-8000-000000000004';
     const multi = JSON.stringify({ ...value, rejected_rekey_pairs: [pair, pair2] });

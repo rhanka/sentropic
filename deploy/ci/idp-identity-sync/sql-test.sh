@@ -215,26 +215,31 @@ wrapper() {
 reject_wrapper() {
   stage="pod wrapper $1"
   if wrapper; then exit 1; fi
-  grep -Fxq "{\"outcome\":\"failed\",\"code\":\"$1\"}" /dev/termination-log
-  [ "$(cat /tmp/wrapper.log)" = "$1" ]
+  # A psql-located failure appends one locator field to the termination JSON
+  # and one sql_error_locator line to the wrapper log; strip both before the
+  # exact-shape assertions so failures without a located error stay exact.
+  sed 's/,"locator":".*}/}/' /dev/termination-log | grep -Fxq "{\"outcome\":\"failed\",\"code\":\"$1\"}"
+  [ "$(grep -v '^sql_error_locator ' /tmp/wrapper.log)" = "$1" ]
   unchanged
   echo "PASS: $stage"
 }
 # Generic SQL failure: psql runs with VERBOSITY=verbose, so the termination
 # JSON carries the first error's SQLSTATE (exactly five [0-9A-Z] characters)
-# and nothing else from the error log — never the message or row values. When
-# the log carries no SQLSTATE the field is omitted.
+# and, for a psql-located error, a locator field reduced to the single ERROR
+# line's file basename, line, SQLSTATE and message — never DETAIL, HINT,
+# CONTEXT or row values from other log lines. When the log carries no
+# SQLSTATE the field is omitted.
 reject_wrapper_sqlstate() {
   stage="pod wrapper $1"
   if wrapper; then exit 1; fi
   state=$(sed -n 's/.*"sqlstate":"\([0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\)".*/\1/p' /dev/termination-log | head -1)
   if [ -n "$state" ]; then
     [ "${#state}" -eq 5 ]
-    grep -Fqx "{\"outcome\":\"failed\",\"code\":\"sql_error\",\"sqlstate\":\"$state\"}" /dev/termination-log
+    sed 's/,"locator":".*}/}/' /dev/termination-log | grep -Fqx "{\"outcome\":\"failed\",\"code\":\"sql_error\",\"sqlstate\":\"$state\"}"
     grep -Fxq "sql_error sqlstate=$state" /tmp/wrapper.log
   else
-    grep -Fqx '{"outcome":"failed","code":"sql_error"}' /dev/termination-log
-    [ "$(cat /tmp/wrapper.log)" = 'sql_error' ]
+    sed 's/,"locator":".*}/}/' /dev/termination-log | grep -Fqx '{"outcome":"failed","code":"sql_error"}'
+    [ "$(grep -v '^sql_error_locator ' /tmp/wrapper.log)" = 'sql_error' ]
   fi
   if grep -Eq 'ERROR|DETAIL|HINT|CONTEXT|STATEMENT' /dev/termination-log; then echo "FAIL: $stage leaked psql output into the termination JSON"; exit 1; fi
   unchanged
@@ -422,6 +427,33 @@ WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  P0001: consent client ma
 WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  23505: duplicate key value violates unique constraint "src_consents_pkey" on row (private@example.invalid)' reject_wrapper_sqlstate sql_error
 if grep -Fq -e 'duplicate key' -e 'private@example.invalid' -e 'src_consents_pkey' /dev/termination-log /tmp/wrapper.log; then echo 'FAIL: sqlstate path leaked message text'; exit 1; fi
 WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='ERROR:  forced failure without a sqlstate' reject_wrapper_sqlstate sql_error
+# (c) Locator: psql -f prefixes script errors with psql:<file>:<line>, and
+# the emptyDir holding import-error.log dies with the pod, so the FIRST
+# located ERROR line is republished to stderr and the termination JSON as
+# basename:line plus the line's own SQLSTATE and message. DETAIL, HINT,
+# CONTEXT, LINE and QUERY lines can carry row values and must never be
+# republished anywhere.
+stage='pod wrapper sql_error locator'
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR='psql:/sql/import-preprod.sql:42: ERROR:  42P01: relation "oauth_clients" does not exist
+DETAIL:  row (private@example.invalid) blocked by fixture guard
+HINT:  fixture hint text only
+CONTEXT:  COPY src_consents, line 2: "private@example.invalid"' reject_wrapper_sqlstate sql_error
+grep -Fqx '{"outcome":"failed","code":"sql_error","sqlstate":"42P01","locator":"import-preprod.sql:42 42P01: relation \"oauth_clients\" does not exist"}' /dev/termination-log
+grep -Fxq 'sql_error_locator psql:/sql/import-preprod.sql:42: ERROR:  42P01: relation "oauth_clients" does not exist' /tmp/wrapper.log
+if grep -Fq -e 'DETAIL' -e 'HINT' -e 'CONTEXT' -e 'fixture guard' -e 'fixture hint' -e 'COPY src_consents' -e 'private@example.invalid' /dev/termination-log /tmp/wrapper.log; then echo "FAIL: $stage leaked DETAIL/HINT/CONTEXT or row values"; exit 1; fi
+echo "PASS: $stage"
+# Truncation bounds: stderr keeps at most 300 bytes of the psql line, the
+# JSON locator at most 200 bytes of its escaped form; a cap that splits a \"
+# escape must drop the dangling backslash so the termination JSON stays
+# parseable.
+repeat() { awk -v n="$1" -v c="$2" 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s c; print s }'; }
+stage='pod wrapper sql_error locator truncation'
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR="psql:/sql/import-preprod.sql:7: ERROR:  42601: $(repeat 400 A)" reject_wrapper_sqlstate sql_error
+grep -Fxq "sql_error_locator psql:/sql/import-preprod.sql:7: ERROR:  42601: $(repeat 253 A)" /tmp/wrapper.log
+grep -Fqx "{\"outcome\":\"failed\",\"code\":\"sql_error\",\"sqlstate\":\"42601\",\"locator\":\"import-preprod.sql:7 42601: $(repeat 172 A)\"}" /dev/termination-log
+WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_STDERR="psql:/sql/import-preprod.sql:42: ERROR:  42704: $(repeat 170 A)\"$(repeat 100 Z)" reject_wrapper_sqlstate sql_error
+grep -Fqx "{\"outcome\":\"failed\",\"code\":\"sql_error\",\"sqlstate\":\"42704\",\"locator\":\"import-preprod.sql:42 42704: $(repeat 170 A)\"}" /dev/termination-log
+echo "PASS: $stage"
 WRAPPER_PATH="/tmp/mock-bin:$PATH" MOCK_SUCCESS=1 reject_wrapper invalid_audit
 cp replica-users.csv replica-users.original
 printf 'tampered\n' >> replica-users.csv

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.4
+## 0.30.14
 
 - Session-db session entries (row 27b review round 1): replays and
   `entry_conflict` classifications now run inside the same fenced kernel
@@ -14,6 +14,109 @@
   `noteSessionEntry`, `getSessionEntry`, `listSessionEntries`, one fenced
   kernel transaction per entry, first caller wins (`entry_conflict`),
   idempotent replay.
+
+## 0.30.13
+
+- Trunk protocol v1 (RM-C lot F, `./trunk`): the §7.7 wire surface shared by
+  DB-01 and the app — JCS framing bounded by `TRUNK_RECORD_MAX_BYTES` (32768),
+  the closed §7.2 record schemas, catalogue projection, credit ledger, clause
+  17 handshake sign/verify, clause 24 fingerprints and clause 25 refresh PoP
+  signing parity — carried by the §7.7 suites 1-7 vectors and the operational
+  inventory. Every owner (catalogue, terminal, credit, instance, propagation,
+  watch) is held to a per-member contract: the §8 handout checker confines each
+  declared member's callable operations, credentials and terminal handles,
+  rejects a callable carried in ordinary data, refuses every non-owner path and
+  never hands out the live credit ledger, so the link-owner handouts stay
+  bounded to the declared surface.
+
+## 0.30.12
+
+- Session-archive Lot 1 (`./session-archive`): register the four existing
+  archive files in a local SQLite ledger from a closed `legacy-adoption-v1`
+  adoption manifest, through `register-legacy`, `status` and `plan` on the
+  `session-archive` bin. Registration hashes the files it finds locally and
+  compares them with the manifest: no network call, no decoder, no extraction
+  and no deletion of any original, and a mismatch or missing evidence keeps an
+  archive adoption-pending under a hold instead of verified. The module owns
+  its ledger header — `application_id` is a fixed format magic checked on
+  every open and `user_version` stays at the last confirmation nonce — and the
+  whole registration runs under one create-exclusive `ledger.sqlite3.lock`
+  that fails busy with its path, pid and creation time rather than reclaiming
+  itself; offline recovery is an operator action documented in the README.
+
+## 0.30.11
+
+- Replay guard (R24, RG1-RG4): `@sentropic/cluster-mesh/replay-guard`
+  adds the shared PostgreSQL-backed single-use proof consumption
+  capability (`cm_replay_ledger`): policy registration at assembly,
+  atomic consumption across replicas and restarts, transactional
+  consumption with protected mutations, database-time freshness with
+  signed-deadline expiry, bounded purge, saturation refusal and
+  decision metrics, failing closed with no process-local fallback.
+  Exposes `runReplayGuardConformance`, the helper the RM-E2 R22
+  integration calls to qualify its wiring.
+
+## 0.30.10
+
+- Dreaming binding (lot 3-S1a): dreaming record, aggregate and query kinds
+  registered under memory-binding-v2 in the manifest and the SQLite
+  projection, with a pinned digest; dual-cursor watermarks and shadow gate
+  state persisted by the local SQLite dreaming store, which enforces Point
+  6A and refusal-extinction guards. The dreaming-local pass runner reserves
+  passes durably, settles against an execution idempotency receipt and
+  fences stale owners on recovery. The combined descriptor and scheduler
+  wiring remain upstream dependencies. Engram peer pinned to 0.29.2.
+
+## 0.30.9
+
+- RM-E2 enrolment closures (`./node-enrolment`): every owner act — approve,
+  deny and revoke — requires a fresh single-use site-login proof, bound to the
+  RP client and to a verified issuance time, and the human status comes from
+  that proof alone, never from a flag the host hands over.
+- R22 `status` contract: `POST /enrolment/v1/status` answers a signed,
+  read-only status and never starts, sweeps or audits. Replay uniqueness is
+  enforced in process, behind the replaceable `ReplayGuardPort`
+  (`createProcessLocalReplayGuard`); mesh-wide uniqueness remains the separate
+  `replay-guard` capability (R24), which replaces the port without touching the
+  authority.
+- Proof-only HTTP surface: the module mounts the enrolment routes from the
+  signed wire contract (`./node-enrolment/wire`, route constants and payload
+  builders) and carries identity only, so no owner-writable state reaches the
+  authority without its proof.
+- Strict wire decoders and conformance vectors: one runtime codec per wire
+  type, with exact key sets, enum membership and per-state outcome invariants,
+  and a negative vector for every decoder.
+
+## 0.30.8
+
+- Row 22 memory projection (6A-S1c/S1d): the `/memory` namespace modules
+  graduate from the gated owners to the provider catalog
+  (`MEMORY_MODULE_RANGE`, `memory` in `CLUSTER_MESH_PROVIDER_MODULE_IDS`),
+  delivered by the `./memory` leaf (`createMemoryAccessPort`,
+  `guardTrackControlledWrite`) and the `./compose/memory` helper.
+  `disabledNamespaceModule` now also accepts `/memory`.
+
+## 0.30.7
+
+- RM-E node enrolment (`./node-enrolment`): enrolment authority with store,
+  ceremony router, single HTTPS PoP refresh, hard expiry, anomaly detection
+  with habit memory, policy and revocation, and the public HTTP mount.
+
+## 0.30.5
+
+- Session context binding for memory (row 26, SJ-7c): one binding builder
+  for both transports, mandate cases, pinned V-session carrier vector.
+
+## 0.30.3
+
+- New `./memory` leaf: `createMemoryAccessPort` (the `/memory` namespace
+  access port) and `guardTrackControlledWrite` (the Track non-overwrite write
+  gate). Records and their outbox units commit in one transaction; the outbox
+  sequence and drain watermark are durable; draining is single-flight; the
+  port reports a bounded degraded mode when the store is unreachable.
+- `memory` graduates from the gated owners to the provider catalog, with the
+  `./compose/memory` helper. Mandate verification on the memory path and the
+  production storage composition are not part of this release.
 
 ## 0.30.1
 
