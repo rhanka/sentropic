@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, like, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, pool } from '../../src/db/client';
 import queueRouter from '../../src/routes/namespaces/workflows-queue';
 import { sessionWorkspaceBindings } from '../../src/db/control-schema';
 import {
-  agentDefinitions, jobQueue, viewTemplates, workflowDefinitions,
+  agentDefinitions, viewTemplates, workflowDefinitions,
   workflowDefinitionTasks, workspaces, workspaceTypeWorkflows,
 } from '../../src/db/schema';
 import {
@@ -67,6 +67,8 @@ describe('session adoption workspace binding', () => {
   beforeEach(async () => {
     await db.delete(sessionWorkspaceBindings)
       .where(inArray(sessionWorkspaceBindings.sessionId, sessionIds));
+    await db.execute(sql`DELETE FROM control.session_turn_adoptions
+      WHERE session_id LIKE 'sess-adopt-%'`);
     user = await createAuthenticatedUser('editor');
     if (!(await findCmTenant(TENANT_A))) await createCmTenant({ tenantId: TENANT_A, slug: TENANT_A });
     if (!(await findCmTenant(TENANT_B))) await createCmTenant({ tenantId: TENANT_B, slug: TENANT_B });
@@ -83,7 +85,9 @@ describe('session adoption workspace binding', () => {
     accessHook.current = null;
     interleaveHook.current = null;
     await db.delete(sessionWorkspaceBindings)
-      .where(inArray(sessionWorkspaceBindings.sessionId, sessionIds));
+      .where(like(sessionWorkspaceBindings.sessionId, 'sess-adopt-%'));
+    await db.execute(sql`DELETE FROM control.session_turn_adoptions
+      WHERE session_id LIKE 'sess-adopt-%'`);
     const cmTenantWorkspaces = [
       ...(await listCmWorkspacesForTenant(TENANT_A)),
       ...(await listCmWorkspacesForTenant(TENANT_B)),
@@ -741,15 +745,15 @@ describe('session adoption workspace binding', () => {
       await expect(recovery.release(binding, detached)).rejects.toThrow('connection terminated');
       const fresh = createSessionTurnAdoptionStore(db);
       const bindings = createDrizzleBindingStore(db);
-      await expect(fresh.isPending(binding)).resolves.toBe(true);
+      await expect(fresh.adoptionState(binding)).resolves.toBe('pending');
       await expect(bindings.findBySession(sessionId)).resolves.toMatchObject({ status: 'attached', version: 1 });
       await fresh.reconcile(sessionId, new Date(0));
-      await expect(fresh.isPending(binding)).resolves.toBe(true);
+      await expect(fresh.adoptionState(binding)).resolves.toBe('pending');
       await fresh.reconcile(sessionId, new Date(Date.now() + 120_000));
-      await expect(fresh.isPending(binding)).resolves.toBe(false);
+      await expect(fresh.adoptionState(binding)).resolves.toBe('superseded');
       await expect(bindings.findBySession(sessionId)).resolves.toMatchObject({ status: 'detached', version: 2 });
     } finally {
-      await db.delete(jobQueue).where(eq(jobQueue.workspaceId, workspaceId));
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
     }
   });
 
@@ -765,23 +769,139 @@ describe('session adoption workspace binding', () => {
         .rejects.toThrow('marker write failed');
       await expect(createDrizzleBindingStore(db).findBySession(input.sessionId)).resolves.toBeNull();
       const adopted = await service.adoptWithResult(input, recovery.record);
-      await expect(recovery.isPending({ ...adopted.binding, workspaceId: 'other-workspace' })).resolves.toBe(false);
+      // Another workspace is not this adoption: the exact identity decides, not the session alone.
+      await expect(recovery.adoptionState({ ...adopted.binding, workspaceId: 'other-workspace' }))
+        .resolves.toBe('superseded');
       const queue = new Hono().use(async (c, next) => {
         c.set('user', { workspaceId, userId: user.id, role: 'editor' });
         await next();
       }).route('/queue', queueRouter);
       expect.soft(await (await queue.request('/queue/jobs')).json()).toEqual([]);
       expect((await queue.request('/queue/purge-mine', { method: 'POST' })).status).toBe(200);
-      await expect(recovery.isPending(adopted.binding)).resolves.toBe(true);
+      // The marker lives outside the queue, so queue retention cannot reach it.
+      await expect(recovery.adoptionState(adopted.binding)).resolves.toBe('pending');
       const retained = await service.adoptWithResult(input, recovery.record);
       expect(retained).toEqual({ binding: adopted.binding, transitioned: false });
-      await expect(recovery.complete(retained.binding, retained.transitioned)).resolves.toBe(false);
+      // A request that wrote nothing cannot settle another request's marker.
+      await expect(recovery.settle({ binding: retained.binding, transitioned: false, fence: () => true }))
+        .resolves.toBe('superseded');
       await expect(listed()).resolves.toEqual([]);
-      await expect(recovery.complete(adopted.binding, adopted.transitioned)).resolves.toBe(true);
-      await expect(recovery.isPending(adopted.binding)).resolves.toBe(false);
+      await expect(recovery.settle({ binding: adopted.binding, transitioned: true, fence: () => true }))
+        .resolves.toBe('settled');
+      await expect(recovery.adoptionState(adopted.binding)).resolves.toBe('settled');
       await expect(listed()).resolves.toEqual([expect.objectContaining({ sessionId: input.sessionId })]);
     } finally {
-      await db.delete(jobQueue).where(eq(jobQueue.workspaceId, workspaceId));
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
+  // N9: the retained-binding decision is one snapshot — the attached row, its exact identity and
+  // the absence of a marker for that identity — so a reconciliation landing mid-read can never be
+  // read as settlement.
+  it('decides settlement from one statement per read, and only for the exact identity', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const input = { sessionId: 'sess-adopt-31', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    const counters = { statements: 0 };
+    const counted = new Proxy(db, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          counters.statements += 1;
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }) as typeof db;
+    const adoptions = createSessionTurnAdoptionStore(counted);
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      counters.statements = 0;
+      await expect(adoptions.settledBinding(input.sessionId)).resolves.toBeNull();
+      expect(counters.statements).toBe(1);
+      counters.statements = 0;
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('pending');
+      expect(counters.statements).toBe(1);
+      // A marker for another version leaves this exact adoption settled, never the reverse.
+      await db.execute(sql`UPDATE control.session_turn_adoptions SET binding_version = binding_version + 7,
+        marker_id = marker_id || ':stale' WHERE workspace_id = ${workspaceId}`);
+      await expect(adoptions.settledBinding(input.sessionId)).resolves.toMatchObject({ version: binding.version });
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('settled');
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
+  it('blocks the guarded renewal while the exact marker is pending and releases it after settlement', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const input = { sessionId: 'sess-adopt-32', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    const adoptions = createSessionTurnAdoptionStore(db);
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      const next = { ...binding, updatedAt: new Date().toISOString(), version: binding.version + 1 };
+      await expect(adoptions.compareAndSetSettled(binding, next)).resolves.toBeNull();
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ version: binding.version });
+      await expect(adoptions.settle({ binding, transitioned: true, fence: () => true })).resolves.toBe('settled');
+      await expect(adoptions.compareAndSetSettled(binding, next)).resolves.toMatchObject({ version: next.version });
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
+  it('never answers a torn settlement while a reconciliation runs concurrently', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-33', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      const at = new Date(Date.now() + 120_000);
+      const reads = Array.from({ length: 8 }, () => adoptions.settledBinding(input.sessionId));
+      const answers = await Promise.all([adoptions.reconcile(input.sessionId, at), ...reads]);
+      const settledAnswers = answers.slice(1) as Array<{ version: number; status: string } | null>;
+      // Every answer is a consistent snapshot: the attached adoption as it was written, or the row
+      // the reconciliation left behind — never a row that mixes the two states.
+      for (const answer of settledAnswers) {
+        if (!answer) continue;
+        expect([
+          { status: 'attached', version: binding.version },
+          { status: 'detached', version: binding.version + 1 },
+        ].some(snapshot => snapshot.status === answer.status && snapshot.version === answer.version)).toBe(true);
+      }
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'detached', version: binding.version + 1 });
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
+  // N10: the settlement is fenced — a cutover during settlement refuses the lease and keeps the
+  // marker, so the attachment stays recoverable by the sweep.
+  it('refuses settlement on a generation cutover and keeps the adoption recoverable', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-34', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      let fenceCalls = 0;
+      // The fence passes on entry and flips before the write the settlement would commit.
+      const cutover = () => { fenceCalls += 1; return fenceCalls === 1; };
+      await expect(adoptions.settle({ binding, transitioned: true, fence: cutover }))
+        .resolves.toBe('stale_generation');
+      expect(fenceCalls).toBeGreaterThan(1);
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('pending');
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'attached', version: binding.version });
+      // The refused adoption is still the sweep's business.
+      await adoptions.reconcile(input.sessionId, new Date(Date.now() + 120_000));
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'detached', version: binding.version + 1 });
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('superseded');
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
     }
   });
 
