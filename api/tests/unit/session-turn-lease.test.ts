@@ -5,6 +5,9 @@ import { isExpectedBindingState, type SessionWorkspaceBinding } from '@sentropic
 
 import { createSessionTurnPilotRoutes, SESSION_TURN_PILOT_PATHS, SessionTurnAttachError }
   from '../../src/routes/namespaces/session-turn-lease';
+import { hasSameBindingIdentity } from '../../src/services/chat/session-turn-adoption';
+import type { SessionTurnAdoptionState, SessionTurnSettleInput, SessionTurnSettleOutcome }
+  from '../../src/services/chat/session-turn-adoption-store';
 import { logger } from '../../src/logger';
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
@@ -57,6 +60,12 @@ const harness = (options: {
   interleave?: (at: 'adopt' | 'confirm', current: SessionWorkspaceBinding | null) => SessionWorkspaceBinding | null;
   releaseError?: Error;
   deleteOnConfirm?: boolean;
+  /** The settlement answer of the store, or an ambiguous one that committed before it faulted. */
+  settleOutcome?: 'stale_generation' | 'superseded' | 'ambiguous_committed' | 'ambiguous_lost';
+  /** Runs inside the fake settlement, before the answer: models a cutover around the fence. */
+  duringSettle?: (fence: () => boolean) => void;
+  /** A cutover retires the generation right after the settlement committed. */
+  cutoverAfterSettle?: boolean;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
   let bindingReads = 0;
@@ -66,12 +75,44 @@ const harness = (options: {
     if (current?.status === 'attached') return { binding: current, transitioned: false };
     current = binding({ ...input, ...(options.reboundPrincipalId && { principalId: options.reboundPrincipalId }),
       updatedAt: new Date(NOW).toISOString(), version: 1 });
+    pending = true;
     return { binding: current, transitioned: true };
   });
   const renew = vi.fn(async (_from: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
     if (!(options.casWins ?? true)) return false;
     current = next;
     return true;
+  });
+  // The marker this request wrote: only the settlement clears it, and only the state read proves
+  // that it is gone. Every consumer here goes through the persisted state, never through a flag.
+  let pending = false;
+  // A retired generation is the one a cutover left behind: the lease must name the served one.
+  let retired: string | null = null;
+  const servedGeneration = () => {
+    const current = options.generation?.() ?? { createdAt: new Date(NOW - 120_000).toISOString(),
+      generationId: GENERATION_ID, status: options.generationStatus ?? 'active' };
+    return retired ? { ...current, generationId: retired } : current;
+  };
+  const adoptionStateOf = (expected: SessionWorkspaceBinding): SessionTurnAdoptionState => (
+    current?.status === 'attached' && hasSameBindingIdentity(current, expected)
+      ? (pending ? 'pending' : 'settled') : 'superseded');
+  const adoptionState = vi.fn(async (expected: SessionWorkspaceBinding) => adoptionStateOf(expected));
+  const settle = vi.fn(async (input: SessionTurnSettleInput): Promise<SessionTurnSettleOutcome> => {
+    options.duringSettle?.(input.fence);
+    if (!input.fence()) return 'stale_generation';
+    if (options.settleOutcome === 'stale_generation') return 'stale_generation';
+    const state = adoptionStateOf(input.binding);
+    if (state === 'superseded') return 'superseded';
+    if (options.settleOutcome === 'superseded') return 'superseded';
+    if (input.transitioned) {
+      // A settlement that lost its acknowledgement commits first: only `ambiguous_lost` keeps the
+      // marker, which is the state the route must read back before it compensates anything.
+      if (options.settleOutcome === 'ambiguous_lost') throw new Error('connection terminated');
+      pending = false;
+    }
+    if (options.settleOutcome === 'ambiguous_committed') throw new Error('connection terminated');
+    if (options.cutoverAfterSettle) retired = 'gen-next';
+    return input.transitioned ? 'settled' : (state === 'settled' ? 'settled' : 'superseded');
   });
   const release = vi.fn(async (expected: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
     if (options.releaseError) throw options.releaseError;
@@ -85,7 +126,8 @@ const harness = (options: {
   const routes = createSessionTurnPilotRoutes({
     attach,
     audit: record => records.push(record as AuditRecord),
-    complete: vi.fn(async () => true),
+    adoptionState,
+    settle,
     binding: vi.fn(async () => {
       bindingReads += 1;
       options.onBindingRead?.(bindingReads);
@@ -99,8 +141,7 @@ const harness = (options: {
       if (bindingReads === 2 && options.vanishOnConfirm) return null;
       return current;
     }),
-    generation: options.generation ?? (() => ({ createdAt: new Date(NOW - 120_000).toISOString(),
-      generationId: GENERATION_ID, status: options.generationStatus ?? 'active' })),
+    generation: servedGeneration,
     leaseSeconds: 1800,
     list: vi.fn(async () => []),
     membership: vi.fn(async () => ({ tenantId: 'tenant-1' })),
@@ -118,7 +159,7 @@ const harness = (options: {
     SESSION_TURN_PILOT_PATHS.lease,
     { body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, method: 'POST' },
   );
-  return { app, attach, lease, records, release, renew, stored: () => current };
+  return { adoptionState, app, attach, lease, records, release, renew, settle, stored: () => current };
 };
 
 describe('session turn lease endpoint', () => {
@@ -539,5 +580,72 @@ describe('session turn lease endpoint', () => {
       sessionId: 'session-1', workspaceId: 'workspace-1',
     }), 'session_turn_attach_compensation_failed');
     expect(JSON.stringify(warn.mock.calls)).not.toContain('store unavailable');
+  });
+
+  // N10: the settlement is fenced, and a fenced-off settlement still leaves the adoption
+  // recoverable instead of handing out authority.
+  it('refuses the lease when the settlement is fenced off, and detaches its pending adoption', async () => {
+    const { lease, records, release, settle } = harness({
+      existing: null, scopes: ['session:turn:submit'], settleOutcome: 'stale_generation',
+    });
+
+    const response = await lease();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({
+      binding: expect.objectContaining({ status: 'attached', version: 1 }), transitioned: true,
+      fence: expect.any(Function),
+    }));
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'generation_stale', operation: 'lease',
+    })]);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+  });
+
+  // N11: an ambiguous settlement is resolved against persisted state, so a committed settlement is
+  // answered and a lost one is refused — never the other way round.
+  it('answers a lease whose settlement committed before its acknowledgement was lost', async () => {
+    const { lease, release, settle } = harness({
+      existing: null, scopes: ['session:turn:submit'], settleOutcome: 'ambiguous_committed',
+    });
+
+    const response = await lease();
+
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(200);
+    // The adoption is authority now: the fault of its settlement must not detach it.
+    expect(release).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toMatchObject({ sessionId: 'session-1', workspaceId: 'workspace-1' });
+  });
+
+  it('refuses a lease whose settlement was lost while the marker survived, and compensates it', async () => {
+    const { lease, release, settle } = harness({
+      existing: null, scopes: ['session:turn:submit'], settleOutcome: 'ambiguous_lost',
+    });
+
+    const response = await lease();
+
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    // The surviving marker is proof the adoption is unsettled: it is compensated, never ignored.
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+  });
+
+  it('never detaches a settled adoption when a cutover retires the generation afterwards', async () => {
+    const { lease, release } = harness({
+      cutoverAfterSettle: true, existing: null, scopes: ['session:turn:submit'],
+    });
+
+    const response = await lease();
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    // Settlement is the last asynchronous boundary: the cutover is answered, the binding is not
+    // undone — it is the caller's durable adoption.
+    expect(release).not.toHaveBeenCalled();
   });
 });
