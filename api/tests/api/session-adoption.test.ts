@@ -939,6 +939,64 @@ describe('session adoption workspace binding', () => {
     }
   });
 
+  // N15: settlement takes the binding row lock after the marker lock and rechecks the exact
+  // attached identity under it, so a concurrent detach or end commits either before that recheck
+  // (and the settlement refuses) or after settlement committed — never between the identity read
+  // and the marker delete.
+  it.each(['detached', 'ended'] as const)(
+    'waits for the binding row and refuses settlement when a concurrent %s commits underneath',
+    async next => {
+      const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+      const service = new SessionWorkspaceService();
+      const adoptions = createSessionTurnAdoptionStore(db);
+      const sessionId = next === 'detached' ? 'sess-adopt-42' : 'sess-adopt-43';
+      const input = { sessionId, tenantId: TENANT_A, principalId: user.id, workspaceId };
+      const lockHoldMs = 500;
+      const probeMs = 150;
+      try {
+        const { binding } = await service.adoptWithResult(input, adoptions.record);
+        const timestamp = new Date().toISOString();
+        const successor = { ...binding, status: next, updatedAt: timestamp,
+          version: binding.version + 1,
+          ...(next === 'detached' ? { detachedAt: timestamp } : { endedAt: timestamp }) };
+        let holding = (): void => {};
+        const locked = new Promise<void>(resolve => { holding = resolve; });
+        // The canonical detach and end writers commit through this same version CAS: this one takes
+        // the binding row first and commits its successor underneath the settlement.
+        const writer = db.transaction(async tx => {
+          await tx.execute(sql`SELECT binding_id FROM control.session_workspace_bindings
+            WHERE session_id = ${sessionId} FOR UPDATE`);
+          holding();
+          await new Promise<void>(resolve => { setTimeout(resolve, lockHoldMs); });
+          await createDrizzleBindingStore(tx).compareAndSet(binding, successor);
+        });
+        await locked;
+        const settlement = adoptions.settle({ binding, transitioned: true, fence: () => true });
+        const raced = await Promise.race([settlement,
+          new Promise<null>(resolve => { setTimeout(() => resolve(null), probeMs); })]);
+        // A settlement that answers while another writer holds the binding row never took that row.
+        expect(raced).toBeNull();
+        await writer;
+        // The recheck runs under the lock and sees the successor that just committed.
+        await expect(settlement).resolves.toBe('superseded');
+        // Nothing was cleared on the strength of the stale read: the marker is still the sweep's.
+        await expect(adoptions.adoptionState(binding)).resolves.toBe('superseded');
+        const markers = await db.execute(sql`SELECT count(*)::int AS count
+          FROM control.session_turn_adoptions WHERE session_id = ${sessionId}`);
+        expect((markers.rows[0] as unknown as { count: number }).count).toBe(1);
+        await adoptions.reconcile(sessionId, new Date(Date.now() + 120_000));
+        const cleared = await db.execute(sql`SELECT count(*)::int AS count
+          FROM control.session_turn_adoptions WHERE session_id = ${sessionId}`);
+        expect((cleared.rows[0] as unknown as { count: number }).count).toBe(0);
+        // The superseded row is not the adoption's to detach: it keeps the successor it was given.
+        await expect(createDrizzleBindingStore(db).findBySession(sessionId))
+          .resolves.toMatchObject({ status: next, version: binding.version + 1 });
+      } finally {
+        await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+      }
+    },
+  );
+
   // N11: an ambiguous settlement — the transaction commits and its acknowledgement is lost — is
   // resolved against persisted state, and settles idempotently.
   it('resolves a committed settlement whose acknowledgement was lost, and stays idempotent', async () => {
@@ -1062,10 +1120,66 @@ describe('session adoption workspace binding', () => {
     }
   });
 
-  it('isolates a malformed or faulting record without aborting the batch', async () => {
-    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+  // N14: the claim bounds the backoff exponent and the attempt counter, so it is computable for ANY
+  // record — including one whose counter is enormous — and the records that fail longest can no
+  // longer hold the head of the sweep as unclaimable poison.
+  it('claims a whole window of enormous retry counters before the healthy records behind them', async () => {
+    const {
+      createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_BATCH, SESSION_TURN_ADOPTION_MAX_BACKOFF_MS,
+    } = await import('../../src/services/chat/session-turn-adoption-store');
     const service = new SessionWorkspaceService();
     const adoptions = createSessionTurnAdoptionStore(db);
+    const poisoned = Array.from({ length: SESSION_TURN_ADOPTION_BATCH + 8 },
+      (_, index) => `sess-adopt-poison-${index}`);
+    const healthy = Array.from({ length: 4 }, (_, index) => `sess-adopt-poison-healthy-${index}`);
+    const at = new Date(Date.now() + 120_000);
+    const later = new Date(at.getTime() + SESSION_TURN_ADOPTION_MAX_BACKOFF_MS + 1_000);
+    const markers = async (): Promise<number> => {
+      const counted = await db.execute(sql`SELECT count(*)::int AS count
+        FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+      return (counted.rows[0] as unknown as { count: number }).count;
+    };
+    try {
+      for (const sessionId of [...poisoned, ...healthy]) {
+        await service.adoptWithResult({ sessionId, tenantId: TENANT_A, principalId: user.id, workspaceId },
+          adoptions.record);
+      }
+      // More than one batch of poison waits longest, each with a retry counter no power of two can
+      // hold: every one of them precedes every healthy record in the sweep order.
+      await db.execute(sql`UPDATE control.session_turn_adoptions SET attempts = 1000000,
+        next_attempt_at = now() - interval '1 hour'
+        WHERE workspace_id = ${workspaceId} AND session_id NOT LIKE '%-healthy-%'`);
+      await db.execute(sql`UPDATE control.session_turn_adoptions
+        SET next_attempt_at = now() - interval '30 minutes'
+        WHERE workspace_id = ${workspaceId} AND session_id LIKE '%-healthy-%'`);
+      await adoptions.reconcile(undefined, at);
+      // The first window is entirely poison, and every claim in it was computed: each record was
+      // claimed, rescheduled and reconciled instead of throwing and staying due at the head.
+      expect(await markers()).toBe(poisoned.length - SESSION_TURN_ADOPTION_BATCH + healthy.length);
+      // One more sweep reaches the rest of the poison and every healthy record behind it.
+      await adoptions.reconcile(undefined, later);
+      for (const sessionId of healthy) {
+        await expect(createDrizzleBindingStore(db).findBySession(sessionId)).resolves.toMatchObject({
+          status: 'detached',
+        });
+      }
+      expect(await markers()).toBe(0);
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
+  it('isolates a malformed or faulting record without aborting the batch', async () => {
+    const { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT }
+      = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    // The corrupt record faults in its compensation, after the claim that reschedules it committed:
+    // the sweep can never be held by a record it failed to serve.
+    const adoptions = createSessionTurnAdoptionStore(db, {
+      beforeCompareAndSet: async current => {
+        if (current?.sessionId === 'sess-adopt-38') throw new Error('connection terminated');
+      },
+    });
     const input = { sessionId: 'sess-adopt-37', tenantId: TENANT_A, principalId: user.id, workspaceId };
     const corrupt = { ...input, sessionId: 'sess-adopt-38' };
     try {
@@ -1077,21 +1191,26 @@ describe('session adoption workspace binding', () => {
           next_attempt_at)
         VALUES ('session_turn_adoption:ghost:1', 'sess-adopt-ghost', ${workspaceId}, ${TENANT_A},
           ${user.id}, 'ghost', 1, now() - interval '1 hour')`);
-      // A record whose own retry counter is corrupt cannot even be claimed: the sweep must survive
-      // it, and it is served before the healthy record so an aborted batch cannot hide behind order.
+      // A record whose own retry counter is corrupt is served before the healthy record, so a batch
+      // that stopped at it could hide behind the order.
       await db.execute(sql`UPDATE control.session_turn_adoptions SET attempts = 1000000,
         next_attempt_at = now() - interval '30 minutes' WHERE session_id = ${corrupt.sessionId}`);
-      await adoptions.reconcile(undefined, new Date(Date.now() + 120_000));
+      const at = new Date(Date.now() + 120_000);
+      await adoptions.reconcile(undefined, at);
       await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
         .resolves.toMatchObject({ status: 'detached' });
       const ghosts = await db.execute(sql`SELECT count(*)::int AS count
         FROM control.session_turn_adoptions WHERE session_id = 'sess-adopt-ghost'`);
       expect((ghosts.rows[0] as unknown as { count: number }).count).toBe(0);
-      // The record that could not even be claimed is neither cleaned up nor allowed to stop the
-      // batch: its marker survives for the next sweep.
-      const survivors = await db.execute(sql`SELECT count(*)::int AS count
+      // The faulting record keeps its marker for the next sweep, but its attempt was claimed first
+      // and its counter bounded: the schedule moved, so it can never hold the head of the queue.
+      const survivors = await db.execute(sql`SELECT attempts, next_attempt_at
         FROM control.session_turn_adoptions WHERE session_id = ${corrupt.sessionId}`);
-      expect((survivors.rows[0] as unknown as { count: number }).count).toBe(1);
+      const [survivor] = survivors.rows as unknown as Array<{ attempts: number; next_attempt_at: Date }>;
+      expect(survivor).toBeDefined();
+      expect(survivor.attempts).toBeGreaterThan(0);
+      expect(survivor.attempts).toBeLessThanOrEqual(SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT + 1);
+      expect(new Date(survivor.next_attempt_at).getTime()).toBeGreaterThan(at.getTime());
     } finally {
       await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
       await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE session_id LIKE 'sess-adopt-%'`);
