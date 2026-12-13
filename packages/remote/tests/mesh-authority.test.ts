@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { test } from 'node:test';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
+import { WebSocket } from 'ws';
+import { BrokerAudit } from '../src/audit/broker.ts';
 import { createRemoteFeatureModule } from '../src/server/feature.ts';
 import { createRemoteNodeHandler } from '../src/server/mesh.ts';
+import { createRemoteMeshUpgrade, type RemoteMeshUpgrade } from '../src/server/mesh-upgrade.ts';
 
 // B5: the remote feature is one namespace on a shared mesh instance, so every
 // request it serves is admitted by the SAME account authority as Pages: the
@@ -187,4 +191,110 @@ test('an unavailable receipts port refuses an otherwise admitted invocation', as
   assert.deepEqual(await answer.json(), { error: 'authority_unavailable' });
   assert.equal(authority.seen.receiptAttempts, 1, 'recording the acceptance was attempted');
   assert.equal(hits.count, 0, 'the handler never acts without a receipt');
+});
+
+// B5 (round 2): upgrade admission goes through the SAME shared authority as
+// HTTP — the registered feature wraps its upgrade surface, so a websocket or
+// trunk upgrade is verified and receipted before any handshake completes.
+const upgradeOrigin = 'https://preprod.remote.sent-tech.ca';
+const upgradeCookie = '__Host-remote_session';
+
+function featureUpgradeServer(
+  t: { after: (fn: () => void) => void },
+  authority: ReturnType<typeof sharedAuthority>,
+  seen: { browserAdmissions: number; trunkDials: number },
+): Promise<{ port: number; upgrade: RemoteMeshUpgrade }> {
+  const portAuthority = {
+    context: authority.context,
+    receipts: authority.receipts,
+  };
+  const upgrade = createRemoteMeshUpgrade({
+    origin: upgradeOrigin,
+    cookieName: upgradeCookie,
+    audit: new BrokerAudit({ log: () => undefined, metric: () => undefined, audit: { isReady: () => true, append: async () => undefined } }),
+    trunk: {
+      dial: () => {
+        seen.trunkDials += 1;
+        return { attachment: undefined as never, socket: { write: () => true, flush: async () => undefined, close: () => undefined }, trunkId: 'trunk-authority' };
+      },
+    },
+  });
+  upgrade.browserPort.install('/ws/v1', async () => {
+    seen.browserAdmissions += 1;
+    return { connectionId: 'connection-authority', receive: () => undefined, disconnect: () => undefined };
+  });
+  const module = createRemoteFeatureModule({
+    enabled: true,
+    createHandler: () => createRemoteNodeHandler(new Hono()),
+    createUpgrade: () => upgrade.upgrade,
+  });
+  const app = createClusterMeshPlugin({ runtime: runtime(portAuthority), namespaces: [module], mounts: { '/apps': '/' } });
+  const surface = module.createUpgrade?.(portAuthority as never);
+  assert.ok(surface, 'the enabled feature exposes an upgrade surface');
+  const server = createServer(getRequestListener(app.fetch));
+  server.on('upgrade', (incoming: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const url = incoming.url ?? '/';
+    const path = url.split('?', 1)[0];
+    const route = surface.paths.find((declared) => declared === path) ?? path;
+    void surface.handle({ url, method: incoming.method ?? 'GET', path, route, headers: incoming.headers }, { request: incoming, socket, head });
+  });
+  t.after(() => { void upgrade.close(); });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      t.after(() => { server.closeAllConnections(); server.close(); });
+      resolve({ port: (server.address() as { port: number }).port, upgrade });
+    });
+  });
+}
+
+function wsOpen(socket: WebSocket): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve());
+    socket.once('error', reject);
+    socket.once('unexpected-response', (_request, response) => reject(new Error(`status ${response.statusCode}`)));
+  });
+}
+
+test('a browser upgrade is admitted and receipted through the shared authority', async (t) => {
+  const authority = sharedAuthority();
+  const seen = { browserAdmissions: 0, trunkDials: 0 };
+  const { port } = await featureUpgradeServer(t, authority, seen);
+  const peer = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin: upgradeOrigin, cookie: `${upgradeCookie}=valid-token`, ...requested },
+  });
+  t.after(() => peer.terminate());
+  await wsOpen(peer);
+  assert.equal(seen.browserAdmissions, 1, 'the admitted upgrade reaches the browser port');
+  assert.equal(authority.seen.receipts.length, 1, 'the upgrade acceptance is receipted');
+  assert.equal(authority.seen.receipts[0].generationId, 'generation-verified', 'the upgrade receipt binds to the verified context');
+  assert.equal(authority.seen.receipts[0].invocationId, 'invocation-1');
+});
+
+test('an upgrade whose acceptance cannot be receipted is refused with 503 before dial', async (t) => {
+  const authority = sharedAuthority({ receiptFails: true });
+  const seen = { browserAdmissions: 0, trunkDials: 0 };
+  const { port } = await featureUpgradeServer(t, authority, seen);
+  const browser = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin: upgradeOrigin, cookie: `${upgradeCookie}=valid-token`, ...requested },
+  });
+  t.after(() => browser.terminate());
+  await assert.rejects(wsOpen(browser), /status 503/, 'browser upgrade refused when its receipt cannot be recorded');
+  const trunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: { ...requested } });
+  t.after(() => trunk.terminate());
+  await assert.rejects(wsOpen(trunk), /status 503/, 'trunk upgrade refused when its receipt cannot be recorded');
+  assert.equal(seen.browserAdmissions, 0, 'no browser admission without a receipt');
+  assert.equal(seen.trunkDials, 0, 'no trunk dial without a receipt');
+});
+
+test('an upgrade the authority refuses is refused with 403 before dial', async (t) => {
+  const authority = sharedAuthority();
+  authority.seen.refused = 1;
+  const seen = { browserAdmissions: 0, trunkDials: 0 };
+  const { port } = await featureUpgradeServer(t, authority, seen);
+  const trunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: { ...requested } });
+  t.after(() => trunk.terminate());
+  await assert.rejects(wsOpen(trunk), /status 403/, 'a refused authority refuses the upgrade handshake');
+  assert.equal(seen.trunkDials, 0);
+  assert.equal(authority.seen.receipts.length, 1, 'the upgrade refusal is receipted');
+  assert.equal(authority.seen.receipts[0].decision, 'refused');
 });
