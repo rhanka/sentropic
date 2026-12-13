@@ -10,24 +10,25 @@ import { createRemoteMeshRouterFromHandler, createRemoteNodeHandler } from '../s
 
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
 
-// The shared account authority answers with one verified invocation.
-const verifiedInvocation = {
-  invocationId: 'invocation-1',
-  correlationId: 'correlation-1',
-  generationId: 'generation-1',
-  principal: { principalId: 'owner-sub', kind: 'human', verifierId: 'auth-hono' },
+// The shared account authority derives its verified context from the
+// invocation it was handed (N3): identity echoed, principal fixed.
+const verifiedFrom = (input: { invocationId: string; correlationId: string; generationId: string }) => ({
+  invocationId: input.invocationId,
+  correlationId: input.correlationId,
+  generationId: input.generationId,
+  principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
   workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
   scopes: ['remote.control'],
   policyRevision: 'policy-1',
   issuedAt: '2026-01-01T00:00:00.000Z',
-};
+});
 
 const runtime = () => createClusterMeshRuntime({
   generationId: 'remote-mesh-isolation',
   config: { capacity: { poolSize: 1 } },
   // The feature admits through the shared authority; these tests exercise
   // mounting, not admission, so the context admits and records nothing.
-  context: { verify: async () => verifiedInvocation },
+  context: { verify: async (input) => verifiedFrom(input) },
   registration: { authorize: refused('cluster registration') },
   receipts: { append: async () => undefined },
 });
@@ -96,7 +97,7 @@ test('the remote namespace never claims the routes of another namespace', async 
 // claims make ownership ambiguous. Both are rejected, in either order.
 test('an unrestricted root claim is rejected by the feature and by the router factory', () => {
   const handler = createRemoteNodeHandler(new Hono());
-  const authority = { context: { verify: async () => verifiedInvocation }, receipts: { append: async () => undefined } };
+  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
   assert.throws(
     () => createRemoteMeshRouterFromHandler(handler, ['/'], authority),
     /unrestricted root claim/,
@@ -116,7 +117,7 @@ test('an unrestricted root claim is rejected by the feature and by the router fa
 
 test('overlapping claims are rejected in both registration orders', () => {
   const handler = createRemoteNodeHandler(new Hono());
-  const authority = { context: { verify: async () => verifiedInvocation }, receipts: { append: async () => undefined } };
+  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
   for (const claims of [['/auth', '/auth/callback'], ['/auth/callback', '/auth']] as const) {
     assert.throws(
       () => createRemoteMeshRouterFromHandler(handler, [...claims], authority),

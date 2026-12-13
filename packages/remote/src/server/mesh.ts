@@ -126,6 +126,50 @@ function receiptOf(
   };
 }
 
+// A refusal the caller must surface without reaching the handler: `403` when
+// the authority refuses the invocation, `503` when an acceptance cannot be
+// receipted (an unreceipted effect is never served).
+export class AuthorityRefusalError extends Error {
+  readonly status: 403 | 503;
+  readonly code: 'authority_refused' | 'authority_unavailable';
+
+  constructor(status: 403 | 503, code: 'authority_refused' | 'authority_unavailable', message: string) {
+    super(message);
+    this.name = 'AuthorityRefusalError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// Admits one invocation through the shared account authority and binds every
+// downstream artefact to the SAME verified context: the receipt is built
+// from the verified identity (never from the request's claims), and a
+// verified context answering a different invocation is a refusal.
+export async function admitInvocation(
+  authority: RemoteSharedAuthority,
+  invocation: RemoteInvocationRequest,
+): Promise<VerifiedInvocationContext> {
+  let verified: VerifiedInvocationContext;
+  try {
+    verified = await authority.context.verify(invocation);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'invocation refused';
+    await authority.receipts.append(receiptOf(invocation, 'refused', reason)).catch(() => undefined);
+    throw new AuthorityRefusalError(403, 'authority_refused', reason);
+  }
+  if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {
+    const reason = 'verified invocation context does not match the invocation';
+    await authority.receipts.append(receiptOf(verified, 'refused', reason)).catch(() => undefined);
+    throw new AuthorityRefusalError(403, 'authority_refused', reason);
+  }
+  try {
+    await authority.receipts.append(receiptOf(verified, 'accepted'));
+  } catch {
+    throw new AuthorityRefusalError(503, 'authority_unavailable', 'receipt port unavailable');
+  }
+  return verified;
+}
+
 function answer(outgoing: ServerResponse, status: number, body: unknown): void {
   if (outgoing.headersSent || outgoing.destroyed) return;
   const payload = JSON.stringify(body);
@@ -137,31 +181,23 @@ function answer(outgoing: ServerResponse, status: number, body: unknown): void {
   outgoing.end(payload);
 }
 
-// Admits one invocation through the shared account authority and records the
-// decision before the handler acts. A refused invocation never reaches the
-// remote handler; a receipts port that cannot record an acceptance refuses it
-// rather than serve an unreceipted effect.
+// Admits one HTTP invocation through the shared account authority before the
+// handler acts; a refusal is answered here and never reaches the handler.
 async function admit(
   authority: RemoteSharedAuthority,
   incoming: IncomingMessage,
   outgoing: ServerResponse,
 ): Promise<boolean> {
-  const invocation = invocationOf(incoming);
   try {
-    await authority.context.verify(invocation);
+    await admitInvocation(authority, invocationOf(incoming));
+    return true;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : 'invocation refused';
-    await authority.receipts.append(receiptOf(invocation, 'refused', reason)).catch(() => undefined);
-    answer(outgoing, 403, { error: 'authority_refused' });
-    return false;
+    if (error instanceof AuthorityRefusalError) {
+      answer(outgoing, error.status, { error: error.code });
+      return false;
+    }
+    throw error;
   }
-  try {
-    await authority.receipts.append(receiptOf(invocation, 'accepted'));
-  } catch {
-    answer(outgoing, 503, { error: 'authority_unavailable' });
-    return false;
-  }
-  return true;
 }
 
 function normalizeClaim(claim: string): string {
