@@ -15,12 +15,18 @@
   ],
   "addedAfterRelocation": [
     "src/server/feature.ts",
+    "src/server/mesh-transport.ts",
     "src/server/mesh-upgrade.ts",
     "src/server/mesh.ts",
     "src/server/stream-bridge.ts",
+    "tests/mesh-admission.test.ts",
     "tests/mesh-backpressure.test.ts",
+    "tests/mesh-close.test.ts",
     "tests/mesh-disconnect.test.ts",
     "tests/mesh-feature.test.ts",
+    "tests/mesh-namespace-isolation.test.ts",
+    "tests/mesh-protocol-terminal.test.ts",
+    "tests/mesh-transport.test.ts",
     "tests/relocation-equivalence.test.ts",
     "tests/test-script-recursion.test.ts"
   ],
