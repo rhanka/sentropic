@@ -434,7 +434,23 @@ export interface TrunkLinkOwner {
  * and refuses the record as not admitted until that owner is wired (Lots C–E).
  */
 
-const CLOSED = (): TrunkOpenVerdict => ({ ok: false, code: 'sync-state-invalid' });
+/**
+ * §8: the two gate verdicts are shared immutable values, so a capability or a
+ * member that reports one can never be written through.
+ */
+const OPEN: TrunkOpenVerdict = Object.freeze({ ok: true });
+const CLOSED = (): TrunkOpenVerdict => Object.freeze({ ok: false, code: 'sync-state-invalid' });
+/** §8: the frozen empty emission list every accepted record without output reports. */
+const NO_RECORDS: readonly Record<string, unknown>[] = Object.freeze([]);
+/**
+ * §8: a member result is frozen at its own boundary. The records, bindings,
+ * handles and capabilities it carries are already detached and frozen; the
+ * wrapper a caller receives must not be writable either.
+ */
+const frozenOutcome = <T>(value: T): T =>
+  (typeof value === 'object' && value !== null && !Object.isFrozen(value)
+    ? Object.freeze(value) as T
+    : value);
 const MAX_OUTBOUND_BYTES = 1024 * 1024;
 const isCatalogueRecord = (type: unknown): boolean =>
   type === 'cat.snapshot.part' || type === 'cat.snapshot.end' || type === 'cat.delta';
@@ -502,17 +518,21 @@ const stripSequence = (record: Record<string, unknown>): Record<string, unknown>
   return rest;
 };
 
-/** §3.3: an admitted record is detached from the candidate and deep-frozen. */
-const freezeAdmittedRecord = (record: Record<string, unknown>): Record<string, unknown> => {
-  const clone = JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
-  const freezeDeep = (value: unknown): void => {
-    if (typeof value !== 'object' || value === null) return;
-    for (const child of Object.values(value)) freezeDeep(child);
-    Object.freeze(value);
-  };
-  freezeDeep(clone);
-  return clone;
+/**
+ * §8: a value the owner hands out is detached. A plain graph is frozen to the
+ * leaves, so no caller can write through a copy that happens to share a nested
+ * object, and a capability object is frozen at its own boundary.
+ */
+const freezeDetached = <T>(value: T): T => {
+  if (typeof value !== 'object' || value === null) return value;
+  for (const child of Object.values(value)) freezeDetached(child);
+  Object.freeze(value);
+  return value;
 };
+
+/** §3.3: an admitted record is detached from the candidate and deep-frozen. */
+const freezeAdmittedRecord = (record: Record<string, unknown>): Record<string, unknown> =>
+  freezeDetached(JSON.parse(JSON.stringify(record)) as Record<string, unknown>);
 
 export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkOwner {
   const attachment = copyScope(options?.attachment);
@@ -640,13 +660,13 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
   };
   const assertActive = (): TrunkOpenVerdict =>
-    (terminated === null && phase === 'ACTIVE' ? { ok: true } : CLOSED());
+    (terminated === null && phase === 'ACTIVE' ? OPEN : CLOSED());
   // §7.2: established operational traffic is permitted while the link is
   // optimizing authority as well, so the operational predicate is broader
   // than the activation predicate itself.
   const assertOpen = (): TrunkOpenVerdict =>
     (terminated === null && !expired() && (phase === 'ACTIVE' || phase === 'REFRESHING')
-      ? { ok: true }
+      ? OPEN
       : CLOSED());
 
   // §4.1: exactly one authoritative channel table per hop generation. It
@@ -1089,10 +1109,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   };
 
   const bindTerminalCommand: TrunkLinkOwner['bindTerminal'] = (capability, request) => {
-    if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+    if (inCommand) return frozenOutcome({ ok: false, code: 'sync-state-invalid' });
     enterCommand();
     try {
-      return bindTerminalEntry(capability, request);
+      return frozenOutcome(bindTerminalEntry(capability, request));
     } finally {
       exitCommand();
     }
@@ -1262,7 +1282,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (type === 'hello') {
       if (!isHello(fields)) return refusal('sync-state-invalid');
       challenge = fields;
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'auth') {
       let proof: TrunkVerifyAuthResult | undefined;
@@ -1278,7 +1298,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // challenge of this connection; every instance.bound rotates it.
       instanceNonce = proof.bindNonce;
       authenticated = true;
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'ready') {
       // F4: readiness is bound to a completed handshake and to this
@@ -1287,7 +1307,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return refusal('sync-state-invalid');
       }
       beginSynchronization(fields);
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (isClosure(type)) {
       // §7.5: closure on the current transport ends this generation.
@@ -1295,7 +1315,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     }
     if (type === 'enrol.lifecycle') {
       if (fields.kind === 'hard-expired') return refusal('hard-expired');
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'err' && fields.code === 'enrolment-refresh-expired') {
       return refusal('enrolment-refresh-expired');
@@ -1304,7 +1324,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       const admitted = admitBegin(fields);
       if (!admitted.ok) return refusal('sync-state-invalid');
       restartDeadline(admitted.enteringRefresh);
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'state.part' || type === 'state.end') {
       if (!syncInFlight || fields.syncGeneration !== lastBeginGeneration) {
@@ -1337,7 +1357,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           emitted.push(ack.record);
         }
       }
-      return { ok: true, observed: true, emitted };
+      return { ok: true, observed: true, emitted: Object.freeze(emitted) };
     }
     if (type === 'state.active') {
       const applied = authority.activeImage();
@@ -1355,7 +1375,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       clearDeadline();
       peerAck = null;
       appliedEmitted = null;
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'state.applied') {
       // §7.2: the acknowledgement validates the staged image on the app hop
@@ -1370,13 +1390,13 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         return refusal('sync-state-invalid');
       }
       peerAck = tupleOf(applied);
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'watch.start' || type === 'watch.stop') {
       // §7.2: the subscription is connection-local owner state — the record is
       // the whole exchange, so there is no reply.
       watching = type === 'watch.start';
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'instance.bind') {
       // §7.2: the app answers every bind with exactly one instance.bound and
@@ -1396,20 +1416,20 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // NEW-2: the rotation commits with the admitted record, atomically.
       instanceNonce = outcome.nonce;
       recordInstanceStatus(fields.instanceId as string, outcome.status);
-      return { ok: true, observed: true, emitted: [bound.record] };
+      return { ok: true, observed: true, emitted: Object.freeze([bound.record]) };
     }
     if (type === 'instance.bound') {
       // §7.2: the binding outcome of this connection, recorded node-side,
       // together with its replacement challenge for the next bind.
       recordInstanceStatus(fields.instanceId as string, fields.status === 'live' ? 'live' : 'refused');
       instanceNonce = fields.bindNonce as string;
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'instance.revoked') {
       // §7.2: revocation is durable on the app side; the node records it and
       // refuses that instance's next act instead of closing the link.
       recordInstanceStatus(fields.instanceId as string, 'revoked');
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'prop.grant') {
       // §7.2: a grant fences propagation for this attachment until a complete
@@ -1417,7 +1437,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // monotonic: a regressive grant never lowers the outstanding maximum.
       const revision = fields.stateRevision as number;
       propagationFence = propagationFence === null ? revision : Math.max(propagationFence, revision);
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (type === 'prop.push') {
       // §7.2: every push is answered with exactly one prop.ack on this link.
@@ -1431,7 +1451,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         reason: decision.reason,
       });
       if (!ack.ok) return refusal('sync-state-invalid');
-      return { ok: true, observed: true, emitted: [ack.record] };
+      return { ok: true, observed: true, emitted: Object.freeze([ack.record]) };
     }
     if (type === 'prop.ack') {
       // §7.2: the app's single answer to a push, keyed by its transfer id.
@@ -1439,14 +1459,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         status: fields.status as string,
         reason: fields.reason as string,
       }));
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (isCatalogueRecord(type)) {
       // §7.2/I18: staging only ever runs for a node this attachment authorizes.
       if (!authorized.has(fields.nodeId as string)) return refusal('catalogue-node-mismatch');
       const staged = catalogue.stageAdmitted(fields);
       if (!staged.ok) return refusal(staged.code);
-      return { ok: true, observed: true, emitted: [] };
+      return { ok: true, observed: true, emitted: NO_RECORDS };
     }
     if (!isTrunkLifecycleRecord(type)) {
       // §3.1: the link owns the slot, the family owner owns the record. Until
@@ -1455,18 +1475,18 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         ok: false, code: 'record-not-admitted', observed: true, terminated: false, preAdmission: false,
       };
     }
-    return { ok: true, observed: true, emitted: [] };
+    return { ok: true, observed: true, emitted: NO_RECORDS };
   };
 
   const dispatchInbound: TrunkLinkOwner['dispatchInbound'] = (transport, record) => {
     if (inCommand) {
-      return {
+      return frozenOutcome({
         ok: false, code: 'reentrant-command', observed: false, terminated: false, preAdmission: false,
-      };
+      });
     }
     enterCommand();
     try {
-      return dispatchInboundInner(transport, record);
+      return frozenOutcome(dispatchInboundInner(transport, record));
     } finally {
       exitCommand();
     }
@@ -1582,7 +1602,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       ) return { ok: false, code: 'terminal-unauthorized' };
     }
     const prepared = prepareOutbound(candidateRecord);
-    if (!prepared.ok) return prepared;
+    if (!prepared.ok) return frozenOutcome(prepared);
     // §7.4: the accounting identity is the record's node on ch = 1 and the
     // binding's node on ch >= 2 — never the caller's claim.
     const accountingNodeId = ch === 1
@@ -1604,7 +1624,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     if (!sent.ok || sent.seq !== quoted.seq || sent.cumulativeBytes !== quoted.cumulativeBytes) {
       throw new RangeError('trunk credit commit diverged from its preview (§7.4)');
     }
-    return { ...committed, credit: { ch, ordinal: sent.seq, cumulativeBytes: sent.cumulativeBytes } };
+    return {
+      ...committed,
+      credit: Object.freeze({ ch, ordinal: sent.seq, cumulativeBytes: sent.cumulativeBytes }),
+    };
   };
 
   // Only the owner can generate state.applied. External capabilities authorize
@@ -1619,7 +1642,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // revoked instance is refused before any `s` or ledger slot is charged.
       if (propagationFence !== null) return { ok: false, code: 'propagation-fenced' };
       const proposed = prepareOutbound(candidate);
-      if (!proposed.ok) return proposed;
+      if (!proposed.ok) return frozenOutcome(proposed);
       if (proposed.record.t !== 'prop.push') return { ok: false, code: 'sync-state-invalid' };
       const instanceId = proposed.record.instanceId;
       if (typeof instanceId === 'string' && effectiveInstanceStatus(instanceId) === 'revoked') {
@@ -1628,7 +1651,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       return commitOutbound(proposed);
     }
     const prepared = prepareOutbound(candidate, undefined, 0, token?.purpose);
-    if (!prepared.ok) return prepared;
+    if (!prepared.ok) return frozenOutcome(prepared);
     const fields = prepared.record;
     const type = fields.t as string;
     if (
@@ -1674,14 +1697,14 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
   };
 
   const dispatchOutbound: TrunkLinkOwner['dispatchOutbound'] = (capability, candidate) => {
-    if (inCommand) return { ok: false, code: 'reentrant-command' };
+    if (inCommand) return frozenOutcome({ ok: false, code: 'reentrant-command' });
     const token = capabilityTokens.get(capability);
     if (!capabilityCurrent(capability) || token?.direction !== directions.outbound) {
-      return { ok: false, code: 'sync-state-invalid' };
+      return frozenOutcome({ ok: false, code: 'sync-state-invalid' });
     }
     enterCommand();
     try {
-      return admitOutbound(candidate, token);
+      return frozenOutcome(admitOutbound(candidate, token));
     } finally {
       exitCommand();
     }
@@ -1692,7 +1715,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     input: TrunkLinkTerminalResume,
   ): TrunkLinkTerminalTranslation => {
     // §7.2: `resume` is browser→app, so only the app translates it, app→node.
-    if (role !== 'app') return { ok: false, code: 'terminal-unauthorized' };
+    if (role !== 'app') return frozenOutcome({ ok: false, code: 'terminal-unauthorized' });
     const token = capabilityTokens.get(capability);
     if (token?.direction !== 'app-to-node' || token.purpose !== 'terminal') {
       return { ok: false, code: 'terminal-unauthorized' };
@@ -1721,7 +1744,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       { assertOpen },
       ch,
     );
-    if (!open.ok) return open;
+    if (!open.ok) return frozenOutcome(open);
     const sync = input.epoch === null
       ? null
       : buildTrunkTermInSync(
@@ -1736,7 +1759,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
         { assertOpen },
         ch,
       );
-    if (sync !== null && !sync.ok) return sync;
+    if (sync !== null && !sync.ok) return frozenOutcome(sync);
     const browserResume = validateTrunkRecord({
       v: 1, t: 'resume', ch, s: 0, sid: input.sid, nodeId: input.nodeId,
       afterSeq: input.afterSeq, receivedSegBytes: input.receivedSegBytes,
@@ -1759,7 +1782,7 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       afterSeq: input.afterSeq,
       receivedSegBytes: input.receivedSegBytes,
     }, { generation: input.generation, incarnation: input.incarnation, epoch: input.epoch });
-    if (!allocated.ok) return allocated;
+    if (!allocated.ok) return frozenOutcome(allocated);
     const records = [commitOutbound(first).record];
     if (second !== null) records.push(commitOutbound(second).record);
     return {
@@ -1835,13 +1858,13 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     binding: (ch) => (assertOpen().ok ? table.binding(ch) : null),
     bindingForSid: (sid) => (assertOpen().ok ? table.bindingForSid(sid) : null),
     openTerminal(capability, handle, input) {
-      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      if (inCommand) return frozenOutcome({ ok: false, code: 'sync-state-invalid' });
       enterCommand();
       try {
         // §7.2: term.opened is node→app; the app role never emits it.
-        if (role !== 'node') return { ok: false, code: 'terminal-unauthorized' };
+        if (role !== 'node') return frozenOutcome({ ok: false, code: 'terminal-unauthorized' });
         const bound = requireBinding(capability, handle, input, 'node-to-app');
-        if (!bound.ok) return bound;
+        if (!bound.ok) return frozenOutcome(bound);
         // §3.3/§4.1: the prospective record is validated first, so a refused
         // confirmation consumes neither `s` nor the binding's state. The
         // capability only peeks — admission allocates (F8).
@@ -1862,9 +1885,9 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           { assertOpen },
           bound.channel.ch,
         );
-        if (!built.ok) return built;
+        if (!built.ok) return frozenOutcome(built);
         const prepared = prepareOutbound(stripSequence(built.record));
-        if (!prepared.ok) return prepared;
+        if (!prepared.ok) return frozenOutcome(prepared);
         // §7.2: term.opened confirms the pending allocation — it never allocates.
         const confirmed = table.confirm({
           ch: bound.channel.ch,
@@ -1874,26 +1897,26 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           incarnation: prepared.record.incarnation as number,
         });
         if (!confirmed.ok) {
-          return {
+          return frozenOutcome({
             ok: false,
             code: confirmed.reason === 'unallocated' ? 'terminal-unauthorized' : 'terminal-channel-mismatch',
-          };
+          });
         }
         const admitted = commitOutbound(prepared);
-        return { ok: true, record: admitted.record, channel: confirmed.binding };
+        return frozenOutcome({ ok: true, record: admitted.record, channel: confirmed.binding });
       } finally {
         exitCommand();
       }
     },
     reopenTerminal(capability, handle, input) {
-      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      if (inCommand) return frozenOutcome({ ok: false, code: 'sync-state-invalid' });
       enterCommand();
       try {
         // §7.2/§7.5: the trunk re-open travels app→node, so the node role never
         // emits it; `resume` stays browser→app and is never emitted here.
-        if (role !== 'app') return { ok: false, code: 'terminal-unauthorized' };
+        if (role !== 'app') return frozenOutcome({ ok: false, code: 'terminal-unauthorized' });
         const bound = requireBinding(capability, handle, input, 'app-to-node');
-        if (!bound.ok) return bound;
+        if (!bound.ok) return frozenOutcome(bound);
         const built = buildTrunkTermOpen(
           {
             sid: bound.channel.sid,
@@ -1907,39 +1930,39 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           { assertOpen },
           bound.channel.ch,
         );
-        if (!built.ok) return built;
+        if (!built.ok) return frozenOutcome(built);
         const prepared = prepareOutbound(stripSequence(built.record));
-        if (!prepared.ok) return prepared;
+        if (!prepared.ok) return frozenOutcome(prepared);
         const channel = table.updateRecovery(
           bound.channel.ch, prepared.record.afterSeq as number | null, prepared.record.receivedSegBytes as number,
         );
-        return { ok: true, record: commitOutbound(prepared).record, channel };
+        return frozenOutcome({ ok: true, record: commitOutbound(prepared).record, channel });
       } finally {
         exitCommand();
       }
     },
     translateResume(capability, input) {
-      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      if (inCommand) return frozenOutcome({ ok: false, code: 'sync-state-invalid' });
       enterCommand();
       try {
-        return translateResumeInner(capability, input);
+        return frozenOutcome(translateResumeInner(capability, input));
       } finally {
         exitCommand();
       }
     },
     closeTerminal(capability, handle, input = {}) {
-      if (inCommand) return { ok: false, code: 'sync-state-invalid' };
+      if (inCommand) return frozenOutcome({ ok: false, code: 'sync-state-invalid' });
       enterCommand();
       try {
         const bound = requireBinding(capability, handle, input, directions.outbound);
-        if (!bound.ok) return bound;
+        if (!bound.ok) return frozenOutcome(bound);
         // §4.2: closing the binding destroys its ledger, and the channel is
         // unallocated again — a retained handle can never revive it (I13).
-        if (!table.close(bound.channel.ch)) return { ok: false, code: 'terminal-unauthorized' };
+        if (!table.close(bound.channel.ch)) return frozenOutcome({ ok: false, code: 'terminal-unauthorized' });
         handles.delete(bound.channel.ch);
         pendingResumes.delete(bound.channel.ch);
         ledgers.delete(ledgerKey(bound.channel.ch, directions.outbound));
-        return { ok: true, ch: bound.channel.ch, sid: bound.channel.sid };
+        return frozenOutcome({ ok: true, ch: bound.channel.ch, sid: bound.channel.sid });
       } finally {
         exitCommand();
       }
@@ -2022,23 +2045,25 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
       // §4.3/I3: termination retires the receiver, so the surface of a
       // terminated generation observes nothing even at its own generation.
       const surfaceLive = (): boolean => attachedGeneration === generation && terminated === null;
-      return {
+      // §8: the receiver is a frozen capability. Its reads hand out deep-frozen
+      // slices, never the reducer's mutable working copy.
+      const surface: TrunkCatalogueStaging = {
         stage(record) {
           if (!isCatalogueRecord(record.t)) {
-            return { ok: false, code: 'catalogue-unknown-record', closesLink: false, preAdmission: true };
+            return frozenOutcome({ ok: false, code: 'catalogue-unknown-record', closesLink: false, preAdmission: true });
           }
           const result = dispatchInbound(transport, record);
-          if (result.ok) return { ok: true };
-          return {
+          if (result.ok) return frozenOutcome({ ok: true } as const);
+          return frozenOutcome({
             ok: false,
             code: result.code === 'stale-transport' ? 'sync-state-invalid' : result.code,
             closesLink: result.terminated && result.code !== 'link-terminated',
             preAdmission: result.preAdmission,
-          };
+          });
         },
-        slice: (nodeId: string) => (surfaceLive() ? catalogue.slice(nodeId) : null),
-        sliceFor: (scope: TrunkAttachmentScope, nodeId: string) =>
-          (surfaceLive() ? catalogue.sliceFor(scope, nodeId) : null),
+        slice: (nodeId) => (surfaceLive() ? freezeDetached(catalogue.slice(nodeId)) : null),
+        sliceFor: (scope, nodeId) =>
+          (surfaceLive() ? freezeDetached(catalogue.sliceFor(scope, nodeId)) : null),
         retire() {
           throw new TypeError('catalogue retirement belongs to the trunk link (§4.3)');
         },
@@ -2046,9 +2071,10 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
           throw new TypeError('catalogue reset belongs to the trunk link (§7.5)');
         },
       };
+      return Object.freeze(surface);
     },
-    catalogueSlice: (nodeId) => catalogue.slice(nodeId),
-    catalogueSliceFor: (scope, nodeId) => catalogue.sliceFor(scope, nodeId),
+    catalogueSlice: (nodeId) => freezeDetached(catalogue.slice(nodeId)),
+    catalogueSliceFor: (scope, nodeId) => freezeDetached(catalogue.sliceFor(scope, nodeId)),
     watching: () => watching,
     instanceStatus: (instanceId) => effectiveInstanceStatus(instanceId),
     instanceNonce: () => instanceNonce,
