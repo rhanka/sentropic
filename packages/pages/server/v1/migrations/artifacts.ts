@@ -5,7 +5,7 @@ import { buildInstallScript } from './runner.ts';
 const packageFiles = [
   '0001_artifacts.sql', '0002_lifecycle.sql', '0003_coordinator.sql', '0004_terminal_controls.sql',
   '0005_metadata.sql', '0006_sharing.sql', '0007_uploads.sql', '0008_reader_consent.sql',
-  '0009_upload_pages.sql', '0014_db_blob_placement.sql',
+  '0009_upload_pages.sql', '0014_db_blob_placement.sql', '0015_stage_blob_intents.sql',
 ];
 
 export async function applyPagesArtifactsMigrations(pool: Pool) {
