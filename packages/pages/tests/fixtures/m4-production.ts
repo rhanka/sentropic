@@ -81,15 +81,40 @@ export function createProductionComposition() {
   const blobs = createMemoryBlobStore();
   const read = blobs.getBlob.bind(blobs);
   blobs.getBlob = async (key: string) => { reads.push(key); return read(key); };
+  // N5 — the edited base arrives by its bounded range read; count it too.
+  const readRange = blobs.getBlobRange?.bind(blobs);
+  if (readRange !== undefined) {
+    blobs.getBlobRange = async (key: string, start: number, endInclusive: number) => {
+      reads.push(key);
+      return readRange(key, start, endInclusive);
+    };
+  }
   const versions: BlobVersionStore = {
     versioning: true,
     openVersionStream() { throw new Error('the versioned read path is not used here'); },
     async putVerifiedBlob(key, bytes) {
+      if (blobKeyOf(shaOf(bytes)) !== key) throw new Error(`digest does not name key: ${key}`);
+      await blobs.putBlob(key, bytes);
       versioned.set(key, bytes);
       return { key, versionId: `v-${versioned.size}`, sha256: shaOf(bytes), byteLength: bytes.byteLength };
     },
+    // N8 — the staged copy really copies: it reads the exact source version's
+    // bytes (the raw store read — a server-side copy, not a resolver read),
+    // verifies digest and length against the staged reference, publishes
+    // them at the destination and only then answers. A source whose bytes
+    // do not verify is refused instead of echoed back as published.
     async putVerifiedStagedBlob(key, source) {
-      return { key, versionId: `v-copy-${versioned.size + 1}`, sha256: source.sha256,
+      if (blobKeyOf(source.sha256) !== key) {
+        throw new Error(`staged digest ${source.sha256} does not name destination key ${key}`);
+      }
+      const bytes = await read(source.key);
+      if (bytes === undefined || shaOf(bytes) !== source.sha256 ||
+        bytes.byteLength !== source.byteLength) {
+        throw new Error(`staged copy source does not verify: ${source.key}`);
+      }
+      await blobs.putBlob(key, new Uint8Array(bytes));
+      versioned.set(key, new Uint8Array(bytes));
+      return { key, versionId: `v-copy-${versioned.size}`, sha256: source.sha256,
         byteLength: source.byteLength };
     },
   };
