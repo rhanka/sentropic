@@ -391,7 +391,8 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       origin: string }> {
     const path = asset.path as string;
     const readManifestFile = async (sourceArtifactId: string, sourceReleaseId: string | undefined,
-      sourcePath: string | undefined): Promise<{ mimeType: string; bytes: Uint8Array }> => {
+      sourcePath: string | undefined): Promise<{ mimeType: string; bytes: Uint8Array;
+      releaseId: string }> => {
       const sourceAcl = await deps.acls.getArtifactAcl(sourceArtifactId) ??
         fail(path, 'unknown source artifact');
       if (sourceAcl.storageScopeId !== invocation.storageScopeId) fail(path, 'cross-scope copy not supported');
@@ -416,15 +417,13 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
         `sha256:${createHash('sha256').update(bytes).digest('hex')}` !== entry.digest) {
         fail(path, 'source blob missing or digest mismatch');
       }
-      return { mimeType: entry.mimeType, bytes };
+      return { mimeType: entry.mimeType, bytes, releaseId: release.releaseId };
     };
     if (Object.hasOwn(asset, 'sourceArtifactId')) {
       const sourceArtifactId = asset.sourceArtifactId as string;
-      const { mimeType, bytes } = await readManifestFile(sourceArtifactId,
+      const { mimeType, bytes, releaseId } = await readManifestFile(sourceArtifactId,
         asset.sourceReleaseId as string | undefined, asset.sourcePath as string | undefined);
-      const release = (asset.sourceReleaseId as string | undefined) ??
-        await deps.publication.getCurrent(sourceArtifactId).then((current) => current?.releaseId);
-      return { mimeType, bytes, origin: `copy:${sourceArtifactId}:${release ?? 'current'}` };
+      return { mimeType, bytes, origin: `copy:${sourceArtifactId}:${releaseId}` };
     }
     const carryFromReleaseId = asset.carryFromReleaseId as string;
     const release = await deps.publication.getRelease!(carryFromReleaseId) ??
@@ -516,7 +515,8 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       size: number; origin: string }> {
     const path = asset.path as string;
     const readManifestEntry = async (sourceArtifactId: string, sourceReleaseId: string | undefined,
-      sourcePath: string | undefined): Promise<{ mimeType: string; digest: string; size: number }> => {
+      sourcePath: string | undefined): Promise<{ mimeType: string; digest: string; size: number;
+      releaseId: string }> => {
       const sourceAcl = await deps.acls.getArtifactAcl(sourceArtifactId) ?? fail(path, 'unknown source artifact');
       if (sourceAcl.storageScopeId !== invocation.storageScopeId) fail(path, 'cross-scope copy not supported');
       const sourceState = await deps.lifecycle.stateOf(sourceArtifactId);
@@ -533,15 +533,18 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       const wanted = sourcePath ?? path;
       const entry = ((manifest.files as { path: string; mimeType: string; size: number;
         digest: string }[] | undefined) ?? []).find((file) => file.path === wanted);
-      return entry ?? fail(path, 'source path missing');
+      // N9 — the selected release id travels with the entry from this first
+      // lookup, so the copy origin can never name a different release than
+      // the one the entry was read from.
+      return entry === undefined ? fail(path, 'source path missing')
+        : { ...entry, releaseId: release.releaseId };
     };
     if (Object.hasOwn(asset, 'sourceArtifactId')) {
       const sourceArtifactId = asset.sourceArtifactId as string;
       const entry = await readManifestEntry(sourceArtifactId,
         asset.sourceReleaseId as string | undefined, asset.sourcePath as string | undefined);
-      const release = (asset.sourceReleaseId as string | undefined) ??
-        await deps.publication.getCurrent(sourceArtifactId).then((current) => current?.releaseId);
-      return { ...entry, origin: `copy:${sourceArtifactId}:${release ?? 'current'}` };
+      return { mimeType: entry.mimeType, digest: entry.digest, size: entry.size,
+        origin: `copy:${sourceArtifactId}:${entry.releaseId}` };
     }
     const carryFromReleaseId = asset.carryFromReleaseId as string;
     const release = await deps.publication.getRelease!(carryFromReleaseId) ?? fail(path, 'unknown release');
