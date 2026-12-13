@@ -114,4 +114,26 @@ describe('bounded preparation cleanup', () => {
     await scheduleBoundedPreparationCleanup(host, 100);
     expect((await inspectPreparations(host, 'a')).attempts.every((a) => a.state === 'failed-cleaned')).toBe(true);
   });
+
+  it('lists and retries failed stage-blob intents without deleting shared blobs (D2)', async () => {
+    const host = fixture();
+    await host.blobs.putBlob(keys[0]!, new Uint8Array([1]));
+    await host.blobs.putBlob(keys[1]!, new Uint8Array([2]));
+    await host.refs.pin(digest(keys[0]!), 'preparation:active');
+    const stageFailed = await host.intents.record('stage-blob', {
+      artifactId: 'a', releaseId: 'stage-1', attemptId: 'stage-1', invocationId: 'inv-1',
+      blobKeys: [keys[1]!], preparedAtMs: 10, cleanupDeadlineMs: 900_000,
+    });
+    await host.intents.markFailed(stageFailed.intentId, 'delete unavailable');
+    const stageProtected = await host.intents.record('stage-blob', {
+      artifactId: 'a', releaseId: 'stage-2', attemptId: 'stage-2', invocationId: 'inv-2',
+      blobKeys: [keys[0]!], preparedAtMs: 10, cleanupDeadlineMs: 900_000,
+    });
+    await host.intents.markFailed(stageProtected.intentId, 'withdrawn');
+    await scheduleBoundedPreparationCleanup(host, 20);
+    expect(await host.blobs.getBlob(keys[1]!)).toBeUndefined();
+    expect(await host.blobs.getBlob(keys[0]!)).toBeDefined();
+    expect((await host.intents.get(stageFailed.intentId))?.payload.cleanupState).toBe('failed-cleaned');
+    expect((await host.intents.get(stageProtected.intentId))?.payload.cleanupState).toBe('failed-cleaned');
+  });
 });

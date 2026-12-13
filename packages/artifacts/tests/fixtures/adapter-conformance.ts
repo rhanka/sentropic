@@ -142,6 +142,13 @@ export function runStoreConformance(backend: ConformanceBackend): void {
         await expect(h.store.settlePreparationCleanup(done.intentId)).rejects.toThrow(/cleanup needs a failed preparation/);
         await h.store.settlePreparationCleanup(pending.intentId);
         expect((await h.store.get(pending.intentId))?.payload['cleanupState']).toBe('failed-cleaned');
+        const stagedFailed = await h.store.record('stage-blob', { cleanupDeadlineMs: 900_000, preparedAtMs: 10, artifactId: 'batch' });
+        await h.store.markFailed(stagedFailed.intentId, 'delete unavailable');
+        expect((await h.store.listPreparationIntents({ throughMs: 20 })).map((i) => i.intentId)).toContain(stagedFailed.intentId);
+        const claimedStage = await h.store.claimPreparationCleanup(stagedFailed.intentId, 20);
+        expect(claimedStage?.state).toBe('failed');
+        await h.store.settlePreparationCleanup(stagedFailed.intentId);
+        expect((await h.store.listPreparationIntents({ throughMs: 20 })).map((i) => i.intentId)).not.toContain(stagedFailed.intentId);
       } finally { await h.close(); }
     });
 
