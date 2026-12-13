@@ -494,6 +494,110 @@ describe('staged publication content', () => {
     expect(await world.intents.listPending()).toEqual([]);
   });
 
+  it('preserves a shared CAS blob when a concurrent same-digest publication races a failing edit resolution (D1)', async () => {
+    let bobPutReached!: () => void;
+    let releaseBob!: () => void;
+    const bobPaused = new Promise<void>((resolve) => { bobPutReached = resolve; });
+    const bobGate = new Promise<void>((resolve) => { releaseBob = resolve; });
+    const world = createTransportWorld(['alice', 'bob'], scope, {
+      profile: profile(),
+      testObserver: {
+        async arrive(point, invocationId) {
+          if (point === 'after_blob_put_before_verify' && invocationId === 'bob-race') {
+            bobPutReached();
+            await bobGate;
+          }
+        },
+      },
+    });
+    const ensured = await world.http('/ensure', { bindingName: 'bob-site', idempotencyKey: 'bob-ensure' },
+      world.invocation('bob'));
+    if (!ensured.ok) throw new Error('bob ensure failed');
+    const bobArtifactId = (ensured.result.body as { artifactId: string }).artifactId;
+
+    const files = [
+      { path: 'a.html', mimeType: 'text/html', text: '<p>one</p>' },
+      { path: 'z.html', mimeType: 'text/html', text: '<p>two</p>' }];
+    const releaseId = await seed(world, 'release-1', files);
+    const ordered = [...files].sort((a, b) => sha(encoder.encode(a.text)) <
+      sha(encoder.encode(b.text)) ? -1 : 1);
+    const first = ordered[0]!;
+    const failing = ordered[1]!;
+    const sharedText = '<p>shared-edited</p>';
+    const sharedDigest = sha(encoder.encode(sharedText));
+    const sharedKey = blobKey(sharedDigest);
+
+    // Trigger Bob's concurrent same-digest publication right after Alice stages
+    // `first` at `sharedKey`, before Alice hits the failing edit on `failing`.
+    let bobPublish: Promise<unknown> | undefined;
+    const putBlob = world.blobs.putBlob.bind(world.blobs);
+    world.blobs.putBlob = async (key: string, bytes: Uint8Array) => {
+      await putBlob(key, bytes);
+      if (key === sharedKey && bobPublish === undefined) {
+        bobPublish = world.http('/publish', {
+          artifactId: bobArtifactId,
+          idempotencyKey: 'bob-pub-race',
+          files: [{ path: 'index.html', mimeType: 'text/html', text: sharedText }],
+        }, { ...world.invocation('bob'), invocationId: 'bob-race' });
+        await bobPaused;
+      }
+    };
+
+    const failure = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [
+        { path: first.path, oldStr: first.text.replace('<p>', '').replace('</p>', ''), newStr: 'shared-edited' },
+        { path: failing.path, oldStr: 'absent', newStr: 'x' },
+      ],
+    }), world.invocation()).then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ArtifactOperationError);
+    expect((failure as ArtifactOperationError).kind).toBe('edit_mismatch');
+    expect(await world.blobs.statBlob?.(sharedKey),
+      'concurrent same-digest publication blob must survive failing resolution withdrawal').toBeDefined();
+    expect(new TextDecoder().decode((await world.blobs.getBlob(sharedKey))!)).toBe(sharedText);
+
+    releaseBob();
+    const bobOutcome = await bobPublish!;
+    expect((bobOutcome as { ok: boolean }).ok).toBe(true);
+    expect(await world.blobs.statBlob?.(sharedKey)).toBeDefined();
+  });
+
+  it('preserves a CAS blob held by a committed release refcount during withdrawal (D1)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const files = [
+      { path: 'a.html', mimeType: 'text/html', text: '<p>one</p>' },
+      { path: 'z.html', mimeType: 'text/html', text: '<p>two</p>' }];
+    const releaseId = await seed(world, 'release-1', files);
+    const ordered = [...files].sort((a, b) => sha(encoder.encode(a.text)) <
+      sha(encoder.encode(b.text)) ? -1 : 1);
+    const first = ordered[0]!;
+    const failing = ordered[1]!;
+    const sharedText = '<p>committed-elsewhere</p>';
+    const sharedDigest = sha(encoder.encode(sharedText));
+    const sharedKey = blobKey(sharedDigest);
+
+    const putBlob = world.blobs.putBlob.bind(world.blobs);
+    world.blobs.putBlob = async (key: string, bytes: Uint8Array) => {
+      await putBlob(key, bytes);
+      if (key === sharedKey) {
+        await world.refs.addRef(sharedDigest, 'concurrent-committed-release');
+      }
+    };
+
+    const failure = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [
+        { path: first.path, oldStr: first.text.replace('<p>', '').replace('</p>', ''), newStr: 'committed-elsewhere' },
+        { path: failing.path, oldStr: 'absent', newStr: 'x' },
+      ],
+    }), world.invocation()).then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ArtifactOperationError);
+    expect(await world.blobs.statBlob?.(sharedKey),
+      'committed release refcount must protect shared CAS blob from withdrawal').toBeDefined();
+  });
+
   it('refuses a CAS asset whose stored bytes do not verify against its digest (N8)', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const declared = encoder.encode('<p>declared</p>');
