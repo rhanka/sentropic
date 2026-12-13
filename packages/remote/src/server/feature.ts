@@ -12,12 +12,19 @@ import type { RemoteMeshUpgradeRequest, RemoteMeshUpgradeSocket, RemoteMeshUpgra
  */
 export type RemoteFeatureInput = Parameters<ClusterMeshHonoNamespaceModule['createRouter']>[0];
 
+export type RemoteFeatureAuthorityInput = RemoteFeatureInput & {
+  readonly generationId?: string;
+};
+
 export type RemoteFeatureModule = ClusterMeshHonoNamespaceModule & {
-  readonly createUpgrade?: (input: RemoteFeatureInput) => RemoteMeshUpgradeSurface | undefined;
+  readonly createUpgrade?: (input: RemoteFeatureAuthorityInput) => RemoteMeshUpgradeSurface | undefined;
 };
 
 export interface RemoteFeatureOptions {
   readonly enabled: boolean;
+  // Runtime generation that owns this feature module when the mesh host
+  // does not forward `generationId` in `createRouter`/`createUpgrade`.
+  readonly generationId?: string;
   // Public path prefixes this namespace owns on the shared instance, on top of
   // the ones the relocated root always declares (site login and both upgrade
   // paths). Anything else belongs to the neighbouring namespaces.
@@ -85,23 +92,38 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
   }
   let handler: RemoteRequestHandler | undefined;
   let upgrade: RemoteMeshUpgradeSurface | undefined;
-  // Single-runtime ownership (N2, round 2): the cached handler and upgrade
-  // capture the authority of the runtime that first mounted this module.
-  // Presenting a different generation's ports is a hard error, never a
-  // silent reuse of the stale binding; create one module per runtime.
-  let boundAuthority: RemoteSharedAuthority | undefined;
-  const bindAuthority = (input: RemoteFeatureInput): RemoteSharedAuthority => {
-    const authority: RemoteSharedAuthority = options.unverifiedRefusals
-      ? { context: input.context, receipts: input.receipts, unverifiedRefusals: options.unverifiedRefusals }
-      : input;
-    if (!boundAuthority) {
-      boundAuthority = authority;
-      return authority;
+  // Single-runtime ownership (N2, round 2/3): bind to an explicit
+  // runtime-generation identifier and retain an immutable snapshot of the
+  // bound input (never the caller's object reference). Two generations sharing
+  // the same port objects are rejected; create one module per runtime.
+  let boundAuthority: { readonly generationId: string; readonly authority: RemoteSharedAuthority } | undefined;
+  const bindAuthority = (input: RemoteFeatureAuthorityInput): RemoteSharedAuthority => {
+    const generationId = input.generationId ?? options.generationId;
+    if (typeof generationId !== 'string' || generationId.trim() === '') {
+      throw new Error('Remote feature module requires an explicit runtime generationId');
     }
-    if (boundAuthority.context !== authority.context || boundAuthority.receipts !== authority.receipts) {
+    if (options.generationId !== undefined && input.generationId !== undefined && input.generationId !== options.generationId) {
+      throw new Error('Remote feature module generationId does not match the runtime authority generation');
+    }
+    if (!boundAuthority) {
+      boundAuthority = Object.freeze({
+        generationId,
+        authority: Object.freeze({
+          context: input.context,
+          receipts: input.receipts,
+          ...(options.unverifiedRefusals ? { unverifiedRefusals: options.unverifiedRefusals } : {}),
+        }),
+      });
+      return boundAuthority.authority;
+    }
+    if (
+      boundAuthority.generationId !== generationId
+      || boundAuthority.authority.context !== input.context
+      || boundAuthority.authority.receipts !== input.receipts
+    ) {
       throw new Error('Remote feature module is bound to a single runtime authority: create one module per Cluster Mesh runtime generation');
     }
-    return boundAuthority;
+    return boundAuthority.authority;
   };
   // Ownership is validated at preparation: an unrestricted or overlapping
   // claim fails before the mesh ever mounts the namespace (B4, round 2).

@@ -91,6 +91,7 @@ test('an admitted request is verified and receipted through the shared authority
   const authority = sharedAuthority();
   const module = createRemoteFeatureModule({
     enabled: true,
+    generationId: 'remote-mesh-authority',
     createHandler: (input) => {
       authority.seen.ports = input as { context: unknown; receipts: unknown };
       return createRemoteNodeHandler(new Hono().get('/auth/callback', (c) => c.json({ route: 'auth-callback' })));
@@ -127,6 +128,7 @@ test('a refused invocation never reaches the remote handler and records an unver
 
   const module = createRemoteFeatureModule({
     enabled: true,
+    generationId: 'remote-mesh-authority',
     unverifiedRefusals: authority.unverifiedRefusals,
     createHandler: hittingHandler(hits),
   });
@@ -155,7 +157,7 @@ test('a refused invocation never reaches the remote handler and records an unver
 test('the accepted receipt is bound to the verified context', async (t) => {
   const authority = sharedAuthority();
   const hits = { count: 0 };
-  const module = createRemoteFeatureModule({ enabled: true, createHandler: hittingHandler(hits) });
+  const module = createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-authority', createHandler: hittingHandler(hits) });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
@@ -174,7 +176,7 @@ test('the accepted receipt is bound to the verified context', async (t) => {
 test('a mismatched verified context is refused and receipted against the verified identity', async (t) => {
   const authority = sharedAuthority({ mismatchInvocation: true });
   const hits = { count: 0 };
-  const module = createRemoteFeatureModule({ enabled: true, createHandler: hittingHandler(hits) });
+  const module = createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-authority', createHandler: hittingHandler(hits) });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
@@ -195,7 +197,7 @@ test('a mismatched verified context is refused and receipted against the verifie
 test('an unavailable receipts port refuses an otherwise admitted invocation', async (t) => {
   const authority = sharedAuthority({ receiptFails: true });
   const hits = { count: 0 };
-  const module = createRemoteFeatureModule({ enabled: true, createHandler: hittingHandler(hits) });
+  const module = createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-authority', createHandler: hittingHandler(hits) });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
@@ -237,12 +239,13 @@ function featureUpgradeServer(
   });
   const module = createRemoteFeatureModule({
     enabled: true,
+    generationId: 'remote-mesh-authority',
     unverifiedRefusals: authority.unverifiedRefusals,
     createHandler: () => createRemoteNodeHandler(new Hono()),
     createUpgrade: () => upgrade.upgrade,
   });
   const app = createClusterMeshPlugin({ runtime: runtime(portAuthority), namespaces: [module], mounts: { '/apps': '/' } });
-  const surface = module.createUpgrade?.(portAuthority as never);
+  const surface = module.createUpgrade?.({ ...portAuthority, generationId: 'remote-mesh-authority' } as never);
   assert.ok(surface, 'the enabled feature exposes an upgrade surface');
   const server = createServer(getRequestListener(app.fetch));
   server.on('upgrade', (incoming: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -299,13 +302,13 @@ test('an upgrade whose acceptance cannot be receipted is refused with 503 before
   assert.equal(seen.trunkDials, 0, 'no trunk dial without a receipt');
 });
 
-// N2 (round 2): the lazily cached handler and upgrade surface capture the
-// authority of the runtime that first mounted the module. Presenting a
-// second runtime generation's ports must fail loudly instead of silently
-// serving the stale binding; the same generation keeps reusing the cache.
+// N2 (round 2/3): the lazily cached handler and upgrade surface bind to an
+// explicit runtime-generation identifier and keep an immutable snapshot of the
+// bound input. Two different generations sharing the SAME port objects must
+// fail loudly instead of silently inheriting the stale binding.
 test('cached handler and upgrade stay bound to their originating runtime generation', () => {
-  const first = sharedAuthority();
-  const second = sharedAuthority();
+  const shared = sharedAuthority();
+  const other = sharedAuthority();
   const calls = { handler: 0, upgrade: 0 };
   const module = createRemoteFeatureModule({
     enabled: true,
@@ -315,33 +318,49 @@ test('cached handler and upgrade stay bound to their originating runtime generat
       return { paths: ['/ws/v1'], handle: () => undefined };
     },
   });
-  const firstPorts = { context: first.context, receipts: first.receipts };
-  const secondPorts = { context: second.context, receipts: second.receipts };
-
-  createClusterMeshPlugin({ runtime: runtime(firstPorts), namespaces: [module], mounts: { '/apps': '/' } });
-  createClusterMeshPlugin({ runtime: runtime(firstPorts), namespaces: [module], mounts: { '/apps': '/' } });
-  assert.equal(calls.handler, 1, 'the same runtime generation reuses the cached handler');
-
-  // A second runtime built from the same port objects is the same authority:
-  // createClusterMeshRuntime passes the ports through, so identity holds.
-  const sameRuntime = runtime(firstPorts);
-  createClusterMeshPlugin({ runtime: sameRuntime, namespaces: [module], mounts: { '/apps': '/' } });
-  assert.equal(calls.handler, 1);
+  const gen1Ports = { context: shared.context, receipts: shared.receipts, generationId: 'generation-1' };
+  const gen2SamePorts = { context: shared.context, receipts: shared.receipts, generationId: 'generation-2' };
+  const gen1OtherPorts = { context: other.context, receipts: other.receipts, generationId: 'generation-1' };
 
   assert.throws(
-    () => createClusterMeshPlugin({ runtime: runtime(secondPorts), namespaces: [module], mounts: { '/apps': '/' } }),
+    () => module.createRouter({ context: shared.context, receipts: shared.receipts } as never),
+    /generationId/,
+    'binding without an explicit runtime generation identifier is rejected',
+  );
+
+  module.createRouter(gen1Ports as never);
+  module.createRouter({ ...gen1Ports } as never);
+  assert.equal(calls.handler, 1, 'the same runtime generation and ports reuse the cached handler');
+
+  // Two different generations sharing the SAME port objects must be rejected.
+  assert.throws(
+    () => module.createRouter(gen2SamePorts as never),
     /single runtime/,
-    'a second runtime generation must not inherit the cached handler',
+    'a second runtime generation sharing the same port objects must not inherit the cached handler',
   );
   assert.equal(calls.handler, 1, 'the foreign generation never builds a handler on this module');
 
-  module.createUpgrade?.(firstPorts as never);
-  module.createUpgrade?.(firstPorts as never);
+  // Mutating the bound input after first bind must not alter the immutable snapshot.
+  gen1Ports.generationId = 'generation-mutated';
+  assert.throws(
+    () => module.createRouter(gen1Ports as never),
+    /single runtime/,
+    'mutating the caller input object after binding does not mutate the bound snapshot',
+  );
+
+  assert.throws(
+    () => module.createRouter(gen1OtherPorts as never),
+    /single runtime/,
+    'different port objects under the same generation label are also rejected',
+  );
+
+  module.createUpgrade?.({ context: shared.context, receipts: shared.receipts, generationId: 'generation-1' } as never);
+  module.createUpgrade?.({ context: shared.context, receipts: shared.receipts, generationId: 'generation-1' } as never);
   assert.equal(calls.upgrade, 1, 'the same runtime generation reuses the cached upgrade surface');
   assert.throws(
-    () => module.createUpgrade?.(secondPorts as never),
+    () => module.createUpgrade?.(gen2SamePorts as never),
     /single runtime/,
-    'a second runtime generation must not inherit the cached upgrade surface',
+    'a second runtime generation sharing the same port objects must not inherit the cached upgrade surface',
   );
 });
 
