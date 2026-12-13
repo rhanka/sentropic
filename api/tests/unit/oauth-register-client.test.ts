@@ -8,7 +8,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { buildOAuthClientRegistration, resolvePolicyUpdate } from '../../src/scripts/oauth-register-client';
+import {
+  buildOAuthClientRegistration,
+  PAGES_MCP_PRESET,
+  resolvePolicyUpdate,
+} from '../../src/scripts/oauth-register-client';
 
 const baseEnv: NodeJS.ProcessEnv = {
   OAUTH_CLIENT_ID: 'immo-mcp',
@@ -234,6 +238,39 @@ describe('sentropic-mcp preset (claude.ai connector)', () => {
   it('lets explicit variables override the preset', () => {
     const values = buildOAuthClientRegistration({ ...presetEnv, OAUTH_CLIENT_NAME: 'Override' });
     expect(values.name).toBe('Override');
+  });
+});
+
+describe('pages-mcp preset (Pages claude.ai connector)', () => {
+  const presetEnv: NodeJS.ProcessEnv = {
+    OAUTH_CLIENT_PRESET: 'pages-mcp',
+    OAUTH_CLIENT_RESOURCE_INDICATORS: 'https://pages.sent-tech.ca/api/v1/mcp/apps/pages',
+  };
+
+  it('registers a public PKCE client with refresh, both callbacks, the Pages artifact scopes', () => {
+    const values = buildOAuthClientRegistration(presetEnv);
+    expect(values.clientId).toBe('pages-mcp');
+    expect(values.name).toBe('Sentropic Pages (claude.ai)');
+    expect(values.tokenEndpointAuthMethod).toBe('none');
+    expect(values.clientSecretHash).toBeNull();
+    expect(values.requirePkce).toBe(true);
+    expect(values.grantTypes).toEqual(['authorization_code', 'refresh_token']);
+    expect(values.redirectUris).toEqual([
+      'https://claude.ai/api/mcp/auth_callback',
+      'https://claude.com/api/mcp/auth_callback',
+    ]);
+    expect(values.resourceIndicators).toEqual(['https://pages.sent-tech.ca/api/v1/mcp/apps/pages']);
+    expect(values.allowedScopes).toEqual(['mcp:discover', 'mcp:resources:read', 'mcp:tools:invoke',
+      'pages:artifacts:read', 'pages:artifacts:write', 'offline_access']);
+    // Same shape as sentropic-mcp: the audience comes from the resource indicator, never a tenant binding.
+    expect(values.tenantId).toBeNull();
+  });
+
+  it('requires the resource indicator and hardcodes neither the audience nor a tenant', () => {
+    expect(() => buildOAuthClientRegistration({ OAUTH_CLIENT_PRESET: 'pages-mcp' }))
+      .toThrow(/OAUTH_CLIENT_RESOURCE_INDICATORS/);
+    expect(PAGES_MCP_PRESET).not.toHaveProperty('OAUTH_CLIENT_RESOURCE_INDICATORS');
+    expect(PAGES_MCP_PRESET).not.toHaveProperty('OAUTH_CLIENT_TENANT_ID');
   });
 });
 
