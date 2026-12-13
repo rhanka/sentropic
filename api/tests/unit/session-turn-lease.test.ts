@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
+import { isExpectedBindingState, type SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
 import { createSessionTurnPilotRoutes, SESSION_TURN_PILOT_PATHS, SessionTurnAttachError }
   from '../../src/routes/namespaces/session-turn-lease';
@@ -50,7 +50,7 @@ const harness = (options: {
   onBindingRead?: (read: number) => void;
   /** The confirmation read (the second one) faults: a store error, or a timeout surfacing as one. */
   confirmFault?: 'error' | 'timeout';
-  /** The confirmation read answers no binding: the adoption vanished before it could be proved. */
+  /** The confirmation answers no binding while storage still holds the adopted row. */
   vanishOnConfirm?: boolean;
   /** The CAS detach compensation itself faults. */
   releaseFails?: boolean;
@@ -63,10 +63,10 @@ const harness = (options: {
   const attach = vi.fn(async (input: { sessionId: string; workspaceId: string; tenantId: string; principalId: string }) => {
     if (options.attachRefusal) throw new SessionTurnAttachError(options.attachRefusal);
     if (options.interleave) current = options.interleave('adopt', current);
-    if (current?.status === 'attached') return { ...current, binding: current, transitioned: false };
+    if (current?.status === 'attached') return { binding: current, transitioned: false };
     current = binding({ ...input, ...(options.reboundPrincipalId && { principalId: options.reboundPrincipalId }),
       updatedAt: new Date(NOW).toISOString(), version: 1 });
-    return { ...current, binding: current, transitioned: true };
+    return { binding: current, transitioned: true };
   });
   const renew = vi.fn(async (_from: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
     if (!(options.casWins ?? true)) return false;
@@ -76,10 +76,8 @@ const harness = (options: {
   const release = vi.fn(async (expected: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
     if (options.releaseError) throw options.releaseError;
     if (options.releaseFails) throw new Error('store unavailable');
-    if (!current || current.bindingId !== expected.bindingId || current.version !== expected.version
-      || current.sessionId !== expected.sessionId || current.tenantId !== expected.tenantId
-      || current.principalId !== expected.principalId || current.workspaceId !== expected.workspaceId
-      || current.status !== expected.status) return false;
+    if (!isExpectedBindingState(current, expected) || current?.bindingId !== expected.bindingId
+      || current.tenantId !== expected.tenantId) return false;
     current = next;
     return true;
   });
@@ -87,6 +85,7 @@ const harness = (options: {
   const routes = createSessionTurnPilotRoutes({
     attach,
     audit: record => records.push(record as AuditRecord),
+    complete: vi.fn(async () => true),
     binding: vi.fn(async () => {
       bindingReads += 1;
       options.onBindingRead?.(bindingReads);
