@@ -98,6 +98,10 @@ export const attachRefusalOf = (code: SessionWorkspaceErrorCode): SessionTurnAtt
  * The active turn is resolved in the database and only on the generation this host serves: one
  * dispatch of that generation, the newest one, and only its wire `turnId` — never the job id a
  * resume could not address, and never a turn the current generation cannot claim.
+ *
+ * The query is asynchronous, so nothing it read is answered as it stands: the generation this host
+ * serves and the state of the turn it reported are read again once it settles, and a cutover or a
+ * terminal transition during the listing suppresses the reference instead of answering it.
  */
 const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, active_turn.active_turn_id,
     GREATEST(b.updated_at, COALESCE(activity.last_activity_at, b.updated_at)) AS last_activity_at
@@ -127,6 +131,16 @@ interface SessionListRow {
   workspace_id: string;
 }
 
+/**
+ * The turns the answer may still name, asked once the listing has settled: a turn that reached its
+ * terminal state meanwhile (a cancellation included) is no longer dispatched, so its session has no
+ * active turn any more. The generation predicate is the one the listing itself resolved on.
+ */
+const SESSION_LIST_LIVE_TURN_SQL = `SELECT DISTINCT j.data::jsonb->>'turnId' AS turn_id
+  FROM job_queue j
+  WHERE j.type = 'session_turn' AND j.status = 'turn_dispatched'
+    AND j.data::jsonb->>'generationId' = $1::text AND j.data::jsonb->>'turnId' = ANY($2::text[])`;
+
 export const listWorkspaceSessions = async (
   db: Pick<Pool, 'query'>,
   input: { tenantId: string; workspaceId: string; principalId: string; limit: number },
@@ -134,13 +148,23 @@ export const listWorkspaceSessions = async (
 ): Promise<SessionTurnSessionSummary[]> => {
   // No turn has authority while this host serves no active generation: the clause then binds no row,
   // so every session answers "no active turn" instead of a stale reference.
-  const served = generation();
+  const sampled = generation();
+  const generationId = sampled.status === 'active' ? sampled.generationId : null;
   const { rows } = await db.query<SessionListRow>(SESSION_LIST_SQL, [
-    input.tenantId, input.workspaceId, input.principalId, input.limit,
-    served.status === 'active' ? served.generationId : null,
+    input.tenantId, input.workspaceId, input.principalId, input.limit, generationId,
   ]);
+  const served = generation();
+  const reported = rows.flatMap(row => (row.active_turn_id === null ? [] : [row.active_turn_id]));
+  // Only a turn the revalidated generation still dispatches is answered as active: after a cutover
+  // the reference is suppressed, never re-resolved against a generation this host does not serve.
+  const live = served.status === 'active' && served.generationId === generationId && reported.length > 0
+    ? new Set((await db.query<{ turn_id: string }>(SESSION_LIST_LIVE_TURN_SQL, [generationId, reported]))
+      .rows.map(turn => turn.turn_id))
+    : null;
   return rows.map(row => ({
-    activeTurnId: row.active_turn_id,
+    activeTurnId: live !== null && row.active_turn_id !== null && live.has(row.active_turn_id)
+      ? row.active_turn_id
+      : null,
     leaseExpiresAt: new Date(row.updated_at.getTime() + SESSION_TURN_LEASE_SECONDS * 1000).toISOString(),
     sessionId: row.session_id,
     updatedAt: row.last_activity_at.toISOString(),
