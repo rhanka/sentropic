@@ -199,12 +199,16 @@ interface SessionListRow {
 /**
  * The turns the answer may still name, asked once the listing has settled: a turn that reached its
  * terminal state meanwhile (a cancellation included) is no longer dispatched, so its session has no
- * active turn any more. The generation predicate is the one the listing itself resolved on.
+ * active turn any more. The generation predicate is the one the listing itself resolved on, and the
+ * session predicate scopes the proof to the listed sessions: a turn id is only unique inside its
+ * session, so a collision can never carry another session's live turn across.
  */
-const SESSION_LIST_LIVE_TURN_SQL = `SELECT DISTINCT j.data::jsonb->>'turnId' AS turn_id
+const SESSION_LIST_LIVE_TURN_SQL = `SELECT DISTINCT j.data::jsonb->>'sessionId' AS session_id,
+    j.data::jsonb->>'turnId' AS turn_id
   FROM job_queue j
   WHERE j.type = 'session_turn' AND j.status = 'turn_dispatched'
-    AND j.data::jsonb->>'generationId' = $1::text AND j.data::jsonb->>'turnId' = ANY($2::text[])`;
+    AND j.data::jsonb->>'generationId' = $1::text AND j.data::jsonb->>'turnId' = ANY($2::text[])
+    AND j.data::jsonb->>'sessionId' = ANY($3::text[])`;
 
 export const listWorkspaceSessions = async (
   db: Pick<Pool, 'query'>,
@@ -222,12 +226,19 @@ export const listWorkspaceSessions = async (
   const reported = rows.flatMap(row => (row.active_turn_id === null ? [] : [row.active_turn_id]));
   // Only a turn the revalidated generation still dispatches is answered as active: after a cutover
   // the reference is suppressed, never re-resolved against a generation this host does not serve.
+  // The proof is per session, so two sessions sharing a turn id cannot lend each other theirs.
   const live = served.status === 'active' && served.generationId === generationId && reported.length > 0
-    ? new Set((await db.query<{ turn_id: string }>(SESSION_LIST_LIVE_TURN_SQL, [generationId, reported]))
-      .rows.map(turn => turn.turn_id))
+    ? new Set((await db.query<{ session_id: string; turn_id: string }>(SESSION_LIST_LIVE_TURN_SQL,
+      [generationId, reported, rows.map(row => row.session_id)]))
+      .rows.map(turn => `${turn.session_id}\u0000${turn.turn_id}`))
     : null;
+  // The liveness query is asynchronous too, so the generation is read once more after it settles:
+  // a cutover or a host stop inside it suppresses the reference instead of answering it stale.
+  const settled = generation();
+  const stillServing = settled.status === 'active' && settled.generationId === generationId;
   return rows.map(row => ({
-    activeTurnId: live !== null && row.active_turn_id !== null && live.has(row.active_turn_id)
+    activeTurnId: stillServing && live !== null && row.active_turn_id !== null
+      && live.has(`${row.session_id}\u0000${row.active_turn_id}`)
       ? row.active_turn_id
       : null,
     leaseExpiresAt: new Date(row.updated_at.getTime() + SESSION_TURN_LEASE_SECONDS * 1000).toISOString(),
