@@ -1,13 +1,15 @@
 import type { Handler } from 'hono';
 import type { Pool } from 'pg';
 
-import type { CapacityAdmission, SessionTurnAuthority, SessionTurnRoutePorts } from '@sentropic/cluster-mesh';
+import type { CapacityAdmission, SessionTurnAuthority, SessionTurnRoutePorts, SessionWorkspaceBinding }
+  from '@sentropic/cluster-mesh';
 import { fromJwksPort } from '@sentropic/oauth-verify';
 
 import { db, pool } from '../../db/client';
 import { logger } from '../../logger';
 import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS, SessionTurnAttachError,
-  type SessionTurnAttachRefusal, type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
+  type SessionTurnAttachRefusal, type SessionTurnPilotDeps,
+  type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
 import { createJwksAdapter } from '../auth/jwks-adapter';
 import { clusterMeshAdapter } from '../cluster-mesh-adapter';
 import { createDrizzleBindingStore, sessionWorkspaceService, SessionWorkspaceError,
@@ -86,6 +88,37 @@ const ATTACH_REFUSAL: Readonly<Partial<Record<SessionWorkspaceErrorCode, Session
 
 export const attachRefusalOf = (code: SessionWorkspaceErrorCode): SessionTurnAttachRefusal =>
   ATTACH_REFUSAL[code] ?? 'session_turn_unavailable';
+
+/** What the pilot lease asks the host to attach: the caller, on the workspace it names. */
+export type SessionTurnAttachInput = Parameters<SessionTurnPilotDeps['attach']>[0];
+
+/** Everything the attach port needs: the adoption, and the binding that durably landed for it. */
+export interface SessionTurnAttachPorts {
+  /** Create or re-attach the binding on the workspace; a classified failure is a refusal. */
+  adopt(input: SessionTurnAttachInput): Promise<unknown>;
+  /** The binding stored for the session, as the lease will answer it. */
+  find(sessionId: string): Promise<SessionWorkspaceBinding | null>;
+}
+
+/**
+ * The attach port of the pilot surface, the one place a lease is provisioned. An adoption the
+ * workspace service classified is answered in the lease refusal taxonomy; an unclassified fault
+ * stays a host fault, never disguised as authority.
+ */
+export const createSessionTurnAttach = (
+  ports: SessionTurnAttachPorts,
+): ((input: SessionTurnAttachInput) => Promise<SessionWorkspaceBinding>) => async input => {
+  try {
+    await ports.adopt(input);
+  } catch (error) {
+    if (!(error instanceof SessionWorkspaceError)) throw error;
+    throw new SessionTurnAttachError(attachRefusalOf(error.code));
+  }
+  const binding = await ports.find(input.sessionId);
+  // A lease on a binding that is not durably there is not authority: refuse it, never half-bind.
+  if (!binding) throw new SessionTurnAttachError('session_turn_unavailable');
+  return binding;
+};
 
 /**
  * The caller's own attached workspace sessions, most recently active first, with any running turn.
@@ -216,18 +249,10 @@ export const sessionTurnPortsFor = (
   });
   // The pilot endpoints provision authority; provisioning needs no execution port to answer.
   const pilot = createSessionTurnPilotRoutes({
-    attach: async input => {
-      try {
-        await sessionWorkspaceService.adopt(input);
-      } catch (error) {
-        if (!(error instanceof SessionWorkspaceError)) throw error;
-        throw new SessionTurnAttachError(attachRefusalOf(error.code));
-      }
-      const binding = await store.findBySession(input.sessionId);
-      // A lease on a binding that is not durably there is not authority: refuse it, never half-bind.
-      if (!binding) throw new SessionTurnAttachError('session_turn_unavailable');
-      return binding;
-    },
+    attach: createSessionTurnAttach({
+      adopt: input => sessionWorkspaceService.adopt(input),
+      find: sessionId => store.findBySession(sessionId),
+    }),
     binding: sessionId => store.findBySession(sessionId),
     generation,
     list: input => listWorkspaceSessions(pool, input, generation),
