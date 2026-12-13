@@ -286,6 +286,52 @@ test('an upgrade whose acceptance cannot be receipted is refused with 503 before
   assert.equal(seen.trunkDials, 0, 'no trunk dial without a receipt');
 });
 
+// N2 (round 2): the lazily cached handler and upgrade surface capture the
+// authority of the runtime that first mounted the module. Presenting a
+// second runtime generation's ports must fail loudly instead of silently
+// serving the stale binding; the same generation keeps reusing the cache.
+test('cached handler and upgrade stay bound to their originating runtime generation', () => {
+  const first = sharedAuthority();
+  const second = sharedAuthority();
+  const calls = { handler: 0, upgrade: 0 };
+  const module = createRemoteFeatureModule({
+    enabled: true,
+    createHandler: () => { calls.handler += 1; return createRemoteNodeHandler(new Hono()); },
+    createUpgrade: () => {
+      calls.upgrade += 1;
+      return { paths: ['/ws/v1'], handle: () => undefined };
+    },
+  });
+  const firstPorts = { context: first.context, receipts: first.receipts };
+  const secondPorts = { context: second.context, receipts: second.receipts };
+
+  createClusterMeshPlugin({ runtime: runtime(firstPorts), namespaces: [module], mounts: { '/apps': '/' } });
+  createClusterMeshPlugin({ runtime: runtime(firstPorts), namespaces: [module], mounts: { '/apps': '/' } });
+  assert.equal(calls.handler, 1, 'the same runtime generation reuses the cached handler');
+
+  // A second runtime built from the same port objects is the same authority:
+  // createClusterMeshRuntime passes the ports through, so identity holds.
+  const sameRuntime = runtime(firstPorts);
+  createClusterMeshPlugin({ runtime: sameRuntime, namespaces: [module], mounts: { '/apps': '/' } });
+  assert.equal(calls.handler, 1);
+
+  assert.throws(
+    () => createClusterMeshPlugin({ runtime: runtime(secondPorts), namespaces: [module], mounts: { '/apps': '/' } }),
+    /single runtime/,
+    'a second runtime generation must not inherit the cached handler',
+  );
+  assert.equal(calls.handler, 1, 'the foreign generation never builds a handler on this module');
+
+  module.createUpgrade?.(firstPorts as never);
+  module.createUpgrade?.(firstPorts as never);
+  assert.equal(calls.upgrade, 1, 'the same runtime generation reuses the cached upgrade surface');
+  assert.throws(
+    () => module.createUpgrade?.(secondPorts as never),
+    /single runtime/,
+    'a second runtime generation must not inherit the cached upgrade surface',
+  );
+});
+
 test('an upgrade the authority refuses is refused with 403 before dial', async (t) => {
   const authority = sharedAuthority();
   authority.seen.refused = 1;
