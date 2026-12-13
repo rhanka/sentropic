@@ -66,6 +66,8 @@ const harness = (options: {
   duringSettle?: (fence: () => boolean) => void;
   /** The fence sample (1-based) at which a cutover retires the generation the request entered on. */
   cutoverAtFence?: number;
+  /** A cutover that lands in the commit round-trip: the store answers settled, then the host retires. */
+  cutoverAfterSettle?: boolean;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
   let bindingReads = 0;
@@ -124,6 +126,9 @@ const harness = (options: {
       pending = false;
     }
     if (options.settleOutcome === 'ambiguous_committed') throw new Error('connection terminated');
+    // No fence sample is left to refuse this cutover: it lands while the COMMIT is acknowledged, so
+    // it is the route's own post-commit read, not the store, that must still refuse the lease.
+    if (options.cutoverAfterSettle) retired = 'gen-next';
     return input.transitioned ? 'settled' : (state === 'settled' ? 'settled' : 'superseded');
   });
   const release = vi.fn(async (expected: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
@@ -666,5 +671,27 @@ describe('session turn lease endpoint', () => {
     expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
       expect.objectContaining({ status: 'detached', version: 2 }));
     expect(stored()).toMatchObject({ status: 'detached', version: 2 });
+  });
+
+  // N17: the settlement is the last asynchronous boundary of the success path, so the generation is
+  // read once more after it commits. A cutover that lands in that round-trip must refuse the lease:
+  // the answer must never name a generation the host has retired.
+  it('refuses a lease whose generation retired during the settlement commit, and keeps it settled', async () => {
+    const { lease, records, release, settle, stored } = harness({
+      cutoverAfterSettle: true, existing: null, scopes: ['session:turn:submit'],
+    });
+
+    const response = await lease();
+
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'generation_stale', operation: 'lease', sessionId: 'session-1',
+    })]);
+    // The adoption settled before the cutover, so it is the caller's binding and not a recovery
+    // record: a refusal must not detach it.
+    expect(release).not.toHaveBeenCalled();
+    expect(stored()).toMatchObject({ status: 'attached', version: 1 });
   });
 });
