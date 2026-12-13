@@ -12,7 +12,8 @@ import { combineSharingPolicy, maskEmailHint, resolveSharingPolicy, UNKNOWN_USER
 import { blobDigestOfKey, createGuardedPublicationService,
   type GuardedPublicationDeps, type PublicationFileInput, type PublicationService,
   type StagedPublicationRef } from './server/publication.js';
-import type { DeletionClaimStore } from './server/gc.js';
+import type { DeletionClaimStore, RefcountStore } from './server/gc.js';
+import type { IntentStore } from './server/object-intents.js';
 import { isImmutableVersionId } from './content/versioned-ref.js';
 import { SERVER_MAX_FILE_BYTES, SERVER_MAX_SOURCE_FILES, SERVER_MAX_SOURCE_INLINE_BYTES,
   SERVER_MAX_SOURCE_TOTAL_BYTES, SERVER_MAX_UPLOAD_SESSIONS_PER_PRINCIPAL } from './server/publication-limits.js';
@@ -162,7 +163,45 @@ export interface PublicationContentRequest {
 export interface PublicationContent {
   files: PublicationFileInput[];
   origins: Record<string, string>;
-  uploadPins: { digest: string; uploadId: string }[];
+  uploadPins: PublicationPinRelease[];
+}
+
+/**
+ * A pin the content resolver holds so a staged or uploaded source stays alive
+ * until the guarded publication pins its digests itself. The host releases it
+ * only after `publishFinalized` took over; a preparation intent is completed
+ * strictly after its pin, never before.
+ */
+export interface PublicationPinRelease {
+  digest: string;
+  /** Upload or staged edit that owns the pin. */
+  uploadId: string;
+  /** Exact pin owner; `upload:<uploadId>` when the pin is an upload's. */
+  pinReason?: string;
+  /** Stage-blob intent completed once the pin is gone. */
+  intentId?: string;
+}
+
+/**
+ * E2 — release the pins a publication no longer needs, in the only order that
+ * cannot strand state: unpin first (the publication's own pins and the release
+ * refs already protect the blob), then complete the preparation intent. A pin
+ * that could not be released keeps its pending intent, so preparation cleanup
+ * still finds and reclaims the pair.
+ */
+export async function releasePublicationPins(pins: readonly PublicationPinRelease[],
+  host: { readonly refs: Pick<RefcountStore, 'unpin'>;
+    readonly intents?: Pick<IntentStore, 'complete'> }): Promise<void> {
+  for (const pin of pins) {
+    try {
+      await host.refs.unpin(pin.digest, pin.pinReason ?? `upload:${pin.uploadId}`);
+    } catch (error) {
+      if (!(error instanceof Error) || !/not pinned/.test(error.message)) throw error;
+    }
+    if (pin.intentId === undefined) continue;
+    if (host.intents === undefined) throw new Error('publication release needs the intent store');
+    await host.intents.complete(pin.intentId);
+  }
 }
 
 /** Retained for consumers describing canonical textual publication inputs. */
@@ -314,7 +353,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     };
     const files: PublicationFileInput[] = [];
     const origins: Record<string, string> = {};
-    const uploadPins: { digest: string; uploadId: string }[] = [];
+    const uploadPins: PublicationPinRelease[] = [];
     // M4 wiring — a file the transport streamed and verified stays a staged
     // reference: its bytes were never in this process, so they are pinned by
     // their digest exactly as inline bytes are, and the retained path set
@@ -562,7 +601,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const { fail, spend } = referenceBudget();
     const files: PublicationFileInput[] = [];
     const origins: Record<string, string> = {};
-    const uploadPins: { digest: string; uploadId: string }[] = [];
+    const uploadPins: PublicationPinRelease[] = [];
     for (const entry of input.staged) {
       spend(entry.path, entry.staged.byteLength);
       if (!profile.rules.mimeTypes.includes(entry.mimeType)) fail(entry.path, 'MIME type not allowed by profile');
@@ -775,34 +814,35 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       files.push({ path: entry.path, mimeType: entry.mimeType, staged: ref });
       origins[entry.path] = origin;
     }
-    for (const staged of stagedEdits) {
-      await deps.publication.intents.complete(staged.intentId);
-    }
-    for (const staged of stagedEdits) {
-      await deps.publication.refs.unpin(staged.digest, staged.pinReason);
-    }
     } catch (error) {
       const cleanupErrors: unknown[] = [];
       for (const staged of [...stagedEdits].reverse()) {
         try {
-          await claims.withDigestLock(staged.digest, async (locked) => {
-            try { await deps.publication.refs.unpin(staged.digest, staged.pinReason); }
+          // E3 — the lock's own transaction serves every reference read and
+          // the unpin, and it is released as soon as the claim is durable: the
+          // external listing and DELETE below never span the lease.
+          const claimed = await claims.withDigestLock(staged.digest, async (locked) => {
+            const refs = locked.refs ?? deps.publication.refs;
+            try { await refs.unpin(staged.digest, staged.pinReason); }
             catch (unpinError) { if (!(unpinError instanceof Error) || !/not pinned/.test(unpinError.message)) throw unpinError; }
-            if (!staged.putStarted) return;
-            if ((await deps.publication.refs.count(staged.digest)) > 0 ||
-              (await deps.publication.refs.isPinned(staged.digest))) return;
+            if (!staged.putStarted) return false;
+            if ((await refs.count(staged.digest)) > 0 || (await refs.isPinned(staged.digest))) return false;
             if (await locked.isClaimed(staged.digest)) {
               throw new Error(`edit withdrawal blocked by deletion claim: ${staged.digest}`);
             }
             await locked.claim(staged.digest, `withdraw:${staged.intentId}`, staged.key);
+            return true;
+          });
+          if (claimed) {
             try {
               if ((await deps.publication.blobs.listKeys(staged.key)).includes(staged.key)) {
                 await deps.publication.blobs.deleteBlob(staged.key);
               }
             } finally {
-              await locked.releaseClaim(staged.digest);
+              // Acknowledged in its own short transaction, after the I/O.
+              await claims.releaseClaim(staged.digest);
             }
-          });
+          }
         } catch (withdrawError) {
           cleanupErrors.push(withdrawError);
         }
@@ -819,7 +859,14 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       }
       throw error;
     }
-    return { files, origins, uploadPins: [] };
+    // E2 — the edit pins and their stage-blob intents stay alive across the
+    // handoff: `publishFinalized` pins every digest before it writes, and only
+    // the release that follows it may drop them (unpin, then complete). A
+    // publication that never takes over leaves a pending intent owning a live
+    // pin, which preparation cleanup still finds and reclaims.
+    return { files, origins, uploadPins: stagedEdits.map((staged) => ({
+      digest: staged.digest, uploadId: staged.intentId,
+      pinReason: staged.pinReason, intentId: staged.intentId })) };
   }
 
   async function preparePublicationContent(input: PublicationContentRequest,
@@ -1481,9 +1528,8 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
             }));
             // LOT 2 §D.1/D.3: unpin consumed upload pins (sweeper is the
             // backstop) and meter every bundled asset by coarse origin.
-            for (const pin of uploadPins) {
-              await deps.publication.refs.unpin(pin.digest, `upload:${pin.uploadId}`).catch(() => undefined);
-            }
+            await releasePublicationPins(uploadPins, { refs: deps.publication.refs,
+              intents: deps.publication.intents }).catch(() => undefined);
             if (deps.uploads?.metrics !== undefined) {
               for (const file of files) {
                 const origin = origins[file.path] ?? 'inline';
@@ -1530,9 +1576,8 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
             // LOT 2 §D.1: consumed upload pins leave with the bundle; the
             // release ref keeps the blob alive. Best-effort: the sweeper is
             // the backstop and reports what it unpins.
-            for (const pin of resolved.uploadPins) {
-              await deps.publication.refs.unpin(pin.digest, `upload:${pin.uploadId}`).catch(() => undefined);
-            }
+            await releasePublicationPins(resolved.uploadPins, { refs: deps.publication.refs,
+              intents: deps.publication.intents }).catch(() => undefined);
             if (deps.uploads?.metrics !== undefined) {
               for (const file of resolved.files) {
                 const origin = resolved.origins[file.path] ?? 'inline';
