@@ -767,4 +767,5 @@ const EXPECTED_UNENFORCED = [
   'openai/gpt-6.1-terra@codex',
   'openai/gpt-6.2-astra@codex',
   'openai/gpt-6.2-sol@codex',
+  'openai/gpt-6.3-astra@codex',
 ];
