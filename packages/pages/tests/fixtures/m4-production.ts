@@ -19,9 +19,10 @@ import type { StagedPublisherPorts, StagedPublishInput } from '../../server/v1/a
 // so the production decisions were the ones the tests never ran. This fixture
 // wires the production resolver (`createHttpArtifactApp`), the production
 // commit coordinator and the production guarded publication service to
-// in-memory stores: only the SQL executor, the storage driver and the
-// authorization clock are doubled, and they are ports a host supplies, never
-// the resolver, the replay lookup or the guarded commit under test.
+// in-memory stores. Only ports a host supplies are doubled — the SQL executor,
+// the blob, version, ACL, intent and refcount stores, the unit writer and the
+// commit authorization — never the resolver, the replay lookup or the guarded
+// commit under test.
 
 export const productionScope = 'pages-preprod';
 export const productionOwner = 'owner-1';
