@@ -105,7 +105,15 @@ export interface DeletionClaimStore {
   isClaimed(digest: string): Promise<boolean>;
 }
 
-type DeletionClaimAccess = Pick<DeletionClaimStore, 'claim' | 'releaseClaim' | 'isClaimed'>;
+type DeletionClaimAccess = Pick<DeletionClaimStore, 'claim' | 'releaseClaim' | 'isClaimed'> & {
+  /**
+   * E3 — reference reads and unpin on the SAME transaction that holds the
+   * lock. A caller that used a shared pool here would need a second
+   * connection while the lock holds the first (pool self-deadlock); a host
+   * that can provide it must, and `withDigestLock` callers prefer it.
+   */
+  readonly refs?: RefcountStore;
+};
 
 export interface DeletionClaimRecord {
   readonly claimId: string;
@@ -141,12 +149,19 @@ export function createPostgresGcService(
   };
 }
 
-/** Short preparation transactions; no leased connection spans blob I/O. */
-export function createPostgresExecutorDeletionClaimStore(executor: CommitExecutor): DeletionClaimStore {
+/**
+ * Short preparation transactions; no leased connection spans blob I/O.
+ *
+ * E3 — the lock's action receives the reference store over the same
+ * transaction, so a digest re-check and unpin never lease a second pooled
+ * connection while the claim holds one.
+ */
+export function createPostgresExecutorDeletionClaimStore(executor: CommitExecutor,
+  refsForTransaction: (client: FinalizeTxClient) => RefcountStore): DeletionClaimStore {
   const run = async <T>(action: (claims: DeletionClaimStore) => Promise<T>): Promise<T> => {
     const client = await executor.beginFinalization();
     try {
-      const result = await action(createPostgresDeletionClaimStore(client));
+      const result = await action(createPostgresDeletionClaimStore(client, refsForTransaction(client)));
       await client.commit();
       return result;
     } catch (error) {
@@ -186,10 +201,12 @@ export function createPostgresClaimGuardedRefs(refs: RefcountStore, executor: Co
 }
 
 /** Transaction-scoped claims; callers commit the claim before external deletion. */
-export function createPostgresDeletionClaimStore(client: FinalizeTxClient): InspectableDeletionClaimStore {
+export function createPostgresDeletionClaimStore(client: FinalizeTxClient,
+  refs?: RefcountStore): InspectableDeletionClaimStore {
   const predicate = `kind = 'delete-blob' AND state = 'pending'
     AND payload->>'deletionClaim' = 'true' AND payload->>'digest' = $1`;
   const access: DeletionClaimAccess = {
+    ...(refs === undefined ? {} : { refs }),
     async isClaimed(digest) {
       const { rows } = await client.query<{ present: boolean }>(
         `SELECT EXISTS (SELECT 1 FROM artifacts.object_intents WHERE ${predicate}) AS present`, [digest]);
@@ -236,11 +253,12 @@ export function createPostgresDeletionClaimStore(client: FinalizeTxClient): Insp
     releaseClaim: (digest) => withDigestLock(digest, (locked) => locked.releaseClaim(digest)) };
 }
 
-export function createMemoryDeletionClaimStore(): InspectableDeletionClaimStore {
+export function createMemoryDeletionClaimStore(refs?: RefcountStore): InspectableDeletionClaimStore {
   const holders = new Map<string, string>();
   const history: Array<DeletionClaimRecord & { state: 'pending' | 'done' }> = [];
   const mutex = createKeyMutex();
   const access: DeletionClaimAccess = {
+    ...(refs === undefined ? {} : { refs }),
     async claim(digest: string, holder: string): Promise<void> {
       if (holders.has(digest)) throw new Error(`deletion already claimed: ${digest}`);
       holders.set(digest, holder);

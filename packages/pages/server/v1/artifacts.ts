@@ -11,7 +11,8 @@ import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
 import { createS3VersionedBlobStore, createS3VersionedReferences } from '@sentropic/artifacts/adapters/s3-versioned';
 import { createS3StagingStore, createS3UploadSigner } from '@sentropic/artifacts/adapters/s3-uploads';
 import { isArtifactId, type JsonValue } from '@sentropic/artifacts/contracts';
-import { projectArtifactHttpOutcome, type ArtifactApp, type HttpRequest } from '@sentropic/artifacts/http';
+import { projectArtifactHttpOutcome, releasePublicationPins, type ArtifactApp,
+  type HttpRequest } from '@sentropic/artifacts/http';
 import {
   ARTIFACTS_TOOL_DEFINITIONS, compileArtifactsProfile, createRadarKeyDerivation, RADAR_ARTIFACTS_PROFILE,
   type ArtifactsToolName,
@@ -128,6 +129,8 @@ export type StagedPublisherPorts = {
   store: { getArtifactAcl(artifactId: string):
     Promise<{ ownerId: string; storageScopeId?: string } | undefined> };
   refs: { unpin(digest: string, owner: string): Promise<void> };
+  /** E2 — completes the stage-blob intents a resolved edit set hands over. */
+  intents: { complete(intentId: string): Promise<void> };
   directory: { describePrincipal(storageScopeId: string, actorId: string):
     Promise<{ userRef: string } | undefined> };
   filePublication: {
@@ -220,12 +223,13 @@ export async function publishStagedPublication(ports: StagedPublisherPorts,
     ...base, profile: (input.profile ?? {}) as never, source: { kind: 'inline-original' },
     files: content.files,
   });
-  // M2 — a consumed upload pin leaves with the release it fed; the release
-  // ref keeps the blob alive (the sweeper is the backstop).
+  // M2/E2 — the publication has now pinned every digest it writes, so the
+  // source pins it consumed leave: an upload's, and the staged edit
+  // preparation pins handed over by the resolver (unpin before complete).
+  // The release ref keeps the blob alive (the sweeper is the backstop).
   if (result.ok) {
-    for (const pin of content.uploadPins) {
-      await ports.refs.unpin(pin.digest, `upload:${pin.uploadId}`).catch(() => undefined);
-    }
+    await releasePublicationPins(content.uploadPins, { refs: ports.refs,
+      intents: ports.intents }).catch(() => undefined);
   }
   return project(result);
 }
@@ -373,7 +377,11 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     await client.query(`SELECT ${column} FROM artifacts.${table} WHERE ${column} = $1 FOR UPDATE`, [invocation.getStore()?.artifactId]);
   };
   const publicationPorts = {
-    blobs, intents: store, refs, claims: createPostgresExecutorDeletionClaimStore(executor),
+    blobs, intents: store, refs,
+    // E3 — the withdrawal's reference checks and unpin run on the transaction
+    // that holds the digest claim, never on a second pooled connection.
+    claims: createPostgresExecutorDeletionClaimStore(executor,
+      (client) => createPostgresArtifactStore(client as unknown as pg.Pool)),
     createUnitWriter: createPostgresPublicationUnitWriter,
     versions: writeVersions, references: writeReferences,
     getCurrent: publication.getCurrent, getRelease: publication.getRelease, listReleases: publication.listReleases,
@@ -585,7 +593,7 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   /** The staged publication of this host, dispatched under its own tool. */
   function publishStaged(input: StagedPublishInput, actor: ArtifactActor) {
     return dispatch(input.tool, { artifactId: input.artifactId }, actor, (ctx) =>
-      publishStagedPublication({ app, store, refs, directory, filePublication, urls: publicationUrls,
+      publishStagedPublication({ app, store, refs, intents: store, directory, filePublication, urls: publicationUrls,
         storageScopeId, policyRevision }, input, ctx));
   }
   return {
