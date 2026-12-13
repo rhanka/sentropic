@@ -7,20 +7,22 @@ import { REMOTE_MOUNT_MAP_V1 } from '../../src/remote/assembly-contract.js';
 // the REGISTERED feature, not to a hand-dispatched upgrade surface.
 import { createRemoteFeatureModule } from '@sentropic/remote/src/server/feature.ts';
 
-const verified = {
-  invocationId: 'invocation-1',
-  correlationId: 'correlation-1',
-  generationId: 'generation-1',
-  principal: { principalId: 'owner-sub', kind: 'human', verifierId: 'auth-hono' },
-  workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
-  scopes: ['remote.control'],
-  policyRevision: 'policy-1',
-  issuedAt: '2026-01-01T00:00:00.000Z',
-};
-
+// The fixture authority derives its verified context from the invocation it
+// was handed (identity echoed), as a real account verifier does.
 const sharedAuthority = () => {
   const ports = {
-    context: { verify: vi.fn(async () => verified) },
+    context: {
+      verify: vi.fn(async (input: { invocationId: string; correlationId: string; generationId: string }) => ({
+        invocationId: input.invocationId,
+        correlationId: input.correlationId,
+        generationId: input.generationId,
+        principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
+        workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
+        scopes: ['remote.control'],
+        policyRevision: 'policy-1',
+        issuedAt: '2026-01-01T00:00:00.000Z',
+      })),
+    },
     receipts: { append: vi.fn(async () => undefined) },
   };
   return ports;
