@@ -25,6 +25,49 @@ describe('explicitly selected canonical mapping tables', () => {
     expect(resolveCandidates(model)).toEqual([target]);
   });
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'routes the directly requested gpt-6.3-astra through Codex with %s',
+    (effort) => {
+      // Owner request: GPT-6.3-Astra is directly requestable on the same
+      // OpenAI account transport as GPT-6.2-Astra. A faithful id carries no
+      // target effort, so every rung of the ladder stays a generation control
+      // on that one Codex target instead of rewriting the route.
+      const target = {
+        providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.3-astra',
+      };
+      expect(resolve('gpt-6.3-astra')).toEqual(target);
+      expect(resolveCandidates('gpt-6.3-astra')).toEqual([target]);
+      expect(isExactModelTarget('gpt-6.3-astra', target)).toBe(true);
+      expect(resolveTargetCapabilitySource({ ...target, effort })).toEqual({ ...target, effort });
+    },
+  );
+
+  it('lists gpt-6.3-astra as a faithful canonical route', () => {
+    expect(describeCanonicalTargetRoutes()).toContainEqual({
+      requestedId: 'gpt-6.3-astra',
+      providerId: 'openai',
+      transportProviderId: 'codex',
+      model: 'gpt-6.3-astra',
+      kind: 'faithful',
+    });
+  });
+
+  it('keeps every claude-fable-5-2 Codex candidate on GPT-6.2-Astra', () => {
+    for (const alias of [
+      'claude-fable-5-2', 'claude-fable-5-2-high', 'claude-fable-5-2-xhigh',
+      'claude-fable-5-2-max', 'claude-fable-5-2-medium', 'claude-fable-5-2-low',
+    ]) {
+      const codexCandidates = (LAUNCH_ALIAS_ROUTE_MAPPINGS[alias] ?? [])
+        .filter((target) => target.transportProviderId === 'codex');
+      expect(codexCandidates, alias).toHaveLength(1);
+      expect(codexCandidates[0]?.model, alias).toBe('gpt-6.2-astra');
+      expect(
+        (LAUNCH_ALIAS_ROUTE_MAPPINGS[alias] ?? []).some((target) => target.model === 'gpt-6.3-astra'),
+        alias,
+      ).toBe(false);
+    }
+  });
+
   it('should inherit the GPT-6 Sol profile for GPT-6.1 Sol', () => {
     const base = modelProfiles.find((profile) => profile.modelId === 'gpt-6-sol');
     const added = modelProfiles.find((profile) => profile.modelId === 'gpt-6.1-sol');

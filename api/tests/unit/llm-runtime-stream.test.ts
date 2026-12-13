@@ -1479,6 +1479,7 @@ addTransportEquivalentFixture('mistral', 'magistral-medium-2509', 'zai-glm-5-3-f
 addTransportEquivalentFixture('mistral', 'magistral-medium-2509', 'deepseek-v4-1-flash-1017', 'DeepSeek 4.1 Flash (Mistral)');
 addTransportEquivalentFixture('openai', 'gpt-5.6-sol', 'gpt-6-astra', 'GPT-6 Astra');
 addTransportEquivalentFixture('openai', 'gpt-6-astra', 'gpt-6.2-astra', 'GPT-6.2-Astra');
+addTransportEquivalentFixture('openai', 'gpt-6.2-astra', 'gpt-6.3-astra', 'GPT-6.3-Astra');
 addTransportEquivalentFixture('openai', 'gpt-5.6-sol', 'gpt-6-sol', 'GPT-6 Sol');
 addTransportEquivalentFixture('openai', 'gpt-6-sol', 'gpt-6.1-sol', 'GPT-6.1 Sol');
 addTransportEquivalentFixture('openai', 'gpt-6.1-sol', 'gpt-6.2-sol', 'GPT-6.2 Sol');

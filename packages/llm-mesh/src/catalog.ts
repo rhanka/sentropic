@@ -415,6 +415,19 @@ export const modelProfiles = [
     defaultTaskHints: ['chat', 'structured', 'summary'],
     capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
   },
+  // Owner request (2026-12-13): GPT-6.3-Astra is a directly requestable id on
+  // the same OpenAI Codex account transport as gpt-6.2-astra. The repository
+  // holds no primary vendor evidence for 6.3, so the profile inherits the
+  // gpt-6.2-astra capabilities (unverified) and declares no context window /
+  // max output / effort ladder (unknown) rather than inventing numbers.
+  {
+    providerId: 'openai',
+    modelId: 'gpt-6.3-astra',
+    label: 'GPT-6.3-Astra',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured', 'summary'],
+    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+  },
   {
     providerId: 'openai',
     modelId: 'gpt-5.6-terra',
