@@ -261,7 +261,9 @@ test('path rewriting supports mounts containing the claim and refuses encoded se
     const ok = await rawGet(port, `${mount}/auth/callback?probe=kept`);
     assert.equal(ok.status, 200, `mount ${mount} serves ${mount}/auth/callback`);
     assert.deepEqual(JSON.parse(ok.body), { path: '/auth/callback', probe: 'kept' });
-    assert.equal((await rawGet(port, '/auth/callback')).status, mount === '/auth' ? 404 : 404);
+    // The namespace-relative path is never public on its own: the claim is
+    // only reachable below the mount, under either mount.
+    assert.equal((await rawGet(port, '/auth/callback')).status, 404, `mount ${mount} keeps /auth/callback private`);
   }
 
   const hits = { count: 0 };
@@ -287,6 +289,13 @@ test('path rewriting supports mounts containing the claim and refuses encoded se
     '/apps/auth/%2e%2e/secret',
     '/apps//auth/callback',
     '/apps/auth//callback',
+    // R4-1 (round 4): a control character wrapped around a dot segment is not
+    // equal to the dot segment, so a plain dot check lets it through — and the
+    // WHATWG URL parser strips tabs, CR and LF before resolving, which would
+    // turn the rewritten target into a plain parent-relative path.
+    '/apps/auth/%09..%09/secret',
+    '/apps/auth/%0A..%0A/secret',
+    '/apps/auth/%0D..%0D/secret',
   ];
   for (const unsafe of unsafePaths) {
     const res = await rawGet(port, unsafe);
