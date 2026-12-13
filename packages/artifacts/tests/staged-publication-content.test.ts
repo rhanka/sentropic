@@ -236,6 +236,38 @@ describe('staged publication content', () => {
     expect(seen.writes).toEqual([]);
   });
 
+  it('refuses the file that breaks the count, whichever form it takes', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    // 61 retained paths so the count can be broken by a retained file, by a
+    // staged reference or by an asset, each against the same 120-file budget.
+    const kept = Array.from({ length: 61 }, (_, n) => ({ path: `r${n}.css`,
+      mimeType: 'text/css', text: 'body{}' }));
+    const releaseId = await seed(world, 'release-1', kept);
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+    await world.blobs.putBlob(blobKey(sha(png)), png);
+    const seen = instrument(world);
+    const stagedRef = (name: string) => ({ path: name, mimeType: 'text/html',
+      staged: { key: `staging/${name}`, versionId: 'v-1',
+        sha256: sha(encoder.encode(name)), byteLength: 1 } });
+    const asset = { path: 'pixel.png', digest: sha(png), size: png.byteLength, mimeType: 'image/png' };
+    const bundle = (staged: number) => content(artifactId, {
+      operation: 'publish_bundle_v2', keepUnmodifiedPaths: true, expectedCurrentReleaseId: releaseId,
+      staged: Array.from({ length: staged }, (_, n) => stagedRef(`s${n}.html`)), assets: [asset] });
+    // An asset is the 121st entry: the staged set alone already fills the budget.
+    await expectBudgetRefusal(world.app.preparePublicationContent(bundle(120), world.invocation()));
+    // 58 staged + 1 asset + 61 retained files are exactly 120: the limit itself
+    // is allowed, and every form keeps its own origin.
+    const full = await world.app.preparePublicationContent(bundle(58), world.invocation());
+    expect(full.files).toHaveLength(120);
+    expect(full.origins['pixel.png']).toBe('cas');
+    expect(full.origins['r0.css']).toBe(`carry:${releaseId}`);
+    expect(full.origins['s0.html']).toBe('inline');
+    // One more staged reference is the entry that breaks the count.
+    await expectBudgetRefusal(world.app.preparePublicationContent(bundle(59), world.invocation()));
+    expect(seen.reads).toEqual([], 'the count is decided from metadata, before any read or copy');
+    expect(seen.writes).toEqual([]);
+  });
+
   it('refuses a publication whose content cannot be resolved', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const missing = sha(encoder.encode('gone'));
