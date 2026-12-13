@@ -1173,6 +1173,81 @@ describe('session adoption workspace binding', () => {
     }
   });
 
+  // N16: at a saturated retry counter `LEAST(attempts, 20) + 1` leaves `attempts` exactly where it
+  // was, so the counter predicate can no longer tell two sweeps apart. The schedule must: a record
+  // another sweep has already rescheduled is not claimable, so its compensation runs once, not twice.
+  it('refuses the second claim of a saturated record another sweep already rescheduled', async () => {
+    const { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT,
+      SESSION_TURN_ADOPTION_MAX_BACKOFF_MS }
+      = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-saturated', tenantId: TENANT_A, principalId: user.id,
+      workspaceId };
+    const at = new Date(Date.now() + 120_000);
+    // The second sweep is held after its list read: the snapshot it holds is the one two concurrent
+    // sweeps both start from, taken before either of them claimed the record.
+    let held = true;
+    let listedResolve: () => void = () => undefined;
+    let resumeResolve: () => void = () => undefined;
+    const listed = new Promise<void>(resolve => { listedResolve = resolve; });
+    const resume = new Promise<void>(resolve => { resumeResolve = resolve; });
+    const statements: Array<{ rows: unknown[] }> = [];
+    const gated = new Proxy(db, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value !== 'function') return value;
+        return async (...args: unknown[]) => {
+          const raw = (value as (...a: unknown[]) => unknown).apply(target, args);
+          const result = (await raw) as { rows: unknown[] };
+          statements.push(result);
+          if (held) {
+            held = false;
+            listedResolve();
+            await resume;
+          }
+          return result;
+        };
+      },
+    }) as typeof db;
+    let compensations = 0;
+    const claimingSweep = createSessionTurnAdoptionStore(db, {
+      beforeCompareAndSet: async () => { compensations += 1; throw new Error('connection terminated'); },
+    });
+    const secondSweep = createSessionTurnAdoptionStore(gated);
+    try {
+      await service.adoptWithResult(input, adoptions.record);
+      // Saturated: the counter sits at its cap, so a claim writes it back unchanged.
+      await db.execute(sql`UPDATE control.session_turn_adoptions
+        SET attempts = ${SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT + 1},
+          next_attempt_at = now() - interval '1 hour'
+        WHERE session_id = ${input.sessionId}`);
+      const second = secondSweep.reconcile(input.sessionId, at);
+      await listed;
+      // The first sweep claims and reschedules the same record, and its compensation faults so the
+      // marker and its attached binding both survive the second sweep's stale counter.
+      await claimingSweep.reconcile(input.sessionId, at);
+      resumeResolve();
+      await second;
+      const [listedRecord, claimed] = statements;
+      expect(listedRecord?.rows).toHaveLength(1);
+      expect(claimed?.rows).toHaveLength(0);
+      expect(compensations).toBe(1);
+      const survivors = await db.execute(sql`SELECT attempts, next_attempt_at
+        FROM control.session_turn_adoptions WHERE session_id = ${input.sessionId}`);
+      const [survivor] = survivors.rows as unknown as Array<{ attempts: number; next_attempt_at: Date }>;
+      expect(survivor.attempts).toBe(SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT + 1);
+      const scheduled = new Date(survivor.next_attempt_at).getTime();
+      expect(scheduled).toBeGreaterThan(at.getTime());
+      expect(scheduled).toBeLessThanOrEqual(at.getTime() + SESSION_TURN_ADOPTION_MAX_BACKOFF_MS + 1_000);
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'attached' });
+    } finally {
+      resumeResolve();
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
   it('isolates a malformed or faulting record without aborting the batch', async () => {
     const { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT }
       = await import('../../src/services/chat/session-turn-adoption-store');
