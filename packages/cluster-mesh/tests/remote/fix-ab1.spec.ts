@@ -481,7 +481,6 @@ describe('review F5 (outbound) — deadline enforcement and fenced expiration', 
 describe('review F12 — the clock is sampled before mutation behind a command boundary', () => {
   it('refuses reentrant lifecycle mutation from inside the now() callback', () => {
     const state = { armed: false, attempts: [] as string[], calls: 0 };
-    let link: TrunkLinkOwner;
     const sabotagingNow = () => {
       if (state.armed) {
         state.calls += 1;
@@ -494,7 +493,7 @@ describe('review F12 — the clock is sampled before mutation behind a command b
       }
       return 0;
     };
-    link = createTrunkTestLink({
+    const link = createTrunkTestLink({
       attachment: TRUNK_TEST_ATTACHMENT, authorizedNodes: ['node-1'], role: 'node', now: sabotagingNow,
     });
     expect(link.dispatchInbound(link.transport(), trunkTestHello(0)).ok).toBe(true);
