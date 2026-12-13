@@ -17,10 +17,12 @@ const harness = (options: {
     attach: vi.fn(),
     audit: record => records.push(record as Record<string, unknown>),
     binding: vi.fn(async () => null),
-    generation: () => ({ generationId: 'gen-active', status: 'active' }),
+    complete: vi.fn(),
+    generation: () => ({ createdAt: new Date(0).toISOString(), generationId: 'gen-active', status: 'active' }),
     list,
     membership: vi.fn(async () => ({ tenantId: 'tenant-1' })),
     now: () => Date.parse('2026-12-12T12:00:00.000Z'),
+    release: vi.fn(),
     renew: vi.fn(async () => true),
     verify: vi.fn(async () => (
       options.scopes === undefined ? null : { principalId: 'principal-1', scopes: options.scopes }
@@ -68,8 +70,9 @@ describe('session turn workspace session list', () => {
     const { createSessionTurnPilotRoutes: create } = await import('../../src/routes/namespaces/session-turn-lease');
     const routes = create({
       attach: vi.fn(), audit: vi.fn(), binding: vi.fn(async () => null),
-      generation: () => ({ generationId: 'gen-active', status: 'active' }), list: vi.fn(),
-      membership: vi.fn(async () => null), renew: vi.fn(), verify: vi.fn(async () => (
+      complete: vi.fn(), list: vi.fn(),
+      generation: () => ({ createdAt: new Date(0).toISOString(), generationId: 'gen-active', status: 'active' }),
+      membership: vi.fn(async () => null), release: vi.fn(), renew: vi.fn(), verify: vi.fn(async () => (
         { principalId: 'principal-1', scopes: ['session:turn:read'] }
       )),
       workspaceAccess: vi.fn(async () => true),

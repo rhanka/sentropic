@@ -3,9 +3,11 @@ import { z } from 'zod';
 
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
-import { logger } from '../../logger';
+import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached, type SessionTurnRelease }
+  from '../../services/chat/session-turn-adoption';
 import { SESSION_TURN_SCOPES, type SessionTurnAuthorizeRecord, type SessionTurnRefusalCode }
   from '../../services/chat/session-turn-authorizer';
+import type { SessionWorkspaceAdoption } from '../../services/cluster-mesh/session-workspace';
 
 /**
  * The two pilot paths that are not part of the frozen v1.1 turn contract
@@ -43,14 +45,12 @@ export interface SessionTurnPilotDeps {
     workspaceId: string;
     tenantId: string;
     principalId: string;
-  }): Promise<SessionWorkspaceBinding>;
+  }): Promise<SessionWorkspaceAdoption>;
   /** Version-bumping renewal of `updatedAt`, the anchor of the derived lease. */
   renew(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
-  /**
-   * CAS detach undoing a new adoption of this request when a post-write check refuses it, so a
-   * failed lease never leaves the session bound with no lease issued. Absent: no undo port.
-   */
-  release?(current: SessionWorkspaceBinding, next: SessionWorkspaceBinding): Promise<boolean>;
+  /** Settle the marker after a successful confirmation, or verify a retained binding is settled. */
+  complete(binding: SessionWorkspaceBinding, transitioned: boolean): Promise<boolean>;
+  release: SessionTurnRelease;
   /** The generation this host serves, with the instant it started serving it. */
   generation(): { generationId: string; status: string; createdAt: string } | undefined;
   /**
@@ -114,13 +114,6 @@ const leaseRequest = z.strictObject({
 
 const id = (value: string): string => value;
 
-/** The secret-free identity of a fault worth logging: its code or name, never its message. */
-const compensationErrorCode = (error: unknown): string => {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && code) return code;
-  return error instanceof Error ? error.name : 'unknown';
-};
-
 const sessionsQuery = z.object({
   workspaceId: z.string().trim().min(1).max(128),
   limit: z.coerce.number().int().min(1).optional(),
@@ -148,9 +141,11 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
   // disguises as authority.
   const attachBound = async (
     authority: Parameters<SessionTurnPilotDeps['attach']>[0],
-  ): Promise<{ binding: SessionWorkspaceBinding } | { refusal: SessionTurnAttachRefusal }> => {
+  ): Promise<{ adoption: SessionWorkspaceAdoption } | { refusal: SessionTurnAttachRefusal }> => {
     try {
-      return { binding: await deps.attach(authority) };
+      const adoption = await deps.attach(authority);
+      return hasCommittedIdentity(adoption?.binding) && typeof adoption.transitioned === 'boolean'
+        ? { adoption } : { refusal: 'session_turn_unavailable' };
     } catch (error) {
       if (!(error instanceof SessionTurnAttachError)) throw error;
       return { refusal: error.refusal };
@@ -198,17 +193,15 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
 
     const existing = await deps.binding(sessionId);
     let bound: SessionWorkspaceBinding;
-    // Only an adoption this request transitions from absent or detached is its to undo: a renewed
-    // pre-existing binding is never detached by a refusal of this request.
-    let adoptedByThisRequest = false;
+    let adoption: SessionWorkspaceAdoption | undefined;
     if (!existing) {
       const created = await attachBound(authority);
       if ('refusal' in created) {
         record('refused', refusal('binding_refused', authority));
         return c.json({ error: created.refusal }, ATTACH_STATUS[created.refusal]);
       }
-      bound = created.binding;
-      adoptedByThisRequest = true;
+      adoption = created.adoption;
+      bound = adoption.binding;
     } else {
       // One uniform refusal for a foreign tenant and a foreign principal: no existence oracle.
       if (existing.tenantId !== membership.tenantId || existing.principalId !== principal.principalId) {
@@ -223,8 +216,8 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
             record('refused', refusal('binding_refused', authority));
             return c.json({ error: reattached.refusal }, ATTACH_STATUS[reattached.refusal]);
           }
-          bound = reattached.binding;
-          adoptedByThisRequest = true;
+          adoption = reattached.adoption;
+          bound = adoption.binding;
         } else {
           record('refused', refusal('binding_refused', { ...authority, tenantId: existing.tenantId }));
           return c.json({ error: 'session_turn_conflict' }, 409);
@@ -246,25 +239,9 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       }
     }
 
-    // Undo of a post-write refusal: only the adoption this request made, and only while the row is
-    // still the caller's own attached binding. A binding another writer rebound is never detached.
-    // A compensation that itself fails is logged secret-free and never changes the refusal.
-    const detachAdoption = async (candidate: SessionWorkspaceBinding | null): Promise<void> => {
-      if (!adoptedByThisRequest || !deps.release || !candidate) return;
-      if (candidate.status !== 'attached' || candidate.sessionId !== sessionId
-        || candidate.workspaceId !== workspaceId || candidate.tenantId !== membership.tenantId
-        || candidate.principalId !== principal.principalId) return;
-      const timestamp = new Date(now()).toISOString();
-      const failure = { errorCode: 'cas_conflict', event: 'session_turn_attach_compensation_failed',
-        sessionId, workspaceId };
-      try {
-        if (!await deps.release(candidate, { ...candidate, detachedAt: timestamp,
-          status: 'detached', updatedAt: timestamp, version: candidate.version + 1 })) {
-          logger.warn(failure, failure.event);
-        }
-      } catch (error) {
-        logger.warn({ ...failure, errorCode: compensationErrorCode(error) }, failure.event);
-      }
+    const detachAdoption = async (): Promise<void> => {
+      if (adoption?.transitioned !== true || !isOwnAttached(bound, authority)) return;
+      await compensateSessionTurnAdoption(bound, deps.release, now);
     };
 
     // The confirmation is asynchronous and the answer depends on it, so the generation is read only
@@ -281,38 +258,45 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
     }
     const served = deps.generation();
     if (confirmationFaulted) {
-      await detachAdoption(bound);
+      await detachAdoption();
       record('refused', refusal('binding_refused',
         served ? { ...authority, generationId: served.generationId } : authority));
       return c.json({ error: 'session_turn_unavailable' }, 503);
     }
     if (!served || served.status !== 'active') {
-      await detachAdoption(confirmed);
+      await detachAdoption();
       record('refused', refusal('generation_stale', authority));
       return c.json({ error: 'session_turn_unavailable' }, 503);
     }
     if (served.generationId !== entryGenerationId) {
-      await detachAdoption(confirmed);
+      await detachAdoption();
       record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
       return c.json({ error: 'session_turn_conflict' }, 409);
     }
     // Ownership is re-proved on the binding that actually landed: a writer that rebound the session
     // to another principal (or another workspace) must not hand this caller a lease on it.
-    const owned = confirmed !== null && confirmed.status === 'attached' && confirmed.sessionId === sessionId
-      && confirmed.workspaceId === workspaceId && confirmed.tenantId === membership.tenantId
-      && confirmed.principalId === principal.principalId;
-    if (!confirmed || !owned) {
-      await detachAdoption(confirmed);
+    if (!isOwnAttached(confirmed, authority) || !isOwnAttached(bound, authority)) {
+      await detachAdoption();
       record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
       return c.json({ error: 'session_turn_authority_refused' }, 403);
     }
     // The state is then the one this request wrote: a lost write is a conflict, not authority.
     const renewedAt = Date.parse(confirmed.updatedAt);
-    if (confirmed.version !== bound.version || confirmed.updatedAt !== bound.updatedAt
+    if (!hasSameBindingIdentity(confirmed, bound) || confirmed.updatedAt !== bound.updatedAt
       || !Number.isFinite(renewedAt) || renewedAt < Date.parse(served.createdAt)) {
-      await detachAdoption(confirmed);
+      await detachAdoption();
       record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
       return c.json({ error: 'session_turn_conflict' }, 409);
+    }
+
+    if (adoption) {
+      const completed = await deps.complete(bound, adoption.transitioned).catch(() => null);
+      if (!completed) {
+        await detachAdoption();
+        record('refused', refusal('binding_refused', { ...authority, generationId: served.generationId }));
+        return completed === null ? c.json({ error: 'session_turn_unavailable' }, 503)
+          : c.json({ error: 'session_turn_conflict' }, 409);
+      }
     }
 
     record('accepted', { ...authority, generationId: served.generationId, sessionId: confirmed.sessionId,
