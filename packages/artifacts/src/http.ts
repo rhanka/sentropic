@@ -729,7 +729,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       if (stat === undefined) {
         throw new ArtifactOperationError('release_unavailable', { release: { reason: 'not_retained' } });
       }
-      if (stat.versionId === undefined) throw new Error('publication blob store cannot pin references');
+      if (!isImmutableVersionId(stat.versionId)) throw new Error('publication blob store cannot pin references');
       checkRead(entry.path, stat.byteLength);
       if (stat.byteLength !== entry.size) fail(entry.path, 'size/digest mismatch');
       // N4 — one bounded representation at a time: the blob bytes live only
@@ -739,7 +739,10 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       let text: string | undefined;
       {
         const rangeRead = deps.publication.blobs.getBlobRange;
-        const bytes = stat.byteLength === 0 || rangeRead === undefined
+        if (rangeRead === undefined) {
+          throw new Error('publication blob store cannot perform bounded reads');
+        }
+        const bytes = stat.byteLength === 0
           ? await deps.publication.blobs.getBlob(baseKey)
           : await rangeRead.call(deps.publication.blobs, baseKey, 0, stat.byteLength - 1);
         if (bytes === undefined) {
