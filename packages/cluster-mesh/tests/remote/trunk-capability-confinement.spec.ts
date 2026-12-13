@@ -271,8 +271,10 @@ describe('RM-C §8 owner confinement contract', () => {
           continue;
         }
         failures.push(...contractViolations(handout).map((violation) => `${role}.${member.name}: ${violation}`));
+        const { readView } = contract;
+        const read = readView === undefined ? invoke : () => readView(invoke());
         failures.push(...mutationViolations(
-          handout, () => ownerStateView(owner), contract.repeatable ? invoke : undefined,
+          handout, () => ownerStateView(owner), contract.repeatable ? read : undefined,
         ).map((violation) => `${role}.${member.name}: ${violation}`));
       }
       expect(failures).toEqual([]);

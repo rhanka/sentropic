@@ -107,9 +107,11 @@ export interface MemberContract {
    * True for a read-only member: invoking it twice is comparable, so the
    * contract can compare the member's own next read before/after a mutation.
    * A command consumes a sequence slot or advances the generation, so its
-   * comparison is the owner's full observable state instead.
+   * comparison uses the sampled owner state.
    */
   readonly repeatable: boolean;
+  /** Comparable view for a repeated call that deliberately issues fresh methods. */
+  readonly readView?: (value: unknown) => unknown;
   /** The documented role refusal of a member that only one endpoint may use. */
   readonly refusal?: (error: unknown) => boolean;
 }
@@ -254,7 +256,15 @@ export const MEMBERS: Readonly<Record<string, MemberContract>> = {
     args: (fixture) => [fixture.owner.generation() + 1, fixture.owner.lifecycleToken()],
     repeatable: false,
   },
-  issueCapability: { args: (fixture) => [{ purpose: 'lifecycle', direction: fixture.outbound }], repeatable: true },
+  issueCapability: {
+    args: (fixture) => [{ purpose: 'lifecycle', direction: fixture.outbound }],
+    repeatable: true,
+    // Each issuance creates new closures. Compare the own data and callable slots.
+    readView: (value) => Reflect.ownKeys(value as object).map((key) => {
+      const property: unknown = Object.getOwnPropertyDescriptor(value, key)?.value;
+      return typeof property === 'function' ? [key, 'method'] : [key, 'data', property];
+    }),
+  },
   bindTerminal: { args: (fixture) => [fixture.terminalCapability, fixture.bindRequest], repeatable: false },
   binding: { args: () => [2], repeatable: true },
   bindingForSid: { args: () => ['sess-1'], repeatable: true },
@@ -314,7 +324,9 @@ const describePrototype = (value: object): string =>
   Object.getPrototypeOf(value)?.constructor?.name ?? 'null';
 
 /** The contract violations of one handed-out value, at every reachable key. */
-export const contractViolations = (value: unknown, path = 'result', methodAllowed = false): string[] => {
+export const contractViolations = (
+  value: unknown, path = 'result', methodAllowed = false, ancestors = new Set<object>(),
+): string[] => {
   if (value === null || value === undefined) return [];
   const type = typeof value;
   if (type === 'string' || type === 'number' || type === 'boolean' || type === 'bigint') return [];
@@ -325,6 +337,7 @@ export const contractViolations = (value: unknown, path = 'result', methodAllowe
       : [`${path}: a bare function is handed out (only a frozen capability may carry methods)`];
   }
   const object = value as object;
+  if (ancestors.has(object)) return [`${path}: a cycle`];
   for (const [name, matches] of OPAQUE) {
     if (matches(object)) return [`${path}: a ${name} at any depth is opaque to freezing`];
   }
@@ -337,6 +350,7 @@ export const contractViolations = (value: unknown, path = 'result', methodAllowe
   if (array && prototype !== Array.prototype) failures.push(`${path}: an array with a foreign prototype`);
   if (!Object.isFrozen(object)) failures.push(`${path}: not frozen`);
   if (Object.isExtensible(object)) failures.push(`${path}: still extensible`);
+  ancestors.add(object);
   for (const key of Reflect.ownKeys(object)) {
     const descriptor = Object.getOwnPropertyDescriptor(object, key);
     const child = `${path}.${String(key)}`;
@@ -354,13 +368,14 @@ export const contractViolations = (value: unknown, path = 'result', methodAllowe
       continue;
     }
     if (!('value' in descriptor)) continue;
-    failures.push(...contractViolations(descriptor.value, child, !array));
+    failures.push(...contractViolations(descriptor.value, child, !array, ancestors));
   }
+  ancestors.delete(object);
   return failures;
 };
 
 /**
- * Attempt every write a caller could perform on a handout: assignment,
+ * Probe the handout's data with assignment,
  * `defineProperty`, `delete`, prototype replacement, array growth and
  * truncation, at every reachable key including symbol and non-enumerable ones.
  * A frozen graph refuses all of them; an unfrozen alias of internal state does
@@ -387,9 +402,8 @@ export const attemptMutation = (value: unknown, seen = new Set<unknown>()): void
 };
 
 /**
- * Every read-only member of the owner, as one comparable value: the full
- * observable generation state, taken BEFORE any mutation of a handout. No
- * command appears here, so reading it never advances the link.
+ * Read-only sample of observable state for the representative fixtures,
+ * including selected channels, sessions, nodes and transfer identifiers.
  */
 export const ownerStateView = (owner: TrunkLinkOwner): unknown => ({
   attachment: owner.attachment(),
@@ -419,28 +433,40 @@ export const ownerStateView = (owner: TrunkLinkOwner): unknown => ({
   termination: owner.termination(),
 });
 
-/** One canonical string for any value a member hands out, functions by identity. */
+const functionIds = new WeakMap<object, number>();
+let nextFunctionId = 0;
+const symbolIds = new Map<symbol, number>();
+
+/** Record own keys (including extra array properties) and stable callable identity. */
 export const fingerprint = (value: unknown): string => {
-  const functions = new Map<unknown, number>();
-  const seen = new Set<object>();
+  const ancestors = new Set<object>();
   const encode = (current: unknown): unknown => {
     if (typeof current === 'function') {
-      if (!functions.has(current)) functions.set(current, functions.size + 1);
-      return `fn#${functions.get(current) as number}`;
+      const id = functionIds.get(current) ?? ++nextFunctionId;
+      functionIds.set(current, id);
+      return ['function', id];
     }
-    if (typeof current === 'symbol') return String(current);
+    if (typeof current === 'symbol') {
+      const id = symbolIds.get(current) ?? symbolIds.size + 1;
+      symbolIds.set(current, id);
+      return ['symbol', id];
+    }
+    if (typeof current === 'bigint') return ['bigint', String(current)];
+    if (typeof current === 'number') return ['number', Object.is(current, -0) ? '-0' : String(current)];
+    if (current === undefined) return ['undefined'];
     if (current === null || typeof current !== 'object') return current;
-    if (seen.has(current)) return '<cycle>';
-    seen.add(current);
-    if (Array.isArray(current)) return current.map(encode);
-    const encoded: Record<string, unknown> = {};
-    for (const key of Reflect.ownKeys(current)) {
+    if (ancestors.has(current)) return ['cycle'];
+    ancestors.add(current);
+    const entries = Reflect.ownKeys(current).map((key) => {
       const descriptor = Object.getOwnPropertyDescriptor(current, key);
-      encoded[String(key)] = descriptor !== undefined && 'value' in descriptor
-        ? encode(descriptor.value)
-        : '<accessor>';
-    }
-    return encoded;
+      const encodedKey = encode(key);
+      return descriptor !== undefined && 'value' in descriptor
+        ? [encodedKey, 'data', encode(descriptor.value)]
+        : [encodedKey, 'accessor'];
+    });
+    ancestors.delete(current);
+    const kind = Array.isArray(current) ? 'array' : Object.getPrototypeOf(current) === null ? 'null-prototype' : 'object';
+    return [kind, entries];
   };
   return JSON.stringify(encode(value));
 };
