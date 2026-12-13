@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq, inArray } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, pool } from '../../src/db/client';
+import queueRouter from '../../src/routes/namespaces/workflows-queue';
 import { sessionWorkspaceBindings } from '../../src/db/control-schema';
 import {
   agentDefinitions, jobQueue, viewTemplates, workflowDefinitions,
@@ -764,6 +766,13 @@ describe('session adoption workspace binding', () => {
       await expect(createDrizzleBindingStore(db).findBySession(input.sessionId)).resolves.toBeNull();
       const adopted = await service.adoptWithResult(input, recovery.record);
       await expect(recovery.isPending({ ...adopted.binding, workspaceId: 'other-workspace' })).resolves.toBe(false);
+      const queue = new Hono().use(async (c, next) => {
+        c.set('user', { workspaceId, userId: user.id, role: 'editor' });
+        await next();
+      }).route('/queue', queueRouter);
+      expect.soft(await (await queue.request('/queue/jobs')).json()).toEqual([]);
+      expect((await queue.request('/queue/purge-mine', { method: 'POST' })).status).toBe(200);
+      await expect(recovery.isPending(adopted.binding)).resolves.toBe(true);
       const retained = await service.adoptWithResult(input, recovery.record);
       expect(retained).toEqual({ binding: adopted.binding, transitioned: false });
       await expect(recovery.complete(retained.binding, retained.transitioned)).resolves.toBe(false);

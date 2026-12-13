@@ -6,6 +6,7 @@ import { requireRole } from '../../middleware/rbac';
 import { getWorkspaceRole } from '../../services/workspace-access';
 import { ADMIN_WORKSPACE_ID } from '../../db/schema';
 import { readStreamEvents } from '../../services/stream-service';
+import { SESSION_TURN_ADOPTION_JOB } from '../../services/chat/session-turn-adoption';
 
 const queueRouter = new Hono();
 
@@ -174,6 +175,7 @@ queueRouter.delete('/jobs/:id', async (c) => {
     // Supprimer le job de la base de données
     await db.run(sql`
       DELETE FROM job_queue WHERE id = ${id} AND workspace_id = ${targetWorkspaceId}
+        AND type <> ${SESSION_TURN_ADOPTION_JOB}
     `);
     return c.json({ success: true, message: 'Job deleted successfully' });
   } catch (error) {
@@ -242,7 +244,8 @@ queueRouter.post('/purge', requireRole('admin_app'), async (c) => {
         SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge'
         WHERE status IN ('pending','processing') AND workspace_id = ${targetWorkspaceId}
       `);
-      const del = await db.run(sql`DELETE FROM job_queue WHERE workspace_id = ${targetWorkspaceId}`);
+      const del = await db.run(sql`DELETE FROM job_queue
+        WHERE workspace_id = ${targetWorkspaceId} AND type <> ${SESSION_TURN_ADOPTION_JOB}`);
       const purgedCount = (del as { changes?: number }).changes ?? 0;
       console.log(`🧹 Purged ALL jobs: ${purgedCount}`);
       queueManager.resume();
@@ -271,6 +274,7 @@ queueRouter.post('/purge', requireRole('admin_app'), async (c) => {
     for (const job of jobsToPurge) {
       await db.run(sql`
         DELETE FROM job_queue WHERE id = ${job.id} AND workspace_id = ${targetWorkspaceId}
+          AND type <> ${SESSION_TURN_ADOPTION_JOB}
       `);
     }
     
@@ -315,7 +319,7 @@ queueRouter.post('/purge-global', requireRole('admin_app'), async (c) => {
         SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge-global'
         WHERE status IN ('pending','processing')
       `);
-      const del = await db.run(sql`DELETE FROM job_queue`);
+      const del = await db.run(sql`DELETE FROM job_queue WHERE type <> ${SESSION_TURN_ADOPTION_JOB}`);
       const purgedCount = (del as { changes?: number }).changes ?? 0;
       console.log(`🧹 Purged GLOBAL ALL jobs: ${purgedCount}`);
       return c.json({
@@ -344,7 +348,7 @@ queueRouter.post('/purge-global', requireRole('admin_app'), async (c) => {
     // Purge by exact status, globally
     const del = await db.run(sql`
       DELETE FROM job_queue
-      WHERE status = ${status}
+      WHERE status = ${status} AND type <> ${SESSION_TURN_ADOPTION_JOB}
     `);
     const purgedCount = (del as { changes?: number }).changes ?? 0;
     console.log(`🧹 Purged GLOBAL jobs (status=${status}): ${purgedCount}`);
@@ -376,7 +380,8 @@ queueRouter.post('/purge-mine', async (c) => {
         SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge-mine'
         WHERE status IN ('pending','processing') AND workspace_id = ${workspaceId}
       `);
-      const del = await db.run(sql`DELETE FROM job_queue WHERE workspace_id = ${workspaceId}`);
+      const del = await db.run(sql`DELETE FROM job_queue
+        WHERE workspace_id = ${workspaceId} AND type <> ${SESSION_TURN_ADOPTION_JOB}`);
       const purgedCount = (del as { changes?: number }).changes ?? 0;
       return c.json({ success: true, message: `${purgedCount} jobs purgés (mes jobs)`, purgedCount });
     }
@@ -384,7 +389,7 @@ queueRouter.post('/purge-mine', async (c) => {
     // Purge by status for current workspace
     const del = await db.run(sql`
       DELETE FROM job_queue
-      WHERE workspace_id = ${workspaceId} AND status = ${status}
+      WHERE workspace_id = ${workspaceId} AND status = ${status} AND type <> ${SESSION_TURN_ADOPTION_JOB}
     `);
     const purgedCount = (del as { changes?: number }).changes ?? 0;
     return c.json({ success: true, message: `${purgedCount} jobs purgés (statut: ${status})`, purgedCount });
