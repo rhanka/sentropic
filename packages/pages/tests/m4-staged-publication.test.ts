@@ -218,6 +218,27 @@ test('the canonical identity does not depend on JSON property order anywhere (N7
   assert.equal(reordered.internalKey, first.internalKey);
 });
 
+test('preserves own __proto__ members in canonicalSubmissionIdentity (D4)', () => {
+  const withProto = (json: string) => JSON.parse(json) as Record<string, unknown>;
+  const base = { storageScopeId: scope, actorId: owner, operation: 'publish_bundle_v2',
+    artifactId, idempotencyKey: 'key-proto', expectedCurrentReleaseId: 'release-0' };
+  const plain = canonicalSubmissionIdentity({ ...base,
+    profile: { a: 1 }, metadata: { title: 'Page' },
+    assets: [{ path: 'pixel.png', digest: sha(Uint8Array.from([1])), size: 1, mimeType: 'image/png' }] });
+  const protoFirst = canonicalSubmissionIdentity({ ...base,
+    profile: withProto('{"__proto__":{"z":2,"a":1},"a":1}'),
+    metadata: withProto('{"__proto__":{"y":2},"title":"Page"}'),
+    assets: [withProto(`{"__proto__":{"k":1},"path":"pixel.png","digest":"${sha(Uint8Array.from([1]))}","size":1,"mimeType":"image/png"}`)] });
+  const protoReordered = canonicalSubmissionIdentity({ ...base,
+    profile: withProto('{"a":1,"__proto__":{"a":1,"z":2}}'),
+    metadata: withProto('{"title":"Page","__proto__":{"y":2}}'),
+    assets: [withProto(`{"mimeType":"image/png","size":1,"digest":"${sha(Uint8Array.from([1]))}","path":"pixel.png","__proto__":{"k":1}}`)] });
+  assert.notEqual(protoFirst.commandHash, plain.commandHash,
+    'own __proto__ members must not be dropped from the canonical command hash');
+  assert.equal(protoReordered.commandHash, protoFirst.commandHash,
+    'reordering properties including own __proto__ must preserve the canonical command hash');
+});
+
 test('a recorded pre-M4 receipt shape is not matched by the canonical identity (N7)', () => {
   const input = { storageScopeId: scope, actorId: owner, operation: 'publish',
     artifactId, idempotencyKey: 'key-legacy', expectedCurrentReleaseId: 'release-0',
