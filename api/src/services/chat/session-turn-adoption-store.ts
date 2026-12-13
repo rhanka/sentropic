@@ -82,8 +82,13 @@ const DECISION_SQL = sql`SELECT b.binding_id AS "bindingId", b.session_id AS "se
 const readDecision = async (
   client: SqlClient,
   sessionId: string,
+  lockBinding = false,
 ): Promise<{ binding: SessionWorkspaceBinding; pending: boolean } | null> => {
-  const { rows } = await client.execute(sql`${DECISION_SQL} WHERE b.session_id = ${sessionId}`);
+  // The row lock is what makes an identity recheck binding: a detach or an end that commits under
+  // it becomes this read's answer, and one that arrives later waits for the transaction it raced.
+  const { rows } = await client.execute(lockBinding
+    ? sql`${DECISION_SQL} WHERE b.session_id = ${sessionId} FOR UPDATE OF b`
+    : sql`${DECISION_SQL} WHERE b.session_id = ${sessionId}`);
   const [row] = rows as unknown as Array<RowBinding & { pending: boolean }>;
   return row ? { binding: toRawBinding(row), pending: row.pending === true } : null;
 };
@@ -98,8 +103,8 @@ interface AdoptionRecord {
 
 export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: DrizzleBindingStoreHooks) => {
   const stateWith = async (client: SqlClient,
-    expected: SessionWorkspaceBinding): Promise<SessionTurnAdoptionState> => {
-    const decision = await readDecision(client, expected.sessionId);
+    expected: SessionWorkspaceBinding, lockBinding = false): Promise<SessionTurnAdoptionState> => {
+    const decision = await readDecision(client, expected.sessionId, lockBinding);
     // The exact adoption, not just the row: a binding that moved workspace, tenant or principal is
     // somebody else's write, so this request must never read its own marker out of it.
     if (!decision || !isOwnAttached(decision.binding, expected)
@@ -180,7 +185,10 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
         // The fence is read again after the lock and before any write: a cutover that lands here
         // refuses the lease and keeps the marker, so the adoption stays recoverable.
         if (!input.fence()) throw new SettlementRefusal('stale_generation');
-        const state = await stateWith(tx, input.binding);
+        // The identity recheck runs UNDER the binding row lock: the detach and end writers take that
+        // same row through their version CAS, so whichever of them commits first is what this read
+        // answers, and neither can slip between the recheck and the marker delete below.
+        const state = await stateWith(tx, input.binding, true);
         // An absent marker proves nothing on its own: only the exact attached binding does.
         if (state === 'superseded') throw new SettlementRefusal('superseded');
         if (rows.length === 0) return state === 'settled' ? 'settled' : 'superseded';
