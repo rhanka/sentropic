@@ -443,7 +443,8 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
    * as defense in depth.
    */
   function referenceBudget(): { fail: (path: string, reason: string) => never;
-    check: (path: string, size: number) => void; spend: (path: string, size: number) => void } {
+    check: (path: string, size: number) => void; spend: (path: string, size: number) => void;
+    checkRead: (path: string, size: number) => void } {
     let count = 0;
     let total = 0;
     const paths = new Set<string>();
@@ -460,7 +461,18 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const spend = (path: string, size: number): void => {
       check(path, size); paths.add(path); count += 1; total += size;
     };
-    return { fail, check, spend };
+    // N5 — base-read limits are NOT output accounting: a base file is checked
+    // against the per-file read limit (and the entry count) before it is
+    // read, but its size never enters the cumulative total. Only output
+    // sizes are spent.
+    const checkRead = (path: string, size: number): void => {
+      if (!Number.isSafeInteger(size) || size < 0) fail(path, 'invalid asset size');
+      if (paths.has(path)) fail(path, 'duplicate publication path');
+      if (count + 1 > budget.filesMax || size > budget.fileBytesMax) {
+        fail(path, 'release budget exceeded');
+      }
+    };
+    return { fail, check, spend, checkRead };
   }
 
   /** Pins the current immutable version of one CAS blob by metadata only. */
@@ -613,7 +625,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       // already refuses on the parsed paths.
       throw new ArtifactProfileInputError();
     }
-    const { fail, check, spend } = referenceBudget();
+    const { fail, spend, checkRead } = referenceBudget();
     const expected = input.expectedCurrentReleaseId;
     const current = expected === undefined ? await deps.publication.getCurrent(input.artifactId)
       : expected === null ? undefined : await deps.publication.getRelease(expected);
@@ -655,18 +667,36 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
         origins[entry.path] = origin;
         continue;
       }
-      check(entry.path, entry.size as number);
+      // N5 — the manifest size decides the read limit from metadata first;
+      // then the ACTUAL stored length of the pinned current version must
+      // agree with it before any read materializes the base. The bounded
+      // range read never asks the store for more than the pinned length.
+      checkRead(entry.path, entry.size as number);
+      const baseKey = blobKey(invocation.storageScopeId, entry.digest);
+      if (deps.publication.blobs.statBlob === undefined) {
+        throw new Error('publication blob store cannot pin references');
+      }
+      const stat = await deps.publication.blobs.statBlob(baseKey);
+      if (stat === undefined) {
+        throw new ArtifactOperationError('release_unavailable', { release: { reason: 'not_retained' } });
+      }
+      if (stat.versionId === undefined) throw new Error('publication blob store cannot pin references');
+      checkRead(entry.path, stat.byteLength);
+      if (stat.byteLength !== entry.size) fail(entry.path, 'size/digest mismatch');
       // N4 — one bounded representation at a time: the blob bytes live only
       // in this block (verified, then decoded); the decoded text is then the
       // sole representation until it is encoded once into the staged output.
       // No copy of the bytes and no Buffer conversion is ever made.
       let text: string | undefined;
       {
-        const bytes = await deps.publication.blobs.getBlob(blobKey(invocation.storageScopeId, entry.digest));
+        const rangeRead = deps.publication.blobs.getBlobRange;
+        const bytes = stat.byteLength === 0 || rangeRead === undefined
+          ? await deps.publication.blobs.getBlob(baseKey)
+          : await rangeRead.call(deps.publication.blobs, baseKey, 0, stat.byteLength - 1);
         if (bytes === undefined) {
           throw new ArtifactOperationError('release_unavailable', { release: { reason: 'not_retained' } });
         }
-        if (bytes.byteLength !== entry.size || digestOf(bytes) !== entry.digest) {
+        if (bytes.byteLength !== stat.byteLength || digestOf(bytes) !== entry.digest) {
           throw new ArtifactOperationError('verification_failed');
         }
         if (TEXT_MIME_RE.test(entry.mimeType)) {
