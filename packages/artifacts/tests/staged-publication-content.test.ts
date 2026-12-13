@@ -511,6 +511,26 @@ describe('staged publication content', () => {
       .toContain('size/digest mismatch');
   });
 
+  it('builds the copy origin from the first current lookup (N9)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [
+      { path: 'style.css', mimeType: 'text/css', text: 'body{}' }]);
+    await world.acls.putArtifactAcl(artifactId, { ownerId: 'alice', storageScopeId: scope,
+      isPublic: false, withdrawn: false, grants: [] });
+    let currentLookups = 0;
+    const getCurrentReleaseId = world.state.getCurrentReleaseId.bind(world.state);
+    world.state.getCurrentReleaseId = async (id: string) => {
+      currentLookups += 1;
+      return getCurrentReleaseId(id);
+    };
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      operation: 'publish_bundle_v2',
+      assets: [{ path: 'carried.css', sourceArtifactId: artifactId, sourcePath: 'style.css' }] }),
+      world.invocation());
+    expect(resolved.origins['carried.css']).toBe(`copy:${artifactId}:${releaseId}`);
+    expect(currentLookups, 'one lookup selects the release and builds its origin').toBe(1);
+  });
+
   it('refuses a staged set combined with edits: one publication has one source', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
