@@ -148,6 +148,30 @@ test('overlapping claims are rejected in both registration orders', () => {
   assert.doesNotThrow(() => createRemoteFeatureModule({ enabled: true, claims: ['/authentication'], createHandler: () => handler }));
 });
 
+// N1 (round 2): mount resolution alone does not prove the native handler
+// receives the namespace-relative path. Under the default mount, a root
+// mount and a custom mount, the handler must see `/auth/callback` — query
+// included — never the mount-prefixed public path.
+test('the native handler receives the namespace-relative path under every mount', async (t) => {
+  const cases = [
+    ['default mount', undefined, '/apps/auth/callback'],
+    ['root mount', { '/apps': '/' }, '/auth/callback'],
+    ['custom mount', { '/apps': '/remote' }, '/remote/auth/callback'],
+  ] as const;
+  for (const [name, mounts, publicPath] of cases) {
+    const module = createRemoteFeatureModule({
+      enabled: true,
+      createHandler: () => createRemoteNodeHandler(new Hono()
+        .get('/auth/callback', (c) => c.json({ path: c.req.path, probe: c.req.query('probe') ?? null }))),
+    });
+    const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module], mounts });
+    const { port } = await listen(t, plugin);
+    const answer = await fetch(`http://127.0.0.1:${port}${publicPath}?probe=kept`);
+    assert.equal(answer.status, 200, `${name}: the native handler answers`);
+    assert.deepEqual(await answer.json(), { path: '/auth/callback', probe: 'kept' }, `${name}: namespace-relative path, query preserved`);
+  }
+});
+
 test('the namespace prefix never becomes public on a root mount', async (t) => {
   for (const [name, namespaces] of orders()) {
     const plugin = createClusterMeshPlugin({
