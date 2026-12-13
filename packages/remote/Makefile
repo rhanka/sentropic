@@ -13,9 +13,13 @@ REMOTE_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a1
 ENV ?= test
 SCOPE ?=
 REMOTE_PACKAGE_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+# B6 loopback: the integration test imports the cluster-mesh upgrade bridge
+# from the sibling workspace sources, mounted read-only at /cluster-mesh.
+CLUSTER_MESH_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../cluster-mesh)
 REMOTE_RUN = docker run --rm -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e SCOPE="$(SCOPE)" \
 	--tmpfs /work:mode=1777,exec -w /work \
-	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" $(REMOTE_NODE_IMAGE)
+	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_WORKSPACE = set -eu; tar -C /pkg -cf - . | tar -C /work -xf -; cd /work; npm ci --no-audit --no-fund --loglevel=error >/dev/null
 
 .PHONY: check-remote-env
@@ -28,7 +32,12 @@ build-remote typecheck-remote lint-remote: check-remote-env
 
 .PHONY: test-remote
 test-remote: check-remote-env
-	@$(REMOTE_RUN) sh -ec '$(REMOTE_WORKSPACE); if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
+	@$(REMOTE_RUN) sh -ec '$(REMOTE_WORKSPACE); \
+		mkdir -p .cm/hono .cm/runtime; \
+		cp /cluster-mesh/src/hono/upgrade-bridge.ts /cluster-mesh/src/hono/mounts.ts .cm/hono/; \
+		cp /cluster-mesh/src/runtime/namespace-registry.ts .cm/runtime/; \
+		sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
+		if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 		node --disable-warning=ExperimentalWarning --test -- "$$@"; else npm run test; fi'
 
 # RC2: the package declares @sentropic/cluster-mesh (namespace contract types).
