@@ -60,10 +60,29 @@ export type StagedCommandIdentity = {
   codecVersion: 'artifacts-command/v1';
 };
 
+/** Canonical JSON value: object keys sorted recursively, undefined members dropped. */
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const member = (value as Record<string, unknown>)[key];
+      if (member !== undefined) out[key] = canonicalValue(member);
+    }
+    return out;
+  }
+  return value;
+}
+
 function identityOver(input: Omit<StagedCommandInput, 'files'>,
   entries: readonly unknown[]): StagedCommandIdentity {
   const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-  const sorted = [...entries].sort((left, right) => {
+  // N7 — every JSON-valued component is canonicalized before hashing: entry
+  // comparison and every hashed part go through recursive key sorting, so
+  // semantically identical submissions hash identically whatever property
+  // order they were spelled in (profile and metadata included).
+  const canonicalEntries = entries.map(canonicalValue);
+  const sorted = [...canonicalEntries].sort((left, right) => {
     const a = JSON.stringify(left);
     const b = JSON.stringify(right);
     return a < b ? -1 : a > b ? 1 : 0;
@@ -71,7 +90,8 @@ function identityOver(input: Omit<StagedCommandInput, 'files'>,
   return {
     internalKey: hash(['pages-staged-publish/v1', input.storageScopeId, input.actorId,
       input.operation, input.artifactId, input.idempotencyKey]),
-    commandHash: hash([input.expectedCurrentReleaseId, input.profile, input.metadata ?? null, sorted]),
+    commandHash: hash([input.expectedCurrentReleaseId, canonicalValue(input.profile),
+      canonicalValue(input.metadata ?? null), sorted]),
     codecVersion: 'artifacts-command/v1',
   };
 }
@@ -92,20 +112,6 @@ export type CanonicalSubmissionInput = Omit<StagedCommandInput, 'files'> & {
   /** Retained paths of the expected base release, when requested. */
   keepUnmodifiedPaths?: boolean;
 };
-
-/** Canonical JSON value: object keys sorted, undefined members dropped. */
-function canonicalValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (typeof value === 'object' && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const member = (value as Record<string, unknown>)[key];
-      if (member !== undefined) out[key] = canonicalValue(member);
-    }
-    return out;
-  }
-  return value;
-}
 
 /**
  * The command identity of a canonical submission (r4 R3). A staged-only
