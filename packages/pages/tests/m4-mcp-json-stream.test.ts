@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { claimStagedIndex } from '../server/adapters/json-token-walker.ts';
 import { ingestJsonStream, type ContentFieldSpec } from '../server/adapters/mcp-json-stream.ts';
 
 // M4 — incremental MCP JSON ingestion through stream-json (design r2 §4.6,
@@ -242,10 +241,9 @@ test('counts streamed byte arrays as content, never as metadata tokens', async (
     sink, limits: { maxMetadataChars: 1000 } }), /metadata|bound/i);
 });
 
-test('issues each staged index at most once across streamed fields (R4)', async () => {
-  // Exact-once staged accounting starts in the walker: every streamed field
-  // carries a distinct placeholder index, in encounter order, so no staged
-  // reference can be consumed twice downstream.
+test('issues distinct monotone staged indices across streamed fields (R4)', async () => {
+  // The walker emits monotone placeholder indices in encounter order;
+  // exact-once staged accounting is enforced downstream in artifact-routes.ts.
   const document = JSON.stringify({ params: {
     first: { content: Buffer.from('one').toString('base64') },
     second: { html: '<p>two</p>' },
@@ -258,12 +256,6 @@ test('issues each staged index at most once across streamed fields (R4)', async 
   const documentRecord = result.document as { params: Record<string, Record<string, { $staged: number }>> };
   const indices = [documentRecord.params.first!.content, documentRecord.params.second!.html,
     documentRecord.params.third!.content].map((marker) => marker.$staged);
-  assert.deepEqual(indices, [0, 1, 2], 'staged indices are issued exactly once, in order');
+  assert.deepEqual(indices, [0, 1, 2], 'staged indices are issued sequentially in order');
   assert.equal(new Set(indices).size, indices.length, 'no staged index is ever issued twice');
-});
-
-test('rejects duplicate staged indices in the walker (R4)', () => {
-  const issued = new Set<number>();
-  assert.equal(claimStagedIndex(issued, 0, 8), 0);
-  assert.throws(() => claimStagedIndex(issued, 0, 8), /duplicate staged index 0/i);
 });

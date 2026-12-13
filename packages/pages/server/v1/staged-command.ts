@@ -64,10 +64,17 @@ export type StagedCommandIdentity = {
 function canonicalValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalValue);
   if (typeof value === 'object' && value !== null) {
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(value).sort()) {
       const member = (value as Record<string, unknown>)[key];
-      if (member !== undefined) out[key] = canonicalValue(member);
+      if (member !== undefined) {
+        Object.defineProperty(out, key, {
+          value: canonicalValue(member),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
     }
     return out;
   }
