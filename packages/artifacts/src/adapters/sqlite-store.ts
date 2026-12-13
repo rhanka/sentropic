@@ -158,15 +158,20 @@ export function createSqliteArtifactStore(db: SqliteDatabase, writer: SqliteWrit
     async listPreparationIntents(query = {}) {
       const { rows } = runQuery<IntentRow>(
         db, `SELECT id, kind, state, payload, error, created_at, updated_at FROM object_intents
-          WHERE kind = 'commit-release' AND state <> 'done'
+          WHERE kind IN ('commit-release', 'stage-blob') AND state <> 'done'
             AND json_type(payload, '$.cleanupDeadlineMs') IS NOT NULL
             AND ($1 IS NULL OR json_extract(payload, '$.artifactId') = $1)
             AND ($2 IS NULL OR (
               COALESCE(error, '') NOT LIKE 'invalid preparation metadata%'
-              AND CASE WHEN json_type(payload, '$.cleanupDeadlineMs') IN ('integer', 'real')
-                   THEN json_extract(payload, '$.cleanupDeadlineMs') ELSE 0 END <= $2
-              AND (json_extract(payload, '$.cleanupState') IS NOT 'failed-cleaned'
-                   OR json_extract(payload, '$.cleanupDeadlineMs') >= $2 - 60000)))
+              AND CASE WHEN json_extract(payload, '$.cleanupState') = 'failed-cleaned' THEN
+                (CASE WHEN json_type(payload, '$.cleanupDeadlineMs') IN ('integer', 'real')
+                     THEN json_extract(payload, '$.cleanupDeadlineMs') ELSE 0 END <= $2
+                 AND json_extract(payload, '$.cleanupDeadlineMs') >= $2 - 60000)
+              ELSE (
+                (kind = 'stage-blob' AND state = 'failed')
+                OR CASE WHEN json_type(payload, '$.cleanupDeadlineMs') IN ('integer', 'real')
+                     THEN json_extract(payload, '$.cleanupDeadlineMs') ELSE 0 END <= $2
+              ) END))
           ORDER BY COALESCE(json_extract(payload, '$.cleanupState') = 'failed-cleaned', 0),
             CASE WHEN json_type(payload, '$.cleanupDeadlineMs') IN ('integer', 'real')
               THEN json_extract(payload, '$.cleanupDeadlineMs') ELSE 0 END, id
@@ -181,9 +186,10 @@ export function createSqliteArtifactStore(db: SqliteDatabase, writer: SqliteWrit
         const { rows } = runQuery<IntentRow>(
           db, `UPDATE object_intents SET state = 'failed',
               error = COALESCE(error, 'preparation expired; explicit retry required'), updated_at = $3
-            WHERE id = $1 AND kind = 'commit-release' AND state <> 'done'
-              AND json_type(payload, '$.cleanupDeadlineMs') IN ('integer', 'real')
-              AND json_extract(payload, '$.cleanupDeadlineMs') <= $2
+            WHERE id = $1 AND kind IN ('commit-release', 'stage-blob') AND state <> 'done'
+              AND ((kind = 'stage-blob' AND state = 'failed')
+                OR (json_type(payload, '$.cleanupDeadlineMs') IN ('integer', 'real')
+                  AND json_extract(payload, '$.cleanupDeadlineMs') <= $2))
             RETURNING id, kind, state, payload, error, created_at, updated_at`,
           [intentId, throughMs, nowIso()],
         );

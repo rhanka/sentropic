@@ -89,10 +89,13 @@ export function createMemoryIntentStore(
     async listPreparationIntents(query = {}) {
       return structuredClone([...intents.values()].filter((intent) => {
         const deadline = intent.payload.cleanupDeadlineMs;
-        return intent.kind === 'commit-release' && intent.state !== 'done' && deadline !== undefined &&
+        return (intent.kind === 'commit-release' || intent.kind === 'stage-blob') &&
+          intent.state !== 'done' && deadline !== undefined &&
           (query.artifactId === undefined || intent.payload.artifactId === query.artifactId) &&
-          (query.throughMs === undefined || (!intent.error?.startsWith('invalid preparation metadata') && Number(deadline) <= query.throughMs &&
-            (intent.payload.cleanupState !== 'failed-cleaned' || Number(deadline) >= query.throughMs - 60_000)));
+          (query.throughMs === undefined || (!intent.error?.startsWith('invalid preparation metadata') &&
+            (intent.payload.cleanupState === 'failed-cleaned'
+              ? Number(deadline) <= query.throughMs && Number(deadline) >= query.throughMs - 60_000
+              : (intent.kind === 'stage-blob' && intent.state === 'failed') || Number(deadline) <= query.throughMs)));
       }).sort((a, b) => query.throughMs === undefined ? 0 : Number(a.payload.cleanupState === 'failed-cleaned') -
         Number(b.payload.cleanupState === 'failed-cleaned') ||
         Number(a.payload.cleanupDeadlineMs) - Number(b.payload.cleanupDeadlineMs))
@@ -101,8 +104,10 @@ export function createMemoryIntentStore(
     async claimPreparationCleanup(intentId, throughMs) {
       const intent = intents.get(intentId);
       if (intent === undefined || intent.state === 'done' ||
+          (intent.kind !== 'commit-release' && intent.kind !== 'stage-blob') ||
           typeof intent.payload.cleanupDeadlineMs !== 'number' ||
-          intent.payload.cleanupDeadlineMs > throughMs) return undefined;
+          (!(intent.kind === 'stage-blob' && intent.state === 'failed') &&
+            intent.payload.cleanupDeadlineMs > throughMs)) return undefined;
       intent.state = 'failed';
       intent.error ??= 'preparation expired; explicit retry required';
       intent.updatedAt = clock();

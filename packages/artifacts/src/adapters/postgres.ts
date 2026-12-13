@@ -185,15 +185,20 @@ export function createPostgresArtifactStore(pool: Pool): PostgresArtifactStore {
     },
     async listPreparationIntents(query = {}) {
       const { rows } = await pool.query<IntentRow>(
-        `SELECT * FROM artifacts.object_intents WHERE kind = 'commit-release' AND state <> 'done'
+        `SELECT * FROM artifacts.object_intents WHERE kind IN ('commit-release', 'stage-blob') AND state <> 'done'
          AND payload ? 'cleanupDeadlineMs'
          AND ($1::text IS NULL OR payload->>'artifactId' = $1)
          AND ($2::numeric IS NULL OR (COALESCE(error, '') NOT LIKE 'invalid preparation metadata%'
-           AND
-           CASE WHEN jsonb_typeof(payload->'cleanupDeadlineMs') = 'number'
-             THEN (payload->>'cleanupDeadlineMs')::numeric ELSE 0 END <= $2
-           AND (payload->>'cleanupState' IS DISTINCT FROM 'failed-cleaned'
-             OR (payload->>'cleanupDeadlineMs')::numeric >= $2 - 60000)))
+           AND CASE WHEN payload->>'cleanupState' = 'failed-cleaned' THEN
+             (CASE WHEN jsonb_typeof(payload->'cleanupDeadlineMs') = 'number'
+               THEN (payload->>'cleanupDeadlineMs')::numeric ELSE 0 END <= $2
+              AND CASE WHEN jsonb_typeof(payload->'cleanupDeadlineMs') = 'number'
+               THEN (payload->>'cleanupDeadlineMs')::numeric ELSE 0 END >= $2 - 60000)
+           ELSE (
+             (kind = 'stage-blob' AND state = 'failed')
+             OR CASE WHEN jsonb_typeof(payload->'cleanupDeadlineMs') = 'number'
+               THEN (payload->>'cleanupDeadlineMs')::numeric ELSE 0 END <= $2
+           ) END))
          ORDER BY COALESCE(payload->>'cleanupState' = 'failed-cleaned', false),
            CASE WHEN jsonb_typeof(payload->'cleanupDeadlineMs') = 'number'
              THEN (payload->>'cleanupDeadlineMs')::numeric ELSE 0 END, id
@@ -205,8 +210,9 @@ export function createPostgresArtifactStore(pool: Pool): PostgresArtifactStore {
       const { rows } = await pool.query<IntentRow>(
         `UPDATE artifacts.object_intents SET state = 'failed',
            error = COALESCE(error, 'preparation expired; explicit retry required'), updated_at = now()
-         WHERE id = $1 AND kind = 'commit-release' AND state <> 'done'
-           AND (payload->>'cleanupDeadlineMs')::numeric <= $2 RETURNING *`,
+         WHERE id = $1 AND kind IN ('commit-release', 'stage-blob') AND state <> 'done'
+           AND ((kind = 'stage-blob' AND state = 'failed')
+             OR (payload->>'cleanupDeadlineMs')::numeric <= $2) RETURNING *`,
         [intentId, throughMs]);
       return rows[0] === undefined ? undefined : toIntent(rows[0]);
     },
