@@ -8,10 +8,11 @@ import {
   type QueuedJob,
   type WorkflowDispatchDescriptor,
 } from '@sentropic/flow';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { db, pool } from '../../db/client';
 import { ADMIN_WORKSPACE_ID, jobQueue, type JobQueueRow } from '../../db/schema';
 import { createId } from '../../utils/id';
+import { SESSION_TURN_ADOPTION_JOB } from '../chat/session-turn-adoption';
 import {
   getPublicJobStreamId,
   queueManager,
@@ -123,7 +124,7 @@ export class PostgresJobQueue implements JobQueue<JobType, JobData, JobQueueRow>
     const [row] = await db
       .select({ id: jobQueue.id, type: jobQueue.type, status: jobQueue.status })
       .from(jobQueue)
-      .where(eq(jobQueue.id, jobId))
+      .where(and(eq(jobQueue.id, jobId), ne(jobQueue.type, SESSION_TURN_ADOPTION_JOB)))
       .limit(1);
     if (!row) return null;
 
@@ -134,7 +135,7 @@ export class PostgresJobQueue implements JobQueue<JobType, JobData, JobQueueRow>
       SET status = ${nextStatus},
           completed_at = ${new Date()},
           error = ${`Job cancelled: ${reason}`}
-      WHERE id = ${jobId}
+      WHERE id = ${jobId} AND type <> ${SESSION_TURN_ADOPTION_JOB}
     `);
     await this.notifyJobEvent(jobId);
 
@@ -225,7 +226,7 @@ export class PostgresJobQueue implements JobQueue<JobType, JobData, JobQueueRow>
     const result = await db
       .select()
       .from(jobQueue)
-      .where(eq(jobQueue.id, jobId))
+      .where(and(eq(jobQueue.id, jobId), ne(jobQueue.type, SESSION_TURN_ADOPTION_JOB)))
       .limit(1);
 
     if (!result || result.length === 0) return null;
@@ -257,7 +258,8 @@ export class PostgresJobQueue implements JobQueue<JobType, JobData, JobQueueRow>
     const results = await db
       .select()
       .from(jobQueue)
-      .where(opts?.workspaceId ? eq(jobQueue.workspaceId, opts.workspaceId) : undefined)
+      .where(and(ne(jobQueue.type, SESSION_TURN_ADOPTION_JOB),
+        opts?.workspaceId ? eq(jobQueue.workspaceId, opts.workspaceId) : undefined))
       .orderBy(desc(jobQueue.createdAt));
 
     return results.map((row) => {

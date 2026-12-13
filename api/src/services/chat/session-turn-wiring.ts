@@ -16,9 +16,10 @@ import { createDrizzleBindingStore, sessionWorkspaceService, SessionWorkspaceErr
   type SessionWorkspaceAdoption, type SessionWorkspaceErrorCode } from '../cluster-mesh/session-workspace';
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { getWorkspaceRole } from '../workspace-access';
-import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached, type SessionTurnRelease }
+import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached,
+  SESSION_TURN_ADOPTION_JOB, type SessionTurnRelease }
   from './session-turn-adoption';
-import { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_JOB, SESSION_TURN_ADOPTION_PENDING }
+import { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_PENDING }
   from './session-turn-adoption-store';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
   type SessionTurnAuthorizeRecord } from './session-turn-authorizer';

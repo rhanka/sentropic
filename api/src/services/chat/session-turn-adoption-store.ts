@@ -5,9 +5,8 @@ import type { db } from '../../db/client';
 import { sessionWorkspaceBindings } from '../../db/control-schema';
 import { jobQueue } from '../../db/schema';
 import { createDrizzleBindingStore, type DrizzleBindingStoreHooks } from '../cluster-mesh/session-workspace';
-import { compensateSessionTurnAdoption, hasSameBindingIdentity } from './session-turn-adoption';
+import { compensateSessionTurnAdoption, hasSameBindingIdentity, SESSION_TURN_ADOPTION_JOB } from './session-turn-adoption';
 
-export const SESSION_TURN_ADOPTION_JOB = 'session_turn_adoption';
 export const SESSION_TURN_ADOPTION_PENDING = 'turn_adoption_pending';
 const markerId = (binding: SessionWorkspaceBinding): string =>
   `${SESSION_TURN_ADOPTION_JOB}:${binding.bindingId}:${binding.version}`;
