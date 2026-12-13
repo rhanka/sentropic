@@ -11,6 +11,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ArtifactOperationError } from '../src/server/failures.js';
+import { scheduleBoundedPreparationCleanup } from '../src/server/object-intents.js';
 import { canonicalManifest } from '../src/codecs.js';
 import { RADAR_ARTIFACTS_PROFILE, type ArtifactProviderProfile } from '../src/profile/index.js';
 import { createTransportWorld } from './fixtures/transport-world.js';
@@ -676,5 +677,129 @@ describe('staged publication content', () => {
       edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] }), world.invocation()))
       .rejects.toThrow(/pin/i);
     expect(seen.reads).toEqual([], 'non-immutable versionId must be refused before any read');
+  });
+
+  async function twoFileEditSetup() {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const files = [
+      { path: 'a.html', mimeType: 'text/html', text: '<p>one</p>' },
+      { path: 'b.html', mimeType: 'text/html', text: '<p>two</p>' }];
+    const releaseId = await seed(world, 'release-1', files);
+    const ordered = [...files].sort((a, b) => sha(encoder.encode(a.text)) <
+      sha(encoder.encode(b.text)) ? -1 : 1);
+    const first = ordered[0]!;
+    const second = ordered[1]!;
+    const recorded: string[] = [];
+    const record = world.intents.record.bind(world.intents);
+    world.intents.record = async (kind, payload) => {
+      const intent = await record(kind, payload);
+      recorded.push(intent.intentId);
+      return intent;
+    };
+    const edits = [
+      { path: first.path, oldStr: first.text.replace('<p>', '').replace('</p>', ''), newStr: 'edited-1' },
+      { path: second.path, oldStr: second.text.replace('<p>', '').replace('</p>', ''), newStr: 'edited-2' }];
+    const failingEdits = [edits[0]!, { path: second.path, oldStr: 'absent', newStr: 'x' }];
+    const firstStagedKey = blobKey(sha(encoder.encode('<p>edited-1</p>')));
+    return { world, releaseId, recorded, edits, failingEdits, firstStagedKey };
+  }
+
+  it('withdraws earlier staged edits and fails intents when the staging write fails (D2)', async () => {
+    const { world, releaseId, recorded, edits, firstStagedKey } = await twoFileEditSetup();
+    const putVerified = world.versions.putVerifiedBlob.bind(world.versions);
+    let writes = 0;
+    world.versions.putVerifiedBlob = async (key, bytes) => {
+      writes += 1;
+      if (writes === 2) throw new Error('staging write failed');
+      return putVerified(key, bytes);
+    };
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation())).rejects.toThrow(/staging write failed/);
+    expect(await world.blobs.statBlob?.(firstStagedKey)).toBeUndefined();
+    expect(recorded.length).toBe(2);
+    for (const id of recorded) expect((await world.intents.get(id))?.state).toBe('failed');
+    expect(await world.intents.listPending()).toEqual([]);
+  });
+
+  it('withdraws earlier staged edits and fails intents when statBlob fails mid-sequence (D2)', async () => {
+    const { world, releaseId, recorded, edits, firstStagedKey } = await twoFileEditSetup();
+    const statBlob = world.blobs.statBlob!.bind(world.blobs);
+    let stats = 0;
+    world.blobs.statBlob = async (key) => {
+      stats += 1;
+      if (stats === 2) throw new Error('stat unavailable');
+      return statBlob(key);
+    };
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation())).rejects.toThrow(/stat unavailable/);
+    world.blobs.statBlob = statBlob;
+    expect(await world.blobs.statBlob(firstStagedKey)).toBeUndefined();
+    expect(recorded.length).toBe(1);
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('failed');
+    expect(await world.intents.listPending()).toEqual([]);
+  });
+
+  it('withdraws all staged blobs and fails intents when intent completion fails (D2)', async () => {
+    const { world, releaseId, recorded, edits, firstStagedKey } = await twoFileEditSetup();
+    const secondStagedKey = blobKey(sha(encoder.encode('<p>edited-2</p>')));
+    const complete = world.intents.complete.bind(world.intents);
+    let completions = 0;
+    world.intents.complete = async (id) => {
+      completions += 1;
+      if (completions === 2) throw new Error('completion failed');
+      return complete(id);
+    };
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation())).rejects.toThrow(/completion failed/);
+    expect(await world.blobs.statBlob?.(firstStagedKey)).toBeUndefined();
+    expect(await world.blobs.statBlob?.(secondStagedKey)).toBeUndefined();
+    expect(recorded.length).toBe(2);
+    for (const id of recorded) expect((await world.intents.get(id))?.state).toBe('failed');
+    expect(await world.intents.listPending()).toEqual([]);
+  });
+
+  it('surfaces deletion failure during withdrawal and recovers via preparation cleanup (D2)', async () => {
+    const { world, releaseId, recorded, failingEdits, firstStagedKey } = await twoFileEditSetup();
+    const del = world.blobs.deleteBlob.bind(world.blobs);
+    let failDelete = true;
+    world.blobs.deleteBlob = async (key) => {
+      if (failDelete) throw new Error('delete unavailable');
+      return del(key);
+    };
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits: failingEdits }), world.invocation()))
+      .rejects.toThrow(/delete unavailable/);
+    expect(recorded.length).toBe(1);
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('failed');
+    expect((await world.intents.listPreparationIntents({ artifactId })).map((i) => i.intentId))
+      .toContain(recorded[0]);
+    failDelete = false;
+    await scheduleBoundedPreparationCleanup({ intents: world.intents, blobs: world.blobs,
+      refs: world.refs, claims: world.claims }, Date.now());
+    expect(await world.blobs.statBlob?.(firstStagedKey)).toBeUndefined();
+    expect((await world.intents.get(recorded[0]!))?.payload.cleanupState).toBe('failed-cleaned');
+  });
+
+  it('surfaces markFailed failure during withdrawal and keeps a listed recoverable intent (D2)', async () => {
+    const { world, releaseId, recorded, failingEdits, firstStagedKey } = await twoFileEditSetup();
+    const markFailed = world.intents.markFailed.bind(world.intents);
+    let failMark = true;
+    world.intents.markFailed = async (id, error) => {
+      if (failMark) throw new Error('markFailed unavailable');
+      return markFailed(id, error);
+    };
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits: failingEdits }), world.invocation()))
+      .rejects.toThrow(/markFailed unavailable/);
+    expect(await world.blobs.statBlob?.(firstStagedKey)).toBeUndefined();
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('pending');
+    expect((await world.intents.listPending()).map((i) => i.intentId)).toContain(recorded[0]);
+    expect((await world.intents.listPreparationIntents({ artifactId })).map((i) => i.intentId))
+      .toContain(recorded[0]);
+    failMark = false;
+    await scheduleBoundedPreparationCleanup({ intents: world.intents, blobs: world.blobs,
+      refs: world.refs, claims: world.claims }, Date.now() + 20 * 60_000);
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('failed');
+    expect((await world.intents.get(recorded[0]!))?.payload.cleanupState).toBe('failed-cleaned');
   });
 });
