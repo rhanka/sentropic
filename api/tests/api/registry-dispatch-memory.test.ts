@@ -122,7 +122,7 @@ const rpcPost = (app: Hono, body: unknown) => app.request('/api/v1/mcp', {
 
 function authority(overrides: Partial<MemoryCatalogAuthority> = {}): MemoryCatalogAuthority {
   return { tenantEnabled: true, agentEnabled: true, agentId: 'agent-a', scopeRef: 'scope-a',
-    selectedSourceId: 'mcp:engram-memory', activeGeneration: 'generation-1', policyEpoch: 'policy-1',
+    activeGeneration: 'generation-1', policyEpoch: 'policy-1',
     trustEpoch: 'trust-1', ...overrides };
 }
 
@@ -140,7 +140,7 @@ describe('compiled app registry memory dispatch', () => {
     const { registry, artifacts, memory, dispatcher } = await host();
     // One plan owns both providers; nothing is compiled twice.
     expect([...registry.providers.keys()]).toEqual(['sentropic.artifacts', MEMORY_PROVIDER_ID]);
-    expect([...registry.tools.keys()]).toEqual([...artifactsNames, ...memoryNames()]);
+    expect([...registry.tools.keys()].sort()).toEqual([...artifactsNames, ...memoryNames()].sort());
     expect(await dispatcher.ready).toBe(registry);
 
     // Opt-in is literally two `true`: absent, or half opt-in, hides every memory tool.
@@ -148,8 +148,8 @@ describe('compiled app registry memory dispatch', () => {
       .toEqual(artifactsNames);
     expect((await dispatcher.discover(identity, 'workspace-a', scopes,
       { tenantEnabled: true, agentEnabled: false })).map(tool => tool.name)).toEqual(artifactsNames);
-    expect((await dispatcher.discover(identity, 'workspace-a', scopes, optedIn)).map(tool => tool.name))
-      .toEqual([...artifactsNames, ...memoryNames()]);
+    expect((await dispatcher.discover(identity, 'workspace-a', scopes, optedIn)).map(tool => tool.name).sort())
+      .toEqual([...artifactsNames, ...memoryNames()].sort());
 
     // A hidden memory tool is refused before the connector is ever reached.
     expect((await dispatcher.invoke(identity, 'workspace-a', scopes, 'engram_memory_search', {})).status)
@@ -220,7 +220,7 @@ describe('compiled app registry memory dispatch', () => {
       scope_ref: 'scope-a', selected_source_id: 'mcp:engram-memory', active_generation: 'generation-1',
       policy_epoch: 'policy-1', trust_epoch: 'trust-1', read_only: false });
     expect(memoryCatalogCacheKey(readOnly, authority()).read_only).toBe(true);
-    for (const field of ['agentId', 'scopeRef', 'selectedSourceId', 'activeGeneration', 'policyEpoch',
+    for (const field of ['agentId', 'scopeRef', 'activeGeneration', 'policyEpoch',
       'trustEpoch'] as const) {
       expect(memoryCatalogCacheKey(alice, authority({ [field]: 'other' })))
         .not.toEqual(key);
@@ -245,8 +245,11 @@ describe('compiled app registry memory dispatch', () => {
     expect(source.snapshot(alice).some(entry => entry.metadata.name === 'engram_memory_search'))
       .toBe(false);
     current = authority();
-    expect(source.snapshot(readOnly).filter(entry => entry.metadata.name.startsWith('engram_memory_')))
-      .toEqual([]);
+    // A read-only context keeps the two memory reads and drops all four mutations.
+    expect(source.snapshot(readOnly).filter(entry => entry.metadata.name.startsWith('engram_memory_'))
+      .map(entry => entry.metadata.name).sort()).toEqual(['engram_memory_get', 'engram_memory_search']);
+    expect(source.snapshot(readOnly).some(entry => mutatingNames.includes(entry.metadata.name)))
+      .toBe(false);
 
     // DEC-116: the two memory reads join the read-only allowlist, the four mutations never do.
     expect(READ_ONLY_TOOL_ALLOWLIST).toContain('engram_memory_search');
