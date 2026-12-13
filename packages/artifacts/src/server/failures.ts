@@ -8,7 +8,7 @@ export type ArtifactErrorKind =
   | 'provider_unavailable' | 'command_conflict' | 'pointer_conflict'
   | 'unauthorized_at_commit' | 'capability_unselected' | 'admission_unavailable'
   | 'invalid_request' | 'anonymous' | 'access_denied' | 'not_found' | 'gone' | 'release_unavailable' | 'limit_exceeded' | 'unprocessable' | 'verification_failed'
-  | 'edit_mismatch' | 'precondition_required'
+  | 'edit_mismatch' | 'precondition_required' | 'staged_content_unmatched'
   | 'git_binding_conflict' | 'git_repo_not_registered' | 'git_ref_not_allowed'
   | 'git_head_moved' | 'git_path_refused' | 'git_branch_missing'
   | 'build_descriptor_invalid' | 'build_script_missing' | 'lock_missing'
@@ -63,7 +63,7 @@ export interface ArtifactOrdinaryFailure extends Omit<ArtifactFailureFields, 'va
   readonly kind: 'ordinary';
   readonly category: 'invalid_request' | 'not_found' | 'gone' | 'release_unavailable' | 'limit_exceeded'
   | LiveErrorCode
-  | 'unprocessable' | 'verification_failed' | 'edit_mismatch' | 'precondition_required'
+  | 'unprocessable' | 'verification_failed' | 'edit_mismatch' | 'precondition_required' | 'staged_content_unmatched'
   | 'build_descriptor_invalid' | 'build_script_missing' | 'lock_missing'
   | 'dep_outside_lock' | 'install_script_not_allowlisted' | 'dist_over_limits'
   | 'git_path_refused' | 'git_branch_missing' | 'git_ref_not_allowed' | 'git_repo_not_registered';
@@ -135,7 +135,7 @@ const UNAVAILABLE_CODES = new Set([
 const TIMEOUT_NAMES = new Set(['TimeoutError', 'RequestTimeout', 'RequestTimeoutError']);
 const DOMAIN_STATUS = {
   invalid_request: 400, anonymous: 401, access_denied: 403,
-  not_found: 404, gone: 410, release_unavailable: 410, limit_exceeded: 413, unprocessable: 422, verification_failed: 422, edit_mismatch: 422,
+  not_found: 404, gone: 410, release_unavailable: 410, limit_exceeded: 413, unprocessable: 422, verification_failed: 422, edit_mismatch: 422, staged_content_unmatched: 422,
   precondition_required: 428,
   build_descriptor_invalid: 422, build_script_missing: 422, lock_missing: 422,
   dep_outside_lock: 422, install_script_not_allowlisted: 422, dist_over_limits: 422,
