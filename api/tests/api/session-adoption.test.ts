@@ -1033,20 +1033,31 @@ describe('session adoption workspace binding', () => {
     const service = new SessionWorkspaceService();
     const adoptions = createSessionTurnAdoptionStore(db);
     const input = { sessionId: 'sess-adopt-37', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    const corrupt = { ...input, sessionId: 'sess-adopt-38' };
     try {
       await service.adoptWithResult(input, adoptions.record);
+      await service.adoptWithResult(corrupt, adoptions.record);
       // A marker whose binding never existed cannot be released, and must not stop the rest.
       await db.execute(sql`INSERT INTO control.session_turn_adoptions
         (marker_id, session_id, workspace_id, tenant_id, principal_id, binding_id, binding_version,
           next_attempt_at)
         VALUES ('session_turn_adoption:ghost:1', 'sess-adopt-ghost', ${workspaceId}, ${TENANT_A},
           ${user.id}, 'ghost', 1, now() - interval '1 hour')`);
+      // A record whose own retry counter is corrupt cannot even be claimed: the sweep must survive
+      // it, and it is served before the healthy record so an aborted batch cannot hide behind order.
+      await db.execute(sql`UPDATE control.session_turn_adoptions SET attempts = 1000000,
+        next_attempt_at = now() - interval '30 minutes' WHERE session_id = ${corrupt.sessionId}`);
       await adoptions.reconcile(undefined, new Date(Date.now() + 120_000));
       await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
         .resolves.toMatchObject({ status: 'detached' });
       const ghosts = await db.execute(sql`SELECT count(*)::int AS count
         FROM control.session_turn_adoptions WHERE session_id = 'sess-adopt-ghost'`);
       expect((ghosts.rows[0] as unknown as { count: number }).count).toBe(0);
+      // The record that could not even be claimed is neither cleaned up nor allowed to stop the
+      // batch: its marker survives for the next sweep.
+      const survivors = await db.execute(sql`SELECT count(*)::int AS count
+        FROM control.session_turn_adoptions WHERE session_id = ${corrupt.sessionId}`);
+      expect((survivors.rows[0] as unknown as { count: number }).count).toBe(1);
     } finally {
       await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
       await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE session_id LIKE 'sess-adopt-%'`);
