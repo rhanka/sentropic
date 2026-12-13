@@ -1,7 +1,7 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { remoteMounts } from '../ports/remote.ts';
-import { assertUnambiguousClaims, createRemoteMeshRouterFromHandler, type RemoteRequestHandler, type RemoteSharedAuthority } from './mesh.ts';
-import type { RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
+import { admitInvocation, assertUnambiguousClaims, AuthorityRefusalError, createRemoteMeshRouterFromHandler, invocationFrom, type RemoteRequestHandler, type RemoteSharedAuthority } from './mesh.ts';
+import type { RemoteMeshUpgradeRequest, RemoteMeshUpgradeSocket, RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
 
 /**
  * The remote feature's namespace module: the single `/apps` namespace the
@@ -34,6 +34,42 @@ export interface RemoteFeatureOptions {
 // mount map the rest of the composition uses.
 const rootClaims = [remoteMounts.siteLogin.path, '/ws/v1', remoteMounts.trunk] as const;
 
+function refuseUpgrade(socket: RemoteMeshUpgradeSocket, status: 403 | 503): void {
+  const raw = socket.socket;
+  if (raw.destroyed) return;
+  const line = status === 503 ? '503 Service Unavailable' : '403 Forbidden';
+  raw.end(`HTTP/1.1 ${line}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+
+// Upgrade admission is the same shared-authority gate as HTTP (B5, round 2):
+// the invocation is verified and receipted against the verified context
+// BEFORE the namespace surface sees the socket, and a refusal answers the
+// handshake instead of upgrading it.
+function withAuthorityAdmission(
+  surface: RemoteMeshUpgradeSurface,
+  authority: RemoteSharedAuthority,
+): RemoteMeshUpgradeSurface {
+  return {
+    paths: surface.paths,
+    async handle(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket) {
+      const invocation = invocationFrom(request.method, request.route, (name) => {
+        const value = request.headers[name] ?? request.headers[name.toLowerCase()];
+        return Array.isArray(value) ? value[0] : value;
+      });
+      try {
+        await admitInvocation(authority, invocation);
+      } catch (error) {
+        if (error instanceof AuthorityRefusalError) {
+          refuseUpgrade(socket, error.status);
+          return;
+        }
+        throw error;
+      }
+      return surface.handle(request, socket);
+    },
+  };
+}
+
 export function createRemoteFeatureModule(options: RemoteFeatureOptions): RemoteFeatureModule {
   const namespace = Object.keys(remoteMounts.clusterMesh.mounts)[0] as '/apps';
   if (!options.enabled) {
@@ -63,7 +99,11 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
     },
     createUpgrade: options.createUpgrade
       ? (input) => {
-        upgrade ??= options.createUpgrade?.(input);
+        if (!upgrade) {
+          const surface = options.createUpgrade?.(input);
+          const authority: RemoteSharedAuthority = input;
+          upgrade = surface ? withAuthorityAdmission(surface, authority) : undefined;
+        }
         return upgrade;
       }
       : undefined,
