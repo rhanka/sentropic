@@ -194,9 +194,18 @@ describe.skipIf(!enabled)('packed declarations and bundlers', () => {
       "    authority: async () => undefined,",
       "  };",
       "  const sealed = new Map();",
+      // B4/A3: recovery proves the drain lease by re-reading it, so the store
+      // keeps the aggregate rows it commits — a store that forgets every update
+      // can never leave degraded mode.
+      "  const aggregates = new Map();",
       "  const store = {",
-      "    commitAtomic: async (input) => ({ commitId: `c-${input.idempotencyKey}`, journalCursor: 'cursor', units: [] }),",
-      "    readRecord: async () => null, readAggregate: async () => null, readOutboxUnits: async () => [],",
+      "    commitAtomic: async (input) => {",
+      "      for (const update of input.updates ?? []) aggregates.set(update.key, { version: update.version, value: update.value });",
+      "      return { commitId: `c-${input.idempotencyKey}`, journalCursor: 'cursor', units: [] };",
+      "    },",
+      "    readRecord: async () => null,",
+      "    readAggregate: async (key) => aggregates.get(key) ?? null,",
+      "    readOutboxUnits: async () => [],",
       "  };",
       "  const port = createMemoryAccessPort({",
       "    mode: 'embedded-local', outbox, store,",
