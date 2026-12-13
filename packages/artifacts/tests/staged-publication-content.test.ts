@@ -25,7 +25,36 @@ type World = ReturnType<typeof createTransportWorld>;
 function profile(): ArtifactProviderProfile {
   return { ...RADAR_ARTIFACTS_PROFILE,
     rules: { ...RADAR_ARTIFACTS_PROFILE.rules,
-      mimeTypes: [...RADAR_ARTIFACTS_PROFILE.rules.mimeTypes, 'image/png'] } };
+      mimeTypes: [...RADAR_ARTIFACTS_PROFILE.rules.mimeTypes, 'image/png'] },
+    // The Pages release budget (120 files, 4 MiB per file, 16 MiB aggregate).
+    operations: RADAR_ARTIFACTS_PROFILE.operations.map((entry) => entry.operation === 'publish' ? {
+      ...entry, limits: { ...entry.limits, publishFilesMax: 120,
+        maxDecodedFileBytes: 4 * 1024 * 1024, maxDecodedTotalBytes: 16 * 1024 * 1024,
+        releaseFilesMax: 120, releaseFileBytesMax: 4 * 1024 * 1024,
+        releaseTotalBytesMax: 16 * 1024 * 1024 },
+    } : entry) };
+}
+
+const MiB = 1024 * 1024;
+
+/** Instruments blob reads and writes so a test can prove what resolution touched. */
+function instrument(world: World) {
+  const reads: string[] = [];
+  const writes: { key: string; size: number }[] = [];
+  const getBlob = world.blobs.getBlob.bind(world.blobs);
+  const putBlob = world.blobs.putBlob.bind(world.blobs);
+  world.blobs.getBlob = async (key: string) => { reads.push(key); return getBlob(key); };
+  world.blobs.putBlob = async (key: string, bytes: Uint8Array) => {
+    writes.push({ key, size: bytes.byteLength }); return putBlob(key, bytes);
+  };
+  return { reads, writes };
+}
+
+async function expectBudgetRefusal(promise: Promise<unknown>): Promise<void> {
+  const failure = await promise.then(() => undefined, (error: unknown) => error);
+  expect(failure).toBeInstanceOf(ArtifactOperationError);
+  expect((failure as ArtifactOperationError).kind).toBe('verification_failed');
+  expect(JSON.stringify((failure as ArtifactOperationError).details)).toContain('budget');
 }
 
 const artifactId = '11111111-1111-4111-8111-111111111111';
@@ -74,6 +103,7 @@ describe('staged publication content', () => {
       { path: 'style.css', mimeType: 'text/css', text: 'body{}' }]);
     const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
     await world.blobs.putBlob(blobKey(sha(png)), png);
+    const seen = instrument(world);
     const resolved = await world.app.preparePublicationContent(content(artifactId, {
       operation: 'publish_bundle_v2', keepUnmodifiedPaths: true, expectedCurrentReleaseId: releaseId,
       assets: [{ path: 'pixel.png', digest: sha(png), size: png.byteLength, mimeType: 'image/png' }] }),
@@ -82,20 +112,110 @@ describe('staged publication content', () => {
       .toEqual(['index.html', 'pixel.png', 'style.css']);
     expect(resolved.origins).toEqual({ 'pixel.png': 'cas', 'index.html': `carry:${releaseId}`,
       'style.css': `carry:${releaseId}` });
-    expect(resolved.files[0]!.bytes).toEqual(png);
+    // R1: storage-derived content resolves to pinned references, never bytes,
+    // and resolution itself reads no blob at all.
+    for (const file of resolved.files) {
+      expect(file.bytes, `${file.path} must not carry bytes`).toBeUndefined();
+      expect(file.staged?.sha256).toBe(file.path === 'pixel.png' ? sha(png)
+        : sha(encoder.encode(file.path === 'index.html' ? '<p>a</p>' : 'body{}')));
+      expect(file.staged?.byteLength).toBeGreaterThan(0);
+      expect(file.staged?.key).toBe(blobKey(file.staged!.sha256));
+      expect(file.staged?.versionId).toBeTruthy();
+    }
+    expect(seen.reads).toEqual([], 'assets and retained paths must never be read');
+    expect(seen.writes).toEqual([]);
   });
 
   it('applies an edit set to the pinned release instead of refusing it', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
-    const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
-      text: '<html><body><p>a</p></body></html>' }]);
+    const releaseId = await seed(world, 'release-1', [
+      { path: 'index.html', mimeType: 'text/html', text: '<html><body><p>a</p></body></html>' },
+      { path: 'style.css', mimeType: 'text/css', text: 'body{}' }]);
+    const seen = instrument(world);
     const resolved = await world.app.preparePublicationContent(content(artifactId, {
       expectedCurrentReleaseId: releaseId,
       edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] }), world.invocation());
-    expect(resolved.files.map((file) => file.path)).toEqual(['index.html']);
-    expect(new TextDecoder().decode(resolved.files[0]!.bytes))
+    expect(resolved.files.map((file) => file.path).sort()).toEqual(['index.html', 'style.css']);
+    expect(resolved.origins).toEqual({ 'index.html': `edit:${releaseId}`,
+      'style.css': `edit:${releaseId}` });
+    // R1: only the edited base file is read (one file at a time); the result
+    // is staged as a reference and the unedited retained file is never read.
+    const edited = resolved.files.find((file) => file.path === 'index.html')!;
+    expect(edited.bytes).toBeUndefined();
+    expect(edited.staged?.sha256)
+      .toBe(sha(encoder.encode('<html><body><p>b</p></body></html>')));
+    const retained = resolved.files.find((file) => file.path === 'style.css')!;
+    expect(retained.bytes).toBeUndefined();
+    expect(retained.staged?.sha256).toBe(sha(encoder.encode('body{}')));
+    expect(seen.reads).toEqual([blobKey(sha(encoder.encode('<html><body><p>a</p></body></html>')))],
+      'only the edited base file may be read');
+    expect(seen.writes).toEqual([{ key: edited.staged!.key,
+      size: encoder.encode('<html><body><p>b</p></body></html>').byteLength }],
+    'the edited result is staged exactly once, on its own');
+    expect(new TextDecoder().decode((await world.blobs.getBlob(edited.staged!.key))!))
       .toBe('<html><body><p>b</p></body></html>');
-    expect(resolved.origins).toEqual({ 'index.html': `edit:${releaseId}` });
+  });
+
+  it('refuses an edited file whose stored size already breaks the per-file budget, before reading it', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = 'release-oversize';
+    const small = encoder.encode('<p>a</p>');
+    await world.blobs.putBlob(blobKey(sha(small)), small);
+    const manifest = canonicalManifest({ schemaVersion: 'artifacts/v1', artifactId,
+      ownerId: 'owner-1', files: [{ path: 'index.html', mimeType: 'text/html',
+        size: 4 * MiB + 1, digest: sha(small) }] });
+    await world.state.putRelease({ releaseId, artifactId, manifest,
+      manifestDigest: createHash('sha256').update(manifest).digest('hex'), state: 'ready',
+      createdAt: '2026-12-01T00:00:00Z' });
+    await world.state.compareAndSwapCurrent(artifactId, null, releaseId);
+    const seen = instrument(world);
+    await expectBudgetRefusal(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] }), world.invocation()));
+    expect(seen.reads).toEqual([], 'the oversize base file must be refused from metadata, unread');
+    expect(seen.writes).toEqual([]);
+  });
+
+  it('refuses an edit whose result breaks the per-file budget, before staging it', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
+      text: '<p>a</p>' }]);
+    const seen = instrument(world);
+    await expectBudgetRefusal(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: 'x'.repeat(4 * MiB + 1) }] }),
+      world.invocation()));
+    expect(seen.writes).toEqual([], 'an over-budget edit result must never be staged');
+  });
+
+  it('enforces one cumulative budget across staged, asset and retained forms, from metadata', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [
+      { path: 'kept.css', mimeType: 'text/css', text: 'body{}' }]);
+    const seen = instrument(world);
+    const stagedRef = (name: string, byteLength: number) => ({ path: name, mimeType: 'text/html',
+      staged: { key: `staging/${name}`, versionId: 'v-1',
+        sha256: sha(encoder.encode(name)), byteLength } });
+    // Per-file: a declared CAS size over 4 MiB is refused before any read,
+    // even though the blob does not exist (metadata decides first).
+    await expectBudgetRefusal(world.app.preparePublicationContent(content(artifactId, {
+      operation: 'publish_bundle_v2',
+      assets: [{ path: 'big.png', digest: sha(encoder.encode('big')), size: 4 * MiB + 1,
+        mimeType: 'image/png' }] }), world.invocation()));
+    // Aggregate: four staged 4 MiB files exactly fill 16 MiB; the retained
+    // file is the entry that would exceed it.
+    await expectBudgetRefusal(world.app.preparePublicationContent(content(artifactId, {
+      operation: 'publish_bundle_v2', keepUnmodifiedPaths: true, expectedCurrentReleaseId: releaseId,
+      staged: [1, 2, 3, 4].map((n) => stagedRef(`f${n}.html`, 4 * MiB)) }), world.invocation()));
+    // Count: 120 files pass, the 121st refuses — across mixed forms.
+    const many = Array.from({ length: 120 }, (_, n) => stagedRef(`m${n}.html`, 1));
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      staged: many }), world.invocation());
+    expect(resolved.files).toHaveLength(120);
+    await expectBudgetRefusal(world.app.preparePublicationContent(content(artifactId, {
+      staged: [...many, stagedRef('overflow.html', 1)] }), world.invocation()));
+    expect(seen.reads).toEqual([], 'budget checks run on metadata before any read');
+    expect(seen.writes).toEqual([]);
   });
 
   it('refuses a publication whose content cannot be resolved', async () => {
