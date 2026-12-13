@@ -12,6 +12,7 @@ import { combineSharingPolicy, maskEmailHint, resolveSharingPolicy, UNKNOWN_USER
 import { blobDigestOfKey, createGuardedPublicationService,
   type GuardedPublicationDeps, type PublicationFileInput, type PublicationService,
   type StagedPublicationRef } from './server/publication.js';
+import type { DeletionClaimStore } from './server/gc.js';
 import { isImmutableVersionId } from './content/versioned-ref.js';
 import { SERVER_MAX_FILE_BYTES, SERVER_MAX_SOURCE_FILES, SERVER_MAX_SOURCE_INLINE_BYTES,
   SERVER_MAX_SOURCE_TOTAL_BYTES, SERVER_MAX_UPLOAD_SESSIONS_PER_PRINCIPAL } from './server/publication-limits.js';
@@ -84,6 +85,7 @@ export interface HttpAppDeps {
     getCurrent: PublicationService['getCurrent'];
     getRelease: PublicationService['getRelease'];
     listReleases: PublicationService['listReleases'];
+    claims?: DeletionClaimStore;
   };
   sources?: Pick<SourceStore, 'getSource'>;
   management?: { createUnit?: (client: FinalizeTxClient) => ManagementUnit; confirmation?: ArtifactConfirmationPort };
@@ -683,28 +685,33 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const origins: Record<string, string> = {};
     const origin = `edit:${expected ?? 'current'}`;
     const digestOf = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-    // N6 — managed staging: every edited result is registered under an intent
-    // naming its artifact, scope and key BEFORE the write, and stays pending
-    // until the whole resolution succeeds. Any later failure withdraws every
-    // reference this resolution created (only keys it created: a
-    // content-addressed key that already existed is not this resolution's to
-    // delete) and fails its intent.
-    const stagedEdits: { intentId: string; key: string; created: boolean }[] = [];
-    const stageManagedEdit = async (path: string, key: string,
+    // N6 + D1 — managed staging: every edited result is pinned under its
+    // digest and registered under a `stage-blob` intent BEFORE staging, and
+    // stays pending until resolution completes. Withdrawal applies the GC
+    // discipline under the digest lock (unpin, re-check refcount and pins,
+    // claim, delete only if unreferenced and unpinned, release claim).
+    const claims = deps.publication.claims;
+    if (claims === undefined) {
+      throw new Error('edit staging requires a deletion claim store');
+    }
+    const cleanupWindowMs = deps.publication.cleanupWindowMs ?? 15 * 60 * 1000;
+    const stagedEdits: { intentId: string; key: string; digest: string; pinReason: string; putStarted: boolean }[] = [];
+    const stageManagedEdit = async (path: string, key: string, digest: string,
       bytes: Uint8Array): Promise<StagedPublicationRef> => {
+      const stageId = crypto.randomUUID();
+      const pinReason = `preparation:${stageId}`;
+      const nowMs = Date.now();
       const intent = await deps.publication.intents.record('stage-blob', {
-        artifactId: input.artifactId, storageScopeId: invocation.storageScopeId, path, blobKey: key });
-      const preexisting = (await deps.publication.blobs.statBlob?.(key)) !== undefined;
-      try {
-        const ref = await stageEditedBytes(key, bytes);
-        stagedEdits.push({ intentId: intent.intentId, key, created: !preexisting });
-        return ref;
-      } catch (error) {
-        await deps.publication.intents.markFailed(intent.intentId,
-          'edit staging failed; result withdrawn').catch(() => undefined);
-        if (!preexisting) await deps.publication.blobs.deleteBlob(key).catch(() => undefined);
-        throw error;
-      }
+        artifactId: input.artifactId, storageScopeId: invocation.storageScopeId, path,
+        blobKey: key, blobKeys: [key], attemptId: stageId, releaseId: stageId,
+        invocationId: invocation.invocationId, preparedAtMs: nowMs,
+        cleanupDeadlineMs: nowMs + cleanupWindowMs,
+      });
+      const staged = { intentId: intent.intentId, key, digest, pinReason, putStarted: false };
+      stagedEdits.push(staged);
+      await deps.publication.refs.pin(digest, pinReason);
+      staged.putStarted = true;
+      return stageEditedBytes(key, bytes);
     };
     try {
     for (const entry of entries) {
@@ -764,21 +771,39 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       spend(entry.path, result.byteLength);
       const digest = digestOf(result);
       const ref = await stageManagedEdit(entry.path,
-        blobKey(invocation.storageScopeId, digest), result);
+        blobKey(invocation.storageScopeId, digest), digest, result);
       files.push({ path: entry.path, mimeType: entry.mimeType, staged: ref });
       origins[entry.path] = origin;
     }
     } catch (error) {
       for (const staged of [...stagedEdits].reverse()) {
-        if (staged.created) {
-          await deps.publication.blobs.deleteBlob(staged.key).catch(() => undefined);
-        }
+        await claims.withDigestLock(staged.digest, async (locked) => {
+          try { await deps.publication.refs.unpin(staged.digest, staged.pinReason); }
+          catch (unpinError) { if (!(unpinError instanceof Error) || !/not pinned/.test(unpinError.message)) throw unpinError; }
+          if (!staged.putStarted) return;
+          if ((await deps.publication.refs.count(staged.digest)) > 0 ||
+            (await deps.publication.refs.isPinned(staged.digest))) return;
+          if (await locked.isClaimed(staged.digest)) {
+            throw new Error(`edit withdrawal blocked by deletion claim: ${staged.digest}`);
+          }
+          await locked.claim(staged.digest, `withdraw:${staged.intentId}`, staged.key);
+          try {
+            if ((await deps.publication.blobs.listKeys(staged.key)).includes(staged.key)) {
+              await deps.publication.blobs.deleteBlob(staged.key);
+            }
+          } finally {
+            await locked.releaseClaim(staged.digest);
+          }
+        }).catch(() => undefined);
         await deps.publication.intents.markFailed(staged.intentId,
           'edit staging withdrawn: a later edit failed').catch(() => undefined);
       }
       throw error;
     }
-    for (const staged of stagedEdits) await deps.publication.intents.complete(staged.intentId);
+    for (const staged of stagedEdits) {
+      await deps.publication.intents.complete(staged.intentId);
+      await deps.publication.refs.unpin(staged.digest, staged.pinReason);
+    }
     return { files, origins, uploadPins: [] };
   }
 

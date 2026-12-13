@@ -142,6 +142,29 @@ export function createPostgresGcService(
 }
 
 /** Short preparation transactions; no leased connection spans blob I/O. */
+export function createPostgresExecutorDeletionClaimStore(executor: CommitExecutor): DeletionClaimStore {
+  const run = async <T>(action: (claims: DeletionClaimStore) => Promise<T>): Promise<T> => {
+    const client = await executor.beginFinalization();
+    try {
+      const result = await action(createPostgresDeletionClaimStore(client));
+      await client.commit();
+      return result;
+    } catch (error) {
+      await client.rollback();
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+  return {
+    withDigestLock: (digest, action) => run((claims) => claims.withDigestLock(digest, action)),
+    claim: (digest, holder, blobKey) => run((claims) => claims.claim(digest, holder, blobKey)),
+    releaseClaim: (digest) => run((claims) => claims.releaseClaim(digest)),
+    isClaimed: (digest) => run((claims) => claims.isClaimed(digest)),
+  };
+}
+
+/** Short preparation transactions; no leased connection spans blob I/O. */
 export function createPostgresClaimGuardedRefs(refs: RefcountStore, executor: CommitExecutor): RefcountStore {
   const insert = async (digest: string, holder: string, sql: string) => {
     const client = await executor.beginFinalization();
