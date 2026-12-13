@@ -44,6 +44,17 @@ export interface SessionTurnSettleInput {
   readonly fence: () => boolean;
 }
 
+/**
+ * A settlement refusal raised INSIDE the transaction: returning the outcome would commit the marker
+ * deletion the fence refused, so every refusal leaves through an error and rolls the write back.
+ */
+class SettlementRefusal extends Error {
+  constructor(readonly outcome: Extract<SessionTurnSettleOutcome, 'stale_generation' | 'superseded'>) {
+    super(outcome);
+    this.name = 'SettlementRefusal';
+  }
+}
+
 type SqlClient = Pick<typeof db, 'execute'>;
 type RowBinding = Parameters<typeof toBinding>[0];
 
@@ -148,32 +159,45 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
   /**
    * Settle the adoption: idempotent, and recoverable on every refusal.
    *
-   * The generation fence is evaluated after the marker lock and before the write it protects, so a
-   * cutover that lands during settlement refuses the lease while the marker stays and the sweep can
-   * still undo the attachment. A completed settlement leaves the exact attached binding behind: a
-   * second call resolves to the same answer instead of inferring success from an absent marker.
+   * The generation fence is sampled after the marker lock, again after the state read and again
+   * after the marker delete, and every refusal is raised as an error so the transaction rolls back:
+   * returning it would COMMIT the marker deletion, and a cutover that lands inside either await
+   * would then destroy the recovery state of an attachment it refused. A settled adoption leaves
+   * the exact attached binding behind, so a second call resolves to the same answer instead of
+   * inferring success from an absent marker.
    */
   const settle = async (input: SessionTurnSettleInput): Promise<SessionTurnSettleOutcome> => {
     if (!input.fence()) return 'stale_generation';
     if (!input.transitioned) {
       return (await stateWith(database, input.binding)) === 'settled' ? 'settled' : 'superseded';
     }
-    return database.transaction(async tx => {
-      // Marker first, then binding: settlement, retry and compensation all take these two locks
-      // in this order, so no interleaving of them can deadlock.
-      const { rows } = await tx.execute(sql`SELECT marker_id FROM control.session_turn_adoptions
-        WHERE marker_id = ${markerId(input.binding)} FOR UPDATE`);
-      // The fence is read again after the lock and before any write: a cutover that lands here
-      // refuses the lease and keeps the marker, so the adoption stays recoverable.
-      if (!input.fence()) return 'stale_generation';
-      const state = await stateWith(tx, input.binding);
-      // An absent marker proves nothing on its own: only the exact attached binding does.
-      if (state === 'superseded') return 'superseded';
-      if (rows.length === 0) return state === 'settled' ? 'settled' : 'superseded';
-      await tx.execute(sql`DELETE FROM control.session_turn_adoptions
-        WHERE marker_id = ${markerId(input.binding)}`);
-      return 'settled';
-    });
+    try {
+      return await database.transaction(async tx => {
+        // Marker first, then binding: settlement, retry and compensation all take these two locks
+        // in this order, so no interleaving of them can deadlock.
+        const { rows } = await tx.execute(sql`SELECT marker_id FROM control.session_turn_adoptions
+          WHERE marker_id = ${markerId(input.binding)} FOR UPDATE`);
+        // The fence is read again after the lock and before any write: a cutover that lands here
+        // refuses the lease and keeps the marker, so the adoption stays recoverable.
+        if (!input.fence()) throw new SettlementRefusal('stale_generation');
+        const state = await stateWith(tx, input.binding);
+        // An absent marker proves nothing on its own: only the exact attached binding does.
+        if (state === 'superseded') throw new SettlementRefusal('superseded');
+        if (rows.length === 0) return state === 'settled' ? 'settled' : 'superseded';
+        // The read is asynchronous too: a cutover that lands inside it must not be followed by the
+        // delete this transaction is about to write.
+        if (!input.fence()) throw new SettlementRefusal('stale_generation');
+        await tx.execute(sql`DELETE FROM control.session_turn_adoptions
+          WHERE marker_id = ${markerId(input.binding)}`);
+        // Sampled once more AFTER the delete: only a rollback can undo it now, and a refusal must
+        // roll it back rather than leave an attached binding with no recovery record.
+        if (!input.fence()) throw new SettlementRefusal('stale_generation');
+        return 'settled';
+      });
+    } catch (error) {
+      if (error instanceof SettlementRefusal) return error.outcome;
+      throw error;
+    }
   };
 
   const release = (binding: SessionWorkspaceBinding, detached: SessionWorkspaceBinding): Promise<boolean> =>
