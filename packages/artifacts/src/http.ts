@@ -25,7 +25,8 @@ import { accessModeOf, evaluateGrant, type ArtifactAcl, type ArtifactMetadata, t
 import { assertConsentScopeId } from './server/consent.js';
 import type { ArtifactReaderStore } from './server/reader-store.js';
 import type { LifecycleService } from './server/lifecycle.js';
-import { applyEdits, type EditableFile, type EditOperation } from './server/edits.js';
+import { applyEdits, applyEditsToFile, type EditableFile, type EditOperation,
+  type IndexedEditOperation } from './server/edits.js';
 import { CommitQuarantineError, type ArtifactInvocationContext,
   type ArtifactCommitCoordinator, type FinalizeResult } from './server/commit/types.js';
 import { ArtifactOperationError, classifyArtifactFailure, type ArtifactOutcome, type ArtifactHostFailureMapper } from './server/failures.js';
@@ -126,13 +127,13 @@ export interface ArtifactApp {
   execute(request: HttpRequest, invocation: ArtifactInvocationContext): Promise<ArtifactOutcome<HttpResponse>>;
   handle(request: HttpRequest, invocation: ArtifactInvocationContext): Promise<HttpResponse>;
   /**
-   * M4 wiring — resolve one publication's content, staged references included,
-   * without committing anything. A host whose transport streamed the inline
-   * content into its own staging store hands the verified references here and
-   * receives the complete file set (the carried, copied, uploaded and edited
-   * content is materialised from storage within the release budget) ready for
-   * the guarded publication service. This is the same resolution the parsed
-   * publish paths run; exposing it keeps one implementation of it.
+   * M4 wiring (r4 R1/R2) — resolve one publication's content as references
+   * only, without committing anything. Staged entries stay references;
+   * assets and retained paths resolve to pinned references of the immutable
+   * stored versions (never read); an edit set reads each edited base file
+   * once (stored size checked first), stages the result and keeps only its
+   * reference. One cumulative budget is checked from metadata before any
+   * read or copy. The parsed publish paths keep resolving to bytes.
    */
   preparePublicationContent(input: PublicationContentRequest,
     invocation: ArtifactInvocationContext): Promise<PublicationContent>;
@@ -584,20 +585,105 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     return { files, origins, uploadPins };
   }
 
+  /** Stages one edited result and answers its verified staged reference. */
+  async function stageEditedBytes(key: string, bytes: Uint8Array, digest: string): Promise<StagedPublicationRef> {
+    const versions = deps.publication.versions;
+    if (versions?.putVerifiedBlob !== undefined) {
+      const ref = await versions.putVerifiedBlob(key, bytes);
+      return { key: ref.key, versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength };
+    }
+    await deps.publication.blobs.putBlob(key, bytes);
+    const stat = await deps.publication.blobs.statBlob?.(key);
+    if (stat?.versionId === undefined) throw new Error('publication blob store cannot pin the staged edit');
+    return { key, versionId: stat.versionId, sha256: digest, byteLength: bytes.byteLength };
+  }
+
+  /**
+   * Edit form (R1): the only form allowed to read a base file. Its stored
+   * size is checked against the per-file budget BEFORE reading; the result
+   * is spent against the cumulative budget before it is staged; the bytes
+   * are dropped before the next file. Unedited base files stay pinned
+   * references and are never read.
+   */
+  async function resolveEditedReferences(input: PublicationContentRequest,
+    invocation: ArtifactInvocationContext, edits: readonly EditOperation[]): Promise<PublicationContent> {
+    if (input.staged.length > 0 || input.assets.length > 0) {
+      // Edits apply to the pinned release: a request that also staged files
+      // would have to be resolved against two sources, which the profile
+      // already refuses on the parsed paths.
+      throw new ArtifactProfileInputError();
+    }
+    const { fail, check, spend } = referenceBudget();
+    const expected = input.expectedCurrentReleaseId;
+    const current = expected === undefined ? await deps.publication.getCurrent(input.artifactId)
+      : expected === null ? undefined : await deps.publication.getRelease(expected);
+    if (current === undefined) {
+      if (expected === null || expected === undefined) {
+        throw new ArtifactOperationError('release_unavailable', { release: { reason: 'unpublished' } });
+      }
+      throw new ArtifactOperationError('not_found');
+    }
+    if (parseManifest(current.manifest).artifactId !== input.artifactId) {
+      throw new ArtifactOperationError('not_found');
+    }
+    if (await deps.lifecycle.getReleaseState(current.releaseId) === 'purged') {
+      throw new ArtifactOperationError('release_unavailable', { release: { reason: 'purged' } });
+    }
+    const entries = (parseManifest(current.manifest).files as ManifestFileEntry[] | undefined) ?? [];
+    const byPath = new Map<string, IndexedEditOperation[]>();
+    edits.forEach((edit, editIndex) => {
+      const list = byPath.get(edit.path) ?? [];
+      list.push({ ...edit, editIndex });
+      byPath.set(edit.path, list);
+    });
+    for (const [path, list] of byPath) {
+      if (!entries.some((entry) => entry.path === path)) {
+        throw new ArtifactOperationError('edit_mismatch', { edit: { path, occurrences: -1,
+          editIndex: list[0]!.editIndex, reason: 'file_missing' } });
+      }
+    }
+    const files: PublicationFileInput[] = [];
+    const origins: Record<string, string> = {};
+    const origin = `edit:${expected ?? 'current'}`;
+    const digestOf = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    for (const entry of entries) {
+      const fileEdits = byPath.get(entry.path);
+      if (fileEdits === undefined) {
+        spend(entry.path, entry.size as number);
+        const ref = await pinnedCasRef(invocation, entry.path, entry.digest, entry.size as number, fail);
+        files.push({ path: entry.path, mimeType: entry.mimeType, staged: ref });
+        origins[entry.path] = origin;
+        continue;
+      }
+      check(entry.path, entry.size as number);
+      const bytes = await deps.publication.blobs.getBlob(blobKey(invocation.storageScopeId, entry.digest));
+      if (bytes === undefined) {
+        throw new ArtifactOperationError('release_unavailable', { release: { reason: 'not_retained' } });
+      }
+      if (bytes.byteLength !== entry.size || digestOf(bytes) !== entry.digest) {
+        throw new ArtifactOperationError('verification_failed');
+      }
+      let text: string | undefined;
+      if (TEXT_MIME_RE.test(entry.mimeType)) {
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* not editable */ }
+      }
+      const edited = applyEditsToFile({ path: entry.path, mimeType: entry.mimeType,
+        bytes: new Uint8Array(bytes), ...(text === undefined ? {} : { text }) }, fileEdits);
+      const result = edited.text === undefined ? edited.bytes
+        : new Uint8Array(Buffer.from(edited.text, 'utf8'));
+      spend(entry.path, result.byteLength);
+      const digest = digestOf(result);
+      const ref = await stageEditedBytes(blobKey(invocation.storageScopeId, digest), result, digest);
+      files.push({ path: entry.path, mimeType: entry.mimeType, staged: ref });
+      origins[entry.path] = origin;
+    }
+    return { files, origins, uploadPins: [] };
+  }
+
   async function preparePublicationContent(input: PublicationContentRequest,
     invocation: ArtifactInvocationContext): Promise<PublicationContent> {
     if (input.edits === undefined) return resolvePublicationReferences(input, invocation);
-    if (input.staged.length > 0 || input.assets.length > 0) {
-      // Edits carry their own content and apply to the pinned release: a
-      // request that also staged files would have to be resolved against two
-      // sources, which the profile already refuses on the parsed paths.
-      throw new ArtifactProfileInputError();
-    }
-    const files = await editedFiles(input.artifactId, invocation, input.edits,
-      input.expectedCurrentReleaseId);
-    return { files: files.map(({ path, mimeType, bytes }) => ({ path, mimeType, bytes })),
-      origins: Object.fromEntries(files.map(({ path }) => [path, `edit:${input.expectedCurrentReleaseId ?? 'current'}`])),
-      uploadPins: [] };
+    return resolveEditedReferences(input, invocation, input.edits);
   }
 
   /**
