@@ -4,8 +4,7 @@ import { createHttpArtifactApp } from '@sentropic/artifacts/http';
 import { compileArtifactsProfile, createRadarKeyDerivation, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { createMemoryAclStore } from '@sentropic/artifacts/server/access';
 import { createArtifactCommitCoordinator } from '@sentropic/artifacts/server/commit-contract';
-import type { CommitExecutor, FinalizeConnection, FinalizeTxClient,
-  StoredCommitReceipt } from '@sentropic/artifacts/server/commit-contract';
+import type { CommitExecutor, FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import type { BlobVersionStore } from '@sentropic/artifacts/content/versioned-ref';
 import { createMemoryRefcountStore } from '@sentropic/artifacts/server/gc';
 import { createMemoryIntentStore } from '@sentropic/artifacts/server/object-intents';
@@ -13,6 +12,12 @@ import { createGuardedPublicationService, createMemoryBlobStore } from '@sentrop
 import type { ReleaseRecord } from '@sentropic/artifacts/server/publication';
 import { publishStagedPublication } from '../../server/v1/artifacts.ts';
 import type { StagedPublisherPorts, StagedPublishInput } from '../../server/v1/artifacts.ts';
+
+// The commit contract exposes the executor and the transaction client; the
+// connection and the stored receipt are derived from them so the fixture types
+// against the shipped contract without asking the package for a wider barrel.
+type FinalizeConnection = Awaited<ReturnType<CommitExecutor['beginFinalization']>>;
+type StoredCommitReceipt = NonNullable<Awaited<ReturnType<FinalizeConnection['readReceipt']>>>;
 
 // M7 (round-3 review) — the published composition used to be exercised only
 // against doubles of both the content resolver and the guarded commit service,

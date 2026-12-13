@@ -467,7 +467,7 @@ test('refuses staged content no file entry consumes, on both branches (R4)', asy
       profile: { text: 'stray content no file entry owns' } } } });
   const response = await withoutFiles.call('https://site.test/api/v1/mcp/apps/pages', body);
   assert.ok(response);
-  const payload = await response.json() as { result: { isError: boolean } };
+  const payload = await response.json() as { result: { isError: boolean; structuredContent?: unknown } };
   assert.equal(payload.result.isError, true, 'unmatched staged content must refuse, not publish around it');
   const code = (payload.result.structuredContent as { error?: { code?: string } }).error?.code;
   assert.notEqual(code, 'invalid_request',
