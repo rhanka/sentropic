@@ -306,10 +306,13 @@ function decodedSegmentsOf(path: string): string[] {
 // strips edge whitespace and resolves dot segments (R5-1, round 5). Whatever
 // character produced the drift, verify the re-parse names the same segments as
 // the path admitted and receipted and stays inside the claim, instead of
-// enumerating the characters the parser drops.
-function hasDotResolutionDrift(rewritten: string, admitted: string, claim: string): boolean {
+// enumerating the characters the parser drops. The encoded claim prefix is
+// computed once per claim by the caller, not once per admitted request, and
+// the guard is exported so the isolation suite can exercise it directly: the
+// dot, edge-space and control-character layers refuse every wire vector before
+// this one runs (R6-1, round 6).
+export function hasDotResolutionDrift(rewritten: string, admitted: string, claimPrefix: string): boolean {
   const pathname = new URL(rewritten, 'http://remote.invalid').pathname;
-  const claimPrefix = new URL(claim, 'http://remote.invalid').pathname;
   if (pathname !== claimPrefix && !pathname.startsWith(`${claimPrefix}/`)) return true;
   const admittedSegments = decodedSegmentsOf(admitted);
   const resolvedSegments = decodedSegmentsOf(pathname);
@@ -390,7 +393,7 @@ export function createRemoteMeshRouterFromHandler(
   // backslashes, dot segments and repeated slashes are refused closed, and
   // the rewritten target is verified at the claim segment boundary with no
   // `indexOf` fallback.
-  const dispatchFor = (claim: string): Handler<{ Bindings: HttpBindings }> => async (context) => {
+  const dispatchFor = (claim: string, claimPrefix: string): Handler<{ Bindings: HttpBindings }> => async (context) => {
     const incoming = context.env.incoming;
     const outgoing = context.env.outgoing;
     if (!incoming || !outgoing) {
@@ -423,7 +426,7 @@ export function createRemoteMeshRouterFromHandler(
     // The native handler re-parses this target before routing it: refuse any
     // target whose re-parse drifts from the path admitted and receipted here.
     const rewritten = relativePath + (queryAt >= 0 ? rawUrl.slice(queryAt) : '');
-    if (hasDotResolutionDrift(rewritten, relativePath, claim)) {
+    if (hasDotResolutionDrift(rewritten, relativePath, claimPrefix)) {
       return Response.json({ error: 'invalid_path' }, { status: 400 });
     }
     incoming.url = rewritten;
@@ -441,7 +444,8 @@ export function createRemoteMeshRouterFromHandler(
   // the neighbouring routes and make mutualized routing depend on registration
   // order (B4). Ambiguous ownership is refused before anything is registered.
   for (const prefix of assertUnambiguousClaims(claims)) {
-    const dispatch = dispatchFor(prefix);
+    // The claim is encoded once, when its routes are registered (R6-1).
+    const dispatch = dispatchFor(prefix, new URL(prefix, 'http://remote.invalid').pathname);
     app.all(prefix, dispatch);
     app.all(`${prefix}/*`, dispatch);
   }
