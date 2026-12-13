@@ -91,6 +91,11 @@ describe('OAuth well-known routes', () => {
         'immo:artifacts:write',
       ]),
     );
+    // 2-IdP: the Pages connector advertises the grantable Pages artifact scopes, like Immo.
+    // The `pages-mcp` client is the only one granted them.
+    expect(payload.scopes_supported).toEqual(
+      expect.arrayContaining(['pages:artifacts:read', 'pages:artifacts:write']),
+    );
   });
 
   it('advertises the token-exchange grant on both issuer metadata URLs', async () => {
