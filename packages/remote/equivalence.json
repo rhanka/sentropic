@@ -25,6 +25,7 @@
     "tests/mesh-close.test.ts",
     "tests/mesh-disconnect.test.ts",
     "tests/mesh-feature.test.ts",
+    "tests/mesh-loopback.test.ts",
     "tests/mesh-namespace-isolation.test.ts",
     "tests/mesh-protocol-terminal.test.ts",
     "tests/mesh-transport.test.ts",
