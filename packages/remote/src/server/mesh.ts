@@ -4,6 +4,8 @@ import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import type { Handler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
+import { idempotencyKey, type VerifiedInvocationContext, type VerifiedInvocationContextPort, type VerifiedInvocationContextRequest } from '@sentropic/contracts';
+import type { InvocationReceiptPort, VerifiedInvocationReceipt } from '@sentropic/events';
 import { linkRequestCancellation, nodeToWebStream, sendResponse } from './stream-bridge.ts';
 
 // Node/Fetch bridge for the remote namespace behind the mesh plugin (ported
@@ -65,33 +67,18 @@ export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
   headers: { 'x-hono-already-sent': 'true' },
 });
 
-// The mesh ports this namespace binds to. Declared structurally because the
-// remote package mirrors the mesh contract types locally: its own dependency
-// pin is the published build, which predates the namespace upgrade seam
-// (BR2-EX1 deviation).
-export interface RemoteInvocationRequest {
-  readonly invocationId: string;
-  readonly correlationId: string;
-  readonly generationId: string;
-  readonly method: string;
-  readonly path: string;
-}
+// The mesh ports this namespace binds to, under the actual typed authority
+// contract (B5, round 2): the same `VerifiedInvocationContextPort` the mesh
+// hands every namespace and the same `InvocationReceiptPort` its runtime
+// receipts with. No structural mirror and no cast at the boundary — the
+// compiler checks this package against the pinned published contracts.
+export type RemoteInvocationRequest = VerifiedInvocationContextRequest;
 
-export interface RemoteInvocationReceipt {
-  readonly receiptId: string;
-  readonly invocationId: string;
-  readonly correlationId: string;
-  readonly generationId: string;
-  readonly idempotencyKey: string;
-  readonly occurredAt: string;
-  readonly stage: 'verified';
-  readonly decision: 'accepted' | 'refused';
-  readonly reason?: string;
-}
+export type RemoteInvocationReceipt = VerifiedInvocationReceipt;
 
 export interface RemoteSharedAuthority {
-  readonly context: { verify(input: RemoteInvocationRequest): Promise<unknown> };
-  readonly receipts: { append(receipt: RemoteInvocationReceipt): Promise<void> };
+  readonly context: VerifiedInvocationContextPort;
+  readonly receipts: InvocationReceiptPort;
 }
 
 function headerValue(incoming: IncomingMessage, name: string): string | undefined {
@@ -99,28 +86,39 @@ function headerValue(incoming: IncomingMessage, name: string): string | undefine
   return Array.isArray(value) ? value[0] : value;
 }
 
-function invocationOf(incoming: IncomingMessage): RemoteInvocationRequest {
-  const invocationId = headerValue(incoming, 'x-invocation-id') ?? randomUUID();
+// One invocation identity derivation for HTTP requests and upgrade requests
+// alike: caller-supplied ids when present, generated otherwise. The values
+// are claims until the authority verifies them (B5, round 2).
+export function invocationFrom(
+  method: string,
+  path: string,
+  header: (name: string) => string | undefined,
+): RemoteInvocationRequest {
+  const invocationId = header('x-invocation-id') ?? randomUUID();
   return {
     invocationId,
-    correlationId: headerValue(incoming, 'x-correlation-id') ?? invocationId,
-    generationId: headerValue(incoming, 'x-generation-id') ?? 'remote-mesh',
-    method: incoming.method ?? 'GET',
-    path: (incoming.url ?? '/').split('?', 1)[0],
+    correlationId: header('x-correlation-id') ?? invocationId,
+    generationId: header('x-generation-id') ?? 'remote-mesh',
+    method,
+    path,
   };
 }
 
+function invocationOf(incoming: IncomingMessage): RemoteInvocationRequest {
+  return invocationFrom(incoming.method ?? 'GET', (incoming.url ?? '/').split('?', 1)[0], (name) => headerValue(incoming, name));
+}
+
 function receiptOf(
-  invocation: RemoteInvocationRequest,
+  identity: { readonly invocationId: string; readonly correlationId: string; readonly generationId: string },
   decision: 'accepted' | 'refused',
   reason?: string,
 ): RemoteInvocationReceipt {
   return {
-    receiptId: `${invocation.invocationId}:verified`,
-    invocationId: invocation.invocationId,
-    correlationId: invocation.correlationId,
-    generationId: invocation.generationId,
-    idempotencyKey: `${invocation.invocationId}:verified`,
+    receiptId: `${identity.invocationId}:verified`,
+    invocationId: identity.invocationId,
+    correlationId: identity.correlationId,
+    generationId: identity.generationId,
+    idempotencyKey: idempotencyKey(`${identity.invocationId}:verified`),
     occurredAt: new Date().toISOString(),
     stage: 'verified',
     decision,
