@@ -18,6 +18,13 @@ export const SESSION_TURN_ADOPTION_GRACE_MS = 60_000;
 export const SESSION_TURN_ADOPTION_MAX_BACKOFF_MS = 15 * 60_000;
 /** Per-attempt backoff base: attempt `n` waits `base * 2 ** n`, capped by the ceiling above. */
 export const SESSION_TURN_ADOPTION_RETRY_BASE_MS = 30_000;
+/**
+ * Cap of the backoff exponent and of the stored attempt counter. The ceiling above already binds
+ * from the fifth attempt, so bounding the exponent changes no schedule: it only keeps `power(2, …)`
+ * and `attempts + 1` inside what a row can hold, so a claim is computable for EVERY record however
+ * often it has failed. Without it such a record throws on every sweep and stays due at the head.
+ */
+export const SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT = 20;
 /** Records one sweep may attempt: the batch is a fairness window, never the whole backlog. */
 export const SESSION_TURN_ADOPTION_BATCH = 32;
 
@@ -229,14 +236,18 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
   /**
    * Claim one due record: the attempt is counted and its next attempt is scheduled before the work
    * starts, so a record that fails — or that faults the process — never holds the head of the
-   * queue. The claim commits on its own, outside the compensation transaction.
+   * queue. The claim commits on its own, outside the compensation transaction. Both the exponent
+   * and the counter are bounded inside the statement, so a record that failed a million times is
+   * still claimable instead of throwing itself back to the head of every sweep.
    */
   const claim = async (record: AdoptionRecord, at: Date | undefined): Promise<boolean> => {
     const { rows } = await database.execute(sql`UPDATE control.session_turn_adoptions
-      SET attempts = attempts + 1, updated_at = now(),
+      SET attempts = LEAST(attempts, ${SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT}) + 1,
+        updated_at = now(),
         next_attempt_at = COALESCE(${at ?? null}::timestamptz, now())
           + LEAST(${SESSION_TURN_ADOPTION_MAX_BACKOFF_MS}::numeric,
-            ${SESSION_TURN_ADOPTION_RETRY_BASE_MS}::numeric * power(2, attempts))
+            ${SESSION_TURN_ADOPTION_RETRY_BASE_MS}::numeric
+              * power(2::numeric, LEAST(attempts, ${SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT})))
             * interval '1 millisecond'
       WHERE marker_id = ${record.markerId} AND attempts = ${record.attempts}
       RETURNING marker_id`);
