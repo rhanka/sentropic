@@ -597,17 +597,20 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     return { files, origins, uploadPins };
   }
 
-  /** Stages one edited result and answers its verified staged reference. */
-  async function stageEditedBytes(key: string, bytes: Uint8Array, digest: string): Promise<StagedPublicationRef> {
+  /**
+   * N6 — stages one edited result through the versioned writer and answers
+   * the reference that write returned: the immutable version identity comes
+   * atomically from the write itself, never from a put followed by a stat of
+   * whatever the key holds afterwards. A store without the versioned writer
+   * cannot stage an edit; there is no unmanaged fallback.
+   */
+  async function stageEditedBytes(key: string, bytes: Uint8Array): Promise<StagedPublicationRef> {
     const versions = deps.publication.versions;
-    if (versions?.putVerifiedBlob !== undefined) {
-      const ref = await versions.putVerifiedBlob(key, bytes);
-      return { key: ref.key, versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength };
+    if (versions?.putVerifiedBlob === undefined) {
+      throw new Error('edit staging requires a versioned blob store');
     }
-    await deps.publication.blobs.putBlob(key, bytes);
-    const stat = await deps.publication.blobs.statBlob?.(key);
-    if (stat?.versionId === undefined) throw new Error('publication blob store cannot pin the staged edit');
-    return { key, versionId: stat.versionId, sha256: digest, byteLength: bytes.byteLength };
+    const ref = await versions.putVerifiedBlob(key, bytes);
+    return { key: ref.key, versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength };
   }
 
   /**
@@ -658,6 +661,30 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const origins: Record<string, string> = {};
     const origin = `edit:${expected ?? 'current'}`;
     const digestOf = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    // N6 — managed staging: every edited result is registered under an intent
+    // naming its artifact, scope and key BEFORE the write, and stays pending
+    // until the whole resolution succeeds. Any later failure withdraws every
+    // reference this resolution created (only keys it created: a
+    // content-addressed key that already existed is not this resolution's to
+    // delete) and fails its intent.
+    const stagedEdits: { intentId: string; key: string; created: boolean }[] = [];
+    const stageManagedEdit = async (path: string, key: string,
+      bytes: Uint8Array): Promise<StagedPublicationRef> => {
+      const intent = await deps.publication.intents.record('stage-blob', {
+        artifactId: input.artifactId, storageScopeId: invocation.storageScopeId, path, blobKey: key });
+      const preexisting = (await deps.publication.blobs.statBlob?.(key)) !== undefined;
+      try {
+        const ref = await stageEditedBytes(key, bytes);
+        stagedEdits.push({ intentId: intent.intentId, key, created: !preexisting });
+        return ref;
+      } catch (error) {
+        await deps.publication.intents.markFailed(intent.intentId,
+          'edit staging failed; result withdrawn').catch(() => undefined);
+        if (!preexisting) await deps.publication.blobs.deleteBlob(key).catch(() => undefined);
+        throw error;
+      }
+    };
+    try {
     for (const entry of entries) {
       const fileEdits = byPath.get(entry.path);
       if (fileEdits === undefined) {
@@ -711,10 +738,22 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       const result = new TextEncoder().encode(editedText);
       spend(entry.path, result.byteLength);
       const digest = digestOf(result);
-      const ref = await stageEditedBytes(blobKey(invocation.storageScopeId, digest), result, digest);
+      const ref = await stageManagedEdit(entry.path,
+        blobKey(invocation.storageScopeId, digest), result);
       files.push({ path: entry.path, mimeType: entry.mimeType, staged: ref });
       origins[entry.path] = origin;
     }
+    } catch (error) {
+      for (const staged of [...stagedEdits].reverse()) {
+        if (staged.created) {
+          await deps.publication.blobs.deleteBlob(staged.key).catch(() => undefined);
+        }
+        await deps.publication.intents.markFailed(staged.intentId,
+          'edit staging withdrawn: a later edit failed').catch(() => undefined);
+      }
+      throw error;
+    }
+    for (const staged of stagedEdits) await deps.publication.intents.complete(staged.intentId);
     return { files, origins, uploadPins: [] };
   }
 

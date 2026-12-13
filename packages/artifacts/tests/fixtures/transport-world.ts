@@ -1,5 +1,6 @@
 /** Atomic memory composition shared by transport and content journeys. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { BlobVersionStore } from '../../src/content/versioned-ref.js';
 import { createHttpArtifactApp, type HttpAppDeps } from '../../src/http.js';
 import { createArtifactsToolExecutor } from '../../src/mcp-core.js';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE, type ArtifactProviderProfile } from '../../src/profile/index.js';
@@ -58,6 +59,32 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
   const acls = createMemoryAclStore();
   const state = createMemoryStateStore();
   const blobs = createMemoryBlobStore();
+  const shaOf = (bytes: Uint8Array) =>
+    `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  // N6 — the memory composition is versioned: writes publish through the
+  // versioned writer (the guarded service's pinned mode), and a staged copy
+  // really copies and verifies the source bytes before it answers.
+  const versions: BlobVersionStore = {
+    versioning: true,
+    openVersionStream() { throw new Error('the versioned read path is not used here'); },
+    async putVerifiedBlob(key, bytes) {
+      await blobs.putBlob(key, bytes);
+      const stat = await blobs.statBlob!(key);
+      return { key, versionId: stat!.versionId, sha256: shaOf(bytes), byteLength: bytes.byteLength };
+    },
+    async putVerifiedStagedBlob(key, source) {
+      const bytes = await blobs.getBlob(source.key);
+      if (bytes === undefined || shaOf(bytes) !== source.sha256 ||
+        bytes.byteLength !== source.byteLength) {
+        throw new Error(`staged copy source does not verify: ${source.key}`);
+      }
+      await blobs.putBlob(key, bytes);
+      const stat = await blobs.statBlob!(key);
+      return { key, versionId: stat!.versionId, sha256: source.sha256, byteLength: source.byteLength };
+    },
+  };
+  const references = { async create() { return true; },
+    async ensureCutover(at: string) { return at; } };
   const refs = createMemoryRefcountStore();
   const legacyRecords = createMemoryKv();
   const intents = createMemoryIntentStore();
@@ -190,7 +217,7 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
       },
     },
     publication: {
-      blobs, intents, refs, getCurrent: publication.getCurrent,
+      blobs, versions, references, intents, refs, getCurrent: publication.getCurrent,
       getRelease: publication.getRelease, listReleases: publication.listReleases,
       createUnitWriter: (client) => ({
         async lockCurrent(artifactId) {
