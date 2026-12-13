@@ -265,6 +265,58 @@ describe('staged publication content', () => {
       asset: { path: 'pixel.png', reason: 'size/digest mismatch' } } });
   });
 
+  it('resolves staged, asset, retained and edited content without holding the release', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [
+      { path: 'index.html', mimeType: 'text/html', text: '<html><body><p>a</p></body></html>' },
+      { path: 'style.css', mimeType: 'text/css', text: 'body{}' },
+      { path: 'app.js', mimeType: 'text/javascript', text: 'export default 1;' }]);
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+    await world.blobs.putBlob(blobKey(sha(png)), png);
+    const seen = instrument(world);
+    let outstanding = 0;
+    let peakReads = 0;
+    const read = world.blobs.getBlob.bind(world.blobs);
+    world.blobs.getBlob = async (key: string) => {
+      outstanding += 1;
+      peakReads = Math.max(peakReads, outstanding);
+      try { return await read(key); } finally { outstanding -= 1; }
+    };
+    const stagedBytes = encoder.encode('<p>streamed</p>');
+    // R1 — one publication carrying every form the transport did not write
+    // inline: a staged reference, a CAS asset and the retained paths of the
+    // base release. Nothing here needs the content, so nothing may be read.
+    const bundle = await world.app.preparePublicationContent(content(artifactId, {
+      operation: 'publish_bundle_v2', keepUnmodifiedPaths: true, expectedCurrentReleaseId: releaseId,
+      staged: [{ path: 'index.html', mimeType: 'text/html', staged: { key: 'staging/index.html',
+        versionId: 'v-1', sha256: sha(stagedBytes), byteLength: stagedBytes.byteLength } }],
+      assets: [{ path: 'pixel.png', digest: sha(png), size: png.byteLength, mimeType: 'image/png' }],
+    }), world.invocation());
+    expect(bundle.files.map((file) => file.path).sort())
+      .toEqual(['app.js', 'index.html', 'pixel.png', 'style.css']);
+    for (const file of bundle.files) expect(file.bytes, `${file.path} must not carry bytes`).toBeUndefined();
+    expect(seen.reads).toEqual([], 'a staged reference, an asset and a retained path are never read');
+    expect(seen.writes).toEqual([], 'a publication of references stages nothing');
+    // R1 — the edit form over the same release, which is the only form allowed
+    // to read a base file: two files are edited and one is retained, so the
+    // resolver must never hold two of them at once nor join their results.
+    const edits = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' },
+        { path: 'style.css', oldStr: 'body{}', newStr: 'body{color:red}' }] }), world.invocation());
+    for (const file of edits.files) expect(file.bytes, `${file.path} must not carry bytes`).toBeUndefined();
+    expect([...seen.reads].sort(), 'only the two edited base files are read')
+      .toEqual([blobKey(sha(encoder.encode('<html><body><p>a</p></body></html>'))),
+        blobKey(sha(encoder.encode('body{}')))].sort());
+    expect(peakReads).toBe(1, 'the resolver never holds two base files at the same time');
+    const editedSizes = [encoder.encode('body{color:red}').byteLength,
+      encoder.encode('<html><body><p>b</p></body></html>').byteLength].sort((left, right) => left - right);
+    expect(seen.writes.map((write) => write.size).sort((left, right) => left - right),
+      'each edited result is staged on its own').toEqual(editedSizes);
+    expect(Math.max(...seen.writes.map((write) => write.size)), 'no staging write joins two files')
+      .toBe(editedSizes[1]);
+  });
+
   it('refuses a staged set combined with edits: one publication has one source', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
