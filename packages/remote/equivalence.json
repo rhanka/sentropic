@@ -20,6 +20,7 @@
     "src/server/mesh.ts",
     "src/server/stream-bridge.ts",
     "tests/mesh-admission.test.ts",
+    "tests/mesh-authority.test.ts",
     "tests/mesh-backpressure.test.ts",
     "tests/mesh-close.test.ts",
     "tests/mesh-disconnect.test.ts",
