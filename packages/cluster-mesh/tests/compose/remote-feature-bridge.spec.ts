@@ -1,0 +1,121 @@
+import type { Duplex } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
+import { createClusterMeshUpgradeBridge } from '../../src/hono/upgrade-bridge.js';
+import { REMOTE_MOUNT_MAP_V1 } from '../../src/remote/assembly-contract.js';
+// The real remote feature, reached through the workspace link the disposable
+// workspace creates for every `packages/*` member. B6: the bridge must route to
+// the REGISTERED feature, not to a hand-dispatched upgrade surface.
+import { createRemoteFeatureModule } from '@sentropic/remote/src/server/feature.ts';
+
+const verified = {
+  invocationId: 'invocation-1',
+  correlationId: 'correlation-1',
+  generationId: 'generation-1',
+  principal: { principalId: 'owner-sub', kind: 'human', verifierId: 'auth-hono' },
+  workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
+  scopes: ['remote.control'],
+  policyRevision: 'policy-1',
+  issuedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const sharedAuthority = () => {
+  const ports = {
+    context: { verify: vi.fn(async () => verified) },
+    receipts: { append: vi.fn(async () => undefined) },
+  };
+  return ports;
+};
+
+function fakeSocket() {
+  const written: string[] = [];
+  const state = { destroyed: false };
+  const socket = {
+    write(chunk: unknown) { written.push(String(chunk)); return true; },
+    end(chunk?: unknown) { if (chunk !== undefined) written.push(String(chunk)); return socket; },
+    destroy() { state.destroyed = true; return socket; },
+  };
+  return { socket: socket as unknown as Duplex, written, state };
+}
+
+/** The registered remote feature: real namespace, real claims, injected protocol. */
+function remoteFeature(onHandle: (route: string, path: string) => void) {
+  const received: { authority?: unknown } = {};
+  const module = createRemoteFeatureModule({
+    enabled: true,
+    createHandler: () => ({ fetch: async () => new Response(null) }),
+    createUpgrade: (authority) => {
+      received.authority = authority;
+      return {
+        paths: [REMOTE_MOUNT_MAP_V1.browserUpgradePath, REMOTE_MOUNT_MAP_V1.trunkUpgradePath],
+        handle: (request) => onHandle(request.route, request.path),
+      };
+    },
+  });
+  return { module, received };
+}
+
+describe('the mesh upgrade bridge routes to the registered remote feature', () => {
+  it('resolves the feature upgrade paths through the same mount as the HTTP plugin', () => {
+    const authority = sharedAuthority();
+    const { module } = remoteFeature(() => undefined);
+    const rooted = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, ...authority });
+    expect(rooted.paths).toEqual([REMOTE_MOUNT_MAP_V1.trunkUpgradePath, REMOTE_MOUNT_MAP_V1.browserUpgradePath].sort());
+    const prefixed = createClusterMeshUpgradeBridge({ namespaces: [module], ...authority });
+    expect(prefixed.paths).toEqual([
+      `/apps${REMOTE_MOUNT_MAP_V1.browserUpgradePath}`,
+      `/apps${REMOTE_MOUNT_MAP_V1.trunkUpgradePath}`,
+    ].sort());
+  });
+
+  it('hands the shared account ports to the registered feature and routes its declared paths', () => {
+    const authority = sharedAuthority();
+    const seen: string[] = [];
+    const { module, received } = remoteFeature((route, path) => seen.push(`${route} ${path}`));
+    const bridge = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, ...authority });
+    for (const path of bridge.paths) {
+      const { socket } = fakeSocket();
+      bridge.handle({ method: 'GET', url: `${path}?previousConnectionId=c-1`, headers: {} } as never, socket, Buffer.alloc(0));
+    }
+    expect(seen).toEqual([
+      `${REMOTE_MOUNT_MAP_V1.trunkUpgradePath} ${REMOTE_MOUNT_MAP_V1.trunkUpgradePath}`,
+      `${REMOTE_MOUNT_MAP_V1.browserUpgradePath} ${REMOTE_MOUNT_MAP_V1.browserUpgradePath}`,
+    ]);
+    // The feature's upgrade factory received the mesh ports themselves.
+    expect((received.authority as { context: unknown }).context).toBe(authority.context);
+    expect((received.authority as { receipts: unknown }).receipts).toBe(authority.receipts);
+  });
+
+  it('refuses undeclared paths and drains without touching the feature', () => {
+    const authority = sharedAuthority();
+    let handled = 0;
+    const { module } = remoteFeature(() => { handled += 1; });
+    const open = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, ...authority });
+    const unknown = fakeSocket();
+    open.handle({ method: 'GET', url: '/apps/nope', headers: {} } as never, unknown.socket, Buffer.alloc(0));
+    expect(unknown.written.join('')).toContain('404');
+    const draining = createClusterMeshUpgradeBridge({
+      namespaces: [module],
+      mounts: { '/apps': '/' },
+      accept: () => false,
+      ...authority,
+    });
+    const refused = fakeSocket();
+    draining.handle({ method: 'GET', url: '/ws/v1', headers: {} } as never, refused.socket, Buffer.alloc(0));
+    expect(refused.written.join('')).toContain('503');
+    expect(handled).toBe(0);
+  });
+
+  it('mounts nothing when the registered feature is disabled', () => {
+    const authority = sharedAuthority();
+    const disabled = createRemoteFeatureModule({
+      enabled: false,
+      createHandler: () => ({ fetch: async () => new Response(null) }),
+      createUpgrade: () => ({ paths: [], handle: () => undefined }),
+    });
+    const bridge = createClusterMeshUpgradeBridge({ namespaces: [disabled], mounts: { '/apps': '/' }, ...authority });
+    expect(bridge.paths).toEqual([]);
+    const { socket, written } = fakeSocket();
+    bridge.handle({ method: 'GET', url: '/ws/v1', headers: {} } as never, socket, Buffer.alloc(0));
+    expect(written.join('')).toContain('404');
+  });
+});
