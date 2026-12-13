@@ -1,6 +1,5 @@
 import {
   sessionTurnPaths,
-  type SessionTurnAuthority,
   type SessionTurnRoutePorts,
   type SessionWorkspaceBinding,
 } from '@sentropic/cluster-mesh';
