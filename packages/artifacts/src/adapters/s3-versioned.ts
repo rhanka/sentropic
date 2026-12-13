@@ -177,7 +177,10 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
       let versionId: string | undefined;
       try {
         const out = await client.send(new PutObjectCommand({ Bucket: bucket, Key: key,
-          Body: bytes, ContentLength: bytes.byteLength, IfNoneMatch: '*' }));
+          Body: bytes, ContentLength: bytes.byteLength, IfNoneMatch: '*',
+          // N8 — store the verified checksum as object metadata so a later
+          // stat binds digest to version without reading the object.
+          ChecksumSHA256: Buffer.from(sha256.slice(7), 'hex').toString('base64') }));
         versionId = isImmutableVersionId(out.VersionId) ? out.VersionId : undefined;
       } catch (error) {
         // Create-only: an identical retry is idempotent, different bytes are
