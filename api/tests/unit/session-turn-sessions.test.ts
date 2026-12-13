@@ -17,7 +17,8 @@ const harness = (options: {
     attach: vi.fn(),
     audit: record => records.push(record as Record<string, unknown>),
     binding: vi.fn(async () => null),
-    complete: vi.fn(),
+    adoptionState: vi.fn(),
+    settle: vi.fn(),
     generation: () => ({ createdAt: new Date(0).toISOString(), generationId: 'gen-active', status: 'active' }),
     list,
     membership: vi.fn(async () => ({ tenantId: 'tenant-1' })),
@@ -70,7 +71,7 @@ describe('session turn workspace session list', () => {
     const { createSessionTurnPilotRoutes: create } = await import('../../src/routes/namespaces/session-turn-lease');
     const routes = create({
       attach: vi.fn(), audit: vi.fn(), binding: vi.fn(async () => null),
-      complete: vi.fn(), list: vi.fn(),
+      adoptionState: vi.fn(), settle: vi.fn(), list: vi.fn(),
       generation: () => ({ createdAt: new Date(0).toISOString(), generationId: 'gen-active', status: 'active' }),
       membership: vi.fn(async () => null), release: vi.fn(), renew: vi.fn(), verify: vi.fn(async () => (
         { principalId: 'principal-1', scopes: ['session:turn:read'] }
