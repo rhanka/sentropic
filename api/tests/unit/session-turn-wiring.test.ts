@@ -3,10 +3,13 @@ import type { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createClusterMeshRuntime, createSessionNamespaceModule } from '@sentropic/cluster-mesh';
+import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
+import { SessionTurnAttachError } from '../../src/routes/namespaces/session-turn-lease';
+import { SessionWorkspaceError } from '../../src/services/cluster-mesh/session-workspace';
 import {
-  attachRefusalOf, createSessionTurnCapacity, listWorkspaceSessions, sessionTurnBudgetMicros,
-  sessionTurnPortsFor,
+  attachRefusalOf, createSessionTurnAttach, createSessionTurnCapacity, listWorkspaceSessions,
+  sessionTurnBudgetMicros, sessionTurnPortsFor,
 } from '../../src/services/chat/session-turn-wiring';
 
 const generationId = 'generation-1';
@@ -143,10 +146,12 @@ const served = { generationId: 'generation-1', status: 'active' };
 
 const listDb = (rows: ReturnType<typeof listRow>[], live: string[] = []) => {
   const listing = vi.fn(async () => ({ rows }));
-  const liveness = vi.fn(async () => ({ rows: live.map(turn_id => ({ turn_id })) }));
-  const query = vi.fn(async (sql: string) => (sql.includes('session_workspace_bindings')
+  const liveness = vi.fn(async (_sql: string, _params: unknown[]) => ({
+    rows: live.map(turn_id => ({ turn_id })),
+  }));
+  const query = vi.fn(async (sql: string, params: unknown[] = []) => (sql.includes('session_workspace_bindings')
     ? listing()
-    : liveness()));
+    : liveness(sql, params)));
   return { db: { query } as unknown as Pick<Pool, 'query'>, liveness, listing };
 };
 
@@ -201,5 +206,108 @@ describe('session turn workspace session list active turn resolution', () => {
 
     expect(rows[0]?.activeTurnId).toBeNull();
     expect(liveness).not.toHaveBeenCalled();
+  });
+});
+
+const attachInput = {
+  principalId: 'principal-1', sessionId: 'session-1', tenantId: 'tenant-1', workspaceId: 'workspace-1',
+};
+
+const attachedBinding = (overrides: Partial<SessionWorkspaceBinding> = {}): SessionWorkspaceBinding => ({
+  bindingId: 'binding-1',
+  createdAt: '2026-12-12T10:00:00.000Z',
+  principalId: 'principal-1',
+  sessionId: 'session-1',
+  status: 'attached',
+  tenantId: 'tenant-1',
+  updatedAt: '2026-12-12T10:00:00.000Z',
+  version: 1,
+  workspaceId: 'workspace-1',
+  ...overrides,
+});
+
+const attachFailure = async (attach: (input: typeof attachInput) => Promise<unknown>) => {
+  try {
+    await attach(attachInput);
+    return null;
+  } catch (error) {
+    return error as SessionTurnAttachError;
+  }
+};
+
+describe('session turn lease attach port', () => {
+  it('answers the binding the adoption durably landed', async () => {
+    const written = attachedBinding();
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find: vi.fn(async () => written) });
+
+    await expect(attach(attachInput)).resolves.toBe(written);
+  });
+
+  it('answers a classified workspace refusal without confirming a binding', async () => {
+    const find = vi.fn(async () => null);
+    const attach = createSessionTurnAttach({
+      adopt: vi.fn(async () => { throw new SessionWorkspaceError('workspace_rights_refused', 'no role'); }),
+      find,
+    });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure).toBeInstanceOf(SessionTurnAttachError);
+    expect(failure?.refusal).toBe('session_turn_authority_refused');
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('releases the binding it adopted when the confirmation read faults', async () => {
+    // The adoption committed and the read that confirms it faults. Answering the raw fault would leave
+    // the session bound with no lease: a half-bound attach the caller can neither see nor undo.
+    const written = attachedBinding();
+    const find = vi.fn()
+      .mockRejectedValueOnce(new Error('connection terminated'))
+      .mockResolvedValueOnce(written);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure).toBeInstanceOf(SessionTurnAttachError);
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(release).toHaveBeenCalledWith(written, expect.objectContaining({ status: 'detached', version: 2 }));
+  });
+
+  it('releases the binding it adopted when the confirmation reads no binding', async () => {
+    const written = attachedBinding();
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(written);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(release).toHaveBeenCalledWith(written, expect.objectContaining({ status: 'detached' }));
+  });
+
+  it('answers the classified refusal even when the release itself faults', async () => {
+    const find = vi.fn().mockRejectedValue(new Error('connection terminated'));
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+
+    const failure = await attachFailure(attach);
+
+    // A failed undo is not a decision the caller can act on: the attach stays refused, never a fault.
+    expect(failure).toBeInstanceOf(SessionTurnAttachError);
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+  });
+
+  it('never releases a binding another writer rebound while it confirmed', async () => {
+    const foreign = attachedBinding({ principalId: 'principal-2' });
+    const find = vi.fn()
+      .mockRejectedValueOnce(new Error('connection terminated'))
+      .mockResolvedValueOnce(foreign);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => ({})), find, release });
+
+    await attachFailure(attach);
+
+    expect(release).not.toHaveBeenCalled();
   });
 });
