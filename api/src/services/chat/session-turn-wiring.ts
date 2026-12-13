@@ -18,7 +18,8 @@ import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { getWorkspaceRole } from '../workspace-access';
 import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached, type SessionTurnRelease }
   from './session-turn-adoption';
-import { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_JOB } from './session-turn-adoption-store';
+import { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_JOB, SESSION_TURN_ADOPTION_PENDING }
+  from './session-turn-adoption-store';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
   type SessionTurnAuthorizeRecord } from './session-turn-authorizer';
 import { createSessionTurnHost } from './session-turn-host';
@@ -184,7 +185,8 @@ const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, act
   WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.principal_id = $3 AND b.status = 'attached'
     AND NOT EXISTS (SELECT 1 FROM job_queue pending
       WHERE pending.id = concat('${SESSION_TURN_ADOPTION_JOB}:', b.binding_id, ':', b.version)
-        AND pending.type = '${SESSION_TURN_ADOPTION_JOB}' AND pending.status = 'turn_adoption_pending')
+        AND pending.workspace_id = b.workspace_id AND pending.type = '${SESSION_TURN_ADOPTION_JOB}'
+        AND pending.status = '${SESSION_TURN_ADOPTION_PENDING}')
   ORDER BY last_activity_at DESC, b.session_id
   LIMIT $4`;
 
