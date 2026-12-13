@@ -170,7 +170,7 @@ describe('session turn lease endpoint', () => {
   });
 
   it('creates the lease on a session with no binding', async () => {
-    const { attach, lease, renew } = harness({ scopes: ['session:turn:submit'], existing: null });
+    const { attach, lease, release, renew } = harness({ scopes: ['session:turn:submit'], existing: null });
     const response = await lease();
 
     expect(response.status).toBe(200);
@@ -178,6 +178,7 @@ describe('session turn lease endpoint', () => {
       principalId: 'principal-1', sessionId: 'session-1', tenantId: 'tenant-1', workspaceId: 'workspace-1',
     });
     expect(renew).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
     await expect(response.json()).resolves.toEqual({
       bindingVersion: 1,
       generationId: GENERATION_ID,
@@ -235,11 +236,12 @@ describe('session turn lease endpoint', () => {
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
   });
 
-  it('answers the served generation read after the binding writes, never the one read before them', async () => {
-    // The host cuts over between the request read and the renewal: the lease must name the generation
-    // that actually serves it, so the client cannot keep stale authority.
+  it('fences the lease on the generation sampled at the gate, read again after the writes', async () => {
+    // The host cuts over between the gate read and the renewal: even though the renewal was written
+    // after the new generation started, this request entered on the old one, so it is refused rather
+    // than handed authority on a generation it never asked for. The client re-leases after a cutover.
     let reads = 0;
-    const { lease } = harness({
+    const { lease, release } = harness({
       existing: binding(), scopes: ['session:turn:submit'],
       generation: () => {
         reads += 1;
@@ -250,8 +252,10 @@ describe('session turn lease endpoint', () => {
     });
     const response = await lease();
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ generationId: GENERATION_ID });
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+    // A renewal of a pre-existing binding is never detached: this request established nothing.
+    expect(release).not.toHaveBeenCalled();
   });
 
   it('refuses a renewal that raced a generation cutover instead of returning stale authority', async () => {
@@ -400,11 +404,84 @@ describe('session turn lease endpoint', () => {
 
   it('re-proves ownership on the binding that landed, not on the one it asked for', async () => {
     // A concurrent writer rebound the session to another principal while the attach ran.
-    const { lease } = harness({ existing: null, reboundPrincipalId: 'principal-2', scopes: ['session:turn:submit'] });
+    const { lease, release } = harness({
+      existing: null, reboundPrincipalId: 'principal-2', scopes: ['session:turn:submit'],
+    });
 
     const response = await lease();
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
+    // The landed binding is another principal's: never detached by this request's compensation.
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('detaches its adoption and refuses 409 on a same-instant cutover inside the confirmation', async () => {
+    // The new generation starts inside the same millisecond the old one did, so no timestamp can
+    // tell the writes apart: only the generation identity fences this lease. The adoption this
+    // request made is detached again instead of staying bound under the retired generation.
+    let cutover = false;
+    const { lease, records, release } = harness({
+      existing: null, scopes: ['session:turn:submit'],
+      onBindingRead: read => { if (read === 2) cutover = true; },
+      generation: () => cutover
+        ? { createdAt: new Date(NOW - 120_000).toISOString(), generationId: 'gen-next', status: 'active' }
+        : { createdAt: new Date(NOW - 120_000).toISOString(), generationId: GENERATION_ID, status: 'active' },
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'binding_refused', operation: 'lease', sessionId: 'session-1',
+      generationId: 'gen-next',
+    })]);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+  });
+
+  it('never detaches a renewed pre-existing binding when the confirmation races a cutover', async () => {
+    let cutover = false;
+    const { lease, release } = harness({
+      existing: binding(), scopes: ['session:turn:submit'],
+      onBindingRead: read => { if (read === 2) cutover = true; },
+      generation: () => cutover
+        ? { createdAt: new Date(NOW + 1_000).toISOString(), generationId: 'gen-next', status: 'active' }
+        : { createdAt: new Date(NOW - 120_000).toISOString(), generationId: GENERATION_ID, status: 'active' },
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(409);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('refuses 403 without detaching when the confirmation reads no binding', async () => {
+    const { lease, release } = harness({
+      existing: null, scopes: ['session:turn:submit'], vanishOnConfirm: true,
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('still answers the classified refusal when the detach compensation faults, and logs it', async () => {
+    warn.mockClear();
+    const { lease, records, release } = harness({
+      confirmFault: 'error', existing: null, releaseFails: true, scopes: ['session:turn:submit'],
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    expect(records).toEqual([expect.objectContaining({ outcome: 'refused', operation: 'lease' })]);
+    expect(release).toHaveBeenCalledTimes(1);
+    // A stranded binding is observable, secret-free: session and workspace only, no error message.
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({
+      errorCode: 'Error', event: 'session_turn_attach_compensation_failed',
+      sessionId: 'session-1', workspaceId: 'workspace-1',
+    }), 'session_turn_attach_compensation_failed');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('store unavailable');
   });
 });
