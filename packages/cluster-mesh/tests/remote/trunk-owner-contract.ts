@@ -366,6 +366,25 @@ export const MEMBERS: Readonly<Record<string, MemberContract>> = {
   termination: { args: () => [], repeatable: true, expected: 'null' },
 };
 
+export interface CapabilitySurface {
+  readonly property?: 'handle';
+  readonly methods: readonly string[];
+}
+
+const TERMINAL_HANDLE = { property: 'handle', methods: ['isCurrent', 'state', 'channel'] } as const;
+
+/** Successful results that carry methods, at the root or under the named own property. */
+export const CAPABILITY_SURFACES = {
+  operations: { methods: ['dispatchOutbound', 'bindTerminal', 'openTerminal', 'reopenTerminal', 'closeTerminal', 'translateResume'] },
+  issueCapability: { methods: ['peek', 'generation', 'assertOpen', 'assertActive', 'attachment', 'isNodeAuthorized', 'snapshot'] },
+  attachCatalogue: { methods: ['stage', 'slice', 'sliceFor', 'retire', 'reset'] },
+  bindTerminal: TERMINAL_HANDLE,
+  translateResume: TERMINAL_HANDLE,
+} as const satisfies Partial<Record<keyof TrunkLinkOwner, CapabilitySurface>>;
+
+export const capabilitySurface = (member: string): CapabilitySurface | undefined =>
+  Object.hasOwn(CAPABILITY_SURFACES, member) ? CAPABILITY_SURFACES[member as keyof typeof CAPABILITY_SURFACES] : undefined;
+
 /** Containers whose freeze protects nothing: their mutable state is internal. */
 const OPAQUE = new Map<string, (value: object) => boolean>([
   ['Map', (value) => value instanceof Map],
@@ -380,18 +399,18 @@ const OPAQUE = new Map<string, (value: object) => boolean>([
 const describePrototype = (value: object): string =>
   Object.getPrototypeOf(value)?.constructor?.name ?? 'null';
 
-/** The contract violations of one handed-out value, at every reachable key. */
-export const contractViolations = (
-  value: unknown, path = 'result', methodAllowed = false, ancestors = new Set<object>(),
+const walkHandout = (
+  value: unknown, path: string, ancestors: Set<object>, surface?: CapabilitySurface,
 ): string[] => {
+  if (surface !== undefined && (value === null || typeof value !== 'object' || Array.isArray(value))) {
+    return [`${path}: expected an object carrying a capability`];
+  }
   if (value === null || value === undefined) return [];
   const type = typeof value;
   if (type === 'string' || type === 'number' || type === 'boolean' || type === 'bigint') return [];
   if (type === 'symbol') return [`${path}: a symbol is handed out`];
   if (type === 'function') {
-    return methodAllowed
-      ? []
-      : [`${path}: a bare function is handed out (only a frozen capability may carry methods)`];
+    return [`${path}: a function outside a declared capability method`];
   }
   const object = value as object;
   if (ancestors.has(object)) return [`${path}: a cycle`];
@@ -407,6 +426,15 @@ export const contractViolations = (
   if (array && prototype !== Array.prototype) failures.push(`${path}: an array with a foreign prototype`);
   if (!Object.isFrozen(object)) failures.push(`${path}: not frozen`);
   if (Object.isExtensible(object)) failures.push(`${path}: still extensible`);
+  const methods = surface?.property === undefined ? surface?.methods : undefined;
+  for (const method of methods ?? []) {
+    if (typeof Object.getOwnPropertyDescriptor(object, method)?.value !== 'function') {
+      failures.push(`${path}.${method}: expected an own callable method`);
+    }
+  }
+  if (surface?.property !== undefined && !Object.hasOwn(object, surface.property)) {
+    failures.push(`${path}.${surface.property}: missing capability`);
+  }
   ancestors.add(object);
   for (const key of Reflect.ownKeys(object)) {
     const descriptor = Object.getOwnPropertyDescriptor(object, key);
@@ -419,17 +447,21 @@ export const contractViolations = (
       if (descriptor.writable === true) failures.push(`${path}: a writable length`);
       continue;
     }
-    if (descriptor.get !== undefined || descriptor.set !== undefined) {
-      // A frozen getter still recomputes from live state: a view, not a copy.
-      failures.push(`${child}: an accessor property, not a detached value`);
+    if (!('value' in descriptor)) {
+      failures.push(`${child}: an accessor property`);
       continue;
     }
-    if (!('value' in descriptor)) continue;
-    failures.push(...contractViolations(descriptor.value, child, !array, ancestors));
+    if (typeof key === 'string' && methods?.includes(key) && typeof descriptor.value === 'function') continue;
+    const nestedSurface = surface !== undefined && key === surface.property ? { methods: surface.methods } : undefined;
+    failures.push(...walkHandout(descriptor.value, child, ancestors, nestedSurface));
   }
   ancestors.delete(object);
   return failures;
 };
+
+/** The contract violations of one handed-out value, at every reachable data key. */
+export const contractViolations = (value: unknown, surface?: CapabilitySurface): string[] =>
+  walkHandout(value, 'result', new Set(), surface);
 
 /**
  * Probe the handout's data with assignment,
@@ -443,13 +475,14 @@ export const attemptMutation = (value: unknown, seen = new Set<unknown>()): void
   seen.add(value);
   const object = value as Record<PropertyKey, unknown>;
   for (const key of Reflect.ownKeys(object)) {
-    const child = object[key];
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    if (descriptor === undefined || !('value' in descriptor)) continue;
     try { object[key] = MUTANT; } catch { /* frozen: the intended refusal */ }
     try {
       Object.defineProperty(object, key, { value: MUTANT, configurable: true, writable: true });
     } catch { /* frozen: the intended refusal */ }
     try { Reflect.deleteProperty(object, key); } catch { /* frozen: the intended refusal */ }
-    if (typeof child === 'object') attemptMutation(child, seen);
+    attemptMutation(descriptor.value, seen);
   }
   if (Array.isArray(object)) {
     try { object.push(MUTANT); } catch { /* frozen: the intended refusal */ }
