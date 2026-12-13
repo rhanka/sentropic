@@ -50,14 +50,22 @@ function createWriter(options: MeshTransportOptions): Writer {
   function write(emit: (callback: (error?: Error) => void) => void, bytes: number): boolean {
     if (!accepts(bytes)) return false;
     const pending = new Promise<void>((resolve, reject) => {
-      emit((error) => {
-        if (!error) {
-          resolve();
-          return;
-        }
-        failure ??= error;
-        reject(error);
-      });
+      try {
+        emit((error) => {
+          if (!error) {
+            resolve();
+            return;
+          }
+          failure ??= error;
+          reject(error);
+        });
+      } catch (error) {
+        // A synchronous send exception never reaches the callback, so latch
+        // it here: every later flush must keep failing (M2, round 2).
+        const failureError = error instanceof Error ? error : new Error(String(error));
+        failure ??= failureError;
+        reject(failureError);
+      }
     }).finally(() => { inflight.delete(pending); });
     // The caller learns about the failure from `flush()`; the write itself must
     // not surface as an unhandled rejection.
