@@ -200,17 +200,19 @@ async function admit(
   }
 }
 
+const honoPatternSyntax = /[:?{}()+\\]/;
+
 function normalizeClaim(claim: string): string {
   let normalized = claim;
   while (normalized.length > 1 && normalized.endsWith('/')) normalized = normalized.slice(0, -1);
   return normalized;
 }
 
-// Namespace ownership must be unambiguous (B4, round 2): a root or wildcard
-// claim reclaims every route on the shared instance, and overlapping claims
-// make the owner of a path depend on registration order. Both are refused
-// before any route is registered, in either order. Returns the normalized
-// claims in declaration order.
+// Namespace ownership must be unambiguous (B4, round 2/3): a root, wildcard or
+// Hono parameterized/pattern claim can overlap arbitrary routes on the shared
+// instance, and overlapping literal claims make ownership depend on
+// registration order. Both are refused before any route is registered, in
+// either order. Returns the normalized claims in declaration order.
 export function assertUnambiguousClaims(claims: readonly string[]): readonly string[] {
   const normalized = claims.map((claim) => {
     const prefix = normalizeClaim(claim);
@@ -219,6 +221,9 @@ export function assertUnambiguousClaims(claims: readonly string[]): readonly str
     }
     if (!prefix.startsWith('/')) {
       throw new Error(`Remote namespace claim ${claim} must be an absolute path`);
+    }
+    if (honoPatternSyntax.test(prefix)) {
+      throw new Error(`Remote namespace claim ${claim} must be a literal prefix without parameters or pattern syntax`);
     }
     return prefix;
   });

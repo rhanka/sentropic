@@ -148,6 +148,28 @@ test('overlapping claims are rejected in both registration orders', () => {
   assert.doesNotThrow(() => createRemoteFeatureModule({ enabled: true, claims: ['/authentication'], createHandler: () => handler }));
 });
 
+test('parameterized and pattern claims are rejected as ambiguous namespace ownership', () => {
+  const handler = createRemoteNodeHandler(new Hono());
+  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
+  for (const claim of ['/:tenant', '/auth/:id', '/remote/:id?', '/files/:name{.*}', '/auth/:id/callback', '/a+b', '/a(b)']) {
+    assert.throws(
+      () => createRemoteMeshRouterFromHandler(handler, [claim], authority),
+      /literal|parameterized|unrestricted/,
+      `router factory refuses parameterized/pattern claim ${claim}`,
+    );
+    assert.throws(
+      () => createRemoteFeatureModule({ enabled: true, claims: [claim], createHandler: () => handler }),
+      /literal|parameterized|unrestricted/,
+      `feature refuses parameterized/pattern claim ${claim}`,
+    );
+  }
+  assert.throws(
+    () => createRemoteMeshRouterFromHandler(handler, ['/pages', '/:tenant'], authority),
+    /literal|parameterized|overlapping/,
+    'a parameterized claim overlapping another route is rejected',
+  );
+});
+
 // N1 (round 2): mount resolution alone does not prove the native handler
 // receives the namespace-relative path. Under the default mount, a root
 // mount and a custom mount, the handler must see `/auth/callback` — query
