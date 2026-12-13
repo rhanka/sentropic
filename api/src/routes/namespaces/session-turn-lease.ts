@@ -225,14 +225,16 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       }
     }
 
-    // The generation is read again once the binding writes have landed, together with the binding:
-    // a renewal that races a cutover must never answer authority the new generation cannot serve.
+    const confirmed = await deps.binding(sessionId);
+    // The confirmation is asynchronous and the answer depends on it, so the generation is read only
+    // once it has settled: a cutover that lands inside that read can no longer leave this lease
+    // naming a generation the host stopped serving. The state check below then proves the write is
+    // not older than the generation that serves it.
     const served = deps.generation();
     if (!served || served.status !== 'active') {
       record('refused', refusal('generation_stale', authority));
       return c.json({ error: 'session_turn_unavailable' }, 503);
     }
-    const confirmed = await deps.binding(sessionId);
     // Ownership is re-proved on the binding that actually landed: a writer that rebound the session
     // to another principal (or another workspace) must not hand this caller a lease on it.
     const owned = confirmed !== null && confirmed.status === 'attached' && confirmed.sessionId === sessionId
