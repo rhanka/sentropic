@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
+import { createMemoryNamespaceModule } from '@sentropic/cluster-mesh/compose/memory';
 import {
   ClusterMeshMemoryDegradedError,
   type SessionFrontIngestInput,
@@ -29,7 +30,6 @@ import { revokeSession, validateSession } from '../../src/services/session-manag
 import {
   MEMORY_FENCE_PATHS,
   MEMORY_PATHS,
-  createMemoryNamespaceModule,
   productMemoryModule,
   productMemoryPort,
 } from '../../src/routes/namespaces/memory';
@@ -485,12 +485,25 @@ it('imports the row 21 memory subpaths through the installed package exports', (
       status: () => ({}), refreshHealth: async () => ({}),
       ingestSessionTurn: async () => ({}), writeRecords: async () => ({}),
     };
-    const installed = createMemoryNamespaceModule({ enabled: true, port });
-    const router = installed.createRouter({ context: {}, receipts: {} });
+    const disabled = createMemoryNamespaceModule({ enabled: false, port });
+    let disabledRouterRefused = false;
+    try {
+      disabled.createRouter({ context: {}, receipts: {} });
+    } catch {
+      disabledRouterRefused = true;
+    }
+    let enabledRefusal = null;
+    try {
+      createMemoryNamespaceModule({ enabled: true, port });
+    } catch (error) {
+      enabledRefusal = error.message;
+    }
     const degraded = new ClusterMeshMemoryDegradedError('probe');
     console.log(JSON.stringify({
-      namespace: installed.namespace,
-      paths: router.routes.filter((r) => r.method !== 'ALL').map((r) => r.path).sort(),
+      namespace: disabled.namespace,
+      enabled: disabled.enabled,
+      disabledRouterRefused,
+      enabledRefusal,
       degraded: {
         name: degraded.name, code: degraded.code,
         retriable: degraded.retriable, message: degraded.message,
@@ -499,11 +512,21 @@ it('imports the row 21 memory subpaths through the installed package exports', (
   `], { encoding: 'utf8', cwd: apiRoot, timeout: 30_000 });
   const result = JSON.parse(probe.trim().split('\n').at(-1)!) as {
     namespace: string;
-    paths: string[];
+    enabled: boolean;
+    disabledRouterRefused: boolean;
+    enabledRefusal: string | null;
     degraded: { name: string; code: string; retriable: boolean; message: string };
   };
   expect(result.namespace).toBe('/memory');
-  expect(result.paths).toEqual([...MEMORY_PATHS].sort());
+  // Row 21's enabled composition mounts only over the storage kernel's atomic
+  // neutral-outbox capability, re-checked against the artifact the access port
+  // was constructed with. The installed package must therefore refuse a
+  // kernel-less port outright rather than mount a namespace it cannot back —
+  // the reason the api projection serves the degraded surface itself — and its
+  // intentionally disabled preparation mounts nothing at all.
+  expect(result.enabled).toBe(false);
+  expect(result.disabledRouterRefused).toBe(true);
+  expect(result.enabledRefusal).toMatch(/refuses to compose/);
   // The product write path classifies on this exact shape (503 +
   // cluster_mesh_memory_degraded + retriable), so pin the installed
   // error's fields, not merely that an Error subclass is an Error.
