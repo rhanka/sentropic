@@ -434,23 +434,119 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
   }
 
   /**
-   * M4 wiring — one publication's content, resolved for a transport that
-   * streamed its inline files into staging. Three forms converge here and none
-   * is re-inlined: the staged references stand for the bytes the request
-   * carried, an edit set is resolved from the pinned release it names, and the
-   * assets and the retained paths are materialised from storage — each file
-   * under its own budget, the union under the release budget enforced by the
-   * guarded publication service. A form that cannot be resolved fails the
-   * whole publication and commits nothing, as it does on the parsed paths.
+   * M4 wiring (r4 R1/R2) — reference-based resolution for the staged seam.
+   * Assets and retained paths resolve to pinned references of the immutable
+   * stored versions and are never read; one cumulative budget (file count,
+   * per-file and aggregate bytes) is spent from metadata before any read or
+   * copy, across every form. The guarded service keeps its own validation
+   * as defense in depth.
    */
+  function referenceBudget(): { fail: (path: string, reason: string) => never;
+    check: (path: string, size: number) => void; spend: (path: string, size: number) => void } {
+    let count = 0;
+    let total = 0;
+    const paths = new Set<string>();
+    const fail: (path: string, reason: string) => never = (path, reason) => {
+      throw new ArtifactOperationError('verification_failed',
+        { publicDetails: { asset: { path, reason } } });
+    };
+    const check = (path: string, size: number): void => {
+      if (!Number.isSafeInteger(size) || size < 0) fail(path, 'invalid asset size');
+      if (paths.has(path)) fail(path, 'duplicate publication path');
+      if (count + 1 > budget.filesMax || size > budget.fileBytesMax ||
+        total + size > budget.totalBytesMax) fail(path, 'release budget exceeded');
+    };
+    const spend = (path: string, size: number): void => {
+      check(path, size); paths.add(path); count += 1; total += size;
+    };
+    return { fail, check, spend };
+  }
+
+  /** Pins the current immutable version of one CAS blob by metadata only. */
+  async function pinnedCasRef(invocation: ArtifactInvocationContext, path: string, digest: string,
+    declaredSize: number, fail: (path: string, reason: string) => never,
+    missingReason = 'blob missing'): Promise<StagedPublicationRef> {
+    const key = blobKey(invocation.storageScopeId, digest);
+    if (deps.publication.blobs.statBlob === undefined) {
+      throw new Error('publication blob store cannot pin references');
+    }
+    const stat = await deps.publication.blobs.statBlob(key) ?? fail(path, missingReason);
+    stat.byteLength === declaredSize || fail(path, 'size/digest mismatch');
+    const versionId = stat.versionId;
+    if (versionId === undefined) throw new Error('publication blob store cannot pin references');
+    return { key, versionId, sha256: digest, byteLength: declaredSize };
+  }
+
+  /** Staged, upload, CAS and retained forms as pinned references (R1/R2). */
+  async function resolvePublicationReferences(input: PublicationContentRequest,
+    invocation: ArtifactInvocationContext): Promise<PublicationContent> {
+    const { fail, spend } = referenceBudget();
+    const files: PublicationFileInput[] = [];
+    const origins: Record<string, string> = {};
+    const uploadPins: { digest: string; uploadId: string }[] = [];
+    for (const entry of input.staged) {
+      spend(entry.path, entry.staged.byteLength);
+      if (!profile.rules.mimeTypes.includes(entry.mimeType)) fail(entry.path, 'MIME type not allowed by profile');
+      files.push({ path: entry.path, mimeType: entry.mimeType, staged: { ...entry.staged } });
+      origins[entry.path] = 'inline';
+    }
+    for (const asset of input.assets) {
+      const path = asset.path as string;
+      if (Object.hasOwn(asset, 'uploadId')) {
+        const staged = await deps.uploads!.sessions.getStagedFile(asset.uploadId as string) ??
+          fail(path, 'unknown upload');
+        if (staged.artifactId !== input.artifactId) fail(path, 'unknown upload');
+        if (stagedFileExpired(staged, Date.now(), stagedFileTtlMs)) fail(path, 'staged file expired');
+        spend(path, staged.size);
+        if (!profile.rules.mimeTypes.includes(staged.mimeType)) fail(path, 'MIME type not allowed by profile');
+        const ref = await pinnedCasRef(invocation, path, staged.digest, staged.size, fail,
+          'staged blob missing or digest mismatch');
+        files.push({ path, mimeType: staged.mimeType, staged: ref });
+        origins[path] = `upload:${staged.uploadId}`;
+        uploadPins.push({ digest: staged.digest, uploadId: staged.uploadId });
+      } else {
+        const digest = asset.digest as string;
+        const size = asset.size as number;
+        const mimeType = asset.mimeType as string;
+        spend(path, size);
+        if (!profile.rules.mimeTypes.includes(mimeType)) fail(path, 'MIME type not allowed by profile');
+        const ref = await pinnedCasRef(invocation, path, digest, size, fail);
+        files.push({ path, mimeType, staged: ref });
+        origins[path] = 'cas';
+      }
+    }
+    if (input.keepUnmodifiedPaths && input.expectedCurrentReleaseId != null) {
+      const base = await deps.publication.getRelease!(input.expectedCurrentReleaseId) ??
+        fail('(base release)', 'unknown release');
+      if (base.artifactId !== input.artifactId) fail('(base release)', 'unknown release');
+      const manifest = parseManifest(base.manifest);
+      for (const file of (manifest.files as { path: string; mimeType: string;
+        size: number; digest: string }[] | undefined) ?? []) {
+        if (Object.hasOwn(origins, file.path)) continue;
+        spend(file.path, file.size);
+        if (!profile.rules.mimeTypes.includes(file.mimeType)) fail(file.path, 'MIME type not allowed by profile');
+        const ref = await pinnedCasRef(invocation, file.path, file.digest, file.size, fail);
+        files.push({ path: file.path, mimeType: file.mimeType, staged: ref });
+        origins[file.path] = `carry:${input.expectedCurrentReleaseId}`;
+      }
+    }
+    return { files, origins, uploadPins };
+  }
+
   async function preparePublicationContent(input: PublicationContentRequest,
     invocation: ArtifactInvocationContext): Promise<PublicationContent> {
     if (input.edits === undefined) {
-      return resolveBundleAssets(invocation, input.artifactId,
-        { files: [], assets: [...input.assets], staged: input.staged },
-        { allowExtendedForms: input.operation === 'publish_bundle_v2',
-          keepUnmodifiedPaths: input.keepUnmodifiedPaths,
-          expectedCurrentReleaseId: input.expectedCurrentReleaseId ?? null });
+      // Copy/carry assets still resolve through the byte path until their
+      // metadata resolver lands; every other form is reference-based.
+      if (input.assets.some((asset) => Object.hasOwn(asset, 'sourceArtifactId') ||
+        Object.hasOwn(asset, 'carryFromReleaseId'))) {
+        return resolveBundleAssets(invocation, input.artifactId,
+          { files: [], assets: [...input.assets], staged: input.staged },
+          { allowExtendedForms: input.operation === 'publish_bundle_v2',
+            keepUnmodifiedPaths: input.keepUnmodifiedPaths,
+            expectedCurrentReleaseId: input.expectedCurrentReleaseId ?? null });
+      }
+      return resolvePublicationReferences(input, invocation);
     }
     if (input.staged.length > 0 || input.assets.length > 0) {
       // Edits carry their own content and apply to the pinned release: a
