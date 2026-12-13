@@ -251,12 +251,13 @@ export const createSessionTurnPilotRoutes = (deps: SessionTurnPilotDeps): Sessio
       }
     }
 
-    // Compensation only undoes a PENDING adoption: a marker that is merely absent never proves the
-    // adoption was cleaned up, and a settled adoption is authority this request must not detach.
+    // Compensation never undoes a SETTLED adoption — that binding is authority, not a recovery
+    // record. Any other state, including an unreadable one, goes to the release CAS: it is
+    // marker-guarded and is the only place that may clear a surviving marker or detach the exact
+    // identity, so a lost settlement stays recoverable.
     const detachAdoption = async (): Promise<void> => {
       if (adoption?.transitioned !== true || !isOwnAttached(bound, authority)) return;
-      const state = await deps.adoptionState(bound).catch(() => null);
-      if (state !== 'pending') return;
+      if (await deps.adoptionState(bound).catch(() => 'pending') === 'settled') return;
       await compensateSessionTurnAdoption(bound, deps.release, now);
     };
 
