@@ -1,6 +1,6 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { remoteMounts } from '../ports/remote.ts';
-import { createRemoteMeshRouterFromHandler, type RemoteRequestHandler, type RemoteSharedAuthority } from './mesh.ts';
+import { assertUnambiguousClaims, createRemoteMeshRouterFromHandler, type RemoteRequestHandler, type RemoteSharedAuthority } from './mesh.ts';
 import type { RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
 
 /**
@@ -54,7 +54,9 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
   }
   let handler: RemoteRequestHandler | undefined;
   let upgrade: RemoteMeshUpgradeSurface | undefined;
-  const claims = [...rootClaims, ...(options.claims ?? [])];
+  // Ownership is validated at preparation: an unrestricted or overlapping
+  // claim fails before the mesh ever mounts the namespace (B4, round 2).
+  const claims = assertUnambiguousClaims([...rootClaims, ...(options.claims ?? [])]);
   return {
     namespace,
     enabled: true,

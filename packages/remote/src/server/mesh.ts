@@ -166,6 +166,40 @@ async function admit(
   return true;
 }
 
+function normalizeClaim(claim: string): string {
+  let normalized = claim;
+  while (normalized.length > 1 && normalized.endsWith('/')) normalized = normalized.slice(0, -1);
+  return normalized;
+}
+
+// Namespace ownership must be unambiguous (B4, round 2): a root or wildcard
+// claim reclaims every route on the shared instance, and overlapping claims
+// make the owner of a path depend on registration order. Both are refused
+// before any route is registered, in either order. Returns the normalized
+// claims in declaration order.
+export function assertUnambiguousClaims(claims: readonly string[]): readonly string[] {
+  const normalized = claims.map((claim) => {
+    const prefix = normalizeClaim(claim);
+    if (prefix === '' || prefix === '/' || prefix.includes('*')) {
+      throw new Error(`Remote namespace claim ${claim} is an unrestricted root claim: a namespace owns bounded prefixes only`);
+    }
+    if (!prefix.startsWith('/')) {
+      throw new Error(`Remote namespace claim ${claim} must be an absolute path`);
+    }
+    return prefix;
+  });
+  for (let left = 0; left < normalized.length; left += 1) {
+    for (let right = left + 1; right < normalized.length; right += 1) {
+      const a = normalized[left];
+      const b = normalized[right];
+      if (a === b || b.startsWith(`${a}/`) || a.startsWith(`${b}/`)) {
+        throw new Error(`Remote namespace overlapping namespace claims: ${a} and ${b}`);
+      }
+    }
+  }
+  return normalized;
+}
+
 // The plugin contract mounts a default-env Hono; the Bindings typing is an
 // internal detail of the bounded dispatchers below.
 export function createRemoteMeshRouterFromHandler(
@@ -192,13 +226,8 @@ export function createRemoteMeshRouterFromHandler(
   // Only the prefixes this namespace declares are registered: the mesh mounts
   // several namespaces on one instance, so a root-mounted wildcard would claim
   // the neighbouring routes and make mutualized routing depend on registration
-  // order (B4).
-  for (const claim of claims) {
-    if (claim === '/') {
-      app.all('/*', dispatch);
-      continue;
-    }
-    const prefix = claim.endsWith('/') ? claim.slice(0, -1) : claim;
+  // order (B4). Ambiguous ownership is refused before anything is registered.
+  for (const prefix of assertUnambiguousClaims(claims)) {
     app.all(prefix, dispatch);
     app.all(`${prefix}/*`, dispatch);
   }

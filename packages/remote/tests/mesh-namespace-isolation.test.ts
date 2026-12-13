@@ -6,7 +6,7 @@ import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { createRemoteFeatureModule } from '../src/server/feature.ts';
-import { createRemoteNodeHandler } from '../src/server/mesh.ts';
+import { createRemoteMeshRouterFromHandler, createRemoteNodeHandler } from '../src/server/mesh.ts';
 
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
 
@@ -89,6 +89,62 @@ test('the remote namespace never claims the routes of another namespace', async 
     // remote catch-all.
     assert.equal((await fetch(`http://127.0.0.1:${port}/unclaimed`)).status, 404, `${name}: no namespace claims it`);
   }
+});
+
+// B4 (round 2): a claim of `/` is an unrestricted root claim — it reclaims
+// every neighbour route regardless of registration order — and overlapping
+// claims make ownership ambiguous. Both are rejected, in either order.
+test('an unrestricted root claim is rejected by the feature and by the router factory', () => {
+  const handler = createRemoteNodeHandler(new Hono());
+  const authority = { context: { verify: async () => verifiedInvocation }, receipts: { append: async () => undefined } };
+  assert.throws(
+    () => createRemoteMeshRouterFromHandler(handler, ['/'], authority),
+    /unrestricted root claim/,
+    'the router factory refuses a root claim',
+  );
+  assert.throws(
+    () => createRemoteFeatureModule({ enabled: true, claims: ['/'], createHandler: () => handler }),
+    /unrestricted root claim/,
+    'the feature refuses a root claim at preparation',
+  );
+  assert.throws(
+    () => createRemoteMeshRouterFromHandler(handler, ['/*'], authority),
+    /unrestricted root claim/,
+    'a wildcard claim is a root claim',
+  );
+});
+
+test('overlapping claims are rejected in both registration orders', () => {
+  const handler = createRemoteNodeHandler(new Hono());
+  const authority = { context: { verify: async () => verifiedInvocation }, receipts: { append: async () => undefined } };
+  for (const claims of [['/auth', '/auth/callback'], ['/auth/callback', '/auth']] as const) {
+    assert.throws(
+      () => createRemoteMeshRouterFromHandler(handler, [...claims], authority),
+      /overlapping namespace claims/,
+      `${claims.join(' then ')} must be rejected`,
+    );
+  }
+  assert.throws(
+    () => createRemoteMeshRouterFromHandler(handler, ['/remote-ui', '/remote-ui'], authority),
+    /overlapping namespace claims/,
+    'a duplicated claim overlaps itself',
+  );
+  // The feature's own declared prefixes are part of its ownership: a host
+  // claim that repeats or nests one of them is ambiguous too.
+  assert.throws(
+    () => createRemoteFeatureModule({ enabled: true, claims: ['/auth'], createHandler: () => handler }),
+    /overlapping namespace claims/,
+    're-claiming a root-declared prefix is rejected',
+  );
+  assert.throws(
+    () => createRemoteFeatureModule({ enabled: true, claims: ['/ws/v1/extra'], createHandler: () => handler }),
+    /overlapping namespace claims/,
+    'nesting inside a root-declared prefix is rejected',
+  );
+  // Segment boundaries are not overlaps: /auth and /authentication are
+  // disjoint prefixes and stay registrable.
+  assert.doesNotThrow(() => createRemoteMeshRouterFromHandler(handler, ['/auth', '/authentication'], authority));
+  assert.doesNotThrow(() => createRemoteFeatureModule({ enabled: true, claims: ['/authentication'], createHandler: () => handler }));
 });
 
 test('the namespace prefix never becomes public on a root mount', async (t) => {
