@@ -82,6 +82,13 @@ export interface PublicationBlobStore {
   putBlob(key: string, bytes: Uint8Array): Promise<void>;
   getBlob(key: string): Promise<Uint8Array | undefined>;
   /**
+   * M4 wiring (R1) — metadata of one stored blob without reading its bytes:
+   * the length and, on a versioned bucket, the immutable version identity of
+   * the current version. Absent means the store cannot pin a reference, so
+   * reference-based resolution fails closed instead of reading the blob.
+   */
+  statBlob?(key: string): Promise<{ readonly byteLength: number; readonly versionId?: string } | undefined>;
+  /**
    * Files parity LOT 2 §B.4: byte-range read (inclusive bounds). Optional:
    * the content handler falls back to getBlob + in-memory slicing.
    */
@@ -162,13 +169,23 @@ export function createMemoryStateStore(): PublicationStateStore {
 /** In-memory blob-store double for unit tests. */
 export function createMemoryBlobStore(): PublicationBlobStore {
   const blobs = new Map<string, Uint8Array>();
+  // One version identity per write, mirroring a versioned bucket: a later
+  // overwrite of a key never reuses the version a reference already pinned.
+  const versions = new Map<string, string>();
+  let sequence = 0;
   const store: PublicationBlobStore = {
     putBlob(key: string, bytes: Uint8Array): Promise<void> {
       blobs.set(key, bytes);
+      versions.set(key, `v-${++sequence}`);
       return Promise.resolve();
     },
     getBlob(key: string): Promise<Uint8Array | undefined> {
       return Promise.resolve(blobs.get(key));
+    },
+    statBlob(key: string): Promise<{ readonly byteLength: number; readonly versionId: string } | undefined> {
+      const bytes = blobs.get(key);
+      return Promise.resolve(bytes === undefined ? undefined
+        : { byteLength: bytes.byteLength, versionId: versions.get(key)! });
     },
     getBlobRange(key: string, start: number, endInclusive: number): Promise<Uint8Array | undefined> {
       const bytes = blobs.get(key);
@@ -193,6 +210,7 @@ export function createMemoryBlobStore(): PublicationBlobStore {
     deleteBlob(key: string): Promise<void> {
       if (!blobs.has(key)) throw new Error(`unknown blob: ${key}`);
       blobs.delete(key);
+      versions.delete(key);
       return Promise.resolve();
     },
   };
