@@ -242,12 +242,30 @@ export function createRemoteMeshRouterFromHandler(
   authority: RemoteSharedAuthority,
 ): Hono {
   const app = new Hono<{ Bindings: HttpBindings }>();
-  const dispatch: Handler<{ Bindings: HttpBindings }> = async (context) => {
+  // The plugin mounts this router under the namespace mount (`/apps` by
+  // default, `/` or a custom prefix when the host overrides it), but the
+  // native handler owns namespace-relative routes. The dispatch therefore
+  // rewrites the request target to the relative path before admitting and
+  // handling (N1, round 2): the matched route pattern ends with the claim
+  // (plus `/*`), so the mount length is what precedes it; the claim search
+  // is only a fallback for a pattern that does not carry the mount.
+  const dispatchFor = (claim: string): Handler<{ Bindings: HttpBindings }> => async (context) => {
     const incoming = context.env.incoming;
     const outgoing = context.env.outgoing;
     if (!incoming || !outgoing) {
       return Response.json({ code: 'internal_error' }, { status: 500 });
     }
+    const fullPath = context.req.path;
+    const routePath = context.req.routePath ?? '';
+    const mountLength = routePath.length - claim.length - (routePath.endsWith('/*') ? 2 : 0);
+    let relativePath = mountLength >= 0 ? fullPath.slice(mountLength) : fullPath;
+    if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
+      const at = fullPath.indexOf(claim);
+      relativePath = at >= 0 ? fullPath.slice(at) : fullPath;
+    }
+    const rawUrl = incoming.url ?? '/';
+    const queryAt = rawUrl.indexOf('?');
+    incoming.url = relativePath + (queryAt >= 0 ? rawUrl.slice(queryAt) : '');
     // The remote namespace shares the instance's account authority with the
     // other namespaces (Pages): the same context admits the invocation and the
     // same receipts port records the decision before the handler acts (B5).
@@ -262,6 +280,7 @@ export function createRemoteMeshRouterFromHandler(
   // the neighbouring routes and make mutualized routing depend on registration
   // order (B4). Ambiguous ownership is refused before anything is registered.
   for (const prefix of assertUnambiguousClaims(claims)) {
+    const dispatch = dispatchFor(prefix);
     app.all(prefix, dispatch);
     app.all(`${prefix}/*`, dispatch);
   }
