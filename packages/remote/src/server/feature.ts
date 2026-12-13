@@ -1,6 +1,6 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { remoteMounts } from '../ports/remote.ts';
-import { createRemoteMeshRouterFromHandler, type RemoteRequestHandler } from './mesh.ts';
+import { createRemoteMeshRouterFromHandler, type RemoteRequestHandler, type RemoteSharedAuthority } from './mesh.ts';
 import type { RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
 
 /**
@@ -10,8 +10,10 @@ import type { RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
  * `composeRemoteRoot` validates. The upgrade surface carries `/ws/v1` and
  * `/trunk/v1` through the mesh's `upgrade` seam.
  */
+export type RemoteFeatureInput = Parameters<ClusterMeshHonoNamespaceModule['createRouter']>[0];
+
 export type RemoteFeatureModule = ClusterMeshHonoNamespaceModule & {
-  readonly createUpgrade?: () => RemoteMeshUpgradeSurface | undefined;
+  readonly createUpgrade?: (input: RemoteFeatureInput) => RemoteMeshUpgradeSurface | undefined;
 };
 
 export interface RemoteFeatureOptions {
@@ -21,15 +23,23 @@ export interface RemoteFeatureOptions {
   // paths). Anything else belongs to the neighbouring namespaces.
   readonly claims?: readonly string[];
   // Builds the native remote handler on first plugin routing only: disabled
-  // preparation and disabled routing never invoke it.
-  readonly createHandler: () => RemoteRequestHandler;
+  // preparation and disabled routing never invoke it. The mesh hands it the
+  // instance's shared account ports, which the router enforces.
+  readonly createHandler: (authority: RemoteFeatureInput) => RemoteRequestHandler;
   // Builds the websocket/trunk surface on first bridge resolution only.
-  readonly createUpgrade?: () => RemoteMeshUpgradeSurface | undefined;
+  readonly createUpgrade?: (authority: RemoteFeatureInput) => RemoteMeshUpgradeSurface | undefined;
 }
 
 // The paths the relocated Remote root answers by itself, taken from the same
 // mount map the rest of the composition uses.
 const rootClaims = [remoteMounts.siteLogin.path, '/ws/v1', remoteMounts.trunk] as const;
+
+// The mesh hands the same `{ context, receipts }` ports to every namespace.
+// The published mesh build types its receipts with a branded idempotency key
+// the remote mirror cannot name (BR2-EX1), so the ports are taken structurally
+// here: one cast, at the boundary the deviation already documents.
+const sharedAuthority = (input: RemoteFeatureInput): RemoteSharedAuthority =>
+  input as unknown as RemoteSharedAuthority;
 
 export function createRemoteFeatureModule(options: RemoteFeatureOptions): RemoteFeatureModule {
   const namespace = Object.keys(remoteMounts.clusterMesh.mounts)[0] as '/apps';
@@ -48,13 +58,13 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
   return {
     namespace,
     enabled: true,
-    createRouter: () => {
-      handler ??= options.createHandler();
-      return createRemoteMeshRouterFromHandler(handler, claims);
+    createRouter: (input) => {
+      handler ??= options.createHandler(input);
+      return createRemoteMeshRouterFromHandler(handler, claims, sharedAuthority(input));
     },
     createUpgrade: options.createUpgrade
-      ? () => {
-        upgrade ??= options.createUpgrade?.();
+      ? (input) => {
+        upgrade ??= options.createUpgrade?.(input);
         return upgrade;
       }
       : undefined,

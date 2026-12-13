@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import type { Handler } from 'hono';
@@ -64,11 +65,113 @@ export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
   headers: { 'x-hono-already-sent': 'true' },
 });
 
+// The mesh ports this namespace binds to. Declared structurally because the
+// remote package mirrors the mesh contract types locally: its own dependency
+// pin is the published build, which predates the namespace upgrade seam
+// (BR2-EX1 deviation).
+export interface RemoteInvocationRequest {
+  readonly invocationId: string;
+  readonly correlationId: string;
+  readonly generationId: string;
+  readonly method: string;
+  readonly path: string;
+}
+
+export interface RemoteInvocationReceipt {
+  readonly receiptId: string;
+  readonly invocationId: string;
+  readonly correlationId: string;
+  readonly generationId: string;
+  readonly idempotencyKey: string;
+  readonly occurredAt: string;
+  readonly stage: 'verified';
+  readonly decision: 'accepted' | 'refused';
+  readonly reason?: string;
+}
+
+export interface RemoteSharedAuthority {
+  readonly context: { verify(input: RemoteInvocationRequest): Promise<unknown> };
+  readonly receipts: { append(receipt: RemoteInvocationReceipt): Promise<void> };
+}
+
+function headerValue(incoming: IncomingMessage, name: string): string | undefined {
+  const value = incoming.headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function invocationOf(incoming: IncomingMessage): RemoteInvocationRequest {
+  const invocationId = headerValue(incoming, 'x-invocation-id') ?? randomUUID();
+  return {
+    invocationId,
+    correlationId: headerValue(incoming, 'x-correlation-id') ?? invocationId,
+    generationId: headerValue(incoming, 'x-generation-id') ?? 'remote-mesh',
+    method: incoming.method ?? 'GET',
+    path: (incoming.url ?? '/').split('?', 1)[0],
+  };
+}
+
+function receiptOf(
+  invocation: RemoteInvocationRequest,
+  decision: 'accepted' | 'refused',
+  reason?: string,
+): RemoteInvocationReceipt {
+  return {
+    receiptId: `${invocation.invocationId}:verified`,
+    invocationId: invocation.invocationId,
+    correlationId: invocation.correlationId,
+    generationId: invocation.generationId,
+    idempotencyKey: `${invocation.invocationId}:verified`,
+    occurredAt: new Date().toISOString(),
+    stage: 'verified',
+    decision,
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
+
+function answer(outgoing: ServerResponse, status: number, body: unknown): void {
+  if (outgoing.headersSent || outgoing.destroyed) return;
+  const payload = JSON.stringify(body);
+  outgoing.writeHead(status, {
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(payload),
+    'content-type': 'application/json',
+  });
+  outgoing.end(payload);
+}
+
+// Admits one invocation through the shared account authority and records the
+// decision before the handler acts. A refused invocation never reaches the
+// remote handler; a receipts port that cannot record an acceptance refuses it
+// rather than serve an unreceipted effect.
+async function admit(
+  authority: RemoteSharedAuthority,
+  incoming: IncomingMessage,
+  outgoing: ServerResponse,
+): Promise<boolean> {
+  const invocation = invocationOf(incoming);
+  try {
+    await authority.context.verify(invocation);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'invocation refused';
+    await authority.receipts.append(receiptOf(invocation, 'refused', reason)).catch(() => undefined);
+    answer(outgoing, 403, { error: 'authority_refused' });
+    return false;
+  }
+  try {
+    await authority.receipts.append(receiptOf(invocation, 'accepted'));
+  } catch {
+    answer(outgoing, 503, { error: 'authority_unavailable' });
+    return false;
+  }
+  return true;
+}
+
 // The plugin contract mounts a default-env Hono; the Bindings typing is an
 // internal detail of the bounded dispatchers below.
 export function createRemoteMeshRouterFromHandler(
   handler: RemoteRequestHandler,
   claims: readonly string[],
+  authority: RemoteSharedAuthority,
 ): Hono {
   const app = new Hono<{ Bindings: HttpBindings }>();
   const dispatch: Handler<{ Bindings: HttpBindings }> = async (context) => {
@@ -76,6 +179,12 @@ export function createRemoteMeshRouterFromHandler(
     const outgoing = context.env.outgoing;
     if (!incoming || !outgoing) {
       return Response.json({ code: 'internal_error' }, { status: 500 });
+    }
+    // The remote namespace shares the instance's account authority with the
+    // other namespaces (Pages): the same context admits the invocation and the
+    // same receipts port records the decision before the handler acts (B5).
+    if (!(await admit(authority, incoming, outgoing))) {
+      return RESPONSE_ALREADY_SENT;
     }
     await handler(incoming, outgoing);
     return RESPONSE_ALREADY_SENT;
