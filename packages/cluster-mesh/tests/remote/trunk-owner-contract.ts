@@ -1,37 +1,11 @@
-// §8 acceptance (round 8, DECISION-F-r8.md item 2) — the per-member contract
-// of `TrunkLinkOwner` and the machinery that checks it. This is the evidence
-// for the merge criterion; the syntactic module-scope scan that stays in
-// `trunk-capability-confinement.spec.ts` is only a tripwire.
-//
-// The contract is deliberately member-by-member and fail-closed:
-//
-//   * The member inventory is read from the DECLARED `TrunkLinkOwner`
-//     interface, not from the runtime object and not from a hand-written list.
-//     Every declared member must have exactly one entry in `MEMBERS`, and a
-//     member shape the contract cannot classify (a data property, a call or
-//     index signature) fails the inventory instead of being skipped.
-//   * Every member is invoked with representative arguments for BOTH endpoint
-//     roles, including the parameterized accessors and commands. A required
-//     parameter is one without `?` and without an initializer; a rest
-//     parameter is not required.
-//   * A result must be a primitive, a deeply frozen plain-data graph, or a
-//     frozen capability object. The graph walk covers symbol and
-//     non-enumerable keys, rejects accessor properties (a frozen getter is
-//     still a live view, not a copy), rejects `Map`/`Set` and every non-plain
-//     object or array element function (freezing those protects nothing), and
-//     accepts a function only as an own data property of a frozen plain
-//     object — the capability shape.
-//   * A mutation attempt on the returned handout must never move the next
-//     read. The comparison read is taken BEFORE the mutation, which is the
-//     ordering the round-7 prover got wrong, and it covers both the member's
-//     own next read (for read-only members) and the owner's full observable
-//     state (for every member).
-//
-// What this does NOT prove, on purpose: it cannot inspect a closure body, so
-// "the capability's methods route mutation through the owner" stays a design
-// property of `trunk/link.ts`, checked by review. What it does prove is
-// structural: no member hands out a live internal record, a writable copy, an
-// opaque container or a bare closure.
+// §8 acceptance (DECISION-F-r8.md item 2) checks representative calls to every
+// declared TrunkLinkOwner member on both roles and to allowlisted capability
+// methods. It checks their expected outcomes, recursive freezing of returned
+// data and capability objects, and that attempted data writes leave repeatable
+// reads and sampled owner state unchanged. The own-property walk includes
+// symbols and non-enumerables and rejects cycles, accessors and opaque containers.
+// Freezing alone cannot establish detachment or freshness. Callable assertions
+// cover observable results and refusals. The checker does not inspect closure bodies.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,10 +81,8 @@ export type Outcome = 'success' | 'refusal' | 'null';
 export interface CallContract {
   readonly expected: Outcome | Readonly<Record<Role, Outcome>>;
   /**
-   * True for a read-only member: invoking it twice is comparable, so the
-   * contract can compare the member's own next read before/after a mutation.
-   * A command consumes a sequence slot or advances the generation, so its
-   * comparison uses the sampled owner state.
+   * A repeatable call admits a before/after comparison of its own result.
+   * Commands that change state use the sampled owner state.
    */
   readonly repeatable: boolean;
   /** Comparable view for a repeated call that deliberately issues fresh methods. */
@@ -295,11 +267,20 @@ export const MEMBERS: Readonly<Record<string, MemberContract>> = {
     args: (fixture) => [{ purpose: 'lifecycle', direction: fixture.outbound }],
     repeatable: true,
     expected: 'success',
-    // Each issuance creates new closures. Compare the own data and callable slots.
-    readView: (value) => Reflect.ownKeys(value as object).map((key) => {
-      const property: unknown = Object.getOwnPropertyDescriptor(value, key)?.value;
-      return typeof property === 'function' ? [key, 'method'] : [key, 'data', property];
-    }),
+    // Each issuance creates new closures. Compare data and sharing among callable slots.
+    readView: (value) => {
+      if (value === null || typeof value !== 'object') return value;
+      const methods = new Map<object, number>();
+      return Reflect.ownKeys(value).map((key) => {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (descriptor === undefined || !('value' in descriptor)) return [key, 'accessor'];
+        const property: unknown = descriptor.value;
+        if (typeof property !== 'function') return [key, 'data', property];
+        const index = methods.get(property) ?? methods.size;
+        methods.set(property, index);
+        return [key, 'method', index];
+      });
+    },
   },
   bindTerminal: {
     args: (fixture) => [fixture.terminalCapability, fixture.bindRequest], repeatable: false, expected: 'success',

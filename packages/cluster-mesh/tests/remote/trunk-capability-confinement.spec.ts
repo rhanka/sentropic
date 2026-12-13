@@ -1,31 +1,10 @@
-// §8 merge criterion (DECISION-F-r8.md, round 8) — generation-scoped state is
-// reachable only through the link owner, and the owner hands out no live
-// reference to it. The evidence is a PER-MEMBER CONTRACT, not a reflective
-// universal prover:
+// The §8 fixtures exercise every TrunkLinkOwner member on both endpoint roles.
+// The declared interface, fixture table and runtime owner must agree on the
+// member inventory. The fixtures check representative outcomes, returned data,
+// declared capabilities and the effect of attempted data writes on sampled reads.
 //
-//   * `trunk-owner-contract.ts` reads the DECLARED `TrunkLinkOwner` interface,
-//     requires exactly one contract entry per declared member (a member without
-//     an entry, or an entry without a member, fails), invokes every member with
-//     representative arguments for BOTH roles — parameterized accessors and
-//     commands included — and checks that the result is a primitive, a deeply
-//     frozen plain-data graph (symbol and non-enumerable keys walked, `Map`/
-//     `Set` and every opaque container rejected, accessors rejected) or a
-//     frozen capability object.
-//   * A mutation attempt on the returned handout must never move the next read,
-//     with the comparison read taken BEFORE the mutation: the member's own next
-//     read for a read-only member, and the owner's full observable state for
-//     every member.
-//   * The owner's runtime keys must equal the declared interface exactly, so a
-//     hidden or missing entry point fails here.
-//
-// The two module-scope scans below are kept ONLY AS A TRIPWIRE: they recognise
-// selected syntactic write forms, which is not a confinement proof (they miss
-// aliases, helper closures, computed calls and mutable state captured by
-// module-initialised closures). They are cheap and catch the ordinary
-// regression; the contract above is what §8 rests on. The unsound round-7
-// universal prover — refusing every member that takes a parameter, treating a
-// closure as immutable, ignoring symbol and non-enumerable keys, and
-// serialising the comparison read AFTER the mutation — is gone.
+// The module-scope scans flag selected syntactic write forms as tripwires.
+// They cannot see aliases, helper closures or captured state.
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,6 +127,9 @@ const moduleScope = trunkModules().map((module) => ({ module, file: parse(join(T
 
 const declared = declaredOwnerMembers();
 const declaredNames = declared.map((member) => member.name).sort();
+
+const invokeMember = (receiver: object, name: string, args: readonly unknown[]): unknown =>
+  (receiver as Record<string, (...supplied: unknown[]) => unknown>)[name](...args);
 
 const mutationViolations = (
   handout: unknown,
@@ -289,12 +271,45 @@ describe('RM-C §8 owner confinement contract', () => {
         if (!hasRequiredArguments(member, args)) {
           failures.push(`${role}.${member.name}: the contract supplies ${args.length} of ${member.required} required arguments`);
         }
-        const invoke = (): unknown =>
-          (owner as unknown as Record<string, (...supplied: unknown[]) => unknown>)[member.name](...args);
+        const invoke = (): unknown => invokeMember(owner, member.name, args);
         failures.push(...callViolations(invoke, owner, contract, capabilitySurface(member.name))
           .map((violation) => `${role}.${member.name}: ${violation}`));
       }
       expect(failures).toEqual([]);
+    });
+
+    it(`checks callable operations, credentials and terminal handles on the ${role} owner`, () => {
+      for (const method of CAPABILITY_SURFACES.operations.methods) {
+        const fixture = prepareOwner(role);
+        const operations = fixture.owner.operations();
+        const contract = MEMBERS[method];
+        const args = contract.args(fixture);
+        const invoke = () => invokeMember(operations, method, args);
+        expect(callViolations(invoke, fixture.owner, contract, capabilitySurface(method)),
+          `operations.${method}`).toEqual([]);
+      }
+
+      const fixture = prepareOwner(role);
+      const { owner, lifecycleCapability, terminalCapability, resume } = fixture;
+      for (const method of CAPABILITY_SURFACES.issueCapability.methods) {
+        const args = method === 'isNodeAuthorized' ? ['node-1'] : [];
+        const invoke = () => invokeMember(lifecycleCapability, method, args);
+        expect(callViolations(invoke, owner, { expected: 'success', repeatable: true, refusalResult: false }),
+          `issueCapability.${method}`).toEqual([]);
+      }
+
+      const handles = [fixture.handle];
+      if (role === 'app') {
+        const translated = owner.translateResume(terminalCapability, resume);
+        if (!translated.ok) throw new Error(`expected a translated terminal handle: ${translated.code}`);
+        handles.push(translated.handle);
+      }
+      for (const handle of handles) {
+        for (const method of CAPABILITY_SURFACES.bindTerminal.methods) {
+          expect(callViolations(() => handle[method](), owner,
+            { expected: 'success', repeatable: true, refusalResult: false }), `handle.${method}`).toEqual([]);
+        }
+      }
     });
   }
 
