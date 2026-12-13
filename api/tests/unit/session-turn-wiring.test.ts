@@ -380,4 +380,92 @@ describe('session turn lease attach port', () => {
 
     expect(release).not.toHaveBeenCalled();
   });
+
+  it('never releases a pre-existing own binding its adoption merely retained', async () => {
+    // The binding was already attached to this caller before the request (another tab holds its
+    // lease): the adoption retained it unchanged, so a faulting confirmation must not detach it.
+    const preExisting = attachedBinding({ version: 3 });
+    const find = vi.fn()
+      .mockResolvedValueOnce(preExisting)
+      .mockRejectedValueOnce(new Error('connection terminated'));
+    const release = vi.fn(async () => true);
+    const adopt = vi.fn(async () => adoptedRecord({ version: 3 }));
+    const attach = createSessionTurnAttach({ adopt, find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(adopt).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('adopts nothing when the pre-adoption read faults', async () => {
+    // Without knowing the prior state nothing may be established: aborting before the adoption
+    // leaves no half-bound binding and answers the classified refusal instead of a raw fault.
+    const find = vi.fn(async () => { throw new Error('connection terminated'); });
+    const release = vi.fn(async () => true);
+    const adopt = vi.fn(async () => adoptedRecord());
+    const attach = createSessionTurnAttach({ adopt, find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure).toBeInstanceOf(SessionTurnAttachError);
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(adopt).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('refuses a confirmation landed on another principal without releasing it', async () => {
+    const foreign = attachedBinding({ principalId: 'principal-2' });
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(foreign);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure?.refusal).toBe('session_turn_authority_refused');
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('conflicts on a confirmation that landed ended, without releasing it', async () => {
+    const ended = attachedBinding({ status: 'ended' });
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(ended);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure?.refusal).toBe('session_turn_conflict');
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('refuses unavailable on a confirmation that landed detached, without releasing it', async () => {
+    const detached = attachedBinding({ detachedAt: '2026-12-12T10:05:00.000Z', status: 'detached' });
+    const find = vi.fn().mockResolvedValue(detached);
+    find.mockResolvedValueOnce(null);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('never releases the row a concurrent renewal already moved past the adoption', async () => {
+    // This call adopted version 1; another tab renewed the same caller's binding to version 2
+    // before the confirmation faulted. Only the exact adopted row is this call's to undo.
+    const renewed = attachedBinding({ updatedAt: '2026-12-12T10:01:00.000Z', version: 2 });
+    const find = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('connection terminated'))
+      .mockResolvedValueOnce(renewed);
+    const release = vi.fn(async () => true);
+    const attach = createSessionTurnAttach({ adopt: vi.fn(async () => adoptedRecord()), find, release });
+
+    const failure = await attachFailure(attach);
+
+    expect(failure?.refusal).toBe('session_turn_unavailable');
+    expect(release).not.toHaveBeenCalled();
+  });
 });
