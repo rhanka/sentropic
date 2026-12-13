@@ -16,14 +16,15 @@ import {
   ARTIFACTS_TOOL_DEFINITIONS, compileArtifactsProfile, createRadarKeyDerivation, RADAR_ARTIFACTS_PROFILE,
   type ArtifactsToolName,
 } from '@sentropic/artifacts/mcp-core';
-import { createArtifactCommitCoordinator, type AuthorizeCommit, type FinalizeRequest, type FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import { createArtifactCommitCoordinator, type AuthorizeCommit, type FinalizeRequest, type FinalizeResult,
+  type FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { createPostgresClaimGuardedRefs, createUploadSweeper } from '@sentropic/artifacts/server/gc';
 import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import { UNKNOWN_USER_REF, type PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
 import { canonicalManifest, manifestDigest, parseManifest } from '@sentropic/artifacts/codecs';
 import { createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService,
-  type FinalizeResult, type GuardedPublishInput } from '@sentropic/artifacts/server/publication';
+  type GuardedPublishInput } from '@sentropic/artifacts/server/publication';
 import pg from 'pg';
 import { normalizeEmail } from '../../core/src/email.ts';
 import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegments } from '../../core/src/ports/profile.ts';
@@ -123,7 +124,8 @@ export function pagesBrowserUploadEnabled(value: string | undefined) {
  */
 export type StagedPublisherPorts = {
   app: Pick<ArtifactApp, 'preparePublicationContent'>;
-  store: { getArtifactAcl(artifactId: string): Promise<{ ownerId: string; storageScopeId: string } | undefined> };
+  store: { getArtifactAcl(artifactId: string):
+    Promise<{ ownerId: string; storageScopeId?: string } | undefined> };
   refs: { unpin(digest: string, owner: string): Promise<void> };
   directory: { describePrincipal(storageScopeId: string, actorId: string):
     Promise<{ userRef: string } | undefined> };

@@ -19,9 +19,12 @@ const owner = 'owner-1';
 const artifactId = '11111111-1111-4111-8111-111111111111';
 const sha = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
+type StoredReceipt = { scopeId: string; internalKey: string; commandHash: string;
+  codecVersion: string; createdAt: string; receipt: unknown };
+
 function world() {
   const publications: GuardedPublishInput[] = [];
-  const receipts = new Map<string, unknown>();
+  const receipts = new Map<string, StoredReceipt>();
   const unpinned: string[] = [];
   const ids = new Map<string, { releaseId: string; manifest: string }>();
   const ports: StagedPublisherPorts = {
@@ -39,8 +42,11 @@ function world() {
     filePublication: { publishFinalized: async (input) => {
       publications.push(input);
       const key = `${input.identity.internalKey}/${input.identity.commandHash}`;
-      const replayed = receipts.get(key) as { receipt: unknown } | undefined;
-      if (replayed) return { ok: true, result: replayed };
+      const replayed = receipts.get(key);
+      const committed = (stored: StoredReceipt, wasReplayed: boolean) => ({ ok: true as const,
+        result: stored, invocationId: input.invocationId ?? 'inv-1', commitState: 'committed' as const,
+        replayed: wasReplayed });
+      if (replayed) return committed(replayed, true);
       let releaseId = ids.get(key)?.releaseId;
       let manifest = ids.get(key)?.manifest;
       if (releaseId === undefined || manifest === undefined) {
@@ -56,7 +62,7 @@ function world() {
         createdAt: '2026-12-12T00:00:00Z', receipt: { releaseId, manifest,
           ...(input.metadata === undefined ? {} : { metadata: input.metadata }) } };
       receipts.set(key, stored);
-      return { ok: true, result: stored };
+      return committed(stored, false);
     } },
     urls: (id, releaseId) => ({ stableUrl: `https://${id}.pages.test/`,
       versionUrl: `https://${releaseId}.pages.test/` }),

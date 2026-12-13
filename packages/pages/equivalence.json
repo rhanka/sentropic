@@ -118,7 +118,7 @@
     "server/router.ts": "514f4d60650d8f4f812fdd585ebf036ffc62bfc3cbe451933fdbc4dc02236e35",
     "server/v1/artifact-application.ts": "44c177254a85f80cb558bca242d2f466d256ce735c94162c05c2bbd1674c7b1a",
     "server/v1/artifact-routes.ts": "dddc28b5704965f14be18447f466f6f8653c48af026be0a1b66d66455fe3c3b8",
-    "server/v1/artifacts.ts": "17c1dad42723df6447150e5293e3c64368ee578f33b77e00279aba0e1cd7bc2a",
+    "server/v1/artifacts.ts": "fd2e7ee8da7adc0dcf94f347141dd51af3d4fe769d1d8f46e8f65c382b8a7040",
     "server/v1/comments-authority.ts": "d656fa1aed9cee7cab00a48d4a07ff185d3dcba58f8b94798b4c1d412be74469",
     "server/v1/cutover.ts": "54ffce143fb2d32171a97539df15b601e7ed12192e38ace6f1b85f5a4dee1ea7",
     "server/v1/delete-confirmation.ts": "ac7c9550acbb7a061ad0e9decaeabe7ada4e0757e51d6680f092f2718f8e94be",
