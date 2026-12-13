@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.30.5",
+  "version": "0.30.14",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -47,6 +47,10 @@
     "./speech": {
       "types": "./dist/speech/index.d.ts",
       "import": "./dist/speech/index.js"
+    },
+    "./session-archive": {
+      "types": "./dist/session-archive/index.d.ts",
+      "import": "./dist/session-archive/index.js"
     },
     ".": {
       "types": "./dist/index.d.ts",
@@ -99,6 +103,14 @@
     "./compose/comments": {
       "types": "./dist/compose/comments.d.ts",
       "import": "./dist/compose/comments.js"
+    },
+    "./memory": {
+      "types": "./dist/memory/access-port.d.ts",
+      "import": "./dist/memory/access-port.js"
+    },
+    "./compose/memory": {
+      "types": "./dist/compose/memory.d.ts",
+      "import": "./dist/compose/memory.js"
     },
     "./notifications": {
       "types": "./dist/notifications/index.d.ts",
@@ -243,6 +255,22 @@
     "./loaders/mcp": {
       "types": "./dist/loaders/mcp/index.d.ts",
       "import": "./dist/loaders/mcp/index.js"
+    },
+    "./node-enrolment": {
+      "types": "./dist/node-enrolment/index.d.ts",
+      "import": "./dist/node-enrolment/index.js"
+    },
+    "./node-enrolment/wire": {
+      "types": "./dist/node-enrolment/wire.d.ts",
+      "import": "./dist/node-enrolment/wire.js"
+    },
+    "./replay-guard": {
+      "types": "./dist/replay-guard/index.d.ts",
+      "import": "./dist/replay-guard/index.js"
+    },
+    "./trunk": {
+      "types": "./dist/trunk/index.d.ts",
+      "import": "./dist/trunk/index.js"
     }
   },
   "files": [
@@ -259,6 +287,12 @@
   "publishConfig": {
     "provenance": true,
     "access": "public"
+  },
+  "bin": {
+    "session-archive": "./dist/session-archive/bin.js"
+  },
+  "engines": {
+    "node": ">=22.13.0 <23.0.0 || >=23.4.0"
   },
   "sideEffects": [
     "./ui/*.svelte",
@@ -287,7 +321,7 @@
     "@sentropic/design-system-svelte": "^0.34.0",
     "@sentropic/auth-ui": "^0.9.0",
     "svelte": "^5.0.0",
-    "@sentropic/engram": ">=0.29.1 <0.30.0",
+    "@sentropic/engram": ">=0.29.2 <0.30.0",
     "@sentropic/comments": "^0.3.0 || ^0.4.0",
     "@sentropic/llm-mesh": "0.19.2 || >=0.22.0 <0.39.0",
     "@sentropic/llm-gateway": ">=0.19.0 <0.28.0",
@@ -312,7 +346,7 @@
     "jose": { "optional": true }
   },
   "devDependencies": {
-    "@sentropic/engram": "0.29.1",
+    "@sentropic/engram": "0.29.2",
     "@types/node": "^22.10.10",
     "typescript": "5.4.5"
   }

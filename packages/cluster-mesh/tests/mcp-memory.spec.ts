@@ -46,7 +46,7 @@ describe('engram memory builtin', () => {
   it.each(['absent', 'incompatible', 'partial'] as const)(
     'should refuse selected compilation atomically when the engram peer is %s', async (state) => {
       if (state !== 'absent') tree.install('app', {
-        name: '@sentropic/engram', version: state === 'incompatible' ? '0.27.9' : '0.29.1',
+        name: '@sentropic/engram', version: state === 'incompatible' ? '0.27.9' : '0.29.2',
         exports: { './mcp-memory': { source: moduleSource('engram', []) } },
       });
       const peerModules = modules();
@@ -96,14 +96,14 @@ describe('engram memory builtin', () => {
     expect(registry.compiled()).toBeUndefined();
   });
 
-  it('should align the catalog engram peer range with package.json across 0.29.1', () => {
+  it('should align the catalog engram peer range with package.json across 0.29.2', () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    expect(ENGRAM_MEMORY_RANGE).toBe('>=0.29.1 <0.30.0');
+    expect(ENGRAM_MEMORY_RANGE).toBe('>=0.29.2 <0.30.0');
     expect(ENGRAM_MEMORY_RANGE).toBe(manifest.peerDependencies['@sentropic/engram']);
     expect(satisfiesRange(manifest.devDependencies['@sentropic/engram'], ENGRAM_MEMORY_RANGE)).toBe(true);
     expect(PROVIDER_CATALOG['mcp/memory'].range).toBe(ENGRAM_MEMORY_RANGE);
     expect(PROVIDER_CATALOG['engram-memory/substrate'].range).toBe(ENGRAM_MEMORY_RANGE);
-    for (const v of ['0.29.1', '0.29.9']) {
+    for (const v of ['0.29.2', '0.29.9']) {
       expect(satisfiesRange(v, ENGRAM_MEMORY_RANGE), v).toBe(true);
     }
     for (const v of ['0.21.3', '0.22.0', '0.27.9', '0.28.0', '0.29.0']) {
