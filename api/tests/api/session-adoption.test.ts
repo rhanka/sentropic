@@ -905,6 +905,40 @@ describe('session adoption workspace binding', () => {
     }
   });
 
+  // N13: the fence is sampled again after the state read and after the marker delete, and a failed
+  // sample ROLLS THE TRANSACTION BACK instead of returning from it, so a cutover that lands inside
+  // either await can never commit the marker deletion it was supposed to prevent.
+  it('rolls the marker deletion back when the cutover lands after the second fence sample', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-41', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      let fenceCalls = 0;
+      // The fence passes on entry, after the marker lock and after the state read, then flips: the
+      // fourth sample only happens once the marker delete has been written.
+      const cutover = () => { fenceCalls += 1; return fenceCalls <= 3; };
+      await expect(adoptions.settle({ binding, transitioned: true, fence: cutover }))
+        .resolves.toBe('stale_generation');
+      expect(fenceCalls).toBe(4);
+      // The deleted row is back: the marker the settlement wrote is still there and the exact
+      // binding is untouched, so the adoption stays recoverable.
+      const markers = await db.execute(sql`SELECT count(*)::int AS count
+        FROM control.session_turn_adoptions WHERE session_id = ${input.sessionId}`);
+      expect((markers.rows[0] as unknown as { count: number }).count).toBe(1);
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('pending');
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'attached', version: binding.version });
+      // Recovery still owns the attachment: the sweep is what undoes it.
+      await adoptions.reconcile(input.sessionId, new Date(Date.now() + 120_000));
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'detached', version: binding.version + 1 });
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
   // N11: an ambiguous settlement — the transaction commits and its acknowledgement is lost — is
   // resolved against persisted state, and settles idempotently.
   it('resolves a committed settlement whose acknowledgement was lost, and stays idempotent', async () => {
