@@ -152,6 +152,27 @@ export function runStoreConformance(backend: ConformanceBackend): void {
       } finally { await h.close(); }
     });
 
+    it('claims a failed stage-blob whose deadline is not numeric and no other kind', async () => {
+      const h = await backend.open();
+      try {
+        // A payload repaired by hand or written by an older writer can carry a
+        // non-numeric deadline. The failed stage-blob stays claimable; a
+        // commit-release with the same payload must stay untouched instead of
+        // failing the numeric cast of the deadline.
+        const payload = { artifactId: 'odd', preparedAtMs: 10, cleanupDeadlineMs: 'soon' };
+        const stage = await h.store.record('stage-blob', payload);
+        await h.store.markFailed(stage.intentId, 'delete unavailable');
+        const release = await h.store.record('commit-release', payload);
+        expect((await h.store.listPreparationIntents({ throughMs: 20 })).map((i) => i.intentId)).toContain(stage.intentId);
+        expect(await h.store.claimPreparationCleanup(release.intentId, 20)).toBeUndefined();
+        const claimed = await h.store.claimPreparationCleanup(stage.intentId, 20);
+        expect(claimed?.state).toBe('failed');
+        expect(claimed?.error).toBe('delete unavailable');
+        await h.store.settlePreparationCleanup(stage.intentId);
+        expect((await h.store.get(release.intentId))?.state).toBe('pending');
+      } finally { await h.close(); }
+    });
+
     it('executes idempotent operations once per winner and conflicts on a different hash', async () => {
       const h = await backend.open();
       try {

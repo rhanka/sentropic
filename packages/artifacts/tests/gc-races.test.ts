@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createPostgresGcService,
+  createPostgresExecutorDeletionClaimStore,
   createGcService,
   createMemoryRefcountStore,
   createMemoryDeletionClaimStore,
@@ -65,6 +66,26 @@ describe('garbage collection', () => {
     } }, 'artifacts/');
     expect(report.deleted).toEqual([KEY_A]);
     expect(events).toEqual(['begin', 'lock', 'delete', 'commit', 'release']);
+  });
+
+  it('returns a claim-store lease dirtied by a failed rollback to the executor (E4)', async () => {
+    const released: unknown[] = [];
+    const store = createPostgresExecutorDeletionClaimStore({
+      ensureCoordinationRow: async () => {},
+      beginFinalization: async () => ({
+        query: async () => ({ rows: [], rowCount: 1 }),
+        beginReadCommitted: async () => {}, lockOperationKey: async () => {},
+        readReceipt: async () => undefined, insertReceipt: async () => {},
+        commit: async () => { throw new Error('commit failed'); },
+        rollback: async () => { throw new Error('rollback failed'); },
+        release: (error?: unknown) => { released.push(error); },
+      }),
+    }, () => createMemoryRefcountStore());
+    // The caller keeps the original failure, and the client goes back dirty:
+    // a half-rolled-back connection must not rejoin the pool.
+    await expect(store.claim(digestOf(KEY_A), 'holder')).rejects.toThrow(/commit failed/);
+    expect(released).toHaveLength(1);
+    expect((released[0] as Error).message).toBe('rollback failed');
   });
 
   it('collects unreferenced blobs and reports the report', async () => {
