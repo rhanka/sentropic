@@ -296,6 +296,15 @@ test('path rewriting supports mounts containing the claim and refuses encoded se
     '/apps/auth/%09..%09/secret',
     '/apps/auth/%0A..%0A/secret',
     '/apps/auth/%0D..%0D/secret',
+    // R5-1 (round 5): the URL parser also strips a leading or trailing U+0020
+    // space before resolving its input, so an encoded space after a dot
+    // segment turns it into a parent escape: the path admitted and receipted
+    // is `/auth/.. ` (or `/ws/v1/.. `), while the handler is handed `/` (or
+    // `/ws/`) — a parent route outside the claim.
+    '/apps/auth/..%20',
+    '/apps/auth/%2e%2e%20',
+    '/apps/auth/.%20',
+    '/apps/ws/v1/..%20',
   ];
   for (const unsafe of unsafePaths) {
     const res = await rawGet(port, unsafe);
