@@ -133,10 +133,10 @@ describe('product session-turn wiring', () => {
  * The listing answers from two asynchronous reads (the query, then the revalidation of what it
  * reported), so the fake database answers each one by the table it addresses.
  */
-const listRow = (activeTurnId: string | null = null) => ({
+const listRow = (activeTurnId: string | null = null, sessionId = 'session-1') => ({
   active_turn_id: activeTurnId,
   last_activity_at: new Date('2026-12-12T11:00:00.000Z'),
-  session_id: 'session-1',
+  session_id: sessionId,
   updated_at: new Date('2026-12-12T10:00:00.000Z'),
   workspace_id: 'workspace-1',
 });
@@ -144,11 +144,12 @@ const listRow = (activeTurnId: string | null = null) => ({
 const listInput = { limit: 20, principalId: 'principal-1', tenantId: 'tenant-1', workspaceId: 'workspace-1' };
 const served = { generationId: 'generation-1', status: 'active' };
 
-const listDb = (rows: ReturnType<typeof listRow>[], live: string[] = []) => {
+const listDb = (
+  rows: ReturnType<typeof listRow>[],
+  live: { session_id: string; turn_id: string }[] = [],
+) => {
   const listing = vi.fn(async () => ({ rows }));
-  const liveness = vi.fn(async (_sql: string, _params: unknown[]) => ({
-    rows: live.map(turn_id => ({ turn_id })),
-  }));
+  const liveness = vi.fn(async (_sql: string, _params: unknown[]) => ({ rows: live }));
   const query = vi.fn(async (sql: string, params: unknown[] = []) => (sql.includes('session_workspace_bindings')
     ? listing()
     : liveness(sql, params)));
@@ -161,18 +162,18 @@ const listed = async (
 
 describe('session turn workspace session list active turn resolution', () => {
   it('re-reads the dispatched turn it reports on the generation it resolved', async () => {
-    const { db, liveness } = listDb([listRow('turn-9')], ['turn-9']);
+    const { db, liveness } = listDb([listRow('turn-9')], [{ session_id: 'session-1', turn_id: 'turn-9' }]);
 
     expect(await listed(db)).toBe('turn-9');
-    // The revalidation addresses exactly the turn the answer names, on the generation it sampled.
-    expect(liveness).toHaveBeenCalledWith(expect.any(String), ['generation-1', ['turn-9']]);
+    // The revalidation addresses exactly the turn and session the answer names, on the sampled generation.
+    expect(liveness).toHaveBeenCalledWith(expect.any(String), ['generation-1', ['turn-9'], ['session-1']]);
   });
 
   it('suppresses the active turn when the generation cuts over while the query runs', async () => {
     // The listing query is asynchronous: a cutover inside it leaves the turn it resolved belonging to
     // a generation the host no longer serves, so the answer must name no active turn at all.
     let reads = 0;
-    const { db, liveness } = listDb([listRow('turn-9')], ['turn-9']);
+    const { db, liveness } = listDb([listRow('turn-9')], [{ session_id: 'session-1', turn_id: 'turn-9' }]);
     const rows = await listWorkspaceSessions(db, listInput, () => (++reads === 1
       ? served
       : { generationId: 'generation-2', status: 'active' }));
@@ -183,7 +184,7 @@ describe('session turn workspace session list active turn resolution', () => {
 
   it('suppresses the active turn when the host stops serving the generation mid-query', async () => {
     let reads = 0;
-    const { db } = listDb([listRow('turn-9')], ['turn-9']);
+    const { db } = listDb([listRow('turn-9')], [{ session_id: 'session-1', turn_id: 'turn-9' }]);
     const rows = await listWorkspaceSessions(db, listInput, () => (++reads === 1
       ? served
       : { generationId: 'generation-1', status: 'draining' }));
@@ -199,8 +200,46 @@ describe('session turn workspace session list active turn resolution', () => {
     expect(await listed(db)).toBeNull();
   });
 
+  it('suppresses the active turn when the generation cuts over during the liveness re-read', async () => {
+    // The liveness query is asynchronous too: a cutover inside it leaves the turn it confirmed
+    // belonging to a generation the host no longer serves, so the generation is read once more
+    // after that query settles and the reference is suppressed.
+    let reads = 0;
+    const { db, liveness } = listDb([listRow('turn-9')], [{ session_id: 'session-1', turn_id: 'turn-9' }]);
+    const rows = await listWorkspaceSessions(db, listInput, () => (++reads <= 2
+      ? served
+      : { generationId: 'generation-2', status: 'active' }));
+
+    expect(liveness).toHaveBeenCalledTimes(1);
+    expect(rows[0]?.activeTurnId).toBeNull();
+  });
+
+  it('suppresses the active turn when the host stops serving during the liveness re-read', async () => {
+    let reads = 0;
+    const { db } = listDb([listRow('turn-9')], [{ session_id: 'session-1', turn_id: 'turn-9' }]);
+    const rows = await listWorkspaceSessions(db, listInput, () => (++reads <= 2
+      ? served
+      : { generationId: 'generation-1', status: 'draining' }));
+
+    expect(rows[0]?.activeTurnId).toBeNull();
+  });
+
+  it('never carries a live turn across sessions that share a turn id', async () => {
+    // Turn ids are only unique inside a session: the liveness answer names the session it proved,
+    // so a collision cannot make another session's live turn active here.
+    const { db, liveness } = listDb(
+      [listRow('turn-9', 'session-1'), listRow('turn-9', 'session-2')],
+      [{ session_id: 'session-2', turn_id: 'turn-9' }],
+    );
+    const rows = await listWorkspaceSessions(db, listInput, () => served);
+
+    expect(rows.map(row => row.activeTurnId)).toEqual([null, 'turn-9']);
+    expect(liveness).toHaveBeenCalledWith(expect.any(String),
+      ['generation-1', ['turn-9', 'turn-9'], ['session-1', 'session-2']]);
+  });
+
   it('re-reads no turn while the host serves no active generation', async () => {
-    const { db, liveness } = listDb([listRow()], ['turn-9']);
+    const { db, liveness } = listDb([listRow()], [{ session_id: 'session-1', turn_id: 'turn-9' }]);
     const rows = await listWorkspaceSessions(db, listInput, () => ({ generationId: 'generation-1',
       status: 'draining' }));
 
