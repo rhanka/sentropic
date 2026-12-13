@@ -12,7 +12,7 @@ import type { JsonValue } from '../contracts.js';
 export { inspectPreparations, scheduleBoundedPreparationCleanup } from './preparation-cleanup.js';
 export type { PreparationCleanupHost, PreparationAttempt } from './preparation-cleanup.js';
 
-export type IntentKind = 'commit-release' | 'delete-blob' | 'promote-release';
+export type IntentKind = 'commit-release' | 'delete-blob' | 'promote-release' | 'stage-blob';
 export type IntentState = 'pending' | 'done' | 'failed';
 
 export interface ObjectIntent {
