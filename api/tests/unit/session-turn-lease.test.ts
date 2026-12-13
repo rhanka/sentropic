@@ -64,8 +64,8 @@ const harness = (options: {
   settleOutcome?: 'stale_generation' | 'superseded' | 'ambiguous_committed' | 'ambiguous_lost';
   /** Runs inside the fake settlement, before the answer: models a cutover around the fence. */
   duringSettle?: (fence: () => boolean) => void;
-  /** A cutover retires the generation right after the settlement committed. */
-  cutoverAfterSettle?: boolean;
+  /** The fence sample (1-based) at which a cutover retires the generation the request entered on. */
+  cutoverAtFence?: number;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
   let bindingReads = 0;
@@ -99,19 +99,31 @@ const harness = (options: {
   const adoptionState = vi.fn(async (expected: SessionWorkspaceBinding) => adoptionStateOf(expected));
   const settle = vi.fn(async (input: SessionTurnSettleInput): Promise<SessionTurnSettleOutcome> => {
     options.duringSettle?.(input.fence);
-    if (!input.fence()) return 'stale_generation';
+    // The store samples the fence at entry, after the marker lock, after the state read and again
+    // after the marker delete, and rolls its transaction back on every failed sample: the marker it
+    // would have deleted survives a cutover that lands inside settlement. The double keeps that
+    // order, so a cutover is never modelled as a settlement whose marker is already gone.
+    let samples = 0;
+    const fenced = (): boolean => {
+      samples += 1;
+      if (options.cutoverAtFence === samples) retired = 'gen-next';
+      return input.fence();
+    };
+    if (!fenced()) return 'stale_generation';
     if (options.settleOutcome === 'stale_generation') return 'stale_generation';
+    if (input.transitioned && !fenced()) return 'stale_generation';
     const state = adoptionStateOf(input.binding);
     if (state === 'superseded') return 'superseded';
     if (options.settleOutcome === 'superseded') return 'superseded';
     if (input.transitioned) {
+      if (!fenced()) return 'stale_generation';
       // A settlement that lost its acknowledgement commits first: only `ambiguous_lost` keeps the
       // marker, which is the state the route must read back before it compensates anything.
       if (options.settleOutcome === 'ambiguous_lost') throw new Error('connection terminated');
+      if (!fenced()) return 'stale_generation';
       pending = false;
     }
     if (options.settleOutcome === 'ambiguous_committed') throw new Error('connection terminated');
-    if (options.cutoverAfterSettle) retired = 'gen-next';
     return input.transitioned ? 'settled' : (state === 'settled' ? 'settled' : 'superseded');
   });
   const release = vi.fn(async (expected: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
@@ -635,17 +647,24 @@ describe('session turn lease endpoint', () => {
       expect.objectContaining({ status: 'detached', version: 2 }));
   });
 
-  it('never detaches a settled adoption when a cutover retires the generation afterwards', async () => {
-    const { lease, release } = harness({
-      cutoverAfterSettle: true, existing: null, scopes: ['session:turn:submit'],
+  it('rolls a cutover after the marker delete back into a refusal and detaches the adoption', async () => {
+    // The cutover lands on the last fence sample the store takes, after the marker delete was
+    // written: the settlement rolls that write back, so the marker survives and the adoption is
+    // still recoverable. A route that left it attached without a marker would strand it.
+    const { lease, records, release, stored } = harness({
+      cutoverAtFence: 4, existing: null, scopes: ['session:turn:submit'],
     });
 
     const response = await lease();
 
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
-    // Settlement is the last asynchronous boundary: the cutover is answered, the binding is not
-    // undone — it is the caller's durable adoption.
-    expect(release).not.toHaveBeenCalled();
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'generation_stale', operation: 'lease', sessionId: 'session-1',
+      generationId: 'gen-next',
+    })]);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+    expect(stored()).toMatchObject({ status: 'detached', version: 2 });
   });
 });
