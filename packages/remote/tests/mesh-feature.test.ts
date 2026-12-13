@@ -230,7 +230,12 @@ test('mesh-mounted remote routes answer exactly what the relocated native listen
   const nativePort = (native.address() as { port: number }).port;
   const app = createClusterMeshPlugin({
     runtime: runtime(),
-    namespaces: [createRemoteFeatureModule({ enabled: true, createHandler: () => createRemoteNodeHandler(root) })],
+    namespaces: [createRemoteFeatureModule({
+      enabled: true,
+      // The synthetic root answers these prefixes, so it owns exactly these.
+      claims: ['/status', '/echo', '/stream'],
+      createHandler: () => createRemoteNodeHandler(root),
+    })],
     mounts: { '/apps': '/' },
   });
   const { port } = await listen(t, app);

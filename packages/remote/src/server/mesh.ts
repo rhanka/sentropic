@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { Hono } from 'hono';
+import type { Handler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import { linkRequestCancellation, nodeToWebStream, sendResponse } from './stream-bridge.ts';
 
@@ -64,10 +65,13 @@ export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
 });
 
 // The plugin contract mounts a default-env Hono; the Bindings typing is an
-// internal detail of the catch-all handler below.
-export function createRemoteMeshRouterFromHandler(handler: RemoteRequestHandler): Hono {
+// internal detail of the bounded dispatchers below.
+export function createRemoteMeshRouterFromHandler(
+  handler: RemoteRequestHandler,
+  claims: readonly string[],
+): Hono {
   const app = new Hono<{ Bindings: HttpBindings }>();
-  app.all('/*', async (context) => {
+  const dispatch: Handler<{ Bindings: HttpBindings }> = async (context) => {
     const incoming = context.env.incoming;
     const outgoing = context.env.outgoing;
     if (!incoming || !outgoing) {
@@ -75,6 +79,19 @@ export function createRemoteMeshRouterFromHandler(handler: RemoteRequestHandler)
     }
     await handler(incoming, outgoing);
     return RESPONSE_ALREADY_SENT;
-  });
+  };
+  // Only the prefixes this namespace declares are registered: the mesh mounts
+  // several namespaces on one instance, so a root-mounted wildcard would claim
+  // the neighbouring routes and make mutualized routing depend on registration
+  // order (B4).
+  for (const claim of claims) {
+    if (claim === '/') {
+      app.all('/*', dispatch);
+      continue;
+    }
+    const prefix = claim.endsWith('/') ? claim.slice(0, -1) : claim;
+    app.all(prefix, dispatch);
+    app.all(`${prefix}/*`, dispatch);
+  }
   return app as unknown as Hono;
 }
