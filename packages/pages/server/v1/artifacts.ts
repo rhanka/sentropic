@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { S3Client } from '@aws-sdk/client-s3';
 import {
   createPostgresArtifactStore, createPostgresLegacyArtifactRecords,
@@ -37,7 +37,7 @@ import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
 import type { PagesReaderOptions } from './reader.ts';
 import { createPagesManagementUnit, finalizeClient, principalOf, transaction } from './sharing.ts';
-import { stagedCommandIdentity } from './staged-command.ts';
+import { canonicalSubmissionIdentity, stagedCommandIdentity } from './staged-command.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
   recordSignIn(session: SiteSession): Promise<void>;
@@ -129,7 +129,12 @@ export type StagedPublisherPorts = {
   refs: { unpin(digest: string, owner: string): Promise<void> };
   directory: { describePrincipal(storageScopeId: string, actorId: string):
     Promise<{ userRef: string } | undefined> };
-  filePublication: { publishFinalized(input: GuardedPublishInput): Promise<FinalizeResult> };
+  filePublication: {
+    publishFinalized(input: GuardedPublishInput): Promise<FinalizeResult>;
+    /** R3 — recorded-outcome lookup by command identity, before resolution. */
+    replayFinalized(input: Omit<GuardedPublishInput, 'files' | 'source' | 'profile'>):
+      Promise<FinalizeResult | undefined>;
+  };
   urls(artifactId: string, releaseId: string): { stableUrl: string; versionUrl: string };
   storageScopeId: string;
   policyRevision: string;
@@ -139,9 +144,9 @@ export type StagedPublisherPorts = {
  * M4 wiring — publishes one publication through the same guarded commit
  * service and DB transaction as every other mechanism, with the receipt body
  * the artifacts http publish path returns (manifest projected to the caller's
- * userRef, digest, stable/version URLs, metadata). Its content is resolved
- * first: staged references stay references, while edits, assets and retained
- * paths are resolved from storage (B1) under the release budget.
+ * userRef, digest, stable/version URLs, metadata). The replay lookup runs
+ * before resolution (R3); a first submission then resolves its content as
+ * references only (R1) under the cumulative release budget (R2).
  */
 export async function publishStagedPublication(ports: StagedPublisherPorts,
   input: StagedPublishInput,
@@ -150,6 +155,57 @@ export async function publishStagedPublication(ports: StagedPublisherPorts,
   if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== ports.storageScopeId) {
     throw new RequestError(403, 'forbidden');
   }
+  // R3 — identity over the canonical submission, and the replay lookup runs
+  // FIRST, before any source is resolved: a recorded outcome is returned
+  // without touching sources that may have retired since, and the same key
+  // with a different submission is refused as a command conflict. Only a
+  // first submission resolves content.
+  const identity = canonicalSubmissionIdentity({
+    storageScopeId: ports.storageScopeId, actorId: ctx.actorId,
+    operation: input.tool.slice('artifacts_'.length), artifactId: input.artifactId,
+    idempotencyKey: input.idempotencyKey, expectedCurrentReleaseId: input.expectedCurrentReleaseId,
+    profile: input.profile ?? {}, metadata: input.metadata,
+    files: input.files.map(({ path, mime, staged }) => ({ path, mimeType: mime,
+      digest: staged.sha256, byteLength: staged.byteLength })),
+    assets: input.assets ?? [],
+    ...(input.edits === undefined ? {} : { edits: input.edits }),
+    keepUnmodifiedPaths: input.keepUnmodifiedPaths === true,
+  });
+  const base = {
+    ...ctx, ownerId: ctx.actorId, artifactId: input.artifactId,
+    expectedCurrentReleaseId: input.expectedCurrentReleaseId, policyRevision: ports.policyRevision,
+    ...(input.metadata && { metadata: input.metadata }),
+    identity: { ...identity, internalKey: identity.internalKey as FinalizeRequest['internalKey'] },
+  };
+  const project = async (result: FinalizeResult):
+    Promise<Awaited<ReturnType<ArtifactApp['execute']>>> => {
+    if (!result.ok) return { ok: false as const, failure: { ...result.failure, kind: 'operational' as const } };
+    const receipt = (result.result as { receipt: {
+      releaseId: string; manifest: string; previousReleaseId?: string | null;
+      updatedAt?: string | null; revertedFromReleaseId?: string | null;
+      metadata?: Record<string, unknown>;
+    } }).receipt;
+    let manifest = receipt.manifest;
+    const parsed = parseManifest(manifest);
+    const rawOwner = parsed.ownerId;
+    if (typeof rawOwner === 'string') {
+      const projected = (await ports.directory.describePrincipal(ports.storageScopeId, rawOwner))?.userRef ?? UNKNOWN_USER_REF;
+      if (projected !== rawOwner) {
+        const { digest: _drop, ...body } = parsed;
+        manifest = canonicalManifest({ ...body, ownerId: projected,
+          digest: manifestDigest({ ...body, ownerId: projected }) });
+      }
+    }
+    return { ...result, result: { status: 201, body: {
+      artifactId: input.artifactId, releaseId: receipt.releaseId, manifest,
+      previousReleaseId: receipt.previousReleaseId ?? null, updatedAt: receipt.updatedAt ?? null,
+      ...(receipt.revertedFromReleaseId ? { revertedFromReleaseId: receipt.revertedFromReleaseId } : {}),
+      digest: parseManifest(manifest).digest,
+      ...ports.urls(input.artifactId, receipt.releaseId), ...(receipt.metadata ?? {}),
+    } } };
+  };
+  const recorded = await ports.filePublication.replayFinalized(base);
+  if (recorded !== undefined) return project(recorded);
   const content = await ports.app.preparePublicationContent({
     artifactId: input.artifactId,
     operation: input.tool.slice('artifacts_'.length) as 'publish' | 'publish_bundle' | 'publish_bundle_v2',
@@ -159,23 +215,8 @@ export async function publishStagedPublication(ports: StagedPublisherPorts,
     keepUnmodifiedPaths: input.keepUnmodifiedPaths === true,
     expectedCurrentReleaseId: input.expectedCurrentReleaseId,
   }, ctx);
-  const hash = (bytes: Uint8Array) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-  const identity = stagedCommandIdentity({
-    storageScopeId: ports.storageScopeId, actorId: ctx.actorId,
-    operation: input.tool.slice('artifacts_'.length), artifactId: input.artifactId,
-    idempotencyKey: input.idempotencyKey, expectedCurrentReleaseId: input.expectedCurrentReleaseId,
-    profile: input.profile ?? {}, metadata: input.metadata,
-    files: content.files.map((file) => file.staged === undefined
-      ? { path: file.path, mimeType: file.mimeType, digest: hash(file.bytes!), byteLength: file.bytes!.length }
-      : { path: file.path, mimeType: file.mimeType, digest: file.staged.sha256,
-        byteLength: file.staged.byteLength }),
-  });
   const result = await ports.filePublication.publishFinalized({
-    ...ctx, ownerId: ctx.actorId, artifactId: input.artifactId,
-    expectedCurrentReleaseId: input.expectedCurrentReleaseId, policyRevision: ports.policyRevision,
-    ...(input.metadata && { metadata: input.metadata }),
-    identity: { ...identity, internalKey: identity.internalKey as FinalizeRequest['internalKey'] },
-    profile: (input.profile ?? {}) as never, source: { kind: 'inline-original' },
+    ...base, profile: (input.profile ?? {}) as never, source: { kind: 'inline-original' },
     files: content.files,
   });
   // M2 — a consumed upload pin leaves with the release it fed; the release
@@ -185,30 +226,7 @@ export async function publishStagedPublication(ports: StagedPublisherPorts,
       await ports.refs.unpin(pin.digest, `upload:${pin.uploadId}`).catch(() => undefined);
     }
   }
-  if (!result.ok) return { ok: false, failure: { ...result.failure, kind: 'operational' } };
-  const receipt = (result.result as { receipt: {
-    releaseId: string; manifest: string; previousReleaseId?: string | null;
-    updatedAt?: string | null; revertedFromReleaseId?: string | null;
-    metadata?: Record<string, unknown>;
-  } }).receipt;
-  let manifest = receipt.manifest;
-  const parsed = parseManifest(manifest);
-  const rawOwner = parsed.ownerId;
-  if (typeof rawOwner === 'string') {
-    const projected = (await ports.directory.describePrincipal(ports.storageScopeId, rawOwner))?.userRef ?? UNKNOWN_USER_REF;
-    if (projected !== rawOwner) {
-      const { digest: _drop, ...body } = parsed;
-      manifest = canonicalManifest({ ...body, ownerId: projected,
-        digest: manifestDigest({ ...body, ownerId: projected }) });
-    }
-  }
-  return { ...result, result: { status: 201, body: {
-    artifactId: input.artifactId, releaseId: receipt.releaseId, manifest,
-    previousReleaseId: receipt.previousReleaseId ?? null, updatedAt: receipt.updatedAt ?? null,
-    ...(receipt.revertedFromReleaseId ? { revertedFromReleaseId: receipt.revertedFromReleaseId } : {}),
-    digest: parseManifest(manifest).digest,
-    ...ports.urls(input.artifactId, receipt.releaseId), ...(receipt.metadata ?? {}),
-  } } };
+  return project(result);
 }
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
