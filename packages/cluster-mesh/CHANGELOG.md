@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.30.13
+
+- Trunk protocol v1 (RM-C lot F, `./trunk`): the §7.7 wire surface shared by
+  DB-01 and the app — JCS framing bounded by `TRUNK_RECORD_MAX_BYTES` (32768),
+  the closed §7.2 record schemas, catalogue projection, credit ledger, clause
+  17 handshake sign/verify, clause 24 fingerprints and clause 25 refresh PoP
+  signing parity — carried by the §7.7 suites 1-7 vectors and the operational
+  inventory. Every owner (catalogue, terminal, credit, instance, propagation,
+  watch) is held to a per-member contract: the §8 handout checker confines each
+  declared member's callable operations, credentials and terminal handles,
+  rejects a callable carried in ordinary data, refuses every non-owner path and
+  never hands out the live credit ledger, so the link-owner handouts stay
+  bounded to the declared surface.
+
 ## 0.30.12
 
 - Session-archive Lot 1 (`./session-archive`): register the four existing
