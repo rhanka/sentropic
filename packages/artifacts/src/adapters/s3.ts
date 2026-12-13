@@ -12,6 +12,7 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   type S3Client,
@@ -21,7 +22,7 @@ import { ReadableStream } from 'node:stream/web';
 import type { BlobKeyPage, BlobKeyPageResult, PublicationBlobStore } from '../server/publication.js';
 import { assertBlobPrefix } from '../server/blob-prefix.js';
 import { cloneBlobBytes, verifyBytesForKey, verifyStoredBytesForKey } from '../server/blob-bridge.js';
-import type { BlobRange, OpenedBlobBody } from '../content/versioned-ref.js';
+import { isImmutableVersionId, type BlobRange, type OpenedBlobBody } from '../content/versioned-ref.js';
 
 /** Per-call fetch cap: one page never materializes more than this (S3 MaxKeys bound). */
 const PAGE_FETCH_CAP = 1000;
@@ -149,6 +150,26 @@ export function createS3BlobStore(options: S3BlobStoreOptions): S3BlobStore {
         if (typeof error === 'object' && error !== null && 'name' in error) {
           const name = (error as { name?: unknown }).name;
           if (name === 'NoSuchKey' || name === 'NotFound') return undefined;
+        }
+        throw error;
+      }
+    },
+    async statBlob(key: string): Promise<{ byteLength: number; versionId?: string } | undefined> {
+      assertBlobKey(key);
+      try {
+        const out = await options.client.send(new HeadObjectCommand({ Bucket: options.bucket, Key: key }));
+        if (!Number.isSafeInteger(out.ContentLength) || (out.ContentLength as number) < 0) {
+          throw new Error(`blob ${key} has no usable length`);
+        }
+        // Only an immutable version identity pins a reference; a suspended-
+        // versioning `null` version answers length only and the caller fails
+        // closed instead of pinning a mutable version.
+        return { byteLength: out.ContentLength as number,
+          ...(isImmutableVersionId(out.VersionId) ? { versionId: out.VersionId } : {}) };
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'name' in error) {
+          const name = (error as { name?: unknown }).name;
+          if (name === 'NoSuchKey' || name === 'NotFound' || name === '404') return undefined;
         }
         throw error;
       }
