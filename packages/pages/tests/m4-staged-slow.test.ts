@@ -5,7 +5,7 @@ import { Socket } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { MiB, buildZip, fakeStaging, legacyRouter } from './fixtures/m4-staged.ts';
+import { MiB, buildZip, fakeStaging, legacyRouter, uploadReq } from './fixtures/m4-staged.ts';
 import { site } from './fixtures/v0/server-http.ts';
 import { createRawRouter } from '../server/router.ts';
 import type { PageMetadata } from '../server/ports.ts';
@@ -94,4 +94,24 @@ test('no active server path inflates synchronously or reads ZIPs whole', () => {
     assert.ok(!source.includes('inflateRawSync'), `${file} still calls inflateRawSync`);
     assert.ok(!source.includes('createZipReader'), `${file} still wires the whole-archive ZIP reader`);
   }
+});
+
+test('serves sealed staging content in the parts it holds, never joined', async () => {
+  // M8 — the storage double used to hand every reader one Buffer.concat of the
+  // whole sealed object, so a suite could pass while the code under test was
+  // handed the entire body at once. The double now streams the parts it
+  // already holds; a reader that wants the whole body has to allocate it
+  // itself, and `largestRead` shows whether anything ever did.
+  const staging = fakeStaging();
+  const { router, published } = legacyRouter(staging.port);
+  const pads = [0, 1, 2, 3].map((n) => ({ path: `pad${n}.png`, data: new Uint8Array(3.5 * MiB).fill(0x30 + n) }));
+  const archive = buildZip([{ path: 'index.html', data: new TextEncoder().encode('<p>m8</p>') }, ...pads]);
+  const response = await router(uploadReq('/upload/publish?title=M8', archive, 'application/zip'));
+  assert.equal(response.status, 201, await response.clone().text());
+  assert.equal(published.length, 1);
+  assert.ok(staging.largestRead() > 0, 'the sealed content must be read through the double');
+  assert.ok(staging.largestRead() <= staging.largestAppend(),
+    `a read of ${staging.largestRead()} exceeded every part staging held (${staging.largestAppend()})`);
+  assert.ok(staging.largestRead() < staging.largestAppend() * 2 + 1,
+    'no read may be assembled out of more than the part it came from');
 });

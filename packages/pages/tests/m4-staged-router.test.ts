@@ -41,6 +41,9 @@ test('keeps the existing refusal contracts and publishes nothing on refusal', as
   const wrongType = await router(uploadReq('/upload/publish?title=T', new TextEncoder().encode('<p>x</p>'), 'text/plain'));
   assert.deepEqual([wrongType.status, await wrongType.json()], [415, { code: 'unsupported_media_type' }]);
   assert.equal(published.length, 0);
+  assert.equal(staging.objects.size, 0, 'a refused upload must leave no sealed version');
+  assert.equal(staging.discarded.length, staging.seals(),
+    'every sealed version of a refused upload must be withdrawn');
 });
 
 test('stages an upload under the signal of the route that carried it', async () => {

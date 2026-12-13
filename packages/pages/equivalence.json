@@ -51,7 +51,9 @@
     "tests/v1-boot-isolation.test.ts",
     "tests/v1-legacy-unreachable.test.ts",
     "tests/verify-versions.test.ts",
-    "tests/workspace-scratch.test.ts"
+    "tests/workspace-scratch.test.ts",
+    "server/v1/staged-command.ts",
+    "tests/m4-staged-publication.test.ts"
   ],
   "files": {
     "Dockerfile": "d06a8e99c01f135db8db6fb5a0df6eeb9f135001c6945dc9e65c22b6f5a3db4b",
@@ -115,8 +117,8 @@
     "server/reader-grant.ts": "e027050b039d35e318dce4e2e6c8104b44137ba948d16dc1a680d055aaa63eeb",
     "server/router.ts": "514f4d60650d8f4f812fdd585ebf036ffc62bfc3cbe451933fdbc4dc02236e35",
     "server/v1/artifact-application.ts": "44c177254a85f80cb558bca242d2f466d256ce735c94162c05c2bbd1674c7b1a",
-    "server/v1/artifact-routes.ts": "5bf8a39f5c841244fd9f925c92882d4df2f94638b1782c4a1e4443996d75232b",
-    "server/v1/artifacts.ts": "0acafcb3937238bbae965adea28583eaed1170349e3fb3d7903510528c8f5993",
+    "server/v1/artifact-routes.ts": "dddc28b5704965f14be18447f466f6f8653c48af026be0a1b66d66455fe3c3b8",
+    "server/v1/artifacts.ts": "17c1dad42723df6447150e5293e3c64368ee578f33b77e00279aba0e1cd7bc2a",
     "server/v1/comments-authority.ts": "d656fa1aed9cee7cab00a48d4a07ff185d3dcba58f8b94798b4c1d412be74469",
     "server/v1/cutover.ts": "54ffce143fb2d32171a97539df15b601e7ed12192e38ace6f1b85f5a4dee1ea7",
     "server/v1/delete-confirmation.ts": "ac7c9550acbb7a061ad0e9decaeabe7ada4e0757e51d6680f092f2718f8e94be",
