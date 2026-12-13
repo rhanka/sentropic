@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createS3StagingPort } from '../server/adapters/staging-s3.ts';
+
+// M4 — the S3 staging adapter (design r2 §4.4/§4.5, §4.7). A pinned range is
+// only trustworthy when the answer is self-describing *and* partial: a full
+// object answered for a range, a content range naming other offsets, a missing
+// length, or a body longer than the range asked for are all inconsistent
+// answers, and truncating any of them would hide the inconsistency behind
+// data that happens to start where asked. Every reader is finalized on every
+// exit, so a consumer that stops early does not leak the lock or the socket.
+
+type Call = { name: string; input: Record<string, unknown> };
+
+function double(answer: (call: Call) => unknown) {
+  const calls: Call[] = [];
+  return {
+    calls,
+    client: {
+      async send(command: { constructor: { name: string }; input: Record<string, unknown> }) {
+        const call = { name: command.constructor.name, input: command.input };
+        calls.push(call);
+        return answer(call);
+      },
+    },
+  };
+}
+
+const bytes = (...values: number[]) => new Uint8Array(values);
+
+async function* source(chunks: Uint8Array[]) {
+  for (const chunk of chunks) yield chunk;
+}
+
+/** A GetObject answer carrying the given body and range metadata. */
+function getObject(body: unknown, extra: Record<string, unknown> = {}) {
+  return { Body: body, $metadata: { httpStatusCode: 206 }, ...extra };
+}
+
+async function drain(stream: AsyncIterable<Uint8Array>): Promise<number> {
+  let total = 0;
+  for await (const chunk of stream) total += chunk.byteLength;
+  return total;
+}
+
+test('refuses a range answer that carries more than the bytes asked for', async () => {
+  const { client } = double(() => getObject(source([bytes(1, 2, 3, 4, 5)]), {
+    ContentRange: 'bytes 0-3/10', ContentLength: 4,
+  }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const opened = await staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 });
+  await assert.rejects(() => drain(opened.stream), /more than its 4 bytes/);
+});
+
+test('refuses a full-object answer to a range request', async () => {
+  const { client } = double(() => ({ Body: source([bytes(1, 2, 3, 4)]),
+    $metadata: { httpStatusCode: 200 }, ContentLength: 4 }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  await assert.rejects(
+    () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
+    /status 200/,
+  );
+});
+
+test('refuses a content range naming other offsets', async () => {
+  const { client } = double(() => getObject(source([bytes(1, 2, 3, 4)]),
+    { ContentRange: 'bytes 5-8/20', ContentLength: 4 }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  await assert.rejects(
+    () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
+    /content range/,
+  );
+});
+
+test('refuses a range answer without a length', async () => {
+  const { client } = double(() => getObject(source([bytes(1, 2, 3, 4)])));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  await assert.rejects(
+    () => staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 }),
+    /content length/,
+  );
+});
+
+test('refuses a range answer that runs short of the bytes asked for', async () => {
+  const { client } = double(() => getObject(source([bytes(1, 2)]), {
+    ContentRange: 'bytes 0-3/10', ContentLength: 4,
+  }));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const opened = await staging.openRange!({ key: 'k', versionId: 'v', start: 0, endInclusive: 3 });
+  await assert.rejects(() => drain(opened.stream), /answered 2 of 4 bytes/);
+});
+
+test('finalizes the reader when the consumer stops early', async () => {
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(bytes(7, 7)); },
+    cancel() { cancelled += 1; },
+  });
+  const { client } = double(() => getObject(body));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const stream = await staging.openSealed({ key: 'k', versionId: 'v' });
+  for await (const chunk of stream) {
+    assert.equal(chunk.byteLength, 2);
+    break;
+  }
+  assert.equal(cancelled, 1, 'the early exit must cancel the body');
+  assert.equal(body.locked, false, 'the early exit must release the lock');
+});
+
+test('finalizes the iterator when the consumer stops early', async () => {
+  let returned = 0;
+  const body = {
+    [Symbol.asyncIterator]() {
+      return {
+        async next() { return { done: false, value: bytes(9) }; },
+        async return() { returned += 1; return { done: true, value: undefined }; },
+      };
+    },
+  };
+  const { client } = double(() => getObject(body));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const stream = await staging.openSealed({ key: 'k', versionId: 'v' });
+  for await (const chunk of stream) {
+    assert.equal(chunk.byteLength, 1);
+    break;
+  }
+  assert.equal(returned, 1, 'the early exit must close the iterator');
+});
+
+test('declares the length it streams and deletes the exact staged version', async () => {
+  const { client, calls } = double((call) => (call.name === 'GetObjectCommand'
+    ? getObject(source([bytes(1, 2, 3, 4)]), { ContentRange: 'bytes 1-4/10', ContentLength: 4 })
+    : {}));
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const opened = await staging.openRange!({ key: 'k', versionId: 'v2', start: 1, endInclusive: 4 });
+  assert.equal(opened.byteLength, 4);
+  assert.equal(await drain(opened.stream), 4);
+  assert.deepEqual(calls[0]?.input.Range, 'bytes=1-4');
+  assert.deepEqual(calls[0]?.input.VersionId, 'v2');
+  await staging.discard!({ key: 'k', versionId: 'v2' });
+  assert.equal(calls[1]?.name, 'DeleteObjectCommand');
+  assert.equal(calls[1]?.input.VersionId, 'v2');
+});
+
+test('refuses to stage into a bucket that is not versioned', async () => {
+  const { client } = double((call) => {
+    if (call.name === 'CreateMultipartUploadCommand') return { UploadId: 'u1' };
+    if (call.name === 'UploadPartCommand') return { ETag: '"e1"' };
+    if (call.name === 'CompleteMultipartUploadCommand') return {};
+    return { VersionId: 'null' };
+  });
+  const staging = createS3StagingPort({ client, bucket: 'b' });
+  const session = await staging.open({ key: 'k', contentType: 'text/html' });
+  await session.append(bytes(1, 2, 3));
+  await assert.rejects(() => session.commit(), /versioning is required/);
+});

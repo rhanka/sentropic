@@ -2,7 +2,9 @@ import '../modules/topology-guard.js';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
 
 /** Unmounted namespace for intentionally disabled preparation (existing 404 behavior). */
-export function disabledNamespaceModule(namespace: '/llm-mesh' | '/gw' | '/memory'): ClusterMeshHonoNamespaceModule {
+export function disabledNamespaceModule(
+  namespace: '/llm-mesh' | '/gw' | '/memory' | '/pages' | '/apps',
+): ClusterMeshHonoNamespaceModule {
   return {
     namespace,
     enabled: false,

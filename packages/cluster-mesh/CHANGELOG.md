@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.30.14
+
+- Namespace upgrade bridge (`./hono/upgrade-bridge`, `./hono/mounts`): one
+  Node `'upgrade'` listener resolves the request path through the same mount
+  map the HTTP routers use, so a namespace that answers `/apps/auth` also
+  answers upgrades under `/apps` and a host that overrides the mount moves
+  both seams together. Unknown paths, disabled namespaces and a draining
+  instance (`accept` returning `false`) are refused before any dial, and the
+  namespace's own upgrade surface is handed the Node upgrade triple. Namespace
+  modules may declare `createUpgrade`, and the runtime generation is forwarded
+  to both factories, so a namespace serves the generation that owns it.
+- Remote-control and Pages composition (`./compose/remote`, `./compose/pages`):
+  prepare the `/apps` remote-control feature and the `/pages` namespace as
+  first-party in-process modules on the mutualized instance. A disabled
+  feature mounts neither routes nor upgrades and never invokes the host
+  factory; an enabled one is built from the same route surface as its
+  dedicated deployment, `/apps` mounted at `/`, so the public URLs are
+  preserved. `disabledNamespaceModule` also accepts `/apps` and `/pages`.
+
 ## 0.30.13
 
 - Trunk protocol v1 (RM-C lot F, `./trunk`): the §7.7 wire surface shared by
