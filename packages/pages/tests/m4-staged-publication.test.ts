@@ -28,6 +28,7 @@ function world() {
   const receipts = new Map<string, StoredReceipt>();
   const byKey = new Map<string, StoredReceipt>();
   const unpinned: string[] = [];
+  const completed: string[] = [];
   const ids = new Map<string, { releaseId: string; manifest: string }>();
   const state = { resolves: 0, retired: false };
   const ports: StagedPublisherPorts = {
@@ -45,6 +46,7 @@ function world() {
     store: { getArtifactAcl: async (id) => id === artifactId
       ? { ownerId: owner, storageScopeId: scope } : { ownerId: 'other', storageScopeId: scope } },
     refs: { unpin: async (digest, pinOwner) => { unpinned.push(`${digest}@${pinOwner}`); } },
+    intents: { complete: async (intentId) => { completed.push(intentId); } },
     directory: { describePrincipal: async () => ({ userRef: 'user-ref-1' }) },
     filePublication: { replayFinalized: async (input) => {
       const existing = byKey.get(input.identity.internalKey);
@@ -86,7 +88,7 @@ function world() {
       versionUrl: `https://${releaseId}.pages.test/` }),
     storageScopeId: scope, policyRevision: 'pages-artifacts.v2',
   };
-  return { ports, publications, unpinned, state };
+  return { ports, publications, unpinned, completed, state };
 }
 
 const ctx = { invocationId: 'inv-1', actorId: owner, storageScopeId: scope,
