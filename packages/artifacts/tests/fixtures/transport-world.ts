@@ -258,7 +258,7 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
   const http = (path: string, body: unknown, context = invocation()) => app.execute({
     method: 'POST', path, body, actorId: context.actorId, storageScopeId: context.storageScopeId,
   }, context);
-  return { app, mcp, http, invocation, receipts, releases, bindings, profile, publication, acls, lifecycle, lifecycleStore, state, blobs, intents, refs, claims, legacyRecords, quotaReservations,
+  return { app, mcp, http, invocation, receipts, releases, bindings, profile, publication, acls, lifecycle, lifecycleStore, state, blobs, versions, intents, refs, claims, legacyRecords, quotaReservations,
     accessEvents, uploadSessions, uploadStaging, uploadSigner, uploadIdempotency, uploadPages,
     withProfile: (input: ArtifactProviderProfile) => createHttpArtifactApp({ ...appDeps, profile: compileArtifactsProfile(input) }),
     approveConfirmation: (ref: string) => { const proof = confirmations.get(ref); if (proof) proof.approved = true; },
