@@ -74,11 +74,13 @@ test('the staged-copy double copies and verifies the source bytes (N8)', async (
   const source = { key, versionId: 'v-1', sha256: shaOf(declared), byteLength: declared.byteLength };
   // Same length, wrong content under the digest's key: the copy must refuse,
   // not echo the submitted digest back as if it had verified anything.
+  assert.ok(f.versions.putVerifiedStagedBlob, 'the fixture must wire putVerifiedStagedBlob');
+  const copyStaged = f.versions.putVerifiedStagedBlob;
   await f.blobs.putBlob(key, encoder.encode('x'.repeat(declared.byteLength)));
-  await assert.rejects(() => f.versions.putVerifiedStagedBlob(key, source),
+  await assert.rejects(() => copyStaged(key, source),
     'a staged copy whose source bytes do not verify must be refused');
   await f.blobs.putBlob(key, declared);
-  const ref = await f.versions.putVerifiedStagedBlob(key, source);
+  const ref = await copyStaged(key, source);
   assert.equal(ref.sha256, shaOf(declared));
   assert.deepEqual(await f.blobs.getBlob(key), declared,
     'the published destination carries the copied bytes');
