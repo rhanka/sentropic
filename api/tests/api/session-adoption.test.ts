@@ -905,6 +905,67 @@ describe('session adoption workspace binding', () => {
     }
   });
 
+  // N11: an ambiguous settlement — the transaction commits and its acknowledgement is lost — is
+  // resolved against persisted state, and settles idempotently.
+  it('resolves a committed settlement whose acknowledgement was lost, and stays idempotent', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-35', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      const ambiguous = new Proxy(db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (property === 'transaction') {
+            return async (run: (tx: unknown) => unknown) => {
+              await (value as (fn: (tx: unknown) => unknown) => Promise<unknown>).call(target, run);
+              throw new Error('connection terminated');
+            };
+          }
+          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        },
+      }) as typeof db;
+      const losing = createSessionTurnAdoptionStore(ambiguous);
+      await expect(losing.settle({ binding, transitioned: true, fence: () => true }))
+        .rejects.toThrow('connection terminated');
+      // The marker is gone in storage and the binding is attached: that is a settled adoption.
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('settled');
+      await expect(adoptions.settle({ binding, transitioned: true, fence: () => true })).resolves.toBe('settled');
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'attached', version: binding.version });
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
+  it('refuses a settlement whose binding moved on, then clears its marker without touching the row', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-36', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    try {
+      const { binding } = await service.adoptWithResult(input, adoptions.record);
+      // A concurrent writer moves the exact identity the adoption protects.
+      await db.update(sessionWorkspaceBindings).set({ version: 5 })
+        .where(eq(sessionWorkspaceBindings.sessionId, input.sessionId));
+      await expect(adoptions.settle({ binding, transitioned: true, fence: () => true })).resolves.toBe('superseded');
+      await expect(adoptions.adoptionState(binding)).resolves.toBe('superseded');
+      const beforeSweep = await db.execute(sql`SELECT count(*)::int AS count
+        FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+      expect((beforeSweep.rows[0] as unknown as { count: number }).count).toBe(1);
+      await adoptions.reconcile(input.sessionId, new Date(Date.now() + 120_000));
+      const afterSweep = await db.execute(sql`SELECT count(*)::int AS count
+        FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+      expect((afterSweep.rows[0] as unknown as { count: number }).count).toBe(0);
+      // The superseded row is not the adoption's to detach.
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'attached', version: 5 });
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+    }
+  });
+
   it('should reject a stale compareAndSet that differs only by status', async () => {
     // Mutation record: removing `eq(sessionWorkspaceBindings.status, …)`
     // from the store WHERE lets this write through (returns true).
