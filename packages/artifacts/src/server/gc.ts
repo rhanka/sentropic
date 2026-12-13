@@ -160,16 +160,16 @@ export function createPostgresExecutorDeletionClaimStore(executor: CommitExecuto
   refsForTransaction: (client: FinalizeTxClient) => RefcountStore): DeletionClaimStore {
   const run = async <T>(action: (claims: DeletionClaimStore) => Promise<T>): Promise<T> => {
     const client = await executor.beginFinalization();
+    let failure: unknown;
     try {
       const result = await action(createPostgresDeletionClaimStore(client, refsForTransaction(client)));
       await client.commit();
       return result;
     } catch (error) {
-      await client.rollback();
+      failure = error;
+      try { await client.rollback(); } catch (rollbackError) { failure = rollbackError; }
       throw error;
-    } finally {
-      client.release();
-    }
+    } finally { client.release(failure); }
   };
   return {
     withDigestLock: (digest, action) => run((claims) => claims.withDigestLock(digest, action)),

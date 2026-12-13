@@ -104,10 +104,12 @@ export function createMemoryIntentStore(
     async claimPreparationCleanup(intentId, throughMs) {
       const intent = intents.get(intentId);
       if (intent === undefined || intent.state === 'done' ||
-          (intent.kind !== 'commit-release' && intent.kind !== 'stage-blob') ||
-          typeof intent.payload.cleanupDeadlineMs !== 'number' ||
-          (!(intent.kind === 'stage-blob' && intent.state === 'failed') &&
-            intent.payload.cleanupDeadlineMs > throughMs)) return undefined;
+          (intent.kind !== 'commit-release' && intent.kind !== 'stage-blob')) return undefined;
+      // The SQL adapters short-circuit a failed stage-blob before their deadline
+      // arithmetic; the memory double must not demand a number they never read.
+      const failedStage = intent.kind === 'stage-blob' && intent.state === 'failed';
+      if (!failedStage && (typeof intent.payload.cleanupDeadlineMs !== 'number' ||
+        intent.payload.cleanupDeadlineMs > throughMs)) return undefined;
       intent.state = 'failed';
       intent.error ??= 'preparation expired; explicit retry required';
       intent.updatedAt = clock();

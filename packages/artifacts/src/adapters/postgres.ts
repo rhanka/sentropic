@@ -212,7 +212,8 @@ export function createPostgresArtifactStore(pool: Pool): PostgresArtifactStore {
            error = COALESCE(error, 'preparation expired; explicit retry required'), updated_at = now()
          WHERE id = $1 AND kind IN ('commit-release', 'stage-blob') AND state <> 'done'
            AND ((kind = 'stage-blob' AND state = 'failed')
-             OR (payload->>'cleanupDeadlineMs')::numeric <= $2) RETURNING *`,
+             OR (jsonb_typeof(payload->'cleanupDeadlineMs') = 'number'
+               AND (payload->>'cleanupDeadlineMs')::numeric <= $2)) RETURNING *`,
         [intentId, throughMs]);
       return rows[0] === undefined ? undefined : toIntent(rows[0]);
     },
