@@ -1,42 +1,41 @@
-// §8 merge criterion — generation-scoped mutation is reachable ONLY through the
-// link owner, proven BY CONSTRUCTION instead of by enumerating a runtime mutant
-// per operation. Three checks close the chain, and a shape that would open it
-// fails one of them:
+// §8 merge criterion (DECISION-F-r8.md, round 8) — generation-scoped state is
+// reachable only through the link owner, and the owner hands out no live
+// reference to it. The evidence is a PER-MEMBER CONTRACT, not a reflective
+// universal prover:
 //
-//   1. Generation state is declared in exactly one scope: the owner factory's
-//      own (`MODEL.ownerState`, derived from the compiled source). No
-//      operational trunk module carries module-scope mutable state — no
-//      `let`/`var`, no class static member, and no module-scope binding is ever
-//      written by its own module (assignment, `delete`, `++/--`, a mutator
-//      method, `Object.assign`/`Reflect.set`, or a `globalThis` write). A
-//      module surface therefore cannot carry a handle to generation state: the
-//      mutators are closures no import can name, so an exported mutator over
-//      generation state cannot exist.
-//   2. The only value that constructs generation state is the exported
-//      `createTrunkLinkOwner`, and the owner it returns is frozen.
-//   3. The owner hands out no mutable alias: for every member of the DECLARED
-//      `TrunkLinkOwner` interface that a caller can invoke without supplying a
-//      parameter, the generation state the owner reports must be unchanged, and
-//      every object it returns must be either deeply frozen or a fresh copy
-//      whose mutation cannot move the next read. The interface is read from the
-//      source, so a member added later is covered without editing a table, and
-//      the runtime keys must equal it exactly, so a hidden extra entry point
-//      fails here.
+//   * `trunk-owner-contract.ts` reads the DECLARED `TrunkLinkOwner` interface,
+//     requires exactly one contract entry per declared member (a member without
+//     an entry, or an entry without a member, fails), invokes every member with
+//     representative arguments for BOTH roles — parameterized accessors and
+//     commands included — and checks that the result is a primitive, a deeply
+//     frozen plain-data graph (symbol and non-enumerable keys walked, `Map`/
+//     `Set` and every opaque container rejected, accessors rejected) or a
+//     frozen capability object.
+//   * A mutation attempt on the returned handout must never move the next read,
+//     with the comparison read taken BEFORE the mutation: the member's own next
+//     read for a read-only member, and the owner's full observable state for
+//     every member.
+//   * The owner's runtime keys must equal the declared interface exactly, so a
+//     hidden or missing entry point fails here.
 //
-// Consequence: an operational surface reaches generation state only by calling
-// an owner method with an owner-issued capability — the §8 property itself. The
-// export table stays pinned by trunk-operational-inventory.spec.ts and the
-// per-member probes of trunk-ownership-closure.spec.ts stay as the fail-closed
-// tripwire and the regression cover for each command's refusal path; neither is
-// the evidence for §8 any more.
+// The two module-scope scans below are kept ONLY AS A TRIPWIRE: they recognise
+// selected syntactic write forms, which is not a confinement proof (they miss
+// aliases, helper closures, computed calls and mutable state captured by
+// module-initialised closures). They are cheap and catch the ordinary
+// regression; the contract above is what §8 rests on. The unsound round-7
+// universal prover — refusing every member that takes a parameter, treating a
+// closure as immutable, ignoring symbol and non-enumerable keys, and
+// serialising the comparison read AFTER the mutation — is gone.
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import type { TrunkLinkOwner } from '../../src/trunk/index.js';
 import { buildSurfaceModel } from './trunk-surface-model.js';
-import { activateTrunkApp, activateTrunkLink, createTrunkTestLink, TRUNK_TEST_ATTACHMENT } from './link-testkit.js';
+import {
+  MEMBERS, ROLES, attemptMutation, contractViolations, declaredOwnerMembers, fingerprint,
+  ownerStateView, prepareOwner,
+} from './trunk-owner-contract.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const TRUNK = join(SRC, 'trunk');
@@ -142,91 +141,123 @@ const writesIn = (file: ts.SourceFile, module: string, scope: ReadonlySet<string
   return out;
 };
 
-/**
- * The declared members of `TrunkLinkOwner`, with the parameters a caller must
- * supply: a member requiring none is callable by any surface without a
- * credential, so it must not mutate generation state. A member shape this test
- * cannot classify — a data property, an index or call signature — fails closed:
- * it would be a state handout outside the method surface.
- */
-const declaredOwnerMembers = (): { name: string; required: number }[] => {
-  const file = parse(join(TRUNK, 'link.ts'));
-  for (const statement of file.statements) {
-    if (!ts.isInterfaceDeclaration(statement) || statement.name.text !== 'TrunkLinkOwner') continue;
-    return statement.members.map((member) => {
-      if (ts.isMethodSignature(member)) {
-        const required = member.parameters.filter((parameter) =>
-          parameter.questionToken === undefined && parameter.initializer === undefined).length;
-        return { name: member.name.getText(file), required };
-      }
-      throw new Error(`unclassified TrunkLinkOwner member: ${member.getText(file)}`);
-    });
-  }
-  throw new Error('TrunkLinkOwner interface not found in trunk/link.ts');
-};
-
-const activeOwner = (role: 'node' | 'app'): TrunkLinkOwner => {
-  const link = createTrunkTestLink({
-    attachment: TRUNK_TEST_ATTACHMENT,
-    authorizedNodes: ['node-1', 'node-2'],
-    role,
-    now: () => 2_000_000,
-    deadlineMs: 15_000,
-  });
-  if (role === 'node') activateTrunkLink(link);
-  else activateTrunkApp(link);
-  expect(link.phase()).toBe('ACTIVE');
-  return link;
-};
-
-/** Everything the owner reports about its generation state, as one comparable string. */
-const fingerprint = (owner: TrunkLinkOwner): string => JSON.stringify({
-  snapshot: owner.snapshot(),
-  admitted: owner.admittedOutbound(),
-  bindings: [0, 1, 2, 3].map((ch) => owner.binding(ch)),
-  bindingsBySid: ['sess-1', 'sess-2'].map((sid) => owner.bindingForSid(sid)),
-  credit: [0, 1, 2, 3].flatMap((ch) => [
-    owner.creditLedger(ch, 'node-to-app'), owner.creditLedger(ch, 'app-to-node'),
-  ]),
-  slices: ['node-1', 'node-2'].map((nodeId) => owner.catalogueSlice(nodeId)),
-  termination: owner.termination(),
-  watching: owner.watching(),
-  instanceNonce: owner.instanceNonce(),
-  propagationFence: owner.propagationFence(),
-});
-
-const deepFrozen = (value: unknown): boolean => {
-  if (typeof value !== 'object' || value === null) return true;
-  if (!Object.isFrozen(value)) return false;
-  return Object.values(value).every(deepFrozen);
-};
-
-/** Mutate every reachable slot; a frozen graph refuses on its own. */
-const attemptMutation = (value: unknown, seen = new Set<unknown>()): void => {
-  if (typeof value !== 'object' || value === null || seen.has(value)) return;
-  seen.add(value);
-  const record = value as Record<string, unknown>;
-  for (const key of Object.keys(record)) {
-    try {
-      record[key] = `mutated:${key}`;
-    } catch {
-      // The frozen graph refused the write: that is the expected outcome.
-    }
-    attemptMutation(record[key], seen);
-  }
-  if (Array.isArray(value)) {
-    try {
-      value.push('mutated');
-    } catch {
-      // Frozen array: the intended refusal.
-    }
-  }
-};
-
 const moduleScope = trunkModules().map((module) => ({ module, file: parse(join(TRUNK, module)) }));
 
-describe('RM-C §8 capability confinement (by construction)', () => {
-  it('declares generation state in the owner factory and nowhere at module scope', () => {
+const declared = declaredOwnerMembers();
+const declaredNames = declared.map((member) => member.name).sort();
+
+describe('RM-C §8 owner confinement contract', () => {
+  it('pins the declared interface, the contract table and the runtime surface together', () => {
+    expect(declaredNames.length).toBeGreaterThan(0);
+    // Fail closed in both directions: a declared member without a contract
+    // entry is a member nobody checked, and a contract entry without a declared
+    // member is a stale check.
+    expect(Object.keys(MEMBERS).sort()).toEqual(declaredNames);
+    for (const role of ROLES) {
+      const owner = prepareOwner(role).owner;
+      const keys = Reflect.ownKeys(owner).map(String).sort();
+      expect({ role, extra: keys.filter((key) => !declaredNames.includes(key)) }).toEqual({ role, extra: [] });
+      expect({ role, missing: declaredNames.filter((name) => !keys.includes(name)) }).toEqual({ role, missing: [] });
+      expect({ role, frozen: Object.isFrozen(owner) }).toEqual({ role, frozen: true });
+    }
+  });
+
+  it('rejects what it claims to reject, so the contract cannot go vacuous', () => {
+    const live = { rows: [{ sid: 's-1' }] };
+    expect(contractViolations(live)).not.toEqual([]);
+    const shallow = Object.freeze({ rows: Object.freeze([Object.freeze({ sid: 's-1' })]) });
+    expect(contractViolations(shallow)).toEqual([]);
+    const nestedLive = Object.freeze({ rows: [{ sid: 's-1' }] });
+    expect(contractViolations(nestedLive)).not.toEqual([]);
+    // A frozen Map keeps its mutable internal state: freezing protects nothing.
+    expect(contractViolations(Object.freeze(new Map()))).not.toEqual([]);
+    expect(contractViolations(Object.freeze(new Set()))).not.toEqual([]);
+    // A frozen array of closures is a capability list without an owner object.
+    expect(contractViolations(Object.freeze([() => undefined]))).not.toEqual([]);
+    // A frozen getter recomputes from live state: a view, not a copy.
+    const accessor = Object.freeze(Object.defineProperty({}, 'live', { get: () => 1, enumerable: true }));
+    expect(contractViolations(accessor)).not.toEqual([]);
+    // The walk covers non-enumerable and symbol keys, not just `Object.keys`.
+    const hidden = {};
+    Object.defineProperty(hidden, 'hidden', { value: { sid: 's-1' }, enumerable: false, configurable: true });
+    Object.freeze(hidden);
+    expect(contractViolations(hidden).join(' ')).toContain('hidden');
+    const symbolic = {};
+    Object.defineProperty(symbolic, Symbol('slot'), { value: { sid: 's-1' }, enumerable: true, configurable: true });
+    Object.freeze(symbolic);
+    expect(contractViolations(symbolic).join(' ')).toContain('Symbol(slot)');
+    // The mutation probe has teeth: on a live alias it moves the value it was
+    // told to inspect, which is exactly what the next-read comparison watches.
+    const internal = { rows: [{ sid: 's-1' }] };
+    const nested = internal.rows[0];
+    attemptMutation(internal);
+    expect(nested.sid).not.toBe('s-1');
+  });
+
+  it('never hands out the live credit ledger (link.ts ledgerFor stays internal)', () => {
+    const fixture = prepareOwner('node');
+    const owner = fixture.owner;
+    const ledger = owner.creditLedger(1, 'node-to-app');
+    expect(ledger).not.toBeNull();
+    expect(contractViolations(ledger)).toEqual([]);
+    // The first read is already a copy: writing into it cannot reach the window.
+    attemptMutation(ledger);
+    expect(fingerprint(owner.creditLedger(1, 'node-to-app'))).toBe(fingerprint(ledger));
+    // The live window still holds its own limits and accepts the caller's grant.
+    expect(owner.applyCredit(fixture.creditCapability, fixture.grant)).toBe('allow');
+    expect(owner.creditLedger(1, 'node-to-app')).toMatchObject({
+      ch: 1,
+      direction: 'node-to-app',
+      creditRevision: fixture.grant.creditRevision,
+      sendLimitSeq: fixture.grant.sendLimitSeq,
+      sendLimitBytes: fixture.grant.sendLimitBytes,
+    });
+  });
+
+  for (const role of ROLES) {
+    it(`confines every declared member of the ${role} owner`, () => {
+      const failures: string[] = [];
+      for (const member of declared) {
+        const contract = MEMBERS[member.name];
+        if (contract === undefined) {
+          failures.push(`${role}.${member.name}: no contract entry`);
+          continue;
+        }
+        const fixture = prepareOwner(role, { attachReceiver: member.name !== 'attachCatalogue' });
+        const owner = fixture.owner;
+        const args = contract.args(fixture);
+        if (args.length < member.required && member.rest === false) {
+          failures.push(`${role}.${member.name}: the contract supplies ${args.length} of ${member.required} required arguments`);
+        }
+        const invoke = (): unknown =>
+          (owner as unknown as Record<string, (...supplied: unknown[]) => unknown>)[member.name](...args);
+        let handout: unknown;
+        try {
+          handout = invoke();
+        } catch (error) {
+          if (contract.refusal?.(error) === true) continue; // the documented role refusal
+          failures.push(`${role}.${member.name}: threw ${String(error)}`);
+          continue;
+        }
+        failures.push(...contractViolations(handout).map((violation) => `${role}.${member.name}: ${violation}`));
+        // The comparison reads are taken BEFORE the mutation of the handout.
+        const stateBefore = ownerStateView(owner);
+        const readBefore = contract.repeatable ? invoke() : undefined;
+        attemptMutation(handout);
+        if (fingerprint(ownerStateView(owner)) !== fingerprint(stateBefore)) {
+          failures.push(`${role}.${member.name}: mutating the handout moved generation state`);
+          continue;
+        }
+        if (contract.repeatable && fingerprint(invoke()) !== fingerprint(readBefore)) {
+          failures.push(`${role}.${member.name}: the member's next read differs after mutating its handout`);
+        }
+      }
+      expect(failures).toEqual([]);
+    });
+  }
+
+  // Tripwire only — syntactic, not a confinement proof (see the header).
+  it('tripwire: no trunk module declares module-scope mutable state', () => {
     const state = new Set(MODEL.ownerState);
     const mutable: string[] = [];
     const statics: string[] = [];
@@ -262,64 +293,10 @@ describe('RM-C §8 capability confinement (by construction)', () => {
     expect(leaked).toEqual([]);
   });
 
-  it('never writes a module-scope binding or a shared process root from any trunk module', () => {
+  // Tripwire only — syntactic, not a confinement proof (see the header).
+  it('tripwire: no trunk module writes a module-scope binding or a shared root', () => {
     const writes = moduleScope.flatMap(({ module, file }) =>
       writesIn(file, module, moduleScopeNames(file)));
     expect(writes).toEqual([]);
-  });
-
-  it('binds the owner to its declared interface and hands out no mutable alias', () => {
-    const declared = declaredOwnerMembers();
-    const declaredNames = declared.map((member) => member.name).sort();
-    expect(declaredNames.length).toBeGreaterThan(0);
-    const failures: string[] = [];
-    for (const role of ['node', 'app'] as const) {
-      const owner = activeOwner(role);
-      const keys = Reflect.ownKeys(owner).map(String).sort();
-      // Fail closed: a hidden or missing entry point is not this interface.
-      const extra = keys.filter((key) => !declaredNames.includes(key));
-      const missing = declaredNames.filter((name) => !keys.includes(name));
-      if (extra.length > 0 || missing.length > 0) {
-        failures.push(`${role}: owner is not the declared interface (extra ${extra.join(',') || '-'}; missing ${missing.join(',') || '-'})`);
-        continue;
-      }
-      if (!Object.isFrozen(owner)) failures.push(`${role}: the owner object is not frozen`);
-      for (const member of declared) {
-        if (member.required !== 0) continue;
-        const read = (owner as unknown as Record<string, unknown>)[member.name];
-        if (typeof read !== 'function') {
-          failures.push(`${role}.${member.name}: declared as a method but is not callable`);
-          continue;
-        }
-        const before = fingerprint(owner);
-        let handout: unknown;
-        try {
-          handout = read.call(owner);
-        } catch (error) {
-          failures.push(`${role}.${member.name}: threw ${String(error)}`);
-          continue;
-        }
-        if (fingerprint(owner) !== before) {
-          failures.push(`${role}.${member.name}: a credential-free entry moved generation state`);
-          continue;
-        }
-        if (typeof handout !== 'object' || handout === null) continue;
-        const again = read.call(owner);
-        if (handout === again) {
-          // A shared handout is the state itself: it must be immutable.
-          if (!deepFrozen(handout)) failures.push(`${role}.${member.name}: a shared handout is not deeply frozen`);
-          continue;
-        }
-        attemptMutation(handout);
-        if (fingerprint(owner) !== before) {
-          failures.push(`${role}.${member.name}: mutating a detached handout moved generation state`);
-          continue;
-        }
-        if (JSON.stringify(again) !== JSON.stringify(read.call(owner))) {
-          failures.push(`${role}.${member.name}: two reads of a detached handout disagree`);
-        }
-      }
-    }
-    expect(failures).toEqual([]);
   });
 });
