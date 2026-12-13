@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -87,8 +88,17 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     WHERE package = 'artifacts' ORDER BY filename`)).rows;
   const host = await open();
   const firstInstall = await journal();
-  assert.equal(firstInstall.length, 10);
-  assert.equal(firstInstall.at(-1)?.filename, '0014_db_blob_placement.sql');
+  assert.equal(firstInstall.length, 11);
+  assert.equal(firstInstall.at(-1)?.filename, '0015_stage_blob_intents.sql');
+  // E1 — the production Pages schema must accept the `stage-blob` intent kind
+  // the staged edit path records before staging; only 0015 widens the CHECK.
+  const stagedIntentId = randomUUID();
+  await db.query(`INSERT INTO artifacts.object_intents (id, kind, payload)
+    VALUES ($1, 'stage-blob', $2::jsonb)`, [stagedIntentId, JSON.stringify({ artifactId: 'probe' })]);
+  const recordedIntent = await db.query(
+    'SELECT kind, state FROM artifacts.object_intents WHERE id = $1', [stagedIntentId]);
+  assert.deepEqual(recordedIntent.rows[0], { kind: 'stage-blob', state: 'pending' });
+  await db.query('DELETE FROM artifacts.object_intents WHERE id = $1', [stagedIntentId]);
   const restarted = await open();
   assert.deepEqual(await journal(), firstInstall);
 
