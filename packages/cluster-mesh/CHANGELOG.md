@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.30.14
+
+- Session-turn transport: the route now answers a `stream` request with JSON
+  before it commits a `200 text/event-stream`. A host that raises no ownership
+  decision cannot open a stream and answers the new
+  `503 session_turn_stream_unavailable`, while a host verdict is returned with
+  its own `403`/`404` status, so an unknown turn or a foreign generation is
+  refused deterministically instead of through an abruptly terminated body.
+  Each request path is mapped to the one operation it performs, so a rewritten
+  path cannot borrow another operation's semantics, and a port set that serves
+  no operation keeps the frozen `503 session_turn_unavailable`. The pilot
+  `lease` and `sessions` handlers are mounted beside the frozen turn paths and
+  answer that same unavailable refusal on a composition root that does not wire
+  them. `sessionTurnPaths` and the conformance fixture are untouched.
+
 ## 0.30.13
 
 - Trunk protocol v1 (RM-C lot F, `./trunk`): the §7.7 wire surface shared by
