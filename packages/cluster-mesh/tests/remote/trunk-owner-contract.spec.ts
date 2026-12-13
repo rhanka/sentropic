@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MEMBERS, contractViolations, declaredOwnerMembers, fingerprint, hasRequiredArguments, prepareOwner, returnedOutcome,
+  CAPABILITY_SURFACES, MEMBERS, contractViolations, declaredOwnerMembers, fingerprint, hasRequiredArguments,
+  prepareOwner, returnedOutcome,
 } from './trunk-owner-contract.js';
 
 describe('RM-C §8 handout checker', () => {
+  it('rejects a function in ordinary data even when its name matches a capability method', () => {
+    const data = Object.freeze({ row: Object.freeze({ stage: () => undefined }) });
+    expect(contractViolations(data).join(' ')).toContain('result.row.stage');
+  });
+
+  it('requires the allowlisted methods and rejects other callable properties', () => {
+    const surface = CAPABILITY_SURFACES.bindTerminal;
+    const handle = Object.freeze({ isCurrent: () => true, state: () => 'PENDING', channel: () => null });
+    expect(contractViolations(Object.freeze({ handle }), surface)).toEqual([]);
+    expect(contractViolations(Object.freeze({ handle: Object.freeze({ ...handle, extra: () => null }) }), surface))
+      .toEqual(['result.handle.extra: a function outside a declared capability method']);
+    expect(contractViolations(Object.freeze({ handle: Object.freeze({ ...handle, channel: null }) }), surface))
+      .toEqual(['result.handle.channel: expected an own callable method']);
+  });
+
   it('reports a cycle at its own path and permits repeated references in acyclic data', () => {
     const cyclic: { next?: unknown } = {};
     const frozen = Object.freeze([cyclic]);
