@@ -75,6 +75,9 @@ test('refuses a malformed archive with the existing invalid_bundle contract', as
     new TextEncoder().encode('not a zip'), 'application/zip'));
   assert.deepEqual([response.status, await response.json()], [400, { code: 'invalid_bundle' }]);
   assert.equal(published.length, 0);
+  assert.equal(staging.objects.size, 0, 'a refused archive must leave no sealed version');
+  assert.equal(staging.discarded.length, staging.seals(),
+    'every sealed version of a refused archive must be withdrawn');
 });
 
 test('withdraws the archive it staged when the bundle is refused before extraction', async () => {
@@ -91,4 +94,6 @@ test('withdraws the archive it staged when the bundle is refused before extracti
     'the refused archive must be withdrawn as soon as it is refused');
   assert.equal(staging.objects.size, 0, 'a refused bundle left a sealed staging version behind');
   assert.deepEqual([...staging.objects.keys()], []);
+  assert.equal(staging.discarded.length, staging.seals(),
+    'every sealed version of a refused bundle must be withdrawn');
 });

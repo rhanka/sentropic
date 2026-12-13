@@ -22,15 +22,32 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
   const discarded: string[] = [];
   const signals: AbortSignal[] = [];
   let versions = 0;
+  let seals = 0;
   let largestAppend = 0;
+  let largestRead = 0;
   let appends = 0;
-  const whole = (key: string, versionId: string) => {
+  const sealed = (key: string, versionId: string) => {
     const found = objects.get(key);
     if (!found || found.versionId !== versionId) throw new Error(`no sealed staging object ${key}@${versionId}`);
-    return Buffer.concat(found.parts);
+    return found.parts;
   };
-  const slices = async function* (bytes: Uint8Array) {
-    for (let at = 0; at < bytes.length; at += 64 * 1024) yield bytes.subarray(at, at + 64 * 1024);
+  const byteLength = (parts: readonly Uint8Array[]) => parts.reduce((total, part) => total + part.byteLength, 0);
+  // M8 — the double streams the parts it already holds, in place: it never
+  // joins them, so a reader that wants the whole body has to allocate it
+  // itself. A materialising double would hide exactly the buffering the
+  // 192 MiB rule forbids and could make a green suite prove nothing.
+  const pieces = async function* (parts: readonly Uint8Array[], start = 0, end = Infinity) {
+    let at = 0;
+    for (const part of parts) {
+      const from = Math.max(start - at, 0);
+      const to = Math.min(end - at, part.byteLength - 1);
+      if (from <= to) {
+        largestRead = Math.max(largestRead, to + 1 - from);
+        yield part.subarray(from, to + 1);
+      }
+      at += part.byteLength;
+      if (at > end) return;
+    }
   };
   const port: StagingPort = {
     async open({ key, contentType, signal }) {
@@ -44,6 +61,7 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
           parts.push(new Uint8Array(chunk));
         },
         async commit() {
+          seals += 1;
           const versionId = `v-staged-${++versions}`;
           objects.set(key, { contentType, parts, versionId });
           return { versionId };
@@ -51,14 +69,17 @@ export function fakeStaging(onAppend?: (chunk: Uint8Array) => void) {
         async abort() { parts.length = 0; },
       };
     },
-    async openSealed({ key, versionId }) { return slices(whole(key, versionId)); },
+    async openSealed({ key, versionId }) { return pieces(sealed(key, versionId)); },
     async openRange({ key, versionId, start, endInclusive }) {
-      const slice = whole(key, versionId).subarray(start, endInclusive + 1);
-      return { byteLength: slice.byteLength, stream: slices(slice) };
+      const parts = sealed(key, versionId);
+      const last = Math.min(endInclusive, byteLength(parts) - 1);
+      return { byteLength: Math.max(0, last - start + 1),
+        stream: pieces(parts, start, last) };
     },
     async discard({ key }) { discarded.push(key); objects.delete(key); },
   };
-  return { port, objects, discarded, signals, appends: () => appends, largestAppend: () => largestAppend };
+  return { port, objects, discarded, signals, appends: () => appends, seals: () => seals,
+    largestAppend: () => largestAppend, largestRead: () => largestRead };
 }
 
 export type Published = { page: PageMetadata; files: readonly StagedReleaseFile[] };
