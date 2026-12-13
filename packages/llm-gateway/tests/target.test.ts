@@ -20,6 +20,7 @@ import {
   CANONICAL_TARGET_ROUTE_MAPPINGS,
   DEFAULT_TARGET_MAPPINGS,
   LAUNCH_ALIAS_TARGET_MAPPINGS,
+  prepareCodexResponsesRequest,
 } from '../src/index.js';
 
 const MERGED = { ...DEFAULT_TARGET_MAPPINGS, ...LAUNCH_ALIAS_TARGET_MAPPINGS };
@@ -85,6 +86,9 @@ describe('launch-alias target-map', () => {
     expect(resolve('gpt-6-astra')).toEqual({
       providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6-astra',
     });
+    expect(resolve('gpt-6.3-astra')).toEqual({
+      providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.3-astra',
+    });
     expect(resolve('gemini-3.8-flash')).toEqual({
       providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-3.8-flash',
     });
@@ -94,6 +98,43 @@ describe('launch-alias target-map', () => {
       transportProviderId: 'claude-code',
       model: 'claude-opus-4-8',
     });
+  });
+
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'accepts the directly requested gpt-6.3-astra on Codex at %s',
+    (effort) => {
+      // Owner request: GPT-6.3-Astra is requestable by exact id through the
+      // mesh re-export, and the requested rung rides the Codex wire body
+      // unchanged because a faithful id carries no target effort.
+      const target = {
+        providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.3-astra',
+      };
+      expect(createCanonicalTargetResolver({ allowEquivalentModels: true })('gpt-6.3-astra'))
+        .toEqual(target);
+      const prepared = prepareCodexResponsesRequest({
+        model: 'gpt-6.3-astra',
+        stream: true,
+        input: [{ id: 'item_1', type: 'message', role: 'user', content: 'Hi' }],
+        instructions: 'System',
+        reasoning: { effort },
+      });
+      expect(prepared.body).toMatchObject({ model: 'gpt-6.3-astra', reasoning: { effort } });
+    },
+  );
+
+  it('keeps every claude-fable-5-2 Codex candidate on GPT-6.2-Astra', () => {
+    const resolveCandidates = createCanonicalTargetCandidatesResolver({ allowEquivalentModels: true });
+    for (const alias of [
+      'claude-fable-5-2', 'claude-fable-5-2-high', 'claude-fable-5-2-xhigh',
+      'claude-fable-5-2-max', 'claude-fable-5-2-medium', 'claude-fable-5-2-low',
+    ]) {
+      const codexCandidates = resolveCandidates(alias)
+        .filter((target) => target.transportProviderId === 'codex');
+      expect(codexCandidates, alias).toHaveLength(1);
+      expect(codexCandidates[0]?.model, alias).toBe('gpt-6.2-astra');
+      expect(resolveCandidates(alias).some((target) => target.model === 'gpt-6.3-astra'), alias)
+        .toBe(false);
+    }
   });
 
   it('never silently falls back cross-pool: unknown id -> undefined', () => {
