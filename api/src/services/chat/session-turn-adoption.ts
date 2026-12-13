@@ -2,8 +2,6 @@ import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
 import { logger } from '../../logger';
 
-export const SESSION_TURN_ADOPTION_JOB = 'session_turn_adoption';
-
 export type SessionTurnRelease = (current: SessionWorkspaceBinding, detached: SessionWorkspaceBinding) => Promise<boolean>;
 
 export const hasCommittedIdentity = (binding: SessionWorkspaceBinding | null | undefined): binding is SessionWorkspaceBinding =>
