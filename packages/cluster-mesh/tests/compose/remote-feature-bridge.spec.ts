@@ -69,7 +69,7 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
     ].sort());
   });
 
-  it('hands the shared account ports to the registered feature and routes its declared paths', () => {
+  it('hands the shared account ports to the registered feature and routes its declared paths', async () => {
     const authority = sharedAuthority();
     const seen: string[] = [];
     const { module, received } = remoteFeature((route, path) => seen.push(`${route} ${path}`));
@@ -78,6 +78,11 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
       const { socket } = fakeSocket();
       bridge.handle({ method: 'GET', url: `${path}?previousConnectionId=c-1`, headers: {} } as never, socket, Buffer.alloc(0));
     }
+    // Admission through the shared authority is asynchronous: the feature
+    // routes each upgrade only once its invocation is verified and receipted.
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    expect(authority.context.verify).toHaveBeenCalledTimes(2);
+    expect(authority.receipts.append).toHaveBeenCalledTimes(2);
     expect(seen).toEqual([
       `${REMOTE_MOUNT_MAP_V1.trunkUpgradePath} ${REMOTE_MOUNT_MAP_V1.trunkUpgradePath}`,
       `${REMOTE_MOUNT_MAP_V1.browserUpgradePath} ${REMOTE_MOUNT_MAP_V1.browserUpgradePath}`,
