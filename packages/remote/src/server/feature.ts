@@ -96,6 +96,11 @@ function withAuthorityAdmission(
       const abort = new AbortController();
       const admission = admitInvocation(authority, invocation, abort.signal);
       admission.catch(() => undefined);
+      // The timer bounds socket service, not authority work (R4-2, round 4):
+      // the abort is observed before the accepted receipt append, but an append
+      // already awaited is never recalled, so a slow receipts port can still
+      // write an `accepted` receipt for the upgrade this timeout refuses. Nothing
+      // is served without that receipt either way.
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           timedOut = true;
