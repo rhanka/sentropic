@@ -41,6 +41,7 @@ export interface ClusterMeshRouterFactoryInput<
 > {
   readonly context: TContextPort;
   readonly receipts: TReceiptPort;
+  readonly generationId?: string;
 }
 
 /**

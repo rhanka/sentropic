@@ -1,6 +1,8 @@
 import type { Duplex } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import { createClusterMeshPlugin } from '../../src/hono/plugin.js';
 import { createClusterMeshUpgradeBridge } from '../../src/hono/upgrade-bridge.js';
+import { createClusterMeshRuntime } from '../../src/runtime/generation.js';
 import { REMOTE_MOUNT_MAP_V1 } from '../../src/remote/assembly-contract.js';
 // The real remote feature, reached through the workspace link the disposable
 // workspace creates for every `packages/*` member. B6: the bridge must route to
@@ -60,9 +62,9 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
   it('resolves the feature upgrade paths through the same mount as the HTTP plugin', () => {
     const authority = sharedAuthority();
     const { module } = remoteFeature(() => undefined);
-    const rooted = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, ...authority });
+    const rooted = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, generationId: 'remote-feature-bridge', ...authority });
     expect(rooted.paths).toEqual([REMOTE_MOUNT_MAP_V1.trunkUpgradePath, REMOTE_MOUNT_MAP_V1.browserUpgradePath].sort());
-    const prefixed = createClusterMeshUpgradeBridge({ namespaces: [module], ...authority });
+    const prefixed = createClusterMeshUpgradeBridge({ namespaces: [module], generationId: 'remote-feature-bridge', ...authority });
     expect(prefixed.paths).toEqual([
       `/apps${REMOTE_MOUNT_MAP_V1.browserUpgradePath}`,
       `/apps${REMOTE_MOUNT_MAP_V1.trunkUpgradePath}`,
@@ -73,7 +75,7 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
     const authority = sharedAuthority();
     const seen: string[] = [];
     const { module, received } = remoteFeature((route, path) => seen.push(`${route} ${path}`));
-    const bridge = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, ...authority });
+    const bridge = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, generationId: 'remote-feature-bridge', ...authority });
     for (const path of bridge.paths) {
       const { socket } = fakeSocket();
       bridge.handle({ method: 'GET', url: `${path}?previousConnectionId=c-1`, headers: {} } as never, socket, Buffer.alloc(0));
@@ -96,7 +98,7 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
     const authority = sharedAuthority();
     let handled = 0;
     const { module } = remoteFeature(() => { handled += 1; });
-    const open = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, ...authority });
+    const open = createClusterMeshUpgradeBridge({ namespaces: [module], mounts: { '/apps': '/' }, generationId: 'remote-feature-bridge', ...authority });
     const unknown = fakeSocket();
     open.handle({ method: 'GET', url: '/apps/nope', headers: {} } as never, unknown.socket, Buffer.alloc(0));
     expect(unknown.written.join('')).toContain('404');
@@ -104,6 +106,7 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
       namespaces: [module],
       mounts: { '/apps': '/' },
       accept: () => false,
+      generationId: 'remote-feature-bridge',
       ...authority,
     });
     const refused = fakeSocket();
@@ -124,5 +127,21 @@ describe('the mesh upgrade bridge routes to the registered remote feature', () =
     const { socket, written } = fakeSocket();
     bridge.handle({ method: 'GET', url: '/ws/v1', headers: {} } as never, socket, Buffer.alloc(0));
     expect(written.join('')).toContain('404');
+  });
+
+  it('rejects two different runtime generations sharing the same port objects', () => {
+    const authority = sharedAuthority();
+    const { module } = remoteFeature(() => undefined);
+    const makeRuntime = (generationId: string) => createClusterMeshRuntime({
+      generationId,
+      config: { capacity: { poolSize: 1 } },
+      context: authority.context,
+      registration: { authorize: async () => ({ ok: false, reason: 'missing_registration' }) },
+      receipts: authority.receipts,
+    });
+    createClusterMeshPlugin({ runtime: makeRuntime('generation-1'), namespaces: [module], mounts: { '/apps': '/' } });
+    expect(() =>
+      createClusterMeshPlugin({ runtime: makeRuntime('generation-2'), namespaces: [module], mounts: { '/apps': '/' } }),
+    ).toThrow(/single runtime/);
   });
 });

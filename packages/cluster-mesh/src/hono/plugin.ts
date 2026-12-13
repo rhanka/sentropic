@@ -37,6 +37,7 @@ export function createClusterMeshPlugin(options: ClusterMeshPluginOptions): Hono
     const router = module.createRouter({
       context: options.runtime.context,
       receipts: options.runtime.receiptPort,
+      generationId: options.runtime.generation.generationId,
     });
     const mount = resolveNamespaceMount(options.mounts, module.namespace);
     plugin.route(mount === '' ? '/' : mount, router);

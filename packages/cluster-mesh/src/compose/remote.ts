@@ -9,6 +9,7 @@ import { disabledNamespaceModule } from './disabled.js';
 export interface RemoteRouterInput {
   readonly context: VerifiedInvocationContextPort;
   readonly receipts: InvocationReceiptPort;
+  readonly generationId?: string;
 }
 
 export interface RemoteNamespaceRouterOptions {
@@ -56,9 +57,17 @@ export function createRemoteNamespaceModule(options: RemoteNamespaceOptions): Cl
   return {
     namespace,
     enabled: true,
-    createRouter: ({ context, receipts }) => options.createRouter({ context, receipts }),
+    createRouter: ({ context, receipts, generationId }) => options.createRouter({
+      context,
+      receipts,
+      ...(generationId !== undefined ? { generationId } : {}),
+    }),
     createUpgrade: options.createUpgrade
-      ? ({ context, receipts }) => options.createUpgrade?.({ context, receipts })
+      ? ({ context, receipts, generationId }) => options.createUpgrade?.({
+        context,
+        receipts,
+        ...(generationId !== undefined ? { generationId } : {}),
+      })
       : undefined,
   };
 }
