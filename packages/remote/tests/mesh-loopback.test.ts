@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
+import { WebSocket } from 'ws';
 import { BrokerAudit } from '../src/audit/broker.ts';
 import { createRemoteFeatureModule } from '../src/server/feature.ts';
 import { createRemoteNodeHandler } from '../src/server/mesh.ts';
@@ -121,3 +122,117 @@ async function loopbackStack(
   t.after(() => { server.closeAllConnections(); server.close(); });
   return { port: (server.address() as { port: number }).port, seen };
 }
+
+function wsOpened(socket: WebSocket): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve());
+    socket.once('error', reject);
+    socket.once('unexpected-response', (_request, response) => reject(new Error(`status ${response.statusCode}`)));
+  });
+}
+
+function wsFirstFrame(socket: WebSocket): Promise<{ text: string; binary: boolean }> {
+  return new Promise((resolve) => {
+    socket.once('message', (data, isBinary) => resolve({ text: Buffer.from(data as Buffer).toString('utf8'), binary: isBinary }));
+  });
+}
+
+async function until(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!predicate()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+test('browser protocol traverses bridge, feature and mesh upgrade over a real socket', async (t) => {
+  const { port, seen } = await loopbackStack(t, { receiptFails: false });
+  const peer = new WebSocket(`ws://127.0.0.1:${port}/ws/v1?previousConnectionId=connection-0`, {
+    headers: {
+      origin,
+      cookie: `${cookieName}=valid-token`,
+      'x-invocation-id': 'inv-browser-1',
+      'x-correlation-id': 'corr-browser-1',
+      'x-generation-id': 'claimed-generation',
+    },
+  });
+  t.after(() => peer.terminate());
+  const welcome = wsFirstFrame(peer);
+  await wsOpened(peer);
+  await until(() => seen.browserSocket !== undefined, 'browser admission through the bridge');
+  assert.equal(seen.browserAdmissions, 1);
+  assert.equal(seen.browserSocket!.write({ v: 1, s: 1, t: 'welcome' } as never), true);
+  assert.deepEqual(JSON.parse((await welcome).text), { v: 1, s: 1, t: 'welcome' }, 'server frame reaches the browser client');
+  peer.send(JSON.stringify({ v: 1, s: 1, ch: 0, t: 'hello' }));
+  await until(() => seen.browserRecords.length === 1, 'browser record through the bridge');
+  assert.deepEqual(seen.browserRecords[0], { v: 1, s: 1, ch: 0, t: 'hello' }, 'client record reaches the broker connection');
+  assert.equal(seen.receipts.length, 1, 'the bridge admission is receipted by the shared authority');
+  assert.equal(seen.receipts[0].invocationId, 'inv-browser-1');
+  assert.equal(seen.receipts[0].generationId, 'generation-verified', 'receipt binds to the verified generation, not the claimed one');
+  peer.terminate();
+  await until(() => seen.browserDisconnects === 1, 'browser disconnect propagation');
+});
+
+test('trunk protocol traverses bridge, feature and mesh upgrade over a real socket', async (t) => {
+  const { port, seen } = await loopbackStack(t, { receiptFails: false });
+  const peer = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, {
+    headers: { 'x-invocation-id': 'inv-trunk-1', 'x-correlation-id': 'corr-trunk-1' },
+  });
+  t.after(() => peer.terminate());
+  const frame = wsFirstFrame(peer);
+  await wsOpened(peer);
+  await until(() => seen.trunkDials === 1, 'trunk dial through the bridge');
+  assert.equal(seen.trunkTransport!.write(new Uint8Array([1, 2, 3])), true);
+  const received = await frame;
+  assert.equal(received.binary, true, 'trunk frames are binary');
+  assert.deepEqual([...Buffer.from(received.text)], [1, 2, 3], 'server binary reaches the trunk client');
+  peer.send(new Uint8Array([9, 8, 7]));
+  await until(() => seen.trunkReceived.length === 3, 'trunk bytes from client to dial');
+  assert.deepEqual(seen.trunkReceived, [9, 8, 7], 'client binary reaches the trunk dial');
+  assert.equal(seen.receipts.length, 1, 'the trunk admission is receipted');
+  assert.equal(seen.receipts[0].invocationId, 'inv-trunk-1');
+  peer.close();
+  await until(() => seen.trunkClosed, 'trunk disconnect propagation');
+});
+
+test('refusals traverse the bridge: wrong origin, tainted trunk, unavailable receipts', async (t) => {
+  const flags = { receiptFails: false };
+  const { port, seen } = await loopbackStack(t, flags);
+
+  const wrongOrigin = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin: 'https://evil.sent-tech.ca', cookie: `${cookieName}=valid-token` },
+  });
+  t.after(() => wrongOrigin.terminate());
+  await assert.rejects(wsOpened(wrongOrigin), /status 400/, 'a browser upgrade from a foreign origin is refused');
+  assert.equal(seen.browserAdmissions, 0);
+
+  const taintedTrunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, {
+    headers: { cookie: `${cookieName}=valid-token` },
+  });
+  t.after(() => taintedTrunk.terminate());
+  await assert.rejects(wsOpened(taintedTrunk), /status 400/, 'a trunk upgrade carrying browser credentials is refused');
+  assert.equal(seen.trunkDials, 0);
+
+  // HTTP through the same server and authority still admits.
+  const httpOk = await fetch(`http://127.0.0.1:${port}/enrolment/v1/start`, {
+    headers: { 'x-invocation-id': 'inv-http-1', 'x-correlation-id': 'corr-http-1' },
+  });
+  assert.equal(httpOk.status, 200);
+  assert.deepEqual(await httpOk.json(), { route: 'enrolment-start' });
+
+  flags.receiptFails = true;
+  const browser = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin, cookie: `${cookieName}=valid-token`, 'x-invocation-id': 'inv-browser-2' },
+  });
+  t.after(() => browser.terminate());
+  await assert.rejects(wsOpened(browser), /status 503/, 'browser upgrade refused when its receipt cannot be recorded');
+  const trunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: { 'x-invocation-id': 'inv-trunk-2' } });
+  t.after(() => trunk.terminate());
+  await assert.rejects(wsOpened(trunk), /status 503/, 'trunk upgrade refused when its receipt cannot be recorded');
+  const httpDown = await fetch(`http://127.0.0.1:${port}/enrolment/v1/start`, {
+    headers: { 'x-invocation-id': 'inv-http-2' },
+  });
+  assert.equal(httpDown.status, 503, 'HTTP refuses too when the shared receipts port is unavailable');
+  assert.equal(seen.browserAdmissions, 0, 'no browser admission without a receipt');
+  assert.equal(seen.trunkDials, 0, 'no trunk dial without a receipt');
+});
