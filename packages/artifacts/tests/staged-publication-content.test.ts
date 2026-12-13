@@ -43,7 +43,13 @@ function instrument(world: World) {
   const writes: { key: string; size: number }[] = [];
   const getBlob = world.blobs.getBlob.bind(world.blobs);
   const putBlob = world.blobs.putBlob.bind(world.blobs);
+  const getBlobRange = world.blobs.getBlobRange?.bind(world.blobs);
   world.blobs.getBlob = async (key: string) => { reads.push(key); return getBlob(key); };
+  if (getBlobRange !== undefined) {
+    world.blobs.getBlobRange = async (key: string, start: number, endInclusive: number) => {
+      reads.push(key); return getBlobRange(key, start, endInclusive);
+    };
+  }
   world.blobs.putBlob = async (key: string, bytes: Uint8Array) => {
     writes.push({ key, size: bytes.byteLength }); return putBlob(key, bytes);
   };
@@ -172,6 +178,51 @@ describe('staged publication content', () => {
     'the edited result is staged exactly once, on its own');
     expect(new TextDecoder().decode((await world.blobs.getBlob(edited.staged!.key))!))
       .toBe('<html><body><p>b</p></body></html>');
+  });
+
+  it('charges the cumulative budget against edited output, not the base size (N5)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const kept = (path: string, size: number) => ({ path, mimeType: 'text/html',
+      text: 'y'.repeat(size) });
+    const releaseId = await seed(world, 'release-1', [
+      kept('a.html', 4 * MiB), kept('b.html', 4 * MiB), kept('c.html', 4 * MiB), kept('d.html', 3 * MiB),
+      { path: 'index.html', mimeType: 'text/html', text: `a${'x'.repeat(2 * MiB - 1)}` }]);
+    // 15 MiB of preceding output is already spent; the 2 MiB base edited down
+    // to 1 MiB lands the release exactly on the 16 MiB aggregate and must be
+    // accepted — the base size is never charged against the output budget.
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: 'x'.repeat(1 * MiB), newStr: '' }] }), world.invocation());
+    expect(resolved.files).toHaveLength(5);
+    const edited = resolved.files.find((file) => file.path === 'index.html')!;
+    expect(edited.staged?.byteLength).toBe(1 * MiB);
+    expect(resolved.origins['index.html']).toBe(`edit:${releaseId}`);
+  });
+
+  it('refuses an edited base whose stored length differs from the manifest, before reading it (N5)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = 'release-mismatch';
+    const small = encoder.encode('<p>a</p>');
+    // The stored object is longer than the manifest entry claims: only the
+    // actual stored length may size the bounded read.
+    await world.blobs.putBlob(blobKey(sha(small)), encoder.encode('<p>actual is longer</p>'));
+    const manifest = canonicalManifest({ schemaVersion: 'artifacts/v1', artifactId,
+      ownerId: 'owner-1', files: [{ path: 'index.html', mimeType: 'text/html',
+        size: small.byteLength, digest: sha(small) }] });
+    await world.state.putRelease({ releaseId, artifactId, manifest,
+      manifestDigest: createHash('sha256').update(manifest).digest('hex'), state: 'ready',
+      createdAt: '2026-12-01T00:00:00Z' });
+    await world.state.compareAndSwapCurrent(artifactId, null, releaseId);
+    const seen = instrument(world);
+    const failure = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] }), world.invocation())
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(ArtifactOperationError);
+    expect((failure as ArtifactOperationError).kind).toBe('verification_failed');
+    expect(JSON.stringify((failure as ArtifactOperationError).details)).toContain('size/digest mismatch');
+    expect(seen.reads).toEqual([], 'a stored-length mismatch is refused before any read materializes');
+    expect(seen.writes).toEqual([]);
   });
 
   it('refuses an edited file whose stored size already breaks the per-file budget, before reading it', async () => {
