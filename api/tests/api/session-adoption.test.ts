@@ -1028,6 +1028,31 @@ describe('session adoption workspace binding', () => {
     }
   });
 
+  it('isolates a malformed or faulting record without aborting the batch', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const service = new SessionWorkspaceService();
+    const adoptions = createSessionTurnAdoptionStore(db);
+    const input = { sessionId: 'sess-adopt-37', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    try {
+      await service.adoptWithResult(input, adoptions.record);
+      // A marker whose binding never existed cannot be released, and must not stop the rest.
+      await db.execute(sql`INSERT INTO control.session_turn_adoptions
+        (marker_id, session_id, workspace_id, tenant_id, principal_id, binding_id, binding_version,
+          next_attempt_at)
+        VALUES ('session_turn_adoption:ghost:1', 'sess-adopt-ghost', ${workspaceId}, ${TENANT_A},
+          ${user.id}, 'ghost', 1, now() - interval '1 hour')`);
+      await adoptions.reconcile(undefined, new Date(Date.now() + 120_000));
+      await expect(createDrizzleBindingStore(db).findBySession(input.sessionId))
+        .resolves.toMatchObject({ status: 'detached' });
+      const ghosts = await db.execute(sql`SELECT count(*)::int AS count
+        FROM control.session_turn_adoptions WHERE session_id = 'sess-adopt-ghost'`);
+      expect((ghosts.rows[0] as unknown as { count: number }).count).toBe(0);
+    } finally {
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
+      await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE session_id LIKE 'sess-adopt-%'`);
+    }
+  });
+
   it('should reject a stale compareAndSet that differs only by status', async () => {
     // Mutation record: removing `eq(sessionWorkspaceBindings.status, …)`
     // from the store WHERE lets this write through (returns true).
