@@ -23,6 +23,15 @@ import { createHash } from 'node:crypto';
  * published content, and that is exactly the representation dependence this
  * identity removes. Within M4 the guarantee holds in full: same submission,
  * same identity, one publication.
+ *
+ * Conductor ruling (r4 R3): the identity is computed over the CANONICAL
+ * SUBMISSION — staged references (content-addressed digests), edit
+ * operations, and asset descriptors as submitted, with retained paths bound
+ * by the expected base-release id — never over freshly resolved bytes. The
+ * replay lookup therefore runs before any resolution: a replay whose upload
+ * session expired or whose sources retired still returns its recorded
+ * outcome, and the same key with a different canonical submission is a
+ * different command hash under the same internal key (refused as a conflict).
  */
 export type StagedCommandFile = {
   path: string;
@@ -51,16 +60,64 @@ export type StagedCommandIdentity = {
   codecVersion: 'artifacts-command/v1';
 };
 
-export function stagedCommandIdentity(input: StagedCommandInput): StagedCommandIdentity {
+function identityOver(input: StagedCommandInput, entries: readonly unknown[]): StagedCommandIdentity {
   const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-  const entries = input.files
-    .map(({ path, mimeType, digest, byteLength }): [string, string, string, number] =>
-      [path, mimeType, digest, byteLength])
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  const sorted = [...entries].sort((left, right) => {
+    const a = JSON.stringify(left);
+    const b = JSON.stringify(right);
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
   return {
     internalKey: hash(['pages-staged-publish/v1', input.storageScopeId, input.actorId,
       input.operation, input.artifactId, input.idempotencyKey]),
-    commandHash: hash([input.expectedCurrentReleaseId, input.profile, input.metadata ?? null, entries]),
+    commandHash: hash([input.expectedCurrentReleaseId, input.profile, input.metadata ?? null, sorted]),
     codecVersion: 'artifacts-command/v1',
   };
+}
+
+export function stagedCommandIdentity(input: StagedCommandInput): StagedCommandIdentity {
+  return identityOver(input, input.files.map(({ path, mimeType, digest, byteLength }) =>
+    ['file', path, mimeType, digest, byteLength]));
+}
+
+/** One publication as submitted, before any source is resolved (r4 R3). */
+export type CanonicalSubmissionInput = Omit<StagedCommandInput, 'files'> & {
+  /** Staged inline references: content digest and length, as staged. */
+  files?: readonly StagedCommandFile[];
+  /** Asset descriptors exactly as submitted (upload, CAS, copy, carry). */
+  assets?: readonly Record<string, unknown>[];
+  /** Edit operations exactly as submitted, in application order. */
+  edits?: readonly { path: string; oldStr: string; newStr: string }[];
+  /** Retained paths of the expected base release, when requested. */
+  keepUnmodifiedPaths?: boolean;
+};
+
+/** Canonical JSON value: object keys sorted, undefined members dropped. */
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const member = (value as Record<string, unknown>)[key];
+      if (member !== undefined) out[key] = canonicalValue(member);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * The command identity of a canonical submission (r4 R3). A staged-only
+ * submission hashes exactly as `stagedCommandIdentity` hashes its files, so
+ * one staged publication is one command on the browser and MCP surfaces.
+ */
+export function canonicalSubmissionIdentity(input: CanonicalSubmissionInput): StagedCommandIdentity {
+  const entries: unknown[] = (input.files ?? []).map(({ path, mimeType, digest, byteLength }) =>
+    ['file', path, mimeType, digest, byteLength]);
+  for (const asset of input.assets ?? []) entries.push(['asset', canonicalValue(asset)]);
+  if (input.edits !== undefined && input.edits.length > 0) {
+    entries.push(['edits', input.edits.map(({ path, oldStr, newStr }) => [path, oldStr, newStr])]);
+  }
+  if (input.keepUnmodifiedPaths === true) entries.push(['keepUnmodifiedPaths', true]);
+  return identityOver(input, entries);
 }
