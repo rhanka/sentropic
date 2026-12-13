@@ -477,7 +477,49 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     return { key, versionId, sha256: digest, byteLength: declaredSize };
   }
 
-  /** Staged, upload, CAS and retained forms as pinned references (R1/R2). */
+  /** Copy/carry manifest metadata for the reference resolver (no blob read). */
+  async function resolveCopiedAssetMeta(invocation: ArtifactInvocationContext, artifactId: string,
+    asset: Record<string, JsonValue>,
+    fail: (path: string, reason: string) => never): Promise<{ mimeType: string; digest: string;
+      size: number; origin: string }> {
+    const path = asset.path as string;
+    const readManifestEntry = async (sourceArtifactId: string, sourceReleaseId: string | undefined,
+      sourcePath: string | undefined): Promise<{ mimeType: string; digest: string; size: number }> => {
+      const sourceAcl = await deps.acls.getArtifactAcl(sourceArtifactId) ?? fail(path, 'unknown source artifact');
+      if (sourceAcl.storageScopeId !== invocation.storageScopeId) fail(path, 'cross-scope copy not supported');
+      const sourceState = await deps.lifecycle.stateOf(sourceArtifactId);
+      if (!deps.lifecycle.canRead({ artifactId: sourceArtifactId, state: sourceState }, sourceAcl,
+        invocation.actorId, 'source', deps.isApprovedAccount,
+        await sharingPolicyContext(invocation.storageScopeId))) {
+        throw new ArtifactOperationError('access_denied');
+      }
+      const release = (sourceReleaseId === undefined ? await deps.publication.getCurrent(sourceArtifactId)
+        : deps.publication.getRelease === undefined ? undefined
+          : await deps.publication.getRelease(sourceReleaseId)) ?? fail(path, 'unknown source release');
+      if (release.artifactId !== sourceArtifactId) fail(path, 'unknown source release');
+      const manifest = parseManifest(release.manifest);
+      const wanted = sourcePath ?? path;
+      const entry = ((manifest.files as { path: string; mimeType: string; size: number;
+        digest: string }[] | undefined) ?? []).find((file) => file.path === wanted);
+      return entry ?? fail(path, 'source path missing');
+    };
+    if (Object.hasOwn(asset, 'sourceArtifactId')) {
+      const sourceArtifactId = asset.sourceArtifactId as string;
+      const entry = await readManifestEntry(sourceArtifactId,
+        asset.sourceReleaseId as string | undefined, asset.sourcePath as string | undefined);
+      const release = (asset.sourceReleaseId as string | undefined) ??
+        await deps.publication.getCurrent(sourceArtifactId).then((current) => current?.releaseId);
+      return { ...entry, origin: `copy:${sourceArtifactId}:${release ?? 'current'}` };
+    }
+    const carryFromReleaseId = asset.carryFromReleaseId as string;
+    const release = await deps.publication.getRelease!(carryFromReleaseId) ?? fail(path, 'unknown release');
+    if (release.artifactId !== artifactId) fail(path, 'unknown release');
+    const entry = await readManifestEntry(artifactId, carryFromReleaseId,
+      asset.sourcePath as string | undefined);
+    return { ...entry, origin: `carry:${carryFromReleaseId}` };
+  }
+
+  /** Staged, upload, CAS, copy/carry and retained forms as pinned references (R1/R2). */
   async function resolvePublicationReferences(input: PublicationContentRequest,
     invocation: ArtifactInvocationContext): Promise<PublicationContent> {
     const { fail, spend } = referenceBudget();
@@ -504,6 +546,15 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
         files.push({ path, mimeType: staged.mimeType, staged: ref });
         origins[path] = `upload:${staged.uploadId}`;
         uploadPins.push({ digest: staged.digest, uploadId: staged.uploadId });
+      } else if (Object.hasOwn(asset, 'sourceArtifactId') || Object.hasOwn(asset, 'carryFromReleaseId')) {
+        if (input.operation !== 'publish_bundle_v2') fail(path, 'extended asset form needs publish_bundle_v2');
+        const copy = await resolveCopiedAssetMeta(invocation, input.artifactId, asset, fail);
+        spend(path, copy.size);
+        if (!profile.rules.mimeTypes.includes(copy.mimeType)) fail(path, 'MIME type not allowed by profile');
+        const ref = await pinnedCasRef(invocation, path, copy.digest, copy.size, fail,
+          'source blob missing or digest mismatch');
+        files.push({ path, mimeType: copy.mimeType, staged: ref });
+        origins[path] = copy.origin;
       } else {
         const digest = asset.digest as string;
         const size = asset.size as number;
@@ -535,19 +586,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
 
   async function preparePublicationContent(input: PublicationContentRequest,
     invocation: ArtifactInvocationContext): Promise<PublicationContent> {
-    if (input.edits === undefined) {
-      // Copy/carry assets still resolve through the byte path until their
-      // metadata resolver lands; every other form is reference-based.
-      if (input.assets.some((asset) => Object.hasOwn(asset, 'sourceArtifactId') ||
-        Object.hasOwn(asset, 'carryFromReleaseId'))) {
-        return resolveBundleAssets(invocation, input.artifactId,
-          { files: [], assets: [...input.assets], staged: input.staged },
-          { allowExtendedForms: input.operation === 'publish_bundle_v2',
-            keepUnmodifiedPaths: input.keepUnmodifiedPaths,
-            expectedCurrentReleaseId: input.expectedCurrentReleaseId ?? null });
-      }
-      return resolvePublicationReferences(input, invocation);
-    }
+    if (input.edits === undefined) return resolvePublicationReferences(input, invocation);
     if (input.staged.length > 0 || input.assets.length > 0) {
       // Edits carry their own content and apply to the pinned release: a
       // request that also staged files would have to be resolved against two
