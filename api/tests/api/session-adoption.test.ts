@@ -763,6 +763,7 @@ describe('session adoption workspace binding', () => {
         .rejects.toThrow('marker write failed');
       await expect(createDrizzleBindingStore(db).findBySession(input.sessionId)).resolves.toBeNull();
       const adopted = await service.adoptWithResult(input, recovery.record);
+      await expect(recovery.isPending({ ...adopted.binding, workspaceId: 'other-workspace' })).resolves.toBe(false);
       const retained = await service.adoptWithResult(input, recovery.record);
       expect(retained).toEqual({ binding: adopted.binding, transitioned: false });
       await expect(recovery.complete(retained.binding, retained.transitioned)).resolves.toBe(false);

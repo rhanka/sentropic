@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, lte, sql } from 'drizzle-orm';
+import { and, eq, exists, sql } from 'drizzle-orm';
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
 import type { db } from '../../db/client';
@@ -8,9 +8,12 @@ import { createDrizzleBindingStore, type DrizzleBindingStoreHooks } from '../clu
 import { compensateSessionTurnAdoption, hasSameBindingIdentity } from './session-turn-adoption';
 
 export const SESSION_TURN_ADOPTION_JOB = 'session_turn_adoption';
-const pending = and(eq(jobQueue.type, SESSION_TURN_ADOPTION_JOB), eq(jobQueue.status, 'turn_adoption_pending'));
-const marker = (binding: SessionWorkspaceBinding) => and(pending,
-  eq(jobQueue.id, `${SESSION_TURN_ADOPTION_JOB}:${binding.bindingId}:${binding.version}`));
+export const SESSION_TURN_ADOPTION_PENDING = 'turn_adoption_pending';
+const markerId = (binding: SessionWorkspaceBinding): string =>
+  `${SESSION_TURN_ADOPTION_JOB}:${binding.bindingId}:${binding.version}`;
+const marker = (binding: SessionWorkspaceBinding) => and(eq(jobQueue.workspaceId, binding.workspaceId),
+  eq(jobQueue.type, SESSION_TURN_ADOPTION_JOB), eq(jobQueue.status, SESSION_TURN_ADOPTION_PENDING),
+  eq(jobQueue.id, markerId(binding)));
 
 export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: DrizzleBindingStoreHooks) => {
   const isPending = async (binding: SessionWorkspaceBinding): Promise<boolean> => {
@@ -20,15 +23,16 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
 
   const record = async (tx: Pick<typeof db, 'insert'>, binding: SessionWorkspaceBinding): Promise<void> => {
     // Written in the binding transaction. The grace period lets the live request settle first.
-    await tx.insert(jobQueue).values({ id: `${SESSION_TURN_ADOPTION_JOB}:${binding.bindingId}:${binding.version}`,
-      type: SESSION_TURN_ADOPTION_JOB, status: 'turn_adoption_pending', workspaceId: binding.workspaceId,
+    await tx.insert(jobQueue).values({ id: markerId(binding),
+      type: SESSION_TURN_ADOPTION_JOB, status: SESSION_TURN_ADOPTION_PENDING, workspaceId: binding.workspaceId,
       data: JSON.stringify(binding), startedAt: sql`now() + interval '1 minute'` });
   };
 
   const complete = async (binding: SessionWorkspaceBinding, transitioned: boolean): Promise<boolean> => {
     if (!transitioned) return !await isPending(binding);
     const stillAttached = database.select({ id: sessionWorkspaceBindings.bindingId }).from(sessionWorkspaceBindings)
-      .where(and(eq(sessionWorkspaceBindings.bindingId, binding.bindingId),
+      .where(and(eq(sessionWorkspaceBindings.workspaceId, binding.workspaceId),
+        eq(sessionWorkspaceBindings.bindingId, binding.bindingId),
         eq(sessionWorkspaceBindings.version, binding.version), eq(sessionWorkspaceBindings.status, 'attached')));
     const [job] = await database.delete(jobQueue).where(and(marker(binding), exists(stillAttached)))
       .returning({ id: jobQueue.id });
@@ -51,13 +55,16 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
     });
 
   const reconcile = async (sessionId?: string, now?: Date): Promise<void> => {
-    const due = await database.select({ data: jobQueue.data }).from(jobQueue).where(and(pending,
-      now ? lte(jobQueue.startedAt, now) : sql`${jobQueue.startedAt} <= now()`,
-      sessionId === undefined ? undefined : sql`${jobQueue.data}::jsonb->>'sessionId' = ${sessionId}`))
-      .orderBy(asc(jobQueue.startedAt), asc(jobQueue.id)).limit(32);
+    // The maintenance sweep discovers due records across workspaces. Release scopes each mutation.
+    const { rows: due } = await database.$client.query<{ data: string; workspace_id: string }>(
+      `SELECT data, workspace_id FROM job_queue WHERE type = $1 AND status = $2
+        AND started_at <= COALESCE($3::timestamptz, now())
+        AND ($4::text IS NULL OR data::jsonb->>'sessionId' = $4)
+        ORDER BY started_at, id LIMIT 32`,
+      [SESSION_TURN_ADOPTION_JOB, SESSION_TURN_ADOPTION_PENDING, now ?? null, sessionId ?? null]);
     for (const job of due) {
       const binding: SessionWorkspaceBinding = JSON.parse(job.data);
-      await compensateSessionTurnAdoption(binding, release);
+      if (binding.workspaceId === job.workspace_id) await compensateSessionTurnAdoption(binding, release);
     }
   };
 
