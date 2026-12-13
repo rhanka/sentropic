@@ -103,6 +103,7 @@ async function loopbackStack(
   });
   const feature = createRemoteFeatureModule({
     enabled: true,
+    generationId: runtime.generation.generationId,
     claims: ['/enrolment/v1'],
     createHandler: () => createRemoteNodeHandler(new Hono()
       .get('/enrolment/v1/start', (c) => c.json({ route: 'enrolment-start' }))),
@@ -114,6 +115,7 @@ async function loopbackStack(
     mounts: { '/apps': '/' },
     context: runtime.context,
     receipts: runtime.receiptPort,
+    generationId: runtime.generation.generationId,
   });
   const server: Server = createServer(getRequestListener(plugin.fetch));
   server.on('upgrade', bridge.handle);

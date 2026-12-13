@@ -32,7 +32,7 @@ const audit = () => new BrokerAudit({
 
 const featurePlugin = () => createClusterMeshPlugin({
   runtime: runtime(),
-  namespaces: [createRemoteFeatureModule({ enabled: true, createHandler: () => createRemoteNodeHandler(new Hono()) })],
+  namespaces: [createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-admission', createHandler: () => createRemoteNodeHandler(new Hono()) })],
   mounts: { '/apps': '/' },
 });
 
