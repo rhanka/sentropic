@@ -122,8 +122,11 @@ export function createProductionComposition() {
     async ensureCutover(at: string) { return at; } };
   const acls = createMemoryAclStore();
   const intents = createMemoryIntentStore();
-  const claims = createMemoryDeletionClaimStore();
-  const refs = createClaimGuardedRefs(createMemoryRefcountStore(), claims);
+  // E3 — the claim store holds the same reference store, so a digest re-check
+  // and unpin run on the transaction that already holds the lock.
+  const refcounts = createMemoryRefcountStore();
+  const claims = createMemoryDeletionClaimStore(refcounts);
+  const refs = createClaimGuardedRefs(refcounts, claims);
   const lifecycle = {
     async stateOf() { return 'active' as const; },
     canRead() { return true; },
@@ -182,7 +185,13 @@ export function createProductionComposition() {
   const ports: StagedPublisherPorts = {
     app, storageScopeId: scope, policyRevision,
     store: { getArtifactAcl: (id) => acls.getArtifactAcl(id) },
-    refs: { async unpin(digest, pinOwner) { unpinned.push(`${digest}@${pinOwner}`); } },
+    // E2 — the release runs on the real pin/intent stores, so a test observes
+    // the handoff (pin owner, then intent completion) as production does.
+    refs: { async unpin(digest, pinOwner) {
+      unpinned.push(`${digest}@${pinOwner}`);
+      await refs.unpin(digest, pinOwner);
+    } },
+    intents,
     directory: { async describePrincipal() { return { userRef: 'user-ref-1' }; } },
     filePublication,
     urls: (id, releaseId) => ({ stableUrl: `https://${id}.pages.test/`,
@@ -218,7 +227,7 @@ export function createProductionComposition() {
     reads.length = 0;
     return 'release-1';
   }
-  return { ports, ctx, seedBase, reads, unpinned, receipts, releases, blobs, versions,
+  return { ports, ctx, seedBase, reads, unpinned, receipts, releases, blobs, versions, intents,
     retire: () => { sourceRetired = true; } };
 }
 

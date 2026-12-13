@@ -85,8 +85,11 @@ export function createTransportWorld(actors = ['alice', 'bob', 'issuer|alice'], 
   };
   const references = { async create() { return true; },
     async ensureCutover(at: string) { return at; } };
-  const claims = createMemoryDeletionClaimStore();
-  const refs = createClaimGuardedRefs(createMemoryRefcountStore(), claims);
+  // E3 — the claim store carries the same reference store, so the withdrawal's
+  // digest re-check and unpin run on the transaction that holds the lock.
+  const refcounts = createMemoryRefcountStore();
+  const claims = createMemoryDeletionClaimStore(refcounts);
+  const refs = createClaimGuardedRefs(refcounts, claims);
   const legacyRecords = createMemoryKv();
   const intents = createMemoryIntentStore();
   // Files parity LOT 1: memory upload ports (session ledger, staging, signer, idempotency).

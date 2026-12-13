@@ -37,6 +37,12 @@ test('publishes through the production resolver and the guarded commit service (
     .find((file) => file.path === 'index.html')!;
   assert.equal(edited.digest, shaOf(encoder.encode('<p>b</p>')),
     'the committed release carries the edited content');
+  // E2 — the edit's preparation pin travelled with its intent through the
+  // handoff and was released only after the publication pinned its digests.
+  assert.equal(f.unpinned.filter((entry) => entry.includes('@preparation:')).length, 1,
+    'the staged edit pin is released once, by its own owner');
+  assert.deepEqual((await f.intents.listPending()).filter((intent) => intent.kind === 'stage-blob'), [],
+    'the handed-over stage-blob intent is completed after its unpin');
 });
 
 test('replays after its source retired, and refuses a changed submission (R3, M7)', async () => {
