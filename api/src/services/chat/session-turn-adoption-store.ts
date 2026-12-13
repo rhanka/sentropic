@@ -1,71 +1,247 @@
-import { and, eq, exists, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
+import { logger } from '../../logger';
 import type { db } from '../../db/client';
-import { sessionWorkspaceBindings } from '../../db/control-schema';
-import { jobQueue } from '../../db/schema';
-import { createDrizzleBindingStore, type DrizzleBindingStoreHooks } from '../cluster-mesh/session-workspace';
-import { compensateSessionTurnAdoption, hasSameBindingIdentity, SESSION_TURN_ADOPTION_JOB } from './session-turn-adoption';
+import { createDrizzleBindingStore, toBinding, type DrizzleBindingStoreHooks }
+  from '../cluster-mesh/session-workspace';
+import { compensateSessionTurnAdoption, compensationErrorCode, hasSameBindingIdentity }
+  from './session-turn-adoption';
 
-export const SESSION_TURN_ADOPTION_PENDING = 'turn_adoption_pending';
+/** One marker per outstanding adoption, keyed by the exact binding identity it protects. */
 const markerId = (binding: SessionWorkspaceBinding): string =>
-  `${SESSION_TURN_ADOPTION_JOB}:${binding.bindingId}:${binding.version}`;
-const marker = (binding: SessionWorkspaceBinding) => and(eq(jobQueue.workspaceId, binding.workspaceId),
-  eq(jobQueue.type, SESSION_TURN_ADOPTION_JOB), eq(jobQueue.status, SESSION_TURN_ADOPTION_PENDING),
-  eq(jobQueue.id, markerId(binding)));
+  `session_turn_adoption:${binding.bindingId}:${binding.version}`;
+
+/** Grace before the sweep may touch an adoption whose request is probably still serving it. */
+export const SESSION_TURN_ADOPTION_GRACE_MS = 60_000;
+/** Cap of the retry backoff: a persistently failing adoption is scheduled at most this late. */
+export const SESSION_TURN_ADOPTION_MAX_BACKOFF_MS = 15 * 60_000;
+/** Per-attempt backoff base: attempt `n` waits `base * 2 ** n`, capped by the ceiling above. */
+export const SESSION_TURN_ADOPTION_RETRY_BASE_MS = 30_000;
+/** Records one sweep may attempt: the batch is a fairness window, never the whole backlog. */
+export const SESSION_TURN_ADOPTION_BATCH = 32;
+
+/**
+ * The settlement state of one adoption, decided from ONE database snapshot: the binding row and
+ * the marker for exactly that binding id and version are read by the same statement, so a
+ * reconciliation that lands during the read cannot mix a pre-read binding with a post-delete
+ * marker. Marker absence alone therefore never proves settlement: the attached binding with the
+ * exact identity and version must be part of the same answer.
+ */
+export type SessionTurnAdoptionState = 'settled' | 'pending' | 'superseded';
+
+/**
+ * The outcome of settling an adoption. `stale_generation` and `superseded` are refusals that
+ * leave the marker in place, so the adoption stays recoverable by the sweep.
+ */
+export type SessionTurnSettleOutcome = 'settled' | 'stale_generation' | 'superseded';
+
+export interface SessionTurnSettleInput {
+  readonly binding: SessionWorkspaceBinding;
+  /** `true` when this request wrote the binding; a retained adoption owns no marker. */
+  readonly transitioned: boolean;
+  /** The final generation fence, evaluated inside the settlement transaction. */
+  readonly fence: () => boolean;
+}
+
+type SqlClient = Pick<typeof db, 'execute'>;
+type RowBinding = Parameters<typeof toBinding>[0];
+
+/** The decision columns: the binding row plus whether its exact adoption is still pending. */
+const DECISION_SQL = sql`SELECT b.binding_id AS "bindingId", b.session_id AS "sessionId",
+    b.workspace_id AS "workspaceId", b.tenant_id AS "tenantId", b.principal_id AS "principalId",
+    b.status, b.version, b.created_at AS "createdAt", b.updated_at AS "updatedAt",
+    b.detached_at AS "detachedAt", b.ended_at AS "endedAt",
+    EXISTS (SELECT 1 FROM control.session_turn_adoptions m
+      WHERE m.binding_id = b.binding_id AND m.binding_version = b.version) AS pending
+  FROM control.session_workspace_bindings b`;
+
+const readDecision = async (
+  client: SqlClient,
+  sessionId: string,
+): Promise<{ binding: SessionWorkspaceBinding; pending: boolean } | null> => {
+  const { rows } = await client.execute(sql`${DECISION_SQL} WHERE b.session_id = ${sessionId}`);
+  const [row] = rows as unknown as Array<RowBinding & { pending: boolean }>;
+  return row ? { binding: toBinding(row), pending: row.pending === true } : null;
+};
+
+/** One record of the sweep: the marker and, when the exact adoption still exists, its row. */
+interface AdoptionRecord {
+  readonly markerId: string;
+  readonly sessionId: string;
+  readonly attempts: number;
+  readonly binding: RowBinding | null;
+}
 
 export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: DrizzleBindingStoreHooks) => {
-  const isPending = async (binding: SessionWorkspaceBinding): Promise<boolean> => {
-    const [job] = await database.select({ id: jobQueue.id }).from(jobQueue).where(marker(binding));
-    return !!job;
+  const stateWith = async (client: SqlClient,
+    expected: SessionWorkspaceBinding): Promise<SessionTurnAdoptionState> => {
+    const decision = await readDecision(client, expected.sessionId);
+    if (!decision || decision.binding.status !== 'attached'
+      || !hasSameBindingIdentity(decision.binding, expected)) return 'superseded';
+    return decision.pending ? 'pending' : 'settled';
   };
 
-  const record = async (tx: Pick<typeof db, 'insert'>, binding: SessionWorkspaceBinding): Promise<void> => {
-    // Written in the binding transaction. The grace period lets the live request settle first.
-    await tx.insert(jobQueue).values({ id: markerId(binding),
-      type: SESSION_TURN_ADOPTION_JOB, status: SESSION_TURN_ADOPTION_PENDING, workspaceId: binding.workspaceId,
-      data: JSON.stringify(binding), startedAt: sql`now() + interval '1 minute'` });
+  /**
+   * The binding the authorizer and the retained-lease path may act on: one statement answers the
+   * attached row and the absence of a pending marker for exactly its version.
+   */
+  const settledBinding = async (sessionId: string): Promise<SessionWorkspaceBinding | null> => {
+    const decision = await readDecision(database, sessionId);
+    return decision && !decision.pending ? decision.binding : null;
   };
 
-  const complete = async (binding: SessionWorkspaceBinding, transitioned: boolean): Promise<boolean> => {
-    if (!transitioned) return !await isPending(binding);
-    const stillAttached = database.select({ id: sessionWorkspaceBindings.bindingId }).from(sessionWorkspaceBindings)
-      .where(and(eq(sessionWorkspaceBindings.workspaceId, binding.workspaceId),
-        eq(sessionWorkspaceBindings.bindingId, binding.bindingId),
-        eq(sessionWorkspaceBindings.version, binding.version), eq(sessionWorkspaceBindings.status, 'attached')));
-    const [job] = await database.delete(jobQueue).where(and(marker(binding), exists(stillAttached)))
-      .returning({ id: jobQueue.id });
-    return !!job;
+  const record = async (tx: SqlClient, binding: SessionWorkspaceBinding): Promise<void> => {
+    // Written in the binding transaction: the marker cannot exist without the write it protects,
+    // and the grace period lets the live request settle it before the sweep may touch it.
+    await tx.execute(sql`INSERT INTO control.session_turn_adoptions
+      (marker_id, session_id, workspace_id, tenant_id, principal_id, binding_id, binding_version,
+        next_attempt_at)
+      VALUES (${markerId(binding)}, ${binding.sessionId}, ${binding.workspaceId}, ${binding.tenantId},
+        ${binding.principalId}, ${binding.bindingId}, ${binding.version},
+        now() + ${SESSION_TURN_ADOPTION_GRACE_MS} * interval '1 millisecond')
+      ON CONFLICT (binding_id, binding_version) DO NOTHING`);
+  };
+
+  /**
+   * Renewal guarded by settlement, in ONE statement: the version-bumping compare-and-set carries
+   * the absence of a pending marker for exactly the version it moves, so a reconciliation that
+   * completes during the renewal cannot hand authority on an unsettled adoption.
+   */
+  const compareAndSetSettled = async (
+    current: SessionWorkspaceBinding,
+    next: SessionWorkspaceBinding,
+  ): Promise<SessionWorkspaceBinding | null> => {
+    const { rows } = await database.execute(sql`UPDATE control.session_workspace_bindings b
+      SET workspace_id = ${next.workspaceId}, tenant_id = ${next.tenantId},
+        principal_id = ${next.principalId}, status = ${next.status}, version = ${next.version},
+        updated_at = ${new Date(next.updatedAt)}, detached_at = ${next.detachedAt ? new Date(next.detachedAt) : null},
+        ended_at = ${next.endedAt ? new Date(next.endedAt) : null}
+      WHERE b.session_id = ${current.sessionId} AND b.binding_id = ${current.bindingId}
+        AND b.tenant_id = ${current.tenantId} AND b.version = ${current.version}
+        AND b.status = ${current.status} AND b.workspace_id = ${current.workspaceId}
+        AND b.principal_id = ${current.principalId}
+        AND NOT EXISTS (SELECT 1 FROM control.session_turn_adoptions m
+          WHERE m.binding_id = b.binding_id AND m.binding_version = b.version)
+      RETURNING b.binding_id AS "bindingId", b.session_id AS "sessionId",
+        b.workspace_id AS "workspaceId", b.tenant_id AS "tenantId", b.principal_id AS "principalId",
+        b.status, b.version, b.created_at AS "createdAt", b.updated_at AS "updatedAt",
+        b.detached_at AS "detachedAt", b.ended_at AS "endedAt"`);
+    const [row] = rows as unknown as Array<RowBinding>;
+    return row ? toBinding(row) : null;
+  };
+
+  /**
+   * Settle the adoption: idempotent, and recoverable on every refusal.
+   *
+   * The generation fence is evaluated after the marker lock and before the write it protects, so a
+   * cutover that lands during settlement refuses the lease while the marker stays and the sweep can
+   * still undo the attachment. A completed settlement leaves the exact attached binding behind: a
+   * second call resolves to the same answer instead of inferring success from an absent marker.
+   */
+  const settle = async (input: SessionTurnSettleInput): Promise<SessionTurnSettleOutcome> => {
+    if (!input.fence()) return 'stale_generation';
+    if (!input.transitioned) {
+      return (await stateWith(database, input.binding)) === 'settled' ? 'settled' : 'superseded';
+    }
+    return database.transaction(async tx => {
+      // Marker first, then binding: settlement, retry and compensation all take these two locks
+      // in this order, so no interleaving of them can deadlock.
+      const { rows } = await tx.execute(sql`SELECT marker_id FROM control.session_turn_adoptions
+        WHERE marker_id = ${markerId(input.binding)} FOR UPDATE`);
+      // The fence is read again after the lock and before any write: a cutover that lands here
+      // refuses the lease and keeps the marker, so the adoption stays recoverable.
+      if (!input.fence()) return 'stale_generation';
+      const state = await stateWith(tx, input.binding);
+      // An absent marker proves nothing on its own: only the exact attached binding does.
+      if (state === 'superseded') return 'superseded';
+      if (rows.length === 0) return state === 'settled' ? 'settled' : 'superseded';
+      await tx.execute(sql`DELETE FROM control.session_turn_adoptions
+        WHERE marker_id = ${markerId(input.binding)}`);
+      return 'settled';
+    });
   };
 
   const release = (binding: SessionWorkspaceBinding, detached: SessionWorkspaceBinding): Promise<boolean> =>
     database.transaction(async tx => {
-      // Completion and every retry contend on this same marker. A failed write rolls back its cleanup.
-      const [job] = await tx.select({ id: jobQueue.id }).from(jobQueue).where(marker(binding)).for('update');
-      if (!job) return true;
+      // The marker is the arbiter: an absent marker means a settled adoption, which compensation
+      // must not detach, so this call never infers cleanup from the binding alone.
+      const { rows } = await tx.execute(sql`SELECT marker_id FROM control.session_turn_adoptions
+        WHERE marker_id = ${markerId(binding)} FOR UPDATE`);
+      if (rows.length === 0) return true;
       const bindings = createDrizzleBindingStore(tx, hooks);
       if (!await bindings.compareAndSet(binding, detached)) {
         const current = await bindings.findBySession(binding.sessionId);
         if (current?.status === 'attached' && hasSameBindingIdentity(current, binding)) return false;
       }
       // The exact adoption is detached, deleted or superseded according to the primary store.
-      await tx.delete(jobQueue).where(marker(binding));
+      await tx.execute(sql`DELETE FROM control.session_turn_adoptions
+        WHERE marker_id = ${markerId(binding)}`);
       return true;
     });
 
-  const reconcile = async (sessionId?: string, now?: Date): Promise<void> => {
-    // The maintenance sweep discovers due records across workspaces. Release scopes each mutation.
-    const { rows: due } = await database.$client.query<{ data: string; workspace_id: string }>(
-      `SELECT data, workspace_id FROM job_queue WHERE type = $1 AND status = $2
-        AND started_at <= COALESCE($3::timestamptz, now())
-        AND ($4::text IS NULL OR data::jsonb->>'sessionId' = $4)
-        ORDER BY started_at, id LIMIT 32`,
-      [SESSION_TURN_ADOPTION_JOB, SESSION_TURN_ADOPTION_PENDING, now ?? null, sessionId ?? null]);
-    for (const job of due) {
-      const binding: SessionWorkspaceBinding = JSON.parse(job.data);
-      if (binding.workspaceId === job.workspace_id) await compensateSessionTurnAdoption(binding, release);
+  /**
+   * Claim one due record: the attempt is counted and its next attempt is scheduled before the work
+   * starts, so a record that fails — or that faults the process — never holds the head of the
+   * queue. The claim commits on its own, outside the compensation transaction.
+   */
+  const claim = async (record: AdoptionRecord, at: Date | undefined): Promise<boolean> => {
+    const { rows } = await database.execute(sql`UPDATE control.session_turn_adoptions
+      SET attempts = attempts + 1, updated_at = now(),
+        next_attempt_at = COALESCE(${at ?? null}::timestamptz, now())
+          + LEAST(${SESSION_TURN_ADOPTION_MAX_BACKOFF_MS}::numeric,
+            ${SESSION_TURN_ADOPTION_RETRY_BASE_MS}::numeric * power(2, attempts))
+            * interval '1 millisecond'
+      WHERE marker_id = ${record.markerId} AND attempts = ${record.attempts}
+      RETURNING marker_id`);
+    return rows.length > 0;
+  };
+
+  const reconcileOne = async (record: AdoptionRecord, at: Date | undefined): Promise<void> => {
+    // A record whose exact adoption is no longer attached is settled or superseded: it holds no
+    // recovery state any more and is cleared without touching the binding.
+    if (!record.binding || record.binding.status !== 'attached') {
+      await database.execute(sql`DELETE FROM control.session_turn_adoptions
+        WHERE marker_id = ${record.markerId}`);
+      return;
+    }
+    if (!await claim(record, at)) return;
+    await compensateSessionTurnAdoption(toBinding(record.binding), release);
+  };
+
+  const reconcile = async (sessionId?: string, at?: Date): Promise<void> => {
+    // Fair scheduling: only due records are listed, the longest-waiting first, and every failed
+    // attempt moves its record behind the ones it would otherwise starve.
+    const { rows } = await database.execute(sql`SELECT m.marker_id, m.session_id, m.attempts,
+        b.binding_id AS "bindingId", b.session_id AS "sessionId", b.workspace_id AS "workspaceId",
+        b.tenant_id AS "tenantId", b.principal_id AS "principalId", b.status, b.version,
+        b.created_at AS "createdAt", b.updated_at AS "updatedAt",
+        b.detached_at AS "detachedAt", b.ended_at AS "endedAt"
+      FROM control.session_turn_adoptions m
+      LEFT JOIN control.session_workspace_bindings b
+        ON b.session_id = m.session_id AND b.binding_id = m.binding_id
+          AND b.version = m.binding_version
+      WHERE m.next_attempt_at <= COALESCE(${at ?? null}::timestamptz, now())
+        AND (${sessionId ?? null}::text IS NULL OR m.session_id = ${sessionId ?? null})
+      ORDER BY m.next_attempt_at, m.attempts, m.marker_id
+      LIMIT ${SESSION_TURN_ADOPTION_BATCH}`);
+    for (const row of rows as unknown as Array<RowBinding & {
+      marker_id: string; session_id: string; attempts: number;
+    }>) {
+      const record: AdoptionRecord = { attempts: row.attempts,
+        binding: row.bindingId ? row : null, markerId: row.marker_id, sessionId: row.session_id };
+      // Failure isolation: one unreadable, unclaimable or unreleasable record never aborts the
+      // batch, and it never keeps its neighbours from being reconciled in the same sweep.
+      try {
+        await reconcileOne(record, at);
+      } catch (error) {
+        logger.warn({ errorCode: compensationErrorCode(error),
+          markerId: record.markerId, sessionId: record.sessionId },
+        'session_turn_adoption_reconcile_failed');
+      }
     }
   };
 
-  return { complete, isPending, reconcile, record, release };
+  return { adoptionState: (expected: SessionWorkspaceBinding) => stateWith(database, expected),
+    compareAndSetSettled, reconcile, record, release, settle, settledBinding };
 };

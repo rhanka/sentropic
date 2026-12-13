@@ -17,10 +17,8 @@ import { createDrizzleBindingStore, sessionWorkspaceService, SessionWorkspaceErr
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { getWorkspaceRole } from '../workspace-access';
 import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached,
-  SESSION_TURN_ADOPTION_JOB, type SessionTurnRelease }
-  from './session-turn-adoption';
-import { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_PENDING }
-  from './session-turn-adoption-store';
+  type SessionTurnRelease } from './session-turn-adoption';
+import { createSessionTurnAdoptionStore } from './session-turn-adoption-store';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
   type SessionTurnAuthorizeRecord } from './session-turn-authorizer';
 import { createSessionTurnHost } from './session-turn-host';
@@ -184,10 +182,8 @@ const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, act
     LIMIT 1
   ) active_turn ON TRUE
   WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.principal_id = $3 AND b.status = 'attached'
-    AND NOT EXISTS (SELECT 1 FROM job_queue pending
-      WHERE pending.id = concat('${SESSION_TURN_ADOPTION_JOB}:', b.binding_id, ':', b.version)
-        AND pending.workspace_id = b.workspace_id AND pending.type = '${SESSION_TURN_ADOPTION_JOB}'
-        AND pending.status = '${SESSION_TURN_ADOPTION_PENDING}')
+    AND NOT EXISTS (SELECT 1 FROM control.session_turn_adoptions pending
+      WHERE pending.binding_id = b.binding_id AND pending.binding_version = b.version)
   ORDER BY last_activity_at DESC, b.session_id
   LIMIT $4`;
 
@@ -289,10 +285,7 @@ export const sessionTurnPortsFor = (
   const { authorize } = createSessionTurnAuthorizer({
     ...verifier,
     audit: sessionTurnAudit,
-    binding: async sessionId => {
-      const binding = await store.findBySession(sessionId);
-      return binding && !await adoptions.isPending(binding) ? binding : null;
-    },
+    binding: sessionId => adoptions.settledBinding(sessionId),
     generation,
     membership: membershipOf,
     workspaceAccess: workspaceAccessOf,
@@ -308,9 +301,10 @@ export const sessionTurnPortsFor = (
     generation,
     list: input => listWorkspaceSessions(pool, input, generation),
     membership: membershipOf,
-    complete: adoptions.complete,
+    adoptionState: adoptions.adoptionState,
     release: adoptions.release,
-    renew: async (current, next) => !await adoptions.isPending(current) && store.compareAndSet(current, next),
+    settle: adoptions.settle,
+    renew: async (current, next) => await adoptions.compareAndSetSettled(current, next) !== null,
     verify: request => tokens.verify(request),
     workspaceAccess: workspaceAccessOf,
     audit: sessionTurnAudit,
