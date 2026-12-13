@@ -4,7 +4,7 @@ import type { Duplex } from 'node:stream';
 import { test } from 'node:test';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
-import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
+import { composeRemoteRoot, createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import { WebSocket } from 'ws';
 import { BrokerAudit } from '../src/audit/broker.ts';
 import { remoteMounts } from '../src/ports/remote.ts';
@@ -226,18 +226,52 @@ test('an upgrade on a path the feature does not declare is refused with 404', as
   assert.deepEqual(installed, []);
 });
 
-test('mesh-mounted remote routes answer exactly what the relocated native listener answers', async (t) => {
-  const root = new Hono()
-    .get('/auth/callback', (c) => c.json({ route: 'auth-callback' }))
-    .get('/status', (c) => c.text('remote-ui'))
-    .post('/echo', async (c) => c.text(await c.req.text()))
-    .get('/stream', () => new Response(new ReadableStream<Uint8Array>({
+// M5: parity is asserted against the relocated production root itself
+// (`composeRemoteRoot`: auth router, both upgrade decisions, the /apps
+// enrolment router and the UI router), not against two instances of the new
+// adapter over a hand-built router.
+const authorityBinding = {
+  serviceId: 'remote',
+  tier: 'preprod',
+  meshId: 'remote-preprod',
+  publicOrigin: 'https://preprod.remote.sent-tech.ca',
+  trunkEndpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
+  storage: { engine: 'postgres', storeMeshId: 'remote-preprod', allowedTenants: ['tenant-a'], dedicatedAuditWriter: true },
+  admissionReady: true,
+  receiptPortReady: true,
+} as const;
+
+function productionRoot() {
+  const authRouter = new Hono()
+    .get('/login', (c) => c.text('auth-login'))
+    .post('/step-up', async (c) => c.json({ stepped: await c.req.text() }));
+  const uiRouter = new Hono().get('/remote-ui/status', (c) => c.json({ route: 'remote-ui' }));
+  const enrolmentRouter = new Hono()
+    .get('/enrolment/v1/start', (c) => c.json({ route: 'enrolment' }))
+    .get('/enrolment/v1/stream', () => new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('streamed-body'));
         controller.close();
       },
     }), { headers: { 'content-type': 'text/plain' } }));
-  const nativeHandler = createRemoteNodeHandler(root);
+  const upgradeAdapter = {
+    handleTrunkUpgrade: async () => ({ ok: true as const, path: '/trunk/v1' as const, meshId: 'remote-preprod', tenantId: 'tenant-a' }),
+    handleBrowserUpgrade: async () => ({ ok: false as const, status: 503 as const, code: 'not_accepting' }),
+  };
+  return composeRemoteRoot({
+    runtime: runtime(),
+    binding: authorityBinding,
+    enrolmentModule: { namespace: '/apps', enabled: true, createRouter: () => enrolmentRouter },
+    authRouter,
+    uiRouter,
+    upgradeAdapter,
+    mounts: { '/apps': '/' },
+  });
+}
+
+test('the mesh-mounted feature answers what the relocated production root answers', async (t) => {
+  const composed = productionRoot();
+  const nativeHandler = createRemoteNodeHandler(composed.app);
   const native = createServer((req, res) => { void nativeHandler(req, res); });
   await new Promise<void>((resolve) => native.listen(0, '127.0.0.1', resolve));
   t.after(() => { native.closeAllConnections(); native.close(); });
@@ -246,18 +280,20 @@ test('mesh-mounted remote routes answer exactly what the relocated native listen
     runtime: runtime(),
     namespaces: [createRemoteFeatureModule({
       enabled: true,
-      // The synthetic root answers these prefixes, so it owns exactly these.
-      claims: ['/status', '/echo', '/stream'],
-      createHandler: () => createRemoteNodeHandler(root),
+      claims: ['/enrolment/v1', '/remote-ui'],
+      createHandler: () => createRemoteNodeHandler(composed.app),
     })],
     mounts: { '/apps': '/' },
   });
   const { port } = await listen(t, app);
   const probes = [
-    { method: 'GET', path: '/auth/callback' },
-    { method: 'GET', path: '/status' },
-    { method: 'POST', path: '/echo', body: 'payload' },
-    { method: 'GET', path: '/stream' },
+    { method: 'GET', path: '/auth/login' },
+    { method: 'POST', path: '/auth/step-up', body: 'payload' },
+    { method: 'GET', path: '/enrolment/v1/start' },
+    { method: 'GET', path: '/enrolment/v1/stream' },
+    { method: 'GET', path: '/remote-ui/status' },
+    { method: 'GET', path: '/ws/v1' },
+    { method: 'GET', path: '/trunk/v1' },
     { method: 'GET', path: '/missing' },
   ] as const;
   for (const probe of probes) {
@@ -269,4 +305,26 @@ test('mesh-mounted remote routes answer exactly what the relocated native listen
     assert.equal(viaMesh.headers.get('cache-control'), viaNative.headers.get('cache-control'), `${probe.path} cache-control`);
     assert.equal(viaMesh.headers.get('content-type'), viaNative.headers.get('content-type'), `${probe.path} content-type`);
   }
+});
+
+test('a refused authority binding refuses to compose, exactly as a disabled namespace mounts nothing', async (t) => {
+  assert.throws(
+    () => composeRemoteRoot({
+      runtime: runtime(),
+      binding: { ...authorityBinding, admissionReady: false },
+      enrolmentModule: { namespace: '/apps', enabled: true, createRouter: () => new Hono() },
+      authRouter: new Hono(),
+      uiRouter: new Hono(),
+      upgradeAdapter: { handleTrunkUpgrade: async () => ({ ok: false, status: 503, code: 'x' }), handleBrowserUpgrade: async () => ({ ok: false, status: 503, code: 'x' }) },
+      mounts: { '/apps': '/' },
+    }),
+    /authority_not_ready/,
+  );
+  const app = createClusterMeshPlugin({
+    runtime: runtime(),
+    namespaces: [createRemoteFeatureModule({ enabled: false, createHandler: () => createRemoteNodeHandler(new Hono()) })],
+    mounts: { '/apps': '/' },
+  });
+  const { port } = await listen(t, app);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/auth/login`)).status, 404);
 });
