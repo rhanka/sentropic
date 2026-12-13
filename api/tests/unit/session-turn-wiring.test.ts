@@ -294,6 +294,32 @@ describe('session turn lease attach port', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
+  it.each([{ bindingId: undefined }, { version: undefined }])('fails closed without committed metadata %j', async missing => {
+    const written = attachedBinding();
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(written);
+    const release = vi.fn(async () => true);
+    const committed = { ...written, ...missing };
+    const attach = createSessionTurnAttach({
+      adopt: vi.fn(async () => ({ ...committed, binding: committed, transitioned: true })), find, release,
+    });
+
+    expect((await attachFailure(attach))?.refusal).toBe('session_turn_unavailable');
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('refuses a same-owner replacement with a different committed binding id', async () => {
+    const written = attachedBinding();
+    const replacement = attachedBinding({ bindingId: 'binding-replacement' });
+    const find = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(replacement);
+    const release = vi.fn(async () => false);
+    const attach = createSessionTurnAttach({
+      adopt: vi.fn(async () => ({ ...written, binding: written, transitioned: true })), find, release,
+    });
+
+    expect((await attachFailure(attach))?.refusal).toBe('session_turn_conflict');
+    expect(release).not.toHaveBeenCalledWith(replacement, expect.anything());
+  });
+
   it('answers a classified workspace refusal without confirming a binding', async () => {
     const find = vi.fn(async () => null);
     const release = vi.fn(async () => true);

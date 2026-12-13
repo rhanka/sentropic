@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, pool } from '../../src/db/client';
 import { sessionWorkspaceBindings } from '../../src/db/control-schema';
 import {
-  agentDefinitions, viewTemplates, workflowDefinitions,
+  agentDefinitions, jobQueue, viewTemplates, workflowDefinitions,
   workflowDefinitionTasks, workspaces, workspaceTypeWorkflows,
 } from '../../src/db/schema';
 import {
@@ -694,6 +694,58 @@ describe('session adoption workspace binding', () => {
     await expect(store.compareAndSet(stale!, {
       ...stale!, status: 'detached', version: 2, updatedAt: timestamp, detachedAt: timestamp,
     })).resolves.toBe(false);
+  });
+
+  it('returns the committed row from the conditional insert and fences replacement ids', async () => {
+    const store = createDrizzleBindingStore(db);
+    const sessionId = 'sess-adopt-29';
+    const timestamp = new Date().toISOString();
+    const row = { bindingId: crypto.randomUUID(), sessionId, version: 1, status: 'attached' as const,
+      createdAt: timestamp, updatedAt: timestamp, tenantId: TENANT_A, workspaceId, principalId: user.id };
+    await expect(store.compareAndSetReturning(null, row)).resolves.toMatchObject(row);
+    await expect(store.compareAndSetReturning(null, row)).resolves.toBeNull();
+    const replacementId = crypto.randomUUID();
+    await db.update(sessionWorkspaceBindings).set({ bindingId: replacementId })
+      .where(eq(sessionWorkspaceBindings.sessionId, sessionId));
+    await expect(store.compareAndSetReturning(row, { ...row, version: 2 })).resolves.toBeNull();
+    const replacement = { ...row, bindingId: replacementId };
+    await expect(store.compareAndSetReturning(replacement, { ...replacement, version: 2 }))
+      .resolves.toMatchObject({ bindingId: replacementId, version: 2 });
+  });
+
+  it('returns one committed transition and one retained result for concurrent adoption', async () => {
+    const service = new SessionWorkspaceService();
+    const input = { sessionId: 'sess-adopt-29', tenantId: TENANT_A, principalId: user.id, workspaceId };
+    const results = await Promise.all([service.adoptWithResult(input), service.adoptWithResult(input)]);
+    expect(results.map(result => result.transitioned).sort()).toEqual([false, true]);
+    expect(results[0].binding).toEqual(results[1].binding);
+    expect(results[0].binding).toMatchObject({ bindingId: expect.any(String), version: 1 });
+  });
+
+  it('reconciles a committed marker after a failed compensation using a fresh store', async () => {
+    const { createSessionTurnAdoptionStore } = await import('../../src/services/chat/session-turn-adoption-store');
+    const recovery = createSessionTurnAdoptionStore(db, {
+      beforeCompareAndSet: async () => { throw new Error('connection terminated'); },
+    });
+    const service = new SessionWorkspaceService();
+    const sessionId = 'sess-adopt-30';
+    try {
+      const { binding } = await service.adoptWithResult({ sessionId, tenantId: TENANT_A, principalId: user.id,
+        workspaceId }, recovery.record);
+      const timestamp = new Date().toISOString();
+      const detached = { ...binding, status: 'detached' as const, updatedAt: timestamp,
+        detachedAt: timestamp, version: binding.version + 1 };
+      await expect(recovery.release(binding, detached)).rejects.toThrow('connection terminated');
+      const fresh = createSessionTurnAdoptionStore(db);
+      const bindings = createDrizzleBindingStore(db);
+      await expect(fresh.isPending(binding)).resolves.toBe(true);
+      await expect(bindings.findBySession(sessionId)).resolves.toMatchObject({ status: 'attached', version: 1 });
+      await fresh.reconcile(sessionId, new Date(Date.now() + 120_000));
+      await expect(fresh.isPending(binding)).resolves.toBe(false);
+      await expect(bindings.findBySession(sessionId)).resolves.toMatchObject({ status: 'detached', version: 2 });
+    } finally {
+      await db.delete(jobQueue).where(eq(jobQueue.workspaceId, workspaceId));
+    }
   });
 
   it('should reject a stale compareAndSet that differs only by status', async () => {
