@@ -146,7 +146,12 @@ test('trunk frames written while the peer is stalled arrive in order after it dr
   assert.ok(upgrade.bufferedBytes() >= highWaterMark, 'the stalled peer shows real pressure');
   resumeReader(peer);
   await until(() => frames.length >= accepted, 'in-order delivery after drain');
-  assert.deepEqual(frames.slice(0, accepted), Array.from({ length: accepted }, (_unused, index) => index));
+  // M4 (round 2): exact delivery cardinality — once every accepted frame has
+  // arrived and the stream settles, no surplus trailing frame may exist. A
+  // prefix slice cannot prove that; the full received sequence must match.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(frames.length, accepted, 'exactly the accepted frames arrive, with no surplus');
+  assert.deepEqual(frames, Array.from({ length: accepted }, (_unused, index) => index));
 });
 
 test('an http response body stops pulling while the client is stalled and completes after resume', async (t) => {
