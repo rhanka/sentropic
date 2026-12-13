@@ -6,11 +6,12 @@ import { fromJwksPort } from '@sentropic/oauth-verify';
 
 import { db, pool } from '../../db/client';
 import { logger } from '../../logger';
-import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS,
-  type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
+import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS, SessionTurnAttachError,
+  type SessionTurnAttachRefusal, type SessionTurnSessionSummary } from '../../routes/namespaces/session-turn-lease';
 import { createJwksAdapter } from '../auth/jwks-adapter';
 import { clusterMeshAdapter } from '../cluster-mesh-adapter';
-import { createDrizzleBindingStore, sessionWorkspaceService } from '../cluster-mesh/session-workspace';
+import { createDrizzleBindingStore, sessionWorkspaceService, SessionWorkspaceError,
+  type SessionWorkspaceErrorCode } from '../cluster-mesh/session-workspace';
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { getWorkspaceRole } from '../workspace-access';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
@@ -67,6 +68,24 @@ const membershipOf = async (principalId: string, workspaceId: string): Promise<{
  */
 const workspaceAccessOf = async (principalId: string, workspaceId: string): Promise<boolean> =>
   (await getWorkspaceRole(principalId, workspaceId)) !== null;
+
+/**
+ * The documented refusal taxonomy of an attachment the workspace service already classified: a
+ * foreign tenant or a workspace the caller holds no rights on is refused as authority, a binding
+ * already owned elsewhere or ended is a conflict, and an unclassified failure stays unavailable.
+ */
+const ATTACH_REFUSAL: Readonly<Partial<Record<SessionWorkspaceErrorCode, SessionTurnAttachRefusal>>> = {
+  binding_not_found: 'session_turn_conflict',
+  cross_tenant_refused: 'session_turn_authority_refused',
+  session_already_attached: 'session_turn_conflict',
+  session_ended: 'session_turn_conflict',
+  session_not_attached: 'session_turn_conflict',
+  workspace_not_found: 'session_turn_authority_refused',
+  workspace_rights_refused: 'session_turn_authority_refused',
+};
+
+export const attachRefusalOf = (code: SessionWorkspaceErrorCode): SessionTurnAttachRefusal =>
+  ATTACH_REFUSAL[code] ?? 'session_turn_unavailable';
 
 /**
  * The caller's own attached workspace sessions, most recently active first, with any running turn.
@@ -174,9 +193,15 @@ export const sessionTurnPortsFor = (
   // The pilot endpoints provision authority; provisioning needs no execution port to answer.
   const pilot = createSessionTurnPilotRoutes({
     attach: async input => {
-      await sessionWorkspaceService.adopt(input);
+      try {
+        await sessionWorkspaceService.adopt(input);
+      } catch (error) {
+        if (!(error instanceof SessionWorkspaceError)) throw error;
+        throw new SessionTurnAttachError(attachRefusalOf(error.code));
+      }
       const binding = await store.findBySession(input.sessionId);
-      if (!binding) throw new Error('session_turn_binding_unavailable');
+      // A lease on a binding that is not durably there is not authority: refuse it, never half-bind.
+      if (!binding) throw new SessionTurnAttachError('session_turn_unavailable');
       return binding;
     },
     binding: sessionId => store.findBySession(sessionId),

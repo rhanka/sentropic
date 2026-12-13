@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createClusterMeshRuntime, createSessionNamespaceModule } from '@sentropic/cluster-mesh';
 
 import {
-  createSessionTurnCapacity, sessionTurnBudgetMicros, sessionTurnPortsFor,
+  attachRefusalOf, createSessionTurnCapacity, sessionTurnBudgetMicros, sessionTurnPortsFor,
 } from '../../src/services/chat/session-turn-wiring';
 
 const generationId = 'generation-1';
@@ -98,6 +98,19 @@ describe('product session-turn wiring', () => {
     expect(admission.reserveBeforeSpawn).toHaveBeenCalledWith({ reservationId: 'turn-1', subjectRef: 'session-1' });
     expect(capacity.release('turn-1')).toBe(true);
     expect(admission.release).toHaveBeenCalledWith('turn-1');
+  });
+
+  it('maps a workspace-service attachment failure onto the lease refusal taxonomy', () => {
+    for (const code of ['workspace_rights_refused', 'workspace_not_found', 'cross_tenant_refused'] as const) {
+      expect(attachRefusalOf(code)).toBe('session_turn_authority_refused');
+    }
+    for (const code of [
+      'session_already_attached', 'session_ended', 'session_not_attached', 'binding_not_found',
+    ] as const) {
+      expect(attachRefusalOf(code)).toBe('session_turn_conflict');
+    }
+    // A failure the workspace service did not classify is not a decision the caller can act on.
+    expect(attachRefusalOf('invalid_request')).toBe('session_turn_unavailable');
   });
 
   it('reads the turn budget allowance from the deployment, never from a request', () => {
