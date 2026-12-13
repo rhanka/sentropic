@@ -92,18 +92,26 @@ export const attachRefusalOf = (code: SessionWorkspaceErrorCode): SessionTurnAtt
 /** What the pilot lease asks the host to attach: the caller, on the workspace it names. */
 export type SessionTurnAttachInput = Parameters<SessionTurnPilotDeps['attach']>[0];
 
-/** Everything the attach port needs: the adoption, and the binding that durably landed for it. */
+/** Everything the attach port needs: the adoption, the binding it landed, and the undo of both. */
 export interface SessionTurnAttachPorts {
   /** Create or re-attach the binding on the workspace; a classified failure is a refusal. */
   adopt(input: SessionTurnAttachInput): Promise<unknown>;
   /** The binding stored for the session, as the lease will answer it. */
   find(sessionId: string): Promise<SessionWorkspaceBinding | null>;
+  /** Conditional write that returns the binding to `detached`, undoing an adoption. */
+  release(current: SessionWorkspaceBinding, detached: SessionWorkspaceBinding): Promise<boolean>;
 }
 
 /**
  * The attach port of the pilot surface, the one place a lease is provisioned. An adoption the
  * workspace service classified is answered in the lease refusal taxonomy; an unclassified fault
  * stays a host fault, never disguised as authority.
+ *
+ * The adoption writes durably before it answers, so a confirmation that fails would leave the
+ * session bound with no lease the caller ever received. Such an adoption is undone instead: the
+ * binding returns to `detached` — the one state a later attach re-claims — and the caller is
+ * answered the classified refusal. A lease therefore never names a binding this request did not
+ * establish, and a failed attach never leaves a half-bound session behind.
  */
 export const createSessionTurnAttach = (
   ports: SessionTurnAttachPorts,
@@ -114,10 +122,34 @@ export const createSessionTurnAttach = (
     if (!(error instanceof SessionWorkspaceError)) throw error;
     throw new SessionTurnAttachError(attachRefusalOf(error.code));
   }
-  const binding = await ports.find(input.sessionId);
-  // A lease on a binding that is not durably there is not authority: refuse it, never half-bind.
-  if (!binding) throw new SessionTurnAttachError('session_turn_unavailable');
-  return binding;
+  const binding = await ports.find(input.sessionId).catch(() => null);
+  if (binding) return binding;
+  await releaseAdopted(ports, input);
+  throw new SessionTurnAttachError('session_turn_unavailable');
+};
+
+/**
+ * The undo of an adoption that could not be confirmed. Only the caller's own attached binding is
+ * released: a binding a concurrent writer rebound is not this request's to undo. A failing undo is
+ * never reported — the refusal is already classified and carries neither identity nor payload —
+ * because the caller's answer must not depend on the bookkeeping of a cleanup it cannot observe.
+ */
+const releaseAdopted = async (
+  ports: SessionTurnAttachPorts,
+  input: SessionTurnAttachInput,
+): Promise<void> => {
+  try {
+    const binding = await ports.find(input.sessionId);
+    if (!binding || binding.status !== 'attached' || binding.principalId !== input.principalId
+      || binding.tenantId !== input.tenantId || binding.workspaceId !== input.workspaceId) return;
+    const timestamp = new Date().toISOString();
+    await ports.release(binding, {
+      ...binding, detachedAt: timestamp, status: 'detached', updatedAt: timestamp,
+      version: binding.version + 1,
+    });
+  } catch {
+    // Refused either way: a cleanup that fails must not turn a classified refusal into a host fault.
+  }
 };
 
 /**
@@ -252,6 +284,7 @@ export const sessionTurnPortsFor = (
     attach: createSessionTurnAttach({
       adopt: input => sessionWorkspaceService.adopt(input),
       find: sessionId => store.findBySession(sessionId),
+      release: (current, detached) => store.compareAndSet(current, detached),
     }),
     binding: sessionId => store.findBySession(sessionId),
     generation,
