@@ -365,6 +365,15 @@ describe('staged publication content', () => {
       peakReads = Math.max(peakReads, outstanding);
       try { return await read(key); } finally { outstanding -= 1; }
     };
+    // N5 — the edited base is read by its bounded range read; count it too.
+    const readRange = world.blobs.getBlobRange?.bind(world.blobs);
+    if (readRange !== undefined) {
+      world.blobs.getBlobRange = async (key: string, start: number, endInclusive: number) => {
+        outstanding += 1;
+        peakReads = Math.max(peakReads, outstanding);
+        try { return await readRange(key, start, endInclusive); } finally { outstanding -= 1; }
+      };
+    }
     const stagedBytes = encoder.encode('<p>streamed</p>');
     // R1 — one publication carrying every form the transport did not write
     // inline: a staged reference, a CAS asset and the retained paths of the
