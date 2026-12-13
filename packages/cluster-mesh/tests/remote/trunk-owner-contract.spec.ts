@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  contractViolations, declaredOwnerMembers, fingerprint, hasRequiredArguments, prepareOwner,
+  MEMBERS, contractViolations, declaredOwnerMembers, fingerprint, hasRequiredArguments, prepareOwner, returnedOutcome,
 } from './trunk-owner-contract.js';
 
 describe('RM-C §8 handout checker', () => {
@@ -37,6 +37,13 @@ describe('RM-C §8 handout checker', () => {
 });
 
 describe('RM-C §8 representative fixtures', () => {
+  it('distinguishes a frozen refusal and null from a successful terminal result', () => {
+    const contract = MEMBERS.openTerminal;
+    expect(returnedOutcome(Object.freeze({ ok: false, code: 'terminal-unauthorized' }), contract)).toBe('refusal');
+    expect(returnedOutcome(null, contract)).toBe('null');
+    expect(returnedOutcome(Object.freeze({ ok: true }), contract)).toBe('success');
+  });
+
   it('requires the positional prefix even when the member has a rest parameter', () => {
     const [member] = declaredOwnerMembers(`interface TrunkLinkOwner {
       example(required: string, ...extras: string[]): void;
