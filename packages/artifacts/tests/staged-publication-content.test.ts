@@ -349,6 +349,49 @@ describe('staged publication content', () => {
       .toBe(editedSizes[1]);
   });
 
+  it('refuses an edit sequence whose intermediate result breaks the per-file budget, even when the final result fits (N4)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
+      text: '<p>a</p>' }]);
+    const seen = instrument(world);
+    const filler = 'x'.repeat(4 * MiB);
+    await expectBudgetRefusal(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: 'a', newStr: filler },
+        { path: 'index.html', oldStr: filler, newStr: 'b' }] }), world.invocation()));
+    expect(seen.writes).toEqual([], 'an over-budget intermediate result must never be staged');
+  });
+
+  it('edits a base file without copying its bytes (N4)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const baseText = `<p>${'x'.repeat(64 * 1024)}a</p>`;
+    const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
+      text: baseText }]);
+    const baseBytes = encoder.encode(baseText);
+    const real = globalThis.Uint8Array;
+    const copied: number[] = [];
+    class Counting extends real {
+      constructor(...args: unknown[]) {
+        super(...(args as [ArrayLike<number>]));
+        const first = args[0] as ArrayBufferView | undefined;
+        if (first !== undefined && ArrayBuffer.isView(first) && first.byteLength === baseBytes.byteLength) {
+          copied.push(first.byteLength);
+        }
+      }
+    }
+    globalThis.Uint8Array = Counting as typeof Uint8Array;
+    try {
+      const resolved = await world.app.preparePublicationContent(content(artifactId, {
+        expectedCurrentReleaseId: releaseId,
+        edits: [{ path: 'index.html', oldStr: 'a', newStr: 'b' }] }), world.invocation());
+      const edited = resolved.files.find((file) => file.path === 'index.html')!;
+      expect(edited.staged?.sha256).toBe(sha(encoder.encode(baseText.replace('a', 'b'))));
+    } finally {
+      globalThis.Uint8Array = real;
+    }
+    expect(copied, 'the edit path must not copy the whole base file').toEqual([]);
+  });
+
   it('refuses a staged set combined with edits: one publication has one source', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
