@@ -240,3 +240,23 @@ test('counts streamed byte arrays as content, never as metadata tokens', async (
   await assert.rejects(() => ingestJsonStream({ bytes: slices(wide, 64 * 1024), contentFields: fields,
     sink, limits: { maxMetadataChars: 1000 } }), /metadata|bound/i);
 });
+
+test('issues each staged index at most once across streamed fields (R4)', async () => {
+  // Exact-once staged accounting starts in the walker: every streamed field
+  // carries a distinct placeholder index, in encounter order, so no staged
+  // reference can be consumed twice downstream.
+  const document = JSON.stringify({ params: {
+    first: { content: Buffer.from('one').toString('base64') },
+    second: { html: '<p>two</p>' },
+    third: { content: Buffer.from('three').toString('base64') } } });
+  const { calls, sink } = recorder();
+  const result = await ingestJsonStream({ bytes: slices(document), contentFields: FIELDS,
+    sink, placeholders: true });
+  assert.equal(calls.length, 3);
+  assert.equal(result.staged.length, 3);
+  const documentRecord = result.document as { params: Record<string, { $staged: number }> };
+  const indices = [documentRecord.params.first, documentRecord.params.second,
+    documentRecord.params.third].map((marker) => marker.$staged);
+  assert.deepEqual(indices, [0, 1, 2], 'staged indices are issued exactly once, in order');
+  assert.equal(new Set(indices).size, indices.length, 'no staged index is ever issued twice');
+});

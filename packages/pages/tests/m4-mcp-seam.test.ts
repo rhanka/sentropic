@@ -470,9 +470,11 @@ test('refuses staged content no file entry consumes, on both branches (R4)', asy
   const payload = await response.json() as { result: { isError: boolean; structuredContent?: unknown } };
   assert.equal(payload.result.isError, true, 'unmatched staged content must refuse, not publish around it');
   const code = (payload.result.structuredContent as { error?: { code?: string } }).error?.code;
-  assert.notEqual(code, 'invalid_request',
-    'the refusal must come from staged accounting, not from profile validation of the stray field');
+  assert.equal(code, 'staged_content_unmatched',
+    'the refusal must carry the staged-accounting code, not a profile or generic code');
   assert.equal(withoutFiles.stagedCalls.length, 0, 'an unmatched staged reference must not publish');
+  assert.ok(withoutFiles.staging.seals() >= 1,
+    `the stray field really sealed a version, saw ${withoutFiles.staging.seals()}`);
   assert.equal(withoutFiles.staging.discarded.length, withoutFiles.staging.seals(),
     'the unmatched staged version is withdrawn');
 
@@ -488,7 +490,11 @@ test('refuses staged content no file entry consumes, on both branches (R4)', asy
     structuredContent: { error?: { code?: string } } } };
   assert.equal(secondPayload.result.isError, true,
     'a staged reference beyond the file entries must refuse');
-  assert.notEqual(secondPayload.result.structuredContent.error?.code, 'invalid_request',
-    'the refusal must come from staged accounting, not from profile validation');
+  assert.equal(secondPayload.result.structuredContent.error?.code, 'staged_content_unmatched',
+    'the refusal must carry the staged-accounting code, not a profile or generic code');
   assert.equal(f.stagedCalls.length, 0, 'partially consumed staged content must not publish');
+  assert.ok(f.staging.seals() >= 2,
+    `the owned and stray fields really sealed versions, saw ${f.staging.seals()}`);
+  assert.equal(f.staging.discarded.length, f.staging.seals(),
+    'every sealed version of the refused attempt is withdrawn on this branch too');
 });
