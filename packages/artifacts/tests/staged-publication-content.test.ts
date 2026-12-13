@@ -126,6 +126,24 @@ describe('staged publication content', () => {
     expect(seen.writes).toEqual([]);
   });
 
+  it('resolves a carried asset from its manifest entry without reading it', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [
+      { path: 'style.css', mimeType: 'text/css', text: 'body{}' }]);
+    await world.acls.putArtifactAcl(artifactId, { ownerId: 'alice', storageScopeId: scope,
+      isPublic: false, withdrawn: false, grants: [] });
+    const seen = instrument(world);
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      operation: 'publish_bundle_v2',
+      assets: [{ path: 'carried.css', carryFromReleaseId: releaseId, sourcePath: 'style.css' }] }),
+      world.invocation());
+    expect(resolved.files).toHaveLength(1);
+    expect(resolved.files[0]!.bytes).toBeUndefined();
+    expect(resolved.files[0]!.staged?.sha256).toBe(sha(encoder.encode('body{}')));
+    expect(resolved.origins).toEqual({ 'carried.css': `carry:${releaseId}` });
+    expect(seen.reads).toEqual([], 'a carried asset must never be read during resolution');
+  });
+
   it('applies an edit set to the pinned release instead of refusing it', async () => {
     const world = createTransportWorld(['alice'], scope, { profile: profile() });
     const releaseId = await seed(world, 'release-1', [
