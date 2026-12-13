@@ -29,7 +29,9 @@ async function* slices(text: string, chunkBytes = 64 * 1024) {
 }
 
 type StagedCall = { tool: string; artifactId: string; idempotencyKey: string;
-  expectedCurrentReleaseId: string | null; files: readonly StagedReleaseFile[] };
+  expectedCurrentReleaseId: string | null; files: readonly StagedReleaseFile[];
+  edits?: readonly { path: string; oldStr: string; newStr: string }[];
+  assets?: readonly Record<string, unknown>[]; keepUnmodifiedPaths?: boolean };
 
 function fixture(inject: { onAppend?: (chunk: Uint8Array) => void;
   scopes?: readonly string[]; document?: Record<string, unknown> } = {}) {
@@ -42,8 +44,10 @@ function fixture(inject: { onAppend?: (chunk: Uint8Array) => void;
     rules: { ...RADAR_ARTIFACTS_PROFILE.rules,
       mimeTypes: [...RADAR_ARTIFACTS_PROFILE.rules.mimeTypes, 'image/png'] },
     profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2, requireExpectedCurrentReleaseId: true,
+    operations: [...RADAR_ARTIFACTS_PROFILE.operations,
+      { operation: 'publish_bundle_v2', limits: { idempotencyKeyMaxUnits: 256 }, defaults: { profile: {} } }],
     selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities,
-      'artifacts_publish'] as const)] });
+      'artifacts_publish', 'artifacts_publish_bundle_v2'] as const)] });
   const host = {
     profile, confirmation: {}, upload: {}, storageScopeId: 'pages-preprod',
     actor: async () => ({ ...actor,
@@ -191,28 +195,58 @@ test('withdraws every sealed reference when the aggregate content bound refuses'
   assert.deepEqual(await response.json(), { code: 'body_too_large' });
   assert.equal(f.stagedCalls.length, 0, 'an over-budget attempt must fail, not publish');
   assert.equal(f.staging.objects.size, 0, 'a refused attempt left a sealed staging version behind');
-  assert.equal(f.staging.discarded.length, 5, 'every sealed field must be withdrawn, the last one included');
+  assert.equal(f.staging.discarded.length, f.staging.seals(),
+    'every sealed field must be withdrawn, the last one included');
+  assert.ok(f.staging.seals() >= 5, `every sealed field is counted, saw ${f.staging.seals()}`);
 });
 
-test('answers a refused publication variant with an error envelope, never a result', async () => {
-  // N5: the failure arm of the seam outcome carries no result. A variant the
-  // staged path cannot serve (here: edits) must answer an isError envelope
-  // that keeps the JSON-RPC id, and must not dereference a result.
+test('publishes a text edit through the staged seam instead of refusing the variant', async () => {
+  // B1 — an edit carries no content of its own: the host resolves it from the
+  // release the caller pinpoints. The request must publish, not answer an
+  // `unsupported_publication_variant` envelope for a form whose content never
+  // travelled on the wire.
   const f = fixture();
+  const edits = [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }];
+  const base = '22222222-2222-4222-8222-222222222222';
   const body = JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: {
     name: 'artifacts_publish', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
-      expectedCurrentReleaseId: null, edits: [{ path: 'index.html', oldStr: 'a', newStr: 'b' }] } } });
+      expectedCurrentReleaseId: base, edits } } });
   const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
   assert.ok(response);
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 200, await response.clone().text());
   const payload = await response.json() as { id: number;
     result: { isError: boolean; structuredContent: { ok: boolean; error?: { code?: string } } } };
-  assert.equal(payload.id, 12, 'the JSON-RPC id must survive a refusal');
-  assert.equal(payload.result.isError, true);
-  assert.equal(payload.result.structuredContent.ok, false);
-  assert.ok(payload.result.structuredContent.error?.code, JSON.stringify(payload.result.structuredContent));
-  assert.equal(f.stagedCalls.length, 0);
-  assert.equal(f.staging.objects.size, 0, 'a refused variant left its staged archive behind');
+  assert.equal(payload.id, 12, 'the JSON-RPC id must survive the publication');
+  assert.equal(payload.result.isError, false, JSON.stringify(payload.result.structuredContent));
+  assert.equal(f.stagedCalls.length, 1, 'an edit publication must reach the publication service');
+  assert.deepEqual(f.stagedCalls[0]!.edits, edits, 'the host resolves the edits it was given');
+  assert.deepEqual(f.stagedCalls[0]!.files, [], 'an edit publication stages no inline file');
+});
+
+test('publishes assets and a retained path set through the staged seam', async () => {
+  // B1 — a bundle whose content is already pinned in storage (a CAS digest, a
+  // staged upload, a copy or a carry) resolves from those references. The
+  // retained paths of the expected release are the host's to carry, so the
+  // flag must reach it rather than being refused here.
+  const f = fixture();
+  const assets = [{ path: 'pixel.png', digest: `sha256:${'a'.repeat(64)}`, size: 4, mimeType: 'image/png' }];
+  const base = '22222222-2222-4222-8222-222222222222';
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: {
+    name: 'artifacts_publish_bundle_v2', arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: base, keepUnmodifiedPaths: true,
+      files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>bundle</p>' }], assets } } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200, await response.clone().text());
+  const payload = await response.json() as { result: { isError: boolean } };
+  assert.equal(payload.result.isError, false, JSON.stringify(payload));
+  assert.equal(f.stagedCalls.length, 1);
+  const call = f.stagedCalls[0]!;
+  assert.deepEqual(call.assets, assets, 'the host resolves the assets it was given');
+  assert.equal(call.keepUnmodifiedPaths, true, 'the retained path set is the host decision');
+  assert.deepEqual(call.files.map(({ path }) => path), ['index.html'],
+    'the inline file still arrives as a staged reference');
+  assert.equal('bytes' in call.files[0]!, false, 'the inline file must not be re-inlined');
 });
 
 test('normalizes the call arguments once and keeps the profile refusal for a malformed value', async () => {
@@ -316,6 +350,28 @@ test('never stages the content of an ordinary call', async () => {
     args: { artifactId: ARTIFACT, text: 'not content for this tool' } });
 });
 
+test('stages nothing before the call it belongs to is authorized', async () => {
+  // M3 — the seal decides from the call's own name, and only a publication
+  // that was allowed to stream may stage a byte. A document that declares its
+  // content ahead of its call identity therefore stages nothing: what a caller
+  // sent can never authorize itself.
+  const f = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 53, method: 'tools/call',
+    params: { arguments: { artifactId: ARTIFACT, idempotencyKey: randomUUID(),
+      expectedCurrentReleaseId: null, files: [{ path: 'index.html', mimeType: 'text/html',
+        text: 'x'.repeat(64 * 1024) }] }, name: 'artifacts_publish' } });
+  const response = await f.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  assert.equal(response.status, 200, await response.clone().text());
+  const payload = await response.json() as { id: number; result: { isError: boolean } };
+  assert.equal(payload.id, 53);
+  assert.equal(payload.result.isError, true,
+    'unwalked content must be refused, never published from a value the seal never saw');
+  assert.equal(f.staging.appends(), 0, 'a call staged content before it was authorized');
+  assert.equal(f.stagedCalls.length, 0);
+  assert.equal(f.staging.objects.size, 0);
+});
+
 test('stages a request under the signal of that request', async () => {
   // M6 — the cancellation of a request is not a property of the transport the
   // request arrived on: the signal the route was given reaches the storage
@@ -393,5 +449,6 @@ test('withdraws the staged content when the declared type cannot be validated', 
   assert.equal(payload.result.isError, true, JSON.stringify(payload));
   assert.equal(f.stagedCalls.length, 0, 'a refused type must not publish');
   assert.equal(f.staging.objects.size, 0, 'a refused type left its staged version behind');
-  assert.equal(f.staging.discarded.length, 1, 'the staged field must be withdrawn');
+  assert.equal(f.staging.discarded.length, f.staging.seals(),
+    'every sealed version of a refused type is withdrawn');
 });
