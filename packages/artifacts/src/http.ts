@@ -775,34 +775,49 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
       files.push({ path: entry.path, mimeType: entry.mimeType, staged: ref });
       origins[entry.path] = origin;
     }
-    } catch (error) {
-      for (const staged of [...stagedEdits].reverse()) {
-        await claims.withDigestLock(staged.digest, async (locked) => {
-          try { await deps.publication.refs.unpin(staged.digest, staged.pinReason); }
-          catch (unpinError) { if (!(unpinError instanceof Error) || !/not pinned/.test(unpinError.message)) throw unpinError; }
-          if (!staged.putStarted) return;
-          if ((await deps.publication.refs.count(staged.digest)) > 0 ||
-            (await deps.publication.refs.isPinned(staged.digest))) return;
-          if (await locked.isClaimed(staged.digest)) {
-            throw new Error(`edit withdrawal blocked by deletion claim: ${staged.digest}`);
-          }
-          await locked.claim(staged.digest, `withdraw:${staged.intentId}`, staged.key);
-          try {
-            if ((await deps.publication.blobs.listKeys(staged.key)).includes(staged.key)) {
-              await deps.publication.blobs.deleteBlob(staged.key);
-            }
-          } finally {
-            await locked.releaseClaim(staged.digest);
-          }
-        }).catch(() => undefined);
-        await deps.publication.intents.markFailed(staged.intentId,
-          'edit staging withdrawn: a later edit failed').catch(() => undefined);
-      }
-      throw error;
-    }
     for (const staged of stagedEdits) {
       await deps.publication.intents.complete(staged.intentId);
+    }
+    for (const staged of stagedEdits) {
       await deps.publication.refs.unpin(staged.digest, staged.pinReason);
+    }
+    } catch (error) {
+      const cleanupErrors: unknown[] = [];
+      for (const staged of [...stagedEdits].reverse()) {
+        try {
+          await claims.withDigestLock(staged.digest, async (locked) => {
+            try { await deps.publication.refs.unpin(staged.digest, staged.pinReason); }
+            catch (unpinError) { if (!(unpinError instanceof Error) || !/not pinned/.test(unpinError.message)) throw unpinError; }
+            if (!staged.putStarted) return;
+            if ((await deps.publication.refs.count(staged.digest)) > 0 ||
+              (await deps.publication.refs.isPinned(staged.digest))) return;
+            if (await locked.isClaimed(staged.digest)) {
+              throw new Error(`edit withdrawal blocked by deletion claim: ${staged.digest}`);
+            }
+            await locked.claim(staged.digest, `withdraw:${staged.intentId}`, staged.key);
+            try {
+              if ((await deps.publication.blobs.listKeys(staged.key)).includes(staged.key)) {
+                await deps.publication.blobs.deleteBlob(staged.key);
+              }
+            } finally {
+              await locked.releaseClaim(staged.digest);
+            }
+          });
+        } catch (withdrawError) {
+          cleanupErrors.push(withdrawError);
+        }
+        try {
+          await deps.publication.intents.markFailed(staged.intentId,
+            'edit staging withdrawn: a later edit failed');
+        } catch (markError) {
+          cleanupErrors.push(markError);
+        }
+      }
+      if (cleanupErrors.length > 0) {
+        const details = cleanupErrors.map((entry) => entry instanceof Error ? entry.message : String(entry)).join('; ');
+        throw new AggregateError([error, ...cleanupErrors], `edit staging withdrawal failed: ${details}`);
+      }
+      throw error;
     }
     return { files, origins, uploadPins: [] };
   }
