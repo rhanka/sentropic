@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import type { Handler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
-import { idempotencyKey, type VerifiedInvocationContext, type VerifiedInvocationContextPort, type VerifiedInvocationContextRequest } from '@sentropic/contracts';
+import { idempotencyKey, type IdempotencyKey, type VerifiedInvocationContext, type VerifiedInvocationContextPort, type VerifiedInvocationContextRequest } from '@sentropic/contracts';
 import type { InvocationReceiptPort, VerifiedInvocationReceipt } from '@sentropic/events';
 import { linkRequestCancellation, nodeToWebStream, sendResponse } from './stream-bridge.ts';
 
@@ -76,9 +76,24 @@ export type RemoteInvocationRequest = VerifiedInvocationContextRequest;
 
 export type RemoteInvocationReceipt = VerifiedInvocationReceipt;
 
+export interface UnverifiedInvocationRefusal {
+  readonly kind: 'unverified_refusal';
+  readonly refusalId: string;
+  readonly idempotencyKey: IdempotencyKey;
+  readonly occurredAt: string;
+  readonly method: string;
+  readonly path: string;
+  readonly reason: string;
+}
+
+export interface UnverifiedRefusalPort {
+  record(refusal: UnverifiedInvocationRefusal): void | Promise<void>;
+}
+
 export interface RemoteSharedAuthority {
   readonly context: VerifiedInvocationContextPort;
   readonly receipts: InvocationReceiptPort;
+  readonly unverifiedRefusals?: UnverifiedRefusalPort;
 }
 
 function headerValue(incoming: IncomingMessage, name: string): string | undefined {
@@ -126,6 +141,19 @@ function receiptOf(
   };
 }
 
+function unverifiedRefusalOf(invocation: RemoteInvocationRequest, reason: string): UnverifiedInvocationRefusal {
+  const refusalId = randomUUID();
+  return {
+    kind: 'unverified_refusal',
+    refusalId,
+    idempotencyKey: idempotencyKey(`unverified-refusal:${refusalId}`),
+    occurredAt: new Date().toISOString(),
+    method: invocation.method,
+    path: invocation.path,
+    reason,
+  };
+}
+
 // A refusal the caller must surface without reaching the handler: `403` when
 // the authority refuses the invocation, `503` when an acceptance cannot be
 // receipted (an unreceipted effect is never served).
@@ -144,7 +172,9 @@ export class AuthorityRefusalError extends Error {
 // Admits one invocation through the shared account authority and binds every
 // downstream artefact to the SAME verified context: the receipt is built
 // from the verified identity (never from the request's claims), and a
-// verified context answering a different invocation is a refusal.
+// verified context answering a different invocation is a refusal. A
+// verification failure never produces a `stage: 'verified'` receipt from
+// untrusted request identifiers; it records a distinct unverified refusal.
 export async function admitInvocation(
   authority: RemoteSharedAuthority,
   invocation: RemoteInvocationRequest,
@@ -154,7 +184,7 @@ export async function admitInvocation(
     verified = await authority.context.verify(invocation);
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'invocation refused';
-    await authority.receipts.append(receiptOf(invocation, 'refused', reason)).catch(() => undefined);
+    await Promise.resolve(authority.unverifiedRefusals?.record(unverifiedRefusalOf(invocation, reason))).catch(() => undefined);
     throw new AuthorityRefusalError(403, 'authority_refused', reason);
   }
   if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {

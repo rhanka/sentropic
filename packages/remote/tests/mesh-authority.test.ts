@@ -25,6 +25,7 @@ function sharedAuthority(options: { readonly mismatchInvocation?: boolean; reado
     verified: [] as { invocationId: string; correlationId: string; generationId: string }[],
     refused: 0,
     receipts: [] as Record<string, unknown>[],
+    unverifiedRefusals: [] as Record<string, unknown>[],
     receiptAttempts: 0,
     ports: undefined as { context: unknown; receipts: unknown } | undefined,
   };
@@ -51,7 +52,12 @@ function sharedAuthority(options: { readonly mismatchInvocation?: boolean; reado
       seen.receipts.push(receipt as Record<string, unknown>);
     },
   };
-  return { seen, context, receipts };
+  const unverifiedRefusals = {
+    record(refusal: unknown) {
+      seen.unverifiedRefusals.push(refusal as Record<string, unknown>);
+    },
+  };
+  return { seen, context, receipts, unverifiedRefusals };
 }
 
 function hittingHandler(hits: { count: number }) {
@@ -114,28 +120,34 @@ test('an admitted request is verified and receipted through the shared authority
   assert.equal(authority.seen.receipts[0].correlationId, 'correlation-1');
 });
 
-test('a refused invocation never reaches the remote handler and is receipted as refused', async (t) => {
+test('a refused invocation never reaches the remote handler and records an unverified refusal without a verified receipt', async (t) => {
   const authority = sharedAuthority();
   authority.seen.refused = 1;
+  const hits = { count: 0 };
 
   const module = createRemoteFeatureModule({
     enabled: true,
-    createHandler: () => {
-
-      return createRemoteNodeHandler(new Hono().get('/auth/callback', (c) => c.json({ route: 'auth-callback' })));
-    },
+    unverifiedRefusals: authority.unverifiedRefusals,
+    createHandler: hittingHandler(hits),
   });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
   assert.equal(answer.status, 403, 'a refused invocation is refused, not served');
   assert.deepEqual(await answer.json(), { error: 'authority_refused' });
-  assert.equal(authority.seen.receipts.length, 1, 'the refusal is recorded');
-  assert.deepEqual(
-    { stage: authority.seen.receipts[0].stage, decision: authority.seen.receipts[0].decision },
-    { stage: 'verified', decision: 'refused' },
-  );
-  assert.equal(authority.seen.receipts[0].reason, 'account authority refused the invocation');
+  assert.equal(hits.count, 0);
+  assert.equal(authority.seen.receipts.length, 0, 'verification failure must never produce a stage: verified receipt');
+  assert.equal(authority.seen.unverifiedRefusals.length, 1, 'the refusal is recorded as an unverified attempt');
+  const first = authority.seen.unverifiedRefusals[0];
+  assert.equal(first.kind, 'unverified_refusal');
+  assert.equal(first.stage, undefined);
+  assert.equal(first.reason, 'account authority refused the invocation');
+  assert.ok(!String(first.idempotencyKey).includes(requested['x-invocation-id']), 'idempotency key is never derived from caller headers');
+
+  const repeat = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
+  assert.equal(repeat.status, 403);
+  assert.equal(authority.seen.unverifiedRefusals.length, 2);
+  assert.notEqual(authority.seen.unverifiedRefusals[1].idempotencyKey, first.idempotencyKey, 'repeated unverified attempts get distinct server-generated keys');
 });
 
 // B5/N3 (round 2): the receipt is built from the VERIFIED context — the
@@ -225,6 +237,7 @@ function featureUpgradeServer(
   });
   const module = createRemoteFeatureModule({
     enabled: true,
+    unverifiedRefusals: authority.unverifiedRefusals,
     createHandler: () => createRemoteNodeHandler(new Hono()),
     createUpgrade: () => upgrade.upgrade,
   });
@@ -332,7 +345,7 @@ test('cached handler and upgrade stay bound to their originating runtime generat
   );
 });
 
-test('an upgrade the authority refuses is refused with 403 before dial', async (t) => {
+test('an upgrade the authority refuses is refused with 403 before dial without a verified receipt', async (t) => {
   const authority = sharedAuthority();
   authority.seen.refused = 1;
   const seen = { browserAdmissions: 0, trunkDials: 0 };
@@ -341,6 +354,8 @@ test('an upgrade the authority refuses is refused with 403 before dial', async (
   t.after(() => trunk.terminate());
   await assert.rejects(wsOpen(trunk), /status 403/, 'a refused authority refuses the upgrade handshake');
   assert.equal(seen.trunkDials, 0);
-  assert.equal(authority.seen.receipts.length, 1, 'the upgrade refusal is receipted');
-  assert.equal(authority.seen.receipts[0].decision, 'refused');
+  assert.equal(authority.seen.receipts.length, 0, 'failed upgrade verification must never produce a stage: verified receipt');
+  assert.equal(authority.seen.unverifiedRefusals.length, 1, 'the upgrade refusal is recorded as an unverified attempt');
+  assert.equal(authority.seen.unverifiedRefusals[0].kind, 'unverified_refusal');
+  assert.ok(!String(authority.seen.unverifiedRefusals[0].idempotencyKey).includes(requested['x-invocation-id']));
 });

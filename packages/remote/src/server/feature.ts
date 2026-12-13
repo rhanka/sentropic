@@ -1,6 +1,6 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { remoteMounts } from '../ports/remote.ts';
-import { admitInvocation, assertUnambiguousClaims, AuthorityRefusalError, createRemoteMeshRouterFromHandler, invocationFrom, type RemoteRequestHandler, type RemoteSharedAuthority } from './mesh.ts';
+import { admitInvocation, assertUnambiguousClaims, AuthorityRefusalError, createRemoteMeshRouterFromHandler, invocationFrom, type RemoteRequestHandler, type RemoteSharedAuthority, type UnverifiedRefusalPort } from './mesh.ts';
 import type { RemoteMeshUpgradeRequest, RemoteMeshUpgradeSocket, RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
 
 /**
@@ -28,6 +28,8 @@ export interface RemoteFeatureOptions {
   readonly createHandler: (authority: RemoteFeatureInput) => RemoteRequestHandler;
   // Builds the websocket/trunk surface on first bridge resolution only.
   readonly createUpgrade?: (authority: RemoteFeatureInput) => RemoteMeshUpgradeSurface | undefined;
+  // Records unverified invocation refusals without promoting caller claims.
+  readonly unverifiedRefusals?: UnverifiedRefusalPort;
 }
 
 // The paths the relocated Remote root answers by itself, taken from the same
@@ -89,7 +91,9 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
   // silent reuse of the stale binding; create one module per runtime.
   let boundAuthority: RemoteSharedAuthority | undefined;
   const bindAuthority = (input: RemoteFeatureInput): RemoteSharedAuthority => {
-    const authority: RemoteSharedAuthority = input;
+    const authority: RemoteSharedAuthority = options.unverifiedRefusals
+      ? { context: input.context, receipts: input.receipts, unverifiedRefusals: options.unverifiedRefusals }
+      : input;
     if (!boundAuthority) {
       boundAuthority = authority;
       return authority;
