@@ -136,4 +136,18 @@ describe('bounded preparation cleanup', () => {
     expect((await host.intents.get(stageFailed.intentId))?.payload.cleanupState).toBe('failed-cleaned');
     expect((await host.intents.get(stageProtected.intentId))?.payload.cleanupState).toBe('failed-cleaned');
   });
+
+  it('claims a failed stage-blob with no numeric deadline like the SQL adapters (E4)', async () => {
+    const host = fixture();
+    // The SQL adapters treat a failed stage-blob as due whatever its deadline
+    // holds; the memory double must not demand a number the payload lacks.
+    const stage = await host.intents.record('stage-blob', { artifactId: 'a', preparedAtMs: 10, cleanupDeadlineMs: 'soon' });
+    await host.intents.markFailed(stage.intentId, 'delete unavailable');
+    const release = await host.intents.record('commit-release', { artifactId: 'a', preparedAtMs: 10, cleanupDeadlineMs: 'soon' });
+    const bare = await host.intents.record('stage-blob', { artifactId: 'a', preparedAtMs: 10 });
+    await host.intents.markFailed(bare.intentId, 'delete unavailable');
+    expect(await host.intents.claimPreparationCleanup(release.intentId, 1_000_000)).toBeUndefined();
+    expect((await host.intents.claimPreparationCleanup(stage.intentId, 1_000_000))?.error).toBe('delete unavailable');
+    expect((await host.intents.claimPreparationCleanup(bare.intentId, 1_000_000))?.state).toBe('failed');
+  });
 });
