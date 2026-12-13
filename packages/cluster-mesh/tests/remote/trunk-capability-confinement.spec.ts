@@ -34,7 +34,7 @@ import ts from 'typescript';
 import { buildSurfaceModel } from './trunk-surface-model.js';
 import {
   MEMBERS, ROLES, attemptMutation, contractViolations, declaredOwnerMembers, fingerprint,
-  ownerStateView, prepareOwner,
+  hasRequiredArguments, ownerStateView, prepareOwner,
 } from './trunk-owner-contract.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
@@ -257,7 +257,7 @@ describe('RM-C §8 owner confinement contract', () => {
         const fixture = prepareOwner(role, { attachReceiver: member.name !== 'attachCatalogue' });
         const owner = fixture.owner;
         const args = contract.args(fixture);
-        if (args.length < member.required && member.rest === false) {
+        if (!hasRequiredArguments(member, args)) {
           failures.push(`${role}.${member.name}: the contract supplies ${args.length} of ${member.required} required arguments`);
         }
         const invoke = (): unknown =>
