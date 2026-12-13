@@ -61,6 +61,7 @@ describe('llm-mesh model projections', () => {
       'gpt-6.1-terra',
       'gpt-6.2-astra',
       'gpt-6.2-sol',
+      'gpt-6.3-astra',
     ]);
     expect(modelsByProvider('gemini')).toEqual([
       'gemini-3.1-flash-lite',
@@ -100,12 +101,13 @@ describe('llm-mesh model projections', () => {
     ]);
     expect(modelsByProvider('muse')).toEqual([
       'muse-ember-1.0',
+      'muse-ember-1.1',
       'muse-spark-1.3',
       'muse-spark-1.3-contributor',
       'muse-wonder-1.0',
       'muse-wonder-full-1.0',
     ]);
-    expect(data.models).toHaveLength(45);
+    expect(data.models).toHaveLength(47);
 
     expect(data.defaults).toBeDefined();
     expect(typeof data.defaults.provider_id).toBe('string');

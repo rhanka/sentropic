@@ -17,6 +17,7 @@ export const knownModelIds = [
   'gpt-6.2-sol',
   'gpt-6-astra',
   'gpt-6.2-astra',
+  'gpt-6.3-astra',
   'gpt-5.6-terra',
   'gpt-6.1-terra',
   'gpt-5.6-luna',
@@ -93,6 +94,7 @@ export const knownModelIds = [
   'muse-spark-1.3-contributor',
   'muse-wonder-1.0',
   'muse-ember-1.0',
+  'muse-ember-1.1',
   'muse-wonder-full-1.0',
 ] as const;
 
@@ -110,6 +112,7 @@ export const knownModelIdsByProvider = {
     'gpt-6.2-sol',
     'gpt-6-astra',
     'gpt-6.2-astra',
+    'gpt-6.3-astra',
     'gpt-5.6-terra',
     'gpt-6.1-terra',
     'gpt-5.6-luna',
@@ -124,7 +127,7 @@ export const knownModelIdsByProvider = {
   cohere: ['command-a-03-2025', 'command-a-reasoning-08-2025'],
   gcp: ['google/gemini-3.5-flash@gcp', 'google/gemini-3.1-flash-lite@gcp', 'anthropic/claude-sonnet-4-6@gcp', 'anthropic/claude-opus-4-6@gcp'],
   local: ['laneformer-2b-it'],
-  muse: ['muse-spark-1.3', 'muse-spark-1.3-contributor', 'muse-wonder-1.0', 'muse-ember-1.0', 'muse-wonder-full-1.0'],
+  muse: ['muse-spark-1.3', 'muse-spark-1.3-contributor', 'muse-wonder-1.0', 'muse-ember-1.0', 'muse-ember-1.1', 'muse-wonder-full-1.0'],
   typesafe: [],
 } as const satisfies Record<ProviderId, readonly KnownModelId[]>;
 

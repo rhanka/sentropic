@@ -102,6 +102,9 @@ export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = 
   'gpt-6.2-astra': {
     providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.2-astra',
   },
+  'gpt-6.3-astra': {
+    providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.3-astra',
+  },
   'gemini-3.7-flash': {
     providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-3.7-flash',
   },

@@ -1479,6 +1479,7 @@ addTransportEquivalentFixture('mistral', 'magistral-medium-2509', 'zai-glm-5-3-f
 addTransportEquivalentFixture('mistral', 'magistral-medium-2509', 'deepseek-v4-1-flash-1017', 'DeepSeek 4.1 Flash (Mistral)');
 addTransportEquivalentFixture('openai', 'gpt-5.6-sol', 'gpt-6-astra', 'GPT-6 Astra');
 addTransportEquivalentFixture('openai', 'gpt-6-astra', 'gpt-6.2-astra', 'GPT-6.2-Astra');
+addTransportEquivalentFixture('openai', 'gpt-6.2-astra', 'gpt-6.3-astra', 'GPT-6.3-Astra');
 addTransportEquivalentFixture('openai', 'gpt-5.6-sol', 'gpt-6-sol', 'GPT-6 Sol');
 addTransportEquivalentFixture('openai', 'gpt-6-sol', 'gpt-6.1-sol', 'GPT-6.1 Sol');
 addTransportEquivalentFixture('openai', 'gpt-6.1-sol', 'gpt-6.2-sol', 'GPT-6.2 Sol');
@@ -1498,6 +1499,7 @@ addSharedNormalizerFixture('openai', 'gpt-5.5', 'muse', 'muse-spark-1.3', 'Muse 
 addSharedNormalizerFixture('openai', 'gpt-5.5', 'muse', 'muse-spark-1.3-contributor', 'Muse Spark 1.3 Contributor');
 addSharedNormalizerFixture('openai', 'gpt-5.5', 'muse', 'muse-wonder-1.0', 'Muse Wonder');
 addSharedNormalizerFixture('openai', 'gpt-5.5', 'muse', 'muse-ember-1.0', 'Muse Ember');
+addSharedNormalizerFixture('openai', 'gpt-5.5', 'muse', 'muse-ember-1.1', 'Muse Ember 1.1');
 addSharedNormalizerFixture('openai', 'gpt-5.5', 'muse', 'muse-wonder-full-1.0', 'Muse Wonder Full');
 
 // ---------------------------------------------------------------------------
