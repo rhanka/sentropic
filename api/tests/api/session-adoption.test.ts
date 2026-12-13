@@ -827,6 +827,10 @@ describe('session adoption workspace binding', () => {
         marker_id = marker_id || ':stale' WHERE workspace_id = ${workspaceId}`);
       await expect(adoptions.settledBinding(input.sessionId)).resolves.toMatchObject({ version: binding.version });
       await expect(adoptions.adoptionState(binding)).resolves.toBe('settled');
+      // A detached successor is no binding to act on, even with no marker left for it.
+      await db.update(sessionWorkspaceBindings).set({ status: 'detached', version: binding.version + 1 })
+        .where(eq(sessionWorkspaceBindings.sessionId, input.sessionId));
+      await expect(adoptions.settledBinding(input.sessionId)).resolves.toBeNull();
     } finally {
       await db.execute(sql`DELETE FROM control.session_turn_adoptions WHERE workspace_id = ${workspaceId}`);
     }

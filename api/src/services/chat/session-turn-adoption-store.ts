@@ -121,11 +121,14 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
 
   /**
    * The binding the authorizer and the retained-lease path may act on: one statement answers the
-   * attached row and the absence of a pending marker for exactly its version.
+   * attached row and the absence of a pending marker for exactly its version. Attached is part of
+   * the answer, so this read cannot hand out a detached or ended row on the strength of the marker
+   * alone, whatever the caller checks next.
    */
   const settledBinding = async (sessionId: string): Promise<SessionWorkspaceBinding | null> => {
     const decision = await readDecision(database, sessionId);
-    return decision && !decision.pending ? decision.binding : null;
+    return decision && !decision.pending && decision.binding.status === 'attached'
+      ? decision.binding : null;
   };
 
   const record = async (tx: SqlClient, binding: SessionWorkspaceBinding): Promise<void> => {
