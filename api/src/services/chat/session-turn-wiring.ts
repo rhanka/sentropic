@@ -13,9 +13,12 @@ import { createSessionTurnPilotRoutes, SESSION_TURN_LEASE_SECONDS, SessionTurnAt
 import { createJwksAdapter } from '../auth/jwks-adapter';
 import { clusterMeshAdapter } from '../cluster-mesh-adapter';
 import { createDrizzleBindingStore, sessionWorkspaceService, SessionWorkspaceError,
-  type SessionWorkspaceErrorCode } from '../cluster-mesh/session-workspace';
+  type SessionWorkspaceAdoption, type SessionWorkspaceErrorCode } from '../cluster-mesh/session-workspace';
 import { findCmMembership, findCmWorkspace } from '../identity/cm-tenancy';
 import { getWorkspaceRole } from '../workspace-access';
+import { compensateSessionTurnAdoption, hasCommittedIdentity, hasSameBindingIdentity, isOwnAttached, type SessionTurnRelease }
+  from './session-turn-adoption';
+import { createSessionTurnAdoptionStore, SESSION_TURN_ADOPTION_JOB } from './session-turn-adoption-store';
 import { createSessionTurnAuthorizer, createSessionTurnTokenVerifier,
   type SessionTurnAuthorizeRecord } from './session-turn-authorizer';
 import { createSessionTurnHost } from './session-turn-host';
@@ -95,19 +98,12 @@ export type SessionTurnAttachInput = Parameters<SessionTurnPilotDeps['attach']>[
 /** Everything the attach port needs: the adoption, the binding it landed, and the undo of both. */
 export interface SessionTurnAttachPorts {
   /** Create or re-attach the binding on the workspace; a classified failure is a refusal. */
-  adopt(input: SessionTurnAttachInput): Promise<unknown>;
+  adopt(input: SessionTurnAttachInput): Promise<SessionWorkspaceAdoption>;
   /** The binding stored for the session, as the lease will answer it. */
   find(sessionId: string): Promise<SessionWorkspaceBinding | null>;
   /** Conditional write that returns the binding to `detached`, undoing an adoption. */
-  release(current: SessionWorkspaceBinding, detached: SessionWorkspaceBinding): Promise<boolean>;
+  release: SessionTurnRelease;
 }
-
-const isOwnAttached = (
-  binding: SessionWorkspaceBinding | null,
-  input: SessionTurnAttachInput,
-): binding is SessionWorkspaceBinding => !!binding && binding.status === 'attached'
-  && binding.sessionId === input.sessionId && binding.principalId === input.principalId
-  && binding.tenantId === input.tenantId && binding.workspaceId === input.workspaceId;
 
 /**
  * The refusal a confirmation that landed on somebody else's terms carries: a foreign identity is
@@ -123,112 +119,34 @@ const refusalOfConfirmed = (
   ? 'session_turn_authority_refused'
   : binding.status === 'ended' ? 'session_turn_conflict' : 'session_turn_unavailable');
 
-/** The committed identity the adoption answers with: binding and version, when it carries them. */
-interface AdoptedIdentity {
-  readonly bindingId?: string;
-  readonly version?: number;
-}
-
-const adoptedIdentityOf = (raw: unknown): AdoptedIdentity => {
-  if (!raw || typeof raw !== 'object') return {};
-  const record = raw as { bindingId?: unknown; version?: unknown };
-  return {
-    ...(typeof record.bindingId === 'string' ? { bindingId: record.bindingId } : {}),
-    ...(typeof record.version === 'number' ? { version: record.version } : {}),
-  };
-};
-
-/** The secret-free identity of a fault worth logging: its code or name, never its message. */
-const compensationErrorCode = (error: unknown): string => {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && code) return code;
-  return error instanceof Error ? error.name : 'unknown';
-};
-
-/**
- * A stranded binding stays observable without leaking anything: session and workspace identity and
- * the fault's code or name only — never a token, a message or a payload byte.
- */
-const logCompensationFailure = (input: SessionTurnAttachInput, errorCode: string): void => {
-  const record = { errorCode, event: 'session_turn_attach_compensation_failed',
-    sessionId: input.sessionId, workspaceId: input.workspaceId };
-  logger.warn(record, record.event);
-};
-
-/**
- * The attach port of the pilot surface, the one place a lease is provisioned. An adoption the
- * workspace service classified is answered in the lease refusal taxonomy; an unclassified fault
- * stays a host fault, never disguised as authority.
- *
- * The adoption writes durably before it answers, so a confirmation that fails would leave the
- * session bound with no lease the caller ever received. Such an adoption is undone instead: the
- * binding returns to `detached` — the one state a later attach re-claims — and the caller is
- * answered the classified refusal. A lease therefore never names a binding this request did not
- * establish, and a failed attach never leaves a half-bound session behind. The prior state is read
- * before adopting: only a call that transitioned an absent or detached binding may undo anything,
- * and only the exact row its adoption committed.
- */
+/** Confirm the exact row returned by adoption and preserve its ownership result for the route. */
 export const createSessionTurnAttach = (
   ports: SessionTurnAttachPorts,
-): ((input: SessionTurnAttachInput) => Promise<SessionWorkspaceBinding>) => async input => {
-  let prior: SessionWorkspaceBinding | null;
+): ((input: SessionTurnAttachInput) => Promise<SessionWorkspaceAdoption>) => async input => {
   try {
-    prior = await ports.find(input.sessionId);
+    await ports.find(input.sessionId);
   } catch {
-    // Without the prior state this call cannot prove what it would establish, so it adopts nothing:
-    // no half-bound binding is possible and the refusal stays classified, never a raw fault.
     throw new SessionTurnAttachError('session_turn_unavailable');
   }
-  const established = !isOwnAttached(prior, input);
-  let adoptedRaw: unknown;
+  let adoption: SessionWorkspaceAdoption;
   try {
-    adoptedRaw = await ports.adopt(input);
+    adoption = await ports.adopt(input);
   } catch (error) {
     if (!(error instanceof SessionWorkspaceError)) throw error;
     throw new SessionTurnAttachError(attachRefusalOf(error.code));
   }
-  let confirmed: SessionWorkspaceBinding | null = null;
-  let confirmationFaulted = false;
-  try {
-    confirmed = await ports.find(input.sessionId);
-  } catch {
-    confirmationFaulted = true;
+  const binding = adoption?.binding;
+  if (!hasCommittedIdentity(binding) || typeof adoption.transitioned !== 'boolean') {
+    throw new SessionTurnAttachError('session_turn_unavailable');
   }
-  if (isOwnAttached(confirmed, input)) return confirmed;
-  await releaseAdopted(ports, input, established, adoptedIdentityOf(adoptedRaw));
-  throw new SessionTurnAttachError(confirmationFaulted || !confirmed
-    ? 'session_turn_unavailable'
-    : refusalOfConfirmed(confirmed, input));
-};
+  if (!isOwnAttached(binding, input)) throw new SessionTurnAttachError(refusalOfConfirmed(binding, input));
 
-/**
- * The undo of an adoption that could not be confirmed. Only the exact row this call established is
- * released: a binding this call merely retained, a row a concurrent writer rebound or renewed past
- * the adoption, and a foreign binding are never this call's to undo. A failing undo never changes
- * the refusal — that answer is already classified — but it is logged, secret-free, so the stranded
- * binding stays observable instead of silent.
- */
-const releaseAdopted = async (
-  ports: SessionTurnAttachPorts,
-  input: SessionTurnAttachInput,
-  established: boolean,
-  adopted: AdoptedIdentity,
-): Promise<void> => {
-  if (!established) return;
-  try {
-    const current = await ports.find(input.sessionId);
-    if (!isOwnAttached(current, input)) return;
-    if ((adopted.bindingId !== undefined && current.bindingId !== adopted.bindingId)
-      || (adopted.version !== undefined && current.version !== adopted.version)) return;
-    const timestamp = new Date().toISOString();
-    const applied = await ports.release(current, {
-      ...current, detachedAt: timestamp, status: 'detached', updatedAt: timestamp,
-      version: current.version + 1,
-    });
-    if (!applied) logCompensationFailure(input, 'cas_conflict');
-  } catch (error) {
-    logCompensationFailure(input, compensationErrorCode(error));
-  }
+  const confirmed = await ports.find(input.sessionId).catch(() => null);
+  const owned = isOwnAttached(confirmed, input);
+  if (owned && hasSameBindingIdentity(confirmed, binding)) return adoption;
+  if (adoption.transitioned) await compensateSessionTurnAdoption(binding, ports.release);
+  throw new SessionTurnAttachError(owned ? 'session_turn_conflict'
+    : confirmed ? refusalOfConfirmed(confirmed, input) : 'session_turn_unavailable');
 };
 
 /**
@@ -264,6 +182,9 @@ const SESSION_LIST_SQL = `SELECT b.session_id, b.updated_at, b.workspace_id, act
     LIMIT 1
   ) active_turn ON TRUE
   WHERE b.tenant_id = $1 AND b.workspace_id = $2 AND b.principal_id = $3 AND b.status = 'attached'
+    AND NOT EXISTS (SELECT 1 FROM job_queue pending
+      WHERE pending.id = concat('${SESSION_TURN_ADOPTION_JOB}:', b.binding_id, ':', b.version)
+        AND pending.type = '${SESSION_TURN_ADOPTION_JOB}' AND pending.status = 'turn_adoption_pending')
   ORDER BY last_activity_at DESC, b.session_id
   LIMIT $4`;
 
@@ -359,12 +280,16 @@ export const sessionTurnPortsFor = (
   if (!control) return null;
   const generation = () => control.runtime.generation;
   const store = createDrizzleBindingStore(db);
+  const adoptions = createSessionTurnAdoptionStore(db);
   const verifier = { issuer: turnIssuer(), keySource: fromJwksPort(createJwksAdapter()) };
   const tokens = createSessionTurnTokenVerifier(verifier);
   const { authorize } = createSessionTurnAuthorizer({
     ...verifier,
     audit: sessionTurnAudit,
-    binding: sessionId => store.findBySession(sessionId),
+    binding: async sessionId => {
+      const binding = await store.findBySession(sessionId);
+      return binding && !await adoptions.isPending(binding) ? binding : null;
+    },
     generation,
     membership: membershipOf,
     workspaceAccess: workspaceAccessOf,
@@ -372,16 +297,17 @@ export const sessionTurnPortsFor = (
   // The pilot endpoints provision authority; provisioning needs no execution port to answer.
   const pilot = createSessionTurnPilotRoutes({
     attach: createSessionTurnAttach({
-      adopt: input => sessionWorkspaceService.adopt(input),
+      adopt: input => sessionWorkspaceService.adoptWithResult(input, adoptions.record),
       find: sessionId => store.findBySession(sessionId),
-      release: (current, detached) => store.compareAndSet(current, detached),
+      release: adoptions.release,
     }),
     binding: sessionId => store.findBySession(sessionId),
     generation,
     list: input => listWorkspaceSessions(pool, input, generation),
     membership: membershipOf,
-    release: (current, next) => store.compareAndSet(current, next),
-    renew: (current, next) => store.compareAndSet(current, next),
+    complete: adoptions.complete,
+    release: adoptions.release,
+    renew: async (current, next) => !await adoptions.isPending(current) && store.compareAndSet(current, next),
     verify: request => tokens.verify(request),
     workspaceAccess: workspaceAccessOf,
     audit: sessionTurnAudit,
