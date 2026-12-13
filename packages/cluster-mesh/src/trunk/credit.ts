@@ -211,9 +211,9 @@ export function createTrunkCreditLane(options: TrunkCreditLaneOptions): TrunkCre
       }),
       operations: link.operations(),
     });
-  let linkGeneration = bound === null ? options.linkGeneration as number : bound.generation;
+  const linkGeneration = bound === null ? options.linkGeneration as number : bound.generation;
   let creditRevision = 1;
-  let window: CreditWindow | null = bound === null ? createWindow(linkGeneration) : null;
+  const window: CreditWindow | null = bound === null ? createWindow(linkGeneration) : null;
   const standaloneSequencer = options.sSequencer as TrunkSequencePort;
   const standaloneGate = options.activationGate;
   const active = (): boolean => (bound === null

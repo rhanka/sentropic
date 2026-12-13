@@ -416,9 +416,8 @@ describe('RM-C Lot E instance handlers', () => {
   // instance.bound, never before bound.ok — a concurrent reader during the
   // bind (here the enrolled-key lookup) still sees the current challenge.
   it('rotates instanceNonce only after the bound record is admitted', () => {
-    let app!: TrunkLinkOwner;
     let observedDuringBind: string | null | undefined;
-    app = instanceApp(() => {
+    const app = instanceApp(() => {
       observedDuringBind = app.instanceNonce();
       return instanceRaw;
     });

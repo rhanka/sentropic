@@ -744,13 +744,12 @@ export function createTrunkLinkOwner(options: TrunkLinkOwnerOptions): TrunkLinkO
     const issuedGeneration = generation;
     // §4.1/I13: the handle is bound to its allocation registration, so a
     // reallocated channel never revives a retained handle of the old binding.
-    let handle: TrunkTerminalHandle;
     const current = (): boolean =>
       issuedGeneration === generation
       && terminated === null
       && handles.get(binding.ch) === handle
       && table.binding(binding.ch) !== null;
-    handle = Object.freeze({
+    const handle: TrunkTerminalHandle = Object.freeze({
       ch: binding.ch,
       sid: binding.sid,
       nodeId: binding.nodeId,
