@@ -11,6 +11,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ArtifactOperationError } from '../src/server/failures.js';
+import { releasePublicationPins } from '../src/http.js';
 import { scheduleBoundedPreparationCleanup } from '../src/server/object-intents.js';
 import { canonicalManifest } from '../src/codecs.js';
 import { RADAR_ARTIFACTS_PROFILE, type ArtifactProviderProfile } from '../src/profile/index.js';
@@ -739,23 +740,18 @@ describe('staged publication content', () => {
     expect(await world.intents.listPending()).toEqual([]);
   });
 
-  it('withdraws all staged blobs and fails intents when intent completion fails (D2)', async () => {
+  it('never completes an intent while resolving, so a completion failure cannot abort a staged set (D2, E2)', async () => {
     const { world, releaseId, recorded, edits, firstStagedKey } = await twoFileEditSetup();
     const secondStagedKey = blobKey(sha(encoder.encode('<p>edited-2</p>')));
-    const complete = world.intents.complete.bind(world.intents);
-    let completions = 0;
-    world.intents.complete = async (id) => {
-      completions += 1;
-      if (completions === 2) throw new Error('completion failed');
-      return complete(id);
-    };
-    await expect(world.app.preparePublicationContent(content(artifactId, {
-      expectedCurrentReleaseId: releaseId, edits }), world.invocation())).rejects.toThrow(/completion failed/);
-    expect(await world.blobs.statBlob?.(firstStagedKey)).toBeUndefined();
-    expect(await world.blobs.statBlob?.(secondStagedKey)).toBeUndefined();
-    expect(recorded.length).toBe(2);
-    for (const id of recorded) expect((await world.intents.get(id))?.state).toBe('failed');
-    expect(await world.intents.listPending()).toEqual([]);
+    // Completion is the publication's release step now: a store that cannot
+    // complete anything must not disturb resolution or the pending handoff.
+    world.intents.complete = async () => { throw new Error('completion unavailable'); };
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation());
+    expect(resolved.uploadPins.map((pin) => pin.intentId)).toEqual(recorded);
+    expect(await world.blobs.statBlob?.(firstStagedKey)).toBeDefined();
+    expect(await world.blobs.statBlob?.(secondStagedKey)).toBeDefined();
+    for (const id of recorded) expect((await world.intents.get(id))?.state).toBe('pending');
   });
 
   it('surfaces deletion failure during withdrawal and recovers via preparation cleanup (D2)', async () => {
@@ -801,5 +797,127 @@ describe('staged publication content', () => {
       refs: world.refs, claims: world.claims }, Date.now() + 20 * 60_000);
     expect((await world.intents.get(recorded[0]!))?.state).toBe('failed');
     expect((await world.intents.get(recorded[0]!))?.payload.cleanupState).toBe('failed-cleaned');
+  });
+
+  it('withdraws on the claim transaction and never holds the lock across blob I/O (E3)', async () => {
+    const { world, releaseId, failingEdits } = await twoFileEditSetup();
+    const events: string[] = [];
+    const claims = world.claims;
+    const withDigestLock = claims.withDigestLock.bind(claims);
+    let locked = false;
+    claims.withDigestLock = async (digest, action) => withDigestLock(digest, async (access) => {
+      locked = true;
+      events.push('lock');
+      try { return await action(access); } finally { locked = false; events.push('unlock'); }
+    });
+    const { unpin, count, isPinned } = world.refs;
+    world.refs.unpin = async (digest, reason) => {
+      if (locked) events.push('pool-refs-under-lock');
+      return unpin(digest, reason);
+    };
+    world.refs.count = async (digest) => {
+      if (locked) events.push('pool-refs-under-lock');
+      return count(digest);
+    };
+    world.refs.isPinned = async (digest) => {
+      if (locked) events.push('pool-refs-under-lock');
+      return isPinned(digest);
+    };
+    const listKeys = world.blobs.listKeys.bind(world.blobs);
+    world.blobs.listKeys = async (prefix) => {
+      if (locked) events.push('blob-io-under-lock');
+      return listKeys(prefix);
+    };
+    const deleteBlob = world.blobs.deleteBlob.bind(world.blobs);
+    world.blobs.deleteBlob = async (key, client) => {
+      if (locked) events.push('blob-io-under-lock');
+      return deleteBlob(key, client);
+    };
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits: failingEdits }), world.invocation()))
+      .rejects.toThrow(/edit_mismatch/);
+    // The lock's transaction serves every reference read and the unpin; the
+    // listing and DELETE follow the committed claim, before its acknowledgement.
+    expect(events).not.toContain('pool-refs-under-lock');
+    expect(events).not.toContain('blob-io-under-lock');
+    expect(events).toEqual(['lock', 'unlock', 'lock', 'unlock']);
+    expect(await claims.isClaimed(`sha256:${'00'.repeat(32)}`)).toBe(false);
+    expect((await claims.listClaims()).every((claim) => claim.state === 'done')).toBe(true);
+  });
+
+  it('hands the edit preparation pins and intents to the publication instead of releasing them (E2)', async () => {
+    const { world, releaseId, recorded, edits } = await twoFileEditSetup();
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation());
+    const staged = resolved.files.find((file) => file.path === 'a.html')!;
+    const digest = (staged.staged as { sha256: string }).sha256;
+    // The resolver may not answer a blob the publication has not pinned yet:
+    // every staged edit is still pinned and every intent is still pending.
+    expect(await world.refs.isPinned(digest)).toBe(true);
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('pending');
+    // The pin travels with its exact owner and intent: only the release that
+    // follows `publishFinalized` may drop it.
+    expect(resolved.uploadPins).toEqual(expect.arrayContaining([
+      expect.objectContaining({ digest, uploadId: recorded[0], intentId: recorded[0],
+        pinReason: expect.stringMatching(/^preparation:/) })]));
+    const trace: string[] = [];
+    const unpin = world.refs.unpin.bind(world.refs);
+    world.refs.unpin = async (digest, reason) => {
+      trace.push(`unpin:${digest}`); return unpin(digest, reason);
+    };
+    const complete = world.intents.complete.bind(world.intents);
+    world.intents.complete = async (id) => { trace.push(`complete:${id}`); return complete(id); };
+    await releasePublicationPins(resolved.uploadPins, { refs: world.refs, intents: world.intents });
+    // Unpin strictly before complete: a crash between the two can never leave a
+    // done intent owning a live pin.
+    expect(trace[0]).toBe(`unpin:${digest}`);
+    expect(trace.map((entry) => entry.split(':')[0]))
+      .toEqual(['unpin', 'complete', 'unpin', 'complete']);
+    expect(trace.filter((entry) => entry.startsWith('complete:')).map((entry) => entry.slice(9)))
+      .toEqual(recorded);
+    expect(await world.refs.isPinned(digest)).toBe(false);
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('done');
+  });
+
+  it('keeps a preparation pin and its pending intent when the release cannot unpin (E2)', async () => {
+    const { world, releaseId, recorded, edits } = await twoFileEditSetup();
+    const unpin = world.refs.unpin.bind(world.refs);
+    world.refs.unpin = async (digest, reason) => {
+      if (reason.startsWith('preparation:')) throw new Error('unpin unavailable');
+      return unpin(digest, reason);
+    };
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation());
+    // A failed release leaves the pair intact, so preparation cleanup can still
+    // find the pin and collect the blob: never a done intent over a live pin.
+    await expect(releasePublicationPins(resolved.uploadPins, { refs: world.refs, intents: world.intents }))
+      .rejects.toThrow(/unpin unavailable/);
+    const intent = await world.intents.get(recorded[0]!);
+    expect(intent?.state).toBe('pending');
+    expect(await world.refs.isPinned(resolved.uploadPins[0]!.digest)).toBe(true);
+    expect((await world.intents.listPreparationIntents({ artifactId })).map((i) => i.intentId))
+      .toContain(recorded[0]);
+  });
+
+  it('completes the intent after the unpin so a crash cannot strand a done intent (E2)', async () => {
+    const { world, releaseId, recorded, edits } = await twoFileEditSetup();
+    const trace: string[] = [];
+    const unpin = world.refs.unpin.bind(world.refs);
+    world.refs.unpin = async (digest, reason) => {
+      trace.push('unpin'); return unpin(digest, reason);
+    };
+    world.intents.complete = async () => {
+      trace.push('complete');
+      throw new Error('simulated crash after the unpin');
+    };
+    const resolved = await world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId, edits }), world.invocation());
+    await expect(releasePublicationPins(resolved.uploadPins, { refs: world.refs, intents: world.intents }))
+      .rejects.toThrow(/simulated crash/);
+    expect(trace).toEqual(['unpin', 'complete']);
+    // The process dies between the unpin and the complete: no done intent is
+    // left behind, and the blob is releasable rather than stranded.
+    expect((await world.intents.get(recorded[0]!))?.state).toBe('pending');
+    expect(await world.refs.isPinned(resolved.uploadPins[0]!.digest)).toBe(false);
   });
 });
