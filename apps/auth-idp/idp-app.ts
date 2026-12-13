@@ -59,6 +59,40 @@ const readSpaFallback = (): string | null => {
 };
 
 /**
+ * OAuth endpoint outcome audit event, shaped by `@sentropic/auth-hono`
+ * (`oauthAudit`). Mirrored structurally here so this composition shell needs
+ * no new dependency: only allowlisted protocol fields, never secrets.
+ */
+export interface IdpOAuthAuditEvent {
+  time: string;
+  endpoint: string;
+  method: string;
+  status: number;
+  grant_type?: string;
+  client_id?: string;
+  error?: string;
+  scopes: string[];
+  unknown_scope_count?: number;
+  refresh_issued: boolean;
+  duration_ms: number;
+}
+
+/**
+ * Default audit sink: one pino-style JSON line per OAuth outcome on stdout
+ * (`{"level":30,...,"msg":"oauth_audit"}`), matching the API `http` log
+ * shape. Platform access logs are off, so this is the per-request record for
+ * token/authorize/revoke/introspect outcomes. Emits nothing but the
+ * allowlisted event fields — no tokens, codes, secrets, headers or ids.
+ */
+export const writeIdpOAuthAuditLine = (event: IdpOAuthAuditEvent): void => {
+  try {
+    process.stdout.write(`${JSON.stringify({ level: 30, msg: 'oauth_audit', ...event })}\n`);
+  } catch {
+    // Auditing must never break authentication.
+  }
+};
+
+/**
  * Build the standalone IdP Hono application.
  *
  * The mounted paths intentionally mirror the product API so that existing
@@ -78,7 +112,9 @@ const readSpaFallback = (): string | null => {
  * `api/src/middleware/auth-rate-limiters.ts` and are applied by BOTH apps, so the
  * two surfaces cannot drift apart again.
  */
-export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePorts } = {}): Hono => {
+export const createIdpApp = (
+  options: { remoteEvidence?: RemoteEvidenceRoutePorts; oauthAudit?: (event: IdpOAuthAuditEvent) => void } = {},
+): Hono => {
   const app = new Hono();
   app.onError(remoteRevocationError);
   const allowedOrigins = parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS);
@@ -191,6 +227,10 @@ export const createIdpApp = (options: { remoteEvidence?: RemoteEvidenceRoutePort
       createOAuthNamespaceModule({
         compositionRoot: 'auth-idp',
         publicPath: '/api/v1/auth/oauth',
+        // Per-request OAuth outcome audit: one JSON stdout line per
+        // token/authorize/revoke/introspect outcome. On by default so a
+        // failed token exchange leaves a record without platform access logs.
+        oauthAudit: options.oauthAudit ?? writeIdpOAuthAuditLine,
       }),
       authPlugin.module,
     ],

@@ -16,15 +16,15 @@ const HOUR = 60 * MIN;
 const at = (ms: number): string => new Date(Date.parse(T0) + ms).toISOString();
 
 const failed = (eventId: string, extra: Partial<OpsJobFailureV1> = {}): OpsJobFailureV1 => ({
-  v: 1, eventId, source: 'k8s', targetKey: 'immo-prod',
-  jobRef: { namespace: 'immo', kind: 'CronJob', name: 'radar-refresh-pv' },
+  v: 1, eventId, source: 'k8s', targetKey: 'acme-prod',
+  jobRef: { namespace: 'acme', kind: 'CronJob', name: 'rs-refresh-pv' },
   runId: eventId, outcome: 'failed', reason: 'job-failed', severity: 'warning',
   occurredAt: T0, ...extra,
 });
 
 const succeeded = (eventId: string): OpsJobFailureV1 => ({
-  v: 1, eventId, source: 'k8s', targetKey: 'immo-prod',
-  jobRef: { namespace: 'immo', kind: 'CronJob', name: 'radar-refresh-pv' },
+  v: 1, eventId, source: 'k8s', targetKey: 'acme-prod',
+  jobRef: { namespace: 'acme', kind: 'CronJob', name: 'rs-refresh-pv' },
   runId: eventId, outcome: 'succeeded', occurredAt: T0,
 });
 
@@ -96,8 +96,8 @@ describe('ops incident state machine', () => {
 
   it('watches heartbeats silently, opens dead-man stale, recovers on resume', () => {
     const heartbeat = (eventId: string, occurredAt: string = T0): OpsJobFailureV1 => ({
-      v: 1, eventId, source: 'k8s', targetKey: 'immo-prod',
-      jobRef: { namespace: 'immo', kind: 'CronJob', name: 'radar-refresh-pv' },
+      v: 1, eventId, source: 'k8s', targetKey: 'acme-prod',
+      jobRef: { namespace: 'acme', kind: 'CronJob', name: 'rs-refresh-pv' },
       runId: eventId, outcome: 'heartbeat', occurredAt,
     });
     const dormant = applyOpsJobFailureEvent(null, heartbeat('k8s:cron:schedule:1'), T0);
@@ -106,7 +106,7 @@ describe('ops incident state machine', () => {
     expect(dormant.state?.occurrenceCount).toBe(0);
     expect(isOpsHeartbeatOverdue(dormant.state?.lastHeartbeatAt ?? null, at(30 * MIN))).toBe(false);
     expect(isOpsHeartbeatOverdue(dormant.state?.lastHeartbeatAt ?? null, at(2 * HOUR))).toBe(true);
-    const stale = openOpsStaleIncident('immo-prod', 'immo', 'radar-refresh-pv', 'CronJob', at(2 * HOUR));
+    const stale = openOpsStaleIncident('acme-prod', 'acme', 'rs-refresh-pv', 'CronJob', at(2 * HOUR));
     expect(stale.status).toBe('firing');
     expect(stale.lastReason).toBe('stale');
     const resumed = applyOpsJobFailureEvent(
@@ -148,8 +148,8 @@ describe('ops incident state machine', () => {
     expect(oldSuccess.stale).toBe(true);
     expect(oldSuccess.state?.status).toBe('firing');
     const heartbeat = (eventId: string, occurredAt: string): OpsJobFailureV1 => ({
-      v: 1, eventId, source: 'k8s', targetKey: 'immo-prod',
-      jobRef: { namespace: 'immo', kind: 'CronJob', name: 'radar-refresh-pv' },
+      v: 1, eventId, source: 'k8s', targetKey: 'acme-prod',
+      jobRef: { namespace: 'acme', kind: 'CronJob', name: 'rs-refresh-pv' },
       runId: eventId, outcome: 'heartbeat', occurredAt,
     });
     const dormant = applyOpsJobFailureEvent(null, heartbeat('k8s:cron:schedule:1', T0), T0);
@@ -192,7 +192,7 @@ describe('ops incident state machine', () => {
     expect(resolved.state?.lastHeartbeatAt).toBeNull();
     expect(isOpsHeartbeatOverdue(resolved.state?.lastHeartbeatAt ?? null, at(2 * HOUR))).toBe(false);
     const key = resolved.state?.key ?? '';
-    expect(key).toBe(opsIncidentKey('immo-prod', 'immo', 'radar-refresh-pv'));
+    expect(key).toBe(opsIncidentKey('acme-prod', 'acme', 'rs-refresh-pv'));
   });
 
   it('escapes incident keys so spaced names never collide', async () => {
@@ -201,7 +201,7 @@ describe('ops incident state machine', () => {
       jobRef: { namespace: 'im mo', kind: 'CronJob', name: 'my job%name' },
     });
     const first = applyOpsJobFailureEvent(null, spaced, T0);
-    expect(first.state?.key).toBe(opsIncidentKey('immo-prod', 'im mo', 'my job%name'));
+    expect(first.state?.key).toBe(opsIncidentKey('acme-prod', 'im mo', 'my job%name'));
     expect(first.state?.key).toContain('%20');
     expect(first.state?.key).toContain('%25');
     expect(first.state?.key).not.toContain(' ');

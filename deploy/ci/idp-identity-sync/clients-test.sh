@@ -75,7 +75,7 @@ stage=client-classification
 cp clients.csv clients.header.original
 sed '1s/redirect_uris/incorrect_header/' clients.header.original > clients.csv
 sha256sum identity-replica-batch.json replica-users.csv consents.csv clients.csv snapshot.csv > SHA256SUMS
-reject_wrapper sql_error
+reject_wrapper_sqlstate sql_error
 mv clients.header.original clients.csv
 refresh_relay
 cp snapshot.csv snapshot.clients.original

@@ -59,9 +59,12 @@ describe('data-plane receiving integrations', () => {
   it('should verify supervisor frames before issuing custody and relay the exact bytes through the port route', async () => {
     const f = await fixture(); const keys = generateKeyPairSync('ed25519');
     const name = 'artifact-' + 'a'.repeat(40);
+    // One clock read: two Date.now() calls can straddle a millisecond tick and exceed FRAME_TTL_MS,
+    // which openFrame refuses with the empty 403 this test would then observe.
+    const now = Date.now();
     const frame = sealFrame(keys.privateKey, { v: 1, id: 'frame', op: 'phase',
       fence: { generation: 1, sessionId: 'session', leaseEpoch: 1, routeEpoch: 1, podName: name, podUid: 'uid' },
-      issuedAt: Date.now(), expiresAt: Date.now() + 30_000, args: { phase: 'stopped' } });
+      issuedAt: now, expiresAt: now + 30_000, args: { phase: 'stopped' } });
     const relay = createSupervisorRelay({ namespace: 'builders', publicKeys: [keys.publicKey], dataPlane: f.transport });
     const post = (bytes: Uint8Array) => new Request('https://internal/frame', { method: 'POST', body: new Uint8Array(bytes),
       headers: { 'content-type': 'application/octet-stream' } });

@@ -29,6 +29,8 @@ export interface RouteRule {
     readonly fallbackMode?: RoutePolicy['fallbackMode'];
     readonly allowEquivalentModels?: boolean;
     readonly rotateEquivalentAccounts?: boolean;
+    readonly accountFailover?: RoutePolicy['accountFailover'];
+    readonly stickyAccount?: boolean;
   };
 }
 
@@ -42,6 +44,13 @@ export interface RoutePolicy {
   readonly stickyAccount: boolean;
   readonly rotateEquivalentAccounts: boolean;
   readonly allowEquivalentModels: boolean;
+  /**
+   * Opt-in same-transport account failover. Absent means legacy planning
+   * and execution. `'priority'` orders the eligible accounts of one exact
+   * route group by persisted account priority (higher first) and activates
+   * the mesh-owned priority executor for that plan.
+   */
+  readonly accountFailover?: 'priority';
 }
 
 export interface RoutePolicyProfile {
@@ -86,10 +95,28 @@ export const validateRoutePolicy = (policy: RoutePolicy): void => {
   if (!Number.isInteger(policy.maxAttempts) || policy.maxAttempts < 1 || policy.maxAttempts > 8) {
     issues.push('maxAttempts must be an integer between 1 and 8');
   }
+  if (policy.accountFailover !== undefined && policy.accountFailover !== 'priority') {
+    issues.push('accountFailover must be priority when set');
+  }
+  if (policy.accountFailover === 'priority') {
+    if (!policy.rotateEquivalentAccounts) {
+      issues.push('rotateEquivalentAccounts must be true with accountFailover priority');
+    }
+    if (policy.stickyAccount) {
+      issues.push('stickyAccount must be false with accountFailover priority');
+    }
+    if (policy.allowEquivalentModels) {
+      issues.push('allowEquivalentModels must be false with accountFailover priority');
+    }
+  }
   validateStrategy(policy.strategy, 'strategy', issues);
   policy.rules.forEach((rule, index) => {
     if (Object.keys(rule.match).length === 0) issues.push(`rules[${index}].match must not be empty`);
     if (rule.strategy) validateStrategy(rule.strategy, `rules[${index}].strategy`, issues);
+    if (rule.fallback?.accountFailover !== undefined
+      && rule.fallback.accountFailover !== 'priority') {
+      issues.push(`rules[${index}].fallback.accountFailover must be priority when set`);
+    }
   });
   if (issues.length > 0) throw new RoutePolicyError(issues);
 };

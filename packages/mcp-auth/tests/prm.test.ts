@@ -71,22 +71,22 @@ describe('RFC 9728 Protected Resource Metadata', () => {
   });
 
   it('inserts the well-known segment BEFORE the resource path (RFC 9728 §3.1)', () => {
-    expect(protectedResourceMetadataUrl('https://immo.sent-tech.ca/mcp')).toBe(
-      'https://immo.sent-tech.ca/.well-known/oauth-protected-resource/mcp',
+    expect(protectedResourceMetadataUrl('https://rs.example.test/mcp')).toBe(
+      'https://rs.example.test/.well-known/oauth-protected-resource/mcp',
     );
-    expect(protectedResourceMetadataUrl('https://immo.sent-tech.ca/api/v1/mcp/')).toBe(
-      'https://immo.sent-tech.ca/.well-known/oauth-protected-resource/api/v1/mcp',
+    expect(protectedResourceMetadataUrl('https://rs.example.test/api/v1/mcp/')).toBe(
+      'https://rs.example.test/.well-known/oauth-protected-resource/api/v1/mcp',
     );
-    expect(protectedResourceMetadataPath('https://immo.sent-tech.ca/mcp')).toBe(
+    expect(protectedResourceMetadataPath('https://rs.example.test/mcp')).toBe(
       '/.well-known/oauth-protected-resource/mcp',
     );
   });
 
   it('exposes the pre-RFC appended URL for the redirect shim', () => {
-    expect(legacyProtectedResourceMetadataUrl('https://immo.sent-tech.ca/mcp')).toBe(
-      'https://immo.sent-tech.ca/mcp/.well-known/oauth-protected-resource',
+    expect(legacyProtectedResourceMetadataUrl('https://rs.example.test/mcp')).toBe(
+      'https://rs.example.test/mcp/.well-known/oauth-protected-resource',
     );
-    expect(legacyProtectedResourceMetadataPath('https://immo.sent-tech.ca/mcp')).toBe(
+    expect(legacyProtectedResourceMetadataPath('https://rs.example.test/mcp')).toBe(
       '/mcp/.well-known/oauth-protected-resource',
     );
   });
@@ -99,36 +99,36 @@ describe('RFC 9728 Protected Resource Metadata', () => {
 
   it('serves canonical and historical docs when one instance mounts at /mcp then /', async () => {
     const mcp = createMcpAuth({
-      resource: 'https://immo.sent-tech.ca/mcp',
+      resource: 'https://rs.example.test/mcp',
       authorizationServers: ['https://auth.sent-tech.ca'],
-      scopesSupported: ['immo:read', 'immo:search', 'immo:documents:read'],
+      scopesSupported: ['acme:read', 'acme:search', 'acme:documents:read'],
     });
     const app = new Hono();
     app.route('/mcp', mcpAuthRoutes(mcp));
     app.route('/', mcpAuthRoutes(mcp));
 
     const canonical = await app.request(
-      'https://immo.sent-tech.ca/.well-known/oauth-protected-resource/mcp',
+      'https://rs.example.test/.well-known/oauth-protected-resource/mcp',
     );
     expect(canonical.status).toBe(200);
     expect(await canonical.json()).toMatchObject({
-      resource: 'https://immo.sent-tech.ca/mcp',
-      scopes_supported: expect.arrayContaining(['immo:read', 'immo:search', 'immo:documents:read']),
+      resource: 'https://rs.example.test/mcp',
+      scopes_supported: expect.arrayContaining(['acme:read', 'acme:search', 'acme:documents:read']),
     });
 
     const historical = await app.request(
-      'https://immo.sent-tech.ca/mcp/.well-known/oauth-protected-resource',
+      'https://rs.example.test/mcp/.well-known/oauth-protected-resource',
     );
     expect(historical.status).toBe(200);
     expect(await historical.json()).toMatchObject({
-      resource: 'https://immo.sent-tech.ca/mcp',
+      resource: 'https://rs.example.test/mcp',
     });
 
     const challenge = mcp.challenge(
       new McpAuthError(401, 'invalid_token', 'Authorization header is required.'),
     );
     expect(challenge.headers.get('WWW-Authenticate')).toContain(
-      'resource_metadata="https://immo.sent-tech.ca/.well-known/oauth-protected-resource/mcp"',
+      'resource_metadata="https://rs.example.test/.well-known/oauth-protected-resource/mcp"',
     );
   });
 });

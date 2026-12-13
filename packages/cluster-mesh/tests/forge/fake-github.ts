@@ -7,7 +7,7 @@ import type { GitHubAppApi } from '../../src/forge/records.js';
 
 export const key = () => generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
   .export({ type: 'pkcs8', format: 'pem' }).toString();
-export const owner = { ownerId: 'owner', storageScopeId: 'immo', repoId: 'repo-immo', locator: 'rhanka/radar-immobilier' };
+export const owner = { ownerId: 'owner', storageScopeId: 'acme', repoId: 'repo-acme', locator: 'rhanka/rs-estate' };
 export const permissions = { contents: 'write', metadata: 'read' } as const;
 
 export const fixture = (options: { onCredentialsChanged?: (event: GitCredentialInvalidation) => Promise<void> } = {}) => {

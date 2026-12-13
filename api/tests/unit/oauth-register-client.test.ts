@@ -262,8 +262,10 @@ describe('h2a-cli preset (owner-delegated public CLI)', () => {
     }
   });
 
-  it('accepts only a port-less loopback IP redirect, and only for a public client', () => {
-    for (const uri of ['http://127.0.0.1:8080/callback', 'http://localhost/callback', 'http://127.0.0.1/cb#x']) {
+  it('accepts only port-less or fixed-port loopback IP redirects, and only for a public client', () => {
+    expect(buildOAuthClientRegistration({ ...cliEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1:8080/callback' })
+      .redirectUris).toEqual(['http://127.0.0.1:8080/callback']);
+    for (const uri of ['http://localhost/callback', 'http://127.0.0.1/cb#x']) {
       expect(() => buildOAuthClientRegistration({ ...cliEnv, OAUTH_CLIENT_REDIRECT_URIS: uri })).toThrow(/insecure/);
     }
     expect(buildOAuthClientRegistration({ ...cliEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://[::1]/callback' })
@@ -335,5 +337,60 @@ describe('fixed-port localhost callback (public native client, RFC 8252 §8.3)',
     expect(() => buildOAuthClientRegistration({
       ...baseEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1/callback',
     })).toThrow(/insecure/);
+  });
+});
+
+describe('fixed-port 127.0.0.1 loopback callback (public client only)', () => {
+  const publicLoopbackEnv: NodeJS.ProcessEnv = {
+    OAUTH_CLIENT_ID: 'h2a-cli',
+    OAUTH_CLIENT_NAME: 'h2a CLI',
+    OAUTH_CLIENT_TOKEN_AUTH: 'none',
+    OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1:38117/callback',
+    OAUTH_CLIENT_SCOPES: 'openid,mcp:discover,mcp:tools:invoke',
+  };
+
+  it('accepts http://127.0.0.1:38117/callback for a public client, stored verbatim', () => {
+    const values = buildOAuthClientRegistration({ ...publicLoopbackEnv });
+    expect(values.tokenEndpointAuthMethod).toBe('none');
+    expect(values.clientSecretHash).toBeNull();
+    expect(values.requirePkce).toBe(true);
+    expect(values.redirectUris).toEqual(['http://127.0.0.1:38117/callback']);
+    expect(values.allowedScopes).toEqual(['openid', 'mcp:discover', 'mcp:tools:invoke']);
+  });
+
+  it('refuses the fixed-port 127.0.0.1 callback for a confidential client', () => {
+    expect(() =>
+      buildOAuthClientRegistration({ ...baseEnv, OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1:38117/callback' }),
+    ).toThrow(/insecure/);
+  });
+
+  it('refuses http://localhost without a port and any non-loopback http host', () => {
+    for (const uri of [
+      'http://localhost/callback',
+      'http://example.com:38117/callback',
+      'http://192.168.0.10:38117/callback',
+      'http://[::1]:38117/callback',
+      'http://127.0.0.1.evil.com:38117/callback',
+    ]) {
+      expect(() =>
+        buildOAuthClientRegistration({ ...publicLoopbackEnv, OAUTH_CLIENT_REDIRECT_URIS: uri }),
+      ).toThrow(/insecure/);
+    }
+  });
+
+  it('refuses a missing or invalid port on the fixed-port 127.0.0.1 form', () => {
+    for (const uri of [
+      'http://127.0.0.1:/callback',
+      'http://127.0.0.1:0/callback',
+      'http://127.0.0.1:1023/callback',
+      'http://127.0.0.1:65536/callback',
+      'http://127.0.0.1:38117',
+      'http://127.0.0.1:38117/callback?x=1',
+      'http://127.0.0.1:38117/callback#x',
+    ]) {
+      expect(() =>
+        buildOAuthClientRegistration({ ...publicLoopbackEnv, OAUTH_CLIENT_REDIRECT_URIS: uri }),
+      ).toThrow(/insecure/);
+    }
   });
 });

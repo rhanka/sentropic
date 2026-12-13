@@ -15,15 +15,15 @@ const lookup = (records: Record<string, { status: 'active' | 'disabled'; email: 
 describe('declared ops recipients resolver', () => {
   it('resolves declared active accounts to live emails', async () => {
     const port = createDeclaredOpsRecipientsPort({
-      declaration: { 'immo-prod': ['u-owner', 'u-farid'] },
+      declaration: { 'acme-prod': ['u-owner', 'u-farid'] },
       accounts: lookup({
         'u-owner': { status: 'active', email: 'Owner@Example.com ' },
         'u-farid': { status: 'active', email: 'farid@example.com' },
       }),
     });
-    expect(await port.listRecipientsForTarget('immo-prod')).toEqual([
-      { accountId: 'u-owner', email: 'owner@example.com', basis: 'platform-declaration:immo-prod' },
-      { accountId: 'u-farid', email: 'farid@example.com', basis: 'platform-declaration:immo-prod' },
+    expect(await port.listRecipientsForTarget('acme-prod')).toEqual([
+      { accountId: 'u-owner', email: 'owner@example.com', basis: 'platform-declaration:acme-prod' },
+      { accountId: 'u-farid', email: 'farid@example.com', basis: 'platform-declaration:acme-prod' },
     ]);
   });
 
@@ -35,7 +35,7 @@ describe('declared ops recipients resolver', () => {
   it('skips unknown, inactive and invalid records and reports them', async () => {
     const onSkipped = vi.fn();
     const port = createDeclaredOpsRecipientsPort({
-      declaration: { 'immo-prod': ['u-ok', 'u-ghost', 'u-off', 'u-bad', 'u-ok'] },
+      declaration: { 'acme-prod': ['u-ok', 'u-ghost', 'u-off', 'u-bad', 'u-ok'] },
       accounts: lookup({
         'u-ok': { status: 'active', email: 'ok@example.com' },
         'u-off': { status: 'disabled', email: 'off@example.com' },
@@ -43,13 +43,13 @@ describe('declared ops recipients resolver', () => {
       }),
       onSkipped,
     });
-    expect(await port.listRecipientsForTarget('immo-prod')).toEqual([
-      { accountId: 'u-ok', email: 'ok@example.com', basis: 'platform-declaration:immo-prod' },
+    expect(await port.listRecipientsForTarget('acme-prod')).toEqual([
+      { accountId: 'u-ok', email: 'ok@example.com', basis: 'platform-declaration:acme-prod' },
     ]);
     expect(onSkipped.mock.calls.map((call) => call[0])).toEqual([
-      { targetKey: 'immo-prod', accountId: 'u-ghost', reason: 'unknown_account' },
-      { targetKey: 'immo-prod', accountId: 'u-off', reason: 'account_not_active' },
-      { targetKey: 'immo-prod', accountId: 'u-bad', reason: 'invalid_email' },
+      { targetKey: 'acme-prod', accountId: 'u-ghost', reason: 'unknown_account' },
+      { targetKey: 'acme-prod', accountId: 'u-off', reason: 'account_not_active' },
+      { targetKey: 'acme-prod', accountId: 'u-bad', reason: 'invalid_email' },
     ]);
   });
 
