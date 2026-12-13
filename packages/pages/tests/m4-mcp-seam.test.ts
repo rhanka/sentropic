@@ -452,3 +452,43 @@ test('withdraws the staged content when the declared type cannot be validated', 
   assert.equal(f.staging.discarded.length, f.staging.seals(),
     'every sealed version of a refused type is withdrawn');
 });
+
+test('refuses staged content no file entry consumes, on both branches (R4)', async () => {
+  // R4 — every staged reference must be consumed exactly once, with or
+  // without `files`: a stray content field stages bytes no file entry owns,
+  // and silently publishing around them would discard staged content the
+  // request actually carried.
+  const base = '22222222-2222-4222-8222-222222222222';
+  const withoutFiles = fixture();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 91, method: 'tools/call', params: {
+    name: 'artifacts_publish_bundle_v2', arguments: { artifactId: ARTIFACT,
+      idempotencyKey: randomUUID(), expectedCurrentReleaseId: base,
+      assets: [{ path: 'pixel.png', digest: `sha256:${'a'.repeat(64)}`, size: 4, mimeType: 'image/png' }],
+      profile: { text: 'stray content no file entry owns' } } } });
+  const response = await withoutFiles.call('https://site.test/api/v1/mcp/apps/pages', body);
+  assert.ok(response);
+  const payload = await response.json() as { result: { isError: boolean } };
+  assert.equal(payload.result.isError, true, 'unmatched staged content must refuse, not publish around it');
+  const code = (payload.result.structuredContent as { error?: { code?: string } }).error?.code;
+  assert.notEqual(code, 'invalid_request',
+    'the refusal must come from staged accounting, not from profile validation of the stray field');
+  assert.equal(withoutFiles.stagedCalls.length, 0, 'an unmatched staged reference must not publish');
+  assert.equal(withoutFiles.staging.discarded.length, withoutFiles.staging.seals(),
+    'the unmatched staged version is withdrawn');
+
+  const f = fixture();
+  const withFiles = JSON.stringify({ jsonrpc: '2.0', id: 92, method: 'tools/call', params: {
+    name: 'artifacts_publish_bundle_v2', arguments: { artifactId: ARTIFACT,
+      idempotencyKey: randomUUID(), expectedCurrentReleaseId: base,
+      files: [{ path: 'index.html', mimeType: 'text/html', text: '<p>owned</p>' }],
+      profile: { text: 'stray content no file entry owns' } } } });
+  const second = await f.call('https://site.test/api/v1/mcp/apps/pages', withFiles);
+  assert.ok(second);
+  const secondPayload = await second.json() as { result: { isError: boolean;
+    structuredContent: { error?: { code?: string } } } };
+  assert.equal(secondPayload.result.isError, true,
+    'a staged reference beyond the file entries must refuse');
+  assert.notEqual(secondPayload.result.structuredContent.error?.code, 'invalid_request',
+    'the refusal must come from staged accounting, not from profile validation');
+  assert.equal(f.stagedCalls.length, 0, 'partially consumed staged content must not publish');
+});
