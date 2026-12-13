@@ -31,10 +31,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
+import type { TrunkCatalogueSlice } from '../../src/trunk/catalogue.js';
+import type { TrunkLinkOwner } from '../../src/trunk/link.js';
 import { buildSurfaceModel } from './trunk-surface-model.js';
 import {
-  MEMBERS, ROLES, attemptMutation, capabilitySurface, contractViolations, declaredOwnerMembers, fingerprint,
-  hasRequiredArguments, ownerStateView, prepareOwner, returnedOutcome,
+  CAPABILITY_SURFACES, MEMBERS, ROLES, attemptMutation, capabilitySurface, catalogueRecords, contractViolations,
+  declaredOwnerMembers, fingerprint, hasRequiredArguments, ownerStateView, prepareOwner, returnedOutcome,
+  type CallContract, type CapabilitySurface,
 } from './trunk-owner-contract.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
@@ -164,6 +167,32 @@ const mutationViolations = (
   return failures;
 };
 
+const callViolations = (
+  invoke: () => unknown, owner: TrunkLinkOwner, contract: CallContract, surface?: CapabilitySurface,
+): string[] => {
+  const expected = typeof contract.expected === 'string' ? contract.expected : contract.expected[owner.role()];
+  let handout: unknown;
+  try {
+    handout = invoke();
+  } catch (error) {
+    if (expected === 'refusal' && contract.refusal?.(error) === true) return [];
+    return [`expected ${expected}, threw ${String(error)}`];
+  }
+  const actual = returnedOutcome(handout, contract);
+  const failures = contractViolations(handout, actual === 'success' ? surface : undefined);
+  if (expected === 'refusal' && contract.refusal !== undefined) {
+    failures.push(`expected the documented thrown refusal, returned ${actual}`);
+  } else if (actual !== expected) {
+    failures.push(`expected ${expected}, got ${actual}`);
+  }
+  const { readView } = contract;
+  const read = readView === undefined ? invoke : () => {
+    const next = invoke();
+    return returnedOutcome(next, contract) === 'success' ? readView(next) : next;
+  };
+  return failures.concat(mutationViolations(handout, () => ownerStateView(owner), contract.repeatable ? read : undefined));
+};
+
 describe('RM-C §8 owner confinement contract', () => {
   it('pins the declared interface, the contract table and the runtime surface together', () => {
     expect(declaredNames.length).toBeGreaterThan(0);
@@ -262,28 +291,46 @@ describe('RM-C §8 owner confinement contract', () => {
         }
         const invoke = (): unknown =>
           (owner as unknown as Record<string, (...supplied: unknown[]) => unknown>)[member.name](...args);
-        const expected = typeof contract.expected === 'string' ? contract.expected : contract.expected[role];
-        let handout: unknown;
-        try {
-          handout = invoke();
-        } catch (error) {
-          if (expected === 'refusal' && contract.refusal?.(error) === true) continue;
-          failures.push(`${role}.${member.name}: expected ${expected}, threw ${String(error)}`);
-          continue;
-        }
-        const actual = returnedOutcome(handout, contract);
-        if (actual !== expected) failures.push(`${role}.${member.name}: expected ${expected}, got ${actual}`);
-        const surface = actual === 'success' ? capabilitySurface(member.name) : undefined;
-        failures.push(...contractViolations(handout, surface).map((violation) => `${role}.${member.name}: ${violation}`));
-        const { readView } = contract;
-        const read = readView === undefined ? invoke : () => readView(invoke());
-        failures.push(...mutationViolations(
-          handout, () => ownerStateView(owner), contract.repeatable ? read : undefined,
-        ).map((violation) => `${role}.${member.name}: ${violation}`));
+        failures.push(...callViolations(invoke, owner, contract, capabilitySurface(member.name))
+          .map((violation) => `${role}.${member.name}: ${violation}`));
       }
       expect(failures).toEqual([]);
     });
   }
+
+  it('checks every catalogue capability method over a staged snapshot and documented refusals', () => {
+    const { owner } = prepareOwner('app', { attachReceiver: false });
+    const surface = owner.attachCatalogue({ nodeId: 'node-1' });
+    const populated = (slice: TrunkCatalogueSlice | null): TrunkCatalogueSlice | null => {
+      expect(slice?.rows).toMatchObject([{ sid: 'sess-1' }]);
+      return slice;
+    };
+    const refusedLifecycleCall = (error: unknown): boolean =>
+      error instanceof TypeError && /belongs to the trunk link/.test(error.message);
+    const calls = {
+      stage: () => {
+        for (const record of catalogueRecords(owner)) {
+          expect(callViolations(() => surface.stage(record), owner, { expected: 'success', repeatable: false }),
+            `stage ${String(record.t)}`).toEqual([]);
+        }
+        const refuse = () => {
+          const result = surface.stage({ t: 'ping' });
+          expect(result).toMatchObject({ ok: false, code: 'catalogue-unknown-record' });
+          return result;
+        };
+        expect(callViolations(refuse, owner, { expected: 'refusal', repeatable: false })).toEqual([]);
+      },
+      slice: () => expect(callViolations(() => populated(surface.slice('node-1')), owner,
+        { expected: 'success', repeatable: true })).toEqual([]),
+      sliceFor: () => expect(callViolations(() => populated(surface.sliceFor(owner.attachment(), 'node-1')), owner,
+        { expected: 'success', repeatable: true })).toEqual([]),
+      retire: () => expect(callViolations(() => surface.retire(), owner,
+        { expected: 'refusal', repeatable: false, refusal: refusedLifecycleCall })).toEqual([]),
+      reset: () => expect(callViolations(() => surface.reset(), owner,
+        { expected: 'refusal', repeatable: false, refusal: refusedLifecycleCall })).toEqual([]),
+    } satisfies Record<typeof CAPABILITY_SURFACES.attachCatalogue.methods[number], () => void>;
+    for (const method of CAPABILITY_SURFACES.attachCatalogue.methods) calls[method]();
+  });
 
   // Tripwire only — syntactic, not a confinement proof (see the header).
   it('tripwire: no trunk module declares module-scope mutable state', () => {
