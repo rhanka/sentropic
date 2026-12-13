@@ -543,4 +543,34 @@ describe('staged publication content', () => {
         sha256: sha(bytes), byteLength: bytes.byteLength } }] }), world.invocation()))
       .rejects.toThrow();
   });
+
+  it('refuses a stat-capable store without getBlobRange instead of falling back to getBlob (D3)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
+      text: '<p>a</p>' }]);
+    const seen = instrument(world);
+    delete (world.blobs as { getBlobRange?: unknown }).getBlobRange;
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] }), world.invocation()))
+      .rejects.toThrow(/bounded|pin/i);
+    expect(seen.reads).toEqual([], 'edit read must never fall back to unbounded getBlob');
+  });
+
+  it('refuses a non-immutable versionId on the edit base stat (D3)', async () => {
+    const world = createTransportWorld(['alice'], scope, { profile: profile() });
+    const releaseId = await seed(world, 'release-1', [{ path: 'index.html', mimeType: 'text/html',
+      text: '<p>a</p>' }]);
+    const statBlob = world.blobs.statBlob!.bind(world.blobs);
+    world.blobs.statBlob = async (key: string) => {
+      const stat = await statBlob(key);
+      return stat === undefined ? undefined : { ...stat, versionId: 'null' };
+    };
+    const seen = instrument(world);
+    await expect(world.app.preparePublicationContent(content(artifactId, {
+      expectedCurrentReleaseId: releaseId,
+      edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] }), world.invocation()))
+      .rejects.toThrow(/pin/i);
+    expect(seen.reads).toEqual([], 'non-immutable versionId must be refused before any read');
+  });
 });
