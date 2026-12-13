@@ -54,22 +54,32 @@ const harness = (options: {
   vanishOnConfirm?: boolean;
   /** The CAS detach compensation itself faults. */
   releaseFails?: boolean;
+  interleave?: (at: 'adopt' | 'confirm', current: SessionWorkspaceBinding | null) => SessionWorkspaceBinding | null;
+  releaseError?: Error;
+  deleteOnConfirm?: boolean;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
   let bindingReads = 0;
   const attach = vi.fn(async (input: { sessionId: string; workspaceId: string; tenantId: string; principalId: string }) => {
     if (options.attachRefusal) throw new SessionTurnAttachError(options.attachRefusal);
+    if (options.interleave) current = options.interleave('adopt', current);
+    if (current?.status === 'attached') return { ...current, binding: current, transitioned: false };
     current = binding({ ...input, ...(options.reboundPrincipalId && { principalId: options.reboundPrincipalId }),
       updatedAt: new Date(NOW).toISOString(), version: 1 });
-    return current;
+    return { ...current, binding: current, transitioned: true };
   });
   const renew = vi.fn(async (_from: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
     if (!(options.casWins ?? true)) return false;
     current = next;
     return true;
   });
-  const release = vi.fn(async (_current: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
+  const release = vi.fn(async (expected: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
+    if (options.releaseError) throw options.releaseError;
     if (options.releaseFails) throw new Error('store unavailable');
+    if (!current || current.bindingId !== expected.bindingId || current.version !== expected.version
+      || current.sessionId !== expected.sessionId || current.tenantId !== expected.tenantId
+      || current.principalId !== expected.principalId || current.workspaceId !== expected.workspaceId
+      || current.status !== expected.status) return false;
     current = next;
     return true;
   });
@@ -80,6 +90,8 @@ const harness = (options: {
     binding: vi.fn(async () => {
       bindingReads += 1;
       options.onBindingRead?.(bindingReads);
+      if (bindingReads === 2 && options.interleave) current = options.interleave('confirm', current);
+      if (bindingReads === 2 && options.deleteOnConfirm) current = null;
       if (bindingReads === 2 && options.confirmFault) {
         const fault = new Error(options.confirmFault === 'timeout' ? 'query timed out' : 'connection terminated');
         if (options.confirmFault === 'timeout') fault.name = 'TimeoutError';
@@ -91,6 +103,7 @@ const harness = (options: {
     generation: options.generation ?? (() => ({ createdAt: new Date(NOW - 120_000).toISOString(),
       generationId: GENERATION_ID, status: options.generationStatus ?? 'active' })),
     leaseSeconds: 1800,
+    list: vi.fn(async () => []),
     membership: vi.fn(async () => ({ tenantId: 'tenant-1' })),
     now: () => NOW,
     release,
@@ -106,7 +119,7 @@ const harness = (options: {
     SESSION_TURN_PILOT_PATHS.lease,
     { body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, method: 'POST' },
   );
-  return { app, attach, lease, records, release, renew };
+  return { app, attach, lease, records, release, renew, stored: () => current };
 };
 
 describe('session turn lease endpoint', () => {
@@ -455,15 +468,59 @@ describe('session turn lease endpoint', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it('refuses 403 without detaching when the confirmation reads no binding', async () => {
-    const { lease, release } = harness({
+  it('compensates the committed adoption when a null confirmation leaves it persisted', async () => {
+    const { lease, release, stored } = harness({
       existing: null, scopes: ['session:turn:submit'], vanishOnConfirm: true,
     });
     const response = await lease();
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'session_turn_authority_refused' });
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ bindingId: 'binding-1', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+    expect(stored()).toMatchObject({ status: 'detached', version: 2 });
+  });
+
+  it('still compares the committed identity when the confirmation follows a real deletion', async () => {
+    const { lease, release, stored } = harness({ deleteOnConfirm: true, scopes: ['session:turn:submit'] });
+    expect((await lease()).status).toBe(403);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ bindingId: 'binding-1', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+    expect(stored()).toBeNull();
+  });
+
+  it('preserves a concurrent adoption that this request only retained', async () => {
+    const winner = binding({ updatedAt: new Date(NOW).toISOString(), version: 1 });
+    const { lease, release, stored } = harness({ confirmFault: 'error', scopes: ['session:turn:submit'],
+      interleave: (at, current) => at === 'adopt' ? winner : current });
+    expect((await lease()).status).toBe(503);
     expect(release).not.toHaveBeenCalled();
+    expect(stored()).toBe(winner);
+  });
+
+  it.each([
+    { version: 2 },
+    { bindingId: 'binding-replacement' },
+  ])('refuses a same-owner change and compensates only its original identity ($version $bindingId)', async change => {
+    const { lease, release, stored } = harness({ scopes: ['session:turn:submit'],
+      interleave: (at, current) => at === 'confirm' && current ? { ...current, ...change } : current });
+    const response = await lease();
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_conflict' });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ bindingId: 'binding-1', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+    expect(stored()).toMatchObject({ status: 'attached', ...change });
+  });
+
+  it.each(['code', 'name'])('normalizes a compensation error with untrusted %s', async field => {
+    warn.mockClear();
+    const releaseError = Object.assign(new Error('store unavailable'), { [field]: 'untrusted-marker' });
+    const { lease } = harness({ confirmFault: 'error', releaseError, scopes: ['session:turn:submit'] });
+    expect((await lease()).status).toBe(503);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'unknown' }),
+      'session_turn_attach_compensation_failed');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('untrusted-marker');
   });
 
   it('still answers the classified refusal when the detach compensation faults, and logs it', async () => {
