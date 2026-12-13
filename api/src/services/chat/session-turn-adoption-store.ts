@@ -242,6 +242,10 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
    * queue. The claim commits on its own, outside the compensation transaction. Both the exponent
    * and the counter are bounded inside the statement, so a record that failed a million times is
    * still claimable instead of throwing itself back to the head of every sweep.
+   *
+   * The schedule is part of the guard, not only the counter: at a saturated counter `LEAST` writes
+   * `attempts` back unchanged, so two sweeps that read the same due record would both claim it and
+   * both compensate it. A record another sweep rescheduled is no longer due, so only one claim wins.
    */
   const claim = async (record: AdoptionRecord, at: Date | undefined): Promise<boolean> => {
     const { rows } = await database.execute(sql`UPDATE control.session_turn_adoptions
@@ -253,6 +257,7 @@ export const createSessionTurnAdoptionStore = (database: typeof db, hooks?: Driz
               * power(2::numeric, LEAST(attempts, ${SESSION_TURN_ADOPTION_MAX_BACKOFF_EXPONENT})))
             * interval '1 millisecond'
       WHERE marker_id = ${record.markerId} AND attempts = ${record.attempts}
+        AND next_attempt_at <= COALESCE(${at ?? null}::timestamptz, now())
       RETURNING marker_id`);
     return rows.length > 0;
   };
