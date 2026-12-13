@@ -5,6 +5,7 @@ import { canonicalManifest, manifestDigest, parseManifest } from '@sentropic/art
 import type { GuardedPublishInput } from '@sentropic/artifacts/server/publication';
 import { publishStagedPublication } from '../server/v1/artifacts.ts';
 import type { StagedPublisherPorts, StagedPublishInput } from '../server/v1/artifacts.ts';
+import { canonicalSubmissionIdentity, stagedCommandIdentity } from '../server/v1/staged-command.ts';
 
 // M7 — the production staged publication, not a double of it. `publishStaged`
 // used to be reachable only through a database and an S3 bucket, so the seam
@@ -25,21 +26,37 @@ type StoredReceipt = { scopeId: string; internalKey: string; commandHash: string
 function world() {
   const publications: GuardedPublishInput[] = [];
   const receipts = new Map<string, StoredReceipt>();
+  const byKey = new Map<string, StoredReceipt>();
   const unpinned: string[] = [];
   const ids = new Map<string, { releaseId: string; manifest: string }>();
+  const state = { resolves: 0, retired: false };
   const ports: StagedPublisherPorts = {
-    app: { preparePublicationContent: async (input) => ({
-      files: input.staged.length > 0
-        ? input.staged.map(({ path, mimeType, staged }) => ({ path, mimeType, staged }))
-        : [{ path: 'pixel.png', mimeType: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }],
-      origins: Object.fromEntries(input.assets.map((asset) => [asset.path as string, 'cas'])),
-      uploadPins: input.staged.length > 0 ? [] : [{ digest: sha(Uint8Array.from([1, 2, 3])), uploadId: 'u-1' }],
-    }) },
+    app: { preparePublicationContent: async (input) => {
+      state.resolves += 1;
+      if (state.retired) throw new Error('publication source retired');
+      return {
+        files: input.staged.length > 0
+          ? input.staged.map(({ path, mimeType, staged }) => ({ path, mimeType, staged }))
+          : [{ path: 'pixel.png', mimeType: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }],
+        origins: Object.fromEntries(input.assets.map((asset) => [asset.path as string, 'cas'])),
+        uploadPins: input.staged.length > 0 ? [] : [{ digest: sha(Uint8Array.from([1, 2, 3])), uploadId: 'u-1' }],
+      };
+    } },
     store: { getArtifactAcl: async (id) => id === artifactId
       ? { ownerId: owner, storageScopeId: scope } : { ownerId: 'other', storageScopeId: scope } },
     refs: { unpin: async (digest, pinOwner) => { unpinned.push(`${digest}@${pinOwner}`); } },
     directory: { describePrincipal: async () => ({ userRef: 'user-ref-1' }) },
-    filePublication: { publishFinalized: async (input) => {
+    filePublication: { replayFinalized: async (input) => {
+      const existing = byKey.get(input.identity.internalKey);
+      if (existing === undefined) return undefined;
+      if (existing.commandHash !== input.identity.commandHash) {
+        return { ok: false, failure: { kind: 'conflict', variant: 'command_conflict',
+          commitState: 'not_committed', invocationId: input.invocationId ?? 'inv-1',
+          operation: 'publish', phase: 'lock', publicCode: 'conflict', retriable: false } } as never;
+      }
+      return { ok: true as const, result: existing, invocationId: input.invocationId ?? 'inv-1',
+        commitState: 'committed' as const, replayed: true };
+    }, publishFinalized: async (input) => {
       publications.push(input);
       const key = `${input.identity.internalKey}/${input.identity.commandHash}`;
       const replayed = receipts.get(key);
@@ -62,13 +79,14 @@ function world() {
         createdAt: '2026-12-12T00:00:00Z', receipt: { releaseId, manifest,
           ...(input.metadata === undefined ? {} : { metadata: input.metadata }) } };
       receipts.set(key, stored);
+      byKey.set(input.identity.internalKey, stored);
       return committed(stored, false);
     } },
     urls: (id, releaseId) => ({ stableUrl: `https://${id}.pages.test/`,
       versionUrl: `https://${releaseId}.pages.test/` }),
     storageScopeId: scope, policyRevision: 'pages-artifacts.v2',
   };
-  return { ports, publications, unpinned };
+  return { ports, publications, unpinned, state };
 }
 
 const ctx = { invocationId: 'inv-1', actorId: owner, storageScopeId: scope,
@@ -118,26 +136,65 @@ test('one submission is one command: a replay publishes once and unpins once', a
   const first = await publishStagedPublication(f.ports, assetRun, ctx);
   const second = await publishStagedPublication(f.ports, assetRun, ctx);
   assert.equal(first.ok && second.ok, true);
-  assert.equal(f.publications.length, 2, 'both submissions reach the commit service');
-  assert.equal(f.publications[0]!.identity.internalKey, f.publications[1]!.identity.internalKey);
-  assert.equal(f.publications[0]!.identity.commandHash, f.publications[1]!.identity.commandHash,
-    'the same submission must hash to the same command');
+  // R3: the replay is answered from the recorded outcome before resolution,
+  // so the commit service publishes exactly once.
+  assert.equal(f.publications.length, 1, 'a replay must not publish again');
+  assert.equal(f.state.resolves, 1, 'a replay must not resolve its sources again');
   assert.deepEqual((second as { result: { body: { releaseId: string } } }).result.body.releaseId,
     (first as { result: { body: { releaseId: string } } }).result.body.releaseId,
     'a replay in M4 returns the release it already published');
-  assert.deepEqual(f.unpinned, [`${sha(Uint8Array.from([1, 2, 3]))}@upload:u-1`,
-    `${sha(Uint8Array.from([1, 2, 3]))}@upload:u-1`], 'the consumed pin leaves with its release');
+  assert.deepEqual(f.unpinned, [`${sha(Uint8Array.from([1, 2, 3]))}@upload:u-1`],
+    'the consumed pin leaves with its release, exactly once');
 });
 
-test('a change to the published content is a different command', async () => {
+test('a replay after its sources retired returns the recorded outcome', async () => {
+  const f = world();
+  const first = await publishStagedPublication(f.ports, submission(), ctx);
+  assert.equal(first.ok, true);
+  f.state.retired = true;
+  const second = await publishStagedPublication(f.ports, submission(), ctx);
+  assert.equal(second.ok, true, 'a replay must not depend on retired sources');
+  assert.equal(f.state.resolves, 1, 'the retired source was never resolved again');
+  assert.deepEqual((second as { result: { body: { releaseId: string } } }).result.body.releaseId,
+    (first as { result: { body: { releaseId: string } } }).result.body.releaseId);
+});
+
+test('the same key with a changed submission is refused before resolution', async () => {
   const f = world();
   await publishStagedPublication(f.ports, submission(), ctx);
-  await publishStagedPublication(f.ports, { ...submission(),
+  const changed = await publishStagedPublication(f.ports, { ...submission(),
     files: [staged('index.html', new TextEncoder().encode('<p>b</p>'))] }, ctx);
-  const [first, second] = f.publications;
-  assert.equal(first!.identity.internalKey, second!.identity.internalKey);
-  assert.notEqual(first!.identity.commandHash, second!.identity.commandHash,
-    'different content is a different command');
+  assert.equal(changed.ok, false, 'a changed command under the same key must be refused');
+  assert.equal(f.publications.length, 1, 'the changed submission never reaches the commit service');
+  assert.equal(f.state.resolves, 1, 'the changed submission is refused before resolution');
+});
+
+test('the canonical identity binds the submission, not the resolved bytes', () => {
+  const base = { storageScopeId: scope, actorId: owner, operation: 'publish_bundle_v2',
+    artifactId, idempotencyKey: 'key-1', expectedCurrentReleaseId: 'release-0',
+    profile: {}, metadata: { title: 'Page' } };
+  const files = [{ path: 'index.html', mimeType: 'text/html',
+    digest: sha(new TextEncoder().encode('<p>a</p>')), byteLength: 8 }];
+  const stagedOnly = canonicalSubmissionIdentity({ ...base, files });
+  assert.deepEqual(stagedOnly, stagedCommandIdentity({ ...base, files }),
+    'a staged-only submission is the same command on the browser surface');
+  const asset = { path: 'pixel.png', digest: sha(Uint8Array.from([1, 2, 3])), size: 3,
+    mimeType: 'image/png' };
+  const withAsset = canonicalSubmissionIdentity({ ...base, files, assets: [asset] });
+  assert.equal(withAsset.internalKey, stagedOnly.internalKey);
+  assert.notEqual(withAsset.commandHash, stagedOnly.commandHash,
+    'an added asset changes the canonical submission');
+  const reordered = canonicalSubmissionIdentity({ ...base, files, assets: [{ ...asset }] });
+  assert.equal(reordered.commandHash, withAsset.commandHash,
+    'asset key order does not change the command');
+  const changedAsset = canonicalSubmissionIdentity({ ...base, files,
+    assets: [{ ...asset, digest: sha(Uint8Array.from([4, 5, 6])) }] });
+  assert.notEqual(changedAsset.commandHash, withAsset.commandHash,
+    'a changed asset digest is a different command under the same key');
+  const withEdits = canonicalSubmissionIdentity({ ...base, files: [],
+    edits: [{ path: 'index.html', oldStr: '<p>a</p>', newStr: '<p>b</p>' }] });
+  assert.notEqual(withEdits.commandHash, stagedOnly.commandHash,
+    'an edit set is a different canonical submission than the staged file');
 });
 
 test('refuses a publication the caller does not own, before resolving content', async () => {
