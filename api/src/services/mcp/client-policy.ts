@@ -1,4 +1,5 @@
 import { ARTIFACTS_TOOL_SPECS } from '@sentropic/artifacts/mcp-core';
+import { MEMORY_TOOL_NAMES, MUTATING_MEMORY_TOOL_NAMES } from './cluster-registry';
 
 /**
  * Static claude.ai MCP connector client (public, PKCE, refresh). It replaces the retired
@@ -19,14 +20,16 @@ export const H2A_CLI_CLIENT_ID = 'h2a-cli';
 export const READ_ONLY_CLIENT_IDS: ReadonlySet<string> = new Set([SENTROPIC_MCP_CLIENT_ID]);
 
 /**
- * Explicit allowlist (a new read-only tool is NOT exposed until added here). The test
- * suite pins every entry to a `read-only` artifact tool definition.
+ * Explicit allowlist (a new read-only tool is NOT exposed until added here). The test suite pins
+ * every entry to a `read-only` tool definition. The two memory reads enter it (spec 6A §3.3.3);
+ * the four mutating memory tools never do.
  */
 export const READ_ONLY_TOOL_ALLOWLIST: readonly string[] = Object.freeze([
   'artifacts_list', 'artifacts_get', 'artifacts_list_app_sources', 'artifacts_fetch_app_source',
   'artifacts_live_read', 'artifacts_live_status', 'artifacts_get_template', 'artifacts_get_api_guide',
   'artifacts_get_source', 'artifacts_list_versions', 'artifacts_lookup_people', 'artifacts_list_access',
   'artifacts_list_assets',
+  ...MEMORY_TOOL_NAMES.filter(name => !(MUTATING_MEMORY_TOOL_NAMES as readonly string[]).includes(name)),
 ]);
 
 /** Connector capabilities (gmail/drive) a read-only client may call: the P1 get/list set. */
@@ -46,10 +49,30 @@ export const isConnectorCapabilityPermitted = (clientId: string, capability: str
 export const isCodeModeReadPermitted = (clientId: string, providerId: string, name: string): boolean =>
   providerId === 'sentropic.artifacts' ? isToolPermitted(clientId, name) : isConnectorCapabilityPermitted(clientId, name);
 
-/** Allowlist members whose definition is not read-only (must be empty; used by the tests). */
-export const nonReadOnlyAllowlistEntries = (): string[] => {
-  const mutability = new Map<string, string>(ARTIFACTS_TOOL_SPECS.map(spec => [spec.name, spec.mutability]));
-  return READ_ONLY_TOOL_ALLOWLIST.filter(tool => mutability.get(tool) !== 'read-only');
+/** Compiled tool definition fact the read-only guard reads: exact name and closed mutability. */
+export interface ToolMutabilitySpec {
+  readonly name: string;
+  readonly mutability: string;
+}
+
+/** Static mutability facts of the six memory tools: the two reads and the four mutations. */
+const MEMORY_TOOL_SPECS: readonly ToolMutabilitySpec[] = MEMORY_TOOL_NAMES.map(name => ({
+  name, mutability: (MUTATING_MEMORY_TOOL_NAMES as readonly string[]).includes(name)
+    ? 'state-transition' : 'read-only',
+}));
+
+/**
+ * Allowlist members whose definition is not read-only (must be empty; used by the tests).
+ * Mutability resolves from the union of the artifacts specs, the memory contract and the compiled
+ * specs of the live plan — never from `ARTIFACTS_TOOL_SPECS` alone, which would flag every memory
+ * read as a violation (spec 6A §3.3.3). The compiled plan is authoritative when supplied.
+ */
+export const nonReadOnlyAllowlistEntries = (compiled: readonly ToolMutabilitySpec[] = []): string[] => {
+  const readOnly = new Map<string, boolean>();
+  for (const spec of [...ARTIFACTS_TOOL_SPECS, ...MEMORY_TOOL_SPECS, ...compiled]) {
+    readOnly.set(spec.name, spec.mutability === 'read-only');
+  }
+  return READ_ONLY_TOOL_ALLOWLIST.filter(tool => readOnly.get(tool) !== true);
 };
 
 export interface WorkspaceMembershipPorts {
