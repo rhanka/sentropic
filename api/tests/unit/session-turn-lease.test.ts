@@ -5,6 +5,10 @@ import type { SessionWorkspaceBinding } from '@sentropic/cluster-mesh';
 
 import { createSessionTurnPilotRoutes, SESSION_TURN_PILOT_PATHS, SessionTurnAttachError }
   from '../../src/routes/namespaces/session-turn-lease';
+import { logger } from '../../src/logger';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../src/logger', () => ({ logger: { warn, info: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 const NOW = Date.parse('2026-12-12T12:00:00.000Z');
 const GENERATION_ID = 'gen-active';
@@ -44,6 +48,12 @@ const harness = (options: {
   workspaceAccess?: boolean;
   /** Runs on every binding read with its 1-based index: a cutover can land inside the confirmation. */
   onBindingRead?: (read: number) => void;
+  /** The confirmation read (the second one) faults: a store error, or a timeout surfacing as one. */
+  confirmFault?: 'error' | 'timeout';
+  /** The confirmation read answers no binding: the adoption vanished before it could be proved. */
+  vanishOnConfirm?: boolean;
+  /** The CAS detach compensation itself faults. */
+  releaseFails?: boolean;
 } = {}) => {
   let current = options.existing === undefined ? null : options.existing;
   let bindingReads = 0;
@@ -58,6 +68,11 @@ const harness = (options: {
     current = next;
     return true;
   });
+  const release = vi.fn(async (_current: SessionWorkspaceBinding, next: SessionWorkspaceBinding) => {
+    if (options.releaseFails) throw new Error('store unavailable');
+    current = next;
+    return true;
+  });
   const records: AuditRecord[] = [];
   const routes = createSessionTurnPilotRoutes({
     attach,
@@ -65,6 +80,12 @@ const harness = (options: {
     binding: vi.fn(async () => {
       bindingReads += 1;
       options.onBindingRead?.(bindingReads);
+      if (bindingReads === 2 && options.confirmFault) {
+        const fault = new Error(options.confirmFault === 'timeout' ? 'query timed out' : 'connection terminated');
+        if (options.confirmFault === 'timeout') fault.name = 'TimeoutError';
+        throw fault;
+      }
+      if (bindingReads === 2 && options.vanishOnConfirm) return null;
       return current;
     }),
     generation: options.generation ?? (() => ({ createdAt: new Date(NOW - 120_000).toISOString(),
@@ -72,6 +93,7 @@ const harness = (options: {
     leaseSeconds: 1800,
     membership: vi.fn(async () => ({ tenantId: 'tenant-1' })),
     now: () => NOW,
+    release,
     renew,
     verify: vi.fn(async () => (
       options.scopes === undefined ? null : { principalId: 'principal-1', scopes: options.scopes }
@@ -84,7 +106,7 @@ const harness = (options: {
     SESSION_TURN_PILOT_PATHS.lease,
     { body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, method: 'POST' },
   );
-  return { app, attach, lease, records, renew };
+  return { app, attach, lease, records, release, renew };
 };
 
 describe('session turn lease endpoint', () => {
@@ -267,6 +289,73 @@ describe('session turn lease endpoint', () => {
     expect(records).toEqual([expect.objectContaining({
       outcome: 'refused', reasonCode: 'binding_refused', operation: 'lease', sessionId: 'session-1',
     })]);
+  });
+
+  it('answers 503, audits and detaches its adoption when the confirmation read faults', async () => {
+    // The adoption committed, then the read that confirms it faults. The refusal is classified, the
+    // decision is audited, the served generation is still read after the fault settles, and the
+    // binding this request adopted is detached again instead of staying half-bound.
+    warn.mockClear();
+    let generationReads = 0;
+    const { lease, records, release } = harness({
+      confirmFault: 'error', existing: null, scopes: ['session:turn:submit'],
+      generation: () => {
+        generationReads += 1;
+        return { createdAt: new Date(NOW - 120_000).toISOString(),
+          generationId: GENERATION_ID, status: 'active' };
+      },
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    expect(generationReads).toBe(2);
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'binding_refused', operation: 'lease', sessionId: 'session-1',
+    })]);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+  });
+
+  it('answers 503, audits and detaches its adoption when the confirmation read times out', async () => {
+    let generationReads = 0;
+    const { lease, records, release } = harness({
+      confirmFault: 'timeout', existing: null, scopes: ['session:turn:submit'],
+      generation: () => {
+        generationReads += 1;
+        return { createdAt: new Date(NOW - 120_000).toISOString(),
+          generationId: GENERATION_ID, status: 'active' };
+      },
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    expect(generationReads).toBe(2);
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'binding_refused', operation: 'lease', sessionId: 'session-1',
+    })]);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
+  });
+
+  it('detaches its adoption when the host drains while the confirmation is in flight', async () => {
+    let draining = false;
+    const { lease, records, release } = harness({
+      existing: null, scopes: ['session:turn:submit'],
+      onBindingRead: read => { if (read === 2) draining = true; },
+      generation: () => ({ createdAt: new Date(NOW - 120_000).toISOString(), generationId: GENERATION_ID,
+        status: draining ? 'draining' : 'active' }),
+    });
+    const response = await lease();
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'session_turn_unavailable' });
+    expect(records).toEqual([expect.objectContaining({
+      outcome: 'refused', reasonCode: 'generation_stale', operation: 'lease', sessionId: 'session-1',
+    })]);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ status: 'attached', version: 1 }),
+      expect.objectContaining({ status: 'detached', version: 2 }));
   });
 
   it('refuses to lease while the generation is not active', async () => {
