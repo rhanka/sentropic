@@ -102,10 +102,10 @@ export const declaredOwnerMembers = (source = readFileSync(LINK_SOURCE, 'utf8'))
 export const hasRequiredArguments = (member: DeclaredMember, args: readonly unknown[]): boolean =>
   args.length >= member.required;
 
-/** One member's contract: how to invoke it, and whether the call is repeatable. */
-export interface MemberContract {
-  /** Representative arguments for one role, on a prepared owner. */
-  readonly args: (fixture: OwnerFixture) => readonly unknown[];
+export type Outcome = 'success' | 'refusal' | 'null';
+
+export interface CallContract {
+  readonly expected: Outcome | Readonly<Record<Role, Outcome>>;
   /**
    * True for a read-only member: invoking it twice is comparable, so the
    * contract can compare the member's own next read before/after a mutation.
@@ -117,7 +117,22 @@ export interface MemberContract {
   readonly readView?: (value: unknown) => unknown;
   /** The documented role refusal of a member that only one endpoint may use. */
   readonly refusal?: (error: unknown) => boolean;
+  /** Refusals encoded as a primitive rather than `{ ok: false }`. */
+  readonly refusalResult?: false | string;
+  readonly returnsVoid?: true;
 }
+
+export interface MemberContract extends CallContract {
+  readonly args: (fixture: OwnerFixture) => readonly unknown[];
+}
+
+export const returnedOutcome = (value: unknown, contract: CallContract): Outcome | 'unexpected undefined' => {
+  if (value === undefined) return contract.returnsVoid === true ? 'success' : 'unexpected undefined';
+  if (value === null) return 'null';
+  if (value === contract.refusalResult) return 'refusal';
+  if (typeof value === 'object' && Object.getOwnPropertyDescriptor(value, 'ok')?.value === false) return 'refusal';
+  return 'success';
+};
 
 /** A prepared owner: active, one bound terminal channel, one catalogue ledger. */
 export interface OwnerFixture {
@@ -259,73 +274,96 @@ export const prepareOwner = (role: Role, options: { readonly attachReceiver?: bo
  * silently escaping the contract.
  */
 export const MEMBERS: Readonly<Record<string, MemberContract>> = {
-  operations: { args: () => [], repeatable: true },
-  attachment: { args: () => [], repeatable: true },
-  authorizedNodes: { args: () => [], repeatable: true },
-  isNodeAuthorized: { args: () => ['node-1'], repeatable: true },
-  generation: { args: () => [], repeatable: true },
-  role: { args: () => [], repeatable: true },
-  phase: { args: () => [], repeatable: true },
-  syncGeneration: { args: () => [], repeatable: true },
-  deadlineAt: { args: () => [], repeatable: true },
-  snapshot: { args: () => [], repeatable: true },
-  transport: { args: () => [], repeatable: true },
-  lifecycleToken: { args: () => [], repeatable: true },
+  operations: { args: () => [], repeatable: true, expected: 'success' },
+  attachment: { args: () => [], repeatable: true, expected: 'success' },
+  authorizedNodes: { args: () => [], repeatable: true, expected: 'success' },
+  isNodeAuthorized: { args: () => ['node-1'], repeatable: true, expected: 'success' },
+  generation: { args: () => [], repeatable: true, expected: 'success' },
+  role: { args: () => [], repeatable: true, expected: 'success' },
+  phase: { args: () => [], repeatable: true, expected: 'success' },
+  syncGeneration: { args: () => [], repeatable: true, expected: 'success' },
+  deadlineAt: { args: () => [], repeatable: true, expected: 'null' },
+  snapshot: { args: () => [], repeatable: true, expected: 'success' },
+  transport: { args: () => [], repeatable: true, expected: 'success' },
+  lifecycleToken: { args: () => [], repeatable: true, expected: 'success' },
   beginGeneration: {
     args: (fixture) => [fixture.owner.generation() + 1, fixture.owner.lifecycleToken()],
     repeatable: false,
+    expected: 'success',
   },
   issueCapability: {
     args: (fixture) => [{ purpose: 'lifecycle', direction: fixture.outbound }],
     repeatable: true,
+    expected: 'success',
     // Each issuance creates new closures. Compare the own data and callable slots.
     readView: (value) => Reflect.ownKeys(value as object).map((key) => {
       const property: unknown = Object.getOwnPropertyDescriptor(value, key)?.value;
       return typeof property === 'function' ? [key, 'method'] : [key, 'data', property];
     }),
   },
-  bindTerminal: { args: (fixture) => [fixture.terminalCapability, fixture.bindRequest], repeatable: false },
-  binding: { args: () => [2], repeatable: true },
-  bindingForSid: { args: () => ['sess-1'], repeatable: true },
-  openTerminal: { args: (fixture) => [fixture.terminalCapability, fixture.handle, fixture.opened], repeatable: false },
-  reopenTerminal: { args: (fixture) => [fixture.terminalCapability, fixture.handle, fixture.reopened], repeatable: false },
-  closeTerminal: { args: (fixture) => [fixture.terminalCapability, fixture.handle, {}], repeatable: false },
-  creditLedger: { args: () => [1, 'node-to-app'], repeatable: true },
-  applyCredit: { args: (fixture) => [fixture.creditCapability, fixture.grant], repeatable: false },
-  translateResume: { args: (fixture) => [fixture.terminalCapability, fixture.resume], repeatable: false },
-  assertActive: { args: () => [], repeatable: true },
+  bindTerminal: {
+    args: (fixture) => [fixture.terminalCapability, fixture.bindRequest], repeatable: false, expected: 'success',
+  },
+  binding: { args: () => [2], repeatable: true, expected: 'success' },
+  bindingForSid: { args: () => ['sess-1'], repeatable: true, expected: 'success' },
+  openTerminal: {
+    args: (fixture) => [fixture.terminalCapability, fixture.handle, fixture.opened],
+    repeatable: false, expected: { node: 'success', app: 'refusal' },
+  },
+  reopenTerminal: {
+    args: (fixture) => [fixture.terminalCapability, fixture.handle, fixture.reopened],
+    repeatable: false, expected: { node: 'refusal', app: 'success' },
+  },
+  closeTerminal: {
+    args: (fixture) => [fixture.terminalCapability, fixture.handle, {}], repeatable: false, expected: 'success',
+  },
+  creditLedger: { args: () => [1, 'node-to-app'], repeatable: true, expected: { node: 'success', app: 'null' } },
+  applyCredit: {
+    args: (fixture) => [fixture.creditCapability, fixture.grant], repeatable: false,
+    expected: { node: 'success', app: 'refusal' }, refusalResult: 'relay_frame_conflict',
+  },
+  translateResume: {
+    args: (fixture) => [fixture.terminalCapability, fixture.resume],
+    repeatable: false, expected: { node: 'refusal', app: 'success' },
+  },
+  assertActive: { args: () => [], repeatable: true, expected: 'success' },
   dispatchInbound: {
     args: (fixture) => [fixture.owner.transport(), { v: 1, t: 'ping', ch: 0, s: nextInbound(fixture.owner) }],
-    repeatable: false,
+    repeatable: false, expected: 'success',
   },
   dispatchOutbound: {
     args: (fixture) => [fixture.lifecycleCapability, { v: 1, t: 'ping', ch: 0 }],
-    repeatable: false,
+    repeatable: false, expected: 'success',
   },
   attachCatalogue: {
     args: () => [{ nodeId: 'node-1', snapshotMaxJcsBytes: 8_192, onTruncatedRows: () => undefined }],
-    repeatable: false,
+    repeatable: false, expected: { node: 'refusal', app: 'success' },
     // §4.3: one app link receiver; the node hop never installs one.
     refusal: (error) => error instanceof RangeError,
   },
-  catalogueSlice: { args: () => ['node-1'], repeatable: true },
-  catalogueSliceFor: { args: () => [TRUNK_TEST_ATTACHMENT, 'node-1'], repeatable: true },
-  watching: { args: () => [], repeatable: true },
-  instanceStatus: { args: () => ['inst-1'], repeatable: true },
-  instanceNonce: { args: () => [], repeatable: true },
-  propagationFence: { args: () => [], repeatable: true },
-  propagationAck: { args: () => ['xfer-1'], repeatable: true },
+  catalogueSlice: { args: () => ['node-1'], repeatable: true, expected: { node: 'null', app: 'success' } },
+  catalogueSliceFor: {
+    args: () => [TRUNK_TEST_ATTACHMENT, 'node-1'], repeatable: true, expected: { node: 'null', app: 'success' },
+  },
+  watching: { args: () => [], repeatable: true, expected: 'success' },
+  instanceStatus: { args: () => ['inst-1'], repeatable: true, expected: 'null' },
+  instanceNonce: { args: () => [], repeatable: true, expected: 'success' },
+  propagationFence: { args: () => [], repeatable: true, expected: 'null' },
+  propagationAck: { args: () => ['xfer-1'], repeatable: true, expected: { node: 'success', app: 'null' } },
   expireIfDue: {
     args: (fixture) => [{ generation: fixture.owner.generation(), syncGeneration: null }],
-    repeatable: false,
+    repeatable: false, expected: 'refusal', refusalResult: false,
   },
-  admittedOutbound: { args: () => [], repeatable: true },
+  admittedOutbound: { args: () => [], repeatable: true, expected: 'success' },
   settleOutbound: {
     args: (fixture) => [fixture.owner.transport(), fixture.owner.admittedOutbound()[0] ?? {}, true],
-    repeatable: false,
+    repeatable: false, expected: 'success', refusalResult: false,
   },
-  terminate: { args: (fixture) => ['bye', { lifecycleToken: fixture.owner.lifecycleToken() }], repeatable: false },
-  termination: { args: () => [], repeatable: true },
+  terminate: {
+    args: (fixture) => ['bye', { lifecycleToken: fixture.owner.lifecycleToken() }],
+    repeatable: false, expected: 'success', returnsVoid: true,
+  },
+  termination: { args: () => [], repeatable: true, expected: 'null' },
 };
 
 /** Containers whose freeze protects nothing: their mutable state is internal. */

@@ -34,7 +34,7 @@ import ts from 'typescript';
 import { buildSurfaceModel } from './trunk-surface-model.js';
 import {
   MEMBERS, ROLES, attemptMutation, contractViolations, declaredOwnerMembers, fingerprint,
-  hasRequiredArguments, ownerStateView, prepareOwner,
+  hasRequiredArguments, ownerStateView, prepareOwner, returnedOutcome,
 } from './trunk-owner-contract.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
@@ -262,14 +262,17 @@ describe('RM-C §8 owner confinement contract', () => {
         }
         const invoke = (): unknown =>
           (owner as unknown as Record<string, (...supplied: unknown[]) => unknown>)[member.name](...args);
+        const expected = typeof contract.expected === 'string' ? contract.expected : contract.expected[role];
         let handout: unknown;
         try {
           handout = invoke();
         } catch (error) {
-          if (contract.refusal?.(error) === true) continue; // the documented role refusal
-          failures.push(`${role}.${member.name}: threw ${String(error)}`);
+          if (expected === 'refusal' && contract.refusal?.(error) === true) continue;
+          failures.push(`${role}.${member.name}: expected ${expected}, threw ${String(error)}`);
           continue;
         }
+        const actual = returnedOutcome(handout, contract);
+        if (actual !== expected) failures.push(`${role}.${member.name}: expected ${expected}, got ${actual}`);
         failures.push(...contractViolations(handout).map((violation) => `${role}.${member.name}: ${violation}`));
         const { readView } = contract;
         const read = readView === undefined ? invoke : () => readView(invoke());
