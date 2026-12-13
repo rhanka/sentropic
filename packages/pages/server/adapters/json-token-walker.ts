@@ -76,6 +76,21 @@ type Token = { name: string; value?: unknown };
 
 const LITERALS: Record<string, unknown> = { trueValue: true, falseValue: false, nullValue: null };
 
+/**
+ * Claims one staged placeholder index under its field-count bound and rejects
+ * duplicate issuance, ensuring every staged reference has at most one owner.
+ */
+export function claimStagedIndex(issued: Set<number>, index: number, maxStagedFields: number): number {
+  if (index >= maxStagedFields) {
+    throw new Error(`JSON request exceeds its ${maxStagedFields}-staged field bound`);
+  }
+  if (issued.has(index)) {
+    throw new Error(`duplicate staged index ${index} in the JSON request`);
+  }
+  issued.add(index);
+  return index;
+}
+
 /** Walks one JSON request, streaming declared fields through `field`. */
 export async function walkJson<T>(input: {
   bytes: AsyncIterable<Uint8Array>;
@@ -175,13 +190,11 @@ export async function walkJson<T>(input: {
     }
   };
 
-  const checkStagedFields = (): number => {
-    const index = streamed.length;
-    if (index >= limits.maxStagedFields) {
-      throw new Error(`JSON request exceeds its ${limits.maxStagedFields}-staged field bound`);
-    }
-    return index;
-  };
+  // R4 — every index is issued at most once: the set is the walker's own
+  // exact-once guard, so a duplicate issuance fails the walk instead of
+  // handing one staged reference to two consumers downstream.
+  const issuedIndices = new Set<number>();
+  const checkStagedFields = (): number => claimStagedIndex(issuedIndices, streamed.length, limits.maxStagedFields);
 
   /** The string chunks of one streamed field, up to its end token. */
   const fieldChunks = async function* fieldChunks(state: { whole: boolean }): AsyncIterable<string> {

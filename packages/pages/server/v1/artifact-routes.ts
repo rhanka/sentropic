@@ -294,10 +294,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
    * and which the record of the staging service cannot express.
    */
   function refuseVariant(tool: ArtifactsToolName, detail: string): SeamOutcome {
-    return { kind: 'failure', cause: Object.assign(
-      new Error(`${tool} cannot be published from staged references: ${detail}`),
-      { code: 'unsupported_publication_variant' },
-    ) };
+    // R4 — the refusal carries its own public code, so staged accounting is
+    // distinguishable from profile validation and from generic failures.
+    return { kind: 'failure', cause: new ArtifactOperationError('staged_content_unmatched',
+      { cause: new Error(`${tool} cannot be published from staged references: ${detail}`) }) };
   }
 
   /**
