@@ -137,7 +137,7 @@
     "server/v1/migrations/0007_v0_import.sql": "e9ffa74cdfae07910554d72af8a1fae4254f2cf300dcbaa5526eaf1860ed85f4",
     "server/v1/migrations/0008_cutover.sql": "07fec2cd146f20719787d05bfeea638d61621f78374e138bf51eeca04424ccd0",
     "server/v1/migrations/0009_cutover_identity.sql": "973f34951e0652db3a9804f4c3c2122f80dd9eb5ed5633998349dd3a865db9c1",
-    "server/v1/migrations/artifacts.ts": "d745446b27a6f18556ff30da7fbd403d72135a35f30ed0cc42c8a0dcd3200f20",
+    "server/v1/migrations/artifacts.ts": "646c17e37f13f75ef16151ba2164ecf750a9814abc75a498c2d9e974572dd6e0",
     "server/v1/migrations/host-history.ts": "2605928a731b766f2042e314d259aff2da8c0e969fe6a0bbda42b2c47e373e5b",
     "server/v1/migrations/runner.ts": "3852767f6110b15c6091a390e66211307b136c82312a1d4e74b62c546ef365ab",
     "server/v1/migrations/sharing-reader.ts": "5464a77698429165703a1906867e2f3fc501386b17d5a779801b5c1ceb890d1d",
