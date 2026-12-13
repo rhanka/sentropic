@@ -15,6 +15,7 @@ export interface ClusterMeshUpgradeBridgeOptions {
   /** The same account ports the HTTP routers receive: one instance, one context. */
   readonly context: VerifiedInvocationContextPort;
   readonly receipts: InvocationReceiptPort;
+  readonly generationId?: string;
   /** `false` while the instance drains: every upgrade is refused with 503. */
   readonly accept?: () => boolean;
   readonly log?: (message: string) => void;
@@ -57,7 +58,11 @@ export function createClusterMeshUpgradeBridge(options: ClusterMeshUpgradeBridge
   const registry = createNamespaceRegistry(options.namespaces);
   const routes = new Map<string, Route>();
   for (const module of registry.enabled()) {
-    const upgrade = module.createUpgrade?.({ context: options.context, receipts: options.receipts });
+    const upgrade = module.createUpgrade?.({
+      context: options.context,
+      receipts: options.receipts,
+      ...(options.generationId !== undefined ? { generationId: options.generationId } : {}),
+    });
     if (!upgrade) continue;
     const prefix = resolveNamespaceMount(options.mounts, module.namespace);
     for (const declared of upgrade.paths) {
