@@ -74,7 +74,8 @@ const toRow = (b: SessionWorkspaceBinding) => ({
   endedAt: b.endedAt ? new Date(b.endedAt) : null,
 });
 
-const toBinding = (row: BindingRow): SessionWorkspaceBinding => ({
+/** Map one stored binding row to the domain shape; the adoption store reuses it on raw reads. */
+export const toBinding = (row: BindingRow): SessionWorkspaceBinding => ({
   bindingId: row.bindingId, sessionId: row.sessionId, workspaceId: row.workspaceId,
   tenantId: row.tenantId, principalId: row.principalId,
   status: row.status as SessionWorkspaceBinding['status'],
