@@ -25,7 +25,7 @@ import { accessModeOf, evaluateGrant, type ArtifactAcl, type ArtifactMetadata, t
 import { assertConsentScopeId } from './server/consent.js';
 import type { ArtifactReaderStore } from './server/reader-store.js';
 import type { LifecycleService } from './server/lifecycle.js';
-import { applyEdits, applyEditsToFile, type EditableFile, type EditOperation,
+import { applyEdits, applyTextEdits, type EditableFile, type EditOperation,
   type IndexedEditOperation } from './server/edits.js';
 import { CommitQuarantineError, type ArtifactInvocationContext,
   type ArtifactCommitCoordinator, type FinalizeResult } from './server/commit/types.js';
@@ -656,21 +656,29 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
         continue;
       }
       check(entry.path, entry.size as number);
-      const bytes = await deps.publication.blobs.getBlob(blobKey(invocation.storageScopeId, entry.digest));
-      if (bytes === undefined) {
-        throw new ArtifactOperationError('release_unavailable', { release: { reason: 'not_retained' } });
-      }
-      if (bytes.byteLength !== entry.size || digestOf(bytes) !== entry.digest) {
-        throw new ArtifactOperationError('verification_failed');
-      }
+      // N4 — one bounded representation at a time: the blob bytes live only
+      // in this block (verified, then decoded); the decoded text is then the
+      // sole representation until it is encoded once into the staged output.
+      // No copy of the bytes and no Buffer conversion is ever made.
       let text: string | undefined;
-      if (TEXT_MIME_RE.test(entry.mimeType)) {
-        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* not editable */ }
+      {
+        const bytes = await deps.publication.blobs.getBlob(blobKey(invocation.storageScopeId, entry.digest));
+        if (bytes === undefined) {
+          throw new ArtifactOperationError('release_unavailable', { release: { reason: 'not_retained' } });
+        }
+        if (bytes.byteLength !== entry.size || digestOf(bytes) !== entry.digest) {
+          throw new ArtifactOperationError('verification_failed');
+        }
+        if (TEXT_MIME_RE.test(entry.mimeType)) {
+          try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* not editable */ }
+        }
       }
-      const edited = applyEditsToFile({ path: entry.path, mimeType: entry.mimeType,
-        bytes: new Uint8Array(bytes), ...(text === undefined ? {} : { text }) }, fileEdits);
-      const result = edited.text === undefined ? edited.bytes
-        : new Uint8Array(Buffer.from(edited.text, 'utf8'));
+      if (text === undefined) {
+        throw new ArtifactOperationError('edit_mismatch', { edit: { path: entry.path, occurrences: -1,
+          editIndex: fileEdits[0]!.editIndex, reason: 'not_text' } });
+      }
+      const editedText = applyTextEdits(entry.path, text, fileEdits, budget.fileBytesMax);
+      const result = new TextEncoder().encode(editedText);
       spend(entry.path, result.byteLength);
       const digest = digestOf(result);
       const ref = await stageEditedBytes(blobKey(invocation.storageScopeId, digest), result, digest);
