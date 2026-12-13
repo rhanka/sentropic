@@ -201,26 +201,67 @@ async function admit(
 }
 
 const honoPatternSyntax = /[:?{}()+\\]/;
+const unsafeEncodedPattern = /%(?:2f|5c|25|00)/i;
+
+function hasDotOrRepeatedSlash(rawPath: string): boolean {
+  if (rawPath.includes('//') || rawPath.includes('\\') || rawPath.includes('\0')) return true;
+  for (const segment of rawPath.split('/').slice(1)) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return true;
+    }
+    if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isUnsafeRequestPath(rawPath: string): boolean {
+  return !rawPath.startsWith('/') || unsafeEncodedPattern.test(rawPath) || hasDotOrRepeatedSlash(rawPath);
+}
 
 function normalizeClaim(claim: string): string {
-  let normalized = claim;
-  while (normalized.length > 1 && normalized.endsWith('/')) normalized = normalized.slice(0, -1);
-  return normalized;
+  if (!claim.startsWith('/')) {
+    throw new Error(`Remote namespace claim ${claim} must be an absolute path`);
+  }
+  if (claim.includes('\\') || claim.includes('\0') || unsafeEncodedPattern.test(claim)) {
+    throw new Error(`Remote namespace claim ${claim} must not contain encoded separators or backslashes`);
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(claim);
+  } catch {
+    throw new Error(`Remote namespace claim ${claim} contains invalid percent-encoding`);
+  }
+  if (decoded.includes('\\') || decoded.includes('\0') || decoded.includes('%')) {
+    throw new Error(`Remote namespace claim ${claim} must not contain encoded separators or backslashes`);
+  }
+  const segments: string[] = [];
+  for (const segment of decoded.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return `/${segments.join('/')}`;
 }
 
 // Namespace ownership must be unambiguous (B4, round 2/3): a root, wildcard or
 // Hono parameterized/pattern claim can overlap arbitrary routes on the shared
-// instance, and overlapping literal claims make ownership depend on
-// registration order. Both are refused before any route is registered, in
-// either order. Returns the normalized claims in declaration order.
+// instance, and overlapping literal claims (including after canonicalization)
+// make ownership depend on registration order. Both are refused before any
+// route is registered, in either order. Returns the normalized claims in
+// declaration order.
 export function assertUnambiguousClaims(claims: readonly string[]): readonly string[] {
   const normalized = claims.map((claim) => {
     const prefix = normalizeClaim(claim);
     if (prefix === '' || prefix === '/' || prefix.includes('*')) {
       throw new Error(`Remote namespace claim ${claim} is an unrestricted root claim: a namespace owns bounded prefixes only`);
-    }
-    if (!prefix.startsWith('/')) {
-      throw new Error(`Remote namespace claim ${claim} must be an absolute path`);
     }
     if (honoPatternSyntax.test(prefix)) {
       throw new Error(`Remote namespace claim ${claim} must be a literal prefix without parameters or pattern syntax`);
@@ -250,26 +291,41 @@ export function createRemoteMeshRouterFromHandler(
   // The plugin mounts this router under the namespace mount (`/apps` by
   // default, `/` or a custom prefix when the host overrides it), but the
   // native handler owns namespace-relative routes. The dispatch therefore
-  // rewrites the request target to the relative path before admitting and
-  // handling (N1, round 2): the matched route pattern ends with the claim
-  // (plus `/*`), so the mount length is what precedes it; the claim search
-  // is only a fallback for a pattern that does not carry the mount.
+  // validates the matched route pattern and canonical path form before
+  // stripping the mount prefix (N1, round 3): unsafe encoded separators,
+  // backslashes, dot segments and repeated slashes are refused closed, and
+  // the rewritten target is verified at the claim segment boundary with no
+  // `indexOf` fallback.
   const dispatchFor = (claim: string): Handler<{ Bindings: HttpBindings }> => async (context) => {
     const incoming = context.env.incoming;
     const outgoing = context.env.outgoing;
     if (!incoming || !outgoing) {
       return Response.json({ code: 'internal_error' }, { status: 500 });
     }
-    const fullPath = context.req.path;
-    const routePath = context.req.routePath ?? '';
-    const mountLength = routePath.length - claim.length - (routePath.endsWith('/*') ? 2 : 0);
-    let relativePath = mountLength >= 0 ? fullPath.slice(mountLength) : fullPath;
-    if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
-      const at = fullPath.indexOf(claim);
-      relativePath = at >= 0 ? fullPath.slice(at) : fullPath;
-    }
     const rawUrl = incoming.url ?? '/';
     const queryAt = rawUrl.indexOf('?');
+    const rawPath = queryAt >= 0 ? rawUrl.slice(0, queryAt) : rawUrl;
+    const fullPath = context.req.path;
+    if (isUnsafeRequestPath(rawPath) || isUnsafeRequestPath(fullPath)) {
+      return Response.json({ error: 'invalid_path' }, { status: 400 });
+    }
+    const routePath = context.req.routePath ?? '';
+    const patternBase = routePath.endsWith('/*') ? routePath.slice(0, -2) : routePath;
+    const mountLength = patternBase.length - claim.length;
+    if (mountLength < 0 || !patternBase.endsWith(claim)) {
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    const mountPrefix = patternBase.slice(0, mountLength);
+    if (mountPrefix !== '' && (!mountPrefix.startsWith('/') || mountPrefix.endsWith('/'))) {
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    if (fullPath !== patternBase && !fullPath.startsWith(`${patternBase}/`)) {
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    const relativePath = fullPath.slice(mountLength);
+    if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
+      return Response.json({ error: 'invalid_path' }, { status: 400 });
+    }
     incoming.url = relativePath + (queryAt >= 0 ? rawUrl.slice(queryAt) : '');
     // The remote namespace shares the instance's account authority with the
     // other namespaces (Pages): the same context admits the invocation and the
