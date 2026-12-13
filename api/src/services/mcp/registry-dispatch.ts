@@ -1,12 +1,30 @@
 import { Hono, type Context } from 'hono';
 import type { ArtifactHostIdentity } from '../artifacts/authorization';
-import type { ArtifactTransport } from '../artifacts/transport';
+import type { HostToolDispatchPort } from '../artifacts/transport';
 import { WORKSPACES_LIST_TOOL, type WorkspaceDirectory } from '../artifacts/workspace-directory';
 import { isToolPermitted } from './client-policy';
 import { CODE_MODE_SEARCH_TOOL, codeModeSearchInput, searchCodeMode } from './code-mode-search';
+import { MEMORY_CONNECTOR_ID, MEMORY_PROVIDER_ID, type MemoryOptIn } from './cluster-registry';
+
+/**
+ * Every connector the one dispatcher routes, mapped to the providerId its compiled tools must
+ * resolve to (spec 6A §3.4). A call whose capability resolves to another provider is refused with
+ * `source_binding_mismatch` before any effect, so a connector can never reach a foreign tool.
+ */
+const CONNECTOR_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
+  'sentropic.artifacts': 'sentropic.artifacts',
+  [MEMORY_CONNECTOR_ID]: MEMORY_PROVIDER_ID,
+  [MEMORY_PROVIDER_ID]: MEMORY_PROVIDER_ID,
+  'h2a-coordination': 'sentropic.h2a',
+  'track-read': 'sentropic.track',
+});
+
+/** Both accepted REST spellings of the memory connector (canonical alias = the provider id). */
+const coversMemory = (connector: string | undefined): boolean =>
+  connector === MEMORY_CONNECTOR_ID || connector === MEMORY_PROVIDER_ID;
 
 export interface RegistryDispatchPorts {
-  transport(): Promise<ArtifactTransport>;
+  transport(): Promise<HostToolDispatchPort>;
   enabled(): boolean;
   authenticate(context: Context, scopes: string[], workspace?: string): Promise<Response | {
     identity: ArtifactHostIdentity; workspaceId: string; scopes: readonly string[];
@@ -15,6 +33,11 @@ export interface RegistryDispatchPorts {
   authorize(): Promise<{ allowed: true } | { allowed: false; reason: string; status?: 403 | 409 | 503 }>;
   /** Host tool workspaces_list; null when the current credential is denied. */
   workspaces(identity: ArtifactHostIdentity): Promise<WorkspaceDirectory | null>;
+  /**
+   * Persisted tenant **and** agent memory opt-in for this request. Absent hides every memory tool:
+   * an unwired host never discloses the connector (spec 6A §3.3.4, BRANCH.md BR24-N3).
+   */
+  memoryOptIn?(identity: ArtifactHostIdentity, workspaceId: string): Promise<MemoryOptIn | undefined>;
 }
 
 const noArguments = (value: unknown) => value === undefined || (!!value && typeof value === 'object'
@@ -32,8 +55,10 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
     const params = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
       ? candidate as Record<string, unknown> : undefined;
     const discover = rpc && body.method === 'tools/list';
+    const connector = !rpc && typeof params?.connectorId === 'string' ? params.connectorId : undefined;
+    const boundProvider = connector === undefined ? undefined : CONNECTOR_PROVIDERS[connector];
     const call = rpc ? body.method === 'tools/call' && typeof params?.name === 'string'
-      : params?.connectorId === 'sentropic.artifacts';
+      : boundProvider !== undefined;
     if (!discover && !call) return next();
     // On the RPC path every handled outcome is a terminal JSON-RPC envelope carrying the
     // request id; on the REST path the historical bodies and statuses are kept.
@@ -97,23 +122,37 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
         } });
       }
       const transport = await ports.transport();
+      const optIn = ports.memoryOptIn === undefined ? undefined
+        : await ports.memoryOptIn(principal.identity, principal.workspaceId);
       if (search?.success) {
         const projections = (await transport.ready)?.codeMode;
         if (!projections) return refuse(-32001, { error: 'not_found' }, 404);
         // Resolve the live host binding for this request, as ordinary discovery does; nothing is cached.
-        const live = new Set((await transport.discover(principal.identity, principal.workspaceId, principal.scopes)).map(tool => tool.name));
+        const live = new Set((await transport.discover(principal.identity, principal.workspaceId,
+          principal.scopes, optIn)).map(tool => tool.name));
         return context.json({ jsonrpc: '2.0', id, result: { isError: false, content: [
           { type: 'text', text: JSON.stringify(searchCodeMode(projections, search.data, { ...principal, live })) },
         ] } });
       }
       if (discover) return context.json({ jsonrpc: '2.0', id, result: { tools: [
-        ...await transport.discover(principal.identity, principal.workspaceId, principal.scopes),
+        ...await transport.discover(principal.identity, principal.workspaceId, principal.scopes, optIn),
         ...(principal.scopes.includes('mcp:discover') && (await transport.ready)?.codeMode ? [CODE_MODE_SEARCH_TOOL] : []),
         ...(principal.scopes.includes('mcp:discover')
           && isToolPermitted(principal.identity.clientId, WORKSPACES_LIST_TOOL.name) ? [WORKSPACES_LIST_TOOL] : []),
       ] } });
+      if (boundProvider !== undefined) {
+        // The connector only reaches the tools its own provider compiled; nothing else is reachable
+        // through it (spec 6A §3.4, `MemoryDispatchRefusal('source_binding_mismatch')`). A transport
+        // that exposes no plan cannot answer the question, so it keeps its historical passthrough.
+        const ready = await transport.ready;
+        const resolved = typeof ready?.resolveTool === 'function' ? ready.resolveTool(tool as string) : undefined;
+        const owned = resolved?.providerId === boundProvider;
+        if (!owned && (resolved !== undefined || boundProvider === MEMORY_PROVIDER_ID)) {
+          return refuse(-32602, { error: 'source_binding_mismatch' }, 403);
+        }
+      }
       const result = await transport.invoke(principal.identity, principal.workspaceId, principal.scopes,
-        tool as string, (rpc ? params?.arguments : params?.input) ?? {});
+        tool as string, (rpc ? params?.arguments : params?.input) ?? {}, optIn);
       if (!rpc) return context.newResponse(JSON.stringify(result.body), result.status as 200,
         { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return context.json({ jsonrpc: '2.0', id, result: {
@@ -121,10 +160,10 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
       } });
     } catch {
       // A throw must still answer the request: a JSON-RPC error object with a stable code
-      // and the request id on the RPC path, the historical refusal body on the REST path.
-      return rpc
-        ? context.json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Internal error' } })
-        : context.json({ error: 'artifact_request_refused' }, 403);
+      // and the request id on the RPC path, the connector's historical refusal body on the REST path.
+      if (rpc) return context.json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Internal error' } });
+      return context.json({ error: coversMemory(connector) ? 'memory_request_refused'
+        : 'artifact_request_refused' }, 403);
     }
   };
   router.post('/', handler(true));
