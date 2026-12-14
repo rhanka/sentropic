@@ -149,7 +149,8 @@ export class HostRegistryCatalogSource implements CatalogSource {
  */
 export function createHostRegistryCatalogSource(ports: {
   registry(): CompiledMcpRegistry | undefined;
-  transport(): Promise<HostToolDispatchPort>;
+  /** Invocation only: discovery and the ready promise stay the dispatcher's own surface. */
+  transport(): Promise<Pick<HostToolDispatchPort, 'invoke'>>;
   memoryAuthority?(context: CatalogRequestContext): MemoryCatalogAuthority | undefined;
 }): HostRegistryCatalogSource {
   return new HostRegistryCatalogSource({ registry: ports.registry,
