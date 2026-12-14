@@ -28,12 +28,13 @@ import { Hono } from 'hono';
 
 import { requireAuth } from '../../middleware/auth';
 
-/** Sub-routes the /memory namespace serves through the composition. */
+/** Sub-routes the /memory namespace serves: the projection's route-coverage
+ * registry. */
 export const MEMORY_PATHS = ['/v1/health', '/v1/session-front/ingest'] as const;
 
 /**
  * Fence registry mounted-namespace completeness reads: the requireAuth
- * fence path itself (`/v1/*`) plus every composition sub-route, the same
+ * fence path itself (`/v1/*`) plus every projected sub-route, the same
  * shape as the resources `ALL /resources/artifacts/*` fence entry.
  */
 export const MEMORY_FENCE_PATHS = ['/v1/*', ...MEMORY_PATHS] as const;
