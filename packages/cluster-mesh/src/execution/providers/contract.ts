@@ -94,11 +94,11 @@ export function validateExecutionProviderRequest(
   }
   if (bad) return refuse(bad, bad === 'credential_value_forbidden' ? 'raw credential values are forbidden; pass credentialHandle' : 'unexpected request field', knownProvider);
   if (!knownProvider || (options.provider !== undefined && knownProvider !== options.provider)) {
-    return refuse('unknown_provider', 'unknown or mismatched execution provider', typeof provider === 'string' ? provider : undefined);
+    return refuse('unknown_provider', 'unknown or mismatched execution provider', knownProvider);
   }
   const op = r.operation;
   if (typeof op !== 'string' || !(EXECUTION_PROVIDER_OPERATIONS as readonly string[]).includes(op) || (options.supportedOperations !== undefined && !options.supportedOperations.includes(op as ExecutionProviderOperation))) {
-    return refuse('unsupported_operation', `unsupported provider operation: ${String(op)}`, knownProvider);
+    return refuse('unsupported_operation', 'unsupported provider operation', knownProvider);
   }
   if (!isText(r.model)) return refuse('missing_model', 'model is required', knownProvider);
   const handle = r.credentialHandle;
