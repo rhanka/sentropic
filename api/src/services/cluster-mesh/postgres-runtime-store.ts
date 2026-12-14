@@ -29,8 +29,8 @@ const WORKSTATION_REF = 'session-workstation:';
 
 export interface ExecutionSessionReadScope {
   readonly tenantId: string;
-  readonly workspaceId?: string;
-  readonly principalId?: string;
+  readonly workspaceId: string;
+  readonly principalId: string;
 }
 export type ExecutionSessionAccessReason = 'scope_required' | 'tenant_mismatch' | 'workspace_mismatch' | 'principal_mismatch';
 export class ExecutionSessionConflictError extends Error {
@@ -65,18 +65,21 @@ const executionSessionMatches = (cur: StoredExecutionSessionV1, input: StoredExe
   SESSION_KEYS.every((key) => cur[key] === input[key])
   && (input.createdAt === undefined || cur.createdAt === date(input.createdAt).toISOString())
   && (input.updatedAt === undefined || cur.updatedAt === date(input.updatedAt).toISOString());
+const hasText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const requireExecutionSessionScope = (scope?: ExecutionSessionReadScope): ExecutionSessionReadScope => {
+  if (!scope || !hasText(scope.tenantId) || !hasText(scope.workspaceId) || !hasText(scope.principalId)) {
+    throw new ExecutionSessionAccessError('scope_required');
+  }
+  return scope;
+};
 const assertExecutionSessionScope = (
   record: Pick<StoredExecutionSessionV1, 'tenantId' | 'workspaceId' | 'principalId'>,
   scope?: ExecutionSessionReadScope,
 ): void => {
-  if (!scope?.tenantId?.trim()) throw new ExecutionSessionAccessError('scope_required');
-  if (record.tenantId !== scope.tenantId) throw new ExecutionSessionAccessError('tenant_mismatch');
-  if (scope.workspaceId !== undefined && (!scope.workspaceId.trim() || record.workspaceId !== scope.workspaceId)) {
-    throw new ExecutionSessionAccessError('workspace_mismatch');
-  }
-  if (scope.principalId !== undefined && (!scope.principalId.trim() || record.principalId !== scope.principalId)) {
-    throw new ExecutionSessionAccessError('principal_mismatch');
-  }
+  const valid = requireExecutionSessionScope(scope);
+  if (record.tenantId !== valid.tenantId) throw new ExecutionSessionAccessError('tenant_mismatch');
+  if (record.workspaceId !== valid.workspaceId) throw new ExecutionSessionAccessError('workspace_mismatch');
+  if (record.principalId !== valid.principalId) throw new ExecutionSessionAccessError('principal_mismatch');
 };
 
 export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore, ExecutionSessionStore {
@@ -401,11 +404,13 @@ export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore,
     sessionId: string,
     scope: ExecutionSessionReadScope | undefined = this.executionSessionScope,
   ): Promise<StoredExecutionSessionV1 | null> {
-    if (!scope?.tenantId?.trim()) throw new ExecutionSessionAccessError('scope_required');
-    const [row] = await db.select().from(clusterMeshExecutionSessions)
-      .where(eq(clusterMeshExecutionSessions.sessionId, sessionId)).limit(1);
-    if (!row) return null;
-    assertExecutionSessionScope(row, scope);
-    return toStoredExecutionSession(row);
+    const valid = requireExecutionSessionScope(scope);
+    const [row] = await db.select().from(clusterMeshExecutionSessions).where(and(
+      eq(clusterMeshExecutionSessions.sessionId, sessionId),
+      eq(clusterMeshExecutionSessions.tenantId, valid.tenantId),
+      eq(clusterMeshExecutionSessions.workspaceId, valid.workspaceId),
+      eq(clusterMeshExecutionSessions.principalId, valid.principalId),
+    )).limit(1);
+    return row ? toStoredExecutionSession(row) : null;
   }
 }
