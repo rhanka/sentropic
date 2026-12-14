@@ -102,6 +102,19 @@ describe('execution provider contract (E10r)', () => {
     });
   });
 
+  it('refuses invalid or non-coercible operations without throwing or echoing untrusted input', () => {
+    for (const op of [Object.create(null), Symbol('launch'), 42, { toString: () => { throw new Error('boom'); } }]) {
+      const res = validateExecutionProviderRequest({ ...validRequest, operation: op });
+      expect(res).toMatchObject({ ok: false, error: { code: 'unsupported_operation' } });
+    }
+    const leaked = validateExecutionProviderRequest({ ...validRequest, operation: 'untrusted-op-secret-payload' });
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) {
+      expect(leaked.error.code).toBe('unsupported_operation');
+      expect(leaked.error.message).not.toContain('untrusted-op-secret-payload');
+    }
+  });
+
   it('never falls back implicitly to another provider and enforces adapter capabilities', () => {
     const mismatch = validateExecutionProviderRequest(
       { ...validRequest, provider: 'claude' },
