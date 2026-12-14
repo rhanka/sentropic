@@ -125,7 +125,10 @@ test('L4-B: toolbox Dockerfile carries the pinned native binary with zero Python
   const mismatch = dockerfile.indexOf('if (got !== want)');
   const extract = dockerfile.indexOf('unzip -q -o /tmp/ast-grep.zip -d /opt/ast-grep');
   assert.ok(extract > mismatch, 'the digest is verified before extraction');
-  assert.ok(dockerfile.includes('COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep'));
+  // SECDAILY-EX6: the tree is carried from the stage that downloaded and hashed it. Extra build
+  // flags on the instruction (--chown) do not change which stage populates the path.
+  assert.match(dockerfile, /^COPY\s[^\n]*--from=ci-tool-base\s+\/opt\/ast-grep\s+\/opt\/ast-grep\s*$/m,
+    'the hashed stage supplies /opt/ast-grep');
   // The frozen rules stay in the repo checkout (SAST_CONFIG is repo-relative); the image
   // must not COPY them from an unhashed build-context path into the canonical tag.
   assert.ok(!/^COPY \.security\/ast-grep\b/m.test(dockerfile), 'no unhashed COPY of .security/ast-grep');
