@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import type { ArtifactHostIdentity } from '../artifacts/authorization';
-import type { HostToolDispatchPort } from '../artifacts/transport';
+import { invokeHostTool, type HostToolDispatchPort } from '../artifacts/transport';
 import { WORKSPACES_LIST_TOOL, type WorkspaceDirectory } from '../artifacts/workspace-directory';
 import { isToolPermitted } from './client-policy';
 import { CODE_MODE_SEARCH_TOOL, codeModeSearchInput, searchCodeMode } from './code-mode-search';
@@ -157,8 +157,8 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
           return refuse(-32602, { error: 'source_binding_mismatch' }, 403);
         }
       }
-      const result = await transport.invoke(principal.identity, principal.workspaceId, principal.scopes,
-        tool as string, (rpc ? params?.arguments : params?.input) ?? {}, optIn);
+      const result = await invokeHostTool(transport, principal.identity, principal.workspaceId,
+        principal.scopes, tool as string, (rpc ? params?.arguments : params?.input) ?? {}, optIn);
       if (!rpc) return context.newResponse(JSON.stringify(result.body), result.status as 200,
         { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return context.json({ jsonrpc: '2.0', id, result: {

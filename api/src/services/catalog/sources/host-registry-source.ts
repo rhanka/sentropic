@@ -1,7 +1,7 @@
 import type { CompiledMcpRegistry } from '@sentropic/cluster-mesh/mcp/registry';
 import { authorizeDispatch } from '@sentropic/mcp-platform/transport/dispatch';
 import { ARTIFACT_SESSION_CLIENT, artifactCredential, artifactTurnCredential } from '../../artifacts/credentials';
-import type { HostToolDispatchPort } from '../../artifacts/transport';
+import { invokeHostTool, type HostToolDispatchPort } from '../../artifacts/transport';
 import { MEMORY_CATALOG_SOURCE_ID, MEMORY_PROVIDER_ID, memoryOptedIn, type MemoryOptIn } from '../../mcp/cluster-registry';
 import type { CatalogSource } from '../source';
 import type { ToolEntry } from '../types';
@@ -162,7 +162,7 @@ export function createHostRegistryCatalogSource(ports: {
     const authority = ports.memoryAuthority?.(context);
     // The opt-in is forwarded so the dispatcher, not this projection, owns the final refusal.
     const optIn: MemoryOptIn | undefined = authority === undefined ? undefined : authority;
-    return (await ports.transport()).invoke(identity, context.workspaceId, ['mcp:tools:invoke'],
+    return invokeHostTool(await ports.transport(), identity, context.workspaceId, ['mcp:tools:invoke'],
       name, args, optIn);
   } });
 }

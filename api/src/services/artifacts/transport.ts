@@ -126,7 +126,17 @@ export interface HostProviderRunner {
   invoke(tool: string, args: unknown, invocation: HostMemoryInvocation): Promise<HttpResponse>;
 }
 
-export interface McpHostTransportDispatcher extends HostToolDispatchPort {}
+export type McpHostTransportDispatcher = HostToolDispatchPort;
+
+/**
+ * Forward one host tool invocation. The optional opt-in is appended only when it has a value, so a
+ * caller without memory keeps the historical five-argument call shape of the transport contract.
+ */
+export const invokeHostTool = (port: Pick<HostToolDispatchPort, 'invoke'>, identity: ArtifactHostIdentity,
+  workspaceId: string, scopes: readonly string[], tool: string, args: unknown,
+  optIn?: MemoryOptIn): Promise<HttpResponse> => optIn === undefined
+  ? port.invoke(identity, workspaceId, scopes, tool, args)
+  : port.invoke(identity, workspaceId, scopes, tool, args, optIn);
 
 const claimsFor = (): readonly string[] => ['sub', 'tid'];
 const verifiedOptIn: Required<MemoryOptIn> = { tenantEnabled: true, agentEnabled: true };
@@ -180,7 +190,7 @@ export function createMcpHostTransportDispatcher(ports: {
           MEMORY_PROVIDER_ID, MEMORY_CONNECTOR_ID, MEMORY_CATALOG_SOURCE_ID), optIn: verifiedOptIn });
       }
       if (decision.providerId === 'sentropic.artifacts') {
-        return ports.artifacts.invoke(identity, workspaceId, scopes, tool, args, optIn);
+        return invokeHostTool(ports.artifacts, identity, workspaceId, scopes, tool, args, optIn);
       }
       const runner = ports.providers?.[decision.providerId];
       if (!runner) return refused(404);
