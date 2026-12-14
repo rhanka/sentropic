@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.30.15
+
+- Legacy Engram memory port retired (6A-S3, row 25): `./memory` keeps only the
+  capability-gated replication surface. The `H2aEngramMemoryPort` structural
+  contract, its `EngramMemoryContractEvidence` evidence carrier, the
+  shadow-adapter factory and the `EngramMemoryAvailability` /
+  `EngramMemoryShadowResult` vocabulary leave the public surface, and a
+  retirement scan over the package sources and its test tree fails on every
+  identifier that still carries a `EngramMemory` name.
+
 ## 0.30.14
 
 - `/memory` namespace and degraded mode (6A-S1c, row 21): `./memory` ships the
