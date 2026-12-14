@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.30.14
+## 0.30.16
 
 - Session-turn transport: the route now answers a `stream` request with JSON
   before it commits a `200 text/event-stream`. A host that raises no ownership
@@ -14,6 +14,22 @@
   `lease` and `sessions` handlers are mounted beside the frozen turn paths and
   answer that same unavailable refusal on a composition root that does not wire
   them. `sessionTurnPaths` and the conformance fixture are untouched.
+
+## 0.30.14
+
+- `/memory` namespace and degraded mode (6A-S1c, row 21): `./memory` ships the
+  R12 access port — the D17 health status with its banner, the session-db
+  citation seam on session-front ingest, and the Point 6A write gate over
+  domain-blind record batches — on a storage contract whose single atomic
+  commit carries the records, the neutral `scope-outbox-v1` units, the
+  aggregate updates and the guard expectations together, so an unreachable
+  remote yields the degraded state and its scoped outbox drains in causal order
+  on recovery under one durable drain lease. `./compose/memory` mounts the
+  namespace only over the storage kernel's own atomic neutral-outbox
+  capability, re-checked by identity against the artifact its access port was
+  constructed with, and every write additionally requires the H2A mandate
+  carrier the row 20 verifier accepts; a host that can present neither mounts
+  nothing rather than a namespace it cannot back.
 
 ## 0.30.13
 
