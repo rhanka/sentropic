@@ -204,11 +204,11 @@ WORKDIR /workspace
 # committed lock; every non-optional peer of the installed set still resolves
 # from the lock. The cache mount keeps the npm download cache out of the layer
 # stack so re-installs after unrelated workspace bumps hit the warm cache.
-COPY --from=deps-manifests /out/package.json /out/package-lock.json ./
-COPY --from=deps-manifests /out/api/package.json ./api/package.json
-COPY --from=deps-manifests /out/packages ./packages
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --legacy-peer-deps --include-workspace-root \
+COPY --chown=65532 --from=deps-manifests /tmp/out/package.json /tmp/out/package-lock.json ./
+COPY --chown=65532 --from=deps-manifests /tmp/out/api/package.json ./api/package.json
+COPY --chown=65532 --from=deps-manifests /tmp/out/packages ./packages
+RUN --mount=type=cache,target=/tmp/npm-cache,uid=65532,gid=65532 \
+    npm_config_cache=/tmp/npm-cache npm ci --legacy-peer-deps --include-workspace-root \
       -w api \
       -w @sentropic/artifacts \
       -w @sentropic/auth-client \
@@ -231,7 +231,7 @@ RUN --mount=type=cache,target=/root/.npm \
       -w @sentropic/ubo-contracts
 # Security: audit production deps for HIGH/CRITICAL. Exception-aware gate
 # (GHSA allowlist + expiry) — see .security/audit-gate.mjs + vulnerability-register.yaml.
-COPY .security/audit-gate.mjs .security/audit-allowlist.json ./.security/
+COPY --chown=65532 .security/audit-gate.mjs .security/audit-allowlist.json ./.security/
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 FROM ${BASE_FROM} AS base
@@ -239,32 +239,32 @@ FROM ${BASE_FROM} AS base
 # `COPY . .`, so unhashed sources (ui/**, e2e suites, non-consumed packages)
 # can never perturb the canonical tag. Every source below is hashed into
 # API_VERSION; the regression suite fails on any COPY/hash divergence.
-COPY api ./api
-COPY packages/artifacts ./packages/artifacts
-COPY packages/auth-client ./packages/auth-client
-COPY packages/auth-hono ./packages/auth-hono
-COPY packages/chat-core ./packages/chat-core
-COPY packages/chat-server ./packages/chat-server
-COPY packages/cluster-mesh ./packages/cluster-mesh
-COPY packages/comments ./packages/comments
-COPY packages/connector-host ./packages/connector-host
-COPY packages/contracts ./packages/contracts
-COPY packages/events ./packages/events
-COPY packages/flow ./packages/flow
-COPY packages/llm-gateway ./packages/llm-gateway
-COPY packages/llm-mesh ./packages/llm-mesh
-COPY packages/mcp-auth ./packages/mcp-auth
-COPY packages/mcp-connector-google ./packages/mcp-connector-google
-COPY packages/mcp-platform ./packages/mcp-platform
-COPY packages/oauth-verify ./packages/oauth-verify
-COPY packages/skills ./packages/skills
-COPY packages/ubo-contracts ./packages/ubo-contracts
-COPY apps/auth-idp ./apps/auth-idp
-COPY apps/artifact-content ./apps/artifact-content
-COPY apps/sandbox-node/src/contract.ts ./apps/sandbox-node/src/contract.ts
-COPY apps/llm-gateway ./apps/llm-gateway
-COPY e2e/package.json e2e/package-lock.json ./e2e/
-COPY e2e/tests/fixtures ./e2e/tests/fixtures
+COPY --chown=65532 api ./api
+COPY --chown=65532 packages/artifacts ./packages/artifacts
+COPY --chown=65532 packages/auth-client ./packages/auth-client
+COPY --chown=65532 packages/auth-hono ./packages/auth-hono
+COPY --chown=65532 packages/chat-core ./packages/chat-core
+COPY --chown=65532 packages/chat-server ./packages/chat-server
+COPY --chown=65532 packages/cluster-mesh ./packages/cluster-mesh
+COPY --chown=65532 packages/comments ./packages/comments
+COPY --chown=65532 packages/connector-host ./packages/connector-host
+COPY --chown=65532 packages/contracts ./packages/contracts
+COPY --chown=65532 packages/events ./packages/events
+COPY --chown=65532 packages/flow ./packages/flow
+COPY --chown=65532 packages/llm-gateway ./packages/llm-gateway
+COPY --chown=65532 packages/llm-mesh ./packages/llm-mesh
+COPY --chown=65532 packages/mcp-auth ./packages/mcp-auth
+COPY --chown=65532 packages/mcp-connector-google ./packages/mcp-connector-google
+COPY --chown=65532 packages/mcp-platform ./packages/mcp-platform
+COPY --chown=65532 packages/oauth-verify ./packages/oauth-verify
+COPY --chown=65532 packages/skills ./packages/skills
+COPY --chown=65532 packages/ubo-contracts ./packages/ubo-contracts
+COPY --chown=65532 apps/auth-idp ./apps/auth-idp
+COPY --chown=65532 apps/artifact-content ./apps/artifact-content
+COPY --chown=65532 apps/sandbox-node/src/contract.ts ./apps/sandbox-node/src/contract.ts
+COPY --chown=65532 apps/llm-gateway ./apps/llm-gateway
+COPY --chown=65532 e2e/package.json e2e/package-lock.json ./e2e/
+COPY --chown=65532 e2e/tests/fixtures ./e2e/tests/fixtures
 RUN npm --workspace @sentropic/llm-mesh run build
 RUN npm --workspace @sentropic/oauth-verify run build
 RUN npm --workspace @sentropic/mcp-auth run build
@@ -308,7 +308,7 @@ RUN mkdir -p /patched && \
 # This target is a toolbox only; the production target is the shipped SUT.
 # Keep npm/esbuild preparation independent of source-dependent workspace builds.
 FROM dependencies AS ci-tool-base
-COPY --from=ci-esbuild /patched /patched
+COPY --chown=65532 --from=ci-esbuild /patched /patched
 RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').version")" = 0.19.12 && \
     test "$(node -p "require('/workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/package.json').version")" = 0.18.20 && \
     architecture="$(node -p 'process.arch')" && \
