@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.4
 # Derive the reduced manifest and lock set for the image's dependency closure
-# BEFORE installing: the derived tree (/out) depends only on the api closure's
+# BEFORE installing: the derived tree (/tmp/out) depends only on the api closure's
 # inputs, so a version bump in an unrelated workspace invalidates at most this
 # cheap stage — never the install layer below. The pruned lock keeps entries
 # verbatim from the committed lock (lockfile-exact, no re-resolution).
@@ -8,36 +8,36 @@
 # dependency image (ci-tool-deps). Defaults keep every other target unchanged.
 ARG BASE_FROM=dependencies
 ARG TOOL_DEPS_IMAGE=ci-tool-deps
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS deps-manifests
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS deps-manifests
 WORKDIR /workspace
-COPY package.json package-lock.json* ./
-COPY api/package.json ./api/package.json
-COPY packages/artifacts/package.json ./packages/artifacts/package.json
-COPY packages/auth-client/package.json ./packages/auth-client/package.json
-COPY packages/auth-hono/package.json ./packages/auth-hono/package.json
-COPY packages/chat-core/package.json ./packages/chat-core/package.json
-COPY packages/chat-server/package.json ./packages/chat-server/package.json
-COPY packages/cluster-mesh/package.json ./packages/cluster-mesh/package.json
-COPY packages/comments/package.json ./packages/comments/package.json
-COPY packages/connector-host/package.json ./packages/connector-host/package.json
-COPY packages/contracts/package.json ./packages/contracts/package.json
-COPY packages/events/package.json ./packages/events/package.json
-COPY packages/flow/package.json ./packages/flow/package.json
-COPY packages/llm-gateway/package.json ./packages/llm-gateway/package.json
-COPY packages/llm-mesh/package.json ./packages/llm-mesh/package.json
-COPY packages/mcp-auth/package.json ./packages/mcp-auth/package.json
-COPY packages/mcp-connector-google/package.json ./packages/mcp-connector-google/package.json
-COPY packages/mcp-platform/package.json ./packages/mcp-platform/package.json
-COPY packages/oauth-verify/package.json ./packages/oauth-verify/package.json
-COPY packages/skills/package.json ./packages/skills/package.json
-COPY packages/ubo-contracts/package.json ./packages/ubo-contracts/package.json
+COPY --chown=65532 package.json package-lock.json* ./
+COPY --chown=65532 api/package.json ./api/package.json
+COPY --chown=65532 packages/artifacts/package.json ./packages/artifacts/package.json
+COPY --chown=65532 packages/auth-client/package.json ./packages/auth-client/package.json
+COPY --chown=65532 packages/auth-hono/package.json ./packages/auth-hono/package.json
+COPY --chown=65532 packages/chat-core/package.json ./packages/chat-core/package.json
+COPY --chown=65532 packages/chat-server/package.json ./packages/chat-server/package.json
+COPY --chown=65532 packages/cluster-mesh/package.json ./packages/cluster-mesh/package.json
+COPY --chown=65532 packages/comments/package.json ./packages/comments/package.json
+COPY --chown=65532 packages/connector-host/package.json ./packages/connector-host/package.json
+COPY --chown=65532 packages/contracts/package.json ./packages/contracts/package.json
+COPY --chown=65532 packages/events/package.json ./packages/events/package.json
+COPY --chown=65532 packages/flow/package.json ./packages/flow/package.json
+COPY --chown=65532 packages/llm-gateway/package.json ./packages/llm-gateway/package.json
+COPY --chown=65532 packages/llm-mesh/package.json ./packages/llm-mesh/package.json
+COPY --chown=65532 packages/mcp-auth/package.json ./packages/mcp-auth/package.json
+COPY --chown=65532 packages/mcp-connector-google/package.json ./packages/mcp-connector-google/package.json
+COPY --chown=65532 packages/mcp-platform/package.json ./packages/mcp-platform/package.json
+COPY --chown=65532 packages/oauth-verify/package.json ./packages/oauth-verify/package.json
+COPY --chown=65532 packages/skills/package.json ./packages/skills/package.json
+COPY --chown=65532 packages/ubo-contracts/package.json ./packages/ubo-contracts/package.json
 RUN <<'PRUNE'
 cat > /tmp/prune-lock.mjs <<'EOF'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ws = '/workspace';
-const out = '/out';
+const out = '/tmp/out';
 const closureSections = ['dependencies', 'optionalDependencies'];
 const walkSections = ['dependencies', 'devDependencies', 'optionalDependencies'];
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -189,84 +189,12 @@ console.log(`prune-lock: kept ${Object.keys(packages).length} of ${Object.keys(l
 EOF
 node /tmp/prune-lock.mjs
 PRUNE
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS dependencies
-# Security: Pin npm to a known-good version (reproducible build) to fix glob vulnerabilities in npm dependencies
-COPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
-RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.21.3 && \
-    rm -rf /usr/local/lib/node_modules/npm && \
-    cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm
-# Security: Patch npm's bundled brace-expansion for CVE-2026-102276 / CVE-2026-102278
-RUN mkdir -p /tmp/brace-expansion-update && \
-    cd /tmp/brace-expansion-update && \
-    npm pack brace-expansion@5.0.12 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf brace-expansion && \
-    tar -xzf /tmp/brace-expansion-update/brace-expansion-5.0.12.tgz && \
-    mv package brace-expansion && \
-    rm -rf /tmp/brace-expansion-update
-# Security: Patch npm's bundled undici for CVE-2026-19534 and CVE-2026-109869 (DoS via content-encodings, fixed in 6.29.1)
-RUN mkdir -p /tmp/undici-update && \
-    cd /tmp/undici-update && \
-    npm pack undici@6.29.1 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf undici && \
-    tar -xzf /tmp/undici-update/undici-6.29.1.tgz && \
-    mv package undici && \
-    rm -rf /tmp/undici-update
-# Security: Patch npm's bundled http-cache-semantics for CVE-2026-93748
-RUN mkdir -p /tmp/http-cache-semantics-update && \
-    cd /tmp/http-cache-semantics-update && \
-    npm pack http-cache-semantics@4.3.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf http-cache-semantics && \
-    tar -xzf /tmp/http-cache-semantics-update/http-cache-semantics-4.3.0.tgz && \
-    mv package http-cache-semantics && \
-    rm -rf /tmp/http-cache-semantics-update
-# Security: Force update glob in npm itself to fix CVE-2025-64756
-# Download glob 11.1.0 first, then replace npm's glob directory
-RUN mkdir -p /tmp/glob-update && \
-    cd /tmp/glob-update && \
-    npm pack glob@11.1.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d glob ]; then \
-      rm -rf glob && \
-      tar -xzf /tmp/glob-update/glob-11.1.0.tgz && \
-      mv package glob; \
-    fi && \
-    rm -rf /tmp/glob-update
-# Security: Force update tar in npm itself to fix CVE-2026-24842 (pinned for reproducible builds)
-RUN mkdir -p /tmp/tar-update && \
-    cd /tmp/tar-update && \
-    npm pack tar@7.5.24 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tar ]; then \
-      rm -rf tar && \
-      tar -xzf /tmp/tar-update/tar-*.tgz && \
-      mv package tar; \
-    fi && \
-    rm -rf /tmp/tar-update
-# Security: Force update minimatch in npm itself to fix CVE-2026-27903 / CVE-2026-27904
-RUN mkdir -p /tmp/minimatch-update && \
-    cd /tmp/minimatch-update && \
-    npm pack minimatch@10.2.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d minimatch ]; then \
-      rm -rf minimatch && \
-      tar -xzf /tmp/minimatch-update/minimatch-10.2.4.tgz && \
-      mv package minimatch; \
-    fi && \
-    rm -rf /tmp/minimatch-update
-# Security: Force update picomatch inside npm's tinyglobby to fix CVE-2026-33671
-RUN mkdir -p /tmp/picomatch-update && \
-    cd /tmp/picomatch-update && \
-    npm pack picomatch@4.0.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tinyglobby/node_modules/picomatch ]; then \
-      rm -rf tinyglobby/node_modules/picomatch && \
-      tar -xzf /tmp/picomatch-update/picomatch-4.0.4.tgz && \
-      mv package tinyglobby/node_modules/picomatch; \
-    fi && \
-    rm -rf /tmp/picomatch-update
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS dependencies
+# The node-dev base already pins npm and its bundled dependency tree, so the
+# Alpine npm repin and the seven CVE patches that followed (brace-expansion,
+# undici, http-cache-semantics, glob, tar, minimatch, picomatch) are owned by
+# the base image now, not by this Dockerfile. Only the tool catalog stays.
+COPY --chown=65532 scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
 WORKDIR /workspace
 # Install only the api dependency closure (20 workspaces), lockfile-exact from
 # the pruned lock derived above: no ui, no chat-ui, no unrelated workspace deps.
