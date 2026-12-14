@@ -313,7 +313,7 @@ RUN mkdir -p /patched && \
 FROM dependencies AS ci-tool-base
 # Staged under /tmp: this stage is uid 65532, and removing a directory under / needs
 # write access on /, which it never has. /tmp is 1777 on node-dev.
-COPY --chown=65532 --from=ci-esbuild /tmp/patched /tmp/patched
+COPY --chown=65532 --from=ci-esbuild /patched /tmp/patched
 RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').version")" = 0.19.12 && \
     test "$(node -p "require('/workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/package.json').version")" = 0.18.20 && \
     architecture="$(node -p 'process.arch')" && \
