@@ -42,6 +42,10 @@ const OAUTH_ADDITIONAL_SCOPES_SUPPORTED: readonly string[] = [
   'immo:artifacts:read',
   'immo:artifacts:write',
   'immo:signals:write',
+  // The `stp` turn pilot: the IdP grants these on the session-turn resource, so the metadata
+  // the same authorization server publishes has to advertise them.
+  'session:turn:submit',
+  'session:turn:read',
 ];
 
 const OAUTH_AUDIT_SCOPES_SUPPORTED: readonly string[] = [
