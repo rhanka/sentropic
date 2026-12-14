@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createGzip } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 // L1 measurement entry point (STUDY.md section 5). Prints, per built image tag,
@@ -28,10 +29,20 @@ export const layerBytes = (manifest) => Array.isArray(manifest?.layers) && manif
   ? manifest.layers.reduce((sum, layer) => sum + (layer.size ?? 0), 0)
   : null;
 
-export const evaluate = (rows, { budgets = new Map(), maxMb = null, metric = 'unpacked' } = {}) => rows
-  .filter((row) => row.status === 'built' && Number.isFinite(row[metric]))
-  .map((row) => ({ role: row.role, ref: row.ref, mb: row[metric] / MB, ceiling: budgets.get(row.role) ?? maxMb, metric }))
-  .filter((entry) => entry.ceiling != null && entry.mb > entry.ceiling);
+export const evaluate = (rows, { budgets = new Map(), maxMb = null, metric = 'unpacked' } = {}) => {
+  const ceilingOf = (role) => budgets.get(role) ?? maxMb;
+  // A ceiling that cannot be checked is a failure, not a pass: a built tag with
+  // no selected metric must never slip through above its budget.
+  const unmeasured = rows.filter((row) => row.status === 'built' && ceilingOf(row.role) != null
+    && !Number.isFinite(row[metric]));
+  if (unmeasured.length > 0) {
+    throw Error(`${unmeasured.map((row) => `${row.role} ${row.ref}`).join(', ')} has no ${metric} size under a declared ceiling`);
+  }
+  return rows
+    .filter((row) => row.status === 'built' && Number.isFinite(row[metric]))
+    .map((row) => ({ role: row.role, ref: row.ref, mb: row[metric] / MB, ceiling: ceilingOf(row.role), metric }))
+    .filter((entry) => entry.ceiling != null && entry.mb > entry.ceiling);
+};
 
 const registryBytes = (ref) => {
   try {
@@ -48,26 +59,64 @@ const registryBytes = (ref) => {
   }
 };
 
+// `docker save` is streamed into gzip instead of being piped through `sh -c`: a
+// pipeline reports the status of its last command, so a failed save used to be
+// counted as the 20-byte gzip of an empty stream and passed every ceiling.
 const archiveBytes = (ref) => {
   if (!REF.test(ref)) throw Error(`Refusing unsafe image ref: ${ref}`);
-  const bytes = Number(execFileSync('sh', ['-c', `docker save ${ref} | gzip -1 | wc -c`],
-    { encoding: 'utf8', timeout: 900000 }).trim());
-  return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
+  return new Promise((resolve, reject) => {
+    const child = spawn('docker', ['save', ref], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 900000 });
+    const gzip = createGzip({ level: 1 });
+    let raw = 0;
+    let bytes = 0;
+    let stderr = '';
+    let status = 0;
+    let closed = false;
+    let ended = false;
+    const settle = () => {
+      if (!closed || !ended) return;
+      if (status !== 0) reject(Error(`docker save ${ref} exited ${status}: ${stderr.trim() || 'no stderr'}`));
+      else if (raw === 0) reject(Error(`docker save ${ref} produced no bytes`));
+      else resolve(bytes);
+    };
+    child.on('error', (error) => reject(Error(`docker save ${ref} failed: ${error.message}`)));
+    child.stdout.on('data', (chunk) => { raw += chunk.length; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdout.pipe(gzip);
+    gzip.on('data', (chunk) => { bytes += chunk.length; });
+    gzip.on('error', reject);
+    gzip.on('end', () => { ended = true; settle(); });
+    child.on('close', (code) => { closed = true; status = code; settle(); });
+  });
 };
 
-export const probe = (role, ref, { compressed = true } = {}) => {
-  let unpacked;
+const MISSING_IMAGE = /No such image/i;
+
+// Only a missing image means "not built"; a daemon, socket or permission error
+// must surface, otherwise an unreachable Docker hides every ceiling.
+const inspectSize = (ref) => {
+  let stdout;
   try {
-    unpacked = Number(execFileSync('docker', ['image', 'inspect', ref, '--format', '{{.Size}}'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
-  } catch {
-    return { role, ref, status: 'not built' };
+    stdout = execFileSync('docker', ['image', 'inspect', ref, '--format', '{{.Size}}'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    const stderr = String(error.stderr ?? '');
+    if (!MISSING_IMAGE.test(stderr)) throw Error(`docker image inspect ${ref} failed: ${stderr.trim() || error.message}`);
+    return null;
   }
+  const size = stdout.trim();
+  if (!/^\d+$/.test(size)) throw Error(`Unexpected docker image size for ${ref}: ${JSON.stringify(size)}`);
+  return Number(size);
+};
+
+export const probe = async (role, ref, { compressed = true } = {}) => {
+  const unpacked = inspectSize(ref);
+  if (unpacked === null) return { role, ref, status: 'not built' };
   const row = { role, ref, status: 'built', unpacked };
   if (compressed) {
     const fromRegistry = registryBytes(ref);
-    row.compressed = fromRegistry ?? archiveBytes(ref);
-    row.compressedSource = fromRegistry !== null ? 'registry' : row.compressed === null ? 'none' : 'gzip-archive';
+    row.compressed = fromRegistry ?? await archiveBytes(ref);
+    row.compressedSource = fromRegistry !== null ? 'registry' : 'gzip-archive';
   }
   return row;
 };
@@ -83,6 +132,12 @@ export const render = (rows) => {
   return lines.join('\n');
 };
 
+const positiveMb = (flag, value) => {
+  const mb = Number(value);
+  if (!Number.isFinite(mb) || mb <= 0) throw Error(`Invalid ${flag} ${value} (expected a positive number of MB)`);
+  return mb;
+};
+
 export const parseArgs = (argv) => {
   const images = [];
   const budgets = new Map();
@@ -95,28 +150,34 @@ export const parseArgs = (argv) => {
       return value;
     };
     if (flag === '--image') images.push(...parsePairs([take()], 'role=ref').map(({ name, target }) => ({ role: name, ref: target })));
-    else if (flag === '--budget') for (const { name, target } of parsePairs([take()], 'role=mb')) budgets.set(name, Number(target));
-    else if (flag === '--max-mb') options.maxMb = Number(take());
+    else if (flag === '--budget') for (const { name, target } of parsePairs([take()], '--budget role=mb')) budgets.set(name, positiveMb(`--budget ${name}=${target}`, target));
+    else if (flag === '--max-mb') options.maxMb = positiveMb('--max-mb', take());
     else if (flag === '--metric') options.metric = take();
     else if (flag === '--no-compressed') options.compressed = false;
     else if (flag === '--json') options.json = true;
     else throw Error(`Unknown argument: ${flag}`);
   }
   if (images.length === 0) throw Error('At least one --image role=ref is required');
+  const roles = new Set(images.map(({ role }) => role));
+  for (const role of budgets.keys()) {
+    if (!roles.has(role)) throw Error(`Unknown budget role: ${role} (declared: ${[...roles].join(', ')})`);
+  }
   if (!['unpacked', 'compressed'].includes(options.metric)) throw Error(`Unsupported metric: ${options.metric}`);
   return { images, budgets, ...options };
 };
 
 export async function main(argv) {
   const { images, budgets, maxMb, metric, compressed, json } = parseArgs(argv);
-  const rows = images.map(({ role, ref }) => probe(role, ref, { compressed }));
+  const rows = await Promise.all(images.map(({ role, ref }) => probe(role, ref, { compressed })));
   const violations = evaluate(rows, { budgets, maxMb, metric });
+  const ceilings = [maxMb === null ? null : `max-mb ${maxMb} MB`,
+    ...[...budgets].map(([role, mb]) => `${role} ${mb} MB`)].filter(Boolean);
   if (json) {
     console.log(JSON.stringify({ metric, rows, violations }, null, 2));
   } else {
     console.log(render(rows));
     console.log('\nunpacked = `docker image inspect .Size`; compressed = registry manifest layer sum, else gzip of `docker save`');
-    console.log(`sizes are decimal MB; ceiling metric: ${metric}; ceiling: ${maxMb ?? 'none'}`);
+    console.log(`sizes are decimal MB; ceiling metric: ${metric}; ceiling: ${ceilings.length > 0 ? ceilings.join(', ') : 'none'}`);
     for (const violation of violations) {
       console.log(`budget exceeded: ${violation.role} ${violation.ref} ${violation.metric} ${violation.mb.toFixed(1)} MB > ${violation.ceiling} MB`);
     }
