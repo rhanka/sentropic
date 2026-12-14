@@ -6,6 +6,11 @@ import { oauthClients } from '../../../src/db/schema';
 
 const now = new Date('2026-01-01T00:00:00.000Z');
 
+// `drizzle-orm` rejects with a `DrizzleQueryError` whose `message` is the SQL text and whose `cause`
+// holds the `pg` `DatabaseError`; a bare `pg` rejection carries the fields itself.
+type PgCheckViolation = { code?: string; constraint?: string };
+type PgError = PgCheckViolation & { cause?: PgCheckViolation };
+
 const insertWindowClient = (label: string, refreshMaxSessionAgeSeconds: number | null) =>
   db.insert(oauthClients).values({
     allowedScopes: ['openid'],
@@ -38,8 +43,14 @@ describe('oauth_clients.refresh_max_session_age_seconds migration (L1a)', () => 
   it.each([
     ['below', 28799],
     ['above', 43201],
-  ])('rejects %s window %s via the CHECK constraint', async (label, value) => {
-    await expect(insertWindowClient(label, value))
-      .rejects.toThrow(/refresh_max_session_age_seconds|check constraint/i);
+  ] as Array<[string, number]>)('rejects %s window %s via the CHECK constraint', async (label, value) => {
+    const err = await insertWindowClient(label, value)
+      .then(() => null, (cause: unknown) => cause as PgError);
+    if (err === null) {
+      throw new Error(`insert of window ${value} resolved: the CHECK constraint did not reject it`);
+    }
+    const pgErr = err.cause ?? err;
+    expect(pgErr.code).toBe('23514');
+    expect(pgErr.constraint).toBe('oauth_clients_refresh_max_session_age_seconds_check');
   });
 });
