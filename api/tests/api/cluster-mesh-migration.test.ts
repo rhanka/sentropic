@@ -18,7 +18,7 @@ const store = new PostgresClusterMeshCutoverStore();
 const defaultMigrationDirectory = fileURLToPath(new URL('../../drizzle/control', import.meta.url));
 
 function readClusterMeshMigration(directory = defaultMigrationDirectory) {
-  const files = readdirSync(directory).filter((file) => /^\d+_cluster_mesh/.test(file));
+  const files = readdirSync(directory).filter((file) => /^\d+_cluster_mesh_r13/.test(file));
   if (files.length !== 1) throw new Error(`expected one cluster mesh migration, found ${files.length}`);
   return { files, source: readFileSync(`${directory}/${files[0]}`, 'utf8') };
 }
@@ -80,6 +80,7 @@ describe('cluster mesh control migration', () => {
     expect(result.rows.map((row) => row.table_name)).toEqual([
       'cluster_mesh_capacity_leases',
       'cluster_mesh_commands',
+      'cluster_mesh_execution_sessions',
       'cluster_mesh_generations',
       'cluster_mesh_mcp_servers',
       'cluster_mesh_namespace_cutovers',
@@ -131,11 +132,19 @@ describe('cluster mesh control migration', () => {
 
     try {
       await db.execute(sql.raw(migration));
-      expect((await schemaState()).tables).toHaveLength(7);
+      expect((await schemaState()).tables).toHaveLength(8);
 
       await executeRollback(migration);
       expect(await schemaState()).toEqual(before);
-      expect(before).toEqual({ tables: [], indexes: [], eventOutbox: true });
+      expect(before).toEqual({
+        tables: ['cluster_mesh_execution_sessions'],
+        indexes: [
+          'cluster_mesh_execution_sessions_generation_idx',
+          'cluster_mesh_execution_sessions_pkey',
+          'cluster_mesh_execution_sessions_scope_idx',
+        ],
+        eventOutbox: true,
+      });
     } finally {
       await db.execute(sql.raw(migration));
     }
