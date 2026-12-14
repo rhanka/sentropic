@@ -27,8 +27,8 @@ test('dev overlay resolves the api service to the development tag', () => {
   const images = serviceImageLines(read('docker-compose.dev.yml'), 'api');
   assert.equal(images.length, 1, 'dev overlay declares exactly one api image');
   assert.doesNotMatch(images[0], /API_IMAGE_REF/, 'dev api image ignores the production pin');
-  assert.match(images[0], /\$\{REGISTRY\}\/\$\{API_IMAGE_NAME:-sentropic-api\}:\$\{API_VERSION:-latest\}/,
-    'dev api image replicates the base fallback tag');
+  assert.match(images[0], /\$\{REGISTRY\}\/\$\{API_IMAGE_NAME:-sentropic-api\}:dev-\$\{API_VERSION:-latest\}/,
+    'dev api image carries the development tag, never the production tag');
 });
 
 // One image name carrying every target is what makes a local development build

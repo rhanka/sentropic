@@ -4000,7 +4000,7 @@ audit-%: ## Audit components for service (usage: make audit-<service> COMPONENT=
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps -e TARGET=development $* npm outdated || echo 'No outdated packages'; \
 		elif [ "$(COMPONENT)" = "nginx" ] && [ "$*" = "ui" ]; then \
 			echo "🌐 Checking Nginx version (ui production)..."; \
-			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps -e TARGET=production ui nginx -v; \
+			$(DOCKER_COMPOSE) -f docker-compose.yml run --rm --no-deps -e TARGET=production ui nginx -v; \
 		else \
 			echo "📦 Checking $(COMPONENT) version for $*..."; \
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps -e TARGET=development $* sh -c "grep '\"$(COMPONENT)\"' package.json && npm view $(COMPONENT) version"; \
@@ -4015,7 +4015,7 @@ audit-%: ## Audit components for service (usage: make audit-<service> COMPONENT=
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps postgres postgres --version; \
 		elif [ "$(COMPONENT)" = "nginx" ]; then \
 			echo "🌐 Checking Nginx version..."; \
-			TARGET=production $(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps ui nginx -v; \
+			TARGET=production $(DOCKER_COMPOSE) -f docker-compose.yml run --rm --no-deps ui nginx -v; \
 		elif [ "$(COMPONENT)" = "maildev" ]; then \
 			echo "📧 Checking MailDev version..."; \
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps maildev --version 2>/dev/null || \
