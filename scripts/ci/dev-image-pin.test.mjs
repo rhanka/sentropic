@@ -31,6 +31,64 @@ test('dev overlay resolves the api service to the development tag', () => {
     'dev api image replicates the base fallback tag');
 });
 
+// One image name carrying every target is what makes a local development build
+// read as the shipped artifact: `TARGET=development` built last owns the
+// production tag. The dev compose path must therefore stamp `dev-<version>`
+// whatever the production tag is (TEST-img L1).
+const PRODUCTION = { 'sentropic-api': 'api-version', 'sentropic-ui': 'ui-version' };
+const devEnv = {
+  REGISTRY: 'ghcr.io/rhanka',
+  API_IMAGE_NAME: 'sentropic-api',
+  UI_IMAGE_NAME: 'sentropic-ui',
+  API_VERSION: PRODUCTION['sentropic-api'],
+  UI_VERSION: PRODUCTION['sentropic-ui'],
+  TARGET: 'development',
+};
+
+const interpolate = (text, env) =>
+  text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_, name, fallback) => env[name] ?? fallback ?? '');
+
+const serviceBlock = (text, service) => {
+  const lines = text.split('\n');
+  const header = lines.findIndex((line) => line === `  ${service}:`);
+  if (header === -1) return [];
+  const block = [];
+  for (let i = header + 1; i < lines.length && !/^  \S/.test(lines[i]); i++) block.push(lines[i]);
+  return block;
+};
+
+const declaredServices = (text) => text.split('\n')
+  .filter((line) => /^  [A-Za-z0-9_-]+:$/.test(line))
+  .map((line) => line.slice(2, -1));
+
+// Compose merge: a scalar declared by a later file replaces the earlier value.
+const declaredValue = (files, service, pattern) => files
+  .map((text) => serviceBlock(text, service).filter((line) => pattern.test(line)).at(-1))
+  .filter(Boolean)
+  .at(-1)
+  ?.replace(pattern, '')
+  .trim();
+
+const splitTag = (image) => {
+  const index = image.lastIndexOf(':');
+  return index === -1 ? { repo: image, tag: 'latest' } : { repo: image.slice(0, index), tag: image.slice(index + 1) };
+};
+
+test('development targets in the dev compose path never answer to a production tag', () => {
+  const files = [read('docker-compose.yml'), read('docker-compose.dev.yml')];
+  const offenders = [];
+  for (const service of new Set(files.flatMap(declaredServices))) {
+    const image = declaredValue(files, service, /^    image:\s*/);
+    if (!image || interpolate(declaredValue(files, service, /^      target:\s*/) ?? '', devEnv) !== 'development') continue;
+    const { repo, tag } = splitTag(interpolate(image, devEnv));
+    const productionTag = PRODUCTION[repo.split('/').pop()];
+    if (!productionTag) continue;
+    if (tag === productionTag) offenders.push(`${service} builds development under the production tag ${tag}`);
+    else if (!tag.startsWith('dev-')) offenders.push(`${service} development tag ${tag} is not dev-prefixed`);
+  }
+  assert.deepEqual(offenders, [], `a development build must not masquerade as production:\n${offenders.join('\n')}`);
+});
+
 test('base and CI overlays retain the production pin for SUT lanes', () => {
   const pinned = [
     ['docker-compose.yml', 'api'],
