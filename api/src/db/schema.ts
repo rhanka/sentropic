@@ -1,4 +1,4 @@
-import { boolean, customType, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, check, customType, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import type { LiveBaseline, LiveCheckpoint, LiveJournalEntry } from '../../../packages/chat-core/src/live-document-port';
 
@@ -261,6 +261,9 @@ export const oauthClients = pgTable('oauth_clients', {
   // When set to `urn:sentropic:loa:passkey-fresh`, authorize forces re-auth and
   // refuses bearer sessions (magic-link/federation) with `access_denied`.
   requiredAcr: text('required_acr'),
+  // L1a: per-client bounded refresh session-age window in seconds (8h-12h).
+  // NULL = no bounded-session policy (ordinary refresh semantics unchanged).
+  refreshMaxSessionAgeSeconds: integer('refresh_max_session_age_seconds'),
   // C1: per-client subject allowlist (empty = no restriction, zero change for
   // existing clients). Enforced at authorize before consent with `access_denied`.
   allowedUserIds: text('allowed_user_ids').array().notNull().default(sql`'{}'`),
@@ -274,6 +277,8 @@ export const oauthClients = pgTable('oauth_clients', {
   clientIdIdx: index('oauth_clients_client_id_idx').on(table.clientId),
   ownerUserIdIdx: index('oauth_clients_owner_user_id_idx').on(table.ownerUserId),
   tenantIdIdx: index('oauth_clients_tenant_id_idx').on(table.tenantId),
+  refreshWindowCheck: check('oauth_clients_refresh_max_session_age_seconds_check',
+    sql`${table.refreshMaxSessionAgeSeconds} IS NULL OR ${table.refreshMaxSessionAgeSeconds} BETWEEN 28800 AND 43200`),
 }));
 
 export const authorizationCodes = pgTable('authorization_codes', {
