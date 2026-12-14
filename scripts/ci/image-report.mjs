@@ -115,7 +115,8 @@ export async function main(argv) {
     console.log(JSON.stringify({ metric, rows, violations }, null, 2));
   } else {
     console.log(render(rows));
-    console.log(`\nsizes are decimal MB; ceiling metric: ${metric}; ceiling: ${maxMb ?? 'none'}`);
+    console.log('\nunpacked = `docker image inspect .Size`; compressed = registry manifest layer sum, else gzip of `docker save`');
+    console.log(`sizes are decimal MB; ceiling metric: ${metric}; ceiling: ${maxMb ?? 'none'}`);
     for (const violation of violations) {
       console.log(`budget exceeded: ${violation.role} ${violation.ref} ${violation.metric} ${violation.mb.toFixed(1)} MB > ${violation.ceiling} MB`);
     }
