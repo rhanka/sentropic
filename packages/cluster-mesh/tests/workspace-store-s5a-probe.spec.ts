@@ -3,7 +3,7 @@ import {
   runS5aProbeV1,
   type S5aExportStatsV1,
   type S5aProbePortsV1,
-} from '../src/workspace-store/s5a-probe.js';
+} from '../src/workspace-store/index.js';
 
 interface TwoNodeFixtureOptions {
   readonly stats?: S5aExportStatsV1;
@@ -231,5 +231,84 @@ describe('workspace-store S5a probe v1', () => {
       ok: false,
       error: { code: 'invalid_measurement', stage: 'clock' },
     });
+  });
+
+  it.each([null, undefined, 'bad'] as const)(
+    'should reject non-object statExport value (%o) with invalid_measurement instead of throwing',
+    async (badStats) => {
+      const ports = { ...createTwoNodeFixture(), statExport: async () => badStats as unknown as S5aExportStatsV1 };
+      await expect(runS5aProbeV1(ports, { key: 'k', generation: 'g1' })).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'invalid_measurement', stage: 'stat_export' },
+      });
+    },
+  );
+
+  it.each([undefined, 42, { gen: 'g1' }] as const)(
+    'should reject non-string/non-null readNodeB value (%o) with invalid_measurement',
+    async (badRead) => {
+      const ports = { ...createTwoNodeFixture(), readNodeB: async () => badRead as unknown as string | null };
+      await expect(runS5aProbeV1(ports, { key: 'k', generation: 'g1' })).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'invalid_measurement', stage: 'read_node_b' },
+      });
+    },
+  );
+
+  it.each([
+    { uid: 1.5, freeBytes: 100, quotaBytes: 200 },
+    { uid: Number.NaN, freeBytes: 100, quotaBytes: 200 },
+    { uid: 1000, freeBytes: -1, quotaBytes: 200 },
+    { uid: 1000, freeBytes: Number.NaN, quotaBytes: 200 },
+    { uid: 1000, freeBytes: Number.POSITIVE_INFINITY, quotaBytes: 200 },
+    { uid: 1000, freeBytes: 100, quotaBytes: -1 },
+    { uid: 1000, freeBytes: 100, quotaBytes: Number.NaN },
+    { uid: 1000, freeBytes: 100, quotaBytes: Number.POSITIVE_INFINITY },
+  ])('should reject invalid export stats %o as invalid_measurement', async (stats) => {
+    const ports = createTwoNodeFixture({ stats });
+    await expect(runS5aProbeV1(ports, { key: 'k', generation: 'g1' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid_measurement', stage: 'stat_export' },
+    });
+  });
+
+  it.each([
+    { key: '', generation: 'g1' },
+    { key: '   ', generation: 'g1' },
+    { key: 'k', generation: '' },
+    { key: 'k', generation: '   ' },
+  ])('should reject empty input %o with invalid_input at stage input', async (input) => {
+    const ports = createTwoNodeFixture();
+    await expect(runS5aProbeV1(ports, input)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid_input', stage: 'input' },
+    });
+  });
+
+  it('should return typed errors for throwing and non-finite clock ports', async () => {
+    const throwingClock = { ...createTwoNodeFixture(), now: () => { throw new Error('clock broken'); } };
+    await expect(runS5aProbeV1(throwingClock, { key: 'k', generation: 'g1' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'port_failed', stage: 'clock' },
+    });
+    const nanStart = createTwoNodeFixture({ clockSequence: [Number.NaN, 1_005] });
+    await expect(runS5aProbeV1(nanStart, { key: 'k', generation: 'g1' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid_measurement', stage: 'clock' },
+    });
+    const infFinish = createTwoNodeFixture({ clockSequence: [1_000, Number.POSITIVE_INFINITY] });
+    await expect(runS5aProbeV1(infFinish, { key: 'k', generation: 'g1' })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid_measurement', stage: 'clock' },
+    });
+  });
+
+  it('should use performance.now() by default when now port is omitted', async () => {
+    const { now: _omitted, ...ports } = createTwoNodeFixture();
+    const outcome = await runS5aProbeV1(ports, { key: 'k', generation: 'g1' });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error('Expected probe success');
+    expect(Number.isFinite(outcome.value.latencyMs)).toBe(true);
+    expect(outcome.value.latencyMs).toBeGreaterThanOrEqual(0);
   });
 });
