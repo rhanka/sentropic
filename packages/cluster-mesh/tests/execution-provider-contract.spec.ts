@@ -24,12 +24,11 @@ describe('execution provider contract (E10r)', () => {
       'codex', 'claude', 'gemini-api', 'vertex', 'agy', 'deepseek', 'muse-ember', 'hydrogen', 'own-runtime',
     ]);
     expect(EXECUTION_PROVIDER_OPERATIONS).toEqual(['launch', 'status', 'cancel']);
-    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toContain('unknown_provider');
-    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toContain('missing_model');
-    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toContain('credential_value_forbidden');
-    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toContain('unsupported_operation');
-    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toContain('fallback_forbidden');
-    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toContain('reauth_required');
+    expect(EXECUTION_PROVIDER_REFUSAL_CODES).toEqual([
+      'invalid_request', 'unknown_provider', 'missing_model', 'unsupported_model', 'missing_credential_handle',
+      'credential_value_forbidden', 'unsupported_operation', 'fallback_forbidden', 'reauth_required',
+      'unsupported_identity', 'budget_exhausted', 'provider_unavailable',
+    ]);
   });
 
   it('accepts a valid provider request with session or workspace ref and metering type', () => {
@@ -39,6 +38,11 @@ describe('execution provider contract (E10r)', () => {
       operation: 'status', sessionId: 'session-2',
     } as const;
     expect(validateExecutionProviderRequest(sessionOnly)).toEqual({ ok: true, value: sessionOnly });
+    const workspaceOnly = {
+      provider: 'vertex', model: 'gemini-2.5-pro', credentialHandle: 'vault://tenant/vertex/sa-1',
+      operation: 'cancel', workspaceId: 'workspace-2',
+    } as const;
+    expect(validateExecutionProviderRequest(workspaceOnly)).toEqual({ ok: true, value: workspaceOnly });
 
     const metering: ExecutionProviderMeteringRecordV1 = {
       provider: 'codex', model: 'gpt-5-codex', operation: 'launch',
@@ -56,7 +60,9 @@ describe('execution provider contract (E10r)', () => {
 
   it.each([
     ['non-object request', null, 'invalid_request'],
+    ['array request', [], 'invalid_request'],
     ['missing session and workspace ref', { ...validRequest, sessionId: undefined, workspaceId: undefined }, 'invalid_request'],
+    ['partial invalid workspace ref', { ...validRequest, sessionId: 'session-1', workspaceId: '' }, 'invalid_request'],
     ['unknown provider', { ...validRequest, provider: 'unknown-cli' }, 'unknown_provider'],
     ['missing model', { ...validRequest, model: '   ' }, 'missing_model'],
     ['missing credential handle', { ...validRequest, credentialHandle: '' }, 'missing_credential_handle'],
@@ -71,6 +77,14 @@ describe('execution provider contract (E10r)', () => {
       { ...validRequest, credentialHandle: 'sk-proj-secret123' },
       { ...validRequest, credentialHandle: 'AIzaSyFakeKey12345' },
       { ...validRequest, credentialHandle: 'Bearer tok-abc' },
+      { ...validRequest, credentialHandle: 'bearer tok-lower' },
+      { ...validRequest, credentialHandle: 'basic dXNlcjpwYXNz' },
+      { ...validRequest, extra: 'bearer tok-lower' },
+      { ...validRequest, extra: 'basic dXNlcjpwYXNz' },
+      { ...validRequest, credentialHandle: 'ya29.a0FakeGoogleOAuthToken' },
+      { ...validRequest, credentialHandle: 'ASIA1234567890EXAMPLE' },
+      { ...validRequest, credentialHandle: 'ghu_userToken123' },
+      { ...validRequest, credentialHandle: 'ghr_refreshToken123' },
       { ...validRequest, credentialHandle: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig' },
       { ...validRequest, credentialHandle: { secret: 'raw' } },
       { ...validRequest, apiKey: 'sk-12345' },
