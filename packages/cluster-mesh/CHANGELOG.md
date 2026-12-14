@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.17
+
+- Remote agent execution catalogue entry (E1a): register the `execution`
+  module id in `CLUSTER_MESH_PROVIDER_MODULE_IDS` (`modules/contracts`) and
+  `PROVIDER_CATALOG` (`modules/catalog`, `subpath: './execution'`,
+  `EXECUTION_MODULE_RANGE = '>=0.30.17'`), so the module registry recognizes
+  `execution` and refuses unknown or malformed execution modules with
+  `ClusterMeshModuleUnavailableError`.
+
 ## 0.30.15
 
 - Legacy Graphify memory port retired (6A-S3, row 25): `./memory` keeps only the
