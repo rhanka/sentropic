@@ -8,8 +8,8 @@ import { createArtifactsRegistryDefinition, type ArtifactsDefinitionOptions } fr
 import { computeManifestDigest, type CompiledMcpRegistry,
   type RegistryDefinition } from '@sentropic/cluster-mesh/mcp/registry';
 import { APP_P1_MANIFEST_DIGEST, MEMORY_PROVIDER_ID, MEMORY_TOOL_NAMES,
-  compileAppMcpRegistry } from '../../src/services/mcp/cluster-registry';
-import { createMcpHostTransportDispatcher } from '../../src/services/artifacts/transport';
+  compileAppMcpRegistry, type AppMcpRegistryOptions } from '../../src/services/mcp/cluster-registry';
+import { createArtifactTransport, createMcpHostTransportDispatcher } from '../../src/services/artifacts/transport';
 import { createRegistryDispatchRouter, type RegistryDispatchPorts } from '../../src/services/mcp/registry-dispatch';
 import { MEMORY_CATALOG_CACHE_KEY_FIELDS, HostRegistryCatalogSource, memoryCatalogCacheKey,
   type MemoryCatalogAuthority } from '../../src/services/catalog/sources/host-registry-source';
@@ -77,19 +77,20 @@ function memoryDefinition(requireMandate = false): RegistryDefinition {
 }
 
 /** One compilation input: artifacts plus the memory provider, selected together. */
-function compileInput(overrides: Record<string, unknown> = {}) {
+function compileInput(overrides: Partial<AppMcpRegistryOptions> = {}): AppMcpRegistryOptions {
   const memory = memoryDefinition();
-  return { artifacts: artifactsOptions(),
-    selection: ['sentropic.artifacts', MEMORY_PROVIDER_ID],
-    registrations: [memory], memory: undefined as unknown,
-    configurations: { 'sentropic.artifacts': {}, [MEMORY_PROVIDER_ID]: {} }, bindings: {},
-    compatibility: { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST },
-      [MEMORY_PROVIDER_ID]: { manifestDigest: computeManifestDigest(memory.manifest) } },
-    ...overrides };
+  return { artifacts: overrides.artifacts ?? artifactsOptions(),
+    selection: overrides.selection ?? ['sentropic.artifacts', MEMORY_PROVIDER_ID],
+    registrations: overrides.registrations ?? [memory],
+    memory: overrides.memory,
+    configurations: overrides.configurations ?? { 'sentropic.artifacts': {}, [MEMORY_PROVIDER_ID]: {} },
+    bindings: overrides.bindings ?? {},
+    compatibility: overrides.compatibility ?? { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST },
+      [MEMORY_PROVIDER_ID]: { manifestDigest: computeManifestDigest(memory.manifest) } } };
 }
 
 async function plan(): Promise<CompiledMcpRegistry> {
-  const result = await compileAppMcpRegistry(compileInput() as never);
+  const result = await compileAppMcpRegistry(compileInput());
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
   return result.registry;
 }
@@ -99,9 +100,19 @@ async function mandatePlan(): Promise<CompiledMcpRegistry> {
   const memory = memoryDefinition(true);
   const result = await compileAppMcpRegistry(compileInput({ registrations: [memory],
     compatibility: { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST },
-      [MEMORY_PROVIDER_ID]: { manifestDigest: computeManifestDigest(memory.manifest) } } }) as never);
+      [MEMORY_PROVIDER_ID]: { manifestDigest: computeManifestDigest(memory.manifest) } } }));
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
   return result.registry;
+}
+
+/**
+ * Bound-host double for `createArtifactTransport`: the transport reads the compiled profile and
+ * only needs `bind` to resolve at discovery time. The real host carries the whole store surface
+ * (`composition.ts`), which no transport call under test reaches.
+ */
+function transportHost(): Parameters<typeof createArtifactTransport>[0] {
+  const profile = compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE);
+  return { profile, bind: async () => ({}) } as unknown as Parameters<typeof createArtifactTransport>[0];
 }
 
 function artifactsPort() {
@@ -207,18 +218,18 @@ describe('compiled app registry memory dispatch', () => {
     expect(mismatched.status).toBe(403);
     expect(await mismatched.json()).toEqual({ error: 'source_binding_mismatch' });
 
-    // An unselected memory builtin never loads and contributes zero tools.
+    // A memory builtin the selection does not name never loads and contributes zero tools.
     const load = vi.fn(async () => memoryDefinition());
-    const unselected = await compileAppMcpRegistry(compileInput({ registration: undefined,
-      registrations: [], memory: { providerId: MEMORY_PROVIDER_ID, version: '1.0.0',
-        capabilities: memoryNames(), parameterSchema: { properties: {} }, load },
+    const unselected = await compileAppMcpRegistry(compileInput({ registrations: [],
+      memory: { providerId: MEMORY_PROVIDER_ID, version: '1.0.0', capabilities: memoryNames(),
+        parameterSchema: { properties: {} }, load },
       selection: ['sentropic.artifacts'],
       compatibility: { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST } },
-      configurations: { 'sentropic.artifacts': {} } }) as never);
+      configurations: { 'sentropic.artifacts': {} } }));
     expect(unselected.ok).toBe(true);
     if (!unselected.ok) throw new Error(JSON.stringify(unselected.diagnostics));
     expect(load).not.toHaveBeenCalled();
-    expect([...unselected.registry.tools.keys()]).toEqual(artifactsNames);
+    expect([...unselected.registry.tools.keys()].sort()).toEqual([...artifactsNames].sort());
   });
 
   it('the nine-field catalogue cache key and the client policy hold, artifact_request_refused is preserved, a memory failure outside RPC answers memory_request_refused, and chat-server imports no engram module', async () => {
@@ -261,6 +272,10 @@ describe('compiled app registry memory dispatch', () => {
     current = authority({ agentEnabled: false });
     expect(source.snapshot(alice).some(entry => entry.metadata.name === 'engram_memory_search'))
       .toBe(false);
+    // The other half is just as insufficient: tenant disabled, agent enabled stays hidden.
+    current = authority({ tenantEnabled: false, agentEnabled: true });
+    expect(source.snapshot(alice).some(entry => entry.metadata.name === 'engram_memory_search'))
+      .toBe(false);
     current = authority();
     // A read-only context keeps the two memory reads and drops all four mutations.
     expect(source.snapshot(readOnly).filter(entry => entry.metadata.name.startsWith('engram_memory_'))
@@ -301,7 +316,8 @@ describe('compiled app registry memory dispatch', () => {
     // G-FENCE: a chat-server turn reaches memory only through the catalog seam, never directly.
     const chatServer = fileURLToPath(new URL('../../../packages/chat-server/src', import.meta.url));
     const offenders = sourceFiles(chatServer).filter(file =>
-      /@sentropic\/engram|@sentropic\/cluster-mesh\/mcp\/memory/.test(readFileSync(file, 'utf8')));
+      /@sentropic\/engram|@sentropic\/cluster-mesh\/mcp\/memory|@sentropic\/mcp-platform\/memory/
+        .test(readFileSync(file, 'utf8')));
     expect(offenders).toEqual([]);
   });
 
@@ -353,5 +369,68 @@ describe('compiled app registry memory dispatch', () => {
     // ... and a capability connector keeps its gmail/drive allowlist.
     expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, 'gmail', 'messages.get')).toBe(true);
     expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, 'gmail', 'messages.send')).toBe(false);
+  });
+
+  it('a selected memory builtin materializes from options.memory while the artifacts transport and the router hide and refuse memory until the full opt-in', async () => {
+    // Selection is the materialization gate: `options.memory` loads only when its provider is named.
+    const builtin = { providerId: MEMORY_PROVIDER_ID, version: '1.0.0', capabilities: memoryNames(),
+      parameterSchema: { properties: {} }, load: vi.fn(async () => memoryDefinition()) };
+    const selected = await compileAppMcpRegistry(compileInput({ registrations: [], memory: builtin }));
+    expect(selected.ok).toBe(true);
+    if (!selected.ok) throw new Error(JSON.stringify(selected.diagnostics));
+    expect(builtin.load).toHaveBeenCalledTimes(1);
+    expect([...selected.registry.providers.keys()]).toEqual(['sentropic.artifacts', MEMORY_PROVIDER_ID]);
+    expect([...selected.registry.tools.keys()].sort())
+      .toEqual([...artifactsNames, ...memoryNames()].sort());
+
+    // One plan, two providers: the artifacts transport publishes its own names only.
+    const transport = createArtifactTransport(transportHost(), { memory: builtin, registrations: [],
+      selection: ['sentropic.artifacts', MEMORY_PROVIDER_ID],
+      configurations: { 'sentropic.artifacts': {}, [MEMORY_PROVIDER_ID]: {} },
+      compatibility: { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST },
+        [MEMORY_PROVIDER_ID]: { manifestDigest: computeManifestDigest(memoryDefinition().manifest) } } });
+    expect((await transport.discover(identity, 'workspace-a', scopes)).map(tool => tool.name).sort())
+      .toEqual([...artifactsNames].sort());
+    const memory = memoryPort();
+    const dispatcher = createMcpHostTransportDispatcher({ registry: transport.ready,
+      artifacts: transport, memory });
+    // Half opt-in: the agent opted in, the tenant did not. Nothing is disclosed, nothing is reached.
+    const halfOptIn = { tenantEnabled: false, agentEnabled: true };
+    expect((await dispatcher.discover(identity, 'workspace-a', scopes, halfOptIn))
+      .map(tool => tool.name).sort()).toEqual([...artifactsNames].sort());
+    const halfInvoke = await dispatcher.invoke(identity, 'workspace-a', scopes,
+      'engram_memory_search', {}, halfOptIn);
+    expect(halfInvoke.status).toBe(403);
+    expect(memory.invoke).not.toHaveBeenCalled();
+    // Full opt-in: every memory name is disclosed exactly once, never duplicated by the artifact half.
+    const disclosed = (await dispatcher.discover(identity, 'workspace-a', scopes, optedIn))
+      .map(tool => tool.name);
+    expect(disclosed.sort()).toEqual([...artifactsNames, ...memoryNames()].sort());
+    expect(new Set(disclosed).size).toBe(disclosed.length);
+
+    // The router owns the opt-in lookup: hidden on discovery, refused on call, both REST spellings.
+    const router = mount(dispatchPorts({ transport: async () => dispatcher,
+      memoryOptIn: async () => halfOptIn }));
+    const hidden = await rpcPost(router, { jsonrpc: '2.0', id: 'list-half', method: 'tools/list' });
+    const hiddenNames = (await hidden.json()).result.tools.map(tool => tool.name);
+    for (const name of memoryNames()) expect(hiddenNames).not.toContain(name);
+    for (const connectorId of ['engram-memory', 'sentropic.engram.memory']) {
+      const refusedCall = await restPost(router, { connectorId,
+        capabilityRef: 'engram_memory_search', input: {} });
+      expect(refusedCall.status).toBe(403);
+      expect(await refusedCall.json()).toEqual({ error: 'access_denied' });
+    }
+    expect(memory.invoke).not.toHaveBeenCalled();
+
+    // The canonical alias is the provider id; both spellings reach the same compiled memory tool.
+    const optedInRouter = mount(dispatchPorts({ transport: async () => dispatcher,
+      memoryOptIn: async () => optedIn }));
+    for (const connectorId of ['engram-memory', 'sentropic.engram.memory']) {
+      const call = await restPost(optedInRouter, { connectorId,
+        capabilityRef: 'engram_memory_search', input: { query: 'q' } });
+      expect(call.status).toBe(200);
+      expect(await call.json()).toEqual({ results: [] });
+    }
+    expect(memory.invoke).toHaveBeenCalledTimes(2);
   });
 });
