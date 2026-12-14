@@ -324,8 +324,47 @@ hash_pipeline_sensitive() {
 }
 
 toolchain_pinned() {
-  ! grep -q 'tar@latest' api/Dockerfile || { echo "FAIL: unpinned tar@latest in api/Dockerfile" >&2; return 1; }
-  grep -q 'tar@[0-9][0-9.]*' api/Dockerfile || { echo "FAIL: no pinned tar version in api/Dockerfile" >&2; return 1; }
+  # tar is no longer installed with a package manager: the digest-pinned node-dev base owns it.
+  # The guard keeps its meaning for that shape — no package-manager tar can enter the image, and
+  # every registry base is pinned by digest, so no floating toolchain input survives the switch.
+  if grep -q 'tar@' api/Dockerfile; then
+    echo "FAIL: package-manager tar in api/Dockerfile" >&2; return 1
+  fi
+  if grep -Eiq '(npm (install|i)|apk( -U)? add|apt-get install)[^#]*[[:space:]]tar([[:space:]]|$)' api/Dockerfile; then
+    echo "FAIL: api/Dockerfile installs tar from a package manager" >&2; return 1
+  fi
+  # Every base is either a stage declared in this file, a build arg defaulting to one, or a
+  # registry image pinned by digest: nothing floating can bring its own tar back in.
+  local stages image name value
+  stages="$(grep -E '^FROM .* AS ' api/Dockerfile | sed -E 's/.* AS ([A-Za-z0-9_.-]+).*/\1/')"
+  if [ -z "$stages" ]; then
+    echo "FAIL: no stage in api/Dockerfile" >&2; return 1
+  fi
+  local unresolved
+  unresolved="$(grep -E '^FROM ' api/Dockerfile | awk '{print $2}' | while read -r image; do
+    case "$image" in
+      *'$'*) continue ;;
+    esac
+    if printf '%s\n' "$stages" | grep -qxF "$image"; then continue; fi
+    case "$image" in
+      *@sha256:*) ;;
+      *) echo "$image" ;;
+    esac
+  done)"
+  if [ -n "$unresolved" ]; then
+    echo "FAIL: unpinned registry base image in api/Dockerfile: $(echo "$unresolved" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  while read -r name value; do
+    if [ -z "$value" ]; then continue; fi
+    if printf '%s\n' "$stages" | grep -qxF "$value"; then continue; fi
+    case "$value" in
+      *@sha256:*) ;;
+      *) echo "FAIL: build arg $name is not pinned in api/Dockerfile: $value" >&2; return 1 ;;
+    esac
+  done <<EOF
+$(grep -E '^ARG [A-Za-z_][A-Za-z0-9_]*=' api/Dockerfile | sed -E 's/^ARG ([A-Za-z_][A-Za-z0-9_]*)=(.*)$/\1 \2/')
+EOF
   echo "PASS: floating toolchain inputs are pinned"
 }
 
