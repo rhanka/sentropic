@@ -4,7 +4,10 @@ services:
     # production pin (API_IMAGE_REF) is for SUT lanes only. Without this, any
     # recorded production receipt redirects dev `build`/`run`/`up` at the
     # production digest, which ships without npm (BR81-EX5).
-    image: ${REGISTRY}/${API_IMAGE_NAME:-sentropic-api}:${API_VERSION:-latest}
+    # The development target answers to its own `dev-` tag so a local build can
+    # never masquerade as the artifact consumed by CI publish, `save-api` and
+    # Kubernetes (BR85-EX1).
+    image: ${REGISTRY}/${API_IMAGE_NAME:-sentropic-api}:dev-${API_VERSION:-latest}
     # BRCHU-EX1: run as the host user so bind-mounted outputs stay host-owned.
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
@@ -30,6 +33,10 @@ services:
       - DOC_STORAGE_SECRET_KEY=${DOC_STORAGE_SECRET_KEY:-minioadmin}
 
   ui:
+    # Same tag separation as `api`: the base overlay keeps the production tag
+    # for `TARGET=production` builds, this overlay owns the development tag
+    # (BR85-EX1).
+    image: ${REGISTRY}/${UI_IMAGE_NAME:-sentropic-ui}:dev-${UI_VERSION:-latest}
     # BRCHU-EX1: run as the host user so bind-mounted outputs stay host-owned.
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
@@ -101,7 +108,7 @@ services:
 
   ui-playwright-dev:
     profiles: ["playwright"]
-    image: ${REGISTRY}/${UI_IMAGE_NAME:-sentropic-ui}:${UI_VERSION:-latest}
+    image: ${REGISTRY}/${UI_IMAGE_NAME:-sentropic-ui}:dev-${UI_VERSION:-latest}
     build:
       context: .
       dockerfile: ./ui/Dockerfile
