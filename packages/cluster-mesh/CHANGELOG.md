@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.30.19
+
+- Provider-neutral execution adapter contract (E10r): add
+  `src/execution/providers/contract.ts` defining the closed provider id set
+  (`EXECUTION_PROVIDER_IDS`), operations (`launch`, `status`, `cancel`),
+  metering record (`ExecutionProviderMeteringRecordV1`), adapter port
+  (`ExecutionProviderAdapterV1`), closed typed refusal codes
+  (`EXECUTION_PROVIDER_REFUSAL_CODES`), and `validateExecutionProviderRequest`
+  which requires an opaque `credentialHandle` (refusing raw credential values
+  and implicit or explicit provider fallbacks) without adding any eager root
+  export.
+
 ## 0.30.15
 
 - Legacy Graphify memory port retired (6A-S3, row 25): `./memory` keeps only the
