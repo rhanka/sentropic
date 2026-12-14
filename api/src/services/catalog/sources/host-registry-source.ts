@@ -60,12 +60,19 @@ interface HostRegistryPorts {
   memoryAuthority?(context: CatalogRequestContext): MemoryCatalogAuthority | undefined;
 }
 
-/** Request-local projection of the existing immutable compiled plan; no descriptor/view cache. */
+/**
+ * Request-local projection of the existing immutable compiled plan; no descriptor/view cache.
+ * The cached memory projection is `allowedTools`-independent by design: the per-client tool policy
+ * is re-applied on every read, so a narrower caller is never served a broader request's view.
+ */
 export class HostRegistryCatalogSource implements CatalogSource {
   readonly id = 'host-registry';
   readonly kind = 'mcp' as const;
   readonly requiresContext = true;
-  /** Memory views are cached ONLY under the nine-field key; artifact views are never cached. */
+  /**
+   * Memory projections are cached per (nine-field key, verified-claim variant); artifact views are
+   * never cached. Both cache inputs are security facts, so no entry outlives its own boundary.
+   */
   private readonly memoryViews = new Map<string, readonly ToolEntry[]>();
   constructor(private readonly ports: HostRegistryPorts) {}
 
@@ -76,7 +83,7 @@ export class HostRegistryCatalogSource implements CatalogSource {
     const authority = this.ports.memoryAuthority?.(context);
     const claims = authority?.h2aContextMandateVerified === true
       ? ['sub', 'tid', 'h2a_context_mandate'] : ['sub', 'tid'];
-    const artifacts = this.project(registry, context, claims)
+    const artifacts = this.permitted(this.project(registry, context, claims), context)
       .filter(entry => registry.resolveTool(entry.tool.name)?.providerId !== MEMORY_PROVIDER_ID);
     // No persisted tenant+agent opt-in means the connector is invisible: not filtered, absent.
     if (authority === undefined || !memoryOptedIn(authority)) return artifacts;
@@ -99,7 +106,7 @@ export class HostRegistryCatalogSource implements CatalogSource {
     claims: readonly string[]): readonly ToolEntry[] {
     return [...registry.tools].flatMap(([name, resolution]) => {
       // Verified claims, never `[]`: the memory tools require `sub` and `tid` (spec 6A §3.3.4).
-      if (!context.allowedTools.includes(name) || !authorizeDispatch({ registry, toolName: name,
+      if (!authorizeDispatch({ registry, toolName: name,
         principal: { sub: context.subjectId, clientId: 'sentropic-catalog',
           scopes: ['mcp:tools:invoke'], claims: [...claims] } }).allowed) return [];
       const sideEffect = resolution.entry.mutability !== 'read-only' || resolution.entry.mutatesExternalSystem;
@@ -111,12 +118,20 @@ export class HostRegistryCatalogSource implements CatalogSource {
     });
   }
 
-  /** One memory view per nine-field key: a changed field yields a new projection, never a reuse. */
+  /** The per-client tool policy is request state, never cache state: applied on every read. */
+  private permitted(entries: readonly ToolEntry[], context: CatalogRequestContext): readonly ToolEntry[] {
+    return entries.filter(entry => context.allowedTools.includes(entry.metadata.name));
+  }
+
+  /**
+   * One memory projection per (nine-field key, verified-claim variant): a changed field, or a
+   * different mandate verdict, yields a new projection, never a reuse (spec 6A §3.3.4).
+   */
   private memoryView(registry: CompiledMcpRegistry, context: CatalogRequestContext,
     authority: MemoryCatalogAuthority, claims: readonly string[]): readonly ToolEntry[] {
-    const id = JSON.stringify(memoryCatalogCacheKey(context, authority));
+    const id = `${JSON.stringify(memoryCatalogCacheKey(context, authority))}|${claims.join(',')}`;
     const cached = this.memoryViews.get(id);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return this.permitted(cached, context);
     const view = Object.freeze(this.project(registry, context, claims)
       .filter(entry => registry.resolveTool(entry.tool.name)?.providerId === MEMORY_PROVIDER_ID));
     if (this.memoryViews.size >= MEMORY_CACHE_ENTRIES) {
@@ -124,7 +139,7 @@ export class HostRegistryCatalogSource implements CatalogSource {
       if (!oldest.done) this.memoryViews.delete(oldest.value);
     }
     this.memoryViews.set(id, view);
-    return view;
+    return this.permitted(view, context);
   }
 }
 
