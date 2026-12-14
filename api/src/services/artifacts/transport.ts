@@ -56,7 +56,11 @@ export function createArtifactTransport(host: Host, options: ArtifactTransportCo
         if (error instanceof ArtifactOperationError && error.kind === 'access_denied') return [];
         throw error;
       }
-      return [...registry.tools].filter(([name]) => isToolPermitted(identity.clientId, name))
+      // This transport owns the artifacts provider only. A plan that also compiles the memory
+      // provider must not leak (nor duplicate) its tools here: the dispatcher appends the memory
+      // names itself, behind the persisted opt-in.
+      return [...registry.tools].filter(([name, tool]) =>
+        tool.providerId === 'sentropic.artifacts' && isToolPermitted(identity.clientId, name))
         .map(([name, tool]) => ({ name, inputSchema: tool.inputSchema }));
     },
     async invoke(identity: ArtifactHostIdentity, workspaceId: string, scopes: readonly string[], tool: string, args: unknown) {
