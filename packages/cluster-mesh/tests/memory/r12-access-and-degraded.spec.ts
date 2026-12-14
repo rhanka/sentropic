@@ -2389,7 +2389,8 @@ describe('the degraded, unbacked /memory composition (row 22 projection)', () =>
     // The fence belongs to the host and is applied once, at the /v1/* prefix.
     expect(router.routes.filter((route) => route.method === 'ALL').map((route) => route.path))
       .toEqual(['/v1/*']);
-    expect((await router.request('/v1/health')).status).toBe(401);
+    // The fence runs ahead of every handler: the refusing host never reaches one.
+    expect((await buildRouter().request('/v1/health')).status).toBe(401);
 
     const health = await router.request('/v1/health', { headers: { authorization: 'Bearer test' } });
     expect(health.status).toBe(200);
