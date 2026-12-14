@@ -3966,7 +3966,7 @@ db-seed:
 
 .PHONY: db-seed-test
 db-seed-test: ## Seed database with test data for E2E tests
-	$(DOCKER_COMPOSE) exec api sh -lc 'if [ -f dist/tests/utils/seed-test-data.js ]; then node dist/tests/utils/seed-test-data.js; else npx --no-install tsx tests/utils/seed-test-data.ts; fi'
+	$(DOCKER_COMPOSE) exec -T api node --input-type=module -e "import { existsSync } from 'node:fs'; import { pathToFileURL } from 'node:url'; const seed = 'dist/tests/utils/seed-test-data.js'; if (!existsSync(seed)) { console.error('seed-test-data.js missing: the shipped image carries no shell and no package manager, so npm run build must emit it'); process.exit(1); } await import(pathToFileURL(seed).href);"
 
 .PHONY: db-migrate-data
 db-migrate-data: ## Migrate initiatives data to JSONB data field
