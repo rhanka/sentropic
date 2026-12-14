@@ -10,14 +10,16 @@ import { MEMORY_CONNECTOR_ID, MEMORY_PROVIDER_ID, type MemoryOptIn } from './clu
  * Every connector the one dispatcher routes, mapped to the providerId its compiled tools must
  * resolve to (spec 6A §3.4). A call whose capability resolves to another provider is refused with
  * `source_binding_mismatch` before any effect, so a connector can never reach a foreign tool.
+ * A `Map`, never an object literal: an arbitrary connector id must not resolve through the
+ * prototype chain (`'toString'`, `'constructor'`), which would turn `next()` into a refusal.
  */
-const CONNECTOR_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
-  'sentropic.artifacts': 'sentropic.artifacts',
-  [MEMORY_CONNECTOR_ID]: MEMORY_PROVIDER_ID,
-  [MEMORY_PROVIDER_ID]: MEMORY_PROVIDER_ID,
-  'h2a-coordination': 'sentropic.h2a',
-  'track-read': 'sentropic.track',
-});
+const CONNECTOR_PROVIDERS: ReadonlyMap<string, string> = new Map([
+  ['sentropic.artifacts', 'sentropic.artifacts'],
+  [MEMORY_CONNECTOR_ID, MEMORY_PROVIDER_ID],
+  [MEMORY_PROVIDER_ID, MEMORY_PROVIDER_ID],
+  ['h2a-coordination', 'sentropic.h2a'],
+  ['track-read', 'sentropic.track'],
+]);
 
 /** Both accepted REST spellings of the memory connector (canonical alias = the provider id). */
 const coversMemory = (connector: string | undefined): boolean =>
@@ -56,7 +58,7 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
       ? candidate as Record<string, unknown> : undefined;
     const discover = rpc && body.method === 'tools/list';
     const connector = !rpc && typeof params?.connectorId === 'string' ? params.connectorId : undefined;
-    const boundProvider = connector === undefined ? undefined : CONNECTOR_PROVIDERS[connector];
+    const boundProvider = connector === undefined ? undefined : CONNECTOR_PROVIDERS.get(connector);
     const call = rpc ? body.method === 'tools/call' && typeof params?.name === 'string'
       : boundProvider !== undefined;
     if (!discover && !call) return next();
@@ -122,7 +124,11 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
         } });
       }
       const transport = await ports.transport();
-      const optIn = ports.memoryOptIn === undefined ? undefined
+      // Consulted only where a memory tool can be reached: the memory REST connector, or any RPC
+      // call (there the dispatcher, not the router, resolves the tool's provider). An artifacts
+      // REST call must never depend on the memory opt-in port.
+      const memoryReachable = rpc || coversMemory(connector);
+      const optIn = ports.memoryOptIn === undefined || !memoryReachable ? undefined
         : await ports.memoryOptIn(principal.identity, principal.workspaceId);
       if (search?.success) {
         const projections = (await transport.ready)?.codeMode;
