@@ -378,15 +378,15 @@ CMD ["npm", "run", "dev"]
 # apps/auth-idp/web/Dockerfile (NOT a root workspace member; pulls @sentropic/auth-ui
 # via the relative `file:` dependency). Output: apps/auth-idp/web/build, COPYed into
 # the production stage so the SAME api image can serve the IdP login/consent screens.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS idp-web-build
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS idp-web-build
 WORKDIR /workspace
-COPY packages/auth-ui ./packages/auth-ui
-COPY apps/auth-idp/web/package.json apps/auth-idp/web/package-lock.json* ./apps/auth-idp/web/
+COPY --chown=65532 packages/auth-ui ./packages/auth-ui
+COPY --chown=65532 apps/auth-idp/web/package.json apps/auth-idp/web/package-lock.json* ./apps/auth-idp/web/
 WORKDIR /workspace/apps/auth-idp/web
 RUN npm ci
 # Security: audit production dependencies for HIGH/CRITICAL vulnerabilities.
 RUN npm audit --audit-level=high --omit=dev
-COPY apps/auth-idp/web ./
+COPY --chown=65532 apps/auth-idp/web ./
 RUN npm run build
 # Build assertion: the SPA fallback must exist or the IdP degrades to a JSON stub
 # (no login page) at runtime. Fail the image build instead of failing silently.
