@@ -15,6 +15,16 @@
   answer that same unavailable refusal on a composition root that does not wire
   them. `sessionTurnPaths` and the conformance fixture are untouched.
 
+## 0.30.15
+
+- Legacy Graphify memory port retired (6A-S3, row 25): `./memory` keeps only the
+  capability-gated replication surface. The `H2aGraphifyMemoryPort` structural
+  contract, its `GraphifyMemoryContractEvidence` evidence carrier, the
+  shadow-adapter factory and the `GraphifyMemoryAvailability` /
+  `GraphifyMemoryShadowResult` vocabulary leave the public surface, and a
+  retirement scan over the package sources and its test tree fails on every
+  identifier that still carries a `GraphifyMemory` name.
+
 ## 0.30.14
 
 - `/memory` namespace and degraded mode (6A-S1c, row 21): `./memory` ships the
