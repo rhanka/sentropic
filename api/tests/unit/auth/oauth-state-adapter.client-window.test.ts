@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { oauthClients } from '../../../src/db/schema';
 import { toOauthClientRecord } from '../../../src/services/auth/oauth-state-adapter';
 
 const now = new Date('2026-01-01T00:00:00.000Z');
-const baseRow = {
+
+type ClientRow = typeof oauthClients.$inferSelect;
+type MalformedPatch = Partial<Record<keyof ClientRow, unknown>>;
+
+const baseRow: ClientRow = {
   allowedScopes: ['openid', 'offline_access'],
   allowedUserIds: [],
   clientId: 'l1a-window-client',
@@ -16,7 +21,9 @@ const baseRow = {
   name: 'L1a Window Client',
   ownerUserId: null,
   redirectUris: ['http://localhost:5397/auth/oauth/callback'],
+  refreshMaxSessionAgeSeconds: null,
   requirePkce: true,
+  requireTenant: true,
   requiredAcr: null,
   resourceIndicators: [],
   responseTypes: ['code'],
@@ -25,8 +32,10 @@ const baseRow = {
   updatedAt: now,
 };
 
-const toRecord = (patch: Record<string, unknown>) =>
-  toOauthClientRecord({ ...baseRow, ...patch } as never);
+// `baseRow` above keeps the fixture tied to the schema at the type level; only the deliberately
+// malformed values in `patch` are cast.
+const toRecord = (patch: MalformedPatch) =>
+  toOauthClientRecord({ ...baseRow, ...(patch as Partial<ClientRow>) });
 
 describe('toOauthClientRecord refresh session-age window (L1a)', () => {
   const windowCases: Array<[unknown, number | null]> = [

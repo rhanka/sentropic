@@ -1,4 +1,4 @@
-import { like } from 'drizzle-orm';
+import { eq, like } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { db } from '../../../src/db/client';
@@ -36,7 +36,7 @@ describe('oauth_clients.refresh_max_session_age_seconds migration (L1a)', () => 
   ] as Array<[string, number | null]>)('accepts and stores %s window', async (label, value) => {
     await insertWindowClient(label, value);
     const [row] = await db.select().from(oauthClients)
-      .where(like(oauthClients.clientId, `l1a-window-${label}`));
+      .where(eq(oauthClients.clientId, `l1a-window-${label}`));
     expect(row?.refreshMaxSessionAgeSeconds).toBe(value);
   });
 
