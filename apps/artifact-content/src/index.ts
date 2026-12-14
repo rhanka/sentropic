@@ -111,8 +111,14 @@ export async function startContentServer(options: {
       });
       // The cleartext listener is internal-only. Never use X-Forwarded-Host/Proto as routing authority.
       url.protocol = 'https:';
-      // The socket address is the only authority for a replica-relayed live push (never a forwarded header).
-      const internal = withRemoteAddress(new Request(url, request), bindings.incoming.socket.remoteAddress);
+      // A Request is not a RequestInit: handing one to another Request's init reads the body through
+      // the wrong receiver and throws 'Illegal invocation' on Node 26. Method, signal, headers and
+      // the unread body are carried over explicitly, so no request is dropped on that runtime.
+      const body = request.body;
+      const internal = withRemoteAddress(new Request(url, {
+        method: request.method, headers: request.headers, signal: request.signal,
+        ...(body ? { body, duplex: 'half' } : {}),
+      } as RequestInit), bindings.incoming.socket.remoteAddress);
       return supervisor(internal) ?? handle(internal);
     } }) as Server;
     if (live && env.APP_ARTIFACT_CONTENT_BASE_DOMAIN) {
