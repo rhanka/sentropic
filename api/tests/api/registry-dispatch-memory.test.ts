@@ -13,6 +13,7 @@ import { createMcpHostTransportDispatcher } from '../../src/services/artifacts/t
 import { createRegistryDispatchRouter, type RegistryDispatchPorts } from '../../src/services/mcp/registry-dispatch';
 import { MEMORY_CATALOG_CACHE_KEY_FIELDS, HostRegistryCatalogSource, memoryCatalogCacheKey,
   type MemoryCatalogAuthority } from '../../src/services/catalog/sources/host-registry-source';
+import type { ToolEntry } from '../../src/services/catalog/types';
 import { READ_ONLY_TOOL_ALLOWLIST, SENTROPIC_MCP_CLIENT_ID, isToolPermitted,
   nonReadOnlyAllowlistEntries } from '../../src/services/mcp/client-policy';
 import { createCatalogContextResolver } from '../../src/services/catalog/request-context';
@@ -40,8 +41,12 @@ function artifactsOptions(): ArtifactsDefinitionOptions {
     createInvocation: () => { throw new Error('compilation never binds a credential'); } };
 }
 
-/** Stand-in loaded memory provider: the six contract tools with their real mutability. */
-function memoryDefinition(): RegistryDefinition {
+/**
+ * Stand-in loaded memory provider: the six contract tools with their real mutability.
+ * `requireMandate` makes the four mutations require the verified `h2a_context_mandate` claim, so a
+ * row-26 mandate verdict becomes observable in the projection.
+ */
+function memoryDefinition(requireMandate = false): RegistryDefinition {
   const base = createArtifactsRegistryDefinition({ ...artifactsOptions(), invocationScope: 'mcp:tools:invoke' });
   if (!('toolValues' in base)) throw new Error('expected a loaded definition');
   const read = base.manifest.tools.find(tool => tool.mutability === 'read-only');
@@ -54,7 +59,9 @@ function memoryDefinition(): RegistryDefinition {
       ...(mutatingNames.includes(name) ? write : read),
       name, description: name, inputSchema: { type: 'object', properties: {} },
       outputSchema: { type: 'object', properties: {} },
-      requiredScopes: ['mcp:tools:invoke'], requiredClaims: ['sub', 'tid'],
+      requiredScopes: ['mcp:tools:invoke'],
+      requiredClaims: requireMandate && mutatingNames.includes(name)
+        ? ['sub', 'tid', 'h2a_context_mandate'] : ['sub', 'tid'],
     })) };
   const handlers: Record<string, { handlerId: string; capabilityRef: string; configSchema: unknown }> = {};
   const toolValues: Record<string, { handlerId: string; values: Record<string, unknown> }> = {};
@@ -83,6 +90,16 @@ function compileInput(overrides: Record<string, unknown> = {}) {
 
 async function plan(): Promise<CompiledMcpRegistry> {
   const result = await compileAppMcpRegistry(compileInput() as never);
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+  return result.registry;
+}
+
+/** The same plan, with the four memory mutations requiring the verified mandate claim. */
+async function mandatePlan(): Promise<CompiledMcpRegistry> {
+  const memory = memoryDefinition(true);
+  const result = await compileAppMcpRegistry(compileInput({ registrations: [memory],
+    compatibility: { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST },
+      [MEMORY_PROVIDER_ID]: { manifestDigest: computeManifestDigest(memory.manifest) } } }) as never);
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
   return result.registry;
 }
@@ -286,5 +303,39 @@ describe('compiled app registry memory dispatch', () => {
     const offenders = sourceFiles(chatServer).filter(file =>
       /@sentropic\/engram|@sentropic\/cluster-mesh\/mcp\/memory/.test(readFileSync(file, 'utf8')));
     expect(offenders).toEqual([]);
+  });
+
+  it('a memory view is projected per security boundary, so a narrower allowedTools or a differing verified mandate never inherits the broader view', async () => {
+    const registry = await plan();
+    const alice = await resolveContext({ kind: 'http', userId: 'alice', sessionId: 'session-a',
+      workspaceId: 'workspace-a' });
+    const narrow = await resolveContext({ kind: 'http', userId: 'alice', sessionId: 'session-a',
+      workspaceId: 'workspace-a', allowedTools: ['engram_memory_search'] });
+    const memoryNamesOf = (entries: readonly ToolEntry[]) => entries
+      .filter(entry => entry.metadata.name.startsWith('engram_memory_'))
+      .map(entry => entry.metadata.name).sort();
+    // Both requests carry the same nine security fields; only the per-client tool policy differs.
+    expect(memoryCatalogCacheKey(narrow, authority()))
+      .toEqual(memoryCatalogCacheKey(alice, authority()));
+    const current = authority();
+    const source = new HostRegistryCatalogSource({ registry: () => registry,
+      invoke: async () => ({ status: 200, body: {} }), memoryAuthority: () => current });
+    expect(memoryNamesOf(source.snapshot(alice))).toEqual([...memoryNames()].sort());
+    // The wider request primed the cache; the narrower one is re-filtered on read, never served whole.
+    expect(memoryNamesOf(source.snapshot(narrow))).toEqual(['engram_memory_search']);
+    // ... and that narrow read never truncates the next wider caller either.
+    expect(memoryNamesOf(source.snapshot(alice))).toEqual([...memoryNames()].sort());
+
+    // A differing verified mandate is a different boundary under the same nine fields.
+    const mandated = await mandatePlan();
+    let verdict = authority({ h2aContextMandateVerified: true });
+    const mandateSource = new HostRegistryCatalogSource({ registry: () => mandated,
+      invoke: async () => ({ status: 200, body: {} }), memoryAuthority: () => verdict });
+    expect(memoryNamesOf(mandateSource.snapshot(alice))).toEqual([...memoryNames()].sort());
+    verdict = authority({ h2aContextMandateVerified: false });
+    expect(memoryNamesOf(mandateSource.snapshot(alice)))
+      .toEqual(['engram_memory_get', 'engram_memory_search']);
+    verdict = authority({ h2aContextMandateVerified: true });
+    expect(memoryNamesOf(mandateSource.snapshot(alice))).toEqual([...memoryNames()].sort());
   });
 });
