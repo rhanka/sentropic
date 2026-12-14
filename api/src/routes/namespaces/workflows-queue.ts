@@ -242,7 +242,8 @@ queueRouter.post('/purge', requireRole('admin_app'), async (c) => {
         SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge'
         WHERE status IN ('pending','processing') AND workspace_id = ${targetWorkspaceId}
       `);
-      const del = await db.run(sql`DELETE FROM job_queue WHERE workspace_id = ${targetWorkspaceId}`);
+      const del = await db.run(sql`DELETE FROM job_queue
+        WHERE workspace_id = ${targetWorkspaceId}`);
       const purgedCount = (del as { changes?: number }).changes ?? 0;
       console.log(`🧹 Purged ALL jobs: ${purgedCount}`);
       queueManager.resume();
@@ -376,7 +377,8 @@ queueRouter.post('/purge-mine', async (c) => {
         SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error = 'Job cancelled by purge-mine'
         WHERE status IN ('pending','processing') AND workspace_id = ${workspaceId}
       `);
-      const del = await db.run(sql`DELETE FROM job_queue WHERE workspace_id = ${workspaceId}`);
+      const del = await db.run(sql`DELETE FROM job_queue
+        WHERE workspace_id = ${workspaceId}`);
       const purgedCount = (del as { changes?: number }).changes ?? 0;
       return c.json({ success: true, message: `${purgedCount} jobs purgés (mes jobs)`, purgedCount });
     }
