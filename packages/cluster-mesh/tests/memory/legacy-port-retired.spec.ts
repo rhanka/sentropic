@@ -19,10 +19,24 @@ const RETIRED_ADAPTER_SPEC = resolve(PACKAGE_DIR, 'tests/engram-memory-adapter.s
 const CLUSTER_MESH_ROOTS = [resolve(PACKAGE_DIR, 'src'), resolve(PACKAGE_DIR, 'tests')];
 const API_ROOTS = [resolve(REPO_ROOT, 'api/src'), resolve(REPO_ROOT, 'api/tests')];
 
+// Unanchored on purpose: a leading `\b` only matched names that start with
+// EngramMemory, so the prefixed symbols the port also exposed
+// (createEngramMemoryAdapter, isEngramMemoryProviderCompatible) went unscanned.
+// Every identifier that *contains* the retired substring must be caught.
 const RETIRED_NAMES: ReadonlyArray<{ readonly label: string; readonly pattern: RegExp }> = [
-  { label: 'H2aEngramMemoryPort', pattern: /\bH2aEngramMemoryPort\b/ },
-  { label: 'EngramMemory*', pattern: /\bEngramMemory\w*/ },
+  { label: 'H2aEngramMemoryPort', pattern: /H2aEngramMemoryPort/ },
+  { label: 'EngramMemory*', pattern: /EngramMemory/ },
 ];
+
+// The patterns are themselves checked against the retired symbol shapes, prefixed
+// forms included: an anchored pattern would let every one of them through.
+const RETIRED_NAME_SAMPLES = [
+  'H2aEngramMemoryPort',
+  'createEngramMemoryAdapter',
+  'isEngramMemoryProviderCompatible',
+];
+
+const SOURCE_EXTENSIONS = ['.ts', '.mts', '.cts', '.js', '.mjs'];
 
 const listSources = (dir: string): string[] => {
   if (!existsSync(dir)) return [];
@@ -32,7 +46,7 @@ const listSources = (dir: string): string[] => {
     if (entry.isDirectory()) {
       if (entry.name === 'node_modules' || entry.name === 'dist') continue;
       out.push(...listSources(abs));
-    } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+    } else if (entry.isFile() && SOURCE_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) {
       out.push(abs);
     }
   }
@@ -60,6 +74,12 @@ it('H2aEngramMemoryPort and every EngramMemory name are absent from cluster-mesh
   expect(clusterMeshSources.length).toBeGreaterThan(500);
   expect(apiSources).toContain(resolve(REPO_ROOT, 'api/tests/api/cluster-mesh-memory.test.ts'));
   expect(apiSources.length).toBeGreaterThan(1000);
+
+  // Same proof for the patterns themselves: an anchored name would let every
+  // prefixed retired symbol pass unnoticed.
+  for (const name of RETIRED_NAME_SAMPLES) {
+    expect(RETIRED_NAMES.some(({ pattern }) => pattern.test(name)), name).toBe(true);
+  }
 
   expect(offenders(clusterMeshSources)).toEqual([]);
   expect(offenders(apiSources)).toEqual([]);
