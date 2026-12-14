@@ -4,11 +4,6 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
-import { createMemoryNamespaceModule } from '@sentropic/cluster-mesh/compose/memory';
-import {
-  ClusterMeshMemoryDegradedError,
-  type SessionFrontIngestInput,
-} from '@sentropic/cluster-mesh/memory';
 import type { VerifiedInvocationContext } from '@sentropic/contracts';
 import { Hono } from 'hono';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -28,10 +23,10 @@ import { resolveClientIp } from '../../src/utils/client-ip';
 import { createCmMagicLink, sha256Hex } from '../../src/services/identity/cm-proofs';
 import { revokeSession, validateSession } from '../../src/services/session-manager';
 import {
+  createMemoryNamespaceModule,
   MEMORY_FENCE_PATHS,
   MEMORY_PATHS,
   productMemoryModule,
-  productMemoryPort,
 } from '../../src/routes/namespaces/memory';
 import {
   CONTRACT_MANIFEST_JSON_SHA256,
@@ -85,8 +80,21 @@ const ingestBody = {
   transcriptUtf8: 'sample turn',
 };
 
-const postIngest = (path: string, sessionToken: string) =>
-  authenticatedRequest(productApp, 'POST', path, sessionToken, ingestBody);
+// Row 22 conductor decision: the projection runs row 21's authority gate ahead
+// of its degraded refusal, so a write without a structurally valid mandate
+// carrier is refused 401 before any 503, and only a carried write reaches the
+// degraded answer. The composition has no trust root to verify a signature
+// with (it has no store to write to), so it reads the carrier and fails closed
+// on its absence or malformation, exactly as the enabled router does first.
+const MEMORY_MANDATE = {
+  'x-sentropic-h2a-mandate': Buffer.from('{"kind":"MANDATE"}', 'utf8').toString('base64url'),
+};
+
+const postIngest = (
+  path: string,
+  sessionToken: string,
+  headers: Record<string, string> = {},
+) => authenticatedRequest(productApp, 'POST', path, sessionToken, ingestBody, headers);
 
 afterEach(async () => {
   await cleanupAuthData();
@@ -110,8 +118,22 @@ it('/api/v1/memory/v1/* and /memory/v1/* are both projected, and the 38-route re
     pendingOutboxUnits: 0,
   });
 
-  const ingestBodies = await Promise.all(PRODUCT_MEMORY_MOUNT_PREFIXES.map(async (prefix) => {
+  // A write the caller did not mandate is refused before the degraded answer,
+  // with the very body row 21's enabled router returns, on both mounts.
+  const unmandated = await Promise.all(PRODUCT_MEMORY_MOUNT_PREFIXES.map(async (prefix) => {
     const response = await postIngest(`${prefix}/v1/session-front/ingest`, user.sessionToken!);
+    expect(response.status, prefix).toBe(401);
+    return response.json();
+  }));
+  expect(unmandated[1]).toEqual(unmandated[0]);
+  expect(unmandated[0]).toEqual({
+    error: { code: 'INVALID_CARRIER', message: 'no mandate carrier', retriable: false },
+  });
+
+  const ingestBodies = await Promise.all(PRODUCT_MEMORY_MOUNT_PREFIXES.map(async (prefix) => {
+    const response = await postIngest(
+      `${prefix}/v1/session-front/ingest`, user.sessionToken!, MEMORY_MANDATE,
+    );
     expect(response.status, prefix).toBe(503);
     return response.json();
   }));
@@ -189,8 +211,12 @@ it('enforces equivalent authentication decisions at both product mounts', async 
       productApp, 'GET', `${prefix}/v1/health`, user.sessionToken!,
     );
     expect(acceptedHealth.status, prefix).toBe(200);
-    const acceptedIngest = await postIngest(
+    const unmandatedIngest = await postIngest(
       `${prefix}/v1/session-front/ingest`, user.sessionToken!,
+    );
+    expect(unmandatedIngest.status, prefix).toBe(401);
+    const acceptedIngest = await postIngest(
+      `${prefix}/v1/session-front/ingest`, user.sessionToken!, MEMORY_MANDATE,
     );
     expect(acceptedIngest.status, prefix).toBe(503);
   }
@@ -314,7 +340,7 @@ it('confines root error handling and degrades both mounts without a runtime', as
   expect(await unrelated.json()).toEqual({ error: 'host-not-found' });
   expect((await host.request('/memory/v1/health')).status).toBe(401);
   const degradedIngest = await authenticatedRequest(
-    host, 'POST', '/memory/v1/session-front/ingest', user.sessionToken!, ingestBody,
+    host, 'POST', '/memory/v1/session-front/ingest', user.sessionToken!, ingestBody, MEMORY_MANDATE,
   );
   expect(degradedIngest.status).toBe(503);
   expect(await degradedIngest.json()).toMatchObject({
@@ -372,24 +398,39 @@ it('serves no legacy query-intents route on any mount', async () => {
   }
 });
 
-it('fails closed on every product write while degraded', async () => {
-  // refreshHealth is a documented no-op until rows 23/24 bind the backend
-  // (N7): it returns the cached degraded truth and changes nothing, so a
-  // client polling it for recovery can never observe a transition yet.
-  const beforeRefresh = productMemoryPort.status();
-  await expect(productMemoryPort.refreshHealth()).resolves.toEqual(beforeRefresh);
-  expect(productMemoryPort.status()).toEqual(beforeRefresh);
-  await expect(productMemoryPort.ingestSessionTurn(
-    ingestBody as unknown as SessionFrontIngestInput,
-  )).rejects.toBeInstanceOf(ClusterMeshMemoryDegradedError);
-  await expect(productMemoryPort.writeRecords([])).rejects
-    .toBeInstanceOf(ClusterMeshMemoryDegradedError);
+it('fails closed on every product write while the namespace is unbacked', async () => {
+  // The projection composes the package's explicit degraded mode, which takes
+  // no writable port and no outbox capability, so no path reaches a store: the
+  // authority gate answers 401, a carried write answers the degraded 503, and
+  // a body that is not a plain object is refused 400 before either. Nothing
+  // here can answer 2xx.
+  const user = await createAuthenticatedUser('editor');
+  for (const prefix of PRODUCT_MEMORY_MOUNT_PREFIXES) {
+    const path = `${prefix}/v1/session-front/ingest`;
+    expect((await postIngest(path, user.sessionToken!)).status, prefix).toBe(401);
+    expect((await postIngest(path, user.sessionToken!, MEMORY_MANDATE)).status, prefix).toBe(503);
+    const notAnObject = await authenticatedRequest(
+      productApp, 'POST', path, user.sessionToken!, [1, 2, 3], MEMORY_MANDATE,
+    );
+    expect(notAnObject.status, prefix).toBe(400);
+    expect(await notAnObject.json()).toEqual({
+      error: { code: 'invalid_schema', message: 'ingest body must be a JSON object' },
+    });
+  }
 });
 
-it('keeps the disabled memory composition off the mesh without a fallback route', async () => {
+it('keeps the disabled memory preparation off the mesh without a fallback route', async () => {
+  // The api route file keeps row 21's composition on its re-export surface.
+  // The intentionally disabled preparation reads neither artifact it is handed
+  // and mounts nothing; its router refuses with the composition's own message.
+  const disabled = createMemoryNamespaceModule({
+    enabled: false, port: {} as never, outbox: {} as never,
+  });
+  expect(() => disabled.createRouter({ context: {} as never, receipts: {} as never }))
+    .toThrow(/Cluster Mesh namespace \/memory is disabled/);
   const disabledApp = new Hono().route('/', createClusterMeshPlugin({
     runtime,
-    namespaces: [createMemoryNamespaceModule({ enabled: false, port: productMemoryPort })],
+    namespaces: [disabled],
   }));
   expect((await disabledApp.request('/memory/v1/health')).status).toBe(404);
   expect((await disabledApp.request('/memory/v1/session-front/ingest', {
@@ -479,18 +520,23 @@ it('imports the row 21 memory subpaths through the installed package exports', (
   }
 
   const probe = execFileSync(process.execPath, ['--input-type=module', '--eval', `
-    import { createMemoryNamespaceModule } from '@sentropic/cluster-mesh/compose/memory';
+    import { createDegradedMemoryNamespaceModule, createMemoryNamespaceModule } from '@sentropic/cluster-mesh/compose/memory';
     import { ClusterMeshMemoryDegradedError } from '@sentropic/cluster-mesh/memory';
+    const authenticate = async (_c, next) => next();
+    const degraded = createDegradedMemoryNamespaceModule({ authenticate });
+    const router = degraded.createRouter({ context: {}, receipts: {} });
+    const paths = router.routes.filter((route) => route.method !== 'ALL').map((route) => route.path).sort();
+    const fence = router.routes.filter((route) => route.method === 'ALL').map((route) => route.path);
     const port = {
       status: () => ({}), refreshHealth: async () => ({}),
       ingestSessionTurn: async () => ({}), writeRecords: async () => ({}),
     };
     const disabled = createMemoryNamespaceModule({ enabled: false, port });
-    let disabledRouterRefused = false;
+    let disabledRefusal = null;
     try {
       disabled.createRouter({ context: {}, receipts: {} });
-    } catch {
-      disabledRouterRefused = true;
+    } catch (error) {
+      disabledRefusal = error.message;
     }
     let enabledRefusal = null;
     try {
@@ -498,34 +544,44 @@ it('imports the row 21 memory subpaths through the installed package exports', (
     } catch (error) {
       enabledRefusal = error.message;
     }
-    const degraded = new ClusterMeshMemoryDegradedError('probe');
+    const refusal = new ClusterMeshMemoryDegradedError('probe');
     console.log(JSON.stringify({
-      namespace: disabled.namespace,
-      enabled: disabled.enabled,
-      disabledRouterRefused,
+      namespace: degraded.namespace,
+      enabled: degraded.enabled,
+      paths,
+      fence,
+      disabledRefusal,
       enabledRefusal,
       degraded: {
-        name: degraded.name, code: degraded.code,
-        retriable: degraded.retriable, message: degraded.message,
+        name: refusal.name, code: refusal.code,
+        retriable: refusal.retriable, message: refusal.message,
       },
     }));
   `], { encoding: 'utf8', cwd: apiRoot, timeout: 30_000 });
   const result = JSON.parse(probe.trim().split('\n').at(-1)!) as {
     namespace: string;
     enabled: boolean;
-    disabledRouterRefused: boolean;
+    paths: readonly string[];
+    fence: readonly string[];
+    disabledRefusal: string | null;
     enabledRefusal: string | null;
     degraded: { name: string; code: string; retriable: boolean; message: string };
   };
   expect(result.namespace).toBe('/memory');
+  expect(result.enabled).toBe(true);
+  // Cross-package route parity: the INSTALLED degraded composition mounts
+  // exactly the api projection's route-coverage registry, so a route added to,
+  // removed from or moved inside @sentropic/cluster-mesh/compose/memory fails
+  // here instead of drifting silently between the packages.
+  expect(result.paths).toEqual([...MEMORY_PATHS].sort());
+  expect(result.fence).toEqual(['/v1/*']);
   // Row 21's enabled composition mounts only over the storage kernel's atomic
   // neutral-outbox capability, re-checked against the artifact the access port
-  // was constructed with. The installed package must therefore refuse a
-  // kernel-less port outright rather than mount a namespace it cannot back —
-  // the reason the api projection serves the degraded surface itself — and its
-  // intentionally disabled preparation mounts nothing at all.
-  expect(result.enabled).toBe(false);
-  expect(result.disabledRouterRefused).toBe(true);
+  // was constructed with, so a kernel-less port is refused outright — the
+  // reason the api projection mounts the degraded mode. The intentionally
+  // disabled preparation refuses with its own message, asserted rather than
+  // swallowed.
+  expect(result.disabledRefusal).toMatch(/Cluster Mesh namespace \/memory is disabled/);
   expect(result.enabledRefusal).toMatch(/refuses to compose/);
   // The product write path classifies on this exact shape (503 +
   // cluster_mesh_memory_degraded + retriable), so pin the installed
