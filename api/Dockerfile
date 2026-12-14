@@ -426,31 +426,30 @@ RUN npm prune --omit=dev --workspaces --include-workspace-root
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 # A fresh runtime omits deleted devDependencies and npm download-cache layers.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production
-# Security: pin busybox 1.37.0-r31 — fixes HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Pinned for reproducibility, not apk upgrade.
-RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
+# base/node ships no shell, no package manager and no npm, so this stage runs no
+# RUN at all: the payload arrives by COPY, and the Alpine CVE pins plus the npm
+# removal that used to live here are the base image's own contract now.
+FROM ghcr.io/rhanka/base/node:26@sha256:f1c4092f4e76e2aabea0e664a63e2f87be4939e8ac9d68e40d420adda87ccaf0 AS production
 WORKDIR /workspace
 ENV NODE_ENV=production
-COPY --from=production-dependencies /workspace /workspace
-# Runtime entrypoints and boot migrations use Node directly, never npm/npx.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm && \
-    ! command -v npm && ! command -v npx && test ! -e /root/.npm
+COPY --chown=65532 --from=production-dependencies /workspace /workspace
 # Retained input (canonical contract): /workspace/ui/package.json ships in the
 # production image because it is hashed into API_VERSION; the runtime never
 # imports the ui workspace, whose dependencies are no longer installed here.
-COPY ui/package.json ./ui/package.json
-COPY --from=build /workspace/api/dist /workspace/api/dist
+COPY --chown=65532 ui/package.json ./ui/package.json
+COPY --chown=65532 --from=build /workspace/api/dist /workspace/api/dist
 # BR-39 deploy (D4-a) — bundle the standalone IdP entrypoint + its login/consent
 # screens into the SAME image. The api runtime is untouched (default CMD below);
 # the IdP is selected by a k8s `command: ["node","apps/auth-idp/dist/index.js"]`
 # override run from /workspace (so IDP_WEB_BUILD_DIR=apps/auth-idp/web/build
 # resolves relative to that cwd). Content uses its own Node command in the same image.
-COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
-COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
-COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
+COPY --chown=65532 --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
+COPY --chown=65532 --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
+COPY --chown=65532 --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
 WORKDIR /workspace/api
+# base/node declares ENTRYPOINT ["/usr/bin/node"]; clearing it keeps the CMD below a
+# single node invocation (otherwise compose's `command: [node, dist/index.js]` and
+# this CMD would both be prefixed by the entrypoint and run `node node …`). k8s
+# manifests override `command:`, which already replaces the entrypoint.
+ENTRYPOINT []
 CMD ["node", "dist/index.js"]
