@@ -55,6 +55,9 @@ export async function runS5aProbeV1(ports: S5aProbePortsV1, input: S5aProbeInput
   }
   const stats = await callPort('stat_export', () => ports.statExport());
   if (!stats.ok) return stats;
+  if (typeof stats.value !== 'object' || stats.value === null) {
+    return fail('invalid_measurement', 'stat_export', 'Export stats must be a non-null object');
+  }
   const { uid, freeBytes, quotaBytes } = stats.value;
   if (!Number.isInteger(uid) || uid < 0 || !validBytes(freeBytes) || !validBytes(quotaBytes)) {
     return fail('invalid_measurement', 'stat_export', 'Export stats require non-negative integer UID and finite byte counts');
@@ -72,6 +75,9 @@ export async function runS5aProbeV1(ports: S5aProbePortsV1, input: S5aProbeInput
   const readB = (async () => {
     const nodeB = await callPort('read_node_b', () => ports.readNodeB(input.key));
     if (!nodeB.ok) return nodeB;
+    if (nodeB.value !== null && typeof nodeB.value !== 'string') {
+      return fail('invalid_measurement', 'read_node_b', 'Node B read must return a string or null');
+    }
     const finished = await readClock();
     return finished.ok ? { ok: true as const, value: nodeB.value, finished: finished.value } : finished;
   })();
