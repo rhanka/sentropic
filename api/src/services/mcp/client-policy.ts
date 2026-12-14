@@ -1,5 +1,5 @@
 import { ARTIFACTS_TOOL_SPECS } from '@sentropic/artifacts/mcp-core';
-import { MEMORY_TOOL_NAMES, MUTATING_MEMORY_TOOL_NAMES } from './cluster-registry';
+import { MEMORY_PROVIDER_ID, MEMORY_TOOL_NAMES, MUTATING_MEMORY_TOOL_NAMES } from './cluster-registry';
 
 /**
  * Static claude.ai MCP connector client (public, PKCE, refresh). It replaces the retired
@@ -46,8 +46,15 @@ export const isToolPermitted = (clientId: string, tool: string): boolean =>
 export const isConnectorCapabilityPermitted = (clientId: string, capability: string): boolean =>
   !isReadOnlyClient(clientId) || READ_ONLY_CONNECTOR_CAPABILITIES.includes(capability);
 
+/**
+ * Code-mode read policy. The tool-owning providers (artifacts, engram memory) are granted through
+ * the one exact-name read-only allowlist, exactly as discovery grants them; the gmail/drive
+ * connectors keep their capability set (DEC-116 parity, spec 6A §3.3.3).
+ */
 export const isCodeModeReadPermitted = (clientId: string, providerId: string, name: string): boolean =>
-  providerId === 'sentropic.artifacts' ? isToolPermitted(clientId, name) : isConnectorCapabilityPermitted(clientId, name);
+  providerId === 'sentropic.artifacts' || providerId === MEMORY_PROVIDER_ID
+    ? isToolPermitted(clientId, name)
+    : isConnectorCapabilityPermitted(clientId, name);
 
 /** Compiled tool definition fact the read-only guard reads: exact name and closed mutability. */
 export interface ToolMutabilitySpec {
