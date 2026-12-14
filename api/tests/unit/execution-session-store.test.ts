@@ -10,6 +10,7 @@ import {
   isExecutionSessionAccessError,
   isExecutionSessionConflictError,
   PostgresClusterMeshRuntimeStore,
+  type ExecutionSessionReadScope,
 } from '../../src/services/cluster-mesh/postgres-runtime-store';
 
 const store = new PostgresClusterMeshRuntimeStore();
@@ -58,19 +59,54 @@ describe('PostgresClusterMeshRuntimeStore execution sessions', () => {
     await expect(store.findSession('missing', scope)).resolves.toBeNull();
   });
 
-  it('refuses cross-tenant, wrong-workspace, wrong-principal, and unscoped reads', async () => {
+  it('returns null for out-of-scope reads without leaking existence', async () => {
     await store.createSession(session());
-    for (const [badScope, reason] of [
-      [{ tenantId: 'ten-2', workspaceId: 'ws-1', principalId: 'principal-1' }, 'tenant_mismatch'],
-      [{ tenantId: 'ten-1', workspaceId: 'ws-2', principalId: 'principal-1' }, 'workspace_mismatch'],
-      [{ tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'principal-2' }, 'principal_mismatch'],
-      [{ tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'agent-1' }, 'principal_mismatch'],
-      [undefined, 'scope_required'],
-    ] as const) {
+    for (const outOfScope of [
+      { tenantId: 'ten-2', workspaceId: 'ws-1', principalId: 'principal-1' },
+      { tenantId: 'ten-1', workspaceId: 'ws-2', principalId: 'principal-1' },
+      { tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'principal-2' },
+      { tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'agent-1' },
+    ]) {
+      await expect(store.findSession('sess-1', outOfScope)).resolves.toBeNull();
+      await expect(store.forExecutionSessionScope(outOfScope).findSession('sess-1')).resolves.toBeNull();
+    }
+  });
+
+  it('refuses missing or blank scope fields before querying', async () => {
+    await store.createSession(session());
+    for (const badScope of [
+      undefined,
+      { tenantId: '  ', workspaceId: 'ws-1', principalId: 'principal-1' },
+      { tenantId: 'ten-1', workspaceId: '', principalId: 'principal-1' },
+      { tenantId: 'ten-1', workspaceId: 'ws-1', principalId: '  ' },
+      { tenantId: 'ten-1' } as unknown as ExecutionSessionReadScope,
+      { tenantId: 'ten-1', workspaceId: 'ws-1' } as unknown as ExecutionSessionReadScope,
+      { workspaceId: 'ws-1', principalId: 'principal-1' } as unknown as ExecutionSessionReadScope,
+    ]) {
       const err = await store.findSession('sess-1', badScope).catch((e: unknown) => e);
+      expect(isExecutionSessionAccessError(err)).toBe(true);
+      expect(err).toMatchObject({ code: 'execution_session_access_refused', reason: 'scope_required' });
+      if (badScope) {
+        const boundErr = await store.forExecutionSessionScope(badScope).findSession('sess-1').catch((e: unknown) => e);
+        expect(isExecutionSessionAccessError(boundErr)).toBe(true);
+        expect(boundErr).toMatchObject({ code: 'execution_session_access_refused', reason: 'scope_required' });
+      }
+    }
+  });
+
+  it('refuses scope-bound createSession outside the caller scope', async () => {
+    for (const [boundScope, overrides, reason] of [
+      [scope, { tenantId: 'ten-2' }, 'tenant_mismatch'],
+      [scope, { workspaceId: 'ws-2' }, 'workspace_mismatch'],
+      [scope, { principalId: 'principal-2' }, 'principal_mismatch'],
+      [{ tenantId: 'ten-1', workspaceId: ' ', principalId: 'principal-1' }, {}, 'scope_required'],
+    ] as const) {
+      const err = await store.forExecutionSessionScope(boundScope).createSession(session(overrides)).catch((e: unknown) => e);
       expect(isExecutionSessionAccessError(err)).toBe(true);
       expect(err).toMatchObject({ code: 'execution_session_access_refused', reason });
     }
+    const rows = await db.select({ sessionId: clusterMeshExecutionSessions.sessionId }).from(clusterMeshExecutionSessions);
+    expect(rows).toEqual([]);
   });
 
   it('enforces the E2a generation and principal guard before persistence', async () => {
