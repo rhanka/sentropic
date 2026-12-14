@@ -75,12 +75,31 @@ describe('execution provider contract (E10r)', () => {
       { ...validRequest, credentialHandle: { secret: 'raw' } },
       { ...validRequest, apiKey: 'sk-12345' },
       { ...validRequest, credential: 'raw-secret' },
+      { ...validRequest, api_key: 'sk-12345' },
+      { ...validRequest, API_KEY: 'sk-12345' },
+      { ...validRequest, secret: 'raw-secret' },
+      { ...validRequest, token: 'tok-secret' },
+      { ...validRequest, password: 'pw-secret' },
+      { ...validRequest, headers: { Authorization: 'Bearer tok-abc' } },
+      { ...validRequest, env: { OPENAI_API_KEY: 'sk-proj-abc' } },
+      { ...validRequest, extra: { nested: { private_key: 'pem-data' } } },
     ]) {
       expect(validateExecutionProviderRequest(bad)).toMatchObject({
         ok: false,
         error: { code: 'credential_value_forbidden' },
       });
     }
+  });
+
+  it('refuses unknown keys at every level without silent stripping', () => {
+    expect(validateExecutionProviderRequest({ ...validRequest, extraField: 'unexpected' })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_request' },
+    });
+    expect(validateExecutionProviderRequest({ ...validRequest, nested: { foo: 'bar' } })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_request' },
+    });
   });
 
   it('never falls back implicitly to another provider and enforces adapter capabilities', () => {
@@ -96,7 +115,16 @@ describe('execution provider contract (E10r)', () => {
     );
     expect(unsupportedOp).toMatchObject({ ok: false, error: { code: 'unsupported_operation' } });
 
-    const explicitFallback = validateExecutionProviderRequest({ ...validRequest, fallbackProvider: 'claude' });
-    expect(explicitFallback).toMatchObject({ ok: false, error: { code: 'fallback_forbidden' } });
+    for (const bad of [
+      { ...validRequest, fallbackProvider: 'claude' },
+      { ...validRequest, fallback_provider: 'claude' },
+      { ...validRequest, FALLBACK_PROVIDERS: ['claude'] },
+      { ...validRequest, meta: { fallback_provider: 'claude' } },
+    ]) {
+      expect(validateExecutionProviderRequest(bad)).toMatchObject({
+        ok: false,
+        error: { code: 'fallback_forbidden' },
+      });
+    }
   });
 });
