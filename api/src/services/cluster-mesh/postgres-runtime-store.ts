@@ -30,7 +30,6 @@ const WORKSTATION_REF = 'session-workstation:';
 export interface ExecutionSessionReadScope {
   readonly tenantId: string;
   readonly workspaceId?: string;
-  readonly agentInstanceId?: string;
   readonly principalId?: string;
 }
 export type ExecutionSessionAccessReason = 'scope_required' | 'tenant_mismatch' | 'workspace_mismatch' | 'principal_mismatch';
@@ -47,16 +46,17 @@ export const isExecutionSessionAccessError = (e: unknown): e is ExecutionSession
 
 const SESSION_KEYS = [
   'schemaVersion', 'sessionId', 'tenantId', 'repositoryId', 'workspaceId', 'laneId',
-  'agentInstanceId', 'generationId', 'executionGeneration', 'podUid', 'registrationId',
-  'ptyIncarnation', 'providerAccountId', 'providerConversationId', 'status',
+  'principalId', 'agentInstanceId', 'generationId', 'executionGeneration', 'podUid',
+  'registrationId', 'ptyIncarnation', 'providerAccountId', 'providerConversationId', 'status',
 ] as const;
 type ExecutionSessionRow = typeof clusterMeshExecutionSessions.$inferSelect;
 const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSessionV1 => ({
   schemaVersion: 1, sessionId: row.sessionId, tenantId: row.tenantId, repositoryId: row.repositoryId,
-  workspaceId: row.workspaceId, laneId: row.laneId, agentInstanceId: row.agentInstanceId,
-  generationId: row.generationId, executionGeneration: row.executionGeneration,
-  podUid: row.podUid ?? undefined, registrationId: row.registrationId ?? undefined,
-  ptyIncarnation: row.ptyIncarnation ?? undefined, providerAccountId: row.providerAccountId ?? undefined,
+  workspaceId: row.workspaceId, laneId: row.laneId, principalId: row.principalId,
+  agentInstanceId: row.agentInstanceId, generationId: row.generationId,
+  executionGeneration: row.executionGeneration, podUid: row.podUid ?? undefined,
+  registrationId: row.registrationId ?? undefined, ptyIncarnation: row.ptyIncarnation ?? undefined,
+  providerAccountId: row.providerAccountId ?? undefined,
   providerConversationId: row.providerConversationId ?? undefined,
   status: row.status as StoredExecutionSessionV1['status'],
   createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
@@ -66,7 +66,7 @@ const executionSessionMatches = (cur: StoredExecutionSessionV1, input: StoredExe
   && (input.createdAt === undefined || cur.createdAt === date(input.createdAt).toISOString())
   && (input.updatedAt === undefined || cur.updatedAt === date(input.updatedAt).toISOString());
 const assertExecutionSessionScope = (
-  record: Pick<StoredExecutionSessionV1, 'tenantId' | 'workspaceId' | 'agentInstanceId'>,
+  record: Pick<StoredExecutionSessionV1, 'tenantId' | 'workspaceId' | 'principalId'>,
   scope?: ExecutionSessionReadScope,
 ): void => {
   if (!scope?.tenantId?.trim()) throw new ExecutionSessionAccessError('scope_required');
@@ -74,9 +74,7 @@ const assertExecutionSessionScope = (
   if (scope.workspaceId !== undefined && (!scope.workspaceId.trim() || record.workspaceId !== scope.workspaceId)) {
     throw new ExecutionSessionAccessError('workspace_mismatch');
   }
-  const principal = scope.agentInstanceId ?? scope.principalId;
-  if ((scope.agentInstanceId !== undefined && scope.principalId !== undefined && scope.agentInstanceId !== scope.principalId)
-    || (principal !== undefined && (!principal.trim() || record.agentInstanceId !== principal))) {
+  if (scope.principalId !== undefined && (!scope.principalId.trim() || record.principalId !== scope.principalId)) {
     throw new ExecutionSessionAccessError('principal_mismatch');
   }
 };
