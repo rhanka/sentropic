@@ -664,6 +664,24 @@ build-api-image-fresh: ## Force a no-cache production build and record its ident
 .PHONY: build-api
 build-api: build-api-image
 
+# L1 (STUDY.md section 5): measurement only, never a build. Ceilings are an
+# owner decision, so both budget variables default to empty (no ceiling).
+IMAGE_REPORT_MAX_MB ?=
+IMAGE_REPORT_BUDGETS ?=
+IMAGE_REPORT_METRIC ?= unpacked
+.PHONY: image-report
+image-report: ## Print unpacked/compressed size per built image tag (optional ceilings: IMAGE_REPORT_MAX_MB, IMAGE_REPORT_BUDGETS="api=2000,ui=300")
+	@node scripts/ci/image-report.mjs \
+		--image api=$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION) \
+		--image api-dev=$(REGISTRY)/$(API_IMAGE_NAME):dev-$(API_VERSION) \
+		--image ui=$(REGISTRY)/$(UI_IMAGE_NAME):$(UI_VERSION) \
+		--image ui-dev=$(REGISTRY)/$(UI_IMAGE_NAME):dev-$(UI_VERSION) \
+		--image api-tools=$(API_TOOL_IMAGE) \
+		--image e2e=$(REGISTRY)/$(E2E_IMAGE_NAME):$(E2E_VERSION) \
+		--metric $(IMAGE_REPORT_METRIC) \
+		$(if $(IMAGE_REPORT_MAX_MB),--max-mb $(IMAGE_REPORT_MAX_MB)) \
+		$(foreach budget,$(subst $(comma), ,$(IMAGE_REPORT_BUDGETS)),--budget $(budget))
+
 .PHONY: save-api
 save-api: ## Save API Docker image as tar artifact
 	@$(MAKE) record-api-image ENV=$(ENV)
@@ -3175,7 +3193,7 @@ test-ci-live-provider-receipt: ## Reject incomplete live tuple and missing daily
 	node --test scripts/ci/live-provider-receipt.test.mjs
 
 test-ci-dev-image-pin: ## Prove dev-stack startup clears the production image pin
-	node --test scripts/ci/dev-image-pin.test.mjs
+	node --test scripts/ci/dev-image-pin.test.mjs scripts/ci/image-report.test.mjs
 
 ci-live-provider-select: ## Select a complete main application qualification before live dispatch
 	node scripts/ci/live-provider-receipt.mjs select
@@ -4000,7 +4018,7 @@ audit-%: ## Audit components for service (usage: make audit-<service> COMPONENT=
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps -e TARGET=development $* npm outdated || echo 'No outdated packages'; \
 		elif [ "$(COMPONENT)" = "nginx" ] && [ "$*" = "ui" ]; then \
 			echo "🌐 Checking Nginx version (ui production)..."; \
-			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps -e TARGET=production ui nginx -v; \
+			$(DOCKER_COMPOSE) -f docker-compose.yml run --rm --no-deps -e TARGET=production ui nginx -v; \
 		else \
 			echo "📦 Checking $(COMPONENT) version for $*..."; \
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps -e TARGET=development $* sh -c "grep '\"$(COMPONENT)\"' package.json && npm view $(COMPONENT) version"; \
@@ -4015,7 +4033,7 @@ audit-%: ## Audit components for service (usage: make audit-<service> COMPONENT=
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps postgres postgres --version; \
 		elif [ "$(COMPONENT)" = "nginx" ]; then \
 			echo "🌐 Checking Nginx version..."; \
-			TARGET=production $(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps ui nginx -v; \
+			TARGET=production $(DOCKER_COMPOSE) -f docker-compose.yml run --rm --no-deps ui nginx -v; \
 		elif [ "$(COMPONENT)" = "maildev" ]; then \
 			echo "📧 Checking MailDev version..."; \
 			$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml run --rm --no-deps maildev --version 2>/dev/null || \
