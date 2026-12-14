@@ -109,6 +109,7 @@ export interface StoredExecutionSessionV1 {
   readonly repositoryId: string;
   readonly workspaceId: string;
   readonly laneId: string;
+  readonly principalId: string;
   readonly agentInstanceId: string;
   readonly generationId: string;
   readonly executionGeneration: number;
@@ -122,10 +123,13 @@ export interface StoredExecutionSessionV1 {
   readonly updatedAt?: string;
 }
 
-export type ExecutionSessionGenerationReason =
-  | 'invalid_schema_version' | 'missing_generation_id' | 'invalid_execution_generation';
+const MAX_EXECUTION_GENERATION = 2_147_483_647;
+const isBlank = (v: unknown): boolean => typeof v !== 'string' || v.trim().length === 0;
 
-/** Refusal raised when an execution session record lacks a valid schema or generation binding. */
+export type ExecutionSessionGenerationReason =
+  | 'invalid_schema_version' | 'missing_generation_id' | 'missing_principal_id' | 'invalid_execution_generation';
+
+/** Refusal raised when an execution session record lacks a valid schema, principal or generation binding. */
 export class ExecutionSessionGenerationError extends Error {
   readonly code = 'execution_session_generation_required';
   constructor(public readonly reason: ExecutionSessionGenerationReason) {
@@ -137,13 +141,16 @@ export class ExecutionSessionGenerationError extends Error {
 export const isExecutionSessionGenerationError = (e: unknown): e is ExecutionSessionGenerationError =>
   e instanceof ExecutionSessionGenerationError;
 
-/** Validates schema version and dual generation bindings before persisting an execution session. */
+/** Validates schema version, principal and dual generation bindings before persisting an execution session. */
 export function assertStoredExecutionSessionV1(session: StoredExecutionSessionV1): StoredExecutionSessionV1 {
   if (session.schemaVersion !== 1) throw new ExecutionSessionGenerationError('invalid_schema_version');
-  if (typeof session.generationId !== 'string' || session.generationId.trim().length === 0) {
-    throw new ExecutionSessionGenerationError('missing_generation_id');
-  }
-  if (!Number.isSafeInteger(session.executionGeneration) || session.executionGeneration < 1) {
+  if (isBlank(session.principalId)) throw new ExecutionSessionGenerationError('missing_principal_id');
+  if (isBlank(session.generationId)) throw new ExecutionSessionGenerationError('missing_generation_id');
+  if (
+    !Number.isSafeInteger(session.executionGeneration)
+    || session.executionGeneration < 1
+    || session.executionGeneration > MAX_EXECUTION_GENERATION
+  ) {
     throw new ExecutionSessionGenerationError('invalid_execution_generation');
   }
   return session;
