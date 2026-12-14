@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionSessionStatus, StoredExecutionSessionV1 } from '@sentropic/cluster-mesh';
 import { db } from '../../src/db/client';
 import { clusterMeshExecutionSessions } from '../../src/db/control-schema';
 import {
   isExecutionSessionAccessError,
   PostgresClusterMeshRuntimeStore,
+  type ExecutionSessionReadScope,
 } from '../../src/services/cluster-mesh/postgres-runtime-store';
 import {
   ALLOWED_EXECUTION_SESSION_TRANSITIONS,
@@ -119,22 +120,79 @@ describe('PostgresExecutionSessionTransitions', () => {
     await expect(store.findSession('sess-1', scope)).resolves.toEqual(winners[0].session);
   });
 
-  it('enforces tenant, workspace, and principal scope parity with E2b1 and reports not_found', async () => {
-    await expect(transitions.transition({
+  it('produces exactly one winner for two concurrent transitions with the same CAS', async () => {
+    await store.createSession(session({ status: 'transferring' }));
+    const req = {
+      sessionId: 'sess-1', scope, fromStatus: 'transferring' as const, toStatus: 'active' as const,
+      ...gen, nextGenerationId: 'gen-2', nextExecutionGeneration: 2,
+    };
+    const results = await Promise.all([transitions.transition(req), transitions.transition(req)]);
+    const winners = results.filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
+    const losers = results.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(winners[0]).toMatchObject({ ok: true, session: { status: 'active', generationId: 'gen-2', executionGeneration: 2 } });
+    expect(losers[0]).toEqual({
+      ok: false, outcome: 'stale', currentStatus: 'active',
+      currentGenerationId: 'gen-2', currentExecutionGeneration: 2,
+    });
+    await expect(store.findSession('sess-1', scope)).resolves.toEqual(winners[0].session);
+  });
+
+  it('returns not_found for missing and out-of-scope transitions without leaking existence', async () => {
+    const missing = await transitions.transition({
       sessionId: 'missing', scope, fromStatus: 'pending', toStatus: 'active', ...gen,
-    })).resolves.toEqual({ ok: false, outcome: 'not_found' });
+    });
+    expect(missing).toEqual({ ok: false, outcome: 'not_found' });
     const initial = await store.createSession(session({ status: 'active' }));
-    for (const [badScope, reason] of [
-      [{ tenantId: 'ten-2', workspaceId: 'ws-1', principalId: 'principal-1' }, 'tenant_mismatch'],
-      [{ tenantId: 'ten-1', workspaceId: 'ws-2', principalId: 'principal-1' }, 'workspace_mismatch'],
-      [{ tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'principal-2' }, 'principal_mismatch'],
-      [undefined, 'scope_required'],
-    ] as const) {
-      const err = await transitions.forScope(badScope as typeof scope).transition({
+    for (const outOfScope of [
+      { tenantId: 'ten-2', workspaceId: 'ws-1', principalId: 'principal-1' },
+      { tenantId: 'ten-1', workspaceId: 'ws-2', principalId: 'principal-1' },
+      { tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'principal-2' },
+      { tenantId: 'ten-1', workspaceId: 'ws-1', principalId: 'agent-1' },
+    ]) {
+      await expect(transitions.transition({
+        sessionId: 'sess-1', scope: outOfScope, fromStatus: 'active', toStatus: 'quiescing', ...gen,
+      })).resolves.toEqual(missing);
+      await expect(transitions.close({
+        sessionId: 'sess-1', scope: outOfScope, fromStatus: 'active', ...gen,
+      })).resolves.toEqual(missing);
+      await expect(transitions.forScope(outOfScope).transition({
         sessionId: 'sess-1', fromStatus: 'active', toStatus: 'quiescing', ...gen,
-      }).catch((e: unknown) => e);
-      expect(isExecutionSessionAccessError(err)).toBe(true);
-      expect(err).toMatchObject({ code: 'execution_session_access_refused', reason });
+      })).resolves.toEqual(missing);
+    }
+    await expect(store.findSession('sess-1', scope)).resolves.toEqual(initial);
+  });
+
+  it('refuses missing or blank scope fields before any query', async () => {
+    const initial = await store.createSession(session({ status: 'active' }));
+    const spies = [vi.spyOn(db, 'select'), vi.spyOn(db, 'update'), vi.spyOn(db, 'transaction'), vi.spyOn(db, 'execute')];
+    try {
+      for (const badScope of [
+        undefined,
+        { tenantId: '  ', workspaceId: 'ws-1', principalId: 'principal-1' },
+        { tenantId: 'ten-1', workspaceId: '', principalId: 'principal-1' },
+        { tenantId: 'ten-1', workspaceId: 'ws-1', principalId: '  ' },
+        { tenantId: 'ten-1' } as unknown as ExecutionSessionReadScope,
+        { tenantId: 'ten-1', workspaceId: 'ws-1' } as unknown as ExecutionSessionReadScope,
+        { workspaceId: 'ws-1', principalId: 'principal-1' } as unknown as ExecutionSessionReadScope,
+      ]) {
+        const directErr = await transitions.transition({
+          sessionId: 'sess-1', scope: badScope as ExecutionSessionReadScope, fromStatus: 'active', toStatus: 'quiescing', ...gen,
+        }).catch((e: unknown) => e);
+        expect(isExecutionSessionAccessError(directErr)).toBe(true);
+        expect(directErr).toMatchObject({ code: 'execution_session_access_refused', reason: 'scope_required' });
+        if (badScope) {
+          const scopedErr = await transitions.forScope(badScope).transition({
+            sessionId: 'sess-1', fromStatus: 'active', toStatus: 'quiescing', ...gen,
+          }).catch((e: unknown) => e);
+          expect(isExecutionSessionAccessError(scopedErr)).toBe(true);
+          expect(scopedErr).toMatchObject({ code: 'execution_session_access_refused', reason: 'scope_required' });
+        }
+      }
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
     await expect(store.findSession('sess-1', scope)).resolves.toEqual(initial);
   });
