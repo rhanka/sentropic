@@ -56,7 +56,14 @@ import {
   type SessionDbPort,
   type SessionFrontIngestInput,
 } from '../../src/memory/access-port.js';
-import { createMemoryNamespaceModule, type AtomicNeutralOutboxCapability } from '../../src/compose/memory.js';
+import {
+  createDegradedMemoryNamespaceModule,
+  createMemoryNamespaceModule,
+  MEMORY_DEGRADED_BANNER,
+  MEMORY_PATHS,
+  MEMORY_UNBACKED_FENCE_ID,
+  type AtomicNeutralOutboxCapability,
+} from '../../src/compose/memory.js';
 import { disabledNamespaceModule } from '../../src/compose/disabled.js';
 
 const OUTBOX_CHAIN = 'memory-projection-outbox';
@@ -2346,4 +2353,120 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+// Row 22 (6A-S1d) mounts row 21's composition in `api`, and that host binds no
+// storage kernel yet. The package therefore exposes an explicit degraded,
+// unbacked composition: it takes no writable port and no scope-outbox-v1
+// capability, owns the canonical route table and the 503 refusal shape, and
+// runs the authority gate ahead of that refusal — so binding a kernel in rows
+// 23/24/28 never turns a 503 into a 401 for the same request.
+describe('the degraded, unbacked /memory composition (row 22 projection)', () => {
+  const UNAUTHENTICATED = { error: 'unauthenticated' };
+  const buildRouter = (options: { readonly authenticated?: boolean } = {}) =>
+    createDegradedMemoryNamespaceModule({
+      authenticate: async (c, next) => {
+        if (!options.authenticated) return c.json(UNAUTHENTICATED, 401);
+        return next();
+      },
+    }).createRouter({ context: {} as never, receipts: {} as never });
+
+  const ingest = (
+    router: ReturnType<typeof buildRouter>,
+    body: string,
+    headers: Record<string, string> = {},
+  ): Promise<Response> => router.request('/v1/session-front/ingest', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body,
+  });
+
+  it('mounts the canonical route table, serves the degraded status and cannot be wired unfenced', async () => {
+    const router = buildRouter({ authenticated: true });
+    expect(MEMORY_PATHS).toEqual(['/v1/health', '/v1/session-front/ingest']);
+    expect(router.routes.filter((route) => route.method !== 'ALL').map((route) => route.path).sort())
+      .toEqual([...MEMORY_PATHS].sort());
+    // The fence belongs to the host and is applied once, at the /v1/* prefix.
+    expect(router.routes.filter((route) => route.method === 'ALL').map((route) => route.path))
+      .toEqual(['/v1/*']);
+    expect((await router.request('/v1/health')).status).toBe(401);
+
+    const health = await router.request('/v1/health', { headers: { authorization: 'Bearer test' } });
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({
+      state: 'degraded',
+      mode: 'external-host',
+      degradedReason: 'remote_unreachable',
+      userVisibleBanner: MEMORY_DEGRADED_BANNER,
+      pendingOutboxUnits: 0,
+      localFenceId: MEMORY_UNBACKED_FENCE_ID,
+    });
+
+    // No fence, no mount: an unbacked namespace is never served unauthenticated.
+    expect(() => createDegradedMemoryNamespaceModule({} as never))
+      .toThrow(/refuses to compose without the host authenticate fence/);
+  });
+
+  it('answers a write without a verified mandate carrier 401 exactly like the enabled router, before the 503', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-r12-row22-degraded-'));
+    let h: Harness | undefined;
+    try {
+      h = harness(dir);
+      const degraded = buildRouter({ authenticated: true });
+      const authed = { authorization: 'Bearer test' };
+      const body = JSON.stringify(ingestInput());
+
+      const refusal = await ingest(degraded, body, authed);
+      const enabledRefusal = await ingest(h.router, body, authed);
+      expect(refusal.status).toBe(401);
+      expect(enabledRefusal.status).toBe(401);
+      expect(await refusal.json()).toEqual(await enabledRefusal.json());
+
+      // A present-but-malformed carrier fails closed too: reading one is not a
+      // licence to answer the retriable degraded 503.
+      expect((await ingest(degraded, body, {
+        ...authed, 'x-sentropic-h2a-mandate': 'not-base64url!',
+      })).status).toBe(401);
+
+      // Only a structurally valid carrier reaches the degraded refusal.
+      const refused = await ingest(degraded, body, {
+        ...authed, 'x-sentropic-h2a-mandate': headerOf(AUTHORITY.carrier),
+      });
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toEqual({
+        error: {
+          code: 'cluster_mesh_memory_degraded', message: MEMORY_DEGRADED_BANNER, retriable: true,
+        },
+      });
+    } finally {
+      closeAll(h?.memory.kernel, h?.sessionDb.kernel);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('validates the ingest body as a plain object and exposes no successful write path', async () => {
+    const router = buildRouter({ authenticated: true });
+    const carried = {
+      authorization: 'Bearer test', 'x-sentropic-h2a-mandate': headerOf(AUTHORITY.carrier),
+    };
+    for (const primitive of ['null', '[]', '42', '"turn"', 'true']) {
+      const response = await ingest(router, primitive, carried);
+      expect(response.status, primitive).toBe(400);
+      expect(await response.json(), primitive)
+        .toEqual({ error: { code: 'invalid_schema', message: 'ingest body must be a JSON object' } });
+    }
+
+    const body = JSON.stringify(ingestInput());
+    for (const [probe, headers] of [
+      [body, {}],
+      [body, { 'x-sentropic-h2a-mandate': 'bm90LWEtbWFuZGF0ZQ' }],
+      [body, carried],
+      ['{not json', carried],
+      ['null', carried],
+    ] as const) {
+      const status = (await ingest(router, probe, headers)).status;
+      expect([400, 401, 503], `${headers['x-sentropic-h2a-mandate'] ?? 'no carrier'} ${probe.slice(0, 12)}`)
+        .toContain(status);
+    }
+  });
 });
