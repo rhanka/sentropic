@@ -52,22 +52,27 @@ export interface ExecutionProviderValidationOptions { readonly provider?: Execut
 const ALLOWED_KEYS = new Set(['provider', 'model', 'credentialHandle', 'operation', 'sessionId', 'workspaceId']);
 const FALLBACK_KEY = /fallback/i;
 const SECRET_KEY = /(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|authorization|credentials?|bearer)/i;
-const SECRET_PREFIX = /^(?:Bearer\s|Basic\s|sk-|AIza|gh[pos]_|github_pat_|AKIA|xox[bp]-|-----BEGIN|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/u;
+const SECRET_PREFIX = /^(?:(?:bearer|basic)\s|sk-|AIza|ya29\.|gh[pousr]_|github_pat_|A[KS]IA|xox[bp]-|-----BEGIN|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/iu;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v === v.trim();
 const refuse = (code: ExecutionProviderRefusalCode, message: string, provider?: string): ExecutionProviderOutcomeV1<never> =>
   ({ ok: false, error: provider !== undefined ? { code, message, provider } : { code, message } });
-const scanUnknown = (v: unknown, seen: WeakSet<object>, checkStr: boolean): ExecutionProviderRefusalCode | undefined => {
+const scan = (v: unknown, seen: WeakSet<object>, top: boolean, checkStr: boolean): ExecutionProviderRefusalCode | undefined => {
   if (typeof v === 'string') return checkStr && SECRET_PREFIX.test(v) ? 'credential_value_forbidden' : undefined;
   if (typeof v !== 'object' || v === null || seen.has(v)) return undefined;
   seen.add(v);
   let bad: ExecutionProviderRefusalCode | undefined;
-  const entries = Array.isArray(v) ? v.map((x) => ['', x] as const) : Reflect.ownKeys(v).map((k) => [typeof k === 'string' ? k : (k.description ?? ''), (v as Record<PropertyKey, unknown>)[k]] as const);
-  for (const [name, val] of entries) {
+  const entries = Array.isArray(v)
+    ? v.map((x) => ['', x, true] as const)
+    : Reflect.ownKeys(v).map((k) => [typeof k === 'string' ? k : (k.description ?? ''), (v as Record<PropertyKey, unknown>)[k], top && typeof k === 'string' && ALLOWED_KEYS.has(k)] as const);
+  for (const [name, val, allowed] of entries) {
     if (FALLBACK_KEY.test(name)) return 'fallback_forbidden';
-    if (name !== 'credentialHandle' && SECRET_KEY.test(name)) bad = 'credential_value_forbidden';
-    const hit = scanUnknown(val, seen, checkStr);
+    if (!allowed) {
+      if (name !== 'credentialHandle' && SECRET_KEY.test(name)) bad = 'credential_value_forbidden';
+      else if (top && !Array.isArray(v)) bad ??= 'invalid_request';
+    }
+    const hit = scan(val, seen, false, checkStr || !allowed);
     if (hit === 'fallback_forbidden') return hit;
-    bad ??= hit;
+    if (hit === 'credential_value_forbidden') bad = hit;
   }
   return bad;
 };
@@ -79,33 +84,16 @@ export function validateExecutionProviderRequest(
 ): ExecutionProviderOutcomeV1<ExecutionProviderRequestV1> {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return refuse('invalid_request', 'provider request must be an object');
   const r = input as Record<PropertyKey, unknown>;
-  const provider = r.provider;
-  const knownProvider = typeof provider === 'string' && (EXECUTION_PROVIDER_IDS as readonly string[]).includes(provider) ? provider : undefined;
-  const seen = new WeakSet<object>([r]);
-  let bad: ExecutionProviderRefusalCode | undefined;
-  for (const k of Reflect.ownKeys(r)) {
-    const name = typeof k === 'string' ? k : (k.description ?? '');
-    const allowed = typeof k === 'string' && ALLOWED_KEYS.has(k);
-    if (!allowed) bad = FALLBACK_KEY.test(name) ? 'fallback_forbidden' : SECRET_KEY.test(name) ? 'credential_value_forbidden' : (bad ?? 'invalid_request');
-    if (bad === 'fallback_forbidden') return refuse(bad, 'provider fallback is forbidden', knownProvider);
-    const hit = scanUnknown(r[k], seen, !allowed);
-    if (hit === 'fallback_forbidden') return refuse(hit, 'provider fallback is forbidden', knownProvider);
-    if (hit === 'credential_value_forbidden') bad = hit;
-  }
-  if (bad) return refuse(bad, bad === 'credential_value_forbidden' ? 'raw credential values are forbidden; pass credentialHandle' : 'unexpected request field', knownProvider);
-  if (!knownProvider || (options.provider !== undefined && knownProvider !== options.provider)) {
-    return refuse('unknown_provider', 'unknown or mismatched execution provider', knownProvider);
-  }
+  const knownProvider = typeof r.provider === 'string' && (EXECUTION_PROVIDER_IDS as readonly string[]).includes(r.provider) ? r.provider : undefined;
+  const bad = scan(r, new WeakSet(), true, false);
+  if (bad) return refuse(bad, bad === 'fallback_forbidden' ? 'provider fallback is forbidden' : bad === 'credential_value_forbidden' ? 'raw credential values are forbidden; pass credentialHandle' : 'unexpected request field', knownProvider);
+  if (!knownProvider || (options.provider !== undefined && knownProvider !== options.provider)) return refuse('unknown_provider', 'unknown or mismatched execution provider', knownProvider);
   const op = r.operation;
-  if (typeof op !== 'string' || !(EXECUTION_PROVIDER_OPERATIONS as readonly string[]).includes(op) || (options.supportedOperations !== undefined && !options.supportedOperations.includes(op as ExecutionProviderOperation))) {
-    return refuse('unsupported_operation', 'unsupported provider operation', knownProvider);
-  }
+  if (typeof op !== 'string' || !(EXECUTION_PROVIDER_OPERATIONS as readonly string[]).includes(op) || (options.supportedOperations !== undefined && !options.supportedOperations.includes(op as ExecutionProviderOperation))) return refuse('unsupported_operation', 'unsupported provider operation', knownProvider);
   if (!isText(r.model)) return refuse('missing_model', 'model is required', knownProvider);
   const handle = r.credentialHandle;
   if (handle === undefined || handle === null || (typeof handle === 'string' && handle.trim().length === 0)) return refuse('missing_credential_handle', 'credentialHandle is required', knownProvider);
   if (typeof handle !== 'string' || SECRET_PREFIX.test(handle) || /[\s=]/u.test(handle)) return refuse('credential_value_forbidden', 'credentialHandle must be an opaque handle, not a secret value', knownProvider);
-  if ((r.sessionId !== undefined && !isText(r.sessionId)) || (r.workspaceId !== undefined && !isText(r.workspaceId)) || (!isText(r.sessionId) && !isText(r.workspaceId))) {
-    return refuse('invalid_request', 'sessionId or workspaceId reference is required', knownProvider);
-  }
+  if ((r.sessionId !== undefined && !isText(r.sessionId)) || (r.workspaceId !== undefined && !isText(r.workspaceId)) || (!isText(r.sessionId) && !isText(r.workspaceId))) return refuse('invalid_request', 'sessionId or workspaceId reference is required', knownProvider);
   return { ok: true, value: { provider: knownProvider as ExecutionProviderId, model: r.model, credentialHandle: handle, operation: op as ExecutionProviderOperation, ...(isText(r.sessionId) ? { sessionId: r.sessionId } : {}), ...(isText(r.workspaceId) ? { workspaceId: r.workspaceId } : {}) } };
 }
