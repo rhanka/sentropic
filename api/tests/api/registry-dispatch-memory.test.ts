@@ -14,8 +14,8 @@ import { createRegistryDispatchRouter, type RegistryDispatchPorts } from '../../
 import { MEMORY_CATALOG_CACHE_KEY_FIELDS, HostRegistryCatalogSource, memoryCatalogCacheKey,
   type MemoryCatalogAuthority } from '../../src/services/catalog/sources/host-registry-source';
 import type { ToolEntry } from '../../src/services/catalog/types';
-import { READ_ONLY_TOOL_ALLOWLIST, SENTROPIC_MCP_CLIENT_ID, isToolPermitted,
-  nonReadOnlyAllowlistEntries } from '../../src/services/mcp/client-policy';
+import { READ_ONLY_TOOL_ALLOWLIST, SENTROPIC_MCP_CLIENT_ID, isCodeModeReadPermitted,
+  isToolPermitted, nonReadOnlyAllowlistEntries } from '../../src/services/mcp/client-policy';
 import { createCatalogContextResolver } from '../../src/services/catalog/request-context';
 
 // Spec 6A §3.3.3-3.3.4 / §3.4 (`6A-S2-A`): ONE compiled plan and ONE host transport dispatcher
@@ -337,5 +337,21 @@ describe('compiled app registry memory dispatch', () => {
       .toEqual(['engram_memory_get', 'engram_memory_search']);
     verdict = authority({ h2aContextMandateVerified: true });
     expect(memoryNamesOf(mandateSource.snapshot(alice))).toEqual([...memoryNames()].sort());
+  });
+
+  it('the read-only client reaches the two memory reads through the code-mode policy and never the four mutations', () => {
+    // The memory reads grant through the same exact-name allowlist as the artifacts tools ...
+    expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, MEMORY_PROVIDER_ID, 'engram_memory_search'))
+      .toBe(true);
+    expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, MEMORY_PROVIDER_ID, 'engram_memory_get'))
+      .toBe(true);
+    for (const name of mutatingNames) {
+      expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, MEMORY_PROVIDER_ID, name)).toBe(false);
+    }
+    // ... a client outside the read-only set keeps the whole surface ...
+    expect(isCodeModeReadPermitted('client-a', MEMORY_PROVIDER_ID, 'engram_memory_forget')).toBe(true);
+    // ... and a capability connector keeps its gmail/drive allowlist.
+    expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, 'gmail', 'messages.get')).toBe(true);
+    expect(isCodeModeReadPermitted(SENTROPIC_MCP_CLIENT_ID, 'gmail', 'messages.send')).toBe(false);
   });
 });
