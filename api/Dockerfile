@@ -298,6 +298,9 @@ CMD ["npm", "run", "dev"]
 
 # Retain legacy esbuild interfaces while rebuilding their embedded Go runtime.
 FROM golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0 AS ci-esbuild
+# Static Go binaries: ci-tool-base executes these esbuild ELFs on the glibc node-dev
+# stage, so the musl toolchain must not leave a dynamically linked build.
+ENV CGO_ENABLED=0
 RUN mkdir -p /patched && \
     GOBIN=/patched go install github.com/evanw/esbuild/cmd/esbuild@v0.19.12 && \
     mv /patched/esbuild /patched/esbuild-0.19.12 && \
@@ -308,17 +311,19 @@ RUN mkdir -p /patched && \
 # This target is a toolbox only; the production target is the shipped SUT.
 # Keep npm/esbuild preparation independent of source-dependent workspace builds.
 FROM dependencies AS ci-tool-base
-COPY --chown=65532 --from=ci-esbuild /patched /patched
+# Staged under /tmp: this stage is uid 65532, and removing a directory under / needs
+# write access on /, which it never has. /tmp is 1777 on node-dev.
+COPY --chown=65532 --from=ci-esbuild /tmp/patched /tmp/patched
 RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').version")" = 0.19.12 && \
     test "$(node -p "require('/workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/package.json').version")" = 0.18.20 && \
     architecture="$(node -p 'process.arch')" && \
-    cp /patched/esbuild-0.19.12 /workspace/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
-    cp /patched/esbuild-0.19.12 /workspace/node_modules/esbuild/bin/esbuild && \
-    cp /patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
-    cp /patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.19.12 /workspace/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.19.12 /workspace/node_modules/esbuild/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild && \
     /workspace/node_modules/esbuild/bin/esbuild --version | grep -qx '0.19.12' && \
     /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild --version | grep -qx '0.18.20' && \
-    rm -rf /patched
+    rm -rf /tmp/patched
 # SECDAILY-EX6 (ACT-L04): pin the native ast-grep release asset by sha256. Prebuilt ELF
 # bytes only; no package-manager install and no install hooks. The gnu binary is executed
 # on the glibc-pinned Node lane, never at build time on this stage.
