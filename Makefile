@@ -686,7 +686,7 @@ verify-api-image: ## Fail if the loaded canonical tag differs from the recorded 
 
 .PHONY: test-ci-api-runtime
 test-ci-api-runtime: verify-api-image ## Prove the production artifact has no npm CLI, global tree or cache
-	@docker run --rm $(API_IMAGE_REF) sh -ec '! command -v npm; ! command -v npx; test ! -e /usr/local/lib/node_modules/npm; test ! -e /root/.npm; node --version'
+	@docker run --rm --entrypoint node $(API_IMAGE_REF) -e 'const fs=require("node:fs");const path=require("node:path");const has=(b)=>(process.env.PATH||"").split(":").some((d)=>d&&fs.existsSync(path.join(d,b)));for(const b of ["npm","npx"])if(has(b)){console.error("FAIL: "+b+" present in the production image");process.exit(1)};for(const p of ["/usr/local/lib/node_modules/npm","/root/.npm"])if(fs.existsSync(p)){console.error("FAIL: "+p+" present in the production image");process.exit(1)};console.log("PASS: production runtime has no npm CLI, global tree or cache ("+process.version+")")'
 	@$(MAKE) test-security-hono-image ENV=$(ENV)
 
 # BRHONO-EX1: exercise the real HTTP adapter and the retained canonical runtime tree.
