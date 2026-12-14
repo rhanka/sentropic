@@ -43,12 +43,34 @@ describe('PostgresClusterMeshRuntimeStore execution sessions', () => {
 
   it('refuses a conflicting duplicate create without overwriting', async () => {
     const first = await store.createSession(session());
-    for (const conflict of [{ workspaceId: 'ws-other' }, { principalId: 'principal-other' }]) {
+    for (const conflict of [{ workspaceId: 'ws-other' }, { principalId: 'principal-other' }, { createdAt: 'not-a-date' }]) {
       const err = await store.createSession(session(conflict)).catch((e: unknown) => e);
       expect(isExecutionSessionConflictError(err)).toBe(true);
       expect(err).toMatchObject({ code: 'execution_session_conflict', sessionId: 'sess-1' });
     }
+    await expect(store.createSession(session({ createdAt: '', updatedAt: '' }))).resolves.toEqual(first);
     await expect(store.findSession('sess-1', scope)).resolves.toEqual(first);
+  });
+
+  it('handles concurrent identical creates idempotently', async () => {
+    const created = await Promise.all(Array.from({ length: 5 }, () => store.createSession(session())));
+    for (const record of created) expect(record).toEqual(created[0]);
+    const rows = await db.select({ sessionId: clusterMeshExecutionSessions.sessionId }).from(clusterMeshExecutionSessions);
+    expect(rows).toHaveLength(1);
+  });
+
+  it('resolves concurrent conflicting creates with one winner and one typed conflict', async () => {
+    const results = await Promise.allSettled([
+      store.createSession(session({ workspaceId: 'ws-a' })),
+      store.createSession(session({ workspaceId: 'ws-b' })),
+    ]);
+    const fulfilled = results.filter((r): r is PromiseFulfilledResult<StoredExecutionSessionV1> => r.status === 'fulfilled');
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(isExecutionSessionConflictError(rejected[0].reason)).toBe(true);
+    const winner = fulfilled[0].value;
+    await expect(store.findSession('sess-1', { ...scope, workspaceId: winner.workspaceId })).resolves.toEqual(winner);
   });
 
   it('allows an authorized read and returns null when absent', async () => {
