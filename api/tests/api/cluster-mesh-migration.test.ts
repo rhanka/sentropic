@@ -141,6 +141,7 @@ describe('cluster mesh control migration', () => {
         indexes: [
           'cluster_mesh_execution_sessions_generation_idx',
           'cluster_mesh_execution_sessions_pkey',
+          'cluster_mesh_execution_sessions_principal_idx',
           'cluster_mesh_execution_sessions_scope_idx',
         ],
         eventOutbox: true,
