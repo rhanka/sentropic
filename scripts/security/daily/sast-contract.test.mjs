@@ -117,9 +117,14 @@ test('L4-B: toolbox Dockerfile carries the pinned native binary with zero Python
   const dockerfile = readFileSync('api/Dockerfile', 'utf8');
   const pin = contract.pin;
   assert.ok(dockerfile.includes(pin.origin), 'release asset URL');
-  assert.ok(dockerfile.includes(`${pin.sha256}  /tmp/ast-grep.zip`), 'sha256 verification line');
-  assert.match(dockerfile, /sha256sum -c -/);
-  assert.match(dockerfile, /unzip -q -o \/tmp\/ast-grep\.zip -d \/opt\/ast-grep/);
+  assert.ok(dockerfile.includes(pin.sha256), 'pinned sha256 value');
+  // SECDAILY-EX6: node-dev ships no wget/curl and no shell, so the asset is fetched with node's
+  // own fetch and hashed in-process. The digest is still verified, and verified before extraction.
+  assert.match(dockerfile, /createHash\('sha256'\)\.update\(bytes\)\.digest\('hex'\)/, 'in-process sha256');
+  assert.match(dockerfile, /if \(got !== want\)[^\n]*process\.exit\(1\)/, 'abort on digest mismatch');
+  const mismatch = dockerfile.indexOf('if (got !== want)');
+  const extract = dockerfile.indexOf('unzip -q -o /tmp/ast-grep.zip -d /opt/ast-grep');
+  assert.ok(extract > mismatch, 'the digest is verified before extraction');
   assert.ok(dockerfile.includes('COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep'));
   // The frozen rules stay in the repo checkout (SAST_CONFIG is repo-relative); the image
   // must not COPY them from an unhashed build-context path into the canonical tag.
