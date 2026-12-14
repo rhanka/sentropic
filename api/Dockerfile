@@ -319,53 +319,58 @@ RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').ver
     /workspace/node_modules/esbuild/bin/esbuild --version | grep -qx '0.19.12' && \
     /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild --version | grep -qx '0.18.20' && \
     rm -rf /patched
-# Update vulnerable bundled npm packages without changing npm's major version.
-RUN mkdir -p /tmp/tool-npm-patches && \
-    for dependency in ip-address@10.3.1 pacote@21.5.1; do \
-      package="${dependency%@*}"; version="${dependency##*@}"; \
-      npm pack "$dependency" --pack-destination /tmp/tool-npm-patches && \
-      rm -rf "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      mkdir -p "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      tar -xzf "/tmp/tool-npm-patches/$package-$version.tgz" --strip-components=1 \
-        -C "/usr/local/lib/node_modules/npm/node_modules/$package" || exit 1; \
-    done && rm -rf /tmp/tool-npm-patches /root/.npm
 # SECDAILY-EX6 (ACT-L04): pin the native ast-grep release asset by sha256. Prebuilt ELF
 # bytes only; no package-manager install and no install hooks. The gnu binary is executed
-# on the glibc-pinned Node lane, never at build time on this musl stage.
-RUN wget -q https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip -O /tmp/ast-grep.zip && \
-    echo 'a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639  /tmp/ast-grep.zip' | sha256sum -c - && \
+# on the glibc-pinned Node lane, never at build time on this stage.
+# node-dev ships no wget/curl, so the asset is fetched with node's own fetch and hashed
+# in-process; /opt is root-owned, so this one step keeps root and the stage reverts after.
+USER root
+RUN node -e "\
+const { createHash } = require('node:crypto');\
+const { writeFileSync } = require('node:fs');\
+const [url, dest, want] = process.argv.slice(1);\
+(async () => {\
+  const res = await fetch(url);\
+  if (!res.ok) { console.error('ast-grep download failed: ' + res.status); process.exit(1); }\
+  const bytes = Buffer.from(await res.arrayBuffer());\
+  const got = createHash('sha256').update(bytes).digest('hex');\
+  if (got !== want) { console.error('ast-grep sha256 mismatch: ' + got); process.exit(1); }\
+  writeFileSync(dest, bytes);\
+  console.log('ast-grep asset pinned: ' + got);\
+})();" \
+      https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip \
+      /tmp/ast-grep.zip \
+      a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639 && \
     mkdir -p /opt/ast-grep && \
     unzip -q -o /tmp/ast-grep.zip -d /opt/ast-grep && \
     rm -f /tmp/ast-grep.zip && \
     test -x /opt/ast-grep/sg && test -x /opt/ast-grep/ast-grep
+USER 65532
 
 # Non-browser API checks need no Chromium or duplicate Playwright installation.
 # The screen smoke uses the separately qualified E2E image's browser instead.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS ci-tool-deps
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS ci-tool-deps
 WORKDIR /workspace
 # Dependency-only toolbox image: keyed solely by lockfiles, manifests, tool locks and
 # this Dockerfile, so main publishes it once and every PR run pulls it by digest.
 # Copy the prepared filesystem, not the install/cache history of its layers.
-RUN rm -rf /usr/local/lib/node_modules/npm
-COPY --from=ci-tool-base /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-COPY --from=ci-tool-base /workspace /workspace
-COPY --from=ci-tool-base /opt/ci-tools /opt/ci-tools
-COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep
+# npm itself is no longer transplanted: ci-tool-base and this stage share node-dev's
+# own pinned npm, so there is nothing to replace.
+COPY --chown=65532 --from=ci-tool-base /workspace /workspace
+COPY --chown=65532 --from=ci-tool-base /opt/ci-tools /opt/ci-tools
+COPY --chown=65532 --from=ci-tool-base /opt/ast-grep /opt/ast-grep
 
 # Thin source layer: workspace sources and their builds on top of the dependency image.
 FROM ${TOOL_DEPS_IMAGE} AS ci-tools
-# Security: pin busybox 1.37.0-r31 — fixes HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Applied here so the scanned toolbox image is
-# fixed without perturbing the published dependency image key.
-RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
-COPY apps/sandbox-node ./apps/sandbox-node
-COPY --from=base /workspace/api /workspace/api
-COPY --from=base /workspace/packages /workspace/packages
-COPY --from=base /workspace/apps /workspace/apps
-COPY --from=base /workspace/e2e /workspace/e2e
+# The Alpine busybox/libcrypto3/libssl3 CVE pins that used to live here are gone with
+# the Alpine base: node-dev is an apko/Wolfi image whose package set the base-images
+# lane scans and pins (0 High/Critical at this digest). Restating Alpine package
+# versions here would not even resolve on Wolfi.
+COPY --chown=65532 apps/sandbox-node ./apps/sandbox-node
+COPY --chown=65532 --from=base /workspace/api /workspace/api
+COPY --chown=65532 --from=base /workspace/packages /workspace/packages
+COPY --chown=65532 --from=base /workspace/apps /workspace/apps
+COPY --chown=65532 --from=base /workspace/e2e /workspace/e2e
 WORKDIR /workspace/api
 CMD ["npm", "run", "dev"]
 
