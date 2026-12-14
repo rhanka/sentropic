@@ -53,7 +53,6 @@ export async function runS5aProbeV1(ports: S5aProbePortsV1, input: S5aProbeInput
   if (!nonEmpty(input.key) || !nonEmpty(input.generation)) {
     return fail('invalid_input', 'input', 'Probe key and generation must be non-empty strings');
   }
-  const clock = () => (ports.now ? ports.now() : performance.now());
   const stats = await callPort('stat_export', () => ports.statExport());
   if (!stats.ok) return stats;
   const { uid, freeBytes, quotaBytes } = stats.value;
@@ -62,28 +61,34 @@ export async function runS5aProbeV1(ports: S5aProbePortsV1, input: S5aProbeInput
   }
   const published = await callPort('publish', () => ports.publish(input.key, input.generation));
   if (!published.ok) return published;
-  const started = await callPort('clock', clock);
+  const readClock = async () => {
+    const tick = await callPort('clock', () => (ports.now ? ports.now() : performance.now()));
+    return !tick.ok || Number.isFinite(tick.value)
+      ? tick
+      : fail('invalid_measurement', 'clock', 'Clock port must return finite millisecond timestamps');
+  };
+  const started = await readClock();
   if (!started.ok) return started;
-  const nodeA = await callPort('read_node_a', () => ports.readNodeA(input.key));
+  const readB = (async () => {
+    const nodeB = await callPort('read_node_b', () => ports.readNodeB(input.key));
+    if (!nodeB.ok) return nodeB;
+    const finished = await readClock();
+    return finished.ok ? { ok: true as const, value: nodeB.value, finished: finished.value } : finished;
+  })();
+  const [nodeA, b] = await Promise.all([callPort('read_node_a', () => ports.readNodeA(input.key)), readB]);
   if (!nodeA.ok) return nodeA;
   if (nodeA.value !== input.generation) {
     return fail('publish_not_visible', 'read_node_a', 'Node A did not observe the generation it published');
   }
-  const nodeB = await callPort('read_node_b', () => ports.readNodeB(input.key));
-  if (!nodeB.ok) return nodeB;
-  const finished = await callPort('clock', clock);
-  if (!finished.ok) return finished;
-  if (!Number.isFinite(started.value) || !Number.isFinite(finished.value)) {
-    return fail('invalid_measurement', 'clock', 'Clock port must return finite millisecond timestamps');
-  }
+  if (!b.ok) return b;
+  if (b.finished < started.value) return fail('invalid_measurement', 'clock', 'Clock port moved backward');
   return {
     ok: true,
     value: {
       key: input.key, publishedGeneration: input.generation,
-      nodeAGeneration: nodeA.value, nodeBGeneration: nodeB.value,
-      visibility: nodeB.value === input.generation ? 'consistent' : 'stale',
-      staleLookup: nodeB.value === null,
-      latencyMs: Math.max(0, finished.value - started.value),
+      nodeAGeneration: nodeA.value, nodeBGeneration: b.value,
+      visibility: b.value === input.generation ? 'consistent' : 'stale',
+      staleLookup: b.value === null, latencyMs: b.finished - started.value,
       exportUid: uid, freeBytes, quotaBytes,
     },
   };
