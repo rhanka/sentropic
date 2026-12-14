@@ -6,7 +6,15 @@ scratch=$(mktemp -d)
 tool=$(docker create "$HONO_NPM_IMAGE")
 trap 'docker rm "$tool" >/dev/null; rm -rf "$scratch"' EXIT
 # npm is mounted only for inspection; the shipped image remains free of npm.
-docker cp "$tool:/usr/local/lib/node_modules/npm" "$scratch/npm"
+# The tree is not in the same place on every base (Wolfi keeps /usr/lib/node_modules,
+# Alpine /usr/local/lib/node_modules), so resolve it inside the tool image itself.
+npm_dir=$(docker run --rm --network none --entrypoint node "$HONO_NPM_IMAGE" -e '
+  const { existsSync } = require("node:fs");
+  const hit = ["/usr/lib/node_modules/npm", "/usr/local/lib/node_modules/npm"].find((candidate) => existsSync(candidate));
+  if (!hit) { console.error("npm tree not found in the npm inspection image"); process.exit(1); }
+  console.log(hit);
+')
+docker cp "$tool:$npm_dir" "$scratch/npm"
 # The shipped base has no shell: the same checks run on the image node binary.
 docker run --rm --network none \
   -v "$scratch/npm:/npm:ro" -v "$PWD/scripts/security:/checks:ro" \
@@ -20,7 +28,7 @@ docker run --rm --network none \
       ["/workspace", ["--test", "/checks/hono-node-server.test.mjs"]],
     ];
     for (const [cwd, args] of checks) {
-      const child = spawnSync("node", args, { cwd, stdio: "inherit" });
+      const child = spawnSync(process.execPath, args, { cwd, stdio: "inherit" });
       if (child.error) { console.error(`${cwd}: ${child.error.message}`); process.exit(1); }
       if (child.status !== 0) process.exit(child.status === null ? 1 : child.status);
     }
