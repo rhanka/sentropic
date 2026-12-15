@@ -20,6 +20,7 @@ describe('OAuth client seed tenant policy', () => {
       { clientId: 'example-mock-rp', requireTenant: true },
       { clientId: 'example-dpop-rp', requireTenant: true },
       { clientId: 'design-system', requireTenant: false },
+      { clientId: 'stp', requireTenant: true },
     ]);
     expect(observed.updates[0]).not.toHaveProperty('requireTenant');
     expect(observed.updates[1]).not.toHaveProperty('requireTenant');
