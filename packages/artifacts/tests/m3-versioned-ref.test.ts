@@ -10,7 +10,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  digestOfStream, isBlobVersionStore, parseVerifiedBlobRef, pinnedRefFor,
+  digestOfStream, isBlobVersionStore, isImmutableVersionId, parseVerifiedBlobRef, parseVersionedReferenceDocument,
+  pinnedRefFor, referenceFromDocument,
   type BlobVersionStore, type VerifiedBlobRef,
 } from '../src/content/versioned-ref.js';
 
@@ -46,6 +47,45 @@ describe('parseVerifiedBlobRef', () => {
     for (const value of [undefined, null, 'ref', 7, [], {}, { ...REF, key: 'artifacts/scope-1/blobs/sha256/not-hex' }]) {
       expect(parseVerifiedBlobRef(value)).toBeUndefined();
     }
+  });
+});
+
+describe('null version identity', () => {
+  it('never treats the S3 literal null version as immutable', () => {
+    expect(isImmutableVersionId('null')).toBe(false);
+    expect(isImmutableVersionId('NULL')).toBe(false);
+    expect(isImmutableVersionId('v1')).toBe(true);
+    expect(parseVerifiedBlobRef({ ...REF, versionId: 'null' })).toBeUndefined();
+    expect(pinnedRefFor(KEY, { digest: `sha256:${HEX}`, size: 42, versionId: 'null' })).toBeUndefined();
+  });
+});
+
+describe('parseVersionedReferenceDocument', () => {
+  const document = { releaseId: 'release-1', refs: { 'index.html': {
+    versionId: REF.versionId, sha256: REF.sha256, byteLength: REF.byteLength } } };
+
+  it('accepts a complete create-only sidecar', () => {
+    expect(parseVersionedReferenceDocument(document)).toEqual(document);
+  });
+
+  it('refuses a sidecar that is not fully verified', () => {
+    for (const refs of [
+      { 'index.html': { versionId: 'null', sha256: REF.sha256, byteLength: 42 } },
+      { 'index.html': { versionId: REF.versionId, sha256: HEX, byteLength: 42 } },
+      { 'index.html': { versionId: REF.versionId, sha256: REF.sha256, byteLength: -1 } },
+      { 'index.html': { versionId: REF.versionId, sha256: REF.sha256 } },
+    ]) {
+      expect(parseVersionedReferenceDocument({ releaseId: 'release-1', refs })).toBeUndefined();
+    }
+    expect(parseVersionedReferenceDocument({ releaseId: '', refs: {} })).toBeUndefined();
+    expect(parseVersionedReferenceDocument({ releaseId: 'release-1', refs: [] })).toBeUndefined();
+    expect(parseVersionedReferenceDocument(undefined)).toBeUndefined();
+  });
+
+  it('resolves a reference for its own manifest path only', () => {
+    const parsed = parseVersionedReferenceDocument(document)!;
+    expect(referenceFromDocument(parsed, 'index.html', KEY)).toEqual(REF);
+    expect(referenceFromDocument(parsed, 'app.js', KEY)).toBeUndefined();
   });
 });
 
