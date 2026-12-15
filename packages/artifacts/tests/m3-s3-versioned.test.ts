@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
-import { createS3VersionedBlobStore } from '../src/adapters/s3-versioned.js';
+import { createS3VersionedBlobStore, createS3VersionedReferences } from '../src/adapters/s3-versioned.js';
 import { PublicationDigestMismatchError, PinnedVersionMissingError } from '../src/content/versioned-ref.js';
 
 const BUCKET = 'bucket';
@@ -123,6 +123,40 @@ function trackedBody(bytes: Uint8Array, chunk = 2) {
           return { done: true };
         },
       };
+    },
+  };
+  return { body, state };
+}
+
+/** A body double that records the delivered byte count and whether it was released. */
+function countedBody(total: number, chunk: number) {
+  const state = { released: false, delivered: 0 };
+  const body = {
+    [Symbol.asyncIterator]() {
+      let offset = 0;
+      return {
+        async next(): Promise<{ done: boolean; value?: Uint8Array }> {
+          if (offset >= total) return { done: true };
+          const value = new Uint8Array(Math.min(chunk, total - offset));
+          offset += value.byteLength;
+          state.delivered += value.byteLength;
+          return { done: false, value };
+        },
+        async return(): Promise<{ done: boolean }> {
+          state.released = true;
+          return { done: true };
+        },
+      };
+    },
+    /** The SDK stream also answers this helper, which materializes everything. */
+    async transformToString(): Promise<string> {
+      const source = body[Symbol.asyncIterator]();
+      let text = '';
+      for (;;) {
+        const step = await source.next();
+        if (step.done === true) return text;
+        text += 'x'.repeat(step.value?.byteLength ?? 0);
+      }
     },
   };
   return { body, state };
@@ -330,6 +364,35 @@ describe('cancellation during chunk splitting', () => {
     expect(first.value?.byteLength).toBe(8);
     await opened.cancel();
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+});
+
+// Astra MAJOR — the cutover marker cap must be enforced on the bytes actually
+// delivered: a Range header the backend may ignore and a declared length the
+// backend may understate can never bound the transfer, and every refusal
+// releases the body.
+describe('cutover marker cap', () => {
+  const CAP = 4096;
+  const markerStore = (body: unknown, response: Record<string, unknown>) =>
+    createS3VersionedReferences({ bucket: BUCKET, scopeId: 'scope-1', client: {
+      async send() { return { $metadata: { httpStatusCode: 206 }, Body: body, ...response }; },
+    } as never });
+
+  it('stops counting the marker at the cap and releases the body', async () => {
+    for (const contentLength of [undefined, 1024]) {
+      const { body, state } = countedBody(CAP * 3, 1024);
+      const references = markerStore(body, { ContentLength: contentLength });
+      await expect(references.readCutover!()).rejects.toThrow(/exceeds its size cap/);
+      expect(state.delivered).toBeLessThanOrEqual(CAP + 1024);
+      expect(state.released).toBe(true);
+    }
+  });
+
+  it('releases a marker body it refuses on its declared length', async () => {
+    const { body, state } = countedBody(64, 8);
+    const references = markerStore(body, { ContentLength: CAP + 2 });
+    await expect(references.readCutover!()).rejects.toThrow(/exceeds its size cap/);
+    expect(state.released).toBe(true);
   });
 });
 
