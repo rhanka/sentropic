@@ -23,8 +23,27 @@ const readAll = async (source: AsyncIterable<Uint8Array>) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
-/** Minimal versioned S3 double: real VersionIds, real range/version routing. */
-function fakeS3(options: { nullVersion?: boolean; chunkInto?: number } = {}) {
+/** A response double the adapter is allowed to receive from a real backend. */
+interface FakeResponse {
+  Body?: unknown;
+  VersionId?: string;
+  ContentLength?: number;
+  ContentRange?: string;
+  $metadata?: { httpStatusCode?: number };
+}
+
+/**
+ * Versioned S3 double: real VersionIds, real range/version routing, and the
+ * version identity, status, range answer and length a real GET/HEAD returns.
+ * `options.onGet`/`options.onHead` mutate one response, so a test can state
+ * exactly which metadata field a backend got wrong.
+ */
+function fakeS3(options: {
+  nullVersion?: boolean;
+  chunkInto?: number;
+  onGet?: (response: FakeResponse, request: { versionId?: string; range?: string }) => void;
+  onHead?: (response: FakeResponse) => void;
+} = {}) {
   const objects = new Map<string, Array<{ versionId: string; bytes: Uint8Array }>>();
   const requests: Array<{ op: string; key: string; versionId?: string; range?: string }> = [];
   let served = 0;
@@ -45,30 +64,68 @@ function fakeS3(options: { nullVersion?: boolean; chunkInto?: number } = {}) {
         requests.push({ op: 'head', key, versionId: input.VersionId as string | undefined });
         const found = input.VersionId === undefined ? latest(key) : objects.get(key)?.find((v) => v.versionId === input.VersionId);
         if (!found) fail('NoSuchVersion');
-        return { VersionId: options.nullVersion === true ? 'null' : found.versionId, ContentLength: found.bytes.byteLength };
+        const response: FakeResponse = { $metadata: { httpStatusCode: 200 },
+          VersionId: options.nullVersion === true ? 'null' : found.versionId, ContentLength: found.bytes.byteLength };
+        options.onHead?.(response);
+        return response;
       }
       if (command instanceof GetObjectCommand) {
-        requests.push({ op: 'get', key, versionId: input.VersionId as string | undefined, range: input.Range as string | undefined });
+        const range = input.Range as string | undefined;
+        requests.push({ op: 'get', key, versionId: input.VersionId as string | undefined, range });
         if (input.VersionId === undefined) fail('PinnedRequestMissingVersion');
         const found = objects.get(key)?.find((v) => v.versionId === input.VersionId);
         if (!found) fail('NoSuchVersion');
         let bytes = found.bytes;
-        const range = input.Range as string | undefined;
+        const response: FakeResponse = { $metadata: { httpStatusCode: 200 }, VersionId: found.versionId,
+          ContentLength: bytes.byteLength };
         if (range !== undefined) {
           const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? [];
           bytes = bytes.subarray(Number(start), Number(end) + 1);
+          response.$metadata = { httpStatusCode: 206 };
+          response.ContentRange = `bytes ${start}-${end}/${found.bytes.byteLength}`;
+          response.ContentLength = bytes.byteLength;
         }
         served += bytes.byteLength;
         const size = options.chunkInto ?? 4;
-        return { Body: (async function* () { for (let i = 0; i < bytes.length; i += size) yield bytes.subarray(i, i + size); })(), ContentLength: bytes.byteLength };
+        response.Body = (async function* () {
+          for (let i = 0; i < bytes.length; i += size) yield bytes.subarray(i, i + size);
+        })();
+        options.onGet?.(response, { versionId: input.VersionId as string | undefined, range });
+        return response;
       }
       return fail('NotImplemented');
     },
   };
-  return { client, objects, requests, servedBytes: () => served, overwrite: (key: string, text: string) => {
+  return { options, client, objects, requests, servedBytes: () => served, overwrite: (key: string, text: string) => {
     const versionId = `v${(objects.get(key)?.length ?? 0) + 1}`;
     objects.set(key, [...(objects.get(key) ?? []), { versionId, bytes: new TextEncoder().encode(text) }]);
+  }, removeVersion: (key: string, versionId: string) => {
+    objects.set(key, (objects.get(key) ?? []).filter((version) => version.versionId !== versionId));
   } };
+}
+
+/** A body double that records whether the adapter released it before pulling. */
+function trackedBody(bytes: Uint8Array, chunk = 2) {
+  const state = { released: false, pulled: 0 };
+  const body = {
+    [Symbol.asyncIterator]() {
+      let offset = 0;
+      return {
+        async next(): Promise<{ done: boolean; value?: Uint8Array }> {
+          if (offset >= bytes.byteLength) return { done: true };
+          state.pulled += 1;
+          const value = bytes.subarray(offset, Math.min(offset + chunk, bytes.byteLength));
+          offset += value.byteLength;
+          return { done: false, value };
+        },
+        async return(): Promise<{ done: boolean }> {
+          state.released = true;
+          return { done: true };
+        },
+      };
+    },
+  };
+  return { body, state };
 }
 
 describe('createS3VersionedBlobStore', () => {
@@ -87,7 +144,8 @@ describe('createS3VersionedBlobStore', () => {
     const s3 = fakeS3();
     const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
     const key = keyFor('hello');
-    s3.objects.set(key, [{ versionId: 'v1', bytes: new TextEncoder().encode('tampered') }]);
+    // Same length, different bytes: only the digest can tell the two apart.
+    s3.objects.set(key, [{ versionId: 'v1', bytes: new TextEncoder().encode('HELLO') }]);
     await expect(store.putVerifiedBlob(key, new TextEncoder().encode('hello')))
       .rejects.toBeInstanceOf(PublicationDigestMismatchError);
   });
@@ -141,6 +199,76 @@ describe('createS3VersionedBlobStore', () => {
     await expect(store.putVerifiedBlob('artifacts/scope-1/other/x', new TextEncoder().encode('x')))
       .rejects.toThrow(/invalid blob key/);
     expect(s3.requests).toEqual([]);
+  });
+});
+
+// Astra BLOCKER — a pinned read is satisfied only by the pinned version: the
+// returned version identity, the status, the range answer and the declared
+// length are verified before a single byte is served, for both readers alike.
+describe('pinned response verification', () => {
+  const HELLO = new TextEncoder().encode('hello');
+  const withStore = async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const ref = await store.putVerifiedBlob(keyFor('hello'), HELLO);
+    return { s3, store, ref };
+  };
+
+  it('refuses a stream read that answers another version identity', async () => {
+    const { s3, store, ref } = await withStore();
+    const tracked = trackedBody(HELLO);
+    s3.options.onGet = (response) => { response.VersionId = 'v9'; response.Body = tracked.body; };
+    await expect(readAll(store.openVersionStream(ref)))
+      .rejects.toThrow(/unverified response.*not the pinned version/);
+    expect(tracked.state.released).toBe(true);
+    expect(tracked.state.pulled).toBe(0);
+  });
+
+  it('refuses a stream read that answers no version identity', async () => {
+    const { s3, store, ref } = await withStore();
+    const tracked = trackedBody(HELLO);
+    s3.options.onGet = (response) => { response.VersionId = undefined; response.Body = tracked.body; };
+    await expect(readAll(store.openVersionStream(ref)))
+      .rejects.toThrow(/unverified response.*absent version identity/);
+    expect(tracked.state.released).toBe(true);
+    expect(tracked.state.pulled).toBe(0);
+  });
+
+  it('refuses a ranged stream read that is answered as a whole object', async () => {
+    const { s3, store, ref } = await withStore();
+    // Same length, same bytes, wrong status: only the body reader used to check.
+    s3.options.onGet = (response) => {
+      response.$metadata = { httpStatusCode: 200 };
+      response.ContentRange = undefined;
+      response.ContentLength = 2;
+    };
+    await expect(readAll(store.openVersionStream(ref, { start: 1, endInclusive: 2 })))
+      .rejects.toThrow(/unverified response/);
+  });
+
+  it('refuses a ranged stream read whose declared length disagrees with the range', async () => {
+    const { s3, store, ref } = await withStore();
+    s3.options.onGet = (response) => { response.ContentLength = 5; };
+    await expect(readAll(store.openVersionStream(ref, { start: 1, endInclusive: 2 })))
+      .rejects.toThrow(/unverified response.*length 5 is not 2/);
+  });
+
+  it('destroys the body of a pinned response it refuses to open', async () => {
+    const { s3, store, ref } = await withStore();
+    const tracked = trackedBody(HELLO);
+    s3.options.onGet = (response) => {
+      response.$metadata = { httpStatusCode: 206 };
+      response.Body = tracked.body;
+    };
+    await expect(store.openVersionBody!(ref)).rejects.toThrow(/unverified response.*status 206 is not 200/);
+    expect(tracked.state.released).toBe(true);
+    expect(tracked.state.pulled).toBe(0);
+  });
+
+  it('refuses a pinned HEAD that answers another version identity', async () => {
+    const { s3, store, ref } = await withStore();
+    s3.options.onHead = (response) => { response.VersionId = 'v9'; };
+    await expect(store.statVersion!(ref)).rejects.toThrow(/answered another version identity/);
   });
 });
 
@@ -199,7 +327,7 @@ describe('node readable cancellation', () => {
     sha256: `sha256:${createHash('sha256').update('hello').digest('hex')}`, byteLength: 5 };
   const storeFor = (body: Readable) => createS3VersionedBlobStore({ bucket: BUCKET, client: {
     async send() {
-      return { $metadata: { httpStatusCode: 200 }, ContentLength: 5, Body: body };
+      return { $metadata: { httpStatusCode: 200 }, VersionId: 'v1', ContentLength: 5, Body: body };
     },
   } as never });
 
