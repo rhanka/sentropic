@@ -26,9 +26,13 @@ export interface BlobRange {
   readonly endInclusive: number;
 }
 
-/** Version-pinned, single-pass reader. Never materializes a whole object. */
+/**
+ * Version-pinned, single-pass reader. Never materializes a whole object.
+ * `statVersion` answers an existence/length question without opening a body.
+ */
 export interface VersionedBlobReader {
   openVersionStream(ref: VerifiedBlobRef, range?: BlobRange): AsyncIterable<Uint8Array>;
+  statVersion?(ref: VerifiedBlobRef): Promise<{ readonly byteLength: number }>;
 }
 
 /** Publishes once and verifies the exact destination version before release. */
@@ -41,7 +45,18 @@ export interface BlobVersionStore extends VersionedBlobReader, VersionedBlobWrit
 }
 
 const VERSION_ID = /^[\x21-\x7e]{1,1024}$/;
+/** S3 answers the literal `null` when versioning is suspended on the bucket. */
+const NULL_VERSION = /^null$/i;
 const SHA256 = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * A usable immutable version identity. The null version names no immutable
+ * object, so it is refused at publication, parsing, backfill and serving
+ * alike instead of being treated as a pin.
+ */
+export function isImmutableVersionId(value: unknown): value is string {
+  return typeof value === 'string' && VERSION_ID.test(value) && !NULL_VERSION.test(value);
+}
 
 export class PinnedVersionMissingError extends Error {
   readonly code = 'pinned_version_missing';
@@ -72,7 +87,7 @@ export function parseVerifiedBlobRef(value: unknown): VerifiedBlobRef | undefine
   const record = value as Record<string, unknown>;
   const { key, versionId, sha256, byteLength } = record;
   if (typeof key !== 'string' || typeof versionId !== 'string' || typeof sha256 !== 'string') return undefined;
-  if (!VERSION_ID.test(versionId) || !SHA256.test(sha256) || !Number.isSafeInteger(byteLength) || (byteLength as number) < 0) {
+  if (!isImmutableVersionId(versionId) || !SHA256.test(sha256) || !Number.isSafeInteger(byteLength) || (byteLength as number) < 0) {
     return undefined;
   }
   let expected: string;
@@ -97,6 +112,49 @@ export function pinnedRefFor(key: string, entry: unknown): VerifiedBlobRef | und
 }
 
 const HEX_DIGEST = /^[0-9a-f]{64}$/;
+
+/**
+ * Create-only per-release sidecar (owner decision 2026-12-11): the verified
+ * references of one release, kept out of the manifest so release identity,
+ * manifest digest and idempotency hash never change.
+ */
+export interface VersionedReferenceEntry {
+  readonly versionId: string;
+  readonly sha256: string;
+  readonly byteLength: number;
+}
+
+export interface VersionedReferenceDocument {
+  readonly releaseId: string;
+  readonly refs: Readonly<Record<string, VersionedReferenceEntry>>;
+}
+
+/** Fail-closed parse of a persisted sidecar; `undefined` means "not verified". */
+export function parseVersionedReferenceDocument(value: unknown): VersionedReferenceDocument | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { releaseId, refs } = value as { releaseId?: unknown; refs?: unknown };
+  if (typeof releaseId !== 'string' || releaseId.length === 0) return undefined;
+  if (typeof refs !== 'object' || refs === null || Array.isArray(refs)) return undefined;
+  const entries: Record<string, VersionedReferenceEntry> = {};
+  for (const [path, raw] of Object.entries(refs as Record<string, unknown>)) {
+    if (path.length === 0) return undefined;
+    if (typeof raw !== 'object' || raw === null) return undefined;
+    const { versionId, sha256, byteLength } = raw as { versionId?: unknown; sha256?: unknown; byteLength?: unknown };
+    if (!isImmutableVersionId(versionId)) return undefined;
+    if (typeof sha256 !== 'string' || !SHA256.test(sha256)) return undefined;
+    if (!Number.isSafeInteger(byteLength) || (byteLength as number) < 0) return undefined;
+    entries[path] = { versionId, sha256, byteLength: byteLength as number };
+  }
+  return { releaseId, refs: entries };
+}
+
+/** Reference for one manifest path, resolved from a verified sidecar only. */
+export function referenceFromDocument(document: VersionedReferenceDocument, path: string,
+  key: string): VerifiedBlobRef | undefined {
+  const entry = document.refs[path];
+  if (entry === undefined) return undefined;
+  return parseVerifiedBlobRef({ key, versionId: entry.versionId, sha256: entry.sha256, byteLength: entry.byteLength });
+}
 
 /** One streaming SHA-256 pass: no concatenation, one chunk held at a time. */
 export async function digestOfStream(source: AsyncIterable<Uint8Array>): Promise<{ sha256: string; byteLength: number }> {
