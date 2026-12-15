@@ -61,11 +61,9 @@ const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSess
   status: row.status as StoredExecutionSessionV1['status'],
   createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
 });
-const sameTimestamp = (curIso: string | undefined, input?: string): boolean => {
-  if (!input) return true;
-  const parsed = date(input);
-  return !Number.isNaN(parsed.getTime()) && curIso === parsed.toISOString();
-};
+const parseOptionalDate = (v?: string): Date | undefined => (v && !Number.isNaN(date(v).getTime()) ? date(v) : undefined);
+const sameTimestamp = (curIso: string | undefined, input?: string): boolean =>
+  !input || (curIso !== undefined && curIso === parseOptionalDate(input)?.toISOString());
 const executionSessionMatches = (cur: StoredExecutionSessionV1, input: StoredExecutionSessionV1): boolean =>
   SESSION_KEYS.every((key) => cur[key] === input[key])
   && sameTimestamp(cur.createdAt, input.createdAt)
@@ -384,7 +382,8 @@ export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore,
   async createSession(session: StoredExecutionSessionV1): Promise<StoredExecutionSessionV1> {
     const guarded = assertStoredExecutionSessionV1(session);
     if (this.executionSessionScope) assertExecutionSessionScope(guarded, this.executionSessionScope);
-    const [inserted] = await db.insert(clusterMeshExecutionSessions).values({
+    const badDate = [guarded.createdAt, guarded.updatedAt].some((v) => Boolean(v) && !parseOptionalDate(v));
+    const [inserted] = badDate ? ([] as ExecutionSessionRow[]) : await db.insert(clusterMeshExecutionSessions).values({
       sessionId: guarded.sessionId, schemaVersion: guarded.schemaVersion, tenantId: guarded.tenantId,
       repositoryId: guarded.repositoryId, workspaceId: guarded.workspaceId, laneId: guarded.laneId,
       principalId: guarded.principalId, agentInstanceId: guarded.agentInstanceId,
@@ -392,13 +391,12 @@ export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore,
       podUid: guarded.podUid ?? null, registrationId: guarded.registrationId ?? null,
       ptyIncarnation: guarded.ptyIncarnation ?? null, providerAccountId: guarded.providerAccountId ?? null,
       providerConversationId: guarded.providerConversationId ?? null, status: guarded.status,
-      createdAt: nullableDate(guarded.createdAt) ?? undefined,
-      updatedAt: nullableDate(guarded.updatedAt) ?? undefined,
+      createdAt: parseOptionalDate(guarded.createdAt), updatedAt: parseOptionalDate(guarded.updatedAt),
     }).onConflictDoNothing({ target: clusterMeshExecutionSessions.sessionId }).returning();
     if (inserted) return toStoredExecutionSession(inserted);
     const [existing] = await db.select().from(clusterMeshExecutionSessions)
       .where(eq(clusterMeshExecutionSessions.sessionId, guarded.sessionId)).limit(1);
-    if (!existing) throw new Error('execution_session_insert_failed');
+    if (!existing) throw badDate ? new RangeError('Invalid time value') : new Error('execution_session_insert_failed');
     const current = toStoredExecutionSession(existing);
     if (!executionSessionMatches(current, guarded)) throw new ExecutionSessionConflictError(guarded.sessionId);
     return current;
