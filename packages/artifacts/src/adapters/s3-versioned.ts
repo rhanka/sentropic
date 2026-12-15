@@ -258,6 +258,54 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
   return store;
 }
 
+/**
+ * N12 — one capped read of bucket-trusted control metadata. Delivered bytes are
+ * counted as they arrive, so a backend that ignores `Range` or understates the
+ * length still cannot make this read materialize more than the cap; an oversized
+ * declaration is refused before the first pull, and every refusal path releases
+ * the response.
+ */
+async function readCappedText(body: unknown, cap: number, label: string, declared?: number): Promise<string> {
+  const reader = body instanceof ReadableStream ? body.getReader() : undefined;
+  const iterator = reader === undefined && body !== null && typeof body === 'object'
+    ? (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]?.()
+    : undefined;
+  if (reader === undefined && iterator === undefined) throw new Error(`${label} has no body`);
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    if (reader !== undefined) {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    } else {
+      if (body instanceof Readable) body.destroy();
+      await iterator?.return?.().catch(() => undefined);
+    }
+  };
+  const decoder = new TextDecoder();
+  let text = '';
+  let total = 0;
+  try {
+    // A declared length beyond the cap is refused before the first pull, and
+    // the body is released by the `finally` below like every other refusal.
+    if (typeof declared === 'number' && declared > cap + 1) throw new Error(`${label} exceeds its size cap`);
+    for (;;) {
+      const step = await (reader !== undefined ? reader.read() : iterator!.next());
+      if (step.done === true) break;
+      const value = step.value;
+      if (!(value instanceof Uint8Array)) throw new Error(`${label} yielded a non-byte chunk`);
+      total += value.byteLength;
+      if (total > cap) throw new Error(`${label} exceeds its size cap`);
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    await release();
+  }
+  return text;
+}
+
 export interface S3VersionedReferencesOptions {
   client: Pick<S3Client, 'send'>;
   bucket: string;
@@ -300,24 +348,18 @@ export function createS3VersionedReferences(
     let out;
     try {
       // N12: the marker is bucket-trusted control metadata of about 40 bytes,
-      // never user content. One explicit byte range bounds the transfer, and
-      // the declared length is checked before the body is materialized, so an
-      // accidentally oversized object never lands in memory whole.
+      // never user content. One explicit byte range asks for a bounded
+      // transfer, but the cap is enforced on the bytes actually delivered, so a
+      // backend that ignores the range or understates the length still cannot
+      // make this read materialize an oversized response.
       out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key,
         Range: `bytes=0-${CUTOVER_MARKER_MAX_BYTES}` }));
     } catch (error) {
       if (MISSING_OBJECT_NAMES.has(errorName(error))) return undefined;
       throw error;
     }
-    const declared = (out as { ContentLength?: unknown }).ContentLength;
-    if (typeof declared === 'number' && declared > CUTOVER_MARKER_MAX_BYTES + 1) {
-      throw new Error('pinned publication cutover marker exceeds its size cap');
-    }
-    const text = await out.Body?.transformToString();
-    if (typeof text !== 'string') throw new Error('pinned publication cutover marker has no body');
-    if (Buffer.byteLength(text, 'utf8') > CUTOVER_MARKER_MAX_BYTES) {
-      throw new Error('pinned publication cutover marker exceeds its size cap');
-    }
+    const text = await readCappedText(out.Body, CUTOVER_MARKER_MAX_BYTES,
+      'pinned publication cutover marker', out.ContentLength);
     return JSON.parse(text) as unknown;
   };
   return {
