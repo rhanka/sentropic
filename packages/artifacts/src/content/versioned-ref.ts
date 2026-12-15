@@ -182,14 +182,32 @@ export interface PinCutoverMarker {
   readonly cutoverAt: string;
 }
 
-/** Fail-closed parse of a persisted marker; `undefined` means "not a marker". */
+const CANONICAL_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * Fail-closed parse of a canonical UTC instant (`toISOString()` form) into
+ * epoch milliseconds; `undefined` means "not a canonical instant". Publication
+ * always emits that form, so a merely parseable timestamp can only come from
+ * external or migrated state and must never move a boundary or license a path.
+ */
+export function parseCanonicalInstant(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !CANONICAL_UTC.test(value)) return undefined;
+  const at = Date.parse(value);
+  if (!Number.isFinite(at) || new Date(at).toISOString() !== value) return undefined;
+  return at;
+}
+
+/**
+ * Fail-closed parse of a persisted marker; `undefined` means "not a marker".
+ * Only the canonical UTC form publication emits (`toISOString()`) is
+ * accepted: a merely parseable timestamp may depend on timezone or locale
+ * rules, so it never licenses or moves the boundary.
+ */
 export function parsePinCutoverMarker(value: unknown): PinCutoverMarker | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { cutoverAt } = value as { cutoverAt?: unknown };
-  if (typeof cutoverAt !== 'string') return undefined;
-  const at = Date.parse(cutoverAt);
-  if (!Number.isFinite(at)) return undefined;
-  return { cutoverAt: new Date(at).toISOString() };
+  if (parseCanonicalInstant(cutoverAt) === undefined) return undefined;
+  return { cutoverAt: cutoverAt as string };
 }
 
 /** One streaming SHA-256 pass: no concatenation, one chunk held at a time. */
