@@ -31,6 +31,8 @@ it('reattaches by sequence and reauthorizes cancellation without coupling it to 
       authorize, submit: async () => { runtime.admission.reserveBeforeSpawn({ reservationId: turnId, subjectRef: sessionId }); return fixture.web.response.body; },
       stream: (turn, _authority, signal) => journal.read(turn.afterSequence, signal),
       cancel: async () => { journal.finish('cancelled'); return true; },
+      // The host owns the turn and its lease, so it raises no pre-stream refusal.
+      preflight: async () => null,
     },
   });
   const app = new Hono().route('/api/v1/auth', module.createRouter({ context: runtime.context, receipts: runtime.receiptPort }));
