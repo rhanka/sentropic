@@ -31,28 +31,37 @@ export const createOauthStateStoreAdapter = (
   const database = () => bindCmAppDatabase(requireCmOAuthTransaction(options.transaction));
   const now = options.now ?? (() => new Date());
   const expiresFromTtl = (ttlSec: number): Date => new Date(now().getTime() + ttlSec * 1000);
+  const availableAuthCode = (code: string) => and(
+    eq(authorizationCodes.code, code),
+    isNull(authorizationCodes.usedAt),
+    isNull(authorizationCodes.invalidatedAt),
+    gt(authorizationCodes.expiresAt, now())
+  );
 
   return {
     async findAuthCode(code) {
       const [row] = await database().select().from(authorizationCodes)
-        .where(and(eq(authorizationCodes.code, code), isNull(authorizationCodes.usedAt),
-          gt(authorizationCodes.expiresAt, now()))).limit(1);
+        .where(availableAuthCode(code)).limit(1);
       return row ? toAuthCodePayload(row) : null;
     },
     async consumeAuthCode(code) {
       const [row] = await database()
         .update(authorizationCodes)
         .set({ usedAt: now() })
-        .where(
-          and(
-            eq(authorizationCodes.code, code),
-            isNull(authorizationCodes.usedAt),
-            gt(authorizationCodes.expiresAt, now())
-          )
-        )
+        .where(availableAuthCode(code))
         .returning();
 
       return row ? toAuthCodePayload(row) : null;
+    },
+    async invalidateAuthCode(code, at) {
+      await database()
+        .update(authorizationCodes)
+        .set({ invalidatedAt: at })
+        .where(and(
+          eq(authorizationCodes.code, code),
+          isNull(authorizationCodes.usedAt),
+          isNull(authorizationCodes.invalidatedAt)
+        ));
     },
 
     async findClient(clientId) {

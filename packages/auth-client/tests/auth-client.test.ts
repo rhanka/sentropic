@@ -56,6 +56,7 @@ const createServiceStore = (client: ServiceClientRecord): OauthStateStorePort =>
   };
   return {
     consumeAuthCode: unsupported,
+    invalidateAuthCode: unsupported,
     findClient: async () => null,
     findServiceClient: async (clientId) => (clientId === client.clientId && !client.revokedAt ? client : null),
     findTokenMeta: async () => null,
