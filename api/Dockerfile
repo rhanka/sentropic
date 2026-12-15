@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.4
 # Derive the reduced manifest and lock set for the image's dependency closure
-# BEFORE installing: the derived tree (/out) depends only on the api closure's
+# BEFORE installing: the derived tree (/tmp/out) depends only on the api closure's
 # inputs, so a version bump in an unrelated workspace invalidates at most this
 # cheap stage — never the install layer below. The pruned lock keeps entries
 # verbatim from the committed lock (lockfile-exact, no re-resolution).
@@ -8,36 +8,36 @@
 # dependency image (ci-tool-deps). Defaults keep every other target unchanged.
 ARG BASE_FROM=dependencies
 ARG TOOL_DEPS_IMAGE=ci-tool-deps
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS deps-manifests
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS deps-manifests
 WORKDIR /workspace
-COPY package.json package-lock.json* ./
-COPY api/package.json ./api/package.json
-COPY packages/artifacts/package.json ./packages/artifacts/package.json
-COPY packages/auth-client/package.json ./packages/auth-client/package.json
-COPY packages/auth-hono/package.json ./packages/auth-hono/package.json
-COPY packages/chat-core/package.json ./packages/chat-core/package.json
-COPY packages/chat-server/package.json ./packages/chat-server/package.json
-COPY packages/cluster-mesh/package.json ./packages/cluster-mesh/package.json
-COPY packages/comments/package.json ./packages/comments/package.json
-COPY packages/connector-host/package.json ./packages/connector-host/package.json
-COPY packages/contracts/package.json ./packages/contracts/package.json
-COPY packages/events/package.json ./packages/events/package.json
-COPY packages/flow/package.json ./packages/flow/package.json
-COPY packages/llm-gateway/package.json ./packages/llm-gateway/package.json
-COPY packages/llm-mesh/package.json ./packages/llm-mesh/package.json
-COPY packages/mcp-auth/package.json ./packages/mcp-auth/package.json
-COPY packages/mcp-connector-google/package.json ./packages/mcp-connector-google/package.json
-COPY packages/mcp-platform/package.json ./packages/mcp-platform/package.json
-COPY packages/oauth-verify/package.json ./packages/oauth-verify/package.json
-COPY packages/skills/package.json ./packages/skills/package.json
-COPY packages/ubo-contracts/package.json ./packages/ubo-contracts/package.json
+COPY --chown=65532 package.json package-lock.json* ./
+COPY --chown=65532 api/package.json ./api/package.json
+COPY --chown=65532 packages/artifacts/package.json ./packages/artifacts/package.json
+COPY --chown=65532 packages/auth-client/package.json ./packages/auth-client/package.json
+COPY --chown=65532 packages/auth-hono/package.json ./packages/auth-hono/package.json
+COPY --chown=65532 packages/chat-core/package.json ./packages/chat-core/package.json
+COPY --chown=65532 packages/chat-server/package.json ./packages/chat-server/package.json
+COPY --chown=65532 packages/cluster-mesh/package.json ./packages/cluster-mesh/package.json
+COPY --chown=65532 packages/comments/package.json ./packages/comments/package.json
+COPY --chown=65532 packages/connector-host/package.json ./packages/connector-host/package.json
+COPY --chown=65532 packages/contracts/package.json ./packages/contracts/package.json
+COPY --chown=65532 packages/events/package.json ./packages/events/package.json
+COPY --chown=65532 packages/flow/package.json ./packages/flow/package.json
+COPY --chown=65532 packages/llm-gateway/package.json ./packages/llm-gateway/package.json
+COPY --chown=65532 packages/llm-mesh/package.json ./packages/llm-mesh/package.json
+COPY --chown=65532 packages/mcp-auth/package.json ./packages/mcp-auth/package.json
+COPY --chown=65532 packages/mcp-connector-google/package.json ./packages/mcp-connector-google/package.json
+COPY --chown=65532 packages/mcp-platform/package.json ./packages/mcp-platform/package.json
+COPY --chown=65532 packages/oauth-verify/package.json ./packages/oauth-verify/package.json
+COPY --chown=65532 packages/skills/package.json ./packages/skills/package.json
+COPY --chown=65532 packages/ubo-contracts/package.json ./packages/ubo-contracts/package.json
 RUN <<'PRUNE'
 cat > /tmp/prune-lock.mjs <<'EOF'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ws = '/workspace';
-const out = '/out';
+const out = '/tmp/out';
 const closureSections = ['dependencies', 'optionalDependencies'];
 const walkSections = ['dependencies', 'devDependencies', 'optionalDependencies'];
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -189,84 +189,12 @@ console.log(`prune-lock: kept ${Object.keys(packages).length} of ${Object.keys(l
 EOF
 node /tmp/prune-lock.mjs
 PRUNE
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS dependencies
-# Security: Pin npm to a known-good version (reproducible build) to fix glob vulnerabilities in npm dependencies
-COPY scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
-RUN node /opt/ci-tools/locked-tools.mjs --prefix /tmp/locked-npm --ignore-scripts npm@11.21.3 && \
-    rm -rf /usr/local/lib/node_modules/npm && \
-    cp -a /tmp/locked-npm/node_modules/npm /usr/local/lib/node_modules/npm && rm -rf /tmp/locked-npm
-# Security: Patch npm's bundled brace-expansion for CVE-2026-102276 / CVE-2026-102278
-RUN mkdir -p /tmp/brace-expansion-update && \
-    cd /tmp/brace-expansion-update && \
-    npm pack brace-expansion@5.0.12 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf brace-expansion && \
-    tar -xzf /tmp/brace-expansion-update/brace-expansion-5.0.12.tgz && \
-    mv package brace-expansion && \
-    rm -rf /tmp/brace-expansion-update
-# Security: Patch npm's bundled undici for CVE-2026-19534 and CVE-2026-109869 (DoS via content-encodings, fixed in 6.29.1)
-RUN mkdir -p /tmp/undici-update && \
-    cd /tmp/undici-update && \
-    npm pack undici@6.29.1 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf undici && \
-    tar -xzf /tmp/undici-update/undici-6.29.1.tgz && \
-    mv package undici && \
-    rm -rf /tmp/undici-update
-# Security: Patch npm's bundled http-cache-semantics for CVE-2026-93748
-RUN mkdir -p /tmp/http-cache-semantics-update && \
-    cd /tmp/http-cache-semantics-update && \
-    npm pack http-cache-semantics@4.3.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    rm -rf http-cache-semantics && \
-    tar -xzf /tmp/http-cache-semantics-update/http-cache-semantics-4.3.0.tgz && \
-    mv package http-cache-semantics && \
-    rm -rf /tmp/http-cache-semantics-update
-# Security: Force update glob in npm itself to fix CVE-2025-64756
-# Download glob 11.1.0 first, then replace npm's glob directory
-RUN mkdir -p /tmp/glob-update && \
-    cd /tmp/glob-update && \
-    npm pack glob@11.1.0 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d glob ]; then \
-      rm -rf glob && \
-      tar -xzf /tmp/glob-update/glob-11.1.0.tgz && \
-      mv package glob; \
-    fi && \
-    rm -rf /tmp/glob-update
-# Security: Force update tar in npm itself to fix CVE-2026-24842 (pinned for reproducible builds)
-RUN mkdir -p /tmp/tar-update && \
-    cd /tmp/tar-update && \
-    npm pack tar@7.5.24 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tar ]; then \
-      rm -rf tar && \
-      tar -xzf /tmp/tar-update/tar-*.tgz && \
-      mv package tar; \
-    fi && \
-    rm -rf /tmp/tar-update
-# Security: Force update minimatch in npm itself to fix CVE-2026-27903 / CVE-2026-27904
-RUN mkdir -p /tmp/minimatch-update && \
-    cd /tmp/minimatch-update && \
-    npm pack minimatch@10.2.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d minimatch ]; then \
-      rm -rf minimatch && \
-      tar -xzf /tmp/minimatch-update/minimatch-10.2.4.tgz && \
-      mv package minimatch; \
-    fi && \
-    rm -rf /tmp/minimatch-update
-# Security: Force update picomatch inside npm's tinyglobby to fix CVE-2026-33671
-RUN mkdir -p /tmp/picomatch-update && \
-    cd /tmp/picomatch-update && \
-    npm pack picomatch@4.0.4 && \
-    cd /usr/local/lib/node_modules/npm/node_modules && \
-    if [ -d tinyglobby/node_modules/picomatch ]; then \
-      rm -rf tinyglobby/node_modules/picomatch && \
-      tar -xzf /tmp/picomatch-update/picomatch-4.0.4.tgz && \
-      mv package tinyglobby/node_modules/picomatch; \
-    fi && \
-    rm -rf /tmp/picomatch-update
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS dependencies
+# The node-dev base already pins npm and its bundled dependency tree, so the
+# Alpine npm repin and the seven CVE patches that followed (brace-expansion,
+# undici, http-cache-semantics, glob, tar, minimatch, picomatch) are owned by
+# the base image now, not by this Dockerfile. Only the tool catalog stays.
+COPY --chown=65532 scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json /opt/ci-tools/
 WORKDIR /workspace
 # Install only the api dependency closure (20 workspaces), lockfile-exact from
 # the pruned lock derived above: no ui, no chat-ui, no unrelated workspace deps.
@@ -276,11 +204,11 @@ WORKDIR /workspace
 # committed lock; every non-optional peer of the installed set still resolves
 # from the lock. The cache mount keeps the npm download cache out of the layer
 # stack so re-installs after unrelated workspace bumps hit the warm cache.
-COPY --from=deps-manifests /out/package.json /out/package-lock.json ./
-COPY --from=deps-manifests /out/api/package.json ./api/package.json
-COPY --from=deps-manifests /out/packages ./packages
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --legacy-peer-deps --include-workspace-root \
+COPY --chown=65532 --from=deps-manifests /tmp/out/package.json /tmp/out/package-lock.json ./
+COPY --chown=65532 --from=deps-manifests /tmp/out/api/package.json ./api/package.json
+COPY --chown=65532 --from=deps-manifests /tmp/out/packages ./packages
+RUN --mount=type=cache,target=/tmp/npm-cache,uid=65532,gid=65532 \
+    npm_config_cache=/tmp/npm-cache npm ci --legacy-peer-deps --include-workspace-root \
       -w api \
       -w @sentropic/artifacts \
       -w @sentropic/auth-client \
@@ -303,7 +231,7 @@ RUN --mount=type=cache,target=/root/.npm \
       -w @sentropic/ubo-contracts
 # Security: audit production deps for HIGH/CRITICAL. Exception-aware gate
 # (GHSA allowlist + expiry) — see .security/audit-gate.mjs + vulnerability-register.yaml.
-COPY .security/audit-gate.mjs .security/audit-allowlist.json ./.security/
+COPY --chown=65532 .security/audit-gate.mjs .security/audit-allowlist.json ./.security/
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 FROM ${BASE_FROM} AS base
@@ -311,32 +239,32 @@ FROM ${BASE_FROM} AS base
 # `COPY . .`, so unhashed sources (ui/**, e2e suites, non-consumed packages)
 # can never perturb the canonical tag. Every source below is hashed into
 # API_VERSION; the regression suite fails on any COPY/hash divergence.
-COPY api ./api
-COPY packages/artifacts ./packages/artifacts
-COPY packages/auth-client ./packages/auth-client
-COPY packages/auth-hono ./packages/auth-hono
-COPY packages/chat-core ./packages/chat-core
-COPY packages/chat-server ./packages/chat-server
-COPY packages/cluster-mesh ./packages/cluster-mesh
-COPY packages/comments ./packages/comments
-COPY packages/connector-host ./packages/connector-host
-COPY packages/contracts ./packages/contracts
-COPY packages/events ./packages/events
-COPY packages/flow ./packages/flow
-COPY packages/llm-gateway ./packages/llm-gateway
-COPY packages/llm-mesh ./packages/llm-mesh
-COPY packages/mcp-auth ./packages/mcp-auth
-COPY packages/mcp-connector-google ./packages/mcp-connector-google
-COPY packages/mcp-platform ./packages/mcp-platform
-COPY packages/oauth-verify ./packages/oauth-verify
-COPY packages/skills ./packages/skills
-COPY packages/ubo-contracts ./packages/ubo-contracts
-COPY apps/auth-idp ./apps/auth-idp
-COPY apps/artifact-content ./apps/artifact-content
-COPY apps/sandbox-node/src/contract.ts ./apps/sandbox-node/src/contract.ts
-COPY apps/llm-gateway ./apps/llm-gateway
-COPY e2e/package.json e2e/package-lock.json ./e2e/
-COPY e2e/tests/fixtures ./e2e/tests/fixtures
+COPY --chown=65532 api ./api
+COPY --chown=65532 packages/artifacts ./packages/artifacts
+COPY --chown=65532 packages/auth-client ./packages/auth-client
+COPY --chown=65532 packages/auth-hono ./packages/auth-hono
+COPY --chown=65532 packages/chat-core ./packages/chat-core
+COPY --chown=65532 packages/chat-server ./packages/chat-server
+COPY --chown=65532 packages/cluster-mesh ./packages/cluster-mesh
+COPY --chown=65532 packages/comments ./packages/comments
+COPY --chown=65532 packages/connector-host ./packages/connector-host
+COPY --chown=65532 packages/contracts ./packages/contracts
+COPY --chown=65532 packages/events ./packages/events
+COPY --chown=65532 packages/flow ./packages/flow
+COPY --chown=65532 packages/llm-gateway ./packages/llm-gateway
+COPY --chown=65532 packages/llm-mesh ./packages/llm-mesh
+COPY --chown=65532 packages/mcp-auth ./packages/mcp-auth
+COPY --chown=65532 packages/mcp-connector-google ./packages/mcp-connector-google
+COPY --chown=65532 packages/mcp-platform ./packages/mcp-platform
+COPY --chown=65532 packages/oauth-verify ./packages/oauth-verify
+COPY --chown=65532 packages/skills ./packages/skills
+COPY --chown=65532 packages/ubo-contracts ./packages/ubo-contracts
+COPY --chown=65532 apps/auth-idp ./apps/auth-idp
+COPY --chown=65532 apps/artifact-content ./apps/artifact-content
+COPY --chown=65532 apps/sandbox-node/src/contract.ts ./apps/sandbox-node/src/contract.ts
+COPY --chown=65532 apps/llm-gateway ./apps/llm-gateway
+COPY --chown=65532 e2e/package.json e2e/package-lock.json ./e2e/
+COPY --chown=65532 e2e/tests/fixtures ./e2e/tests/fixtures
 RUN npm --workspace @sentropic/llm-mesh run build
 RUN npm --workspace @sentropic/oauth-verify run build
 RUN npm --workspace @sentropic/mcp-auth run build
@@ -370,6 +298,9 @@ CMD ["npm", "run", "dev"]
 
 # Retain legacy esbuild interfaces while rebuilding their embedded Go runtime.
 FROM golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0 AS ci-esbuild
+# Static Go binaries: ci-tool-base executes these esbuild ELFs on the glibc node-dev
+# stage, so the musl toolchain must not leave a dynamically linked build.
+ENV CGO_ENABLED=0
 RUN mkdir -p /patched && \
     GOBIN=/patched go install github.com/evanw/esbuild/cmd/esbuild@v0.19.12 && \
     mv /patched/esbuild /patched/esbuild-0.19.12 && \
@@ -380,64 +311,71 @@ RUN mkdir -p /patched && \
 # This target is a toolbox only; the production target is the shipped SUT.
 # Keep npm/esbuild preparation independent of source-dependent workspace builds.
 FROM dependencies AS ci-tool-base
-COPY --from=ci-esbuild /patched /patched
+# Staged under /tmp: this stage is uid 65532, and removing a directory under / needs
+# write access on /, which it never has. /tmp is 1777 on node-dev.
+COPY --chown=65532 --from=ci-esbuild /patched /tmp/patched
 RUN test "$(node -p "require('/workspace/node_modules/esbuild/package.json').version")" = 0.19.12 && \
     test "$(node -p "require('/workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/package.json').version")" = 0.18.20 && \
     architecture="$(node -p 'process.arch')" && \
-    cp /patched/esbuild-0.19.12 /workspace/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
-    cp /patched/esbuild-0.19.12 /workspace/node_modules/esbuild/bin/esbuild && \
-    cp /patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
-    cp /patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.19.12 /workspace/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.19.12 /workspace/node_modules/esbuild/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/@esbuild/linux-${architecture}/bin/esbuild && \
+    cp /tmp/patched/esbuild-0.18.20 /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild && \
     /workspace/node_modules/esbuild/bin/esbuild --version | grep -qx '0.19.12' && \
     /workspace/node_modules/@esbuild-kit/core-utils/node_modules/esbuild/bin/esbuild --version | grep -qx '0.18.20' && \
-    rm -rf /patched
-# Update vulnerable bundled npm packages without changing npm's major version.
-RUN mkdir -p /tmp/tool-npm-patches && \
-    for dependency in ip-address@10.3.1 pacote@21.5.1; do \
-      package="${dependency%@*}"; version="${dependency##*@}"; \
-      npm pack "$dependency" --pack-destination /tmp/tool-npm-patches && \
-      rm -rf "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      mkdir -p "/usr/local/lib/node_modules/npm/node_modules/$package" && \
-      tar -xzf "/tmp/tool-npm-patches/$package-$version.tgz" --strip-components=1 \
-        -C "/usr/local/lib/node_modules/npm/node_modules/$package" || exit 1; \
-    done && rm -rf /tmp/tool-npm-patches /root/.npm
+    rm -rf /tmp/patched
 # SECDAILY-EX6 (ACT-L04): pin the native ast-grep release asset by sha256. Prebuilt ELF
 # bytes only; no package-manager install and no install hooks. The gnu binary is executed
-# on the glibc-pinned Node lane, never at build time on this musl stage.
-RUN wget -q https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip -O /tmp/ast-grep.zip && \
-    echo 'a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639  /tmp/ast-grep.zip' | sha256sum -c - && \
+# on the glibc-pinned Node lane, never at build time on this stage.
+# node-dev ships no wget/curl, so the asset is fetched with node's own fetch and hashed
+# in-process; /opt is root-owned, so this one step keeps root and the stage reverts after.
+USER root
+RUN node -e "\
+const { createHash } = require('node:crypto');\
+const { writeFileSync } = require('node:fs');\
+const [url, dest, want] = process.argv.slice(1);\
+(async () => {\
+  const res = await fetch(url);\
+  if (!res.ok) { console.error('ast-grep download failed: ' + res.status); process.exit(1); }\
+  const bytes = Buffer.from(await res.arrayBuffer());\
+  const got = createHash('sha256').update(bytes).digest('hex');\
+  if (got !== want) { console.error('ast-grep sha256 mismatch: ' + got); process.exit(1); }\
+  writeFileSync(dest, bytes);\
+  console.log('ast-grep asset pinned: ' + got);\
+})();" \
+      https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip \
+      /tmp/ast-grep.zip \
+      a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639 && \
     mkdir -p /opt/ast-grep && \
     unzip -q -o /tmp/ast-grep.zip -d /opt/ast-grep && \
     rm -f /tmp/ast-grep.zip && \
     test -x /opt/ast-grep/sg && test -x /opt/ast-grep/ast-grep
+USER 65532
 
 # Non-browser API checks need no Chromium or duplicate Playwright installation.
 # The screen smoke uses the separately qualified E2E image's browser instead.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS ci-tool-deps
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS ci-tool-deps
 WORKDIR /workspace
 # Dependency-only toolbox image: keyed solely by lockfiles, manifests, tool locks and
 # this Dockerfile, so main publishes it once and every PR run pulls it by digest.
 # Copy the prepared filesystem, not the install/cache history of its layers.
-RUN rm -rf /usr/local/lib/node_modules/npm
-COPY --from=ci-tool-base /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-COPY --from=ci-tool-base /workspace /workspace
-COPY --from=ci-tool-base /opt/ci-tools /opt/ci-tools
-COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep
+# npm itself is no longer transplanted: ci-tool-base and this stage share node-dev's
+# own pinned npm, so there is nothing to replace.
+COPY --chown=65532 --from=ci-tool-base /workspace /workspace
+COPY --chown=65532 --from=ci-tool-base /opt/ci-tools /opt/ci-tools
+COPY --chown=65532 --from=ci-tool-base /opt/ast-grep /opt/ast-grep
 
 # Thin source layer: workspace sources and their builds on top of the dependency image.
 FROM ${TOOL_DEPS_IMAGE} AS ci-tools
-# Security: pin busybox 1.37.0-r31 — fixes HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Applied here so the scanned toolbox image is
-# fixed without perturbing the published dependency image key.
-RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
-COPY apps/sandbox-node ./apps/sandbox-node
-COPY --from=base /workspace/api /workspace/api
-COPY --from=base /workspace/packages /workspace/packages
-COPY --from=base /workspace/apps /workspace/apps
-COPY --from=base /workspace/e2e /workspace/e2e
+# The Alpine busybox/libcrypto3/libssl3 CVE pins that used to live here are gone with
+# the Alpine base: node-dev is an apko/Wolfi image whose package set the base-images
+# lane scans and pins (0 High/Critical at this digest). Restating Alpine package
+# versions here would not even resolve on Wolfi.
+COPY --chown=65532 apps/sandbox-node ./apps/sandbox-node
+COPY --chown=65532 --from=base /workspace/api /workspace/api
+COPY --chown=65532 --from=base /workspace/packages /workspace/packages
+COPY --chown=65532 --from=base /workspace/apps /workspace/apps
+COPY --chown=65532 --from=base /workspace/e2e /workspace/e2e
 WORKDIR /workspace/api
 CMD ["npm", "run", "dev"]
 
@@ -445,15 +383,15 @@ CMD ["npm", "run", "dev"]
 # apps/auth-idp/web/Dockerfile (NOT a root workspace member; pulls @sentropic/auth-ui
 # via the relative `file:` dependency). Output: apps/auth-idp/web/build, COPYed into
 # the production stage so the SAME api image can serve the IdP login/consent screens.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS idp-web-build
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS idp-web-build
 WORKDIR /workspace
-COPY packages/auth-ui ./packages/auth-ui
-COPY apps/auth-idp/web/package.json apps/auth-idp/web/package-lock.json* ./apps/auth-idp/web/
+COPY --chown=65532 packages/auth-ui ./packages/auth-ui
+COPY --chown=65532 apps/auth-idp/web/package.json apps/auth-idp/web/package-lock.json* ./apps/auth-idp/web/
 WORKDIR /workspace/apps/auth-idp/web
 RUN npm ci
 # Security: audit production dependencies for HIGH/CRITICAL vulnerabilities.
 RUN npm audit --audit-level=high --omit=dev
-COPY apps/auth-idp/web ./
+COPY --chown=65532 apps/auth-idp/web ./
 RUN npm run build
 # Build assertion: the SPA fallback must exist or the IdP degrades to a JSON stub
 # (no login page) at runtime. Fail the image build instead of failing silently.
@@ -493,31 +431,30 @@ RUN npm prune --omit=dev --workspaces --include-workspace-root
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
 # A fresh runtime omits deleted devDependencies and npm download-cache layers.
-FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production
-# Security: pin busybox 1.37.0-r31 — fixes HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
-# CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Pinned for reproducibility, not apk upgrade.
-RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
+# base/node ships no shell, no package manager and no npm, so this stage runs no
+# RUN at all: the payload arrives by COPY, and the Alpine CVE pins plus the npm
+# removal that used to live here are the base image's own contract now.
+FROM ghcr.io/rhanka/base/node:26@sha256:f1c4092f4e76e2aabea0e664a63e2f87be4939e8ac9d68e40d420adda87ccaf0 AS production
 WORKDIR /workspace
 ENV NODE_ENV=production
-COPY --from=production-dependencies /workspace /workspace
-# Runtime entrypoints and boot migrations use Node directly, never npm/npx.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm && \
-    ! command -v npm && ! command -v npx && test ! -e /root/.npm
+COPY --chown=65532 --from=production-dependencies /workspace /workspace
 # Retained input (canonical contract): /workspace/ui/package.json ships in the
 # production image because it is hashed into API_VERSION; the runtime never
 # imports the ui workspace, whose dependencies are no longer installed here.
-COPY ui/package.json ./ui/package.json
-COPY --from=build /workspace/api/dist /workspace/api/dist
+COPY --chown=65532 ui/package.json ./ui/package.json
+COPY --chown=65532 --from=build /workspace/api/dist /workspace/api/dist
 # BR-39 deploy (D4-a) — bundle the standalone IdP entrypoint + its login/consent
 # screens into the SAME image. The api runtime is untouched (default CMD below);
 # the IdP is selected by a k8s `command: ["node","apps/auth-idp/dist/index.js"]`
 # override run from /workspace (so IDP_WEB_BUILD_DIR=apps/auth-idp/web/build
 # resolves relative to that cwd). Content uses its own Node command in the same image.
-COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
-COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
-COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
+COPY --chown=65532 --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
+COPY --chown=65532 --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
+COPY --chown=65532 --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
 WORKDIR /workspace/api
+# base/node declares ENTRYPOINT ["/usr/bin/node"]; clearing it keeps the CMD below a
+# single node invocation (otherwise compose's `command: [node, dist/index.js]` and
+# this CMD would both be prefixed by the entrypoint and run `node node …`). k8s
+# manifests override `command:`, which already replaces the entrypoint.
+ENTRYPOINT []
 CMD ["node", "dist/index.js"]

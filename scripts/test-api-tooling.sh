@@ -65,6 +65,30 @@ layers() {
   if grep '^FROM node:' api/Dockerfile e2e/Dockerfile | grep -Ev '@sha256:[a-f0-9]{64}'; then
     echo 'FAIL: Node base digest must be part of the image input key' >&2; return 1
   fi
+  # Hardened-base contract (images-base lot): every api/Dockerfile stage is rooted
+  # either on a local stage, on a stage selected by ARG, or on a base pinned by
+  # digest. Digests are current.<image>.digest in the base-images rollout.json;
+  # a repin is a deliberate edit of the Dockerfile AND this block.
+  node_dev='ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51'
+  node_runtime='ghcr.io/rhanka/base/node:26@sha256:f1c4092f4e76e2aabea0e664a63e2f87be4939e8ac9d68e40d420adda87ccaf0'
+  # Report-only: the esbuild compiler stage keeps its own upstream toolchain image.
+  golang_base='golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0'
+  grep -E '^FROM ' api/Dockerfile | sed -E 's/^FROM +//; s/ +AS .*//' > "$scratch/froms"
+  while read -r ref; do
+    case "$ref" in
+      '${BASE_FROM}'|'${TOOL_DEPS_IMAGE}'|base|dependencies|ci-tool-base|ci-tool-deps|development|build|production-dependencies) continue ;;
+      "$node_dev"|"$node_runtime"|"$golang_base") continue ;;
+      *) echo "FAIL: api/Dockerfile roots a stage on '$ref' — not a pinned hardened base, no alpine, no unpinned FROM" >&2; return 1 ;;
+    esac
+  done < "$scratch/froms"
+  grep -Fxq "FROM $node_runtime AS production" api/Dockerfile || {
+    echo 'FAIL: the shipped production stage is not rooted on the pinned base/node digest' >&2; return 1
+  }
+  for stage in deps-manifests dependencies ci-tool-deps idp-web-build; do
+    grep -Fxq "FROM $node_dev AS $stage" api/Dockerfile || {
+      echo "FAIL: build stage $stage is not rooted on the pinned base/node-dev digest" >&2; return 1
+    }
+  done
   make -n ci-build-api-target ci-build-api-tool ci-build-ui-target ci-build-e2e-target IMAGE_KIND=ui CI_IMAGE_CACHE=1 REGISTRY=registry.example/team ENV="$ENV" > "$scratch/builds"
   for kind in api-tool ui; do
     grep -F -- "--cache-from type=gha,scope=br78-v1-$kind-linux/amd64" "$scratch/builds"
