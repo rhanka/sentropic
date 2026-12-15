@@ -4,8 +4,9 @@
 
 - Add verified blob references (`content/versioned-ref`): a reference names the digest-addressed
   key, the immutable storage version (S3 VersionId), the verified full-content SHA-256 and the byte
-  length. A `null` version (suspended bucket versioning) is refused at parsing, publication and
-  serving alike instead of being treated as a pin.
+  length. Reference parsing and the versioned S3 adapter both refuse a `null` version (suspended
+  bucket versioning) instead of treating it as a pin; the publication and serving consumers that
+  act on those guarantees arrive with PR 07.
 - Add the versioned S3 adapter (`adapters/s3-versioned`): publish once and verify the exact
   destination version, stat a version without a body, stream a pinned version or a pinned range,
   and store the create-only per-release reference sidecar with its pinned-publication cutover
