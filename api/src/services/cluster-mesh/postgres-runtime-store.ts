@@ -59,6 +59,7 @@ const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSess
   providerAccountId: row.providerAccountId ?? undefined,
   providerConversationId: row.providerConversationId ?? undefined,
   status: row.status as StoredExecutionSessionV1['status'],
+  transitionRevision: row.transitionRevision.toString(),
   createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
 });
 const parseOptionalDate = (v?: string): Date | undefined => (v && !Number.isNaN(date(v).getTime()) ? date(v) : undefined);

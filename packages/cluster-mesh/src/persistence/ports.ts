@@ -119,8 +119,19 @@ export interface StoredExecutionSessionV1 {
   readonly providerAccountId?: string;
   readonly providerConversationId?: string;
   readonly status: ExecutionSessionStatus;
+  readonly transitionRevision: string;
   readonly createdAt?: string;
   readonly updatedAt?: string;
+}
+
+export const MAX_EXECUTION_TRANSITION_REVISION = 9_223_372_036_854_775_807n;
+const CANONICAL_REVISION_RE = /^(?:0|[1-9][0-9]*)$/;
+
+/** Parses a canonical unsigned decimal transition revision within signed BIGINT bounds. */
+export function parseExecutionTransitionRevision(value: unknown): bigint | null {
+  if (typeof value !== 'string' || !CANONICAL_REVISION_RE.test(value)) return null;
+  const parsed = BigInt(value);
+  return parsed >= 0n && parsed <= MAX_EXECUTION_TRANSITION_REVISION ? parsed : null;
 }
 
 const MAX_EXECUTION_GENERATION = 2_147_483_647;
