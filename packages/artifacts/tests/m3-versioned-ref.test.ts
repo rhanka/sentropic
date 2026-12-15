@@ -87,6 +87,19 @@ describe('parseVersionedReferenceDocument', () => {
     expect(referenceFromDocument(parsed, 'index.html', KEY)).toEqual(REF);
     expect(referenceFromDocument(parsed, 'app.js', KEY)).toBeUndefined();
   });
+
+  it('keeps a prototype-named path as data, never as the sidecar prototype', () => {
+    // A manifest may name any path; `__proto__` must resolve to its own entry
+    // and inherited names must never resolve at all.
+    const entry = { versionId: REF.versionId, sha256: REF.sha256, byteLength: REF.byteLength };
+    const refs = JSON.parse(`{"__proto__":${JSON.stringify(entry)}}`);
+    const parsed = parseVersionedReferenceDocument({ releaseId: 'release-1', refs })!;
+    expect(Object.getPrototypeOf(parsed.refs)).toBeNull();
+    expect(Object.hasOwn(parsed.refs, '__proto__')).toBe(true);
+    expect(referenceFromDocument(parsed, '__proto__', KEY)).toEqual(REF);
+    expect(referenceFromDocument(parsed, 'constructor', KEY)).toBeUndefined();
+    expect(referenceFromDocument(parsed, 'toString', KEY)).toBeUndefined();
+  });
 });
 
 describe('pinnedRefFor', () => {
