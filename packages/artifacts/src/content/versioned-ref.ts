@@ -145,13 +145,19 @@ export interface VersionedReferenceDocument {
   readonly refs: Readonly<Record<string, VersionedReferenceEntry>>;
 }
 
-/** Fail-closed parse of a persisted sidecar; `undefined` means "not verified". */
+/**
+ * Fail-closed parse of a persisted sidecar; `undefined` means "not verified".
+ *
+ * Paths come from published manifests, so `__proto__` and friends are legal
+ * path text: the result keeps a null prototype and every accepted path becomes
+ * an own property, never a prototype assignment.
+ */
 export function parseVersionedReferenceDocument(value: unknown): VersionedReferenceDocument | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { releaseId, refs } = value as { releaseId?: unknown; refs?: unknown };
   if (typeof releaseId !== 'string' || releaseId.length === 0) return undefined;
   if (typeof refs !== 'object' || refs === null || Array.isArray(refs)) return undefined;
-  const entries: Record<string, VersionedReferenceEntry> = {};
+  const entries: Record<string, VersionedReferenceEntry> = Object.create(null) as Record<string, VersionedReferenceEntry>;
   for (const [path, raw] of Object.entries(refs as Record<string, unknown>)) {
     if (path.length === 0) return undefined;
     if (typeof raw !== 'object' || raw === null) return undefined;
@@ -159,7 +165,10 @@ export function parseVersionedReferenceDocument(value: unknown): VersionedRefere
     if (!isImmutableVersionId(versionId)) return undefined;
     if (typeof sha256 !== 'string' || !SHA256.test(sha256)) return undefined;
     if (!Number.isSafeInteger(byteLength) || (byteLength as number) < 0) return undefined;
-    entries[path] = { versionId, sha256, byteLength: byteLength as number };
+    Object.defineProperty(entries, path, {
+      value: { versionId, sha256, byteLength: byteLength as number },
+      enumerable: true, writable: true, configurable: true,
+    });
   }
   return { releaseId, refs: entries };
 }
@@ -167,6 +176,7 @@ export function parseVersionedReferenceDocument(value: unknown): VersionedRefere
 /** Reference for one manifest path, resolved from a verified sidecar only. */
 export function referenceFromDocument(document: VersionedReferenceDocument, path: string,
   key: string): VerifiedBlobRef | undefined {
+  if (!Object.hasOwn(document.refs, path)) return undefined;
   const entry = document.refs[path];
   if (entry === undefined) return undefined;
   return parseVerifiedBlobRef({ key, versionId: entry.versionId, sha256: entry.sha256, byteLength: entry.byteLength });
