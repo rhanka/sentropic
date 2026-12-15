@@ -23,7 +23,7 @@ const readAll = async (source: AsyncIterable<Uint8Array>) => {
 };
 
 /** Minimal versioned S3 double: real VersionIds, real range/version routing. */
-function fakeS3() {
+function fakeS3(options: { nullVersion?: boolean; chunkInto?: number } = {}) {
   const objects = new Map<string, Array<{ versionId: string; bytes: Uint8Array }>>();
   const requests: Array<{ op: string; key: string; versionId?: string; range?: string }> = [];
   let served = 0;
@@ -36,7 +36,7 @@ function fakeS3() {
       if (command instanceof PutObjectCommand) {
         requests.push({ op: 'put', key });
         if (input.IfNoneMatch === '*' && objects.has(key)) fail('PreconditionFailed');
-        const versionId = `v${(objects.get(key)?.length ?? 0) + 1}`;
+        const versionId = options.nullVersion === true ? 'null' : `v${(objects.get(key)?.length ?? 0) + 1}`;
         objects.set(key, [...(objects.get(key) ?? []), { versionId, bytes: new Uint8Array(input.Body as Uint8Array) }]);
         return { VersionId: versionId };
       }
@@ -44,7 +44,7 @@ function fakeS3() {
         requests.push({ op: 'head', key, versionId: input.VersionId as string | undefined });
         const found = input.VersionId === undefined ? latest(key) : objects.get(key)?.find((v) => v.versionId === input.VersionId);
         if (!found) fail('NoSuchVersion');
-        return { VersionId: found.versionId, ContentLength: found.bytes.byteLength };
+        return { VersionId: options.nullVersion === true ? 'null' : found.versionId, ContentLength: found.bytes.byteLength };
       }
       if (command instanceof GetObjectCommand) {
         requests.push({ op: 'get', key, versionId: input.VersionId as string | undefined, range: input.Range as string | undefined });
@@ -58,7 +58,8 @@ function fakeS3() {
           bytes = bytes.subarray(Number(start), Number(end) + 1);
         }
         served += bytes.byteLength;
-        return { Body: (async function* () { for (let i = 0; i < bytes.length; i += 4) yield bytes.subarray(i, i + 4); })(), ContentLength: bytes.byteLength };
+        const size = options.chunkInto ?? 4;
+        return { Body: (async function* () { for (let i = 0; i < bytes.length; i += size) yield bytes.subarray(i, i + size); })(), ContentLength: bytes.byteLength };
       }
       return fail('NotImplemented');
     },
@@ -122,7 +123,8 @@ describe('createS3VersionedBlobStore', () => {
   });
 
   it('splits large version chunks so a reader never holds a whole object', async () => {
-    const s3 = fakeS3();
+    // The source yields one 64-byte chunk: only real splitting satisfies the bound.
+    const s3 = fakeS3({ chunkInto: 64 });
     const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET, chunkBytes: 8 });
     const text = 'x'.repeat(64);
     const ref = await store.putVerifiedBlob(keyFor(text), new TextEncoder().encode(text));
@@ -138,5 +140,52 @@ describe('createS3VersionedBlobStore', () => {
     await expect(store.putVerifiedBlob('artifacts/scope-1/other/x', new TextEncoder().encode('x')))
       .rejects.toThrow(/invalid blob key/);
     expect(s3.requests).toEqual([]);
+  });
+});
+
+describe('null version identity', () => {
+  it('refuses a publication whose bucket answers the null version', async () => {
+    const s3 = fakeS3({ nullVersion: true });
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    await expect(store.putVerifiedBlob(keyFor('a'), new TextEncoder().encode('a')))
+      .rejects.toThrow(/versioning/);
+  });
+
+  it('refuses to read or stat a reference that pins the null version', async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const ref = await store.putVerifiedBlob(keyFor('b'), new TextEncoder().encode('b'));
+    s3.requests.length = 0;
+    const nulled = { ...ref, versionId: 'null' };
+    await expect(readAll(store.openVersionStream(nulled))).rejects.toBeInstanceOf(PinnedVersionMissingError);
+    await expect(store.statVersion!(nulled)).rejects.toBeInstanceOf(PinnedVersionMissingError);
+    expect(s3.requests).toEqual([]);
+  });
+});
+
+describe('statVersion', () => {
+  it('answers a pinned HEAD without opening any body stream', async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const ref = await store.putVerifiedBlob(keyFor('hello'), new TextEncoder().encode('hello'));
+    s3.requests.length = 0;
+    expect(await store.statVersion!(ref)).toEqual({ byteLength: 5 });
+    expect(s3.requests).toEqual([{ op: 'head', key: keyFor('hello'), versionId: 'v1' }]);
+  });
+
+  it('stays on the pinned version after the key moved on', async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const ref = await store.putVerifiedBlob(keyFor('original'), new TextEncoder().encode('original'));
+    s3.overwrite(keyFor('original'), 'replacement-that-is-longer');
+    expect(await store.statVersion!(ref)).toEqual({ byteLength: 8 });
+  });
+
+  it('fails closed when the pinned version is gone', async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const ref = await store.putVerifiedBlob(keyFor('gone'), new TextEncoder().encode('gone'));
+    s3.objects.set(keyFor('gone'), []);
+    await expect(store.statVersion!(ref)).rejects.toBeInstanceOf(PinnedVersionMissingError);
   });
 });
