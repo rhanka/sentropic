@@ -1953,14 +1953,27 @@ publish-auth-client-token: build-auth-client ## Publish @sentropic/auth-client u
 		$(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; token="$$(cat /run/npm-token)"; printf "//registry.npmjs.org/:_authToken=%s\n" "$$token" > /tmp/.npmrc; export NPM_CONFIG_USERCONFIG=/tmp/.npmrc; npm whoami --registry=https://registry.npmjs.org; $(call manifest_guard_publish,auth-client,--access public --provenance=false)'
 
 # Pages M1c review fix (1): jose version used by the oauth-verify/mcp-auth gates
-# below. Default stays 5.10.0; pass JOSE_VERSION=6.2.18 (before ENV) to prove
-# the widened peer range against jose 6.
+# below. Default stays 5.10.0; pass JOSE_VERSION=6.2.18 (before ENV) or run
+# check-auth-jose-matrix to prove both majors sequentially (do not run
+# concurrently, as targets share packages/*/node_modules).
 JOSE_VERSION ?= 5.10.0
+JOSE_VERSIONS ?= 5.10.0 6.2.18
+
+.PHONY: check-auth-jose-matrix
+check-auth-jose-matrix: ## Run oauth-verify and mcp-auth typecheck, build, and tests sequentially across JOSE_VERSIONS
+	@set -eu; for jose_version in $(JOSE_VERSIONS); do \
+		$(MAKE) --no-print-directory typecheck-oauth-verify JOSE_VERSION="$$jose_version" ENV=$(ENV); \
+		$(MAKE) --no-print-directory build-oauth-verify JOSE_VERSION="$$jose_version" ENV=$(ENV); \
+		$(MAKE) --no-print-directory test-oauth-verify JOSE_VERSION="$$jose_version" ENV=$(ENV); \
+		$(MAKE) --no-print-directory typecheck-mcp-auth JOSE_VERSION="$$jose_version" ENV=$(ENV); \
+		$(MAKE) --no-print-directory build-mcp-auth JOSE_VERSION="$$jose_version" ENV=$(ENV); \
+		$(MAKE) --no-print-directory test-mcp-auth JOSE_VERSION="$$jose_version" ENV=$(ENV); \
+	done
 
 .PHONY: typecheck-oauth-verify
-typecheck-oauth-verify: ## Run @sentropic/oauth-verify type checks (sources + the published key-source contract)
+typecheck-oauth-verify: ## Run @sentropic/oauth-verify type checks (sources, key-source contract, and packed declarations without Node typings)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; trap "rm -rf node_modules" EXIT; rm -rf node_modules; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules/@types; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.tests.json'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; pack_dir="$$(mktemp -d)"; consumer_dir="$$(mktemp -d)"; trap "rm -rf node_modules \"$$tool_dir\" \"$$pack_dir\" \"$$consumer_dir\"" EXIT; rm -rf node_modules; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node jose@$(JOSE_VERSION) >/dev/null; mkdir -p node_modules/@types; ln -sfn "$$tool_dir/node_modules/jose" node_modules/jose; ln -sfn "$$tool_dir/node_modules/@types/node" node_modules/@types/node; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.json; "$$tool_dir/node_modules/.bin/tsc" -p tsconfig.tests.json; tarball="$$(npm pack --silent --ignore-scripts --workspaces=false --pack-destination "$$pack_dir")"; mkdir -p "$$consumer_dir/node_modules/@sentropic/oauth-verify"; tar -xzf "$$pack_dir/$$tarball" -C "$$consumer_dir/node_modules/@sentropic/oauth-verify" --strip-components=1; ! grep -Eq "reference types=\"node\"|node:crypto|\\bCryptoKey\\b" "$$consumer_dir/node_modules/@sentropic/oauth-verify/dist/index.d.ts"; ln -sfn "$$tool_dir/node_modules/jose" "$$consumer_dir/node_modules/jose"; cp tests/packed-declarations.typecheck.ts "$$consumer_dir/consumer.ts"; printf "{\"name\":\"consumer-check\",\"private\":true,\"type\":\"module\"}\n" > "$$consumer_dir/package.json"; printf "{\"compilerOptions\":{\"target\":\"ES2022\",\"module\":\"NodeNext\",\"moduleResolution\":\"NodeNext\",\"lib\":[\"ES2022\",\"DOM\"],\"types\":[],\"typeRoots\":[],\"strict\":true,\"noEmit\":true},\"include\":[\"consumer.ts\"]}\n" > "$$consumer_dir/tsconfig.dom.json"; printf "{\"compilerOptions\":{\"target\":\"ES2022\",\"module\":\"NodeNext\",\"moduleResolution\":\"NodeNext\",\"lib\":[\"ES2022\"],\"types\":[],\"typeRoots\":[],\"strict\":true,\"skipLibCheck\":true,\"noEmit\":true},\"include\":[\"consumer.ts\"]}\n" > "$$consumer_dir/tsconfig.es2022.json"; "$$tool_dir/node_modules/.bin/tsc" -p "$$consumer_dir/tsconfig.dom.json"; "$$tool_dir/node_modules/.bin/tsc" -p "$$consumer_dir/tsconfig.es2022.json"'
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/oauth-verify $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: build-oauth-verify
