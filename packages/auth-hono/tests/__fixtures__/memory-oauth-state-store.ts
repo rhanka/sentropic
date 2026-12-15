@@ -7,7 +7,7 @@ import type {
 } from '../../src/index.js';
 
 export interface MemoryOauthStateStorePort extends OauthStateStorePort {
-  authCodes: Map<string, { expiresAt: Date; payload: AuthCodePayload; used: boolean }>;
+  authCodes: Map<string, { expiresAt: Date; invalidatedAt?: Date; payload: AuthCodePayload; used: boolean }>;
   clients: Map<string, OauthClientRecord>;
   dpopProofs: Map<string, Date>;
   revokedTokens: Map<string, Date>;
@@ -32,14 +32,19 @@ export const createMemoryOauthStateStore = (options: {
     tokens: new Map(),
     async findAuthCode(code) {
       const entry = store.authCodes.get(code);
-      return entry && !entry.used && entry.expiresAt > now() ? entry.payload : null;
+      return entry && !entry.used && !entry.invalidatedAt && entry.expiresAt > now() ? entry.payload : null;
     },
 
     async consumeAuthCode(code) {
       const entry = store.authCodes.get(code);
-      if (!entry || entry.used || entry.expiresAt <= now()) return null;
+      if (!entry || entry.used || entry.invalidatedAt || entry.expiresAt <= now()) return null;
       entry.used = true;
       return entry.payload;
+    },
+
+    async invalidateAuthCode(code, at) {
+      const entry = store.authCodes.get(code);
+      if (entry && !entry.used) entry.invalidatedAt ??= at;
     },
 
     async findClient(clientId) {

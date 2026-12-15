@@ -149,6 +149,7 @@ export interface OauthStateStorePort {
   findServiceClient?(clientId: string): Promise<ServiceClientRecord | null>;
   saveAuthCode(code: string, payload: AuthCodePayload, ttlSec: number): Promise<void>;
   consumeAuthCode(code: string): Promise<AuthCodePayload | null>;
+  invalidateAuthCode(code: string, at: Date): Promise<void>;
   saveTokenMeta(jti: string, meta: TokenMeta, ttlSec: number): Promise<void>;
   findTokenMeta(jti: string): Promise<TokenMeta | null>;
   revokeToken(jti: string): Promise<boolean>;

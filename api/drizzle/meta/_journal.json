@@ -337,6 +337,13 @@
       "when": 1797269600000,
       "tag": "0051_oauth_clients_refresh_max_session_age_seconds",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797322142500,
+      "tag": "20261215080902_authorization_codes_invalidated_at",
+      "breakpoints": true
     }
   ]
 }
