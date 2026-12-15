@@ -33,6 +33,15 @@ export interface OpenVersionBody {
 }
 
 /**
+ * An opened unversioned object body (N4 compatibility read). `byteLength` is
+ * the length of the whole object, so a bounded range read still proves the
+ * stored object is the file the release manifest describes.
+ */
+export interface OpenedBlobBody extends OpenVersionBody {
+  readonly byteLength: number;
+}
+
+/**
  * Version-pinned, single-pass reader. Never materializes a whole object.
  * `statVersion` answers an existence/length question without opening a body.
  */
@@ -161,6 +170,26 @@ export function referenceFromDocument(document: VersionedReferenceDocument, path
   const entry = document.refs[path];
   if (entry === undefined) return undefined;
   return parseVerifiedBlobRef({ key, versionId: entry.versionId, sha256: entry.sha256, byteLength: entry.byteLength });
+}
+
+/**
+ * N4 — the recorded boundary between pre-pinned and pinned publication. A
+ * release is legacy only when its publication time precedes this marker:
+ * sidecar absence alone never licenses the compatibility path.
+ */
+export interface PinCutoverMarker {
+  /** ISO-8601 instant of the first pinned publication. */
+  readonly cutoverAt: string;
+}
+
+/** Fail-closed parse of a persisted marker; `undefined` means "not a marker". */
+export function parsePinCutoverMarker(value: unknown): PinCutoverMarker | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { cutoverAt } = value as { cutoverAt?: unknown };
+  if (typeof cutoverAt !== 'string') return undefined;
+  const at = Date.parse(cutoverAt);
+  if (!Number.isFinite(at)) return undefined;
+  return { cutoverAt: new Date(at).toISOString() };
 }
 
 /** One streaming SHA-256 pass: no concatenation, one chunk held at a time. */
