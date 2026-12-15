@@ -11,12 +11,14 @@
 import {
   GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client,
 } from '@aws-sdk/client-s3';
+import { Readable } from 'node:stream';
+import { ReadableStream } from 'node:stream/web';
 import { verifyBytesForKey } from '../server/blob-bridge.js';
 import type { ReleaseReferencesStore } from '../server/publication.js';
 import type { VersionReferencesPort } from '../content/handler.js';
 import {
   digestOfStream, isImmutableVersionId, PinnedVersionMissingError, PublicationDigestMismatchError,
-  type BlobRange, type BlobVersionStore, type VerifiedBlobRef, type VersionedReferenceDocument,
+  type BlobRange, type BlobVersionStore, type OpenVersionBody, type VerifiedBlobRef, type VersionedReferenceDocument,
 } from '../content/versioned-ref.js';
 
 const BLOB_KEY_PATTERN = /^artifacts\/[A-Za-z0-9_-]+\/blobs\/sha256\/[0-9a-f]{64}$/;
@@ -55,7 +57,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
     }
   }
 
-  async function* readVersion(ref: VerifiedBlobRef, range?: BlobRange): AsyncIterable<Uint8Array> {
+  async function getVersion(ref: VerifiedBlobRef, range?: BlobRange) {
     if (!isImmutableVersionId(ref.versionId)) throw new PinnedVersionMissingError('blob reference pins no version');
     let out;
     try {
@@ -68,22 +70,68 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
       throw error;
     }
     if (out.Body === undefined) throw new PinnedVersionMissingError(`pinned version ${ref.versionId} has no body`);
+    return { ...out, Body: out.Body };
+  }
+
+  function versionBody(body: Awaited<ReturnType<typeof getVersion>>['Body'], ref: VerifiedBlobRef,
+    range?: BlobRange): OpenVersionBody {
     const limit = range === undefined ? undefined : range.endInclusive - range.start + 1;
-    let served = 0;
-    for await (const chunk of out.Body as AsyncIterable<Uint8Array>) {
-      if (!(chunk instanceof Uint8Array)) throw new Error('blob stream yielded a non-byte chunk');
-      for (let offset = 0; offset < chunk.byteLength; offset += chunkBytes) {
-        const slice = chunk.subarray(offset, Math.min(offset + chunkBytes, chunk.byteLength));
-        if (limit !== undefined && served + slice.byteLength > limit) {
-          throw new Error(`pinned version ${ref.versionId} returned more bytes than the requested range`);
-        }
-        served += slice.byteLength;
-        yield slice;
+    const reader = body instanceof ReadableStream ? body.getReader() : undefined;
+    const iterator = reader === undefined ? (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]() : undefined;
+    let closed = false;
+    async function cancel() {
+      if (closed) return;
+      closed = true;
+      if (reader) {
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      } else {
+        if (body instanceof Readable) body.destroy();
+        await iterator?.return?.().catch(() => undefined);
       }
     }
-    if (limit !== undefined && served !== limit) {
-      throw new Error(`pinned version ${ref.versionId} returned a short range`);
+    async function* chunks() {
+      let served = 0;
+      try {
+        while (!closed) {
+          const { done, value } = await (reader ? reader.read() : iterator!.next());
+          if (closed || done) break;
+          if (!(value instanceof Uint8Array)) throw new Error('blob stream yielded a non-byte chunk');
+          for (let offset = 0; offset < value.byteLength; offset += chunkBytes) {
+            const slice = value.subarray(offset, Math.min(offset + chunkBytes, value.byteLength));
+            if (limit !== undefined && served + slice.byteLength > limit) {
+              throw new Error(`pinned version ${ref.versionId} returned more bytes than the requested range`);
+            }
+            served += slice.byteLength;
+            yield slice;
+          }
+        }
+        if (!closed && limit !== undefined && served !== limit) {
+          throw new Error(`pinned version ${ref.versionId} returned a short range`);
+        }
+      } finally {
+        await cancel();
+      }
     }
+    return { stream: chunks(), cancel };
+  }
+
+  async function openVersionBody(ref: VerifiedBlobRef, range?: BlobRange): Promise<OpenVersionBody> {
+    const out = await getVersion(ref, range);
+    const body = versionBody(out.Body, ref, range);
+    const expectedLength = range === undefined ? ref.byteLength : range.endInclusive - range.start + 1;
+    const expectedRange = range === undefined ? undefined : `bytes ${range.start}-${range.endInclusive}/${ref.byteLength}`;
+    if (out.$metadata.httpStatusCode !== (range === undefined ? 200 : 206) || out.ContentRange !== expectedRange ||
+      (out.ContentLength !== undefined && out.ContentLength !== expectedLength)) {
+      await body.cancel();
+      throw new Error(`pinned version ${ref.versionId} returned unverified response lengths`);
+    }
+    return body;
+  }
+
+  async function* readVersion(ref: VerifiedBlobRef, range?: BlobRange): AsyncIterable<Uint8Array> {
+    const out = await getVersion(ref, range);
+    yield* versionBody(out.Body, ref, range).stream;
   }
 
   /** Pinned existence check: one HEAD on the exact version, never a body read. */
@@ -108,6 +156,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
   const store: BlobVersionStore = {
     versioning: true,
     openVersionStream: readVersion,
+    openVersionBody,
     statVersion,
     /** `bytes` stays the caller's buffer: no second full-object allocation. */
     async putVerifiedBlob(key: string, bytes: Uint8Array): Promise<VerifiedBlobRef> {
