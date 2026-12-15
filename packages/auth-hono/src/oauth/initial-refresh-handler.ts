@@ -36,6 +36,7 @@ export const handleInitialRefresh = async (c: Context, form: URLSearchParams,
     const raw = `srt_${ports.random.token(32)}`;
     await ports.oauthRefresh!.save({
       id, familyId: id, parentId: null, replacedById: null, generation: 0,
+      policyClass: 'ordinary', policyRevisionAtIssue: null, policyRevisionApplied: null,
       tokenHash: await ports.tokens.hashSecret(raw), clientId: code.clientId, userId: code.userId,
       tenantId: code.tenantId, scope: code.scope, offlineGrantId: code.offlineGrantId!,
       issuer: code.issuer!, audience: code.audience!, resource: code.resource ?? null,

@@ -313,6 +313,9 @@ export const oauthRefreshTokens = pgTable('oauth_refresh_tokens', {
   parentId: text('parent_id'),
   replacedById: text('replaced_by_id'),
   generation: integer('generation').notNull().default(0),
+  policyClass: text('policy_class', { enum: ['ordinary', 'bounded'] }).notNull().default('ordinary'),
+  policyRevisionAtIssue: integer('policy_revision_at_issue'),
+  policyRevisionApplied: integer('policy_revision_applied'),
   clientId: text('client_id').notNull().references(() => oauthClients.clientId, { onDelete: 'cascade' }),
   userId: text('user_id').notNull(),
   tenantId: text('tenant_id'),
@@ -336,6 +339,7 @@ export const oauthRefreshTokens = pgTable('oauth_refresh_tokens', {
   familyAnchorFk: foreignKey({ columns: [table.familyId], foreignColumns: [table.id] }).onDelete('cascade'),
   parentFk: foreignKey({ columns: [table.parentId], foreignColumns: [table.id] }).onDelete('set null'),
   familyGeneration: unique().on(table.familyId, table.generation),
+  policyClassCheck: check('oauth_refresh_tokens_policy_class_check', sql`${table.policyClass} IN ('ordinary', 'bounded')`),
   activeLeaf: uniqueIndex('oauth_refresh_tokens_active_leaf').on(table.familyId)
     .where(sql`${table.consumedAt} IS NULL AND ${table.revokedAt} IS NULL`),
   userClient: index('oauth_refresh_tokens_user_client').on(table.userId, table.clientId),
