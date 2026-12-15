@@ -2,14 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { ExecutionSessionStatus } from '@sentropic/cluster-mesh';
 import {
   ALLOWED_EXECUTION_SESSION_TRANSITIONS, isAllowedExecutionSessionTransition, validateExecutionSessionTransition,
-  type ExecutionSessionTransitionInput, type ExecutionSessionTransitionRefusalReason, type ExecutionSessionTransitionResult,
+  type ExecutionSessionTransitionInput, type ExecutionSessionTransitionRefusalReason,
 } from '../../src/services/cluster-mesh/execution-transition-policy';
 const STATUSES = ['pending', 'active', 'quiescing', 'checkpointed', 'transferring', 'suspended', 'closed'] as const;
 const valid = (o: Partial<ExecutionSessionTransitionInput> = {}): ExecutionSessionTransitionInput => ({
   fromStatus: 'pending', toStatus: 'active', expectedGenerationId: 'gen-1', expectedExecutionGeneration: 1, expectedTransitionRevision: '0', ...o,
 });
-const refused = (reason: ExecutionSessionTransitionRefusalReason): Extract<ExecutionSessionTransitionResult, { outcome: 'refused' }> =>
-  ({ ok: false, outcome: 'refused', reason }) as const;
+const refused = (reason: ExecutionSessionTransitionRefusalReason) => ({ ok: false, outcome: 'refused', reason }) as const;
 const asStatus = (v: unknown): ExecutionSessionStatus => v as ExecutionSessionStatus;
 describe('execution session transition policy (E2b2c)', () => {
   it('accepts_only_declared_edges', () => {
@@ -19,15 +18,11 @@ describe('execution session transition policy (E2b2c)', () => {
       suspended: ['active', 'closed'], closed: [],
     });
     for (const fromStatus of STATUSES) for (const toStatus of STATUSES) {
+      const allowed = ALLOWED_EXECUTION_SESSION_TRANSITIONS[fromStatus].includes(toStatus);
       const result = validateExecutionSessionTransition(valid({ fromStatus, toStatus }));
-      if (fromStatus === 'closed') expect(result).toEqual(refused('terminal_closed'));
-      else if (ALLOWED_EXECUTION_SESSION_TRANSITIONS[fromStatus].includes(toStatus)) {
-        expect(result).toBeNull();
-        expect(isAllowedExecutionSessionTransition(fromStatus, toStatus)).toBe(true);
-      } else {
-        expect(result).toEqual(refused('illegal_transition'));
-        expect(isAllowedExecutionSessionTransition(fromStatus, toStatus)).toBe(false);
-      }
+      const reason = fromStatus === 'closed' ? 'terminal_closed' : 'illegal_transition';
+      expect(result).toEqual(allowed ? null : refused(reason));
+      expect(isAllowedExecutionSessionTransition(fromStatus, toStatus)).toBe(allowed);
     }
   });
   it('rejects_unknown_and_inherited_statuses', () => {
@@ -65,6 +60,7 @@ describe('execution session transition policy (E2b2c)', () => {
     const base = { fromStatus: 'transferring' as const, toStatus: 'active' as const, expectedExecutionGeneration: 3 };
     expect(validateExecutionSessionTransition(valid({ ...base, nextExecutionGeneration: 2 }))).toEqual(refused('generation_regression'));
     expect(validateExecutionSessionTransition(valid({ ...base, nextExecutionGeneration: 3 }))).toBeNull();
+    expect(validateExecutionSessionTransition(valid({ ...base, nextExecutionGeneration: 4 }))).toBeNull();
     expect(validateExecutionSessionTransition(valid({ nextGenerationId: 'gen-2' }))).toBeNull();
   });
   it('rejects_identifier_only_regression', () => {

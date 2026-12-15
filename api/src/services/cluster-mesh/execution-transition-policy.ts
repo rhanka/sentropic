@@ -41,16 +41,14 @@ const MAX_EXECUTION_GENERATION = 2_147_483_647;
 const isBlank = (v: unknown): boolean => typeof v !== 'string' || v.trim().length === 0;
 const isValidGeneration = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= MAX_EXECUTION_GENERATION;
-const refuse = (reason: ExecutionSessionTransitionRefusalReason): Extract<ExecutionSessionTransitionResult, { outcome: 'refused' }> => ({ ok: false, outcome: 'refused', reason }) as const;
+type RefusedTransition = Extract<ExecutionSessionTransitionResult, { outcome: 'refused' }>;
+const refuse = (reason: ExecutionSessionTransitionRefusalReason): RefusedTransition => ({ ok: false, outcome: 'refused', reason });
 
 /** Runtime-validates a transition request before any database access; null means the request is admissible. */
-export function validateExecutionSessionTransition(
-  input: ExecutionSessionTransitionInput,
-): ExecutionSessionTransitionResult | null {
-  if (!input || typeof input !== 'object') return refuse('illegal_transition');
-  if (!isExecutionSessionStatus(input.fromStatus)) return refuse('illegal_transition');
+export function validateExecutionSessionTransition(input: ExecutionSessionTransitionInput): RefusedTransition | null {
+  if (!input || typeof input !== 'object' || !isExecutionSessionStatus(input.fromStatus)) return refuse('illegal_transition');
   if (input.fromStatus === 'closed') return refuse('terminal_closed');
-  if (!isExecutionSessionStatus(input.toStatus) || !ALLOWED_EXECUTION_SESSION_TRANSITIONS[input.fromStatus].includes(input.toStatus)) return refuse('illegal_transition');
+  if (!isAllowedExecutionSessionTransition(input.fromStatus, input.toStatus)) return refuse('illegal_transition');
   if (input.expectedGenerationId === undefined || input.expectedExecutionGeneration === undefined) return refuse('missing_generation_fence');
   if (isBlank(input.expectedGenerationId) || (input.nextGenerationId !== undefined && isBlank(input.nextGenerationId))
     || !isValidGeneration(input.expectedExecutionGeneration)
