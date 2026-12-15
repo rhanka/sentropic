@@ -316,6 +316,23 @@ describe('pinned byte enforcement', () => {
   });
 });
 
+// Astra MAJOR — a cancel that lands between two slices of one already buffered
+// source chunk must end the iteration instead of delivering the rest of it.
+describe('cancellation during chunk splitting', () => {
+  it('stops slicing a buffered chunk once the read is cancelled', async () => {
+    const text = 'x'.repeat(64);
+    const s3 = fakeS3({ chunkInto: 64 });
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET, chunkBytes: 8 });
+    const ref = await store.putVerifiedBlob(keyFor(text), new TextEncoder().encode(text));
+    const opened = await store.openVersionBody!(ref);
+    const iterator = opened.stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.value?.byteLength).toBe(8);
+    await opened.cancel();
+    await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+});
+
 describe('null version identity', () => {
   it('refuses a publication whose bucket answers the null version', async () => {
     const s3 = fakeS3({ nullVersion: true });
