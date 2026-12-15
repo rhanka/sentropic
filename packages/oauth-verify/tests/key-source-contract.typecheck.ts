@@ -38,8 +38,7 @@ export const fromConcreteKeySource = (key: CryptoKey): TokenKeySource => ({
 export const consume = async (source: TokenKeySource): Promise<KeyLike | Uint8Array> =>
   source.resolveKey({ alg: 'EdDSA', kid: 'kid-1' });
 
-// The concrete jose 6 key shapes must satisfy the exported union, and the
-// structural member must still be a valid `TokenKey` on its own.
+// Both jose 6 concrete key shapes and the structural member must satisfy `TokenKey`.
 export const concreteCryptoKey: TokenKey = {} as CryptoKey;
 export const concreteKeyObject: TokenKey = {} as KeyObject;
 export const structuralKey: TokenKey = { type: 'secret' };
