@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   isExecutionSessionGenerationError,
   withExecutionSessionGenerationGuard,
-  type StoredExecutionSessionV1,
+  type CreateStoredExecutionSessionV1, type StoredExecutionSessionV1,
 } from '@sentropic/cluster-mesh';
 import { db } from '../../src/db/client';
 import { clusterMeshExecutionSessions } from '../../src/db/control-schema';
@@ -15,7 +15,7 @@ import {
 
 const store = new PostgresClusterMeshRuntimeStore();
 const cleanup = () => db.delete(clusterMeshExecutionSessions);
-const session = (overrides: Partial<StoredExecutionSessionV1> = {}): StoredExecutionSessionV1 => ({
+const session = (overrides: Partial<CreateStoredExecutionSessionV1> = {}): CreateStoredExecutionSessionV1 => ({
   schemaVersion: 1, sessionId: 'sess-1', tenantId: 'ten-1', repositoryId: 'repo-1',
   workspaceId: 'ws-1', laneId: 'lane-1', principalId: 'principal-1', agentInstanceId: 'agent-1',
   generationId: 'gen-1', executionGeneration: 1, podUid: 'pod-1',
