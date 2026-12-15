@@ -16,10 +16,7 @@ const DEFAULT_SERVICE_ACCESS_TOKEN_TTL_SECONDS = 900;
 
 export interface OAuthTokenHandlerOptions {
   accessTokenDeadline?: Date;
-  /**
-   * Bounded issuance (DESIGN-r3 §8.1): the sealed absolute session deadline that clamps BOTH the
-   * access and ID token expiry. Absent ⇒ ordinary TTL computation and response semantics.
-   */
+  /** DESIGN-r3 §8.1 bounded issuance: sealed deadline clamping BOTH access and ID token expiry. */
   absoluteDeadline?: Date;
   refreshTokenTtlSeconds?: number;
   accessTokenTtlSeconds?: number;
@@ -462,8 +459,8 @@ export const issueTokens = async (
     if (!stillApproved) boundTenantId = null;
   }
 
-  // DESIGN-r3 §8.1: bounded issuance resolves ONE normalized whole-second expiry per token for the JWT
-  // `exp` and `expires_in`; the clock is read after the async prerequisites so they cannot extend it.
+  // DESIGN-r3 §8.1: ONE normalized whole-second expiry per token feeds the JWT `exp` and `expires_in`;
+  // the clock is read after the async prerequisites so they cannot extend it.
   if (options.absoluteDeadline) {
     const issuanceNow = options.ports.clock.now();
     const access = resolveAbsoluteExpiry(issuanceNow, requestedTtl, [options.absoluteDeadline, options.accessTokenDeadline]);
@@ -598,21 +595,20 @@ const tokenMeta = (input: {
 
 const toEpochSeconds = (date: Date): number => Math.floor(date.getTime() / 1000);
 
-/**
- * DESIGN-r3 §8.1: `expiresAt = floor(min(now + ttl, deadlines...) / 1000) * 1000`; refuse when that
- * normalized expiry is not strictly later than `now` or `expires_in` floors to zero. The caller owns
- * the refusal protocol (the bounded lots map it to `invalid_grant`).
- */
+// DESIGN-r3 §8.1: `expiresAt = floor(min(now + ttl, deadlines...) / 1000) * 1000`; refuse when not strictly
+// later than `now` or `expires_in` <= 0, and refuse a non-finite deadline rather than skipping the clamp.
 const resolveAbsoluteExpiry = (
   now: Date,
   ttlSeconds: number,
   deadlines: (Date | undefined)[]
 ): { expiresAt: Date; expiresInSeconds: number } => {
   const ttlDeadline = +now + ttlSeconds * 1000;
-  const candidate = deadlines.reduce((end, deadline) => (deadline && +deadline < end ? +deadline : end), ttlDeadline);
+  const supplied = deadlines.filter((deadline): deadline is Date => deadline !== undefined).map(Number);
+  if (!supplied.every(Number.isFinite)) throw new Error('Bounded deadline is not finite.');
+  const candidate = supplied.reduce((end, deadline) => (deadline < end ? deadline : end), ttlDeadline);
   const expiresAtMs = Math.floor(candidate / 1000) * 1000;
   const expiresInSeconds = Math.floor((expiresAtMs - +now) / 1000);
-  if (expiresAtMs <= +now || expiresInSeconds <= 0) {
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= +now || expiresInSeconds <= 0) {
     throw new Error('Bounded absolute session deadline elapsed.');
   }
   return { expiresAt: new Date(expiresAtMs), expiresInSeconds };
