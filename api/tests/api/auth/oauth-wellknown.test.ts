@@ -107,6 +107,22 @@ describe('OAuth well-known routes', () => {
     }
   });
 
+  it('advertises the session-turn scopes the stp client is allowlisted for', async () => {
+    // A client that cross-checks its requested scopes against this document refuses a grantable
+    // scope that is missing from it, so the pilot scopes belong in both metadata URLs.
+    for (const path of ['/.well-known/openid-configuration', '/.well-known/oauth-authorization-server']) {
+      const res = await app.request(`http://localhost:9197${path}`, {
+        headers: { Origin: allowedOrigin },
+      });
+
+      expect(res.status).toBe(200);
+      const payload = (await res.json()) as { scopes_supported: string[] };
+      expect(payload.scopes_supported).toEqual(
+        expect.arrayContaining(['session:turn:submit', 'session:turn:read']),
+      );
+    }
+  });
+
   it('mounts the advertised end_session endpoint (route reachable, not 404)', async () => {
     // The discovery doc advertises /api/v1/oauth/end_session; assert the host actually wires
     // the GET route. An unauthenticated, navigation-style request returns the logged-out page (200),

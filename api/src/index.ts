@@ -12,6 +12,8 @@ import { runChatTracePurge } from './services/chat-trace-sweep';
 import { runQueueReaperSweep } from './services/queue-reaper-sweep';
 import { loadReservationReaperConfig, runReservationReaperSweep, startReservationReaper } from './services/llm-metering/reservation-reaper';
 import { runStreamEventsPurge } from './services/chat/stream-purge-sweep';
+import { createSessionTurnAdoptionStore } from './services/chat/session-turn-adoption-store';
+import { compensationErrorCode } from './services/chat/session-turn-adoption';
 import { outboxDispatcher } from './services/outbox/outbox-dispatcher';
 import { OPS_SWEEP_INTERVAL_MS, runOpsNotificationSweepSafe } from './services/notifications/ops-sweep';
 import { objectTypeRegistry } from './services/object-registry';
@@ -213,6 +215,13 @@ shutdown.onStop(() => {
 });
 
 if (process.env.NODE_ENV !== 'test') {
+  const adoptions = createSessionTurnAdoptionStore(db);
+  trackSweep(setInterval(() => {
+    adoptions.reconcile().catch(error => {
+      logger.warn({ errorCode: compensationErrorCode(error) }, 'Session-turn adoption reconciliation failed');
+    });
+  }, 30_000));
+
   try {
     await drainCmRevocations();
   } catch (error) {
