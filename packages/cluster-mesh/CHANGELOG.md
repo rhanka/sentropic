@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.30.21
+
+- `/pages` composition: the new `./compose/pages` export ships
+  `createPagesNamespaceModule`, which prepares the first-party in-process
+  `/pages` namespace without resolving any external provider. Preparation is
+  side-effect free: a disabled option returns the unmounted
+  `disabledNamespaceModule('/pages')` and never touches the host factory, and
+  an enabled one invokes it only when `createClusterMeshPlugin` builds
+  routers, so the dedicated Pages deployment mounts the result at `/` and keeps
+  its public URLs.
+- `compose/disabled` admits the fourth namespace: `/pages` sits beside
+  `/llm-mesh`, `/gw` and `/memory`, and keeps the existing unmounted 404
+  behavior for an intentionally disabled preparation.
+- The `@sentropic/contracts` floor moves to `^0.3.1`, the release that
+  declares the `/pages` key of `CLUSTER_MESH_NAMESPACES`.
+
 ## 0.30.17
 
 - Remote agent execution catalogue entry (E1a): register the `execution`
