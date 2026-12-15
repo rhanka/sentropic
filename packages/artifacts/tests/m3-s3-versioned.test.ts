@@ -481,3 +481,88 @@ describe('node readable cancellation', () => {
     expect(pulls).toBe(1);
   });
 });
+
+/**
+ * Astra MAJOR — the per-release reference sidecar and its cutover marker are
+ * create-only control metadata. The double answers real PreconditionFailed,
+ * real missing objects and real transport failures, so each refusal below is an
+ * independent statement about the store rather than about a stub.
+ */
+function referenceS3() {
+  const objects = new Map<string, string>();
+  const requests: Array<{ op: string; key: string; range?: string; ifNoneMatch?: unknown }> = [];
+  const failures = new Map<string, string>();
+  const fail = (name: string): never => { throw Object.assign(new Error(name), { name }); };
+  const client = {
+    async send(command: unknown) {
+      const input = (command as { input: Record<string, unknown> }).input;
+      const key = String(input.Key);
+      if (command instanceof PutObjectCommand) {
+        requests.push({ op: 'put', key, ifNoneMatch: input.IfNoneMatch });
+        const failure = failures.get(`put:${key}`);
+        if (failure !== undefined) fail(failure);
+        if (input.IfNoneMatch === '*' && objects.has(key)) fail('PreconditionFailed');
+        objects.set(key, new TextDecoder().decode(input.Body as Uint8Array));
+        return {};
+      }
+      if (command instanceof GetObjectCommand) {
+        const range = input.Range as string | undefined;
+        requests.push({ op: 'get', key, range });
+        const failure = failures.get(`get:${key}`);
+        if (failure !== undefined) fail(failure);
+        const stored = objects.get(key);
+        if (stored === undefined) fail('NoSuchKey');
+        const bytes = new TextEncoder().encode(stored);
+        const end = range === undefined ? bytes.byteLength - 1 : Number(/^bytes=0-(\d+)$/.exec(range)?.[1]);
+        const sliced = bytes.subarray(0, Math.min(end, bytes.byteLength - 1) + 1);
+        const body = {
+          async *[Symbol.asyncIterator]() { yield sliced; },
+          async transformToString() { return new TextDecoder().decode(sliced); },
+        };
+        return { $metadata: { httpStatusCode: range === undefined ? 200 : 206 },
+          ContentLength: sliced.byteLength,
+          ...(range === undefined ? {} : { ContentRange: `bytes 0-${sliced.byteLength - 1}/${bytes.byteLength}` }),
+          Body: body };
+      }
+      return fail('NotImplemented');
+    },
+  };
+  return { client, objects, requests, failures };
+}
+
+describe('createS3VersionedReferences', () => {
+  const SHA = `sha256:${'a'.repeat(64)}`;
+  const SIDECAR = 'artifacts/scope-1/releases/release-1/versions.json';
+  const document = { releaseId: 'release-1', refs: { 'index.html': { versionId: 'v1', sha256: SHA, byteLength: 5 } } };
+  const refsFor = (s3: ReturnType<typeof referenceS3>) =>
+    createS3VersionedReferences({ client: s3.client as never, bucket: BUCKET, scopeId: 'scope-1' });
+
+  it('creates the sidecar once and never replaces it', async () => {
+    const s3 = referenceS3();
+    const references = refsFor(s3);
+    await expect(references.create(document)).resolves.toBe(true);
+    await expect(references.create({ releaseId: 'release-1', refs: {} })).resolves.toBe(false);
+    expect(s3.requests).toEqual([{ op: 'put', key: SIDECAR, ifNoneMatch: '*' },
+      { op: 'put', key: SIDECAR, ifNoneMatch: '*' }]);
+    await expect(references.read('release-1')).resolves.toEqual(document);
+  });
+
+  it('answers undefined for a release without a sidecar', async () => {
+    const references = refsFor(referenceS3());
+    await expect(references.read('release-2')).resolves.toBeUndefined();
+  });
+
+  it('refuses a malformed sidecar instead of treating it as absent', async () => {
+    const s3 = referenceS3();
+    s3.objects.set(SIDECAR, 'not json');
+    await expect(refsFor(s3).read('release-1')).rejects.toThrow(/JSON|Unexpected/);
+  });
+
+  it('propagates a transport failure instead of reporting an absent sidecar', async () => {
+    const s3 = referenceS3();
+    s3.failures.set(`get:${SIDECAR}`, 'InternalError');
+    await expect(refsFor(s3).read('release-1')).rejects.toThrow(/InternalError/);
+    s3.failures.set(`put:${SIDECAR}`, 'InternalError');
+    await expect(refsFor(s3).create(document)).rejects.toThrow(/InternalError/);
+  });
+});
