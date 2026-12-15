@@ -5,8 +5,12 @@ import {
   type ClusterMeshHonoNamespaceModule,
   type NamespaceCutoverKey,
   type SessionPathProjection,
+  type SessionTurnRoutePorts,
 } from '@sentropic/cluster-mesh';
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
+// Type-only: the product composition root supplies the ports, so importing this module never pulls
+// the product chat/LLM service graph into the auth-idp bundle.
+import type { SessionTurnMountPorts } from '../../services/chat/session-turn-wiring';
 import { sessionDeviceHandlers } from './session-device';
 import { sessionLifecycleHandlers } from './session-lifecycle';
 
@@ -25,6 +29,10 @@ export const SESSION_PATHS = [
   '/session/control/wake',
   '/session/control/relaunch',
   ...Object.values(sessionTurnPaths),
+  // The pilot lease is not part of the frozen v1.1 contract; its path is pinned on both sides by
+  // `session-turn-stream.spec.ts` (mounted) and the api lease suite (mounted at this path).
+  '/session/turn/v1/lease',
+  '/session/turn/v1/sessions',
 ] as const;
 
 const createAuthorPort = (key: NamespaceCutoverKey) => {
@@ -67,6 +75,7 @@ const createAuthorPort = (key: NamespaceCutoverKey) => {
 const createModule = (
   compositionRoot: NamespaceCutoverKey['compositionRoot'],
   projection: SessionPathProjection,
+  turns?: SessionTurnMountPorts | null,
 ): ClusterMeshHonoNamespaceModule => {
   const control = clusterMeshAdapter.sessionControl;
   if (!control) throw new Error('cluster mesh session control is not configured');
@@ -74,7 +83,9 @@ const createModule = (
     handlers: sessionLifecycleHandlers,
     devices: sessionDeviceHandlers,
     projection,
-    turns: compositionRoot === 'product' ? null : undefined,
+    // `product` serves the turn namespace (authority and provisioning are wired; a run operation
+    // without an execution host keeps the frozen `503`); `auth-idp` does not mount it at all (`404`).
+    turns: turns as SessionTurnRoutePorts | null | undefined,
     control: {
       runtime: control.runtime,
       store: control.store,
@@ -88,9 +99,11 @@ const createModule = (
   });
 };
 
-export const productSessionModule = createModule('product', {
+export const createProductSessionModule = (
+  turns: SessionTurnMountPorts | null,
+): ClusterMeshHonoNamespaceModule => createModule('product', {
   session: '/session', device: '/device', control: '/session/control',
-});
+}, turns);
 
 export const createIdpSessionModule = (): ClusterMeshHonoNamespaceModule =>
   createModule('auth-idp', {
