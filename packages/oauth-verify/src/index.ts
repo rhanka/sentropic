@@ -5,7 +5,6 @@
 // EXPORTED signatures stable; coordinate any change. Architect verdict §10:
 // verify-only — NO issuer/signing/PRM logic, NO MCP scope grammar (that lives in mcp-auth).
 
-import type { KeyObject } from 'node:crypto';
 import {
   calculateJwkThumbprint,
   createRemoteJWKSet,
@@ -69,11 +68,12 @@ export interface StructuralKey {
 }
 
 /**
- * Verification key material accepted by the port: the concrete shapes jose 6
- * verifies (it removed `KeyLike` in favour of `KeyInput`) plus the structural
- * jose 5 shape above, which every concrete key satisfies.
+ * Verification key material accepted by the port: aliased to `StructuralKey`
+ * (`{ type: string }`) so the published declarations avoid `node:crypto` and
+ * DOM `CryptoKey` dependencies while staying assignable from both jose 5's
+ * `KeyLike` and jose 6's `CryptoKey | KeyObject`.
  */
-export type TokenKey = CryptoKey | KeyObject | StructuralKey;
+export type TokenKey = StructuralKey;
 
 export interface TokenKeySource {
   /** Resolve the verification key for a token's protected header. */
@@ -109,9 +109,9 @@ export function fromRemoteJwks(
   return {
     async resolveKey(header) {
       try {
-        // jose 5 types the remote JWKS key as structural KeyLike; the runtime
-        // key is a CryptoKey on both majors.
-        return (await remoteSet({ alg: header.alg, kid: header.kid })) as unknown as TokenKey;
+        // Both jose 5 (KeyLike) and jose 6 (CryptoKey | KeyObject) expose a
+        // structural `{ type: string }` key; jose 5's Node build may return KeyObject.
+        return await remoteSet({ alg: header.alg, kid: header.kid });
       } catch (error) {
         throw new TokenVerifyError(
           `Unable to resolve signing key from remote JWKS: ${(error as Error).message}`,
