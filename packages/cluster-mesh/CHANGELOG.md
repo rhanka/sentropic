@@ -1,19 +1,66 @@
 # Changelog
 
+## 0.30.20
+
+- Session-db session entries (row 27b, B1-min): `createSessionDbEntries` with
+  `noteSessionEntry`, `getSessionEntry`, and `listSessionEntries`, executing
+  writes, replays, and `entry_conflict` classifications inside one fenced kernel
+  transaction per entry (first caller wins, idempotent replay, fenced optimistic
+  recovery, in-transaction re-read so racing losers replay without duplicating
+  index membership, generated entry id and clock validation before persistence,
+  and strict JSON `subjectRef` normalization). Concurrency, rollback, and
+  compound-key encoding are pinned by regression tests.
+
+## 0.30.17
+
+- Remote agent execution catalogue entry (E1a): register the `execution`
+  module id in `CLUSTER_MESH_PROVIDER_MODULE_IDS` (`modules/contracts`) and
+  `PROVIDER_CATALOG` (`modules/catalog`, `subpath: './execution'`,
+  `EXECUTION_MODULE_RANGE = '>=0.30.17'`), so the module registry recognizes
+  `execution` and refuses unknown or malformed execution modules with
+  `ClusterMeshModuleUnavailableError`.
+- Lazy execution module loader (E1b): export `loadExecution` via `./loaders/execution` (`loaders/execution/index`), refusing missing or unregistered leaves with `ClusterMeshModuleUnavailableError`.
+
+## 0.30.16
+
+- Session-turn transport: the route now answers a `stream` request with JSON
+  before it commits a `200 text/event-stream`. A host that raises no ownership
+  decision cannot open a stream and answers the new
+  `503 session_turn_stream_unavailable`, while a host verdict is returned with
+  its own `403`/`404` status, so an unknown turn or a foreign generation is
+  refused deterministically instead of through an abruptly terminated body.
+  Each request path is mapped to the one operation it performs, so a rewritten
+  path cannot borrow another operation's semantics, and a port set that serves
+  no operation keeps the frozen `503 session_turn_unavailable`. The pilot
+  `lease` and `sessions` handlers are mounted beside the frozen turn paths and
+  answer that same unavailable refusal on a composition root that does not wire
+  them. `sessionTurnPaths` and the conformance fixture are untouched.
+
+## 0.30.15
+
+- Legacy Graphify memory port retired (6A-S3, row 25): `./memory` keeps only the
+  capability-gated replication surface. The `H2aGraphifyMemoryPort` structural
+  contract, its `GraphifyMemoryContractEvidence` evidence carrier, the
+  shadow-adapter factory and the `GraphifyMemoryAvailability` /
+  `GraphifyMemoryShadowResult` vocabulary leave the public surface, and a
+  retirement scan over the package sources and its test tree fails on every
+  identifier that still carries a `GraphifyMemory` name.
+
 ## 0.30.14
 
-- Session-db session entries (row 27b review round 1): replays and
-  `entry_conflict` classifications now run inside the same fenced kernel
-  transaction as the write (a fenced-out writer can no longer replay),
-  the existing entry is re-read inside the transaction so a racing loser
-  replays instead of duplicating index membership, generated entry ids
-  and clocks are validated before persistence, and subjectRef
-  normalization survives prototype getters. Concurrency, rollback and
-  compound-key encoding are pinned by regression tests.
-- Session-db session entries (row 27b): `createSessionDbEntries` with
-  `noteSessionEntry`, `getSessionEntry`, `listSessionEntries`, one fenced
-  kernel transaction per entry, first caller wins (`entry_conflict`),
-  idempotent replay.
+- `/memory` namespace and degraded mode (6A-S1c, row 21): `./memory` ships the
+  R12 access port — the D17 health status with its banner, the session-db
+  citation seam on session-front ingest, and the Point 6A write gate over
+  domain-blind record batches — on a storage contract whose single atomic
+  commit carries the records, the neutral `scope-outbox-v1` units, the
+  aggregate updates and the guard expectations together, so an unreachable
+  remote yields the degraded state and its scoped outbox drains in causal order
+  on recovery under one durable drain lease. `./compose/memory` mounts the
+  namespace only over the storage kernel's own atomic neutral-outbox
+  capability, re-checked by identity against the artifact its access port was
+  constructed with, and every write additionally requires the H2A mandate
+  carrier the row 20 verifier accepts; a host that can present neither mounts
+  nothing rather than a namespace it cannot back.
 
 ## 0.30.13
 
