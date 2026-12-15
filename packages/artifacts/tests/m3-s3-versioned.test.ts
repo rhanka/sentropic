@@ -566,3 +566,54 @@ describe('createS3VersionedReferences', () => {
     await expect(refsFor(s3).create(document)).rejects.toThrow(/InternalError/);
   });
 });
+
+// Astra MAJOR — the cutover marker is the scope-wide boundary between
+// pre-pinned and pinned publication: the first instant wins, a later caller
+// recovers it instead of moving it, and an unreadable marker fails closed.
+describe('createS3VersionedReferences cutover marker', () => {
+  const MARKER = 'artifacts/scope-1/pin-cutover.json';
+  const FIRST = '2026-12-11T10:00:00.000Z';
+  const refsFor = (s3: ReturnType<typeof referenceS3>) =>
+    createS3VersionedReferences({ client: s3.client as never, bucket: BUCKET, scopeId: 'scope-1' });
+
+  it('records the first instant and answers it to every later caller', async () => {
+    const s3 = referenceS3();
+    const references = refsFor(s3);
+    await expect(references.ensureCutover(FIRST)).resolves.toBe(FIRST);
+    await expect(references.ensureCutover('2026-12-11T10:00:05.000Z')).resolves.toBe(FIRST);
+    await expect(references.readCutover!()).resolves.toEqual({ cutoverAt: FIRST });
+    expect(s3.requests).toEqual([
+      { op: 'put', key: MARKER, ifNoneMatch: '*' },
+      { op: 'put', key: MARKER, ifNoneMatch: '*' },
+      { op: 'get', key: MARKER, range: 'bytes=0-4096' },
+      { op: 'get', key: MARKER, range: 'bytes=0-4096' },
+    ]);
+  });
+
+  it('answers undefined when the scope records no marker yet', async () => {
+    await expect(refsFor(referenceS3()).readCutover!()).resolves.toBeUndefined();
+  });
+
+  it('refuses an instant that is not canonical, before any write', async () => {
+    const s3 = referenceS3();
+    const references = refsFor(s3);
+    for (const cutoverAt of ['2026-12-11T10:00:00Z', '2026-12-11 10:00:00.000Z', 'not-a-date']) {
+      await expect(references.ensureCutover(cutoverAt)).rejects.toThrow(/not canonical/);
+    }
+    expect(s3.requests).toEqual([]);
+  });
+
+  it('fails closed when the recorded marker is unreadable', async () => {
+    for (const recorded of ['not json', JSON.stringify({ cutoverAt: '2026-12-11T10:00:00Z' })]) {
+      const s3 = referenceS3();
+      s3.objects.set(MARKER, recorded);
+      await expect(refsFor(s3).ensureCutover(FIRST)).rejects.toThrow();
+    }
+  });
+
+  it('propagates a transport failure on the marker read', async () => {
+    const s3 = referenceS3();
+    s3.failures.set(`get:${MARKER}`, 'InternalError');
+    await expect(refsFor(s3).readCutover!()).rejects.toThrow(/InternalError/);
+  });
+});
