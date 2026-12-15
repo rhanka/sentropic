@@ -290,6 +290,22 @@ describe('pinned response verification', () => {
       .rejects.toThrow(/unverified response.*length 5 is not 2/);
   });
 
+  it('refuses a ranged stream read with 206, correct identity and length, but wrong offset', async () => {
+    const { s3, store, ref } = await withStore();
+    const tracked = trackedBody(HELLO.subarray(2, 4));
+    s3.options.onGet = (response) => {
+      response.$metadata = { httpStatusCode: 206 };
+      response.VersionId = ref.versionId;
+      response.ContentLength = 2;
+      response.ContentRange = 'bytes 2-3/5';
+      response.Body = tracked.body;
+    };
+    await expect(readAll(store.openVersionStream(ref, { start: 1, endInclusive: 2 })))
+      .rejects.toThrow(/unverified response.*content range bytes 2-3\/5 is not bytes 1-2\/5/);
+    expect(tracked.state.released).toBe(true);
+    expect(tracked.state.pulled).toBe(0);
+  });
+
   it('destroys the body of a pinned response it refuses to open', async () => {
     const { s3, store, ref } = await withStore();
     const tracked = trackedBody(HELLO);
@@ -306,6 +322,23 @@ describe('pinned response verification', () => {
     const { s3, store, ref } = await withStore();
     s3.options.onHead = (response) => { response.VersionId = 'v9'; };
     await expect(store.statVersion!(ref)).rejects.toThrow(/answered another version identity/);
+  });
+
+  it('refuses a pinned HEAD that answers no version identity', async () => {
+    const { s3, store, ref } = await withStore();
+    s3.options.onHead = (response) => { delete response.VersionId; };
+    await expect(store.statVersion!(ref)).rejects.toThrow(/answered another version identity/);
+  });
+
+  it('refuses a publication whose read-back answers another version identity', async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const tracked = trackedBody(HELLO);
+    s3.options.onGet = (response) => { response.VersionId = 'v9'; response.Body = tracked.body; };
+    await expect(store.putVerifiedBlob(keyFor('hello'), HELLO))
+      .rejects.toThrow(/unverified response.*not the pinned version/);
+    expect(tracked.state.released).toBe(true);
+    expect(tracked.state.pulled).toBe(0);
   });
 });
 
