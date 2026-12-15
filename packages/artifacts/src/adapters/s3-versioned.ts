@@ -59,6 +59,23 @@ function pinnedLength(ref: VerifiedBlobRef, range?: BlobRange): number {
 }
 
 /**
+ * Pre-flight request shape: a negative, fractional, reversed or out-of-bounds
+ * range cannot describe a slice of the pinned object, so it is refused before
+ * any I/O instead of being answered by whatever the backend makes of it.
+ */
+function assertPinnedRead(ref: VerifiedBlobRef, range?: BlobRange): void {
+  if (!Number.isSafeInteger(ref.byteLength) || ref.byteLength < 0) {
+    throw new Error(`blob reference for ${ref.key} has no usable length`);
+  }
+  if (range === undefined) return;
+  const { start, endInclusive } = range;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(endInclusive) || start < 0 ||
+    endInclusive < start || endInclusive >= ref.byteLength) {
+    throw new Error(`pinned version ${ref.versionId} was asked for an invalid byte range`);
+  }
+}
+
+/**
  * The single place where a pinned response is believed. A backend that answers
  * another version, no version at all, a whole object for a range, another
  * range or another length is refused here, before any byte of its body is
@@ -97,6 +114,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
 
   async function getVersion(ref: VerifiedBlobRef, range?: BlobRange) {
     if (!isImmutableVersionId(ref.versionId)) throw new PinnedVersionMissingError('blob reference pins no version');
+    assertPinnedRead(ref, range);
     let out;
     try {
       out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: ref.key, VersionId: ref.versionId,
@@ -113,7 +131,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
 
   function versionBody(body: Awaited<ReturnType<typeof getVersion>>['Body'], ref: VerifiedBlobRef,
     range?: BlobRange): OpenVersionBody {
-    const limit = range === undefined ? undefined : range.endInclusive - range.start + 1;
+    const expected = pinnedLength(ref, range);
     const reader = body instanceof ReadableStream ? body.getReader() : undefined;
     const iterator = reader === undefined ? (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]() : undefined;
     let closed = false;
@@ -146,15 +164,15 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
           if (!(value instanceof Uint8Array)) throw new Error('blob stream yielded a non-byte chunk');
           for (let offset = 0; offset < value.byteLength; offset += chunkBytes) {
             const slice = value.subarray(offset, Math.min(offset + chunkBytes, value.byteLength));
-            if (limit !== undefined && served + slice.byteLength > limit) {
-              throw new Error(`pinned version ${ref.versionId} returned more bytes than the requested range`);
+            if (served + slice.byteLength > expected) {
+              throw new Error(`pinned version ${ref.versionId} returned more bytes than the pinned response length`);
             }
             served += slice.byteLength;
             yield slice;
           }
         }
-        if (!closed && limit !== undefined && served !== limit) {
-          throw new Error(`pinned version ${ref.versionId} returned a short range`);
+        if (!closed && served !== expected) {
+          throw new Error(`pinned version ${ref.versionId} returned fewer bytes than the pinned response length`);
         }
       } finally {
         await cancel();
