@@ -260,6 +260,8 @@ fi
 # Selected consumer: start from E8's committed lock, substituting the local artifacts candidate.
 # Candidate/sibling installs are provisional (`npm install`); the committed lock is not rewritten.
 # Train siblings retain committed registry URL/sha512 checks; artifacts verifies its installed candidate bytes.
+# The fixture pins the registry version of the candidate's same-PR contracts floor, so the packed
+# archive (a verified sibling receipt when CI exports one) is substituted here, exactly like a sibling.
 mkdir -p "$work/selected"
 cp "$fixtures/selected/package.json" "$work/selected/"
 cp "$fixtures/selected/package-lock.json" "$work/selected/committed-lock.json"
@@ -273,6 +275,7 @@ if [ "${REFRESH_LOCK:-}" = 1 ]; then
 fi
 consumer "$work/selected" "@sentropic/llm-mesh=$mesh_spec" \
   "@sentropic/llm-gateway=$gateway_spec" \
+  "@sentropic/contracts=$contracts_spec" \
   "@sentropic/auth-hono=$(src @sentropic/auth-hono "$AHONO")" \
   "@sentropic/auth-ui=$auth_ui_spec" \
   "@sentropic/comments=$comments_spec" \
