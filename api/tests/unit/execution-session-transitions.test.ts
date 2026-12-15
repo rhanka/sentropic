@@ -59,12 +59,12 @@ describe('PostgresExecutionSessionTransitions', () => {
   it('returns stale without writing when status or generation has moved', async () => {
     const initial = await store.createSession(session({ status: 'active' }));
     for (const mismatch of [
-      { fromStatus: 'pending' as const, expectedGenerationId: 'gen-1', expectedExecutionGeneration: 1 },
-      { fromStatus: 'active' as const, expectedGenerationId: 'gen-0', expectedExecutionGeneration: 1 },
-      { fromStatus: 'active' as const, expectedGenerationId: 'gen-1', expectedExecutionGeneration: 2 },
+      { fromStatus: 'pending' as const, toStatus: 'active' as const, expectedGenerationId: 'gen-1', expectedExecutionGeneration: 1 },
+      { fromStatus: 'active' as const, toStatus: 'quiescing' as const, expectedGenerationId: 'gen-0', expectedExecutionGeneration: 1 },
+      { fromStatus: 'active' as const, toStatus: 'quiescing' as const, expectedGenerationId: 'gen-1', expectedExecutionGeneration: 2 },
     ]) {
       await expect(transitions.transition({
-        sessionId: 'sess-1', scope, toStatus: 'quiescing', ...mismatch,
+        sessionId: 'sess-1', scope, ...mismatch,
       })).resolves.toEqual({
         ok: false, outcome: 'stale', currentStatus: 'active',
         currentGenerationId: 'gen-1', currentExecutionGeneration: 1,
@@ -76,7 +76,7 @@ describe('PostgresExecutionSessionTransitions', () => {
   it('refuses illegal transitions and missing or regressing generation fences', async () => {
     const initial = await store.createSession(session({ status: 'active' }));
     for (const [fromStatus, toStatus] of [
-      ['active', 'pending'], ['active', 'suspended'], ['pending', 'suspended'],
+      ['active', 'pending'], ['active', 'suspended'], ['pending', 'quiescing'], ['pending', 'suspended'],
       ['quiescing', 'suspended'], ['transferring', 'closed'], ['active', 'active'],
     ] as const) {
       await expect(transitions.transition({
