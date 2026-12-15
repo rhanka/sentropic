@@ -32,7 +32,9 @@ describe('module registry', () => {
     ['0.18.0', true],
     ['0.19.0', true],
     ['0.19.9', true],
-    ['0.20.0', false],
+    ['0.20.0', true],
+    ['0.20.9', true],
+    ['0.21.0', false],
   ] as const)('should enforce the qualified auth-hono boundary for %s (%s)', async (version, admitted) => {
     tree.install('app', fakeMesh('mesh'));
     tree.install('app', fakeGateway('gateway'));
@@ -46,11 +48,12 @@ describe('module registry', () => {
     }
   });
 
-  it('should admit auth-hono 0.19.0 in the catalog range and refuse 0.14.x/0.20.0', () => {
+  it('should admit auth-hono 0.19 and 0.20 in the catalog range and refuse 0.14.x and 0.21.0', () => {
     expect(satisfiesRange('0.19.0', AUTH_HONO_RANGE)).toBe(true);
+    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(true);
     expect(satisfiesRange('0.14.9', AUTH_HONO_RANGE)).toBe(false);
     expect(satisfiesRange('0.14.0', AUTH_HONO_RANGE)).toBe(false);
-    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(false);
+    expect(satisfiesRange('0.21.0', AUTH_HONO_RANGE)).toBe(false);
   });
 
   it('should load Rs 0.19.2 mesh, facade and a gateway sharing that mesh', async () => {
