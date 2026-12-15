@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.30.17
+
+- Remote agent execution catalogue entry (E1a): register the `execution`
+  module id in `CLUSTER_MESH_PROVIDER_MODULE_IDS` (`modules/contracts`) and
+  `PROVIDER_CATALOG` (`modules/catalog`, `subpath: './execution'`,
+  `EXECUTION_MODULE_RANGE = '>=0.30.17'`), so the module registry recognizes
+  `execution` and refuses unknown or malformed execution modules with
+  `ClusterMeshModuleUnavailableError`.
+- Lazy execution module loader (E1b): export `loadExecution` via `./loaders/execution` (`loaders/execution/index`), refusing missing or unregistered leaves with `ClusterMeshModuleUnavailableError`.
+
 ## 0.30.16
 
 - Session-turn transport: the route now answers a `stream` request with JSON
