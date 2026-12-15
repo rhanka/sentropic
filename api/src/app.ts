@@ -14,7 +14,8 @@ import { LiveError } from './services/artifacts/live/records';
 import { remoteRevocationError } from './services/auth/remote-revocation-error';
 import { createClusterMeshPlugin } from '@sentropic/cluster-mesh';
 import { clusterMeshAdapter } from './services/cluster-mesh-adapter';
-import { productSessionModule, SESSION_PATHS } from './routes/namespaces/session';
+import { sessionTurnPortsFor } from './services/chat/session-turn-wiring';
+import { createProductSessionModule, SESSION_PATHS } from './routes/namespaces/session';
 import { CLI_PATHS, productCliModule } from './routes/namespaces/cli';
 import { MCP_PATHS, productMcpModule } from './routes/namespaces/mcp';
 import {
@@ -135,6 +136,10 @@ const productOAuthModule = createOAuthNamespaceModule({
   compositionRoot: 'product',
   publicPath: '/api/v1/oauth',
 });
+
+// Resolved in the product composition root, so the namespace factory the standalone IdP imports
+// carries no product service graph.
+const productSessionModule = createProductSessionModule(sessionTurnPortsFor('product') ?? null);
 
 export const PREFIX_MOUNTED_NAMESPACE_REGISTRY = [
   { namespace: '/session', module: productSessionModule, mount: '/auth', authPaths: SESSION_PATHS },
