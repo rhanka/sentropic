@@ -1,6 +1,3 @@
-// S01a: adapt the asynchronous enrolment repository to the synchronous
-// instance-key lookup the trunk needs on one authenticated attachment.
-import type { EnrolmentRecord } from '../../../../packages/cluster-mesh/src/node-enrolment/types';
 import type { EnrolmentStore } from '../../../../packages/cluster-mesh/src/node-enrolment/store-contract';
 import { decodePublicKey } from '../../../../packages/cluster-mesh/src/node-enrolment/signing';
 import type { TrunkAttachmentScope } from '../../../../packages/cluster-mesh/src/trunk/catalogue';
@@ -15,34 +12,25 @@ export interface EnrolmentKeyBindingOptions {
   readonly attachment: TrunkAttachmentScope;
   readonly maxInstances?: number;
 }
-const DEFAULT_MAX_INSTANCES = 64;
-
-// The immutable attachment-local snapshot: a record that cannot establish
-// authority for exactly this attachment yields none, never a partial view.
-const liveKeys = (
-  record: EnrolmentRecord | null,
-  attachment: TrunkAttachmentScope,
-  maxInstances: number,
-): Map<string, string> | null => {
-  if (record === null || record.status !== 'live' || record.revokedAt !== undefined) return null;
-  if (record.meshId !== attachment.meshId || record.tenantId !== attachment.tenantId) return null;
-  if (record.enrolmentRef !== attachment.enrolmentRef) return null;
-  if (Date.parse(record.hardExpiresAt) <= Date.now()) return null;
-  const live = record.instances.filter((instance) => instance.status === 'live');
-  if (live.length === 0 || live.length > maxInstances) return null;
-  return new Map(live.map((instance) => [instance.instanceId, instance.instancePublicKey]));
-};
-const sameKeys = (left: Map<string, string>, right: Map<string, string>): boolean =>
-  left.size === right.size && [...left].every(([id, key]) => right.get(id) === key);
-
 export async function resolveEnrolmentKeyBinding({
-  store, attachment, maxInstances = DEFAULT_MAX_INSTANCES,
+  store, attachment, maxInstances = 64,
 }: EnrolmentKeyBindingOptions): Promise<EnrolmentKeyBinding | null> {
-  const read = async () => liveKeys(
-    await store.findEnrolment(attachment.enrolmentRef).catch(() => null),
-    attachment,
-    maxInstances,
-  );
+  if (!Number.isSafeInteger(maxInstances) || maxInstances < 1) return null;
+  const read = async (): Promise<Map<string, string> | null> => {
+    try {
+      const record = await store.findEnrolment(attachment.enrolmentRef);
+      if (record === null || record.status !== 'live' || record.revokedAt !== undefined) return null;
+      if (record.meshId !== attachment.meshId || record.tenantId !== attachment.tenantId) return null;
+      if (record.enrolmentRef !== attachment.enrolmentRef) return null;
+      const expiry = Date.parse(record.hardExpiresAt);
+      if (!Number.isFinite(expiry) || expiry <= Date.now()) return null;
+      const live = record.instances.filter((instance) => instance.status === 'live');
+      if (live.length === 0 || live.length > maxInstances) return null;
+      return new Map(live.map((instance) => [instance.instanceId, instance.instancePublicKey]));
+    } catch {
+      return null;
+    }
+  };
   let admitted = await read();
   if (admitted === null) return null;
   return {
@@ -50,7 +38,8 @@ export async function resolveEnrolmentKeyBinding({
     // An authoritative re-read that moved on kills this snapshot for good.
     isCurrent: async () => {
       const revalidated = await read();
-      const unchanged = admitted !== null && revalidated !== null && sameKeys(admitted, revalidated);
+      const unchanged = admitted !== null && revalidated !== null &&
+        admitted.size === revalidated.size && [...admitted].every(([id, key]) => revalidated.get(id) === key);
       if (!unchanged) admitted = null;
       return unchanged;
     },
