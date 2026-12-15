@@ -163,6 +163,9 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
           const value = step.value;
           if (!(value instanceof Uint8Array)) throw new Error('blob stream yielded a non-byte chunk');
           for (let offset = 0; offset < value.byteLength; offset += chunkBytes) {
+            // Cancellation ends the split: no slice of an already buffered
+            // source chunk outlives the cancel.
+            if (closed) return;
             const slice = value.subarray(offset, Math.min(offset + chunkBytes, value.byteLength));
             if (served + slice.byteLength > expected) {
               throw new Error(`pinned version ${ref.versionId} returned more bytes than the pinned response length`);
