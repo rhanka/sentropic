@@ -54,10 +54,12 @@ content_filters() {
 }
 
 content_build() {
-  grep -Fxq 'COPY apps/artifact-content ./apps/artifact-content' api/Dockerfile || fail 'content sources are not copied for compilation'
+  local dockerfile
+  dockerfile=$(sed -E 's/^COPY --chown=[^[:space:]]+ /COPY /' api/Dockerfile)
+  grep -Fxq 'COPY apps/artifact-content ./apps/artifact-content' <<< "$dockerfile" || fail 'content sources are not copied for compilation'
   grep -Fq 'npx --no-install esbuild ../apps/artifact-content/src/index.ts' api/Dockerfile || fail 'real content entrypoint is not compiled'
   grep -Fq -- '--outfile=../apps/artifact-content/dist/index.js' api/Dockerfile || fail 'compiled content entrypoint has no runtime output'
-  grep -Fxq 'COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist' api/Dockerfile || fail 'production stage does not retain content bundle'
+  grep -Fxq 'COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist' <<< "$dockerfile" || fail 'production stage does not retain content bundle'
   echo 'PASS: canonical Dockerfile compiles and retains the content entrypoint'
 }
 
@@ -65,7 +67,7 @@ content_ci_identity() {
   local guard_job publish_job publish_head promotion
   # Read the whole job, stopping at the next job rather than at nested steps.
   guard_job=$(awk '/^  api-image-guards:$/ { found=1; next } found && /^  [a-z].*:$/ { exit } found { print }' .github/workflows/ci.yml)
-  grep -Eq 'run: make test-artifact-content-image .*ENV=test-ci-api' <<< "$guard_job" || fail 'CI does not qualify content on the transported canonical image'
+  grep -Eq 'run: make test-artifact-content-image( [^[:space:]]+)* ENV=test-ci-api$' <<< "$guard_job" || fail 'CI does not qualify content on the transported canonical image'
   grep -Fq 'name: api-image' <<< "$guard_job" || fail 'content guard does not consume the transported image artifact'
   grep -Fq 'run: make load-api' <<< "$guard_job" || fail 'content guard does not verify the transported image receipt'
   publish_job=$(awk '/^  publish-api-image:$/ { found=1; next } found && /^  [a-z].*:$/ { exit } found { print }' .github/workflows/ci.yml)
@@ -88,17 +90,21 @@ content_runtime() {
   # Run the recorded production artifact, with no source mounts, ports or service dependencies.
   API_IMAGE_REF=$(cat "${API_IMAGE_RECEIPT:-.tmp/ci-prod-image/api-image-id}") \
     docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml \
-    run --rm --no-deps -T --entrypoint sh api-sut -ec '
-      if command -v npm || command -v npx; then exit 1; fi
-      test ! -e /workspace/node_modules/.bin/tsx
-      test -f /workspace/apps/artifact-content/dist/index.js
-      env -i PATH="$PATH" NODE_ENV=production node --input-type=module
-    ' <<'NODE'
+    run --rm --no-deps -T --entrypoint node api-sut --input-type=module - <<'NODE'
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync, statSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 const entry = '/workspace/apps/artifact-content/dist/index.js';
+for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+  for (const command of ['npm', 'npx']) {
+    assert.equal(existsSync(join(directory, command)), false, `${command} is present in the runtime PATH`);
+  }
+}
+assert.equal(existsSync('/workspace/node_modules/.bin/tsx'), false, 'tsx is present in the runtime');
+assert.ok(statSync(entry).isFile(), 'content entrypoint is not a regular file');
 const env = { NODE_ENV: 'production', ARTIFACT_CONTENT_PORT: '8791' };
 const child = spawn(process.execPath, [entry], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
