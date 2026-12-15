@@ -25,6 +25,8 @@ const BLOB_KEY_PATTERN = /^artifacts\/[A-Za-z0-9_-]+\/blobs\/sha256\/[0-9a-f]{64
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
 const MISSING_VERSION_NAMES = new Set(['NoSuchVersion', 'NoSuchKey', 'NotFound', '404']);
 const MISSING_OBJECT_NAMES = new Set(['NoSuchKey', 'NotFound', '404']);
+/** N12 — hard cap for the bucket-trusted cutover marker (~40 bytes in practice). */
+const CUTOVER_MARKER_MAX_BYTES = 4096;
 
 export interface S3VersionedBlobStoreOptions {
   client: Pick<S3Client, 'send'>;
@@ -238,13 +240,25 @@ export function createS3VersionedReferences(
     const key = markerKey();
     let out;
     try {
-      out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      // N12: the marker is bucket-trusted control metadata of about 40 bytes,
+      // never user content. One explicit byte range bounds the transfer, and
+      // the declared length is checked before the body is materialized, so an
+      // accidentally oversized object never lands in memory whole.
+      out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key,
+        Range: `bytes=0-${CUTOVER_MARKER_MAX_BYTES}` }));
     } catch (error) {
       if (MISSING_OBJECT_NAMES.has(errorName(error))) return undefined;
       throw error;
     }
+    const declared = (out as { ContentLength?: unknown }).ContentLength;
+    if (typeof declared === 'number' && declared > CUTOVER_MARKER_MAX_BYTES + 1) {
+      throw new Error('pinned publication cutover marker exceeds its size cap');
+    }
     const text = await out.Body?.transformToString();
     if (typeof text !== 'string') throw new Error('pinned publication cutover marker has no body');
+    if (Buffer.byteLength(text, 'utf8') > CUTOVER_MARKER_MAX_BYTES) {
+      throw new Error('pinned publication cutover marker exceeds its size cap');
+    }
     return JSON.parse(text) as unknown;
   };
   return {
