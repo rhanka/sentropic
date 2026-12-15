@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.18
+
+- S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`
+  to measure export UID, free/quota bytes, stale lookup, and two-node read
+  visibility latency over injected ports (`S5aProbePortsV1`), returning typed
+  outcomes (`S5aProbeOutcomeV1`) without partial passes on port failure.
+
 ## 0.30.17
 
 - Remote agent execution catalogue entry (E1a): register the `execution`
@@ -10,6 +17,21 @@
   `ClusterMeshModuleUnavailableError`.
 - Lazy execution module loader (E1b): export `loadExecution` via `./loaders/execution` (`loaders/execution/index`), refusing missing or unregistered leaves with `ClusterMeshModuleUnavailableError`.
 - Execution session persistence port (E2a): export `StoredExecutionSessionV1`, `ExecutionSessionStore`, `ExecutionSessionGenerationError`, `isExecutionSessionGenerationError`, `assertStoredExecutionSessionV1`, and `withExecutionSessionGenerationGuard` from `persistence/ports`.
+
+## 0.30.16
+
+- Session-turn transport: the route now answers a `stream` request with JSON
+  before it commits a `200 text/event-stream`. A host that raises no ownership
+  decision cannot open a stream and answers the new
+  `503 session_turn_stream_unavailable`, while a host verdict is returned with
+  its own `403`/`404` status, so an unknown turn or a foreign generation is
+  refused deterministically instead of through an abruptly terminated body.
+  Each request path is mapped to the one operation it performs, so a rewritten
+  path cannot borrow another operation's semantics, and a port set that serves
+  no operation keeps the frozen `503 session_turn_unavailable`. The pilot
+  `lease` and `sessions` handlers are mounted beside the frozen turn paths and
+  answer that same unavailable refusal on a composition root that does not wire
+  them. `sessionTurnPaths` and the conformance fixture are untouched.
 
 ## 0.30.15
 
