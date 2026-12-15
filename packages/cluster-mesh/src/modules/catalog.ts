@@ -28,6 +28,7 @@ export const COMMENTS_RANGE = '^0.3.0 || ^0.4.0';
 export const NOTIFICATIONS_RANGE = '>=0.21.0 <0.28.0';
 /** The /memory namespace module is delivered by this release itself (6A-S1c). */
 export const MEMORY_MODULE_RANGE = '>=0.29.6';
+export const EXECUTION_MODULE_RANGE = '>=0.30.17';
 
 export interface PeerRequirement {
   readonly packageName: string;
@@ -136,6 +137,9 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
   'workspace-store': { id: 'workspace-store', owner: 'workspace-store', packageName: '@sentropic/cluster-mesh',
     subpath: './workspace-store', range: '>=0.29.4', meshCoherence: false, authPeers: [],
     requiredMembers: ['WORKSPACE_STORE_VERSION', 'workspaceStoreKeyV1', 'workspaceStoreLockHashV1'] },
+  execution: { id: 'execution', owner: 'execution', packageName: '@sentropic/cluster-mesh',
+    subpath: './execution', range: EXECUTION_MODULE_RANGE, meshCoherence: false, authPeers: [],
+    requiredMembers: [] },
 };
 
 const GATED_OWNERS: Readonly<Record<ClusterMeshGatedModuleId, { owner: string; namespace?: ClusterMeshNamespace }>> = {
