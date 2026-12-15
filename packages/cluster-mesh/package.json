@@ -128,6 +128,10 @@
       "types": "./dist/loaders/workspace-store/index.d.ts",
       "import": "./dist/loaders/workspace-store/index.js"
     },
+    "./loaders/execution": {
+      "types": "./dist/loaders/execution/index.d.ts",
+      "import": "./dist/loaders/execution/index.js"
+    },
     "./llm-mesh": {
       "types": "./dist/integrations/llm-mesh/index.d.ts",
       "import": "./dist/integrations/llm-mesh/index.js"
