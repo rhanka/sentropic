@@ -124,12 +124,21 @@ export interface StoredExecutionSessionV1 {
   readonly updatedAt?: string;
 }
 
+type AssertTrue<T extends true> = T;
+
+/** Compile-time assertion: a stored session omitting `transitionRevision` must not typecheck. */
+type TransitionRevisionIsRequired = AssertTrue<
+  Omit<StoredExecutionSessionV1, 'transitionRevision'> extends StoredExecutionSessionV1 ? false : true
+>;
+
 export const MAX_EXECUTION_TRANSITION_REVISION = 9_223_372_036_854_775_807n;
 const CANONICAL_REVISION_RE = /^(?:0|[1-9][0-9]*)$/;
+const MAX_REVISION_LENGTH = 19;
 
 /** Parses a canonical unsigned decimal transition revision within signed BIGINT bounds. */
 export function parseExecutionTransitionRevision(value: unknown): bigint | null {
-  if (typeof value !== 'string' || !CANONICAL_REVISION_RE.test(value)) return null;
+  if (typeof value !== 'string' || value.length > MAX_REVISION_LENGTH) return null;
+  if (!CANONICAL_REVISION_RE.test(value)) return null;
   const parsed = BigInt(value);
   return parsed >= 0n && parsed <= MAX_EXECUTION_TRANSITION_REVISION ? parsed : null;
 }
