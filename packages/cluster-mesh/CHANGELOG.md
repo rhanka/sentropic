@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.22
+
+- Execution session persistence (lot E2a): export the versioned session record
+  and store port from `persistence/ports`, with a write guard that validates the
+  schema version, principal ID, generation ID, and execution generation.
+
 ## 0.30.18
 
 - S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`
@@ -16,7 +22,6 @@
   `execution` and refuses unknown or malformed execution modules with
   `ClusterMeshModuleUnavailableError`.
 - Lazy execution module loader (E1b): export `loadExecution` via `./loaders/execution` (`loaders/execution/index`), refusing missing or unregistered leaves with `ClusterMeshModuleUnavailableError`.
-- Execution session persistence port (E2a): export `StoredExecutionSessionV1`, `ExecutionSessionStore`, `ExecutionSessionGenerationError`, `isExecutionSessionGenerationError`, `assertStoredExecutionSessionV1`, and `withExecutionSessionGenerationGuard` from `persistence/ports`.
 
 ## 0.30.16
 
