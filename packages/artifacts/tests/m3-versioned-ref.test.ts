@@ -10,8 +10,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  digestOfStream, isBlobVersionStore, isImmutableVersionId, parseVerifiedBlobRef, parseVersionedReferenceDocument,
-  pinnedRefFor, referenceFromDocument,
+  digestOfStream, isBlobVersionStore, isImmutableVersionId, parsePinCutoverMarker, parseVerifiedBlobRef,
+  parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
   type BlobVersionStore, type VerifiedBlobRef,
 } from '../src/content/versioned-ref.js';
 
@@ -116,6 +116,23 @@ describe('isBlobVersionStore', () => {
     expect(isBlobVersionStore({ getBlob() {}, putBlob() {} })).toBe(false);
     expect(isBlobVersionStore({ versioning: true, openVersionStream() {} })).toBe(false);
     expect(isBlobVersionStore(undefined)).toBe(false);
+  });
+});
+
+describe('parsePinCutoverMarker', () => {
+  it('accepts only the canonical UTC timestamp publication emits', () => {
+    expect(parsePinCutoverMarker({ cutoverAt: '2026-06-01T00:00:00.000Z' }))
+      .toEqual({ cutoverAt: '2026-06-01T00:00:00.000Z' });
+  });
+
+  it('refuses parseable but noncanonical timestamps', () => {
+    for (const cutoverAt of ['2026-06-01', '2026-06-01T00:00:00Z', '2026-06-01 00:00:00.000Z',
+      '2026-06-01T02:00:00.000+02:00', 'Mon, 01 Jun 2026 00:00:00 GMT', 'not-a-time']) {
+      expect(parsePinCutoverMarker({ cutoverAt })).toBeUndefined();
+    }
+    for (const value of [undefined, null, '2026-06-01T00:00:00.000Z', {}, { cutoverAt: 42 }]) {
+      expect(parsePinCutoverMarker(value)).toBeUndefined();
+    }
   });
 });
 
