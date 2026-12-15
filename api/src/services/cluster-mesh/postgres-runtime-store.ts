@@ -8,10 +8,14 @@ import type {
   StoredMcpServer,
   LocalWorkstationDescriptor,
 } from '@sentropic/cluster-mesh';
+import {
+  assertStoredExecutionSessionV1, type ExecutionSessionStore, type StoredExecutionSessionV1,
+} from '@sentropic/cluster-mesh';
 import type { InvocationReceipt } from '@sentropic/events';
 import { db } from '../../db/client';
 import {
   clusterMeshCommands,
+  clusterMeshExecutionSessions,
   clusterMeshGenerations,
   clusterMeshMcpServers,
   clusterMeshReceipts,
@@ -22,7 +26,70 @@ import { outboxWriter } from '../outbox/outbox-writer';
 const date = (value: string) => new Date(value);
 const nullableDate = (value?: string) => value ? date(value) : null;
 const WORKSTATION_REF = 'session-workstation:';
-export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore {
+
+export interface ExecutionSessionReadScope {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly principalId: string;
+}
+export type ExecutionSessionAccessReason = 'scope_required' | 'tenant_mismatch' | 'workspace_mismatch' | 'principal_mismatch';
+export class ExecutionSessionConflictError extends Error {
+  readonly code = 'execution_session_conflict';
+  constructor(public readonly sessionId: string) { super(`Execution session conflict: ${sessionId}`); this.name = 'ExecutionSessionConflictError'; }
+}
+export const isExecutionSessionConflictError = (e: unknown): e is ExecutionSessionConflictError => e instanceof ExecutionSessionConflictError;
+export class ExecutionSessionAccessError extends Error {
+  readonly code = 'execution_session_access_refused';
+  constructor(public readonly reason: ExecutionSessionAccessReason) { super(`Execution session access refused: ${reason}`); this.name = 'ExecutionSessionAccessError'; }
+}
+export const isExecutionSessionAccessError = (e: unknown): e is ExecutionSessionAccessError => e instanceof ExecutionSessionAccessError;
+
+const SESSION_KEYS = [
+  'schemaVersion', 'sessionId', 'tenantId', 'repositoryId', 'workspaceId', 'laneId',
+  'principalId', 'agentInstanceId', 'generationId', 'executionGeneration', 'podUid',
+  'registrationId', 'ptyIncarnation', 'providerAccountId', 'providerConversationId', 'status',
+] as const;
+type ExecutionSessionRow = typeof clusterMeshExecutionSessions.$inferSelect;
+const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSessionV1 => ({
+  schemaVersion: 1, sessionId: row.sessionId, tenantId: row.tenantId, repositoryId: row.repositoryId,
+  workspaceId: row.workspaceId, laneId: row.laneId, principalId: row.principalId,
+  agentInstanceId: row.agentInstanceId, generationId: row.generationId,
+  executionGeneration: row.executionGeneration, podUid: row.podUid ?? undefined,
+  registrationId: row.registrationId ?? undefined, ptyIncarnation: row.ptyIncarnation ?? undefined,
+  providerAccountId: row.providerAccountId ?? undefined,
+  providerConversationId: row.providerConversationId ?? undefined,
+  status: row.status as StoredExecutionSessionV1['status'],
+  createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+});
+const parseOptionalDate = (v?: string): Date | undefined => (v && !Number.isNaN(date(v).getTime()) ? date(v) : undefined);
+const sameTimestamp = (curIso: string | undefined, input?: string): boolean =>
+  !input || (curIso !== undefined && curIso === parseOptionalDate(input)?.toISOString());
+const executionSessionMatches = (cur: StoredExecutionSessionV1, input: StoredExecutionSessionV1): boolean =>
+  SESSION_KEYS.every((key) => cur[key] === input[key])
+  && sameTimestamp(cur.createdAt, input.createdAt)
+  && sameTimestamp(cur.updatedAt, input.updatedAt);
+const hasText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const requireExecutionSessionScope = (scope?: ExecutionSessionReadScope): ExecutionSessionReadScope => {
+  if (!scope || !hasText(scope.tenantId) || !hasText(scope.workspaceId) || !hasText(scope.principalId)) {
+    throw new ExecutionSessionAccessError('scope_required');
+  }
+  return scope;
+};
+const assertExecutionSessionScope = (
+  record: Pick<StoredExecutionSessionV1, 'tenantId' | 'workspaceId' | 'principalId'>,
+  scope?: ExecutionSessionReadScope,
+): void => {
+  const valid = requireExecutionSessionScope(scope);
+  if (record.tenantId !== valid.tenantId) throw new ExecutionSessionAccessError('tenant_mismatch');
+  if (record.workspaceId !== valid.workspaceId) throw new ExecutionSessionAccessError('workspace_mismatch');
+  if (record.principalId !== valid.principalId) throw new ExecutionSessionAccessError('principal_mismatch');
+};
+
+export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore, ExecutionSessionStore {
+  constructor(private readonly executionSessionScope?: ExecutionSessionReadScope) {}
+  forExecutionSessionScope(scope: ExecutionSessionReadScope): ExecutionSessionStore {
+    return new PostgresClusterMeshRuntimeStore(scope);
+  }
   async ensureGeneration(value: StoredClusterMeshGeneration): Promise<void> {
     await db.insert(clusterMeshGenerations).values({
       ...value,
@@ -310,5 +377,42 @@ export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore 
         occurredAt: date(receipt.occurredAt),
       });
     });
+  }
+
+  async createSession(session: StoredExecutionSessionV1): Promise<StoredExecutionSessionV1> {
+    const guarded = assertStoredExecutionSessionV1(session);
+    if (this.executionSessionScope) assertExecutionSessionScope(guarded, this.executionSessionScope);
+    const badDate = [guarded.createdAt, guarded.updatedAt].some((v) => Boolean(v) && !parseOptionalDate(v));
+    const [inserted] = badDate ? ([] as ExecutionSessionRow[]) : await db.insert(clusterMeshExecutionSessions).values({
+      sessionId: guarded.sessionId, schemaVersion: guarded.schemaVersion, tenantId: guarded.tenantId,
+      repositoryId: guarded.repositoryId, workspaceId: guarded.workspaceId, laneId: guarded.laneId,
+      principalId: guarded.principalId, agentInstanceId: guarded.agentInstanceId,
+      generationId: guarded.generationId, executionGeneration: guarded.executionGeneration,
+      podUid: guarded.podUid ?? null, registrationId: guarded.registrationId ?? null,
+      ptyIncarnation: guarded.ptyIncarnation ?? null, providerAccountId: guarded.providerAccountId ?? null,
+      providerConversationId: guarded.providerConversationId ?? null, status: guarded.status,
+      createdAt: parseOptionalDate(guarded.createdAt), updatedAt: parseOptionalDate(guarded.updatedAt),
+    }).onConflictDoNothing({ target: clusterMeshExecutionSessions.sessionId }).returning();
+    if (inserted) return toStoredExecutionSession(inserted);
+    const [existing] = await db.select().from(clusterMeshExecutionSessions)
+      .where(eq(clusterMeshExecutionSessions.sessionId, guarded.sessionId)).limit(1);
+    if (!existing) throw badDate ? new RangeError('Invalid time value') : new Error('execution_session_insert_failed');
+    const current = toStoredExecutionSession(existing);
+    if (!executionSessionMatches(current, guarded)) throw new ExecutionSessionConflictError(guarded.sessionId);
+    return current;
+  }
+
+  async findSession(
+    sessionId: string,
+    scope: ExecutionSessionReadScope | undefined = this.executionSessionScope,
+  ): Promise<StoredExecutionSessionV1 | null> {
+    const valid = requireExecutionSessionScope(scope);
+    const [row] = await db.select().from(clusterMeshExecutionSessions).where(and(
+      eq(clusterMeshExecutionSessions.sessionId, sessionId),
+      eq(clusterMeshExecutionSessions.tenantId, valid.tenantId),
+      eq(clusterMeshExecutionSessions.workspaceId, valid.workspaceId),
+      eq(clusterMeshExecutionSessions.principalId, valid.principalId),
+    )).limit(1);
+    return row ? toStoredExecutionSession(row) : null;
   }
 }
