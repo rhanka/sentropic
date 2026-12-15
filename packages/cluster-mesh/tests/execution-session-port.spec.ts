@@ -15,7 +15,7 @@ const valid = (): CreateStoredExecutionSessionV1 => ({
 
 describe('execution session persistence port', () => {
   it('refuses missing or invalid generation and principal bindings without calling store', async () => {
-    const createSession = vi.fn(async (s: CreateStoredExecutionSessionV1) => s);
+    const createSession = vi.fn(async (s: CreateStoredExecutionSessionV1): Promise<StoredExecutionSessionV1> => ({ ...s, transitionRevision: '0' }));
     const port = withExecutionSessionGenerationGuard({ createSession, findSession: vi.fn(async () => null) });
     const cases: Array<[CreateStoredExecutionSessionV1, string]> = [
       [{ ...valid(), generationId: undefined as unknown as string }, 'missing_generation_id'],
@@ -40,7 +40,7 @@ describe('execution session persistence port', () => {
   });
 
   it('accepts a valid StoredExecutionSessionV1 and delegates to the store', async () => {
-    const session = valid();
+    const session: StoredExecutionSessionV1 = { ...valid(), transitionRevision: '0' };
     const port = withExecutionSessionGenerationGuard({
       createSession: vi.fn(async (s) => s),
       findSession: vi.fn(async (id) => (id === session.sessionId ? session : null)),

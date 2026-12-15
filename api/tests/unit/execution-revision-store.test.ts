@@ -9,7 +9,7 @@ import {
 } from '../../src/services/cluster-mesh/postgres-runtime-store';
 
 const store = new PostgresClusterMeshRuntimeStore();
-const cleanup = () => db.delete(clusterMeshExecutionSessions);
+const cleanup = () => db.delete(clusterMeshExecutionSessions).where(eq(clusterMeshExecutionSessions.sessionId, 'sess-rev-1'));
 const session = (overrides: Partial<CreateStoredExecutionSessionV1> = {}): CreateStoredExecutionSessionV1 => ({
   schemaVersion: 1, sessionId: 'sess-rev-1', tenantId: 'ten-1', repositoryId: 'repo-1',
   workspaceId: 'ws-1', laneId: 'lane-1', principalId: 'principal-1', agentInstanceId: 'agent-1',
