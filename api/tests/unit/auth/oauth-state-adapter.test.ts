@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 
 import { db } from '../../../src/db/client';
 import {
@@ -128,6 +129,25 @@ describe('createOauthStateStoreAdapter', () => {
       codeChallengeMethod: 'S256',
       userId,
     });
+  });
+
+  it('durably invalidates an authorization code after consumption rolls back', async () => {
+    const code = 'code-invalidated';
+    const at = new Date(now.getTime() + 1000);
+    await run(port => port.saveAuthCode(code, createPayload(), 60));
+    await expect(run(async port => {
+      expect(await port.consumeAuthCode(code)).toMatchObject({ clientId });
+      throw new Error('issuance rolled back');
+    })).rejects.toThrow('issuance rolled back');
+
+    await expect(run(port => port.findAuthCode!(code))).resolves.toMatchObject({ clientId });
+    await run(port => port.invalidateAuthCode(code, at));
+    await run(port => port.invalidateAuthCode(code, future));
+
+    await expect(run(port => port.findAuthCode!(code))).resolves.toBeNull();
+    await expect(run(port => port.consumeAuthCode(code))).resolves.toBeNull();
+    const [row] = await db.select().from(authorizationCodes).where(eq(authorizationCodes.code, code));
+    expect(row).toMatchObject({ usedAt: null, invalidatedAt: at });
   });
 
   it('fails closed to bearer when a stored code payload lacks an ACR (F7)', async () => {
