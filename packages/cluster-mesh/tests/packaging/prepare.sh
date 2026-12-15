@@ -121,13 +121,19 @@ if [ -n "$receipt" ]; then cp "$receipt" "$auth_ui_tgz"; fi
 # The candidate's @sentropic/contracts floor is a same-PR release, so no committed lock carries its
 # metadata yet. Authorize the packed contracts archive for every fixture that installs the candidate,
 # and prove which release the installed mesh resolves (tests/packaging/pages-consumer.spec.ts).
-if [ -z "${CLUSTER_MESH_CANDIDATES:-}" ]; then
-  [ -f ../contracts/dist/index.js ] || { echo 'ERROR: pack the contracts release first (make pack-contracts): the candidate requires its same-PR @sentropic/contracts' >&2; exit 1; }
-fi
-candidate_archive contracts "$work"
-contracts_tgz="$(ls "$work"/sentropic-contracts-*.tgz)"
+# Prefer a verified sibling receipt or candidate closure archive before requiring a local build.
 receipt="$(node "$here/siblings.mjs" candidate "$siblings" @sentropic/contracts "$(train_version contracts)")"
-if [ -n "$receipt" ]; then cp "$receipt" "$contracts_tgz"; fi
+if [ -n "${CLUSTER_MESH_CANDIDATES:-}" ] || [ -z "$receipt" ]; then
+  if [ -z "${CLUSTER_MESH_CANDIDATES:-}" ] && [ -z "$receipt" ] && [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
+    [ -f ../contracts/dist/index.js ] || { echo 'ERROR: pack the contracts release first (make pack-contracts): the candidate requires its same-PR @sentropic/contracts' >&2; exit 1; }
+  fi
+  candidate_archive contracts "$work"
+  contracts_tgz="$(ls "$work"/sentropic-contracts-*.tgz)"
+  if [ -n "$receipt" ]; then cp "$receipt" "$contracts_tgz"; fi
+else
+  contracts_tgz="$work/$(basename "$receipt")"
+  cp "$receipt" "$contracts_tgz"
+fi
 echo "[contracts candidate] sha256 $(sha256sum "$contracts_tgz" | cut -d' ' -f1)"
 contracts_spec="file:$contracts_tgz"
 
