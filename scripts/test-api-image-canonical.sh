@@ -291,20 +291,30 @@ retained_exclusions() {
     version="$(make -s version | awk '/^API_VERSION:/ {print $2}')"
   fi
   local image="${registry}/${API_IMAGE_NAME:-sentropic-api}:${version}"
-  local missing=0 path
-  for path in api/package.json e2e/package.json e2e/tests/fixtures apps/llm-gateway apps/auth-idp apps/artifact-content/dist/index.js ui/package.json .security/audit-gate.mjs; do
-    if ! docker run --rm "$image" sh -ec "test -e '/workspace/$path'" >/dev/null 2>&1; then
-      echo "FAIL: retained input '$path' missing from the canonical image" >&2
-      missing=1
-    fi
-  done
-  for path in ui/src e2e/global.setup.ts e2e/tests/00-access-control.spec.ts packages/harness Makefile spec docs tools; do
-    if docker run --rm "$image" sh -ec "test -e '/workspace/$path'" >/dev/null 2>&1; then
-      echo "FAIL: unhashed source '$path' is retained in the canonical image" >&2
-      missing=1
-    fi
-  done
-  test "$missing" -eq 0 || return 1
+  # Run the probe directly in the shell-less production image.
+  docker run --rm --entrypoint node "$image" -e '
+    const { existsSync } = require("node:fs");
+    const retained = [
+      "api/package.json", "e2e/package.json", "e2e/tests/fixtures", "apps/llm-gateway",
+      "apps/auth-idp", "apps/artifact-content/dist/index.js", "ui/package.json", ".security/audit-gate.mjs",
+    ];
+    const excluded = [
+      "ui/src", "e2e/global.setup.ts", "e2e/tests/00-access-control.spec.ts",
+      "packages/harness", "Makefile", "spec", "docs", "tools",
+    ];
+    for (const path of retained) {
+      if (!existsSync("/workspace/" + path)) {
+        console.error("FAIL: retained input %j missing from the canonical image", path);
+        process.exitCode = 1;
+      }
+    }
+    for (const path of excluded) {
+      if (existsSync("/workspace/" + path)) {
+        console.error("FAIL: unhashed source %j is retained in the canonical image", path);
+        process.exitCode = 1;
+      }
+    }
+  ' || return 1
   echo "PASS: retained filesystem matches the hashed inputs exactly"
 }
 
