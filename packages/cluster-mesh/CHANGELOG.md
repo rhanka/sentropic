@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.18
+
+- S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`
+  to measure export UID, free/quota bytes, stale lookup, and two-node read
+  visibility latency over injected ports (`S5aProbePortsV1`), returning typed
+  outcomes (`S5aProbeOutcomeV1`) without partial passes on port failure.
+
 ## 0.30.17
 
 - Remote agent execution catalogue entry (E1a): register the `execution`
