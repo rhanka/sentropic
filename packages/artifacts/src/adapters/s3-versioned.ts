@@ -45,6 +45,42 @@ function errorName(error: unknown): string {
   return typeof error === 'object' && error !== null && 'name' in error ? String((error as { name: unknown }).name) : '';
 }
 
+/** The response metadata of a pinned read that must agree with the reference. */
+interface PinnedResponse {
+  ContentLength?: number;
+  ContentRange?: string;
+  VersionId?: string;
+  $metadata?: { httpStatusCode?: number };
+}
+
+/** Bytes a pinned response must deliver: the range length, or the whole object. */
+function pinnedLength(ref: VerifiedBlobRef, range?: BlobRange): number {
+  return range === undefined ? ref.byteLength : range.endInclusive - range.start + 1;
+}
+
+/**
+ * The single place where a pinned response is believed. A backend that answers
+ * another version, no version at all, a whole object for a range, another
+ * range or another length is refused here, before any byte of its body is
+ * served, so both readers and the publication read-back share one check.
+ */
+function validatePinnedResponse(ref: VerifiedBlobRef, out: PinnedResponse, range?: BlobRange): void {
+  const expectedLength = pinnedLength(ref, range);
+  const expectedRange = range === undefined ? undefined : `bytes ${range.start}-${range.endInclusive}/${ref.byteLength}`;
+  const status = range === undefined ? 200 : 206;
+  const problems: string[] = [];
+  if (!isImmutableVersionId(out.VersionId)) problems.push('absent version identity');
+  else if (out.VersionId !== ref.versionId) problems.push(`version ${out.VersionId} is not the pinned version`);
+  if (out.$metadata?.httpStatusCode !== status) problems.push(`status ${String(out.$metadata?.httpStatusCode)} is not ${status}`);
+  if (out.ContentRange !== expectedRange) {
+    problems.push(`content range ${String(out.ContentRange)} is not ${String(expectedRange)}`);
+  }
+  if (out.ContentLength !== expectedLength) problems.push(`length ${String(out.ContentLength)} is not ${expectedLength}`);
+  if (problems.length > 0) {
+    throw new Error(`pinned version ${ref.versionId} returned an unverified response: ${problems.join(', ')}`);
+  }
+}
+
 export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions): BlobVersionStore {
   const { client, bucket } = options;
   const chunkBytes = Math.max(1, options.chunkBytes ?? DEFAULT_CHUNK_BYTES);
@@ -130,19 +166,18 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
   async function openVersionBody(ref: VerifiedBlobRef, range?: BlobRange): Promise<OpenVersionBody> {
     const out = await getVersion(ref, range);
     const body = versionBody(out.Body, ref, range);
-    const expectedLength = range === undefined ? ref.byteLength : range.endInclusive - range.start + 1;
-    const expectedRange = range === undefined ? undefined : `bytes ${range.start}-${range.endInclusive}/${ref.byteLength}`;
-    if (out.$metadata.httpStatusCode !== (range === undefined ? 200 : 206) || out.ContentRange !== expectedRange ||
-      (out.ContentLength !== undefined && out.ContentLength !== expectedLength)) {
+    try {
+      validatePinnedResponse(ref, out, range);
+      return body;
+    } catch (error) {
       await body.cancel();
-      throw new Error(`pinned version ${ref.versionId} returned unverified response lengths`);
+      throw error;
     }
-    return body;
   }
 
+  /** Both readers and the publication read-back go through the same check. */
   async function* readVersion(ref: VerifiedBlobRef, range?: BlobRange): AsyncIterable<Uint8Array> {
-    const out = await getVersion(ref, range);
-    yield* versionBody(out.Body, ref, range).stream;
+    yield* (await openVersionBody(ref, range)).stream;
   }
 
   /** Pinned existence check: one HEAD on the exact version, never a body read. */
@@ -156,6 +191,9 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
         throw new PinnedVersionMissingError(`pinned version ${ref.versionId} for ${ref.key} is missing`);
       }
       throw error;
+    }
+    if (!isImmutableVersionId(out.VersionId) || out.VersionId !== ref.versionId) {
+      throw new Error(`pinned version ${ref.versionId} for ${ref.key} answered another version identity`);
     }
     const byteLength = out.ContentLength;
     if (!Number.isSafeInteger(byteLength) || (byteLength as number) < 0) {
