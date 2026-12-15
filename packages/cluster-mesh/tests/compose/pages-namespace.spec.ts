@@ -41,7 +41,7 @@ describe('pages namespace module', () => {
     expect((await plugin.request('/healthz')).status).toBe(404);
   });
 
-  it('should not invoke the host router factory when disabled', () => {
+  it('should not invoke the host router factory when disabled', async () => {
     const createRouter = vi.fn(() => new Hono().get('/healthz', (c) => c.text('ok')));
     const module = createPagesNamespaceModule({ enabled: false, createRouter });
     expect(module.namespace).toBe('/pages');
