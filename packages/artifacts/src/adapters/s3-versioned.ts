@@ -11,16 +11,18 @@
 import {
   GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client,
 } from '@aws-sdk/client-s3';
-import { cloneBlobBytes, verifyBytesForKey } from '../server/blob-bridge.js';
+import { verifyBytesForKey } from '../server/blob-bridge.js';
+import type { ReleaseReferencesStore } from '../server/publication.js';
+import type { VersionReferencesPort } from '../content/handler.js';
 import {
-  digestOfKey, digestOfStream, PinnedVersionMissingError, PublicationDigestMismatchError,
-  type BlobRange, type BlobVersionStore, type VerifiedBlobRef,
+  digestOfStream, isImmutableVersionId, PinnedVersionMissingError, PublicationDigestMismatchError,
+  type BlobRange, type BlobVersionStore, type VerifiedBlobRef, type VersionedReferenceDocument,
 } from '../content/versioned-ref.js';
 
 const BLOB_KEY_PATTERN = /^artifacts\/[A-Za-z0-9_-]+\/blobs\/sha256\/[0-9a-f]{64}$/;
-const VERSION_ID = /^[\x21-\x7e]{1,1024}$/;
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
 const MISSING_VERSION_NAMES = new Set(['NoSuchVersion', 'NoSuchKey', 'NotFound', '404']);
+const MISSING_OBJECT_NAMES = new Set(['NoSuchKey', 'NotFound', '404']);
 
 export interface S3VersionedBlobStoreOptions {
   client: Pick<S3Client, 'send'>;
@@ -46,7 +48,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
   async function currentVersion(key: string): Promise<string | undefined> {
     try {
       const out = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-      return typeof out.VersionId === 'string' && VERSION_ID.test(out.VersionId) ? out.VersionId : undefined;
+      return isImmutableVersionId(out.VersionId) ? out.VersionId : undefined;
     } catch (error) {
       if (MISSING_VERSION_NAMES.has(errorName(error))) return undefined;
       throw error;
@@ -54,7 +56,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
   }
 
   async function* readVersion(ref: VerifiedBlobRef, range?: BlobRange): AsyncIterable<Uint8Array> {
-    if (!VERSION_ID.test(ref.versionId)) throw new PinnedVersionMissingError('blob reference pins no version');
+    if (!isImmutableVersionId(ref.versionId)) throw new PinnedVersionMissingError('blob reference pins no version');
     let out;
     try {
       out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: ref.key, VersionId: ref.versionId,
@@ -84,20 +86,38 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
     }
   }
 
+  /** Pinned existence check: one HEAD on the exact version, never a body read. */
+  async function statVersion(ref: VerifiedBlobRef): Promise<{ byteLength: number }> {
+    if (!isImmutableVersionId(ref.versionId)) throw new PinnedVersionMissingError('blob reference pins no version');
+    let out;
+    try {
+      out = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: ref.key, VersionId: ref.versionId }));
+    } catch (error) {
+      if (MISSING_VERSION_NAMES.has(errorName(error))) {
+        throw new PinnedVersionMissingError(`pinned version ${ref.versionId} for ${ref.key} is missing`);
+      }
+      throw error;
+    }
+    const byteLength = out.ContentLength;
+    if (!Number.isSafeInteger(byteLength) || (byteLength as number) < 0) {
+      throw new PinnedVersionMissingError(`pinned version ${ref.versionId} for ${ref.key} has no length`);
+    }
+    return { byteLength: byteLength as number };
+  }
+
   const store: BlobVersionStore = {
     versioning: true,
     openVersionStream: readVersion,
+    statVersion,
+    /** `bytes` stays the caller's buffer: no second full-object allocation. */
     async putVerifiedBlob(key: string, bytes: Uint8Array): Promise<VerifiedBlobRef> {
       assertBlobKey(key);
-      const snapshot = cloneBlobBytes(bytes);
-      verifyBytesForKey(key, snapshot);
-      const sha256 = digestOfKey(key);
-      if (sha256 === undefined) throw new Error(`invalid blob key digest: ${key}`);
+      const sha256 = verifyBytesForKey(key, bytes);
       let versionId: string | undefined;
       try {
         const out = await client.send(new PutObjectCommand({ Bucket: bucket, Key: key,
-          Body: snapshot, ContentLength: snapshot.byteLength, IfNoneMatch: '*' }));
-        versionId = typeof out.VersionId === 'string' && VERSION_ID.test(out.VersionId) ? out.VersionId : undefined;
+          Body: bytes, ContentLength: bytes.byteLength, IfNoneMatch: '*' }));
+        versionId = isImmutableVersionId(out.VersionId) ? out.VersionId : undefined;
       } catch (error) {
         // Create-only: an identical retry is idempotent, different bytes are
         // refused below by digest verification of the resident version.
@@ -107,7 +127,7 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
       if (versionId === undefined) {
         throw new Error(`S3 bucket versioning is required to publish a verified blob: ${key}`);
       }
-      const ref: VerifiedBlobRef = { key, versionId, sha256, byteLength: snapshot.byteLength };
+      const ref: VerifiedBlobRef = { key, versionId, sha256, byteLength: bytes.byteLength };
       const verified = await digestOfStream(readVersion(ref));
       if (verified.sha256 !== ref.sha256 || verified.byteLength !== ref.byteLength) {
         throw new PublicationDigestMismatchError(
@@ -117,4 +137,57 @@ export function createS3VersionedBlobStore(options: S3VersionedBlobStoreOptions)
     },
   };
   return store;
+}
+
+export interface S3VersionedReferencesOptions {
+  client: Pick<S3Client, 'send'>;
+  bucket: string;
+  /** Storage scope owning the releases; ignored when `keyFor` is supplied. */
+  scopeId?: string;
+  /** Sidecar key of one release (default `artifacts/<scope>/releases/<id>/versions.json`). */
+  keyFor?: (releaseId: string) => string;
+}
+
+/**
+ * Create-only sidecar store for verified release references (owner decision
+ * 2026-12-11): the document is written once, before the release is visible,
+ * and an existing sidecar is never replaced. Reads answer `undefined` only
+ * when the release has no sidecar; a malformed body throws so the handler
+ * fails closed instead of falling back to manifest pins.
+ */
+export function createS3VersionedReferences(
+  options: S3VersionedReferencesOptions,
+): ReleaseReferencesStore & VersionReferencesPort {
+  const { client, bucket } = options;
+  const keyFor = options.keyFor ?? ((releaseId: string) => {
+    if (options.scopeId === undefined) throw new Error('S3 references need a scope id or a key function');
+    return `artifacts/${options.scopeId}/releases/${releaseId}/versions.json`;
+  });
+  return {
+    async create(document: VersionedReferenceDocument): Promise<boolean> {
+      const key = keyFor(document.releaseId);
+      try {
+        await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, IfNoneMatch: '*',
+          ContentType: 'application/json', Body: new TextEncoder().encode(JSON.stringify(document)),
+        }));
+        return true;
+      } catch (error) {
+        if (errorName(error) === 'PreconditionFailed') return false;
+        throw error;
+      }
+    },
+    async read(releaseId: string): Promise<unknown> {
+      const key = keyFor(releaseId);
+      let out;
+      try {
+        out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      } catch (error) {
+        if (MISSING_OBJECT_NAMES.has(errorName(error))) return undefined;
+        throw error;
+      }
+      const text = await out.Body?.transformToString();
+      if (typeof text !== 'string') throw new Error(`verified references for ${releaseId} have no body`);
+      return JSON.parse(text) as unknown;
+    },
+  };
 }
