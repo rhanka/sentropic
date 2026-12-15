@@ -16,18 +16,27 @@ import {
   PutObjectCommand,
   type S3Client,
 } from '@aws-sdk/client-s3';
+import { Readable } from 'node:stream';
+import { ReadableStream } from 'node:stream/web';
 import type { BlobKeyPage, BlobKeyPageResult, PublicationBlobStore } from '../server/publication.js';
 import { assertBlobPrefix } from '../server/blob-prefix.js';
 import { cloneBlobBytes, verifyBytesForKey, verifyStoredBytesForKey } from '../server/blob-bridge.js';
+import type { BlobRange, OpenedBlobBody } from '../content/versioned-ref.js';
 
 /** Per-call fetch cap: one page never materializes more than this (S3 MaxKeys bound). */
 const PAGE_FETCH_CAP = 1000;
 
 const BLOB_KEY_PATTERN = /^artifacts\/[A-Za-z0-9_-]+\/blobs\/sha256\/[0-9a-f]{64}$/;
+const DEFAULT_CHUNK_BYTES = 64 * 1024;
 
 export interface S3BlobStoreOptions {
   client: S3Client;
   bucket: string;
+}
+
+/** The S3 blob store always offers a bounded, cancellable streaming read. */
+export interface S3BlobStore extends PublicationBlobStore {
+  openBlobBody(key: string, range?: BlobRange): Promise<OpenedBlobBody>;
 }
 
 /** Reject anything but digest-addressed blob keys, before any I/O. */
@@ -37,9 +46,69 @@ function assertBlobKey(key: string): void {
   }
 }
 
+/** Whole-object length of a GET response (the ranged form carries the total). */
+function objectLength(out: { ContentRange?: string; ContentLength?: number }): number {
+  const ranged = typeof out.ContentRange === 'string' ? /^bytes \d+-\d+\/(\d+)$/.exec(out.ContentRange) : null;
+  if (ranged !== null) return Number(ranged[1]);
+  if (Number.isSafeInteger(out.ContentLength) && (out.ContentLength as number) >= 0) {
+    return out.ContentLength as number;
+  }
+  throw new Error('blob response has no usable length');
+}
+
+/**
+ * N4 — one bounded read of a response body. Cancelling destroys the Node or
+ * Web stream, and a read interrupted by that cancellation ends the iterator
+ * instead of surfacing a transport error.
+ */
+function streamBody(body: unknown, limit: number | undefined): { stream: AsyncIterable<Uint8Array>; cancel(): Promise<void> } {
+  const reader = body instanceof ReadableStream ? body.getReader() : undefined;
+  const iterator = reader === undefined ? (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]() : undefined;
+  let closed = false;
+  async function cancel(): Promise<void> {
+    if (closed) return;
+    closed = true;
+    if (reader !== undefined) {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    } else {
+      if (body instanceof Readable) body.destroy();
+      await iterator?.return?.().catch(() => undefined);
+    }
+  }
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    let served = 0;
+    try {
+      while (!closed) {
+        let step: { done?: boolean; value?: Uint8Array };
+        try {
+          step = await (reader !== undefined ? reader.read() : iterator!.next());
+        } catch (error) {
+          if (closed) return;
+          throw error;
+        }
+        if (closed || step.done === true) break;
+        const value = step.value;
+        if (!(value instanceof Uint8Array)) throw new Error('blob stream yielded a non-byte chunk');
+        if (limit !== undefined && served + value.byteLength > limit) {
+          throw new Error('blob stream returned more bytes than the requested range');
+        }
+        served += value.byteLength;
+        yield value;
+      }
+      if (!closed && limit !== undefined && served !== limit) {
+        throw new Error('blob stream returned a short range');
+      }
+    } finally {
+      await cancel();
+    }
+  }
+  return { stream: chunks(), cancel };
+}
+
 /** Create an S3-backed blob store over an injected client (no env reads). */
-export function createS3BlobStore(options: S3BlobStoreOptions): PublicationBlobStore {
-  const store: PublicationBlobStore = {
+export function createS3BlobStore(options: S3BlobStoreOptions): S3BlobStore {
+  const store: S3BlobStore = {
     async putBlob(key: string, bytes: Uint8Array): Promise<void> {
       // CR-1: clone before verification, then verify before any I/O.
       const snapshot = cloneBlobBytes(bytes);
@@ -105,6 +174,37 @@ export function createS3BlobStore(options: S3BlobStoreOptions): PublicationBlobS
         }
         throw error;
       }
+    },
+    async openBlobBody(key: string, range?: BlobRange): Promise<OpenedBlobBody> {
+      assertBlobKey(key);
+      let out;
+      try {
+        out = await options.client.send(
+          new GetObjectCommand({ Bucket: options.bucket, Key: key,
+            ...(range === undefined ? {} : { Range: `bytes=${range.start}-${range.endInclusive}` }) }),
+        );
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'name' in error) {
+          const name = (error as { name?: unknown }).name;
+          if (name === 'NoSuchKey' || name === 'NotFound' || name === 'InvalidRange') {
+            throw new Error(`blob ${key} is missing for a compatibility read`);
+          }
+        }
+        throw error;
+      }
+      // A missing body and an unknown length are both unusable: never guess.
+      if (out.Body === undefined) throw new Error(`blob ${key} has no body`);
+      const byteLength = objectLength(out);
+      const body = streamBody(out.Body, range === undefined ? undefined : range.endInclusive - range.start + 1);
+      const expected = range === undefined ? undefined : `bytes ${range.start}-${range.endInclusive}/${byteLength}`;
+      if (out.$metadata.httpStatusCode !== (range === undefined ? 200 : 206) ||
+        (range !== undefined && out.ContentRange !== expected) ||
+        (out.ContentLength !== undefined && range !== undefined &&
+          out.ContentLength !== range.endInclusive - range.start + 1)) {
+        await body.cancel();
+        throw new Error(`blob ${key} did not answer the requested range`);
+      }
+      return { byteLength, stream: body.stream, cancel: body.cancel };
     },
     async listKeys(prefix: string): Promise<string[]> {
       assertBlobPrefix(prefix);
