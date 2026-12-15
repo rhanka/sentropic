@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   isExecutionSessionGenerationError,
   withExecutionSessionGenerationGuard,
-  type StoredExecutionSessionV1,
+  type CreateStoredExecutionSessionV1, type StoredExecutionSessionV1,
 } from '../src/persistence/ports.js';
 
-const valid = (): StoredExecutionSessionV1 => ({
+const valid = (): CreateStoredExecutionSessionV1 => ({
   schemaVersion: 1, sessionId: 'sess-1', tenantId: 'ten-1', repositoryId: 'repo-1',
   workspaceId: 'ws-1', laneId: 'lane-1', principalId: 'prin-1', agentInstanceId: 'agent-1',
   generationId: 'gen-1', executionGeneration: 1, podUid: 'pod-1',
@@ -15,9 +15,9 @@ const valid = (): StoredExecutionSessionV1 => ({
 
 describe('execution session persistence port', () => {
   it('refuses missing or invalid generation and principal bindings without calling store', async () => {
-    const createSession = vi.fn(async (s: StoredExecutionSessionV1) => s);
+    const createSession = vi.fn(async (s: CreateStoredExecutionSessionV1) => s);
     const port = withExecutionSessionGenerationGuard({ createSession, findSession: vi.fn(async () => null) });
-    const cases: Array<[StoredExecutionSessionV1, string]> = [
+    const cases: Array<[CreateStoredExecutionSessionV1, string]> = [
       [{ ...valid(), generationId: undefined as unknown as string }, 'missing_generation_id'],
       [{ ...valid(), generationId: '' }, 'missing_generation_id'],
       [{ ...valid(), generationId: '  ' }, 'missing_generation_id'],

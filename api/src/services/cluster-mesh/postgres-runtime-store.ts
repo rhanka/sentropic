@@ -9,7 +9,7 @@ import type {
   LocalWorkstationDescriptor,
 } from '@sentropic/cluster-mesh';
 import {
-  assertStoredExecutionSessionV1, type ExecutionSessionStore, type StoredExecutionSessionV1,
+  assertStoredExecutionSessionV1, type CreateStoredExecutionSessionV1, type ExecutionSessionStore, type StoredExecutionSessionV1,
 } from '@sentropic/cluster-mesh';
 import type { InvocationReceipt } from '@sentropic/events';
 import { db } from '../../db/client';
@@ -49,8 +49,8 @@ const SESSION_KEYS = [
   'principalId', 'agentInstanceId', 'generationId', 'executionGeneration', 'podUid',
   'registrationId', 'ptyIncarnation', 'providerAccountId', 'providerConversationId', 'status',
 ] as const;
-type ExecutionSessionRow = typeof clusterMeshExecutionSessions.$inferSelect;
-const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSessionV1 => ({
+export type ExecutionSessionRow = typeof clusterMeshExecutionSessions.$inferSelect;
+export const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSessionV1 => ({
   schemaVersion: 1, sessionId: row.sessionId, tenantId: row.tenantId, repositoryId: row.repositoryId,
   workspaceId: row.workspaceId, laneId: row.laneId, principalId: row.principalId,
   agentInstanceId: row.agentInstanceId, generationId: row.generationId,
@@ -65,7 +65,7 @@ const toStoredExecutionSession = (row: ExecutionSessionRow): StoredExecutionSess
 const parseOptionalDate = (v?: string): Date | undefined => (v && !Number.isNaN(date(v).getTime()) ? date(v) : undefined);
 const sameTimestamp = (curIso: string | undefined, input?: string): boolean =>
   !input || (curIso !== undefined && curIso === parseOptionalDate(input)?.toISOString());
-const executionSessionMatches = (cur: StoredExecutionSessionV1, input: StoredExecutionSessionV1): boolean =>
+const executionSessionMatches = (cur: StoredExecutionSessionV1, input: CreateStoredExecutionSessionV1): boolean =>
   SESSION_KEYS.every((key) => cur[key] === input[key])
   && sameTimestamp(cur.createdAt, input.createdAt)
   && sameTimestamp(cur.updatedAt, input.updatedAt);
@@ -380,7 +380,7 @@ export class PostgresClusterMeshRuntimeStore implements ClusterMeshRuntimeStore,
     });
   }
 
-  async createSession(session: StoredExecutionSessionV1): Promise<StoredExecutionSessionV1> {
+  async createSession(session: CreateStoredExecutionSessionV1): Promise<StoredExecutionSessionV1> {
     const guarded = assertStoredExecutionSessionV1(session);
     if (this.executionSessionScope) assertExecutionSessionScope(guarded, this.executionSessionScope);
     const badDate = [guarded.createdAt, guarded.updatedAt].some((v) => Boolean(v) && !parseOptionalDate(v));
