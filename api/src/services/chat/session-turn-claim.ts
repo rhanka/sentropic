@@ -37,6 +37,8 @@ export function createSessionTurnClaimer(db: Pick<Pool, 'query'>, dispatch: Sess
        VALUES ($1, 'session_turn', $2, 'turn_dispatching', $3, 1) ON CONFLICT (id) DO NOTHING`,
       [id, turn.workspaceId, JSON.stringify({
         sessionId: turn.sessionId, payloadDigest: turn.payloadDigest, streamRef: id, generationId: turn.generationId,
+        // The wire turn id, so a resume reads the identifier the client submitted, not the job id.
+        turnId: turn.turnId,
       })],
     );
     if (inserted.rowCount === 1) {
