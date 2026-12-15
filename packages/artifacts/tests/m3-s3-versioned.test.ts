@@ -272,6 +272,50 @@ describe('pinned response verification', () => {
   });
 });
 
+// Astra MAJOR — correct metadata does not prove the delivered length. A whole
+// object is measured as it is iterated and must complete exactly, and a range
+// that cannot describe a real slice of the pin is refused before any I/O.
+describe('pinned byte enforcement', () => {
+  const HELLO = new TextEncoder().encode('hello');
+  const withStore = async () => {
+    const s3 = fakeS3();
+    const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
+    const ref = await store.putVerifiedBlob(keyFor('hello'), HELLO);
+    s3.requests.length = 0;
+    return { s3, store, ref };
+  };
+
+  it('refuses a whole-object read that delivers fewer bytes than the pinned length', async () => {
+    const { s3, store, ref } = await withStore();
+    s3.options.onGet = (response) => { response.Body = trackedBody(new TextEncoder().encode('hell')).body; };
+    await expect(readAll(store.openVersionStream(ref))).rejects.toThrow(/fewer bytes than the pinned response/);
+  });
+
+  it('refuses a whole-object read that delivers more bytes than the pinned length', async () => {
+    const { s3, store, ref } = await withStore();
+    s3.options.onGet = (response) => { response.Body = trackedBody(new TextEncoder().encode('hellooo')).body; };
+    await expect(readAll(store.openVersionStream(ref))).rejects.toThrow(/more bytes than the pinned response/);
+  });
+
+  it('refuses a pinned read with no declared length', async () => {
+    const { s3, store, ref } = await withStore();
+    s3.options.onGet = (response) => { response.ContentLength = undefined; };
+    await expect(readAll(store.openVersionStream(ref))).rejects.toThrow(/unverified response.*length undefined is not 5/);
+  });
+
+  it('refuses a range that cannot describe a slice of the pinned object, before any I/O', async () => {
+    const { s3, store, ref } = await withStore();
+    for (const range of [
+      { start: -1, endInclusive: 2 }, { start: 1.5, endInclusive: 2 }, { start: 3, endInclusive: 2 },
+      { start: 0, endInclusive: 5 }, { start: 0, endInclusive: Number.NaN },
+    ]) {
+      await expect(store.openVersionBody!(ref, range)).rejects.toThrow(/invalid byte range/);
+      await expect(readAll(store.openVersionStream(ref, range))).rejects.toThrow(/invalid byte range/);
+    }
+    expect(s3.requests).toEqual([]);
+  });
+});
+
 describe('null version identity', () => {
   it('refuses a publication whose bucket answers the null version', async () => {
     const s3 = fakeS3({ nullVersion: true });
