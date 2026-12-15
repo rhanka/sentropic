@@ -9,6 +9,7 @@
  * latest object.
  */
 import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
 import { createS3VersionedBlobStore } from '../src/adapters/s3-versioned.js';
@@ -187,5 +188,44 @@ describe('statVersion', () => {
     const ref = await store.putVerifiedBlob(keyFor('gone'), new TextEncoder().encode('gone'));
     s3.objects.set(keyFor('gone'), []);
     await expect(store.statVersion!(ref)).rejects.toBeInstanceOf(PinnedVersionMissingError);
+  });
+});
+
+// N6 — the AWS SDK answers production GETs with Node readable streams, not
+// Web Streams. Cancellation must destroy the response before iteration and
+// while a read is pending, and repeating it must be a no-op.
+describe('node readable cancellation', () => {
+  const ref = { key: keyFor('hello'), versionId: 'v1',
+    sha256: `sha256:${createHash('sha256').update('hello').digest('hex')}`, byteLength: 5 };
+  const storeFor = (body: Readable) => createS3VersionedBlobStore({ bucket: BUCKET, client: {
+    async send() {
+      return { $metadata: { httpStatusCode: 200 }, ContentLength: 5, Body: body };
+    },
+  } as never });
+
+  it('destroys an unopened node body and stays idempotent', async () => {
+    let pulls = 0;
+    const body = new Readable({ read() { pulls += 1; this.push(Buffer.from('hello')); this.push(null); } });
+    const opened = await storeFor(body).openVersionBody!(ref);
+    expect(pulls).toBe(0);
+    await opened.cancel();
+    expect(body.destroyed).toBe(true);
+    await opened.cancel();
+    expect(body.destroyed).toBe(true);
+    expect(pulls).toBe(0);
+  });
+
+  it('destroys a node body while a read is pending and settles the pull', async () => {
+    let pulls = 0;
+    const body = new Readable({ read() { pulls += 1; } });
+    const opened = await storeFor(body).openVersionBody!(ref);
+    const iterator = opened.stream[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(pulls).toBe(1);
+    await opened.cancel();
+    await expect(pending).resolves.toEqual({ done: true, value: undefined });
+    expect(body.destroyed).toBe(true);
+    expect(pulls).toBe(1);
   });
 });
