@@ -69,11 +69,8 @@ describe('Bounded absolute-expiry signer path', () => {
     expect(decodeJwt(tokens.id_token).exp).toBe(epochSeconds(at(10)));
   });
 
-  it('refuses bounded issuance when the normalized expiry is not later than the clock', async () => {
+  it('refuses bounded issuance when the expiry is not later than the clock or floors expires_in to zero', async () => {
     await expect(issue({ absoluteDeadline: at(0, 500), now: at(0, 500) })).rejects.toThrow(/deadline elapsed/u);
-  });
-
-  it('refuses bounded issuance when the remaining lifetime floors to zero', async () => {
     await expect(issue({ absoluteDeadline: at(1), now: at(0, 500) })).rejects.toThrow(/deadline elapsed/u);
   });
 
