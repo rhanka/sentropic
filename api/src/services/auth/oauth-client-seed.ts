@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { env } from '../../config/env';
 import { db } from '../../db/client';
 import { oauthClients, serviceClients } from '../../db/schema';
+import { sessionTurnResource } from '../chat/session-turn-authorizer';
 import { bindCmAppDatabase, runCmIdentityWrite } from '../identity/cm-transaction';
 import { bindCmServiceClientTenant, findCmServiceClientBinding } from '../identity/cm-service-clients';
 
@@ -20,14 +21,36 @@ const DESIGN_SYSTEM_REDIRECT_URIS = [
   'http://localhost:6006/auth/oauth/callback',
 ];
 
+// RFC 8252 §7.3: a port-less loopback IP redirect is matched at any port, so a CLI that binds an
+// ephemeral port never needs a re-registration.
+const CLI_REDIRECT_URIS = [
+  'http://127.0.0.1/auth/oauth/callback',
+  'http://[::1]/auth/oauth/callback',
+];
+
 export interface SeededOAuthClient {
   clientId: string;
   dpopBoundAccessTokens: boolean;
   name: string;
 }
 
+interface OAuthClientConfig {
+  allowedScopes?: string[];
+  clientId: string;
+  /** `null` for a public (PKCE-only) client: no secret is ever stored or compared. */
+  clientSecret: string | null;
+  dpopBoundAccessTokens: boolean;
+  grantTypes?: string[];
+  id: string;
+  name: string;
+  redirectUris: string[];
+  requireTenant?: boolean;
+  resourceIndicators?: string[];
+  tokenEndpointAuthMethod?: string;
+}
+
 export const seedOAuthClients = async (): Promise<SeededOAuthClient[]> => {
-  const clients = [
+  const clients: OAuthClientConfig[] = [
     {
       clientId: 'example-mock-rp',
       clientSecret: 'example-mock-rp-secret-dev-only',
@@ -57,6 +80,23 @@ export const seedOAuthClients = async (): Promise<SeededOAuthClient[]> => {
       redirectUris: DESIGN_SYSTEM_REDIRECT_URIS,
       requireTenant: false,
     },
+    // The owner's `stp` session-turn CLI. A public client (no secret to distribute or leak), so
+    // PKCE is the only proof; `refresh_token` is what makes the refresh grant offerable at all
+    // (`offline_access` is refused to a client that cannot refresh). Its single RFC 8707 audience
+    // is the turn resource, which is also the only audience the turn authorizer accepts: a `pages`
+    // or MCP token cannot reach the turn routes, and this token cannot reach theirs.
+    {
+      allowedScopes: ['openid', 'offline_access', 'session:turn:submit', 'session:turn:read'],
+      clientId: 'stp',
+      clientSecret: null,
+      dpopBoundAccessTokens: false,
+      grantTypes: ['authorization_code', 'refresh_token'],
+      id: 'seed-stp',
+      name: 'stp session-turn CLI',
+      redirectUris: CLI_REDIRECT_URIS,
+      resourceIndicators: [sessionTurnResource()],
+      tokenEndpointAuthMethod: 'none',
+    },
   ];
 
   const now = new Date();
@@ -64,25 +104,29 @@ export const seedOAuthClients = async (): Promise<SeededOAuthClient[]> => {
 
   for (const client of clients) {
     const values = {
-      allowedScopes: ['openid', 'profile', 'email'],
+      allowedScopes: client.allowedScopes ?? ['openid', 'profile', 'email'],
       clientId: client.clientId,
-      clientSecretHash: hashSecret(client.clientSecret),
+      clientSecretHash: client.clientSecret === null ? null : hashSecret(client.clientSecret),
       createdAt: now,
       dpopBoundAccessTokens: client.dpopBoundAccessTokens,
-      grantTypes: ['authorization_code'],
+      grantTypes: client.grantTypes ?? ['authorization_code'],
       id: client.id,
       name: client.name,
       redirectUris: client.redirectUris,
       requirePkce: true,
       requireTenant: client.requireTenant ?? true,
       responseTypes: ['code'],
-      tokenEndpointAuthMethod: 'client_secret_basic',
+      tokenEndpointAuthMethod: client.tokenEndpointAuthMethod ?? 'client_secret_basic',
       updatedAt: now,
     };
 
     await db
       .insert(oauthClients)
-      .values(values)
+      .values({
+        ...values,
+        // Omitted, not `[]`: an existing client keeps the column default (default-deny).
+        ...(client.resourceIndicators === undefined ? {} : { resourceIndicators: client.resourceIndicators }),
+      })
       .onConflictDoUpdate({
         set: {
           allowedScopes: values.allowedScopes,
@@ -93,6 +137,7 @@ export const seedOAuthClients = async (): Promise<SeededOAuthClient[]> => {
           redirectUris: values.redirectUris,
           requirePkce: values.requirePkce,
           ...(client.requireTenant === undefined ? {} : { requireTenant: client.requireTenant }),
+          ...(client.resourceIndicators === undefined ? {} : { resourceIndicators: client.resourceIndicators }),
           responseTypes: values.responseTypes,
           tokenEndpointAuthMethod: values.tokenEndpointAuthMethod,
           updatedAt: now,
