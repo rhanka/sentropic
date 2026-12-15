@@ -43,10 +43,16 @@ describe('PostgresClusterMeshRuntimeStore execution sessions', () => {
 
   it('refuses a conflicting duplicate create without overwriting', async () => {
     const first = await store.createSession(session());
-    for (const conflict of [{ workspaceId: 'ws-other' }, { principalId: 'principal-other' }, { createdAt: 'not-a-date' }]) {
+    for (const conflict of [
+      { tenantId: 'ten-other' }, { workspaceId: 'ws-other' }, { principalId: 'principal-other' },
+      { createdAt: 'not-a-date' }, { updatedAt: 'not-a-date' },
+    ]) {
       const err = await store.createSession(session(conflict)).catch((e: unknown) => e);
       expect(isExecutionSessionConflictError(err)).toBe(true);
       expect(err).toMatchObject({ code: 'execution_session_conflict', sessionId: 'sess-1' });
+      expect(err).not.toHaveProperty('tenantId');
+      expect(err).not.toHaveProperty('workspaceId');
+      expect(err).not.toHaveProperty('principalId');
     }
     await expect(store.createSession(session({ createdAt: '', updatedAt: '' }))).resolves.toEqual(first);
     await expect(store.findSession('sess-1', scope)).resolves.toEqual(first);
@@ -127,6 +133,25 @@ describe('PostgresClusterMeshRuntimeStore execution sessions', () => {
       expect(isExecutionSessionAccessError(err)).toBe(true);
       expect(err).toMatchObject({ code: 'execution_session_access_refused', reason });
     }
+    const rows = await db.select({ sessionId: clusterMeshExecutionSessions.sessionId }).from(clusterMeshExecutionSessions);
+    expect(rows).toEqual([]);
+  });
+
+  it('refuses cross-scope duplicate createSession without leaking existing scope or overwriting', async () => {
+    const first = await store.createSession(session());
+    const otherScope = { tenantId: 'ten-2', workspaceId: 'ws-2', principalId: 'principal-2' };
+    const err = await store.forExecutionSessionScope(otherScope).createSession(session(otherScope)).catch((e: unknown) => e);
+    expect(isExecutionSessionConflictError(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'execution_session_conflict', sessionId: 'sess-1' });
+    expect(err).not.toHaveProperty('tenantId');
+    expect(err).not.toHaveProperty('workspaceId');
+    expect(err).not.toHaveProperty('principalId');
+    await expect(store.findSession('sess-1', scope)).resolves.toEqual(first);
+  });
+
+  it('rejects non-duplicate createSession with an invalid timestamp', async () => {
+    await expect(store.createSession(session({ createdAt: 'not-a-date' }))).rejects.toThrow(RangeError);
+    await expect(store.createSession(session({ updatedAt: 'not-a-date' }))).rejects.toThrow(RangeError);
     const rows = await db.select({ sessionId: clusterMeshExecutionSessions.sessionId }).from(clusterMeshExecutionSessions);
     expect(rows).toEqual([]);
   });
