@@ -197,10 +197,13 @@ describe('createS3VersionedBlobStore', () => {
     const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
     const ref = await store.putVerifiedBlob(keyFor('gone'), new TextEncoder().encode('gone'));
     s3.overwrite(keyFor('gone'), 'still-here');
-    s3.objects.set(keyFor('gone'), []);
+    // The key stays alive at v2: only version pinning can refuse the v1 read,
+    // so a fallback to the latest version is observable instead of impossible.
+    s3.removeVersion(keyFor('gone'), 'v1');
     await expect(readAll(store.openVersionStream(ref))).rejects.toBeInstanceOf(PinnedVersionMissingError);
     await expect(readAll(store.openVersionStream({ ...ref, versionId: '' })))
       .rejects.toBeInstanceOf(PinnedVersionMissingError);
+    expect(await readAll(store.openVersionStream({ ...ref, versionId: 'v2', byteLength: 10 }))).toBe('still-here');
   });
 
   it('issues range-bounded, version-pinned reads only', async () => {
@@ -438,8 +441,12 @@ describe('statVersion', () => {
     const s3 = fakeS3();
     const store = createS3VersionedBlobStore({ client: s3.client as never, bucket: BUCKET });
     const ref = await store.putVerifiedBlob(keyFor('gone'), new TextEncoder().encode('gone'));
-    s3.objects.set(keyFor('gone'), []);
+    s3.overwrite(keyFor('gone'), 'still-here');
+    // Leaving the key alive at v2 proves the refusal comes from the pin, not
+    // from an empty key that any implementation shape would reject.
+    s3.removeVersion(keyFor('gone'), 'v1');
     await expect(store.statVersion!(ref)).rejects.toBeInstanceOf(PinnedVersionMissingError);
+    expect(await store.statVersion!({ ...ref, versionId: 'v2', byteLength: 10 })).toEqual({ byteLength: 10 });
   });
 });
 
