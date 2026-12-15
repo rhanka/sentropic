@@ -124,6 +124,9 @@ export interface StoredExecutionSessionV1 {
   readonly updatedAt?: string;
 }
 
+/** Creation input for a stored execution session; the database assigns `transitionRevision`. */
+export type CreateStoredExecutionSessionV1 = Omit<StoredExecutionSessionV1, 'transitionRevision'>;
+
 type AssertTrue<T extends true> = T;
 
 /** Compile-time assertion: a stored session omitting `transitionRevision` must not typecheck. */
@@ -162,7 +165,7 @@ export const isExecutionSessionGenerationError = (e: unknown): e is ExecutionSes
   e instanceof ExecutionSessionGenerationError;
 
 /** Validates schema version, principal and dual generation bindings before persisting an execution session. */
-export function assertStoredExecutionSessionV1(session: StoredExecutionSessionV1): StoredExecutionSessionV1 {
+export function assertStoredExecutionSessionV1(session: CreateStoredExecutionSessionV1): CreateStoredExecutionSessionV1 {
   if (session.schemaVersion !== 1) throw new ExecutionSessionGenerationError('invalid_schema_version');
   if (isBlank(session.principalId)) throw new ExecutionSessionGenerationError('missing_principal_id');
   if (isBlank(session.generationId)) throw new ExecutionSessionGenerationError('missing_generation_id');
@@ -178,7 +181,7 @@ export function assertStoredExecutionSessionV1(session: StoredExecutionSessionV1
 
 /** Persistence port for versioned execution sessions (lot E2a). */
 export interface ExecutionSessionStore {
-  createSession(session: StoredExecutionSessionV1): Promise<StoredExecutionSessionV1>;
+  createSession(session: CreateStoredExecutionSessionV1): Promise<StoredExecutionSessionV1>;
   findSession(sessionId: string): Promise<StoredExecutionSessionV1 | null>;
 }
 
