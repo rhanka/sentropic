@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import {
   parseExecutionTransitionRevision,
@@ -60,6 +60,17 @@ describe('control.cluster_mesh_execution_sessions transition_revision (E2b2a)', 
     expect(parseExecutionTransitionRevision('-1')).toBeNull();
     expect(parseExecutionTransitionRevision('01')).toBeNull();
     expect(parseExecutionTransitionRevision(0)).toBeNull();
+  });
+
+  it('rejects_oversized_revisions_before_bigint_conversion', () => {
+    const conversion = vi.spyOn(globalThis, 'BigInt');
+    try {
+      expect(parseExecutionTransitionRevision('92233720368547758070')).toBeNull();
+      expect(parseExecutionTransitionRevision('1'.repeat(1024))).toBeNull();
+      expect(conversion).not.toHaveBeenCalled();
+    } finally {
+      conversion.mockRestore();
+    }
   });
 
   it('rejects_negative_or_null_revision', async () => {
