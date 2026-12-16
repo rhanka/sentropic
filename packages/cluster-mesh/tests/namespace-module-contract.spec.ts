@@ -263,6 +263,37 @@ describe('cluster mesh namespace module contract', () => {
       unsupportedCapabilities: ['code-git.unknown'],
     });
 
+    // Unknown advertised tokens are rejected even when nothing is required.
+    for (const token of ['bogus.cap', '/session']) {
+      expect(
+        negotiateNamespaceCapabilities({
+          namespace: '/code-git',
+          advertisedCapabilities: [token],
+        }),
+      ).toMatchObject({
+        ok: false,
+        status: 'incompatible',
+        reason: 'unsupported_capability',
+        namespace: '/code-git',
+        unsupportedCapabilities: [token],
+      });
+    }
+
+    // A known advertised token mixed with an unknown one still rejects explicitly.
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/code-git',
+        requiredCapabilities: ['code-git.registry'],
+        advertisedCapabilities: ['code-git.registry', 'bogus.cap'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'unsupported_capability',
+      namespace: '/code-git',
+      unsupportedCapabilities: ['bogus.cap'],
+    });
+
     // No advertisement means no delivered capabilities: absence is explicit, never silently full.
     expect(
       negotiateNamespaceCapabilities({

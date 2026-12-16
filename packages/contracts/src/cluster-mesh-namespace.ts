@@ -314,6 +314,15 @@ export function negotiateNamespaceCapabilities(
     }
   }
 
+  if (namespace === CODE_GIT_NAMESPACE) {
+    for (const token of advertisedStrings) {
+      if (!CODE_GIT_CAPABILITY_SET.has(token) && !unsupportedSeen.has(token)) {
+        unsupportedSeen.add(token);
+        unsupported.push(token);
+      }
+    }
+  }
+
   if (unsupported.length > 0) {
     return rejectNegotiation(
       'unsupported_capability',
@@ -471,6 +480,22 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
       }),
     }),
     Object.freeze({
+      id: 'closed-code-git-capability-rejects-unknown-advertised',
+      description: 'Unknown advertised /code-git token is rejected even when nothing is required',
+      request: Object.freeze({
+        namespace: CODE_GIT_NAMESPACE,
+        clientVersion: CODE_GIT_CONTRACT_VERSION,
+        advertisedCapabilities: Object.freeze(['bogus.cap']),
+      }),
+      expected: Object.freeze({
+        ok: false,
+        status: 'incompatible',
+        reason: 'unsupported_capability',
+        namespace: CODE_GIT_NAMESPACE,
+        unsupportedCapabilities: Object.freeze(['bogus.cap']),
+      }),
+    }),
+    Object.freeze({
       id: 'code-git-capability-without-advertisement-rejected',
       description: 'Required read-side capability with no advertisement is explicitly unsupported',
       request: Object.freeze({
@@ -611,7 +636,7 @@ export function serializeCodeGitNegotiationFixtures(): string {
 
 /** Pinned SHA-256 hex digest of `serializeCodeGitNegotiationFixtures()` for R-C evidence. */
 export const CODE_GIT_N_N1_FIXTURE_DIGEST =
-  'eaa6d5c53b7cb85d906cd117e720931fed199b66135041b579f7f520cee32f80' as const;
+  '5edbee22b9aa6a234caf9f60514f1ea9893dda3af562f58e2a4918cb969fe614' as const;
 
 export interface CodeGitNamespaceContractManifest {
   readonly packageName: '@sentropic/contracts';
