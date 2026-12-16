@@ -36,6 +36,8 @@ COMMENTS="$(train_version comments)"
 MPLATFORM="$(train_version mcp-platform)"
 ARTIFACTS="$(train_version artifacts)"
 AUTH_UI="$(train_version auth-ui)"
+MCP_AUTH="$(train_version mcp-auth)"
+OAUTH_VERIFY="$(train_version oauth-verify)"
 rm -rf "$work"
 mkdir -p "$work/tools" "$work/src"
 CM_ARTIFACTS_COMPAT="$(node --input-type=module -e '
@@ -170,19 +172,24 @@ mesh_spec="$(train_spec @sentropic/llm-mesh llm-mesh "$MESH")"
 gateway_spec="$(train_spec @sentropic/llm-gateway llm-gateway "$GATEWAY")"
 comments_spec="$(train_spec @sentropic/comments comments "$COMMENTS")"
 echo "[train] mesh=$mesh_spec gateway=$gateway_spec comments=$comments_spec"
-# Archive manifests authorize the transitive platform candidate for every frozen install.
-node --input-type=module -e '
-  import fs from "node:fs";
-  for (const dir of [process.argv[1], process.argv[1] + "/src"]) {
-    fs.writeFileSync(dir + "/package.json", JSON.stringify({ private: true,
-      overrides: { "@sentropic/mcp-platform": "file:" + process.argv[2] } }));
-  }
-' "$work" "$platform_tgz"
-
 # src NAME VERSION: a verified sibling archive (`file:`) for exactly NAME@VERSION, else the registry version.
 src() {
   node "$here/siblings.mjs" spec "$siblings" "$1" "$2"
 }
+
+oauth_verify_spec="$(src @sentropic/oauth-verify "$OAUTH_VERIFY")"
+export CM_OAUTH_VERIFY_SPEC="$oauth_verify_spec"
+selected_oauth_verify=""
+case "$oauth_verify_spec" in file:*) selected_oauth_verify="@sentropic/oauth-verify=$oauth_verify_spec" ;; esac
+# Archive manifests authorize transitive workspace/sibling candidates for every frozen install.
+node --input-type=module -e '
+  import fs from "node:fs";
+  const overrides = { "@sentropic/mcp-platform": "file:" + process.argv[2] };
+  if (process.argv[3].startsWith("file:")) overrides["@sentropic/oauth-verify"] = process.argv[3];
+  for (const dir of [process.argv[1], process.argv[1] + "/src"]) {
+    fs.writeFileSync(dir + "/package.json", JSON.stringify({ private: true, overrides }));
+  }
+' "$work" "$platform_tgz" "$oauth_verify_spec"
 
 # consumer DIR NAME=SPEC...: write DIR/package.json; every `file:` sibling spec is repeated as an override
 # (npm requires the identical spec for a direct dependency), so nested edges resolve to the same archive.
@@ -202,6 +209,9 @@ consumer() {
     const overrides = { ...pkg.overrides, ...Object.fromEntries(Object.entries(pkg.dependencies)
       .filter(([name, spec]) => name !== "@sentropic/cluster-mesh" && spec.startsWith("file:/"))),
       [platform]: platformSpec };
+    if ((process.env.CM_OAUTH_VERIFY_SPEC ?? "").startsWith("file:")) {
+      overrides["@sentropic/oauth-verify"] = process.env.CM_OAUTH_VERIFY_SPEC;
+    }
     if (Object.keys(overrides).length) pkg.overrides = overrides; else delete pkg.overrides;
     fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");' "$dir" "$platform_tgz" "$@"
 }
@@ -285,6 +295,8 @@ consumer "$work/selected" "@sentropic/llm-mesh=$mesh_spec" \
   "@sentropic/auth-hono=$(src @sentropic/auth-hono "$AHONO")" \
   "@sentropic/auth-ui=$auth_ui_spec" \
   "@sentropic/comments=$comments_spec" \
+  "@sentropic/mcp-auth=$(src @sentropic/mcp-auth "$MCP_AUTH")" \
+  $selected_oauth_verify \
   "@sentropic/mcp-platform=$(src @sentropic/mcp-platform "$MPLATFORM")" \
   "@sentropic/artifacts=$artifacts_spec"
 sources "$work/selected"
