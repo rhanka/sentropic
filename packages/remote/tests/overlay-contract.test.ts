@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
 import { negativeFixtures } from './fixtures/manifests/negative.ts';
 
-const { parse, parseAllDocuments } = createRequire(new URL('../node_modules/yaml/package.json', import.meta.url))('yaml');
+import { parse, parseAllDocuments } from 'yaml';
 const k8s = new URL('../deploy/k8s/', import.meta.url);
 const kustomization = { apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization' };
 const image = 'ghcr.io/rhanka/sentropic-apps-remote@sha256:' + '0'.repeat(64);

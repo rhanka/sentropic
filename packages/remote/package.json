@@ -36,6 +36,8 @@
     "@types/ws": "8.18.2",
     "esbuild": "0.28.1",
     "happy-dom": "21.0.4",
-    "typescript": "5.9.3"
+    "playwright": "1.66.0",
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
   }
 }
