@@ -13,6 +13,7 @@ import type { SqliteStateBackend } from './backend.js';
 import type { SqliteBarrierStore } from './barriers.js';
 import type { SqliteEngine } from './engine.js';
 import type { SqliteGenerationBackend } from './generations.js';
+import type { SqliteJournalStore } from './journal.js';
 import type { SqliteWriterScheduler } from './scheduler.js';
 
 export type SqlitePurgeJobState = 'pending' | 'held' | 'complete' | 'failed';
@@ -116,12 +117,18 @@ const scrubAndUnlink = (filePath: string): void => {
 };
 
 export class SqlitePurgeStore {
+  private journal?: SqliteJournalStore;
+
   constructor(
     private readonly engine: SqliteEngine,
     private readonly barriers: SqliteBarrierStore,
     private readonly clock: () => string = () => new Date().toISOString(),
     private readonly scheduler?: SqliteWriterScheduler,
   ) {}
+
+  setJournalStore(journal: SqliteJournalStore | undefined): void {
+    this.journal = journal;
+  }
 
   #withImmediateTx<T>(operation: () => T, inTx = false): T {
     if (inTx) {
@@ -321,6 +328,12 @@ export class SqlitePurgeStore {
         }
       }
       input.backend.flushScope(input.scope);
+    }
+
+    // 3b. Scrub disposed target payloads from durable resync snapshots
+    if (this.journal) {
+      const disposedTargets = new Set<string>([...input.targetViews, ...input.targetChains, job.target]);
+      this.journal.purgeSnapshotPayloads(input.scope, disposedTargets, false);
     }
 
     // 4. For private disposal: scrub private view names from barriers, coverage edges & job metadata
