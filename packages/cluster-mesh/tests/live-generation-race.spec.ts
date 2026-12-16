@@ -1151,6 +1151,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
   it('Finding 13 RED: an aborted lineage accepts the identical batch again into the fresh generation, and an aborted completion replay stays idempotent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-live-f13-abort-redeliver-'));
     const path = join(dir, 'live-f13.db');
@@ -1245,6 +1246,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
   it('Finding 14 RED: Rule 4.5 aborts and releases when a rebase evicts closures and no rebuild callback is supplied', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-live-f14-rule45-default-'));
     const path = join(dir, 'live-f14.db');
