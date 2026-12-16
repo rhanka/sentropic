@@ -14,6 +14,7 @@
     "tsconfig.json"
   ],
   "addedAfterRelocation": [
+    "deploy/README.md",
     "deploy/ROLLBACK-r4.md",
     "deploy/TRACEABILITY-r4.md",
     "deploy/k8s/base/deployment.yaml",
