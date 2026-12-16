@@ -305,6 +305,45 @@ test('R2 fix2 B1: authority clamped to the timebox reports hardExpiry in the bou
   await gen.close();
 });
 
+test('R2 fix3 m1-r2: a heartbeat inside the bound window does not re-confirm clamped authority', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const fake = createPool();
+  const qc = controllableClock(sample(1_000, startMs, 100));
+  const infos: ({ readonly hardExpiry: boolean } | undefined)[] = [];
+  const v1 = startMs + 5_000;
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock, qualifiedClock: qc, v1ExpiresAtMs: v1,
+    heartbeatMs: 2_450, leaseTtlMs: 6_000,
+    hooks: {
+      onSuperseded: () => {},
+      onGenerationLost: () => {},
+      onAuthorityExpired: (info?: { readonly hardExpiry: boolean }) => { infos.push(info); },
+    },
+  });
+  await gen.claim();
+  assert.equal(gen.state().authorityExpiresAtMs, v1, 'the window is clamped to the timebox ceiling');
+  qc.set(() => sample(1_000 + (clock.now() - startMs), clock.now(), 100));
+  gen.start();
+  // First heartbeat at +2_450 installs normally; the second lands at
+  // v1-100 (= start+4_900) inside [v1-utcErrorBoundMs, v1): its utcUpper
+  // reaches the clamped expiry, so it must not re-confirm authority.
+  clock.advance(2_450);
+  await new Promise((r) => setTimeout(r, 10));
+  clock.advance(2_450);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(clock.now(), v1 - 100);
+  assert.equal(gen.state().confirmed, false, 'the in-window heartbeat must not set confirmed');
+  // The watchdog then announces hard expiry exactly once.
+  clock.advance(1_500);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(infos, [{ hardExpiry: true }]);
+  clock.advance(3_000);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(infos.length, 1, 'announced exactly once, never re-confirmed');
+  await gen.close();
+});
+
 test('MINOR-4: the heartbeat hook observes the fresh authority window', async () => {
   const clock = new Clock();
   clock.advance(startMs);
