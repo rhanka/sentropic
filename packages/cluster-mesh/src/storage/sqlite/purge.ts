@@ -697,7 +697,7 @@ export class SqlitePurgeStore {
                    phase = 'scrubbing_temp'
                WHERE scope_key = ? AND intent_id = ?`,
             )
-            .run(`digest:${reqPlanDigest}`, JSON.stringify([`redacted:${evidence.length}`]), scopeKey, input.intentId);
+            .run(`digest:${reqPlanDigest}`, JSON.stringify([`redacted:${erasedEntriesOf(evidence).length}`]), scopeKey, input.intentId);
         } else {
           this.engine.db
             .prepare("UPDATE cm_purge_jobs SET phase = 'scrubbing_temp' WHERE scope_key = ? AND intent_id = ?")
