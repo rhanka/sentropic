@@ -854,4 +854,158 @@ describe('S2g durable SQLite generations and leased pins', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // MAJOR 1: Indexed base+overlay storage without full-map JSON materialization + work accounting & deadline enforcement through commit
+  it('stores published and staged entries via indexed base-plus-overlay without full-map JSON materialization and enforces rebase deadlines through commit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-indexed-overlay-'));
+    const path = join(dir, 'indexed-overlay.db');
+    let clockMs = 1_770_000_000_000;
+    const scope = { tenantId: 'tenant-s2g', workspaceId: 'ws-overlay' };
+    const grant = liveGrant({ token: 's2g-overlay-grant', scope });
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 's2g-overlay-1',
+      cursorSecret: 's2g-overlay-secret',
+      now: () => new Date(clockMs).toISOString(),
+      durable: {
+        journal: true,
+        fences: true,
+        scheduler: { nowMs: () => clockMs },
+        generations: {
+          rebaseMaxima: {
+            maxExaminedRows: 8,
+            maxExaminedBytes: 1024,
+            maxComparisonBytes: 1024,
+            maxDependencyEdges: 32,
+            maxOutputBytes: 1024,
+            maxTransactionDurationMs: 50,
+          },
+        },
+      },
+      generation: {
+        descriptor: LIVE_DESCRIPTOR,
+        fencing: 'none',
+      },
+    });
+
+    try {
+      const bound = k.bindNew(grant) as unknown as ScopedRuntime;
+      const g = bound.generationsExact(GEN_V1_CLAIM);
+      const v1 = bound.leasedSnapshotsV1(LEASE_V1_CLAIM);
+      const v2 = bound.leasedSnapshotsV2(LEASE_V2_CLAIM);
+
+      // Publish 300 immutable historical records (~30 KB) + 1 mutable ref + 1 dependent projection
+      const histRecords: Record<string, string> = { 'ref:hot': 'hot-0' };
+      for (let i = 0; i < 300; i += 1) {
+        histRecords[`commit:hist-${String(i).padStart(3, '0')}`] = `payload-value-${String(i).padStart(3, '0')}-${'x'.repeat(64)}`;
+      }
+      const g1 = await g.begin('v-large', {});
+      await g.stage(g1, {
+        records: histRecords,
+        projections: { 'summary:hist-000': 'sum-0' },
+        observationFrontier: { domains: { refs: '1' } },
+      });
+      await g.sealStep(g1, 500);
+      await g.publish(g1, { metadata: 'G1-300' });
+
+      // Must NOT materialize entire historical JSON maps into cm_gen_generations
+      const g1Row = k.engine.db
+        .prepare(
+          'SELECT content_json, content_projections_json, content_memberships_json, content_relationships_json FROM cm_gen_generations WHERE generation = ?',
+        )
+        .get(g1.generation) as
+        | {
+            content_json: string | null;
+            content_projections_json: string | null;
+            content_memberships_json: string | null;
+            content_relationships_json: string | null;
+          }
+        | undefined;
+      assert.ok(g1Row, 'G1 row must exist');
+      assert.equal(g1Row.content_json, null, 'G1 must not materialize content_json');
+      assert.equal(g1Row.content_projections_json, null, 'G1 must not materialize content_projections_json');
+      assert.equal(g1Row.content_memberships_json, null, 'G1 must not materialize content_memberships_json');
+      assert.equal(g1Row.content_relationships_json, null, 'G1 must not materialize content_relationships_json');
+
+      const indexedCount = Number(
+        (k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_published_entries').get() as { c: number }).c,
+      );
+      assert.ok(indexedCount >= 302, 'indexed base-plus-overlay rows must be populated');
+
+      // Stage stale 1-key delta against G1 BEFORE G2 publishes
+      const stale = await g.begin('v-large', {});
+      await g.stage(stale, {
+        records: { 'ref:stale': 's-1' },
+        observationFrontier: { domains: { refs: '2' } },
+      });
+
+      // Publish 1-key delta G2 updating ref:hot = 'hot-1'
+      const g2 = await g.begin('v-large', {});
+      await g.stage(g2, {
+        records: { 'ref:hot': 'hot-1' },
+        observationFrontier: { domains: { refs: '2' } },
+      });
+      await g.sealStep(g2, 5);
+      await g.publish(g2, { metadata: 'G2-delta' });
+
+      const pinG2v1 = await v1.pin(['v-large'], 60_000);
+      const pinG2v2 = await v2.pin(['v-large'], 60_000);
+
+      // Tombstone ref:hot in G3 while pins keep 'hot-1'
+      const g3 = await g.begin('v-large', {});
+      await g.stage(g3, {
+        records: { 'ref:hot': null },
+        observationFrontier: { domains: { refs: '3' } },
+      });
+      await g.sealStep(g3, 5);
+      await g.publish(g3, { metadata: 'G3-tombstone' });
+
+      // Point reads over base + overlay + pins
+      assert.equal(await g.readRecord('v-large', 'commit:hist-123'), histRecords['commit:hist-123']);
+      assert.equal(await g.readRecord('v-large', 'ref:hot'), null);
+      assert.equal(await g.readProjection('v-large', 'summary:hist-000'), 'sum-0');
+      assert.equal(await v1.readPinned(pinG2v1, 'v-large', 'ref:hot'), 'hot-1');
+      assert.equal(await v2.readPinned(pinG2v2, 'v-large', 'ref:hot'), 'hot-1');
+      assert.equal(await v2.readPinned(pinG2v2, 'v-large', 'commit:hist-299'), histRecords['commit:hist-299']);
+
+      // Rebase the 1-key delta across G2 & G3 under tight bounds (8 rows, 1024 bytes) -> must succeed without touching 300 historical keys!
+      const rebased = await g.rebase(stale, {});
+      assert.equal(rebased.outcome, 'rebased');
+
+      // Now stage another 1-key delta at G1-like stale base (at G2), publish G4, and inject clock overrun RIGHT BEFORE COMMIT
+      const beforeDeadline = await g.begin('v-large', {});
+      await g.stage(beforeDeadline, {
+        records: { 'ref:late': 'v-late' },
+        observationFrontier: { domains: { refs: '4' } },
+      });
+      const g4 = await g.begin('v-large', {});
+      await g.stage(g4, { records: { 'ref:other': 'o4' }, observationFrontier: { domains: { refs: '4' } } });
+      await g.sealStep(g4, 5);
+      await g.publish(g4, { metadata: 'G4-advance' });
+
+      const tipBeforeCount = Number((k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c);
+      k.generations!.setPreCommitHook(() => {
+        clockMs += 100;
+      });
+      try {
+        await expectCode(
+          () => g.rebase(beforeDeadline, {}),
+          'capacity-exceeded',
+          'rebase overrun right before commit must abort with capacity-exceeded',
+        );
+      } finally {
+        k.generations!.setPreCommitHook(undefined);
+      }
+      assert.equal(
+        Number((k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c),
+        tipBeforeCount,
+        'deadline-aborted rebase must leave zero E2/successor mutation',
+      );
+      assert.equal(await g.state('v-large', beforeDeadline.generation), 'staging');
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

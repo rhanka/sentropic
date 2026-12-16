@@ -69,6 +69,10 @@ export class SqliteWriterScheduler {
     this.nowMs = options.nowMs ?? (() => Date.now());
   }
 
+  currentTimeMs(): number {
+    return this.nowMs();
+  }
+
   metrics(): SqliteSchedulerMetrics {
     return Object.freeze({
       active: this.active,
