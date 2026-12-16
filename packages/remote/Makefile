@@ -25,8 +25,11 @@ ENV ?= test
 SCOPE ?=
 REMOTE_PACKAGE_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 REMOTE_REPO_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../..)
-# B6 loopback: the integration test imports the cluster-mesh upgrade bridge
-# from the sibling workspace sources, mounted read-only at /cluster-mesh.
+# The published cluster-mesh 0.30.18 has no upgrade bridge export yet. The two
+# registry topologies and the deployment gates resolve `#cluster-mesh/upgrade-bridge`
+# (package.json, "imports") to the sibling sources mounted at /cluster-mesh, under
+# the `cluster-mesh-sources` condition. The packed topology and the image never set
+# that condition: they run the export of the packed candidate.
 CLUSTER_MESH_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../cluster-mesh)
 REMOTE_CONTAINER = docker run --rm -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
@@ -35,12 +38,14 @@ REMOTE_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
-REMOTE_STANDALONE = set -eu; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; cd /work; npm ci --no-audit --no-fund --loglevel=error >/dev/null
+REMOTE_STANDALONE = set -eu; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; cd /work; \
+	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES)
 # The bridge closure as TypeScript, `.js` specifiers rewritten for type stripping.
 REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	cp "$$mesh/src/hono/upgrade-bridge.ts" "$$mesh/src/hono/mounts.ts" .cm/hono/; \
 	cp "$$mesh/src/runtime/namespace-registry.ts" .cm/runtime/; \
-	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts
+	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
+	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test -- "$$@"; else npm run test; fi
 
@@ -54,7 +59,7 @@ build-remote typecheck-remote lint-remote: check-remote-env
 
 .PHONY: test-remote
 test-remote: check-remote-env
-	@$(REMOTE_RUN) sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_SUITE)'
+	@$(REMOTE_RUN) sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_SUITE)'
 
 # Workspace topology: the committed root lock installs this member (hoisted
 # dependencies, root overrides, nested exact pins) and the linked events and
@@ -73,8 +78,8 @@ test-remote-workspace: check-remote-env
 # publish, together, into an isolated copy of Remote; every other package comes
 # from the committed locks (scripts/ci/locked-consumer.mjs). The verifier proves
 # that resolution before the build. The suite then reads the committed manifests
-# (exact registry pins) over the resolved tree, and the loopback drives the
-# packaged `./hono/upgrade-bridge` export, not the sources.
+# (exact registry pins) over the resolved tree, and the mesh host runs on the
+# packaged `./hono/upgrade-bridge` export, whose types are checked first.
 .PHONY: test-remote-packed
 test-remote-packed: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh ENV=$(ENV)
@@ -84,8 +89,8 @@ test-remote-packed: check-remote-env
 		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /tmp/packed/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work /tmp/packed/*.tgz; \
-		npm run build; cp "$$pkg/package.json" "$$pkg/package-lock.json" .; mkdir -p .cm/hono; \
-		echo "export * from \"@sentropic/cluster-mesh/hono/upgrade-bridge\";" > .cm/hono/upgrade-bridge.ts; $(REMOTE_SUITE)'
+		npm run build; node_modules/.bin/tsc -p tsconfig.packed.json; \
+		cp "$$pkg/package.json" "$$pkg/package-lock.json" .; $(REMOTE_SUITE)'
 
 # The standalone lock is authored in the container through the single guarded
 # authoring command and written back to the package; never hand-edited.
@@ -113,7 +118,8 @@ REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
 REMOTE_DB_EXPECTED_PASS := 45
-REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly"
+REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
 REMOTE_NODE_TEST = node --disable-warning=ExperimentalWarning --test
 
 .PHONY: check-env render-remote-manifests test-remote-manifests test-remote-image
