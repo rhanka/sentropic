@@ -77,8 +77,15 @@ committed package lock:
 | `test-remote-manifests` | source graph and both tier renders |
 | `test-remote-pipeline` | vendored policy linter, workflow fixtures and the repository `ci.yml` |
 | `test-remote-db` | the rendered migration Job script, applied twice, then the per-role database witness |
-| `test-remote-image` | the production image |
-| `test-remote-browser` | the RC3 ceremonies in a real browser |
+| `build-remote-image` | the Node 26 candidate image, from the packed contracts and cluster-mesh archives |
+| `test-remote-image` | that image under the rendered pod contract: startup, durable audit append, restart, wrong writer DSN |
+| `test-remote-browser` | that image driven by a real Chromium: sign-in, control, refusal, cancellation, challenge expiry, grant expiry |
+
+The last two never rebuild: they run `REMOTE_IMAGE` (default `sentropic-remote:$(ENV)`)
+as built or pulled, on a database the real migration Job prepared. The browser gate
+puts the edge rules of the platform request in front of it and the identity provider
+on its own origin. It waits for the two real 300-second expiries. Screenshots and
+certificates stay in `tmp/remote-candidate-run-<ENV>/gate`.
 
 A suite that reads files above this package lives in `tests/repository` under the
 `.repo-test.ts` suffix, so no installation topology selects it.
