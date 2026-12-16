@@ -28,16 +28,18 @@ let servicePublished = false;
 // Qualify both current source candidates together before the atomic release train.
 // A registry artifact at the current workspace version can lack unreleased contracts.
 const meshVersion = JSON.parse(readFileSync('../llm-mesh/package.json', 'utf8')).version as string;
+const oauthVerifyVersion = JSON.parse(readFileSync('../oauth-verify/package.json', 'utf8')).version as string;
 let meshSpec: string;
+let oauthVerifySpec: string;
 const meshSource = 'workspace-candidate';
 const candidateBundle = process.env.CI_PACKAGE_CANDIDATES;
 const sourceRoot = join(process.cwd(), '../..');
 const copyCandidate = (slug: string) => run(process.execPath,
   [join(sourceRoot, 'scripts/ci/package-candidate.mjs'), 'copy', candidateBundle!, slug, temp], sourceRoot).trim();
-const resolveMesh = () => {
-  if (candidateBundle) { meshSpec = copyCandidate('llm-mesh'); return; }
-  const packedMesh = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', temp], join(process.cwd(), '../llm-mesh')));
-  meshSpec = join(temp, packedMesh[0].filename);
+const resolveSibling = (slug: string) => {
+  if (candidateBundle) return copyCandidate(slug);
+  const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', temp], join(process.cwd(), `../${slug}`)));
+  return join(temp, packed[0].filename);
 };
 
 beforeAll(() => {
@@ -50,7 +52,8 @@ beforeAll(() => {
   const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', temp], candidate));
   tarball = join(temp, packed[0].filename);
   }
-  resolveMesh();
+  meshSpec = resolveSibling('llm-mesh');
+  oauthVerifySpec = resolveSibling('oauth-verify');
   rmSync(qualification, { recursive: true, force: true });
   mkdirSync(qualification, { recursive: true });
   cpSync(tarball, join(qualification, 'candidate.tgz'));
@@ -74,7 +77,12 @@ afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 const install = (mode: string, peers: string[] = []) => {
   const dir = mkdtempSync(join(temp, `${mode}-`));
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  const manifest: { private: boolean; type: string; overrides?: Record<string, string> } = { private: true, type: 'module' };
+  // Authorize same-PR oauth-verify@0.1.x candidate when frozen-registry selects it from selected/package-lock.json.
+  if (peers.length > 0 && /^0\.1\./.test(oauthVerifyVersion)) {
+    manifest.overrides = { '@sentropic/oauth-verify': `file:${oauthVerifySpec}` };
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
   run(process.execPath, [join(sourceRoot, 'scripts/ci/locked-consumer.mjs'), '--ignore-scripts', '--omit=optional', '--no-audit', '--no-fund',
     tarball, '@types/node@22.20.1', 'typescript@5.9.3', 'hono@4.13.17', meshSpec, ...peers], dir);
   cpSync(join(dir, 'package-lock.json'), join(qualification, `${mode}-package-lock.json`));
