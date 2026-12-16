@@ -5,18 +5,26 @@ import { test } from 'node:test';
 const remote = new URL('../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, remote), 'utf8');
 const pinnedBase = 'ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5';
+const pinnedBuilder = 'node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00';
 
 test('Remote image uses the pinned base and installs the lockfile as a non-root user', () => {
   const instructions = read('Dockerfile').split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
-  assert.deepEqual(instructions.filter((line) => /^FROM\b/iu.test(line)), ['FROM ' + pinnedBase]);
-  assert.deepEqual(instructions.filter((line) => /^WORKDIR\b/iu.test(line)), ['WORKDIR /home/node']);
-  assert.deepEqual(instructions.filter((line) => /^USER\b/iu.test(line)), ['USER node']);
+  // Multi-stage: the rhanka base runtime carries only the Node binary (no
+  // shell or npm), so the lockfile installs in a pinned builder stage and
+  // only node_modules, app source and deploy SQL cross into the runtime.
+  assert.deepEqual(instructions.filter((line) => /^FROM\b/iu.test(line)), [
+    'FROM ' + pinnedBuilder + ' AS build',
+    'FROM ' + pinnedBase,
+  ]);
+  assert.deepEqual(instructions.filter((line) => /^WORKDIR\b/iu.test(line)), ['WORKDIR /home/node', 'WORKDIR /app']);
+  assert.deepEqual(instructions.filter((line) => /^USER\b/iu.test(line)), ['USER node', 'USER 65532']);
   assert.deepEqual(instructions.filter((line) => /^(?:COPY|ADD)\b/iu.test(line)), [
     'COPY --chown=node:node packages/remote/package.json packages/remote/package-lock.json ./',
-    'COPY packages/remote/src ./src',
-    'COPY packages/remote/deploy/sql ./deploy/sql',
+    'COPY --from=build --chown=65532:65532 /home/node/node_modules ./node_modules',
+    'COPY --chown=65532:65532 packages/remote/src ./src',
+    'COPY --chown=65532:65532 packages/remote/deploy/sql ./deploy/sql',
   ], 'only the package inputs, app source and deploy SQL may enter the image');
 
   const run = instructions.filter((line) => /^RUN\b/iu.test(line));
