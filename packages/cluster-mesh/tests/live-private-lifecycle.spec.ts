@@ -754,10 +754,134 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         privTok,
       );
       assert.equal(snapRes.sealedState, 'sealed', 'blind-indexed write must succeed on the migrated schema');
+      // GL4-FIX2 F1: the upgrade scrubs the WAL and the database file itself, so no
+      // plaintext term bytes remain while the migrated store is still open.
+      assert.deepEqual(
+        directoryContainsBytes(dir, legacyMarker),
+        [],
+        'legacy plaintext term bytes must not survive the upgrade while the store stays open',
+      );
     } finally {
       store.close();
     }
     assert.deepEqual(directoryContainsBytes(dir, legacyMarker), [], 'legacy plaintext term bytes must not survive the upgrade');
     rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  // GL4-FIX2 F3: GL3 wrote pending purge key rows as {targetKey, keyRef} without
+  // termKeyRefs; recovery from such a database must converge instead of throwing.
+  it('recovers a GL3-era pending purge operation whose key rows predate termKeyRefs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-priv-gl3purge-'));
+    const path = join(dir, 'live-priv-gl3purge.db');
+    const incarnation = 'live-gl3purge-inc-1';
+    const scope = { tenantId: 'tenant-gl3purge', workspaceId: 'ws-gl3purge' };
+    const grant = grantFor({
+      token: 'g-live-gl3purge',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T10:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone, worktree } = makeDeclarationFixture(scope.tenantId, 'repo-gl3purge');
+    const keyPort = createInMemoryKeyProtectionPort();
+    const SECRET = 'GL3-PENDING-PURGE-SECRET-4242';
+
+    let sealedPayload!: NonNullable<
+      Awaited<ReturnType<ReturnType<typeof openLiveSqliteStore>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']
+    >;
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-gl3purge', now: clock, protectionKeyPort: keyPort });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token: privTok } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const written = await store1.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId: snapId('gl3purge1'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(SECRET, 'utf8'),
+          derivedIndexTerms: ['gl3purge_term'],
+          frontierVersion: '1',
+        },
+        privTok,
+      );
+      sealedPayload = written.sealedPayload!;
+      const revocation: DeclarationRevocationDto = {
+        declarationId: declaration.declarationId,
+        tenant: scope.tenantId,
+        cloneId: clone.cloneId,
+        worktreeId: worktree.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+        reason: 'owner-request',
+        requestPrivatePurge: {
+          purgePrivateSnapshots: true,
+          purgeDerivedIndexes: true,
+          revokeDecryptability: true,
+          preserveCommittedHistory: true,
+        },
+      };
+      await assert.rejects(
+        () =>
+          store1.privateLifecycle.unregisterAndPurgePrivate(scope, grant, revocation, {
+            injectFailureAfterStep: 'unregister',
+          } as unknown as Record<string, unknown>),
+        /injected/i,
+      );
+    } finally {
+      store1.close();
+    }
+
+    // Rewrite the durable payload to the GL3 shape: key rows carry no termKeyRefs field.
+    const seed = new DatabaseSync(path);
+    try {
+      const rows = seed
+        .prepare("SELECT op_id AS opId, payload_json AS payloadJson FROM cm_live_private_ops WHERE op_kind = 'purge' AND state = 'pending'")
+        .all() as unknown as readonly { opId: string; payloadJson: string }[];
+      assert.equal(rows.length, 1, 'the interrupted purge must stay durably pending across restart');
+      const gl3Payload = JSON.parse(rows[0]!.payloadJson) as {
+        keyRows: readonly { targetKey: string; keyRef: string | null }[];
+      };
+      assert.ok(gl3Payload.keyRows.length >= 1, 'pending purge payload must record the active key rows');
+      const legacyPayload = {
+        ...gl3Payload,
+        keyRows: gl3Payload.keyRows.map((row) => ({ targetKey: row.targetKey, keyRef: row.keyRef })),
+      };
+      assert.equal(JSON.stringify(legacyPayload).includes('termKeyRefs'), false, 'GL3 payload carries no termKeyRefs');
+      seed
+        .prepare('UPDATE cm_live_private_ops SET payload_json = ? WHERE op_id = ?')
+        .run(JSON.stringify(legacyPayload), rows[0]!.opId);
+    } finally {
+      seed.close();
+    }
+
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-gl3purge', now: clock, protectionKeyPort: keyPort });
+    try {
+      const lifecycleAny = store2.privateLifecycle as unknown as {
+        recoverPendingOperations: (s: typeof scope, g: typeof grant) => Promise<number>;
+      };
+      const recovered = await lifecycleAny.recoverPendingOperations(scope, grant);
+      assert.equal(recovered, 1, 'a GL3-era pending purge must be recovered, not abandoned');
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), []);
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(sealedPayload),
+        'denied',
+        'recovered GL3-era purge must revoke decryptability',
+      );
+      assert.deepEqual(directoryContainsBytes(dir, SECRET), []);
+    } finally {
+      store2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 });
