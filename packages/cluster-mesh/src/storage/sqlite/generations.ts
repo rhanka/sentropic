@@ -343,6 +343,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     this.engine.db.exec('BEGIN IMMEDIATE');
     try {
       this.engine.db.exec(loadGenerationsSql());
+      // GL4-FIX1 F2: asset 001 is immutable and still creates cm_gen_private_keys;
+      // drop it here so this bootstrap never resurrects the raw-key table that
+      // the forward 003 migration removes on lifecycle-managed databases.
+      this.engine.db.exec('DROP TABLE IF EXISTS cm_gen_private_keys');
       this.#ensureColumn('cm_gen_views', 'metadata_sealed', 'INTEGER NOT NULL DEFAULT 0');
       this.#ensureColumn('cm_gen_e2', 'sealed_producer', 'TEXT');
       this.#ensureColumn('cm_gen_e3', 'sealed_report', 'TEXT');

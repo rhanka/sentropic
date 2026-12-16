@@ -10,7 +10,7 @@
       "fromVersion": 0,
       "toVersion": 1,
       "requires": [],
-      "checksum": "873470d621c01f142e5ccff5e1c3efce8c9ed0b284d1c3785c396bde3167699b"
+      "checksum": "cbb9dbe6bd0670398be093d1db8ddb25def5d593b1447bf25692cdce7721a24b"
     },
     {
       "id": "cluster-mesh-sqlite/002-lifecycle@1",
@@ -24,6 +24,19 @@
         "cluster-mesh-sqlite/001-generations@1"
       ],
       "checksum": "1c7d27cdfe9df3ded61b292cdd9267f3a983e2d4abbce6e3b455944929973acf"
+    },
+    {
+      "id": "cluster-mesh-sqlite/003-drop-private-keys@1",
+      "file": "003-drop-private-keys.sql",
+      "order": 3,
+      "dialect": "sqlite",
+      "mode": "transactional",
+      "fromVersion": 2,
+      "toVersion": 3,
+      "requires": [
+        "cluster-mesh-sqlite/002-lifecycle@1"
+      ],
+      "checksum": "882acb5e03ecaed395d1cfbfb7c27d063417b2ce6196de97adfd62ac6dd97e1e"
     }
   ]
 }

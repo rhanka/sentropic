@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { StorageScope, WriterFence } from '../storage/contracts.js';
-import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
+import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import type { ProfileClaim } from '../storage/profiles.js';
 import {
   satisfiesClaimRequirements,
@@ -394,6 +394,13 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     }
     if (existsSync(resolvedTarget)) {
       throw new StorageInvalidCommandError('backupPath already exists; refusing to overwrite');
+    }
+    // GL4-FIX1 F2: keysIncluded:false is asserted from inspection, never assumed.
+    const legacyKeyTable = kernel.engine.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+      .get() as { name: string } | undefined;
+    if (legacyKeyTable) {
+      throw new StorageUnavailableError('refusing backup: legacy cm_gen_private_keys table present (run the 003 migration first)');
     }
     kernel.engine.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
     kernel.engine.db.prepare('VACUUM INTO ?').run(resolvedTarget);
