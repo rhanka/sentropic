@@ -456,4 +456,244 @@ describe('P1-S live PR mapping receipts', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('Finding 9 RED: PR mapping replay is side-effect-free, monotonic across failed -> acquired -> replay failed after restart, and atomic with batch reception', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f9-pr-monotonic-'));
+    const path = join(dir, 'live-f9.db');
+    const incarnation = 'live-f9-inc-1';
+    const scope = { tenantId: 'tenant-f9', workspaceId: 'ws-f9' };
+    const grant = grantFor({
+      token: 'g-live-f9',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T06:30:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f9');
+    const headOid = sha1Oid('99a1');
+
+    const failedBatch = buildLiveFactBatch({
+      scope: { tenant: scope.tenantId, clone: clone.cloneId },
+      producerName: LIVE_PRODUCER_NAME,
+      contractVersion: LIVE_CONTRACT_VERSION,
+      policyVersion: LIVE_POLICY_VERSION,
+      generationId: 'gen:0000001099',
+      batchId: 'batch:f9-failed',
+      facts: [
+        {
+          kind: 'progress',
+          schemaVersion: 1,
+          progressKind: 'pr-cursor',
+          cloneId: clone.cloneId,
+          cursor: {
+            repositoryOwner: 'acme',
+            repositoryRepo: 'core',
+            updatedAtCursor: nowMs + 100,
+            lastSuccessAt: nowMs + 100,
+            lastEtag: '"etag-old"',
+            sweepKind: 'incremental',
+          },
+        },
+        {
+          kind: 'progress',
+          schemaVersion: 1,
+          progressKind: 'pr-object-job',
+          cloneId: clone.cloneId,
+          job: {
+            repositoryOwner: 'acme',
+            repositoryRepo: 'core',
+            prNumber: 99,
+            headOid,
+            state: 'failed',
+            attempts: 1,
+            lastError: 'rate_limited',
+            acquiredOid: null,
+          },
+        },
+      ],
+    });
+
+    const acquiredBatch = buildLiveFactBatch({
+      scope: { tenant: scope.tenantId, clone: clone.cloneId },
+      producerName: LIVE_PRODUCER_NAME,
+      contractVersion: LIVE_CONTRACT_VERSION,
+      policyVersion: LIVE_POLICY_VERSION,
+      generationId: 'gen:0000001099',
+      batchId: 'batch:f9-acquired',
+      facts: [
+        {
+          kind: 'progress',
+          schemaVersion: 1,
+          progressKind: 'pr-cursor',
+          cloneId: clone.cloneId,
+          cursor: {
+            repositoryOwner: 'acme',
+            repositoryRepo: 'core',
+            updatedAtCursor: nowMs + 500,
+            lastSuccessAt: nowMs + 500,
+            lastEtag: '"etag-new"',
+            sweepKind: 'incremental',
+          },
+        },
+        {
+          kind: 'progress',
+          schemaVersion: 1,
+          progressKind: 'pr-object-job',
+          cloneId: clone.cloneId,
+          job: {
+            repositoryOwner: 'acme',
+            repositoryRepo: 'core',
+            prNumber: 99,
+            headOid,
+            state: 'acquired',
+            attempts: 2,
+            lastError: null,
+            acquiredOid: headOid,
+          },
+        },
+      ],
+    });
+
+    let firstFailedReceiptId = '';
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f9', now: clock });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // Step 1: deliver failed PR job + older cursor
+      const rFail = await store1.adapter.deliverPrSyncBatch(scope, grant, failedBatch, token, {
+        observationFrontier: { domains: { pr: '1' } },
+      });
+      firstFailedReceiptId = rFail.batchReceipt.receiptId;
+
+      // Step 2: deliver acquired PR job + newer cursor
+      const rAcq = await store1.adapter.deliverPrSyncBatch(scope, grant, acquiredBatch, token, {
+        observationFrontier: { domains: { pr: '2' } },
+      });
+      assert.equal(rAcq.acknowledgedObjectAcquisitions.length, 1);
+
+      // Step 3: interrupted PR batch MUST NOT leave batch receipt or PR cursor/job partially committed
+      const interruptedPrBatch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001099',
+        batchId: 'batch:f9-interrupted',
+        facts: [
+          {
+            kind: 'progress',
+            schemaVersion: 1,
+            progressKind: 'pr-cursor',
+            cloneId: clone.cloneId,
+            cursor: {
+              repositoryOwner: 'acme',
+              repositoryRepo: 'core',
+              updatedAtCursor: nowMs + 900,
+              lastSuccessAt: nowMs + 900,
+              lastEtag: '"etag-interrupted"',
+              sweepKind: 'incremental',
+            },
+          },
+        ],
+      });
+      await assert.rejects(
+        () =>
+          store1.adapter.deliverPrSyncBatch(scope, grant, interruptedPrBatch, token, {
+            observationFrontier: { domains: { pr: '3' } },
+            injectFailureAfterStage: true,
+          }),
+        /injected/i,
+      );
+      assert.equal(store1.adapter.findBatchReceipt(scope, interruptedPrBatch.batchId), null);
+      assert.equal(store1.adapter.getPrMetadataCursor(scope, 'acme', 'core')?.updatedAtCursor, nowMs + 500);
+    } finally {
+      store1.close();
+    }
+
+    // Restart from disk and replay the older FAILED batch + deliver a distinct older failed batch!
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f9', now: clock });
+    try {
+      const { token: token2 } = await store2.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      const replayedFail = await store2.adapter.deliverPrSyncBatch(scope, grant, failedBatch, token2, {
+        observationFrontier: { domains: { pr: '1' } },
+      });
+      assert.equal(replayedFail.batchReceipt.receiptId, firstFailedReceiptId);
+
+      // Durable state MUST NOT regress from acquired -> failed or cursor +500 -> +100!
+      const cursorAfterReplay = store2.adapter.getPrMetadataCursor(scope, 'acme', 'core');
+      assert.equal(cursorAfterReplay?.updatedAtCursor, nowMs + 500, 'replaying older batch must not regress PR metadata cursor');
+      assert.equal(cursorAfterReplay?.lastEtag, '"etag-new"');
+
+      const jobsAfterReplay = store2.adapter.listPrObjectJobs(scope, 'acme', 'core');
+      assert.equal(jobsAfterReplay.length, 1);
+      assert.equal(jobsAfterReplay[0]!.state, 'acquired', 'replaying failed batch must not regress acquired job');
+      assert.equal(jobsAfterReplay[0]!.acknowledged, true, 'replaying failed batch must not clear acknowledgement');
+
+      // Even a distinct NEW batch carrying an older failed job / older cursor MUST NOT regress acquired state!
+      const staleNewBatch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001099',
+        batchId: 'batch:f9-stale-new',
+        facts: [
+          {
+            kind: 'progress',
+            schemaVersion: 1,
+            progressKind: 'pr-cursor',
+            cloneId: clone.cloneId,
+            cursor: {
+              repositoryOwner: 'acme',
+              repositoryRepo: 'core',
+              updatedAtCursor: nowMs + 200,
+              lastSuccessAt: nowMs + 200,
+              lastEtag: '"etag-stale"',
+              sweepKind: 'incremental',
+            },
+          },
+          {
+            kind: 'progress',
+            schemaVersion: 1,
+            progressKind: 'pr-object-job',
+            cloneId: clone.cloneId,
+            job: {
+              repositoryOwner: 'acme',
+              repositoryRepo: 'core',
+              prNumber: 99,
+              headOid,
+              state: 'failed',
+              attempts: 1,
+              lastError: 'offline',
+              acquiredOid: null,
+            },
+          },
+        ],
+      });
+      await store2.adapter.deliverPrSyncBatch(scope, grant, staleNewBatch, token2, {
+        observationFrontier: { domains: { pr: '3' } },
+      });
+      assert.equal(store2.adapter.getPrMetadataCursor(scope, 'acme', 'core')?.updatedAtCursor, nowMs + 500);
+      assert.equal(store2.adapter.listPrObjectJobs(scope, 'acme', 'core')[0]!.state, 'acquired');
+      assert.equal(store2.adapter.listPrObjectJobs(scope, 'acme', 'core')[0]!.acknowledged, true);
+    } finally {
+      store2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

@@ -314,4 +314,149 @@ describe('L3a-L2 committed-only remote publication transfer', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('Finding 11 RED: transfer preserves binary Uint8Array DTOs across restart and durably commits invalidation on declarationRevision change', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f11-transfer-'));
+    const path = join(dir, 'live-f11.db');
+    const incarnation = 'live-f11-inc-1';
+    const scope = { tenantId: 'tenant-f11', workspaceId: 'ws-f11' };
+    const grant = grantFor({
+      token: 'g-live-f11',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T09:10:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone, declId } = makeBoundDeclarationFixture(scope.tenantId, 'repo-f11');
+    const rawBinaryMessage = new Uint8Array([0x54, 0x72, 0x61, 0x6e, 0x00, 0xff, 0xfe, 0x80]);
+
+    let stagedId = '';
+    let stagedSourceGen = '';
+    let stagedDigest = '';
+
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f11', now: clock });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      const { commit, changedFiles } = toCommitAndChangedFileFacts({
+        cloneId: clone.cloneId,
+        algorithm: 'sha1',
+        oid: '11'.repeat(20),
+        tree: '22'.repeat(20),
+        parents: [],
+        author: { name: 'Eve', email: 'eve@example.com', unixSeconds: 1700000400, offsetMinutes: 0 },
+        committer: { name: 'Eve', email: 'eve@example.com', unixSeconds: 1700000400, offsetMinutes: 0 },
+        subject: 'binary transfer commit',
+        message: rawBinaryMessage,
+        parentDiffs: [
+          {
+            parentIndex: -1,
+            files: [
+              {
+                path: new Uint8Array([0x73, 0x72, 0x63, 0x2f, 0xfe, 0x2e, 0x74, 0x73]),
+                previousPath: null,
+                status: 'A',
+                statusScore: null,
+                oldMode: '000000',
+                newMode: '100644',
+                oldOid: '0'.repeat(40),
+                newOid: '33'.repeat(20),
+                added: 1,
+                deleted: 0,
+              },
+            ],
+          },
+        ],
+        extractorVersion: 'git-stream/1',
+        policyVersion: LIVE_POLICY_VERSION,
+      });
+      const b = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000005011',
+        batchId: 'batch:f11-1',
+        facts: [commit, ...changedFiles],
+      });
+      const r = await store1.adapter.deliverBatch(scope, grant, b, token);
+      await store1.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(b.generationId, b.scope, declaration, [r], nowMs),
+        token,
+      );
+
+      const staged = await store1.transfer.stageCommittedTransfer(scope, grant, {
+        declaration: declId,
+        emailPolicy: 'omit',
+      });
+      stagedId = staged.transferId;
+      stagedSourceGen = staged.sourceGenerationId;
+      stagedDigest = staged.payloadDigest;
+    } finally {
+      store1.close();
+    }
+
+    // Reopen SQLite from disk: binary Uint8Array fields MUST reconstruct faithfully via canonical decoding!
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f11', now: clock });
+    try {
+      const reloaded = store2.transfer.inspectTransfer(scope, stagedId);
+      assert.ok(reloaded !== null);
+      const reloadedCommit = reloaded.facts.find((f) => 'kind' in f && f.kind === 'commit') as LiveCommitFactDto | undefined;
+      assert.ok(reloadedCommit, 'commit fact must be present after restart');
+      assert.ok(reloadedCommit.message instanceof Uint8Array, 'commit.message must be reconstructed as Uint8Array after restart');
+      assert.deepEqual(Array.from(reloadedCommit.message), Array.from(rawBinaryMessage));
+
+      // Revise declaration (declarationRevision 1 -> 2, SAME bindingRevision 1 / serverWorkspaceId / serverIssuer!)
+      store2.declarations.revise(scope, {
+        ...declaration,
+        declarationRevision: 2,
+      });
+
+      // Completing transfer bound to declarationRevision 1 MUST fail with denied AND durably commit status = 'invalidated'!
+      await expectCode(
+        () =>
+          store2.transfer.completeTransfer(scope, grant, {
+            transferId: stagedId,
+            destinationReceipt: {
+              transferId: stagedId,
+              serverWorkspaceId: declaration.serverWorkspaceId!,
+              serverIssuer: declaration.serverIssuer!,
+              bindingRevision: declaration.bindingRevision!,
+              sourceGenerationId: stagedSourceGen,
+              payloadDigest: stagedDigest,
+              destinationGenerationId: 'dest-gen-f11',
+              destinationReceiptId: 'dest-rcpt-f11',
+            },
+          }),
+        'denied',
+        'declarationRevision advance must refuse transfer completion',
+      );
+      assert.equal(
+        store2.transfer.inspectTransfer(scope, stagedId)?.status,
+        'invalidated',
+        'invalidation must be committed durably, not rolled back by throwing inside tx',
+      );
+    } finally {
+      store2.close();
+    }
+
+    // Reopen store3 to prove invalidation persisted durably to disk!
+    const store3 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f11', now: clock });
+    try {
+      assert.equal(store3.transfer.inspectTransfer(scope, stagedId)?.status, 'invalidated');
+    } finally {
+      store3.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
