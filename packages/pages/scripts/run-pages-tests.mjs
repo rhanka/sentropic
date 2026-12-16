@@ -103,7 +103,11 @@ const browser = await prepareBrowser();
 const scoped = options.scope.split(/\s+/).filter(Boolean)
   .map((entry) => entry.startsWith('packages/pages/') ? entry.slice('packages/pages/'.length) : entry);
 const scope = scoped.length > 0 ? scoped : await suiteScope();
-const args = ['--disable-warning=ExperimentalWarning', '--test'];
+// --test-force-exit: several suites leave servers/browsers/drivers open after
+// their last TAP result in this scratch container; without it the file
+// process never exits, its concurrency slot stays blocked and queued suites
+// (v0-server, v0-sharing) never run. Failures still set the exit code.
+const args = ['--disable-warning=ExperimentalWarning', '--test', '--test-force-exit'];
 if (options.concurrency) args.push(`--test-concurrency=${options.concurrency}`);
 args.push(...scope);
 const child = spawn(process.execPath, args, { stdio: 'inherit', env: { ...process.env, ...browser.env } });
