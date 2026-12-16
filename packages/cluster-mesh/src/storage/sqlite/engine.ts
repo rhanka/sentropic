@@ -10,11 +10,65 @@ import { CanonicalInstanceRegistry, CanonicalOwnershipError, type CanonicalInsta
 
 export const SQLITE_MIN_ENGINE = '3.51.3';
 export const SQLITE_SCHEMA_VERSION = '1';
+export const SQLITE_QUALIFIED_BACKPORT_VERSIONS = Object.freeze(['3.44.6', '3.50.7'] as const);
+export type SqliteQualifiedBackportVersion = (typeof SQLITE_QUALIFIED_BACKPORT_VERSIONS)[number];
+
+export interface SqliteNodeLineAdvertisement {
+  readonly major: number;
+  readonly status: 'advertised' | 'not-advertised';
+  readonly note: string;
+}
+
+/** Node major lines and their SQLite Q7-A advertisement status (plan/09 L3b-S, LIVE §9). */
+export const ADVERTISED_SQLITE_NODE_LINES: readonly SqliteNodeLineAdvertisement[] = Object.freeze([
+  Object.freeze({
+    major: 24,
+    status: 'advertised',
+    note: 'Node 24 reference line embeds SQLite >= 3.51.3 (Q7 A)',
+  }),
+  Object.freeze({
+    major: 22,
+    status: 'not-advertised',
+    note: 'Node 22.22.1 embeds SQLite 3.46.1 which fails the D-9 A predicate; not advertised for local SQLite',
+  }),
+]);
+
+export interface SqliteEnginePredicateResult {
+  readonly qualified: boolean;
+  readonly engineVersion: string;
+  readonly minEngineVersion: string;
+  readonly match: 'floor' | 'qualified-backport' | 'refused';
+  readonly reason?: string;
+}
+
+export interface SqliteNodeLineProbe {
+  readonly driver: 'node:sqlite';
+  readonly nodeVersion: string;
+  readonly nodeMajor: number;
+  readonly engineVersion: string;
+  readonly advertised: boolean;
+  readonly predicate: SqliteEnginePredicateResult;
+}
+
+export interface SqliteWriterExclusivityProbe {
+  readonly realPath: string;
+  readonly exists: boolean;
+  readonly inode: number | null;
+  readonly heldByActiveWriter: boolean;
+  readonly ownerPid: number | null;
+  readonly lockLiveness: 'procfs';
+}
+
+const parseEngineOrNull = (version: string): [number, number, number] | null => {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+};
 
 const parseEngine = (version: string): [number, number, number] => {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  if (!match) throw new CanonicalOwnershipError('open-refused', `unreadable SQLite engine version: ${version}`);
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  const parsed = parseEngineOrNull(version);
+  if (!parsed) throw new CanonicalOwnershipError('open-refused', `unreadable SQLite engine version: ${version}`);
+  return parsed;
 };
 
 const engineAtLeast = (version: string, floor: string): boolean => {
@@ -28,6 +82,95 @@ export interface SqliteBackportQualification {
   readonly imageDigest: string;
   readonly note: string;
 }
+
+/** Evaluates the D-9 A SQLite engine predicate (LIVE §9; SPEC_L3A §14.1):
+ * SQLite >= 3.51.3 (or stricter minEngineVersion), or a specifically qualified
+ * corrected 3.44.6 or 3.50.7 backport with imageDigest and note. */
+export const evaluateSqliteEnginePredicate = (
+  engineVersion: string,
+  options?: {
+    readonly minEngineVersion?: string;
+    readonly qualifiedBackport?: SqliteBackportQualification;
+  },
+): SqliteEnginePredicateResult => {
+  const effectiveFloor =
+    options?.minEngineVersion !== undefined &&
+    parseEngineOrNull(options.minEngineVersion) !== null &&
+    engineAtLeast(options.minEngineVersion, SQLITE_MIN_ENGINE)
+      ? options.minEngineVersion
+      : SQLITE_MIN_ENGINE;
+
+  if (parseEngineOrNull(engineVersion) === null) {
+    return Object.freeze({
+      qualified: false,
+      engineVersion,
+      minEngineVersion: effectiveFloor,
+      match: 'refused',
+      reason: `unreadable SQLite engine version: ${engineVersion}`,
+    });
+  }
+  if (engineAtLeast(engineVersion, effectiveFloor)) {
+    return Object.freeze({
+      qualified: true,
+      engineVersion,
+      minEngineVersion: effectiveFloor,
+      match: 'floor',
+    });
+  }
+  const backport = options?.qualifiedBackport;
+  const isListedBackport = (SQLITE_QUALIFIED_BACKPORT_VERSIONS as readonly string[]).includes(engineVersion);
+  if (
+    isListedBackport &&
+    backport !== undefined &&
+    backport.version === engineVersion &&
+    backport.imageDigest.length > 0 &&
+    backport.note.length > 0
+  ) {
+    return Object.freeze({
+      qualified: true,
+      engineVersion,
+      minEngineVersion: effectiveFloor,
+      match: 'qualified-backport',
+    });
+  }
+  return Object.freeze({
+    qualified: false,
+    engineVersion,
+    minEngineVersion: effectiveFloor,
+    match: 'refused',
+    reason: `refused engine ${engineVersion}: minimum is ${effectiveFloor} (or qualified 3.44.6/3.50.7 backport)`,
+  });
+};
+
+/** Probes the live node:sqlite runtime version in an isolated connection and
+ * evaluates it against the D-9 A predicate and ADVERTISED_SQLITE_NODE_LINES. */
+export const probeCurrentNodeSqliteLine = (options?: {
+  readonly minEngineVersion?: string;
+  readonly qualifiedBackport?: SqliteBackportQualification;
+}): SqliteNodeLineProbe => {
+  const db = openIsolatedConnection(':memory:');
+  let engineVersion = '';
+  try {
+    engineVersion = String((db.prepare('SELECT sqlite_version() AS version').get() as { version: unknown }).version);
+  } finally {
+    db.close();
+  }
+  const nodeVersion = process.version;
+  const majorMatch = /^v(\d+)\./.exec(nodeVersion);
+  const nodeMajor = majorMatch ? Number(majorMatch[1]) : 0;
+  const advertised = ADVERTISED_SQLITE_NODE_LINES.some(
+    (line) => line.major === nodeMajor && line.status === 'advertised',
+  );
+  const predicate = evaluateSqliteEnginePredicate(engineVersion, options);
+  return Object.freeze({
+    driver: 'node:sqlite',
+    nodeVersion,
+    nodeMajor,
+    engineVersion,
+    advertised,
+    predicate,
+  });
+};
 
 export interface SqliteOpenOptions {
   readonly path: string;
@@ -120,6 +263,52 @@ const lockLineFor = (line: string, pid: number, ino: number): boolean => {
 const holdsPosixWriteLock = (locks: string, pid: number, ino: number): boolean =>
   locks.split('\n').some((line) => lockLineFor(line, pid, ino));
 
+const findPosixWriteLockOwner = (locks: string, ino: number): number | null => {
+  for (const line of locks.split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 7) continue;
+    const target = (fields[5] ?? '').split(':');
+    if (target.length !== 3 || target[2] !== String(ino)) continue;
+    if (fields[3] === 'WRITE' || fields[3] === 'RW') {
+      const pid = Number(fields[4]);
+      if (Number.isSafeInteger(pid) && pid > 0) return pid;
+    }
+  }
+  return null;
+};
+
+/** Inspects OS-level inter-process SQLite writer exclusivity via /proc/locks
+ * without opening the database file (so active POSIX locks are never disturbed). */
+export const inspectSqliteWriterExclusivity = (path: string): SqliteWriterExclusivityProbe => {
+  const realPath = canonicalPathOf(path);
+  if (!existsSync(realPath)) {
+    return Object.freeze({
+      realPath,
+      exists: false,
+      inode: null,
+      heldByActiveWriter: false,
+      ownerPid: null,
+      lockLiveness: 'procfs',
+    });
+  }
+  const st = statSync(realPath);
+  let ownerPid: number | null = null;
+  try {
+    const locks = readFileSync('/proc/locks', 'utf8');
+    ownerPid = findPosixWriteLockOwner(locks, st.ino);
+  } catch {
+    ownerPid = null;
+  }
+  return Object.freeze({
+    realPath,
+    exists: true,
+    inode: st.ino,
+    heldByActiveWriter: ownerPid !== null,
+    ownerPid,
+    lockLiveness: 'procfs',
+  });
+};
+
 const readPragma = (db: SqliteConnection, name: string): string => {
   const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
   const value = row === undefined ? undefined : row[name.toLowerCase()] ?? Object.values(row)[0];
@@ -177,17 +366,13 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
     try {
       db.exec('PRAGMA busy_timeout = 0');
       engineVersion = String((db.prepare('SELECT sqlite_version() AS version').get() as { version: unknown }).version);
-      const effectiveFloor =
-        options.minEngineVersion !== undefined && engineAtLeast(options.minEngineVersion, SQLITE_MIN_ENGINE)
-          ? options.minEngineVersion
-          : SQLITE_MIN_ENGINE;
-      const qualified =
-        engineAtLeast(engineVersion, effectiveFloor) ||
-        (options.qualifiedBackport !== undefined &&
-          options.qualifiedBackport.version === engineVersion &&
-          options.qualifiedBackport.imageDigest.length > 0 &&
-          options.qualifiedBackport.note.length > 0);
-      if (!qualified) throw new CanonicalOwnershipError('open-refused', `refused engine ${engineVersion}: minimum is ${effectiveFloor}`);
+      const predicate = evaluateSqliteEnginePredicate(engineVersion, {
+        minEngineVersion: options.minEngineVersion,
+        qualifiedBackport: options.qualifiedBackport,
+      });
+      if (!predicate.qualified) {
+        throw new CanonicalOwnershipError('open-refused', predicate.reason ?? `refused engine ${engineVersion}`);
+      }
       db.exec('PRAGMA locking_mode = EXCLUSIVE');
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = FULL');
@@ -226,7 +411,14 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
     let handle: CanonicalInstanceHandle;
     try { handle = registry.acquire(storeKey, String(won.epoch)); } catch (error) { db.close(); throw error; }
     if (handle.instanceId !== won.instanceId) {
-      db.prepare('UPDATE cm_ownership SET instance_id = ? WHERE id = 1').run(handle.instanceId);
+      try {
+        db.prepare('UPDATE cm_ownership SET instance_id = ? WHERE id = 1').run(handle.instanceId);
+      } catch (error) {
+        if (isBusyError(error)) {
+          throw new CanonicalOwnershipError('instance-busy', `live holder present: ${(error as Error).message}`);
+        }
+        throw error;
+      }
       won = { instanceId: handle.instanceId, epoch: won.epoch };
     }
     const lockLiveness = 'procfs' as const;

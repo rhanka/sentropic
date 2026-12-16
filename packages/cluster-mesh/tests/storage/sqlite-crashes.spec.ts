@@ -4,13 +4,18 @@
 //   "every staging sealing publication and disposal crash window recovers to the previous complete generation with pending work rescheduled"
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import { GENERATION_FAMILY_CATALOGUE, type GenerationFamilyClaim } from '../../src/storage/profiles.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
-import { createSqliteKernel } from '../../src/storage/sqlite/index.js';
+import {
+  createSqliteKernel,
+  inspectSqliteWriterExclusivity,
+} from '../../src/storage/sqlite/index.js';
 import { StorageDeniedError } from '../../src/storage/errors.js';
 import { grantFor } from './authority-corpus.js';
 
@@ -276,6 +281,296 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
       );
     } finally {
       kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // Plan/09 Row 24 (L3b-S gate) named RED: inter-process writer exclusivity (L6b m13)
+  it('two processes cannot both hold the writer of one module database and the loser fails explicitly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-l3bs-interproc-'));
+    const dbPath = join(dir, 'live-module-writer.db');
+    const engineUrl = new URL('../../src/storage/sqlite/engine.ts', import.meta.url).href;
+
+    const loaderPrefix = `
+      import { registerHooks } from 'node:module';
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (specifier.endsWith('.js')) {
+            try { return next(specifier.slice(0, -3) + '.ts', context); } catch {}
+          }
+          return next(specifier, context);
+        },
+      });
+      const { openSqliteEngine } = await import(process.argv[2]);
+    `;
+
+    // Helper script: Process A holds module writer lock on 'engram-live', writes marker, signals READY, waits for close
+    const holderScript = loaderPrefix + `
+      const dbPath = process.argv[1];
+      const engine = openSqliteEngine({ path: dbPath, moduleId: 'engram-live' });
+      engine.db.exec('BEGIN IMMEDIATE');
+      engine.db.exec("INSERT INTO cm_meta(key, value) VALUES('proc_a_marker', 'written-by-proc-a') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+      engine.db.exec('COMMIT');
+      process.stdout.write(JSON.stringify({
+        ready: true,
+        pid: process.pid,
+        ownerPid: engine.receipt.ownerPid,
+        storageEpoch: engine.receipt.storageEpoch,
+      }) + '\\n');
+      process.stdin.resume();
+      process.stdin.on('data', () => {
+        engine.db.exec('BEGIN IMMEDIATE');
+        engine.db.exec("INSERT INTO cm_meta(key, value) VALUES('proc_a_final', 'committed-before-close') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        engine.db.exec('COMMIT');
+        engine.close();
+        process.stdout.write(JSON.stringify({ closed: true }) + '\\n');
+        process.exit(0);
+      });
+    `;
+
+    // Helper script: Process B contends for the exact same module DB and reports structured outcome
+    const contenderScript = loaderPrefix + `
+      const dbPath = process.argv[1];
+      const label = process.argv[3] ?? 'contender';
+      try {
+        const engine = openSqliteEngine({ path: dbPath, moduleId: 'engram-live' });
+        try {
+          const prev = engine.db.prepare("SELECT value FROM cm_meta WHERE key = 'proc_a_final'").get();
+          engine.db.exec('BEGIN IMMEDIATE');
+          engine.db.prepare("INSERT INTO cm_meta(key, value) VALUES('last_writer', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(label);
+          engine.db.exec('COMMIT');
+          process.stdout.write(JSON.stringify({
+            acquired: true,
+            label,
+            storageEpoch: engine.receipt.storageEpoch,
+            prevFinal: prev?.value ?? null,
+          }) + '\\n');
+        } finally {
+          engine.close();
+        }
+      } catch (error) {
+        process.stdout.write(JSON.stringify({
+          acquired: false,
+          label,
+          code: error?.code ?? null,
+          name: error?.name ?? null,
+          message: error?.message ?? String(error),
+        }) + '\\n');
+      }
+    `;
+
+    // Helper script: simultaneous two-process race synchronized on a barrier file
+    const raceScript = loaderPrefix + `
+      import { existsSync } from 'node:fs';
+      const dbPath = process.argv[1];
+      const label = process.argv[3];
+      const goFile = process.argv[4];
+      while (!existsSync(goFile)) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      try {
+        const engine = openSqliteEngine({ path: dbPath, moduleId: 'engram-live' });
+        try {
+          engine.db.exec('BEGIN IMMEDIATE');
+          engine.db.prepare("INSERT INTO cm_meta(key, value) VALUES('race_winner', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(label);
+          engine.db.exec('COMMIT');
+          // Hold exclusive lock long enough for the rival process to collide and fail explicitly
+          await new Promise((r) => setTimeout(r, 350));
+          process.stdout.write(JSON.stringify({
+            acquired: true,
+            label,
+            storageEpoch: engine.receipt.storageEpoch,
+          }) + '\\n');
+        } finally {
+          engine.close();
+        }
+      } catch (error) {
+        process.stdout.write(JSON.stringify({
+          acquired: false,
+          label,
+          code: error?.code ?? null,
+          message: error?.message ?? String(error),
+        }) + '\\n');
+      }
+    `;
+
+    const holder = spawn(
+      process.execPath,
+      ['--experimental-transform-types', '--input-type=module', '-e', holderScript, dbPath, engineUrl],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    let holderStderr = '';
+    holder.stderr.on('data', (chunk) => {
+      holderStderr += String(chunk);
+    });
+    try {
+      // 1. Wait for Process A to hold exclusive writer ownership on the engram-live DB
+      const readyLine = await new Promise<string>((resolve, reject) => {
+        let out = '';
+        const onData = (chunk: Buffer) => {
+          out += String(chunk);
+          if (out.includes('\n')) {
+            holder.stdout.off('data', onData);
+            holder.off('exit', onExit);
+            resolve(out.trim());
+          }
+        };
+        const onExit = (code: number | null) => {
+          holder.stdout.off('data', onData);
+          reject(new Error(`holder exited early with code ${code}: ${holderStderr}`));
+        };
+        holder.stdout.on('data', onData);
+        holder.on('exit', onExit);
+      });
+      const ready = JSON.parse(readyLine) as {
+        ready: boolean;
+        pid: number;
+        ownerPid: number;
+        storageEpoch: string;
+      };
+      assert.equal(ready.ready, true);
+      assert.equal(ready.storageEpoch, '1');
+
+      // Inspect OS-level inter-process exclusivity status while Process A holds the DB
+      const probeBusy = inspectSqliteWriterExclusivity(dbPath);
+      assert.equal(probeBusy.heldByActiveWriter, true);
+      assert.equal(probeBusy.ownerPid, ready.ownerPid);
+
+      // 2a. Parent process attempting createSqliteKernel on the held DB MUST fail explicitly with instance-busy!
+      assert.throws(
+        () =>
+          createSqliteKernel({
+            path: dbPath,
+            moduleId: 'engram-live',
+            incarnation: 'l3bs-proc-inc',
+            cursorSecret: 's-proc',
+            durable: { journal: true, fences: true, generations: true, lifecycle: true },
+          }),
+        (error: unknown) => (error as { code?: string })?.code === 'instance-busy',
+        'full durable kernel in rival process must fail explicitly with instance-busy',
+      );
+
+      // 2b. Independent Child Process B attempting writer on the exact same module DB MUST fail explicitly!
+      const contenderWhileHeld = spawnSync(
+        process.execPath,
+        ['--experimental-transform-types', '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b'],
+        { encoding: 'utf8', timeout: 20_000 },
+      );
+      assert.equal(contenderWhileHeld.status, 0, contenderWhileHeld.stderr);
+      const bResult = JSON.parse(contenderWhileHeld.stdout.trim()) as {
+        acquired: boolean;
+        code: string | null;
+        message: string;
+      };
+      assert.equal(bResult.acquired, false, 'second process must NOT acquire writer while first holds it');
+      assert.equal(bResult.code, 'instance-busy', `loser must fail explicitly with instance-busy, got: ${JSON.stringify(bResult)}`);
+
+      // 3. Process A commits final marker and closes cleanly
+      const closedPromise = once(holder.stdout, 'data');
+      holder.stdin.write('close\n');
+      const [closedBuf] = await closedPromise;
+      assert.equal(JSON.parse(String(closedBuf).trim()).closed, true);
+      await once(holder, 'exit');
+
+      // 4. Parent process now opens full durable engram-live kernel at strictly higher epoch,
+      //    publishes G1, and proves Child Process B is excluded while parent holds the durable kernel!
+      const parentKernel = createSqliteKernel({
+        path: dbPath,
+        moduleId: 'engram-live',
+        incarnation: 'l3bs-proc-inc',
+        cursorSecret: 's-proc',
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      });
+      try {
+        assert.ok(
+          Number(parentKernel.engine.receipt.storageEpoch) > Number(ready.storageEpoch),
+          'storageEpoch advances monotonically on handover',
+        );
+        const scope = { tenantId: 't-proc', workspaceId: 'w-proc' };
+        const g = (parentKernel.bindNew(liveGrant({ token: 'g-proc-parent', scope })) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+        const h1 = await g.begin('repo:proc');
+        await g.stage(h1, { records: { 'ref:main': 'c-from-parent' } });
+        await g.sealStep(h1, 10);
+        await g.publish(h1, { metadata: 'G1-parent' });
+
+        // Child Process B is refused while parent durable kernel holds writer
+        const rivalDuringParent = spawnSync(
+          process.execPath,
+          ['--experimental-transform-types', '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b-during-parent'],
+          { encoding: 'utf8', timeout: 20_000 },
+        );
+        assert.equal(rivalDuringParent.status, 0, rivalDuringParent.stderr);
+        const rivalRes = JSON.parse(rivalDuringParent.stdout.trim()) as { acquired: boolean; code: string | null };
+        assert.equal(rivalRes.acquired, false);
+        assert.equal(rivalRes.code, 'instance-busy');
+      } finally {
+        parentKernel.close();
+      }
+
+      // 5. After parent closes, Child Process B acquires cleanly at strictly higher epoch and sees committed state
+      const contenderAfterClose = spawnSync(
+        process.execPath,
+        ['--experimental-transform-types', '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b-after'],
+        { encoding: 'utf8', timeout: 20_000 },
+      );
+      assert.equal(contenderAfterClose.status, 0, contenderAfterClose.stderr);
+      const bAfter = JSON.parse(contenderAfterClose.stdout.trim()) as {
+        acquired: boolean;
+        storageEpoch: string;
+        prevFinal: string | null;
+      };
+      assert.equal(bAfter.acquired, true, 'contender acquires cleanly after previous writer closes');
+      assert.equal(bAfter.prevFinal, 'committed-before-close');
+      assert.equal(bAfter.storageEpoch, '3');
+
+      // 6. Simultaneous race between two independent child processes on a fresh module DB
+      const raceDbPath = join(dir, 'live-race.db');
+      const goFile = join(dir, 'go.flag');
+      const runRacer = (label: string) =>
+        new Promise<{ acquired: boolean; label: string; code?: string; storageEpoch?: string }>((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            ['--experimental-transform-types', '--input-type=module', '-e', raceScript, raceDbPath, engineUrl, label, goFile],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+          let out = '';
+          let err = '';
+          child.stdout.on('data', (chunk) => { out += String(chunk); });
+          child.stderr.on('data', (chunk) => { err += String(chunk); });
+          child.on('exit', (code) => {
+            if (code !== 0) return reject(new Error(`racer ${label} exited ${code}: ${err}`));
+            try { resolve(JSON.parse(out.trim())); } catch (e) { reject(new Error(`bad json from ${label}: ${out} (${err}) ${e}`)); }
+          });
+        });
+
+      const p1 = runRacer('racer-1');
+      const p2 = runRacer('racer-2');
+      writeFileSync(goFile, 'go');
+      const results = await Promise.all([p1, p2]);
+      const winners = results.filter((r) => r.acquired);
+      const losers = results.filter((r) => !r.acquired);
+      assert.equal(winners.length, 1, `exactly one racer must win: ${JSON.stringify(results)}`);
+      assert.equal(losers.length, 1, `exactly one racer must lose: ${JSON.stringify(results)}`);
+      assert.equal(losers[0]!.code, 'instance-busy', `losing racer must fail with instance-busy: ${JSON.stringify(losers[0])}`);
+
+      // Reopen race DB as full durable engram-live kernel and verify winner's write survived intact
+      const verifyKernel = createSqliteKernel({
+        path: raceDbPath,
+        moduleId: 'engram-live',
+        incarnation: 'l3bs-race-inc',
+        cursorSecret: 's-race',
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      });
+      try {
+        const row = verifyKernel.engine.db
+          .prepare("SELECT value FROM cm_meta WHERE key = 'race_winner'")
+          .get() as { value: string } | undefined;
+        assert.equal(row?.value, winners[0]!.label);
+      } finally {
+        verifyKernel.close();
+      }
+    } finally {
+      try { holder.kill('SIGKILL'); } catch { /* already exited */ }
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
