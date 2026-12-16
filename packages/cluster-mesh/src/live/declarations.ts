@@ -22,6 +22,8 @@ import {
 } from '../storage/errors.js';
 import { CanonicalOwnershipError } from '../storage/instance-ownership.js';
 import type { SqliteEngine } from '../storage/sqlite/engine.js';
+import type { SqliteFenceStore } from '../storage/sqlite/fences.js';
+import type { LiveViewKind } from './codecs.js';
 import {
   deriveDeclarationIdentity,
   INITIAL_BINDING_REVISION,
@@ -64,6 +66,35 @@ export interface RebindDeclarationInput {
   readonly bindingRevision: number;
 }
 
+export interface LiveFenceBindingRow {
+  readonly scopeKey: string;
+  readonly fenceId: string;
+  readonly epoch: string;
+  readonly principalId: string;
+  readonly declarationId: string;
+  readonly cloneId: string;
+  readonly worktreeId: string;
+  readonly declarationRevision: number;
+  readonly viewKind: LiveViewKind;
+  readonly viewName: string;
+  readonly expiresAtMs: number;
+  readonly revoked: boolean;
+  readonly createdAt: string;
+}
+
+export interface RecordLiveFenceBindingInput {
+  readonly fenceId: string;
+  readonly epoch: string;
+  readonly principalId: string;
+  readonly declarationId: string;
+  readonly cloneId: string;
+  readonly worktreeId: string;
+  readonly declarationRevision: number;
+  readonly viewKind: LiveViewKind;
+  readonly viewName: string;
+  readonly expiresAtMs: number;
+}
+
 export interface AtomicUnregisterOptions {
   /** Test seam for crash/failure injection between atomic unregister steps. */
   readonly injectFailureAfterStep?: 'withdraw' | 'cancel-work' | 'barrier';
@@ -100,6 +131,7 @@ export class LiveDeclarationRegistry {
   constructor(
     private readonly engine: SqliteEngine,
     private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly fences?: SqliteFenceStore,
   ) {
     this.#ensureSchema();
   }
@@ -134,7 +166,159 @@ export class LiveDeclarationRegistry {
       );
       CREATE INDEX IF NOT EXISTS idx_cm_live_delayed_decl
         ON cm_live_delayed_work(scope_key, declaration_id, status);
+      CREATE TABLE IF NOT EXISTS cm_live_fence_bindings (
+        scope_key TEXT NOT NULL,
+        fence_id TEXT NOT NULL,
+        epoch TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        declaration_id TEXT NOT NULL,
+        clone_id TEXT NOT NULL,
+        worktree_id TEXT NOT NULL,
+        declaration_revision INTEGER NOT NULL,
+        view_kind TEXT NOT NULL,
+        view_name TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, fence_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_cm_live_fence_bindings_decl
+        ON cm_live_fence_bindings(scope_key, declaration_id, clone_id, worktree_id, revoked);
     `);
+  }
+
+  recordFenceBindingInTx(scope: StorageScope, input: RecordLiveFenceBindingInput): void {
+    this.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    const nowIso = this.clock();
+    this.engine.db
+      .prepare(
+        `INSERT INTO cm_live_fence_bindings(
+           scope_key, fence_id, epoch, principal_id,
+           declaration_id, clone_id, worktree_id, declaration_revision,
+           view_kind, view_name, expires_at_ms, revoked, created_at
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      )
+      .run(
+        scopeKey,
+        input.fenceId,
+        input.epoch,
+        input.principalId,
+        input.declarationId,
+        input.cloneId,
+        input.worktreeId,
+        input.declarationRevision,
+        input.viewKind,
+        input.viewName,
+        input.expiresAtMs,
+        nowIso,
+      );
+  }
+
+  markFenceBindingRevokedInTx(scope: StorageScope, fenceId: string): void {
+    this.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    this.engine.db
+      .prepare(
+        `UPDATE cm_live_fence_bindings
+         SET revoked = 1
+         WHERE scope_key = ? AND fence_id = ?`,
+      )
+      .run(scopeKey, fenceId);
+  }
+
+  findFenceBinding(scope: StorageScope, fenceId: string): LiveFenceBindingRow | null {
+    this.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    const row = this.engine.db
+      .prepare(
+        `SELECT scope_key AS scopeKey, fence_id AS fenceId, epoch, principal_id AS principalId,
+                declaration_id AS declarationId, clone_id AS cloneId, worktree_id AS worktreeId,
+                declaration_revision AS declarationRevision, view_kind AS viewKind,
+                view_name AS viewName, expires_at_ms AS expiresAtMs, revoked, created_at AS createdAt
+         FROM cm_live_fence_bindings
+         WHERE scope_key = ? AND fence_id = ?`,
+      )
+      .get(scopeKey, fenceId) as
+      | (Omit<LiveFenceBindingRow, 'revoked' | 'declarationRevision' | 'expiresAtMs'> & {
+          revoked: number;
+          declarationRevision: number;
+          expiresAtMs: number;
+        })
+      | undefined;
+    if (!row) return null;
+    return Object.freeze({
+      ...row,
+      declarationRevision: Number(row.declarationRevision),
+      expiresAtMs: Number(row.expiresAtMs),
+      revoked: Number(row.revoked) !== 0,
+    });
+  }
+
+  #revokeDeclarationFencesInTx(
+    scope: StorageScope,
+    triangle: DeclarationIdentityDto,
+    maxRevisionExclusive?: number,
+  ): number {
+    const scopeKey = backendScopeKey(scope);
+    const activeBindings = (
+      maxRevisionExclusive !== undefined
+        ? this.engine.db
+            .prepare(
+              `SELECT fence_id AS fenceId
+               FROM cm_live_fence_bindings
+               WHERE scope_key = ? AND declaration_id = ? AND clone_id = ? AND worktree_id = ?
+                 AND revoked = 0 AND declaration_revision < ?`,
+            )
+            .all(scopeKey, triangle.declarationId, triangle.cloneId, triangle.worktreeId, maxRevisionExclusive)
+        : this.engine.db
+            .prepare(
+              `SELECT fence_id AS fenceId
+               FROM cm_live_fence_bindings
+               WHERE scope_key = ? AND declaration_id = ? AND clone_id = ? AND worktree_id = ?
+                 AND revoked = 0`,
+            )
+            .all(scopeKey, triangle.declarationId, triangle.cloneId, triangle.worktreeId)
+    ) as unknown as readonly { fenceId: string }[];
+
+    if (activeBindings.length === 0) return 0;
+
+    if (maxRevisionExclusive !== undefined) {
+      this.engine.db
+        .prepare(
+          `UPDATE cm_live_fence_bindings
+           SET revoked = 1
+           WHERE scope_key = ? AND declaration_id = ? AND clone_id = ? AND worktree_id = ?
+             AND revoked = 0 AND declaration_revision < ?`,
+        )
+        .run(scopeKey, triangle.declarationId, triangle.cloneId, triangle.worktreeId, maxRevisionExclusive);
+    } else {
+      this.engine.db
+        .prepare(
+          `UPDATE cm_live_fence_bindings
+           SET revoked = 1
+           WHERE scope_key = ? AND declaration_id = ? AND clone_id = ? AND worktree_id = ?
+             AND revoked = 0`,
+        )
+        .run(scopeKey, triangle.declarationId, triangle.cloneId, triangle.worktreeId);
+    }
+
+    if (this.fences) {
+      for (const { fenceId } of activeBindings) {
+        const existing = this.fences.inspectFence(scope, fenceId);
+        if (existing) {
+          this.fences.rotateFence(
+            scope,
+            Object.freeze({ fenceId, epoch: String(BigInt(existing.epoch) + 1n) }),
+            existing.incarnation,
+            'revoked-fence',
+            null,
+            true,
+          );
+        }
+      }
+    }
+    return activeBindings.length;
   }
 
   onRebind(hook: RebindInvalidationHook): void {
@@ -313,6 +497,17 @@ export class LiveDeclarationRegistry {
           declaration.worktreeId,
         );
 
+      // Atomically revoke fences issued under older revisions of this exact declaration
+      this.#revokeDeclarationFencesInTx(
+        scope,
+        {
+          declarationId: declaration.declarationId,
+          cloneId: declaration.cloneId,
+          worktreeId: declaration.worktreeId,
+        },
+        declaration.declarationRevision,
+      );
+
       if (declaration.bindingRevision !== prevBinding) {
         for (const hook of this.rebindHooks) {
           hook(scope, declaration, prevBinding);
@@ -383,6 +578,17 @@ export class LiveDeclarationRegistry {
           input.cloneId,
           input.worktreeId,
         );
+
+      // Atomically revoke fences issued under older revisions of this exact declaration
+      this.#revokeDeclarationFencesInTx(
+        scope,
+        {
+          declarationId: input.declarationId,
+          cloneId: input.cloneId,
+          worktreeId: input.worktreeId,
+        },
+        updated.declarationRevision,
+      );
 
       for (const hook of this.rebindHooks) {
         hook(scope, updated, prevBinding);
@@ -581,7 +787,7 @@ export class LiveDeclarationRegistry {
         throw new Error('injected atomic unregister failure after withdraw');
       }
 
-      // Step 2: Cancel all delayed work for this declaration
+      // Step 2: Cancel all delayed work and revoke all fences issued for this exact declaration
       const cancelled = this.engine.db
         .prepare(
           `UPDATE cm_live_delayed_work
@@ -589,6 +795,12 @@ export class LiveDeclarationRegistry {
            WHERE scope_key = ? AND declaration_id = ? AND status = 'pending'`,
         )
         .run(scopeKey, revocation.declarationId) as { changes?: number };
+
+      this.#revokeDeclarationFencesInTx(scope, {
+        declarationId: revocation.declarationId,
+        cloneId: revocation.cloneId,
+        worktreeId: revocation.worktreeId,
+      });
 
       if (options?.injectFailureAfterStep === 'cancel-work') {
         throw new Error('injected atomic unregister failure after cancel-work');

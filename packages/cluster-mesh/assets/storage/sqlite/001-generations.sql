@@ -20,12 +20,20 @@ CREATE TABLE IF NOT EXISTS cm_gen_view_registry (
 CREATE INDEX IF NOT EXISTS idx_cm_gen_view_registry_ref
   ON cm_gen_view_registry (scope_key, view_ref);
 
+CREATE TABLE IF NOT EXISTS cm_gen_private_keys (
+  scope_key TEXT NOT NULL,
+  view_ref TEXT NOT NULL,
+  key_hex TEXT NOT NULL,
+  PRIMARY KEY (scope_key, view_ref)
+);
+
 CREATE TABLE IF NOT EXISTS cm_gen_views (
   scope_key TEXT NOT NULL,
   view_name TEXT NOT NULL,
   generation TEXT,
   version INTEGER NOT NULL DEFAULT 0,
   metadata TEXT,
+  metadata_sealed INTEGER NOT NULL DEFAULT 0,
   frontier_json TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (scope_key, view_name)
 );
@@ -95,6 +103,54 @@ CREATE TABLE IF NOT EXISTS cm_gen_deltas (
 CREATE INDEX IF NOT EXISTS idx_cm_gen_deltas_view_ver
   ON cm_gen_deltas (scope_key, view_name, pointer_version);
 
+CREATE TABLE IF NOT EXISTS cm_gen_staged_entries (
+  scope_key TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('r', 'p', 'm', 'l')),
+  entry_key TEXT NOT NULL,
+  is_canonical_ref INTEGER NOT NULL DEFAULT 0,
+  value_text TEXT,
+  is_null INTEGER NOT NULL DEFAULT 0,
+  stamp TEXT,
+  PRIMARY KEY (scope_key, generation, kind, entry_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cm_gen_staged_refs
+  ON cm_gen_staged_entries (scope_key, generation, is_canonical_ref);
+
+CREATE TABLE IF NOT EXISTS cm_gen_seal_items (
+  scope_key TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('r', 'p', 'm', 'l')),
+  entry_key TEXT NOT NULL,
+  expected_value_text TEXT,
+  expected_is_null INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope_key, generation, ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS cm_gen_published_entries (
+  scope_key TEXT NOT NULL,
+  view_ref TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('r', 'p', 'm', 'l')),
+  entry_key TEXT NOT NULL,
+  valid_from INTEGER NOT NULL,
+  valid_to INTEGER,
+  generation TEXT NOT NULL,
+  value_text TEXT,
+  PRIMARY KEY (scope_key, view_ref, kind, entry_key, valid_from)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cm_gen_pub_lookup
+  ON cm_gen_published_entries (scope_key, view_ref, kind, entry_key, valid_from, valid_to);
+
+CREATE INDEX IF NOT EXISTS idx_cm_gen_pub_active
+  ON cm_gen_published_entries (scope_key, view_ref, kind, entry_key)
+  WHERE valid_to IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_cm_gen_pub_gen
+  ON cm_gen_published_entries (scope_key, generation);
+
 CREATE TABLE IF NOT EXISTS cm_gen_canonical_records (
   scope_key TEXT NOT NULL,
   record_key TEXT NOT NULL,
@@ -147,6 +203,7 @@ CREATE TABLE IF NOT EXISTS cm_gen_e2 (
   privacy TEXT NOT NULL CHECK (privacy IN ('committed', 'private')),
   semantic_options_digest TEXT NOT NULL,
   effective_producer TEXT,
+  sealed_producer TEXT,
   PRIMARY KEY (scope_key, predecessor)
 );
 
@@ -160,6 +217,7 @@ CREATE TABLE IF NOT EXISTS cm_gen_e3 (
   dropped_records_json TEXT NOT NULL DEFAULT '[]',
   dropped_memberships_json TEXT NOT NULL DEFAULT '[]',
   dropped_projections_json TEXT NOT NULL DEFAULT '[]',
+  sealed_report TEXT,
   PRIMARY KEY (scope_key, predecessor)
 );
 
@@ -169,6 +227,7 @@ CREATE TABLE IF NOT EXISTS cm_gen_producers (
   lineage TEXT NOT NULL,
   view_ref TEXT NOT NULL,
   privacy TEXT NOT NULL CHECK (privacy IN ('committed', 'private')),
+  sealed_producer TEXT,
   PRIMARY KEY (scope_key, producer_id)
 );
 
