@@ -1126,6 +1126,78 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
     }
   }, 60_000);
 
+  it('verifies WAL truncation before issuing the purge outcome', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-wal-gate-'));
+    const path = join(dir, 'wal-gate.db');
+    const incarnation = 's3-wal-gate-inc';
+    const scope = { tenantId: 't-wal', workspaceId: 'w-wal' };
+    const grant = liveGrant({ token: 'g-wal', scope });
+    const clock = () => '2026-12-16T12:00:00.000Z';
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-wal-secret',
+      now: clock,
+      durable: { lifecycle: true },
+    });
+    try {
+      const b = k.bindNew(grant) as unknown as ScopedRuntime;
+      await b.appendChain('wal-chain', { id: 'w1', bytes: '{"secret":"wal"}', hash: 'hw1' }, { kind: 'absent', allocation: '0' });
+      k.purge!.createPurgeJob(scope, 'job-wal', 'wal-chain', 'committed');
+      const disposal = () =>
+        k.purge!.executePhysicalDisposal({
+          scope,
+          intentId: 'job-wal',
+          moduleId: 'engram-live',
+          storeIncarnation: incarnation,
+          targetViews: [],
+          targetChains: ['wal-chain'],
+          privacy: 'committed',
+          backend: k.backend,
+          ctx: {
+            moduleId: 'engram-live',
+            scope,
+            storeIncarnation: incarnation,
+            requiredOperation: 'maintain',
+            fence: null,
+            descriptorDigest: null,
+            kernelClock: clock,
+            assertCommitAuthority: async () => undefined,
+          },
+        });
+      // A live read snapshot on the engine connection makes TRUNCATE
+      // checkpoint report busy at completion time.
+      k.purge!.setPhaseHook((phase) => {
+        if (phase === 'compacting_wal') {
+          k.engine.db.exec('BEGIN');
+          k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_purge_jobs').get();
+        }
+      });
+      await assert.rejects(() => disposal(), /WAL|checkpoint|locked/i);
+      const blocked = k.purge!.inspectPurgeJob(scope, 'job-wal');
+      assert.notEqual(blocked?.state, 'complete', 'outcome must not be issued before WAL truncation verifies');
+      assert.equal(blocked?.outcomeId, null, 'no outcome may stand behind a failed WAL verification');
+      try {
+        k.engine.db.exec('ROLLBACK');
+      } catch {
+        /* snapshot transaction already gone */
+      }
+      k.purge!.setPhaseHook(undefined);
+      const done = await disposal();
+      assert.equal(done.state, 'complete');
+      assert.ok(done.outcomeId);
+    } finally {
+      try {
+        k.engine.db.exec('ROLLBACK');
+      } catch {
+        /* snapshot transaction already gone */
+      }
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('resumes a mid-erasing_data SIGKILL with incremental evidence and completes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s3-mid-erase-'));
     const path = join(dir, 'mid-erase.db');
