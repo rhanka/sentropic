@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
     # BR861-EX1 and BR-E2-EX1: integration topics qualify without publishing.
-    branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c]
+    branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c, feat/remote-r1-mesh]
   workflow_dispatch:
     inputs:
       decision_fixtures_only:
